@@ -18,12 +18,12 @@
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
-    "svelte": "^5.20.0",
+    "svelte": "^5.59.1",
     "vite": "^6.1.0"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@fontsource/pixelify-sans": "^5.3.0",
-    "posthog-js": "^1.434.12"
+    "posthog-js": "^1.453.2"
   }
 }
