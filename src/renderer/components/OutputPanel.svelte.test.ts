@@ -31,6 +31,13 @@ beforeEach(() => {
   messageStore.paginationBySession = {};
   // A view mode a test set (Focus hides status lines) would carry into the next.
   messageStore.viewModeBySession = {};
+  // Nor a running turn: events a test ingests (a user_message, say) leave its
+  // thread running, and Summary draws a running turn differently. CI runs
+  // the tests in a random order (--sequence.shuffle).
+  messageStore.isRunning = {};
+  messageStore.activityBySession = {};
+  messageStore.streamingText = {};
+  messageStore.streamingThinking = {};
   store.sessions = [];
   // jsdom's focus() collapses the selection onto the focused element (the
   // Ctrl+F test focuses the search box) and leaves it there, and addRange()
