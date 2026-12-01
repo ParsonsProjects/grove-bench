@@ -1,8 +1,8 @@
 /**
- * The Summary view's turns (ThreadTurn): a thread split into each prompt and
- * what followed it, and what a turn's work comes to (its steps, the files it
- * changed, its commands and the ones that passed on a retry). Detailed and
- * Focus draw the thread as rows instead (message-view.ts).
+ * The Summary and Focus views' turns (ThreadTurn): a thread split into each
+ * prompt and what followed it, and what a turn's work comes to (its steps,
+ * the files it changed, its commands and the ones that passed on a retry).
+ * Detailed draws the thread as rows instead (message-view.ts).
  */
 import { diffArrays } from 'diff';
 import type { ChatMessage } from '../stores/messages.svelte.js';
@@ -38,6 +38,27 @@ export function turnViewMessages(thread: ChatMessage[]): ChatMessage[] {
 export function focusTurnMessages(thread: ChatMessage[]): ChatMessage[] {
   const first = thread.findIndex(isPrompt);
   return thread.filter((m, i) => isMessageVisible(m, 'focus') || (m.kind === 'result' && first >= 0 && i > first));
+}
+
+/**
+ * The message a turn view scrolls to for message `id` of `visible` (what it
+ * draws: turnViewMessages or focusTurnMessages). A turn that went fine
+ * doesn't draw its result (its summary line says how it ended, or in Focus
+ * nothing does), so a jump to one goes to the turn's answer: its last text,
+ * else its prompt. Anything else is drawn as it is, and so is a result
+ * before the first prompt (a row).
+ */
+export function drawnInTurn(visible: readonly ChatMessage[], id: string): string {
+  const i = visible.findIndex((m) => m.id === id);
+  const msg = visible[i];
+  if (msg?.kind !== 'result' || msg.isError) return id;
+  let answer: string | undefined;
+  for (let j = i - 1; j >= 0; j--) {
+    const m = visible[j];
+    if (isPrompt(m)) return answer ?? m.id;
+    if (!answer && m.kind === 'text') answer = m.id;
+  }
+  return id;
 }
 
 /** One prompt and the messages after it, up to the next prompt. */

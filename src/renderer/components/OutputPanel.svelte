@@ -20,7 +20,7 @@
   import { arrivalScene } from '../stores/arrivalScene.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { filterVisibleMessages, foldNarration, hasAgentReply, narrationIds, threadMessages, type MessageViewMode, type ThreadRow } from '$lib/message-view.js';
-  import { focusTurnMessages, foldsByDefault, groupTurns, isPrompt, isWorkStep, turnStatus, turnViewMessages, type TurnStatus } from '$lib/turns.js';
+  import { drawnInTurn, focusTurnMessages, foldsByDefault, groupTurns, isPrompt, isWorkStep, turnStatus, turnViewMessages, type Turn, type TurnStatus } from '$lib/turns.js';
   import { coveredByPlan } from '$lib/plan-cost.svelte.js';
   import { usageStore } from '../stores/usage.svelte.js';
   import { dayDividers, dayStart } from '$lib/message-dates.js';
@@ -224,25 +224,41 @@
   }
 
   let renderedCount = $derived(Math.min(visibleCount, renderCap));
-  let messages = $derived.by(() => {
+  /** The messages drawn, and where the held ones are left out of them (-1:
+   *  none are). */
+  let drawn = $derived.by(() => {
     const all = filteredMessages;
     const start = Math.max(0, all.length - renderedCount);
     if (held && held.to > start && held.to <= all.length) {
-      return [...all.slice(start, Math.max(start, held.from)), ...all.slice(held.to)];
+      const before = all.slice(start, Math.max(start, held.from));
+      return { msgs: [...before, ...all.slice(held.to)], gapAt: before.length };
     }
-    return start > 0 ? all.slice(start) : all;
+    return { msgs: start > 0 ? all.slice(start) : all, gapAt: -1 };
   });
+  let messages = $derived(drawn.msgs);
   let rows = $derived(turnView ? [] : foldNarration(messages, notes));
 
-  // ─── Summary: the drawn messages as turns ───
-  /** The first drawn message comes after a prompt that isn't drawn. */
-  let continuesTurn = $derived.by(() => {
-    const first = messages[0];
-    if (!turnView || !first || isPrompt(first)) return false;
+  // ─── Summary and Focus: the drawn messages as turns ───
+  /** A run of drawn messages starting at `first` comes after a prompt that
+   *  isn't drawn just before it. */
+  function continuesTurnAt(first: ChatMessage | undefined): boolean {
+    if (!first || isPrompt(first)) return false;
     const firstPrompt = filteredMessages.findIndex(isPrompt);
     return firstPrompt >= 0 && filteredMessages.indexOf(first) > firstPrompt;
+  }
+  let groups = $derived.by(() => {
+    if (!turnView) return [];
+    const { msgs, gapAt } = drawn;
+    if (gapAt < 0) return groupTurns(msgs, continuesTurnAt(msgs[0]));
+    // The newest messages drawn after the held ones aren't the rest of the
+    // turn before them: they open with the rest of their own.
+    const before = msgs.slice(0, gapAt);
+    const after = msgs.slice(gapAt);
+    return [...groupTurns(before, continuesTurnAt(before[0])), ...groupTurns(after, continuesTurnAt(after[0]))];
   });
-  let groups = $derived(turnView ? groupTurns(messages, continuesTurn) : []);
+  /** A turn drawn from just its end (the window starts on its result):
+   *  Focus draws nothing of a result that went fine, so leaves it out. */
+  const endOnly = (turn: Turn) => !turn.prompt && turn.msgs.every((m) => m.kind === 'result' && !m.isError);
   /** The turn the agent is working on: the last, while it runs. */
   let liveTurnId = $derived.by(() => {
     const last = groups.at(-1);
@@ -282,8 +298,9 @@
     void untrack(() => usageStore.refresh(sessionId).catch(() => {}));
   });
 
-  /** Open the turn a message is in, and its steps if it's one, so a jump
-   *  can scroll to it. */
+  /** Open the turn a message is in, and in Summary its steps if it's one, so
+   *  a jump can scroll to it. (Focus has no steps to open: a note's fold is
+   *  opened where the jump lands.) */
   function revealInTurn(id: string) {
     for (const g of groups) {
       if (g.kind !== 'turn') continue;
@@ -291,7 +308,7 @@
       if (!msg) continue;
       foldedByReader[g.turn.id] = false;
       const status = turnState.get(g.turn.id)?.status;
-      if (isWorkStep(msg, notes, status === 'working' || status === 'attention')) {
+      if (viewMode === 'summary' && isWorkStep(msg, notes, status === 'working' || status === 'attention')) {
         stepsByReader[g.turn.id] = true;
         allStepsByReader[g.turn.id] = true;
       }
@@ -530,7 +547,7 @@
    *  can re-resolve a stale index or fall back). */
   async function jumpToEventIndex(eventIndex: number): Promise<boolean> {
     await messageStore.loadOlderUntil(sessionId, eventIndex);
-    const id = await messageStore.findMessageForEvent(sessionId, eventIndex);
+    let id = await messageStore.findMessageForEvent(sessionId, eventIndex);
     // Switched away meanwhile: this chat stands still, so the target may not
     // be in it yet. A bookmark's jump waits until it's open again.
     if (!id || !threadOpen) return false;
@@ -543,6 +560,9 @@
       messageStore.setViewMode(sessionId, 'detailed');
       await tick();
     }
+    // A turn that went fine doesn't draw its result (a search finds the
+    // answer in it too): go to the turn's answer.
+    if (turnView) id = drawnInTurn(filteredMessages, id);
     // If the target is older than the rendered window, expand to include it.
     if (hasOlderMessages && !messages.some((m) => m.id === id)) {
       const matchIdx = filteredMessages.findIndex((m) => m.id === id);
@@ -551,7 +571,8 @@
       }
       await tick();
     }
-    // In Summary, the turn it's in may be folded, or its steps hidden.
+    // In Summary and Focus, the turn it's in may be folded, or in Summary its
+    // steps hidden.
     if (turnView) {
       revealInTurn(id);
       await tick();
@@ -970,7 +991,7 @@
         {@const turn = group.turn}
         {@const at = turnState.get(turn.id)}
         {@const day = turn.prompt ? dividers.get(turn.prompt.id) : undefined}
-        {#if at}
+        {#if at && !(viewMode === 'focus' && endOnly(turn))}
           <div data-turn-row use:watchRow>
             {#if day}{@render dayDivider(day)}{/if}
             <ThreadTurn

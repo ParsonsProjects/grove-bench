@@ -35,7 +35,7 @@ A is the strongest base: it fixes turn boundaries and scanning at once, and need
 
 ## Open questions
 
-- ~~Should one of these replace Summary?~~ Decided: A replaces Summary; Detailed and Focus stay.
+- ~~Should one of these replace Summary?~~ Decided: A replaces Summary; Detailed stays. Focus later got turns too.
 - ~~How far back should turns fold?~~ Decided: turns before the last two fold.
 - Does the work strip belong in the sidebar's thread rows too, as a glance at what each agent did?
 

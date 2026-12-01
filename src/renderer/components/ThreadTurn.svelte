@@ -93,12 +93,22 @@
   let tally = $derived(tallyTurn(turn.msgs, links));
   let running = $derived(status === 'working' || status === 'attention');
   let focus = $derived(mode === 'focus');
+  /** The texts at the end of the turn, which nothing has followed yet: not
+   *  notes yet (narrationIds), but they would be once a step follows. */
+  let trailing = $derived.by(() => {
+    const ids = new Set<string>();
+    for (let i = turn.msgs.length - 1; i >= 0 && turn.msgs[i].kind === 'text'; i--) ids.add(turn.msgs[i].id);
+    return ids;
+  });
   /** A step, folded behind the summary line: while the turn runs, its text
    *  too (isWorkStep), shown meanwhile in the slot at the bottom. In Focus,
    *  which draws no tool calls, the steps are its notes, folded into one
-   *  line; while it runs, any text. */
+   *  line; while it runs, the newest text too. Text a question or a waiting
+   *  permission follows explains it, so it stays above it, as Focus keeps it. */
   const isStep = (msg: ChatMessage) =>
-    focus ? msg.kind === 'text' && (running || notes.has(msg.id)) : isWorkStep(msg, notes, running);
+    focus
+      ? msg.kind === 'text' && (notes.has(msg.id) || (running && trailing.has(msg.id)))
+      : isWorkStep(msg, notes, running);
   /** The steps are drawn: in Summary once opened; in Focus always, in their fold. */
   let stepsDrawn = $derived(focus || workOpen);
   /** The newest text shows in its own slot: while the turn runs, unless its
@@ -118,8 +128,15 @@
   });
 
   /** While the turn runs (slotOn): the newest text it wrote, in one slot at
-   *  the bottom (a note now, maybe its answer later). */
-  let latestText = $derived(slotOn ? turn.msgs.findLast((m) => m.kind === 'text') : undefined);
+   *  the bottom (a note now, maybe its answer later). Not text that stays
+   *  where it is (isStep). */
+  let latestText = $derived.by(() => {
+    if (!slotOn) return undefined;
+    const last = turn.msgs.findLast((m) => m.kind === 'text');
+    return last && isStep(last) ? last : undefined;
+  });
+  /** The slot draws the reply being written instead of latestText. */
+  let writing = $derived(streaming && !!live);
 
   /** Runs of steps and of what stays in view, in order, and where earlier
    *  steps are left out. With the steps folded, only a step's images stay
@@ -129,8 +146,9 @@
     const out: Segment[] = [];
     let skip = earlierSteps;
     for (const msg of shown) {
-      // In the slot, not in the fold too.
-      if (focus && msg === latestText) continue;
+      // In the slot, not in the fold too; while a reply is written in the
+      // slot, in the fold.
+      if (focus && msg === latestText && !writing) continue;
       const step = isStep(msg);
       if (step && skip > 0) {
         if (skip === earlierSteps) out.push({ kind: 'earlier', count: earlierSteps });
@@ -367,7 +385,7 @@
     {#if slotOn}
       <!-- The newest text, in one place: the reply being written, else the
            last thing written, replaced as the next comes. -->
-      {#if streaming && live}
+      {#if writing && live}
         <div class="px-3">{@render live()}</div>
       {:else if latestText}
         <div class="px-3 py-1">{@render row(latestText, 'detailed', undefined)}</div>

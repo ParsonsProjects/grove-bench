@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  drawnInTurn,
   foldsByDefault,
   focusTurnMessages,
   formatTurnTime,
@@ -40,6 +41,18 @@ describe('focusTurnMessages', () => {
   it("keeps what Focus shows, and each turn's result", () => {
     const thread = [result('r0'), user('u1'), thinking('t1'), tool('x1', 'Read', { file_path: 'a' }), text('a'), result('r1')];
     expect(focusTurnMessages(thread).map((m) => m.id)).toEqual(['u1', 'a', 'r1']);
+  });
+});
+
+describe('drawnInTurn', () => {
+  it("goes to a turn's answer for a result that went fine, else to its prompt", () => {
+    const visible = [result('r0'), user('u1'), text('n'), text('a'), result('r1'), user('u2'), result('r2'), user('u3'), result('r3', true)];
+    expect(drawnInTurn(visible, 'r1')).toBe('a');
+    expect(drawnInTurn(visible, 'r2')).toBe('u2');
+    // Drawn as they are: a result with errors, one before the first prompt, anything else.
+    expect(drawnInTurn(visible, 'r3')).toBe('r3');
+    expect(drawnInTurn(visible, 'r0')).toBe('r0');
+    expect(drawnInTurn(visible, 'n')).toBe('n');
   });
 });
 
