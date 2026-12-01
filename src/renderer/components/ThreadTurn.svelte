@@ -8,8 +8,14 @@
    * summary says what the agent is doing now, or what it waits on, a timer
    * counts from the prompt, and the newest text it wrote shows in one slot
    * at the bottom, replaced in place, rather than each note showing and then
-   * folding away when the next step starts. A command that failed and then passed when
-   * run again links to that run, and back.
+   * folding away when the next step starts. A command that failed and then
+   * passed when run again links to that run, and back.
+   *
+   * In Focus (`mode`), a turn is your prompt and what Focus shows of it: no
+   * summary line, counts, cost or steps once it has ended, and its notes
+   * fold into one line ("3 notes while working"). While it runs it has the
+   * same status line, timer, "doing now" line and newest-text slot.
+   *
    * OutputPanel draws each message through `row`, so search, bookmarks and
    * the reader's place work as in the other views.
    */
@@ -44,6 +50,7 @@
     showCost = true,
     visible = true,
     streaming = false,
+    mode = 'summary',
     row,
     activity,
     live,
@@ -68,6 +75,8 @@
     visible?: boolean;
     /** A reply is being written (`live` draws it). */
     streaming?: boolean;
+    /** The view it's drawn in. Focus leaves out the summary line and steps. */
+    mode?: 'summary' | 'focus';
     /** Draws one message: in the view mode given, or as `content` draws it
      *  (a step's line). */
     row: Snippet<[ChatMessage, MessageViewMode, Snippet | undefined]>;
@@ -83,9 +92,18 @@
   let links = $derived(retryLinks(turn.msgs));
   let tally = $derived(tallyTurn(turn.msgs, links));
   let running = $derived(status === 'working' || status === 'attention');
+  let focus = $derived(mode === 'focus');
   /** A step, folded behind the summary line: while the turn runs, its text
-   *  too (isWorkStep), shown meanwhile in the slot at the bottom. */
-  const isStep = (msg: ChatMessage) => isWorkStep(msg, notes, running);
+   *  too (isWorkStep), shown meanwhile in the slot at the bottom. In Focus,
+   *  which draws no tool calls, the steps are its notes, folded into one
+   *  line; while it runs, any text. */
+  const isStep = (msg: ChatMessage) =>
+    focus ? msg.kind === 'text' && (running || notes.has(msg.id)) : isWorkStep(msg, notes, running);
+  /** The steps are drawn: in Summary once opened; in Focus always, in their fold. */
+  let stepsDrawn = $derived(focus || workOpen);
+  /** The newest text shows in its own slot: while the turn runs, unless its
+   *  steps are open in Summary. */
+  let slotOn = $derived(running && (focus || !workOpen));
   let hasWork = $derived(turn.msgs.some(isStep));
 
   /** A turn's end shows in its summary line, unless it went wrong. */
@@ -95,9 +113,13 @@
    *  earlier ones are one line that shows them all (onallsteps). */
   const LIVE_STEPS = 5;
   let earlierSteps = $derived.by(() => {
-    if (!running || allSteps || !workOpen) return 0;
+    if (focus || !running || allSteps || !workOpen) return 0;
     return Math.max(0, shown.filter(isStep).length - LIVE_STEPS);
   });
+
+  /** While the turn runs (slotOn): the newest text it wrote, in one slot at
+   *  the bottom (a note now, maybe its answer later). */
+  let latestText = $derived(slotOn ? turn.msgs.findLast((m) => m.kind === 'text') : undefined);
 
   /** Runs of steps and of what stays in view, in order, and where earlier
    *  steps are left out. With the steps folded, only a step's images stay
@@ -107,14 +129,16 @@
     const out: Segment[] = [];
     let skip = earlierSteps;
     for (const msg of shown) {
+      // In the slot, not in the fold too.
+      if (focus && msg === latestText) continue;
       const step = isStep(msg);
       if (step && skip > 0) {
         if (skip === earlierSteps) out.push({ kind: 'earlier', count: earlierSteps });
         skip--;
         continue;
       }
-      if (step && !workOpen && !showsImagesFolded(msg)) continue;
-      const kind = step && workOpen ? 'work' : 'view';
+      if (step && !stepsDrawn && !showsImagesFolded(msg)) continue;
+      const kind = step && stepsDrawn ? 'work' : 'view';
       const last = out[out.length - 1];
       if (last && last.kind === kind) last.msgs.push(msg);
       else out.push({ kind, msgs: [msg] });
@@ -122,9 +146,6 @@
     return out;
   });
 
-  /** While the turn runs with its steps folded: the newest text it wrote,
-   *  in one slot at the bottom (a note now, maybe its answer later). */
-  let latestText = $derived(running && !workOpen ? turn.msgs.findLast((m) => m.kind === 'text') : undefined);
 
   let time = $derived(turn.prompt?.sentAt !== undefined ? formatSentTime(turn.prompt.sentAt) : '');
   let took = $derived(turn.result?.durationMs !== undefined ? formatTurnTime(turn.result.durationMs) : '');
@@ -242,12 +263,12 @@
       <ChevronRightIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span class="text-primary select-none" aria-hidden="true">&gt;</span>
       <span class="flex-1 min-w-0 truncate text-muted-foreground">{promptLine}</span>
-      {#if edited.length}
+      {#if edited.length && !focus}
         <span class="shrink-0 inline-flex items-center gap-1 text-caption text-muted-foreground" title={filesChanged}>
           <span class="sr-only">{filesChanged}</span><StepIcon kind="edit" class="text-primary" /><span aria-hidden="true">{edited.length}</span>
         </span>
       {/if}
-      {#if foldedMeta}<span class="shrink-0 text-caption text-muted-foreground {edited.length ? DOT : ''}">{foldedMeta}</span>{/if}
+      {#if foldedMeta && !focus}<span class="shrink-0 text-caption text-muted-foreground {edited.length ? DOT : ''}">{foldedMeta}</span>{/if}
       {@render statusMark()}
       {#if time}<time class="shrink-0 text-caption text-muted-foreground tabular-nums">{time}</time>{/if}
     </button>
@@ -270,7 +291,10 @@
       </div>
     {/if}
 
-    {#if hasWork || running}
+    {#if focus}
+      <!-- Focus: how it's going while it runs, and nothing once it ends. -->
+      {#if running}<div class={SUMMARY}>{@render summary(false)}</div>{/if}
+    {:else if hasWork || running}
       <button
         type="button"
         class="w-full {SUMMARY} text-left hover:bg-accent/50"
@@ -283,7 +307,7 @@
       <div class={SUMMARY}>{@render summary(false)}</div>
     {/if}
 
-    {#if running && !workOpen}{@render nowLine()}{/if}
+    {#if slotOn}{@render nowLine()}{/if}
 
     {#each segments as seg (seg.kind === 'earlier' ? 'earlier' : seg.msgs[0].id)}
       {#if seg.kind === 'earlier'}
@@ -292,6 +316,19 @@
             {seg.count === 1 ? 'Show 1 earlier step' : `Show ${seg.count} earlier steps`}
           </Button>
         </div>
+      {:else if seg.kind === 'work' && focus}
+        <!-- Focus: the notes in one line, as Focus folds them; keyed by the
+             first, so it stays open as more join. -->
+        <details data-notes class="px-3 py-1 text-xs">
+          <summary class="cursor-pointer text-muted-foreground hover:text-foreground/60 italic select-none">
+            {seg.msgs.length === 1 ? '1 note' : `${seg.msgs.length} notes`} while working
+          </summary>
+          <div class="mt-1 pl-3 border-l-2 border-border">
+            {#each seg.msgs as msg (msg.id)}
+              {@render row(msg, 'focus', undefined)}
+            {/each}
+          </div>
+        </details>
       {:else if seg.kind === 'work'}
         <!-- The steps hang off the summary line, under its arrow. -->
         <div class="ml-[18px] pl-3 pr-3 py-0.5 border-l border-border">
@@ -305,7 +342,11 @@
       {:else}
         <div class="px-3 py-1">
           {#each seg.msgs as msg (msg.id)}
-            {#if isStep(msg)}
+            {#if focus}
+              <!-- As Focus draws it: a tool's images alone, an error without
+                   its cost and time. -->
+              {@render row(msg, 'focus', undefined)}
+            {:else if isStep(msg)}
               <!-- A folded step with images: just them, as Focus shows a tool's. -->
               {#snippet images()}
                 {@const written = writtenImage(msg)}
@@ -321,9 +362,9 @@
       {/if}
     {/each}
 
-    {#if running && workOpen}{@render nowLine()}{/if}
+    {#if running && !slotOn}{@render nowLine()}{/if}
 
-    {#if running && !workOpen}
+    {#if slotOn}
       <!-- The newest text, in one place: the reply being written, else the
            last thing written, replaced as the next comes. -->
       {#if streaming && live}
@@ -345,9 +386,10 @@
         {:else}
           <span class="size-3 shrink-0" aria-hidden="true"></span>
         {/if}
-        <span class="flex items-center gap-1.5 {LABEL_TONE[status]}">{@render statusMark()}{label}{#if elapsed}<span class="tabular-nums">· {elapsed}</span>{/if}</span>
+        <span class="flex items-center gap-1.5 {LABEL_TONE[status]}">{@render statusMark()}{label}{#if elapsed}<span class="tabular-nums">{' '}· {elapsed}</span>{/if}</span>
         <!-- Each count is an icon and a number; the words are in its tooltip
-             and for screen readers. -->
+             and for screen readers. Focus leaves them out. -->
+        {#if !focus}
         {#if tally.filesRead}
           {@const text = `${plural(tally.filesRead, 'file', 'files')} read`}
           <span class="{DOT} {COUNT}" title={text}><span class="sr-only">{text}</span><StepIcon kind="read" /><span aria-hidden="true">{tally.filesRead}</span></span>
@@ -375,6 +417,7 @@
           <span class="{DOT} {COUNT}" title={text}><span class="sr-only">{text}</span><StepIcon kind="tool" class="text-yellow-400" /><span aria-hidden="true">{tally.other}</span></span>
         {/if}
         {#if cost && !running}<span class={DOT}>{cost}</span>{/if}
+        {/if}
 {/snippet}
 
 <!-- What the agent is doing now: under the summary line with the steps

@@ -49,17 +49,29 @@ afterEach(() => cleanup());
 
 /** jsdom has no layout. Lays the chat out with each row (a message, or a
  *  fold of notes) drawn `rowHeight` tall, one under another, in a scroller
- *  500px tall, and returns it. With no scroll anchoring, as Chromium at the
- *  very top. */
+ *  500px tall, and returns it. A turn (Summary, Focus) is as tall as the rows
+ *  in it: its messages, and a fold of notes while closed. With no scroll
+ *  anchoring, as Chromium at the very top. */
 function layOut(container: HTMLElement, rowHeight = 100): HTMLElement {
   const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
-  const rows = () => [...el.querySelectorAll<HTMLElement>(':scope > [data-msg-id], :scope > details[data-notes]')];
+  const inTurn = (turn: Element) => [...turn.querySelectorAll<HTMLElement>('[data-msg-id], details[data-notes]')].filter((node) =>
+    node.matches('details') ? !(node as HTMLDetailsElement).open : !node.parentElement?.closest('details[data-notes]:not([open]), [data-msg-id]'));
+  const rows = () => [...el.children].flatMap((child) => {
+    if (!(child instanceof HTMLElement)) return [];
+    if (child.dataset.turnRow !== undefined) return inTurn(child);
+    return child.matches('[data-msg-id], details[data-notes]') ? [child] : [];
+  });
   Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => rows().length * rowHeight });
   Object.defineProperty(el, 'clientHeight', { configurable: true, value: 500 });
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-    const i = this === el ? -1 : rows().indexOf(this as HTMLElement);
+    const all = rows();
+    let i = this === el ? -1 : all.indexOf(this as HTMLElement);
+    let span = 1;
+    // A turn: from its first row to its last.
+    const held = i < 0 && this !== el ? all.map((r, k) => (this.contains(r) ? k : -1)).filter((k) => k >= 0) : [];
+    if (held.length) { i = held[0]; span = held.length; }
     const top = i < 0 ? 0 : i * rowHeight - el.scrollTop;
-    const height = this === el ? 500 : rowHeight;
+    const height = this === el ? 500 : rowHeight * span;
     return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) };
   });
   return el;
@@ -1718,6 +1730,71 @@ describe('OutputPanel: an edit in the thread', () => {
 
     expect(container).toHaveTextContent('Now the tests');
     expect(createPatch).not.toHaveBeenCalled();
+  });
+});
+
+describe('OutputPanel: turns in Focus', () => {
+  const prompt = (id: string, text = `prompt ${id}`): ChatMessage => ({ kind: 'user', id, text, uuid: `uu-${id}` });
+  const text = (id: string, t = `text ${id}`): ChatMessage => ({ kind: 'text', id, text: t, uuid: `ua-${id}` });
+  const read = (id: string): ChatMessage => ({ kind: 'tool_call', id, toolName: 'Read', toolInput: { file_path: `${id}.ts` }, toolUseId: `tu-${id}`, uuid: '', pending: false, result: 'x' });
+  const done = (id: string, extra: object = {}): ChatMessage => ({ kind: 'result', id, subtype: 'success', isError: false, durationMs: 41_000, totalCostUsd: 0.05, ...extra });
+
+  beforeEach(() => {
+    store.activeSessionId = SID;
+    messageStore.setViewMode(SID, 'focus');
+  });
+  afterEach(() => {
+    messageStore.viewModeBySession = {};
+    vi.restoreAllMocks();
+  });
+
+  it('draws a turn as its prompt, its notes in one line and its answer: no summary line, steps or cost', async () => {
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), text('n1'), read('r1'), text('n2'), read('r2'), text('ans', 'Fixed it'), done('d1')] };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+
+    const turn = container.querySelector('[data-turn="u1"]') as HTMLElement;
+    expect(turn.querySelector('[data-msg-id="u1"]')).not.toBeNull();
+    const fold = turn.querySelector<HTMLDetailsElement>('details[data-notes]')!;
+    expect(fold.open).toBe(false);
+    expect(fold.querySelector('summary')).toHaveTextContent('2 notes while working');
+    expect(turn.querySelector('[data-msg-id="ans"]')!.closest('details')).toBeNull();
+    expect(turn.querySelector('[data-msg-id="r1"]')).toBeNull();
+    expect(turn).not.toHaveTextContent('Worked');
+    expect(turn).not.toHaveTextContent('$0.05');
+    expect(within(turn).queryByRole('button', { name: /steps/ })).toBeNull();
+  });
+
+  it('folds turns before the last two to one line, without files, time or cost, and green when it went fine', async () => {
+    messageStore.messagesBySession = {
+      [SID]: [prompt('u1', 'first'), text('a1'), done('d1'), prompt('u2'), text('a2'), done('d2'), prompt('u3'), text('a3'), done('d3')],
+    };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+
+    const first = container.querySelector('[data-turn="u1"]') as HTMLElement;
+    const line = within(first).getByRole('button', { name: /first/ });
+    expect(line).not.toHaveTextContent('41s');
+    expect(line).not.toHaveTextContent('$0.05');
+    expect(line.querySelector('.bg-status-unread')).not.toBeNull();
+    expect(container.querySelector('[data-msg-id="a3"]')).not.toBeNull();
+  });
+
+  it('says how a running turn is going, with its newest note in view and the rest in the fold', async () => {
+    messageStore.messagesBySession = { [SID]: [{ ...prompt('u1'), sentAt: Date.now() - 64_000 } as ChatMessage, text('n1'), read('r1'), text('n2', 'Now the tests'), read('r2')] };
+    messageStore.setIsRunning(SID, true);
+    messageStore.activityBySession = { [SID]: { activity: 'tool_starting', toolName: 'Bash', toolSummary: 'npm test' } };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+
+    const turn = container.querySelector('[data-turn="u1"]') as HTMLElement;
+    expect(turn).toHaveTextContent('Working · 1m 4s');
+    expect(turn).toHaveTextContent('Running Bash npm test');
+    // No counts: Focus draws no tool calls.
+    expect(turn.querySelector('svg rect')).toBeNull();
+    // The newest note in its slot; the one before it in the fold.
+    expect(turn.querySelector('[data-msg-id="n2"]')!.closest('details')).toBeNull();
+    expect(turn.querySelector('[data-msg-id="n1"]')!.closest('details[data-notes]')).not.toBeNull();
   });
 });
 

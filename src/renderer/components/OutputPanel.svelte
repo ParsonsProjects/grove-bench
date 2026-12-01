@@ -20,7 +20,7 @@
   import { arrivalScene } from '../stores/arrivalScene.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { filterVisibleMessages, foldNarration, hasAgentReply, narrationIds, threadMessages, type MessageViewMode, type ThreadRow } from '$lib/message-view.js';
-  import { foldsByDefault, groupTurns, isPrompt, isWorkStep, turnStatus, turnViewMessages, type TurnStatus } from '$lib/turns.js';
+  import { focusTurnMessages, foldsByDefault, groupTurns, isPrompt, isWorkStep, turnStatus, turnViewMessages, type TurnStatus } from '$lib/turns.js';
   import { coveredByPlan } from '$lib/plan-cost.svelte.js';
   import { usageStore } from '../stores/usage.svelte.js';
   import { dayDividers, dayStart } from '$lib/message-dates.js';
@@ -57,14 +57,17 @@
   // unanswered permissions.
   // The toggle lives in the status bar; the default comes from settings.
   let viewMode = $derived(messageStore.getViewMode(sessionId));
-  // Summary draws each turn as its prompt, a summary line and its answer
-  // (ThreadTurn), its steps folded behind the line rather than left out.
-  let turnView = $derived(viewMode === 'summary');
+  // Summary and Focus draw each turn as its prompt and its answer
+  // (ThreadTurn): Summary with a summary line its steps fold behind, Focus
+  // without (it draws no tool calls). Detailed draws rows.
+  let turnView = $derived(viewMode === 'summary' || viewMode === 'focus');
   // Subagents' messages are in their own threads (SubagentPanel).
   let thread = $derived(threadMessages(allMessages));
   /** What the view draws of a thread. */
   function visibleOf(msgs: ChatMessage[], mode: MessageViewMode): ChatMessage[] {
-    return mode === 'summary' ? turnViewMessages(msgs) : filterVisibleMessages(msgs, mode);
+    if (mode === 'summary') return turnViewMessages(msgs);
+    if (mode === 'focus') return focusTurnMessages(msgs);
+    return filterVisibleMessages(msgs, mode);
   }
   let filteredMessages = $derived(visibleOf(thread, viewMode));
   // Summary and Focus fold the agent's notes while working into one line per
@@ -175,14 +178,26 @@
     // its first), so it's found again by a message it holds; so is a turn
     // whose prompt joins it.
     const id = row?.dataset.msgId ?? row?.querySelector<HTMLElement>('[data-msg-id]')?.dataset.msgId;
-    const before = row?.getBoundingClientRect().top ?? 0;
+    const before = row ? placeOf(row, id).getBoundingClientRect().top : 0;
     change();
     await tick();
     if (!el || !row) return;
     const now = row.isConnected ? row : id ? rowHolding(el, id) : undefined;
     if (!now) return;
-    const moved = now.getBoundingClientRect().top - before;
+    const moved = placeOf(now, id).getBoundingClientRect().top - before;
     if (Math.abs(moved) >= 1) el.scrollTop += moved;
+  }
+
+  /** Where the reader sees a row's message `id`: the row itself, for a
+   *  message or a fold of notes; in a turn, the message, or the closed fold
+   *  of notes it's in. A prompt joining a turn above its first message moves
+   *  that, while the turn's own top stays put. */
+  function placeOf(row: HTMLElement, id: string | undefined): HTMLElement {
+    if (row.dataset.turnRow === undefined || !id) return row;
+    const msg = row.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(id)}"]`);
+    if (!msg) return row;
+    const fold = msg.closest<HTMLDetailsElement>('details[data-notes]');
+    return fold && !fold.open ? fold : msg;
   }
 
   /** The first row (a message, a fold of notes or a turn) at least partly in view. */
@@ -261,7 +276,8 @@
   // live turn's end does, but not a thread opened from history: ask, as the
   // status bar does (the store throttles and shares it across threads).
   $effect(() => {
-    if (!paneShown || coveredByPlan(sessionId) !== null) return;
+    // Focus shows no cost.
+    if (!paneShown || viewMode !== 'summary' || coveredByPlan(sessionId) !== null) return;
     if (!groups.some((g) => g.kind === 'turn' && g.turn.result?.totalCostUsd !== undefined)) return;
     void untrack(() => usageStore.refresh(sessionId).catch(() => {}));
   });
@@ -914,8 +930,8 @@
     </div>
   {/snippet}
 
-  <!-- A message in a Summary turn: the turn is the row watched, and its day
-       divider goes above the turn. -->
+  <!-- A message in a turn (Summary, Focus): the turn is the row watched, and
+       its day divider goes above the turn. -->
   {#snippet turnRow(msg: ChatMessage, mode: MessageViewMode, content: Snippet | undefined)}
     <div
       data-msg-id={msg.id}
@@ -948,7 +964,7 @@
   {#if turnView}
     {#each groups as group (group.kind === 'turn' ? group.turn.id : group.id)}
       {#if group.kind === 'rows'}
-        <!-- Before the first prompt: rows, as Summary always drew them. -->
+        <!-- Before the first prompt: rows, as the view always drew them. -->
         {@render threadRows(foldNarration(group.msgs, notes))}
       {:else}
         {@const turn = group.turn}
@@ -971,6 +987,7 @@
               {showCost}
               visible={paneShown}
               streaming={!!streamingText}
+              mode={viewMode === 'focus' ? 'focus' : 'summary'}
               row={turnRow}
               activity={turn.id === liveTurnId && arrival === null ? liveActivity : undefined}
               live={turn.id === liveTurnId && arrival === null ? liveText : undefined}
@@ -984,8 +1001,8 @@
   {/if}
 
   <!-- What the agent is doing now (its thinking, or the working line) and
-       the reply it's writing: in the running turn in Summary (the first
-       under its summary line, the second where its answer goes), else
+       the reply it's writing: in the running turn in Summary and Focus (the
+       first under its status line, the second where its answer goes), else
        under the thread. -->
   {#snippet liveActivity()}
     <!-- Streaming thinking (live) — suppressed in focus mode -->

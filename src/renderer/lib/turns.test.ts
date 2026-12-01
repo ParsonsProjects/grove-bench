@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   foldsByDefault,
+  focusTurnMessages,
   formatTurnTime,
   groupTurns,
   isWorkStep,
@@ -32,6 +33,13 @@ describe('turnViewMessages', () => {
   it('leaves out a tool call that waits on a permission, as every view does', () => {
     const thread = [user('u1'), tool('b1', 'Bash', { command: 'ls' }, { awaitingPermission: true })];
     expect(turnViewMessages(thread).map((m) => m.id)).toEqual(['u1']);
+  });
+});
+
+describe('focusTurnMessages', () => {
+  it("keeps what Focus shows, and each turn's result", () => {
+    const thread = [result('r0'), user('u1'), thinking('t1'), tool('x1', 'Read', { file_path: 'a' }), text('a'), result('r1')];
+    expect(focusTurnMessages(thread).map((m) => m.id)).toEqual(['u1', 'a', 'r1']);
   });
 });
 

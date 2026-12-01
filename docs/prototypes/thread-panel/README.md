@@ -27,7 +27,7 @@ Every design shows the same sample thread: a short question, a fix with a failed
 
 ## Decision
 
-A, with C's failed-then-passed link, built as the Thread tab's Summary view (`TurnCard.svelte`; help in `docs/help/thread-tab.md`, "Turns in Summary"). Detailed and Focus are unchanged.
+A, with C's failed-then-passed link, built as the Thread tab's Summary view, later Focus too (`ThreadTurn.svelte`; help in `docs/help/thread-tab.md`, "Turns in Summary and Focus"). Detailed is unchanged.
 
 ## My take (before the decision)
 

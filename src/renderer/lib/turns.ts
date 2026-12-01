@@ -21,12 +21,23 @@ export function isPrompt(msg: ChatMessage): msg is UserMessage {
 
 /**
  * What Summary draws of a thread: every message of each turn (a turn's work
- * folds into its card instead of being left out), and before the first
- * prompt, what Summary always showed.
+ * folds behind its summary line instead of being left out), and before the
+ * first prompt, what Summary always showed.
  */
 export function turnViewMessages(thread: ChatMessage[]): ChatMessage[] {
   const first = thread.findIndex(isPrompt);
   return thread.filter((m, i) => isMessageVisible(m, first >= 0 && i >= first ? 'detailed' : 'summary'));
+}
+
+/**
+ * What Focus draws of a thread as turns: what Focus shows, plus each turn's
+ * result, which Focus hides when the turn went fine. The turn needs it to
+ * know it ended well (turnStatus); ThreadTurn still draws only one that
+ * ended with errors.
+ */
+export function focusTurnMessages(thread: ChatMessage[]): ChatMessage[] {
+  const first = thread.findIndex(isPrompt);
+  return thread.filter((m, i) => isMessageVisible(m, 'focus') || (m.kind === 'result' && first >= 0 && i > first));
 }
 
 /** One prompt and the messages after it, up to the next prompt. */
