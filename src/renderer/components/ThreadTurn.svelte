@@ -11,11 +11,6 @@
    * folding away when the next step starts. A command that failed and then
    * passed when run again links to that run, and back.
    *
-   * In Focus (`mode`), a turn is your prompt and what Focus shows of it: no
-   * summary line, counts, cost or steps once it has ended, and its notes
-   * fold into one line ("3 notes while working"). While it runs it has the
-   * same status line, timer, "doing now" line and newest-text slot.
-   *
    * OutputPanel draws each message through `row`, so search, bookmarks and
    * the reader's place work as in the other views.
    */
@@ -50,7 +45,6 @@
     showCost = true,
     visible = true,
     streaming = false,
-    mode = 'summary',
     row,
     activity,
     live,
@@ -75,8 +69,6 @@
     visible?: boolean;
     /** A reply is being written (`live` draws it). */
     streaming?: boolean;
-    /** The view it's drawn in. Focus leaves out the summary line and steps. */
-    mode?: 'summary' | 'focus';
     /** Draws one message: in the view mode given, or as `content` draws it
      *  (a step's line). */
     row: Snippet<[ChatMessage, MessageViewMode, Snippet | undefined]>;
@@ -92,28 +84,12 @@
   let links = $derived(retryLinks(turn.msgs));
   let tally = $derived(tallyTurn(turn.msgs, links));
   let running = $derived(status === 'working' || status === 'attention');
-  let focus = $derived(mode === 'focus');
-  /** The texts at the end of the turn, which nothing has followed yet: not
-   *  notes yet (narrationIds), but they would be once a step follows. */
-  let trailing = $derived.by(() => {
-    const ids = new Set<string>();
-    for (let i = turn.msgs.length - 1; i >= 0 && turn.msgs[i].kind === 'text'; i--) ids.add(turn.msgs[i].id);
-    return ids;
-  });
   /** A step, folded behind the summary line: while the turn runs, its text
-   *  too (isWorkStep), shown meanwhile in the slot at the bottom. In Focus,
-   *  which draws no tool calls, the steps are its notes, folded into one
-   *  line; while it runs, the newest text too. Text a question or a waiting
-   *  permission follows explains it, so it stays above it, as Focus keeps it. */
-  const isStep = (msg: ChatMessage) =>
-    focus
-      ? msg.kind === 'text' && (notes.has(msg.id) || (running && trailing.has(msg.id)))
-      : isWorkStep(msg, notes, running);
-  /** The steps are drawn: in Summary once opened; in Focus always, in their fold. */
-  let stepsDrawn = $derived(focus || workOpen);
+   *  too (isWorkStep), shown meanwhile in the slot at the bottom. */
+  const isStep = (msg: ChatMessage) => isWorkStep(msg, notes, running);
   /** The newest text shows in its own slot: while the turn runs, unless its
-   *  steps are open in Summary. */
-  let slotOn = $derived(running && (focus || !workOpen));
+   *  steps are open. */
+  let slotOn = $derived(running && !workOpen);
   let hasWork = $derived(turn.msgs.some(isStep));
 
   /** A turn's end shows in its summary line, unless it went wrong. */
@@ -123,7 +99,7 @@
    *  earlier ones are one line that shows them all (onallsteps). */
   const LIVE_STEPS = 5;
   let earlierSteps = $derived.by(() => {
-    if (focus || !running || allSteps || !workOpen) return 0;
+    if (!running || allSteps || !workOpen) return 0;
     return Math.max(0, shown.filter(isStep).length - LIVE_STEPS);
   });
 
@@ -146,17 +122,14 @@
     const out: Segment[] = [];
     let skip = earlierSteps;
     for (const msg of shown) {
-      // In the slot, not in the fold too; while a reply is written in the
-      // slot, in the fold.
-      if (focus && msg === latestText && !writing) continue;
       const step = isStep(msg);
       if (step && skip > 0) {
         if (skip === earlierSteps) out.push({ kind: 'earlier', count: earlierSteps });
         skip--;
         continue;
       }
-      if (step && !stepsDrawn && !showsImagesFolded(msg)) continue;
-      const kind = step && stepsDrawn ? 'work' : 'view';
+      if (step && !workOpen && !showsImagesFolded(msg)) continue;
+      const kind = step && workOpen ? 'work' : 'view';
       const last = out[out.length - 1];
       if (last && last.kind === kind) last.msgs.push(msg);
       else out.push({ kind, msgs: [msg] });
@@ -281,12 +254,12 @@
       <ChevronRightIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span class="text-primary select-none" aria-hidden="true">&gt;</span>
       <span class="flex-1 min-w-0 truncate text-muted-foreground">{promptLine}</span>
-      {#if edited.length && !focus}
+      {#if edited.length}
         <span class="shrink-0 inline-flex items-center gap-1 text-caption text-muted-foreground" title={filesChanged}>
           <span class="sr-only">{filesChanged}</span><StepIcon kind="edit" class="text-primary" /><span aria-hidden="true">{edited.length}</span>
         </span>
       {/if}
-      {#if foldedMeta && !focus}<span class="shrink-0 text-caption text-muted-foreground {edited.length ? DOT : ''}">{foldedMeta}</span>{/if}
+      {#if foldedMeta}<span class="shrink-0 text-caption text-muted-foreground {edited.length ? DOT : ''}">{foldedMeta}</span>{/if}
       {@render statusMark()}
       {#if time}<time class="shrink-0 text-caption text-muted-foreground tabular-nums">{time}</time>{/if}
     </button>
@@ -309,10 +282,7 @@
       </div>
     {/if}
 
-    {#if focus}
-      <!-- Focus: how it's going while it runs, and nothing once it ends. -->
-      {#if running}<div class={SUMMARY}>{@render summary(false)}</div>{/if}
-    {:else if hasWork || running}
+    {#if hasWork || running}
       <button
         type="button"
         class="w-full {SUMMARY} text-left hover:bg-accent/50"
@@ -334,19 +304,6 @@
             {seg.count === 1 ? 'Show 1 earlier step' : `Show ${seg.count} earlier steps`}
           </Button>
         </div>
-      {:else if seg.kind === 'work' && focus}
-        <!-- Focus: the notes in one line, as Focus folds them; keyed by the
-             first, so it stays open as more join. -->
-        <details data-notes class="px-3 py-1 text-xs">
-          <summary class="cursor-pointer text-muted-foreground hover:text-foreground/60 italic select-none">
-            {seg.msgs.length === 1 ? '1 note' : `${seg.msgs.length} notes`} while working
-          </summary>
-          <div class="mt-1 pl-3 border-l-2 border-border">
-            {#each seg.msgs as msg (msg.id)}
-              {@render row(msg, 'focus', undefined)}
-            {/each}
-          </div>
-        </details>
       {:else if seg.kind === 'work'}
         <!-- The steps hang off the summary line, under its arrow. -->
         <div class="ml-[18px] pl-3 pr-3 py-0.5 border-l border-border">
@@ -360,11 +317,7 @@
       {:else}
         <div class="px-3 py-1">
           {#each seg.msgs as msg (msg.id)}
-            {#if focus}
-              <!-- As Focus draws it: a tool's images alone, an error without
-                   its cost and time. -->
-              {@render row(msg, 'focus', undefined)}
-            {:else if isStep(msg)}
+            {#if isStep(msg)}
               <!-- A folded step with images: just them, as Focus shows a tool's. -->
               {#snippet images()}
                 {@const written = writtenImage(msg)}
@@ -406,8 +359,7 @@
         {/if}
         <span class="flex items-center gap-1.5 {LABEL_TONE[status]}">{@render statusMark()}{label}{#if elapsed}<span class="tabular-nums">{' '}· {elapsed}</span>{/if}</span>
         <!-- Each count is an icon and a number; the words are in its tooltip
-             and for screen readers. Focus leaves them out. -->
-        {#if !focus}
+             and for screen readers. -->
         {#if tally.filesRead}
           {@const text = `${plural(tally.filesRead, 'file', 'files')} read`}
           <span class="{DOT} {COUNT}" title={text}><span class="sr-only">{text}</span><StepIcon kind="read" /><span aria-hidden="true">{tally.filesRead}</span></span>
@@ -435,7 +387,6 @@
           <span class="{DOT} {COUNT}" title={text}><span class="sr-only">{text}</span><StepIcon kind="tool" class="text-yellow-400" /><span aria-hidden="true">{tally.other}</span></span>
         {/if}
         {#if cost && !running}<span class={DOT}>{cost}</span>{/if}
-        {/if}
 {/snippet}
 
 <!-- What the agent is doing now: under the summary line with the steps
