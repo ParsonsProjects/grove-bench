@@ -7,7 +7,7 @@
   import ImageAttachments from './ImageAttachments.svelte';
   import type { StoredImage } from '../../shared/types.js';
   import { toolViewOf, type ToolView } from '../../shared/tool-view.js';
-  import { writtenImageOf } from '$lib/written-image.js';
+  import { worktreeImageType } from '../../shared/attachments.js';
 
   let {
     sessionId,
@@ -20,7 +20,6 @@
     pending,
     images,
     summaryMode = false,
-    headless = false,
   }: {
     sessionId: string;
     /** The call's id; an Agent call's subagent is found by it. */
@@ -35,27 +34,30 @@
     /** Images the tool returned (a screenshot, an image file it read). */
     images?: StoredImage[];
     summaryMode?: boolean;
-    /** Only the body (output, diff, input): a Summary turn's step line
-     *  already says what the call is (TurnStep). */
-    headless?: boolean;
   } = $props();
 
   let view = $derived(toolViewOf({ toolName, toolInput, toolView }));
-  // An image file the call wrote or edited, as it is in the worktree now;
+  // An image file the call wrote or edited (an SVG, mostly: Write writes
+  // text), as it is in the worktree now. Not one it deleted or moved; and
   // left out if it won't load (gone since, or outside the worktree).
-  let writtenImage = $derived(writtenImageOf(view, pending, isError));
+  let writtenImage = $derived(
+    view.kind === 'edit' && view.path && (view.write !== undefined || view.edits?.length) && !pending && !isError
+      && worktreeImageType(view.path)
+      ? { name: view.path, path: view.path }
+      : null,
+  );
 </script>
 
 {#if view.kind === 'shell'}
-  <BashBlock {toolInput} command={view.command ?? ''} {result} {isError} {pending} {summaryMode} {headless} />
+  <BashBlock {toolInput} command={view.command ?? ''} {result} {isError} {pending} {summaryMode} />
 {:else if view.kind === 'edit' && (view.edits?.length || view.write !== undefined)}
-  <DiffBlock {sessionId} {view} {result} {pending} {isError} {summaryMode} {headless} />
+  <DiffBlock {sessionId} {view} {result} {pending} {isError} {summaryMode} />
 {:else if (view.kind === 'read' || view.kind === 'search') && (view.path || view.pattern)}
-  <FileOpBlock {sessionId} {toolName} {view} {result} {pending} {isError} {headless} />
+  <FileOpBlock {sessionId} {toolName} {view} {result} {pending} {isError} />
 {:else if view.kind === 'agent' && toolUseId}
   <AgentCallBlock {sessionId} {toolUseId} {toolName} summary={view.summary} agentType={view.agentType} {result} {pending} {isError} />
 {:else}
-  <GenericToolBlock {toolName} {toolInput} summary={toolView?.summary} {result} {pending} {isError} {headless} />
+  <GenericToolBlock {toolName} {toolInput} summary={toolView?.summary} {result} {pending} {isError} />
 {/if}
 {#if images?.length}
   <ImageAttachments {sessionId} {images} class="pl-4 mb-1" />
