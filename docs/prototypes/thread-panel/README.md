@@ -27,7 +27,7 @@ Every design shows the same sample thread: a short question, a fix with a failed
 
 ## Decision
 
-A, with C's failed-then-passed link, built as the Thread tab's Summary view, later Focus too (`ThreadTurn.svelte`; help in `docs/help/thread-tab.md`, "Turns in Summary and Focus"). Detailed is unchanged.
+A, with C's failed-then-passed link, built as the Thread tab's Summary view (`TurnCard.svelte`; help in `docs/help/thread-tab.md`, "Turns in Summary"). Detailed and Focus are unchanged.
 
 ## My take (before the decision)
 
@@ -35,7 +35,7 @@ A is the strongest base: it fixes turn boundaries and scanning at once, and need
 
 ## Open questions
 
-- ~~Should one of these replace Summary?~~ Decided: A replaces Summary; Detailed stays. Focus later got turns too.
+- ~~Should one of these replace Summary?~~ Decided: A replaces Summary; Detailed and Focus stay.
 - ~~How far back should turns fold?~~ Decided: turns before the last two fold.
 - Does the work strip belong in the sidebar's thread rows too, as a glance at what each agent did?
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
@@ -49,29 +49,17 @@ afterEach(() => cleanup());
 
 /** jsdom has no layout. Lays the chat out with each row (a message, or a
  *  fold of notes) drawn `rowHeight` tall, one under another, in a scroller
- *  500px tall, and returns it. A turn (Summary, Focus) is as tall as the rows
- *  in it: its messages, and a fold of notes while closed. With no scroll
- *  anchoring, as Chromium at the very top. */
+ *  500px tall, and returns it. With no scroll anchoring, as Chromium at the
+ *  very top. */
 function layOut(container: HTMLElement, rowHeight = 100): HTMLElement {
   const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
-  const inTurn = (turn: Element) => [...turn.querySelectorAll<HTMLElement>('[data-msg-id], details[data-notes]')].filter((node) =>
-    node.matches('details') ? !(node as HTMLDetailsElement).open : !node.parentElement?.closest('details[data-notes]:not([open]), [data-msg-id]'));
-  const rows = () => [...el.children].flatMap((child) => {
-    if (!(child instanceof HTMLElement)) return [];
-    if (child.dataset.turnRow !== undefined) return inTurn(child);
-    return child.matches('[data-msg-id], details[data-notes]') ? [child] : [];
-  });
+  const rows = () => [...el.querySelectorAll<HTMLElement>(':scope > [data-msg-id], :scope > details[data-notes]')];
   Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => rows().length * rowHeight });
   Object.defineProperty(el, 'clientHeight', { configurable: true, value: 500 });
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-    const all = rows();
-    let i = this === el ? -1 : all.indexOf(this as HTMLElement);
-    let span = 1;
-    // A turn: from its first row to its last.
-    const held = i < 0 && this !== el ? all.map((r, k) => (this.contains(r) ? k : -1)).filter((k) => k >= 0) : [];
-    if (held.length) { i = held[0]; span = held.length; }
+    const i = this === el ? -1 : rows().indexOf(this as HTMLElement);
     const top = i < 0 ? 0 : i * rowHeight - el.scrollTop;
-    const height = this === el ? 500 : rowHeight * span;
+    const height = this === el ? 500 : rowHeight;
     return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) };
   });
   return el;
@@ -1733,163 +1721,6 @@ describe('OutputPanel: an edit in the thread', () => {
   });
 });
 
-describe('OutputPanel: turns in Focus', () => {
-  const prompt = (id: string, text = `prompt ${id}`): ChatMessage => ({ kind: 'user', id, text, uuid: `uu-${id}` });
-  const text = (id: string, t = `text ${id}`): ChatMessage => ({ kind: 'text', id, text: t, uuid: `ua-${id}` });
-  const read = (id: string): ChatMessage => ({ kind: 'tool_call', id, toolName: 'Read', toolInput: { file_path: `${id}.ts` }, toolUseId: `tu-${id}`, uuid: '', pending: false, result: 'x' });
-  const done = (id: string, extra: object = {}): ChatMessage => ({ kind: 'result', id, subtype: 'success', isError: false, durationMs: 41_000, totalCostUsd: 0.05, ...extra });
-
-  beforeEach(() => {
-    store.activeSessionId = SID;
-    messageStore.setViewMode(SID, 'focus');
-  });
-  afterEach(() => {
-    messageStore.viewModeBySession = {};
-    messageStore.pendingJumpBySession = {};
-    messageStore.activeTabBySession = {};
-    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
-
-  it('draws a turn as its prompt, its notes in one line and its answer: no summary line, steps or cost', async () => {
-    messageStore.messagesBySession = { [SID]: [prompt('u1'), text('n1'), read('r1'), text('n2'), read('r2'), text('ans', 'Fixed it'), done('d1')] };
-    const { container } = render(OutputPanel, { sessionId: SID });
-    await tick();
-
-    const turn = container.querySelector('[data-turn="u1"]') as HTMLElement;
-    expect(turn.querySelector('[data-msg-id="u1"]')).not.toBeNull();
-    const fold = turn.querySelector<HTMLDetailsElement>('details[data-notes]')!;
-    expect(fold.open).toBe(false);
-    expect(fold.querySelector('summary')).toHaveTextContent('2 notes while working');
-    expect(turn.querySelector('[data-msg-id="ans"]')!.closest('details')).toBeNull();
-    expect(turn.querySelector('[data-msg-id="r1"]')).toBeNull();
-    expect(turn).not.toHaveTextContent('Worked');
-    expect(turn).not.toHaveTextContent('$0.05');
-    expect(within(turn).queryByRole('button', { name: /steps/ })).toBeNull();
-  });
-
-  it('folds turns before the last two to one line, without files, time or cost, and green when it went fine', async () => {
-    messageStore.messagesBySession = {
-      [SID]: [prompt('u1', 'first'), text('a1'), done('d1'), prompt('u2'), text('a2'), done('d2'), prompt('u3'), text('a3'), done('d3')],
-    };
-    const { container } = render(OutputPanel, { sessionId: SID });
-    await tick();
-
-    const first = container.querySelector('[data-turn="u1"]') as HTMLElement;
-    const line = within(first).getByRole('button', { name: /first/ });
-    expect(line).not.toHaveTextContent('41s');
-    expect(line).not.toHaveTextContent('$0.05');
-    expect(line.querySelector('.bg-status-unread')).not.toBeNull();
-    expect(container.querySelector('[data-msg-id="a3"]')).not.toBeNull();
-  });
-
-  it('says how a running turn is going, with its newest note in view and the rest in the fold', async () => {
-    // The clock stands still, so the timer reads the same however long the render takes.
-    vi.useFakeTimers({ toFake: ['Date'] });
-    messageStore.messagesBySession = { [SID]: [{ ...prompt('u1'), sentAt: Date.now() - 64_000 } as ChatMessage, text('n1'), read('r1'), text('n2', 'Now the tests'), read('r2')] };
-    messageStore.setIsRunning(SID, true);
-    messageStore.activityBySession = { [SID]: { activity: 'tool_starting', toolName: 'Bash', toolSummary: 'npm test' } };
-    const { container } = render(OutputPanel, { sessionId: SID });
-    await tick();
-
-    const turn = container.querySelector('[data-turn="u1"]') as HTMLElement;
-    expect(turn).toHaveTextContent('Working · 1m 4s');
-    expect(turn).toHaveTextContent('Running Bash npm test');
-    // No counts: Focus draws no tool calls.
-    expect(turn.querySelector('svg rect')).toBeNull();
-    // The newest note in its slot; the one before it in the fold.
-    expect(turn.querySelector('[data-msg-id="n2"]')!.closest('details')).toBeNull();
-    expect(turn.querySelector('[data-msg-id="n1"]')!.closest('details[data-notes]')).not.toBeNull();
-  });
-
-  it('keeps what the agent wrote before asking you something above the question, not in the fold', async () => {
-    const ask: ChatMessage = { kind: 'permission', id: 'p1', requestId: 'rq', toolName: 'Bash', toolInput: { command: 'npm run migrate' }, toolUseId: 'tu-p', resolved: false };
-    messageStore.messagesBySession = { [SID]: [prompt('u1'), text('n1'), read('r1'), text('why', 'This needs the migration first'), ask] };
-    messageStore.setIsRunning(SID, true);
-    const { container } = render(OutputPanel, { sessionId: SID });
-    await tick();
-
-    const turn = container.querySelector('[data-turn="u1"]') as HTMLElement;
-    expect(turn).toHaveTextContent('Waiting for you');
-    const why = turn.querySelectorAll('[data-msg-id="why"]');
-    expect(why).toHaveLength(1);
-    expect(why[0].closest('details')).toBeNull();
-    const asked = turn.querySelector('[data-msg-id="p1"]')!;
-    expect(why[0].compareDocumentPosition(asked) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(turn.querySelector('[data-msg-id="n1"]')!.closest('details[data-notes]')).not.toBeNull();
-  });
-
-  it('puts the newest note in the fold while a reply is written in its place', async () => {
-    messageStore.messagesBySession = { [SID]: [prompt('u1'), text('n1'), read('r1'), text('n2'), read('r2')] };
-    messageStore.setIsRunning(SID, true);
-    messageStore.streamingText = { [SID]: 'Half a reply' };
-    const { container } = render(OutputPanel, { sessionId: SID });
-    await tick();
-
-    const turn = container.querySelector('[data-turn="u1"]') as HTMLElement;
-    const fold = turn.querySelector<HTMLDetailsElement>('details[data-notes]')!;
-    expect(fold.querySelector('summary')).toHaveTextContent('2 notes while working');
-    expect(fold.querySelector('[data-msg-id="n2"]')).not.toBeNull();
-  });
-
-  it("goes to a turn's answer when a jump lands on how it ended, and leaves Summary's steps as they were", async () => {
-    Element.prototype.scrollIntoView = vi.fn();
-    messageStore.messagesBySession = {
-      [SID]: [prompt('u1'), text('n1'), read('r1'), text('a1'), done('d1'), prompt('u2'), text('a2'), done('d2'), prompt('u3'), text('a3'), done('d3')],
-    };
-    vi.spyOn(messageStore, 'loadOlderUntil').mockResolvedValue();
-    const find = vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('d1');
-    const { container } = render(OutputPanel, { sessionId: SID });
-    await tick();
-
-    messageStore.requestJump(SID, { eventIndex: 4, uuid: null, bookmarkId: 'A' });
-    await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
-    expect(messageStore.getViewMode(SID)).toBe('focus');
-    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts[0]).toBe(container.querySelector('[data-msg-id="a1"]'));
-
-    // A note: its fold opens where the jump lands; the turn's steps in Summary stay folded.
-    find.mockResolvedValue('n1');
-    messageStore.requestJump(SID, { eventIndex: 1, uuid: null, bookmarkId: 'B' });
-    await vi.waitFor(() => expect(container.querySelector<HTMLDetailsElement>('[data-turn="u1"] details[data-notes]')?.open).toBe(true));
-    messageStore.setViewMode(SID, 'summary');
-    await tick();
-    const first = container.querySelector('[data-turn="u1"]') as HTMLElement;
-    expect(within(first).getByRole('button', { name: /Worked/ })).toHaveAttribute('aria-expanded', 'false');
-  });
-
-  it('leaves out a turn drawn from just how it ended', async () => {
-    // More than a batch: the newest ten draw first, starting at d0.
-    messageStore.messagesBySession = {
-      [SID]: [prompt('u0'), text('a0'), done('d0'), prompt('u1'), text('a1'), done('d1'), prompt('u2'), text('a2'), done('d2'), prompt('u3'), text('a3'), done('d3')],
-    };
-    const { container } = render(OutputPanel, { sessionId: SID });
-    await tick();
-
-    expect(container.querySelector('[data-turn="u1"]')).not.toBeNull();
-    expect(container.querySelector('[data-turn^="continued:"]')).toBeNull();
-  });
-
-  it("draws what came while hidden in its own turn while the rest joins, not in the turn before", async () => {
-    const answers = Array.from({ length: 12 }, (_, i) => text(`t${i}`));
-    messageStore.messagesBySession = { [SID]: [prompt('u1'), text('a1'), done('d1')] };
-    const { container } = render(OutputPanel, { sessionId: SID });
-    await vi.waitFor(() => expect(container.querySelector('[data-msg-id="a1"]')).not.toBeNull());
-    store.activeSessionId = 'another';
-    await tick();
-    messageStore.messagesBySession = { [SID]: [prompt('u1'), text('a1'), done('d1'), prompt('u2'), text('a2'), done('d2'), prompt('u3'), ...answers] };
-    await tick();
-
-    store.activeSessionId = SID;
-    await tick();
-
-    // The newest ten draw first, without the turn they're in.
-    expect(container.querySelector('[data-msg-id="t11"]')).not.toBeNull();
-    expect(container.querySelector('[data-turn="u1"] [data-msg-id="t11"]')).toBeNull();
-    await vi.waitFor(() => expect(container.querySelector('[data-turn="u3"] [data-msg-id="t11"]')).not.toBeNull());
-  });
-});
-
 describe('OutputPanel: turns in Summary', () => {
   const prompt = (id: string, text = `prompt ${id}`): ChatMessage => ({ kind: 'user', id, text, uuid: `uu-${id}` });
   const reply = (id: string): ChatMessage => ({ kind: 'text', id, text: `answer ${id}`, uuid: `ua-${id}` });
@@ -1934,9 +1765,6 @@ describe('OutputPanel: turns in Summary', () => {
   });
 
   it("keeps a running turn's steps folded and says what it waits on, with a timer", async () => {
-    // The clock stands still, so the timer reads the same however long the render takes.
-    vi.useFakeTimers({ toFake: ['Date'] });
-    onTestFinished(() => { vi.useRealTimers(); });
     messageStore.messagesBySession = {
       [SID]: [
         prompt('u1'), reply('a1'), done('r1'),
