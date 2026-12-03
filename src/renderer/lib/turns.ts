@@ -30,11 +30,11 @@ export function turnViewMessages(thread: ChatMessage[]): ChatMessage[] {
 }
 
 /**
- * The message Summary scrolls to for message `id` of `visible` (what it
- * draws: turnViewMessages). A turn that went fine doesn't draw its result
- * (its summary line says how it ended), so a jump to one goes to the turn's
- * answer: its last text, else its prompt. Anything else is drawn as it is,
- * and so is a result before the first prompt (a row).
+ * The message Summary and Focus scroll to for message `id` of `visible`
+ * (turnViewMessages: every message of each turn). Neither draws the result
+ * of a turn that went fine (Summary's summary line says how it ended), so a
+ * jump to one goes to the turn's answer: its last text, else its prompt.
+ * Anything else is left as it is, and so is a result before the first prompt.
  */
 export function drawnInTurn(visible: readonly ChatMessage[], id: string): string {
   const i = visible.findIndex((m) => m.id === id);

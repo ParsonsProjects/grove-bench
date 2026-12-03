@@ -52,9 +52,9 @@
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let activity = $derived(messageStore.getActivity(sessionId));
 
-  // View mode — Detailed shows everything; Summary hides thinking & most tool
-  // calls; Focus shows only assistant text, questions (with answers) and
-  // unanswered permissions.
+  // View mode — Detailed shows everything; Summary draws each turn with its
+  // steps folded behind a summary line; Focus shows only assistant text,
+  // questions (with answers) and unanswered permissions.
   // The toggle lives in the status bar; the default comes from settings.
   let viewMode = $derived(messageStore.getViewMode(sessionId));
   // Summary draws each turn as its prompt, a summary line and its answer
@@ -68,8 +68,9 @@
     return mode === 'summary' ? turnViewMessages(msgs) : filterVisibleMessages(msgs, mode);
   }
   let filteredMessages = $derived(visibleOf(thread, viewMode));
-  // Summary and Focus fold the agent's notes while working into one line per
-  // run. In Summary the edits and commands it keeps split the runs.
+  // Focus folds the agent's notes while working into one line per run, and
+  // so does Summary before the first prompt (rows). In a Summary turn they
+  // are steps, folded behind its summary line.
   const NO_NOTES = new Set<string>();
   let notes = $derived(viewMode === 'detailed' ? NO_NOTES : narrationIds(thread));
 
@@ -544,15 +545,16 @@
     // The target must be drawn to scroll to it, even mid-way through a load.
     drawAll();
 
+    // Summary and Focus don't draw the result of a turn that went fine (a
+    // search finds the answer in it too): go to the turn's answer, which
+    // both draw, rather than switch to Detailed for it.
+    if (viewMode !== 'detailed') id = drawnInTurn(turnViewMessages(thread), id);
     // The target may be hidden by the current view mode (thinking or a
     // filtered tool call). Reveal details so it can be scrolled to.
     if (viewMode !== 'detailed' && !filteredMessages.some((m) => m.id === id)) {
       messageStore.setViewMode(sessionId, 'detailed');
       await tick();
     }
-    // A turn that went fine doesn't draw its result (a search finds the
-    // answer in it too): go to the turn's answer.
-    if (turnView) id = drawnInTurn(filteredMessages, id);
     // If the target is older than the rendered window, expand to include it.
     if (hasOlderMessages && !messages.some((m) => m.id === id)) {
       const matchIdx = filteredMessages.findIndex((m) => m.id === id);

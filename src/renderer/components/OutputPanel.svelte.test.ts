@@ -49,13 +49,12 @@ afterEach(() => cleanup());
 
 /** jsdom has no layout. Lays the chat out with each row (a message, or a
  *  fold of notes) drawn `rowHeight` tall, one under another, in a scroller
- *  500px tall, and returns it. A turn (Summary, Focus) is as tall as the rows
- *  in it: its messages, and a fold of notes while closed. With no scroll
- *  anchoring, as Chromium at the very top. */
+ *  500px tall, and returns it. A Summary turn is as tall as the messages
+ *  drawn in it. With no scroll anchoring, as Chromium at the very top. */
 function layOut(container: HTMLElement, rowHeight = 100): HTMLElement {
   const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
-  const inTurn = (turn: Element) => [...turn.querySelectorAll<HTMLElement>('[data-msg-id], details[data-notes]')].filter((node) =>
-    node.matches('details') ? !(node as HTMLDetailsElement).open : !node.parentElement?.closest('details[data-notes]:not([open]), [data-msg-id]'));
+  const inTurn = (turn: Element) =>
+    [...turn.querySelectorAll<HTMLElement>('[data-msg-id]')].filter((node) => !node.parentElement?.closest('[data-msg-id]'));
   const rows = () => [...el.children].flatMap((child) => {
     if (!(child instanceof HTMLElement)) return [];
     if (child.dataset.turnRow !== undefined) return inTurn(child);
@@ -1778,7 +1777,7 @@ describe('OutputPanel: turns in Summary', () => {
     expect(first.querySelector('[data-msg-id="a1"]')).not.toBeNull();
   });
 
-  it("goes to a turn's answer when a jump lands on how it ended", async () => {
+  it("goes to a turn's answer when a jump lands on how it ended, in Summary and in Focus", async () => {
     Element.prototype.scrollIntoView = vi.fn();
     messageStore.messagesBySession = {
       [SID]: [prompt('u1'), reply('a1'), done('r1'), prompt('u2'), reply('a2'), done('r2'), prompt('u3'), reply('a3'), done('r3')],
@@ -1791,6 +1790,15 @@ describe('OutputPanel: turns in Summary', () => {
     messageStore.requestJump(SID, { eventIndex: 2, uuid: null, bookmarkId: 'A' });
     await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
     expect(messageStore.getViewMode(SID)).toBe('summary');
+    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts[0]).toBe(container.querySelector('[data-msg-id="a1"]'));
+
+    // Focus draws rows and hides that result too: the answer, still in Focus.
+    messageStore.setViewMode(SID, 'focus');
+    await tick();
+    vi.mocked(Element.prototype.scrollIntoView).mockClear();
+    messageStore.requestJump(SID, { eventIndex: 2, uuid: null, bookmarkId: 'B' });
+    await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+    expect(messageStore.getViewMode(SID)).toBe('focus');
     expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts[0]).toBe(container.querySelector('[data-msg-id="a1"]'));
   });
 
@@ -1992,10 +2000,14 @@ describe('OutputPanel: turns in Summary', () => {
     vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('b1');
     const { container } = render(OutputPanel, { sessionId: SID });
     await tick();
+    const first = container.querySelector('[data-turn="u1"]') as HTMLElement;
+    await fireEvent.click(within(first).getByRole('button', { name: 'Fold this turn' }));
+    expect(first.querySelector('[data-msg-id="a1"]')).toBeNull();
     expect(container.querySelector('[data-msg-id="b1"]')).toBeNull();
 
     messageStore.requestJump(SID, { eventIndex: 3, uuid: null, bookmarkId: 'B' });
     await vi.waitFor(() => expect(container.querySelector('[data-msg-id="b1"]')).not.toBeNull());
+    expect(first.querySelector('[data-msg-id="a1"]')).not.toBeNull();
     // Still Summary: nothing had to switch views to find it.
     expect(messageStore.getViewMode(SID)).toBe('summary');
     await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
