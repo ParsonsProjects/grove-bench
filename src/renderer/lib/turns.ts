@@ -1,8 +1,8 @@
 /**
- * The Summary and Focus views' turns (ThreadTurn): a thread split into each
- * prompt and what followed it, and what a turn's work comes to (its steps,
- * the files it changed, its commands and the ones that passed on a retry).
- * Detailed draws the thread as rows instead (message-view.ts).
+ * The Summary view's turns (ThreadTurn): a thread split into each prompt and
+ * what followed it, and what a turn's work comes to (its steps, the files it
+ * changed, its commands and the ones that passed on a retry). Detailed and
+ * Focus draw the thread as rows instead (message-view.ts).
  */
 import { diffArrays } from 'diff';
 import type { ChatMessage } from '../stores/messages.svelte.js';
@@ -30,23 +30,11 @@ export function turnViewMessages(thread: ChatMessage[]): ChatMessage[] {
 }
 
 /**
- * What Focus draws of a thread as turns: what Focus shows, plus each turn's
- * result, which Focus hides when the turn went fine. The turn needs it to
- * know it ended well (turnStatus); ThreadTurn still draws only one that
- * ended with errors.
- */
-export function focusTurnMessages(thread: ChatMessage[]): ChatMessage[] {
-  const first = thread.findIndex(isPrompt);
-  return thread.filter((m, i) => isMessageVisible(m, 'focus') || (m.kind === 'result' && first >= 0 && i > first));
-}
-
-/**
- * The message a turn view scrolls to for message `id` of `visible` (what it
- * draws: turnViewMessages or focusTurnMessages). A turn that went fine
- * doesn't draw its result (its summary line says how it ended, or in Focus
- * nothing does), so a jump to one goes to the turn's answer: its last text,
- * else its prompt. Anything else is drawn as it is, and so is a result
- * before the first prompt (a row).
+ * The message Summary and Focus scroll to for message `id` of `visible`
+ * (turnViewMessages: every message of each turn). Neither draws the result
+ * of a turn that went fine (Summary's summary line says how it ended), so a
+ * jump to one goes to the turn's answer: its last text, else its prompt.
+ * Anything else is left as it is, and so is a result before the first prompt.
  */
 export function drawnInTurn(visible: readonly ChatMessage[], id: string): string {
   const i = visible.findIndex((m) => m.id === id);
@@ -350,12 +338,4 @@ export function formatTurnTime(ms: number): string {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-/**
- * Which turns start folded to one line: finished ones before the last two.
- * A turn still running, or waiting for you, never does.
- */
-export function foldsByDefault(index: number, count: number, status: TurnStatus): boolean {
-  return index < count - 2 && status !== 'working' && status !== 'attention';
 }

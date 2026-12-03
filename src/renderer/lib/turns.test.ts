@@ -1,8 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   drawnInTurn,
-  foldsByDefault,
-  focusTurnMessages,
   formatTurnTime,
   groupTurns,
   isWorkStep,
@@ -34,13 +32,6 @@ describe('turnViewMessages', () => {
   it('leaves out a tool call that waits on a permission, as every view does', () => {
     const thread = [user('u1'), tool('b1', 'Bash', { command: 'ls' }, { awaitingPermission: true })];
     expect(turnViewMessages(thread).map((m) => m.id)).toEqual(['u1']);
-  });
-});
-
-describe('focusTurnMessages', () => {
-  it("keeps what Focus shows, and each turn's result", () => {
-    const thread = [result('r0'), user('u1'), thinking('t1'), tool('x1', 'Read', { file_path: 'a' }), text('a'), result('r1')];
-    expect(focusTurnMessages(thread).map((m) => m.id)).toEqual(['u1', 'a', 'r1']);
   });
 });
 
@@ -224,14 +215,5 @@ describe('formatTurnTime', () => {
     expect(formatTurnTime(41_400)).toBe('41s');
     expect(formatTurnTime(192_000)).toBe('3m 12s');
     expect(formatTurnTime(3_900_000)).toBe('1h 5m');
-  });
-});
-
-describe('foldsByDefault', () => {
-  it('folds finished turns before the last two, never a live one', () => {
-    expect([0, 1, 2, 3].map((i) => foldsByDefault(i, 4, 'done'))).toEqual([true, true, false, false]);
-    expect(foldsByDefault(0, 4, 'working')).toBe(false);
-    expect(foldsByDefault(0, 4, 'attention')).toBe(false);
-    expect(foldsByDefault(0, 4, 'error')).toBe(true);
   });
 });

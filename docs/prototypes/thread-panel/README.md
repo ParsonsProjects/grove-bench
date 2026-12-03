@@ -27,7 +27,7 @@ Every design shows the same sample thread: a short question, a fix with a failed
 
 ## Decision
 
-A, with C's failed-then-passed link, built as the Thread tab's Summary view, later Focus too (`ThreadTurn.svelte`; help in `docs/help/thread-tab.md`, "Turns in Summary and Focus"). Detailed is unchanged.
+A, with C's failed-then-passed link, built as the Thread tab's Summary view (`ThreadTurn.svelte`; help in `docs/help/thread-tab.md`, "Turns in Summary"). Detailed is unchanged. Focus had turns for a while and went back to rows: it took more clicks to follow a thread.
 
 ## My take (before the decision)
 
@@ -35,8 +35,8 @@ A is the strongest base: it fixes turn boundaries and scanning at once, and need
 
 ## Open questions
 
-- ~~Should one of these replace Summary?~~ Decided: A replaces Summary; Detailed stays. Focus later got turns too.
-- ~~How far back should turns fold?~~ Decided: turns before the last two fold.
+- ~~Should one of these replace Summary?~~ Decided: A replaces Summary; Detailed stays. Focus got turns too, then went back to rows.
+- ~~How far back should turns fold?~~ Decided: turns before the last two fold. Later changed: no turn folds by itself, as finding older work took too many clicks; the fold button folds one.
 - Does the work strip belong in the sidebar's thread rows too, as a glance at what each agent did?
 
 ## Round 2: after looking at Claude and Grok
