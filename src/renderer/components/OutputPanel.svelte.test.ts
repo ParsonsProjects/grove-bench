@@ -1851,6 +1851,48 @@ describe('OutputPanel: turns in Summary', () => {
     expect(live.querySelector('[data-msg-id="b1"]')).not.toBeNull();
   });
 
+  it('leaves the steps the reader opened while a turn ran open once it ends', async () => {
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), bash('b1', 'ls')] };
+    messageStore.setIsRunning(SID, true);
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    const turn = container.querySelector('[data-turn="u1"]') as HTMLElement;
+    await fireEvent.click(within(turn).getByRole('button', { name: /Working/ }));
+    expect(turn.querySelector('[data-msg-id="b1"]')).not.toBeNull();
+
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), bash('b1', 'ls'), reply('a1'), done('r1')] };
+    messageStore.setIsRunning(SID, false);
+    await tick();
+    expect(within(turn).getByRole('button', { name: /Worked/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(turn.querySelector('[data-msg-id="b1"]')).not.toBeNull();
+  });
+
+  it('keeps the steps the reader opened in a turn drawn without its prompt once older messages join it', async () => {
+    // Older batches wait until the test lets them draw.
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => frames.push(cb));
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    const steps = Array.from({ length: 15 }, (_, i) => bash(`b${i}`, `step ${i}`));
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), ...steps, reply('a1'), done('r1')] };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+
+    // The newest ten draw first: the turn, without its prompt.
+    expect(container.querySelector('[data-msg-id="u1"]')).toBeNull();
+    const part = container.querySelector('[data-turn^="continued:"]') as HTMLElement;
+    await fireEvent.click(within(part).getByRole('button', { name: /Worked/ }));
+    expect(container.querySelector('[data-msg-id="b14"]')).not.toBeNull();
+
+    await vi.waitFor(async () => {
+      for (const frame of frames.splice(0)) frame(performance.now());
+      await tick();
+      expect(container.querySelector('[data-msg-id="u1"]')).not.toBeNull();
+    });
+    const whole = container.querySelector('[data-turn="u1"]') as HTMLElement;
+    expect(within(whole).getByRole('button', { name: /Worked/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(whole.querySelector('[data-msg-id="b0"]')).not.toBeNull();
+  });
+
   it('says what a running turn is doing under its summary line', async () => {
     messageStore.messagesBySession = { [SID]: [prompt('u1'), bash('b1', 'ls')] };
     messageStore.setIsRunning(SID, true);

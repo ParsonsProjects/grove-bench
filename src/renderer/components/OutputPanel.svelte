@@ -20,7 +20,7 @@
   import { arrivalScene } from '../stores/arrivalScene.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { filterVisibleMessages, foldNarration, hasAgentReply, narrationIds, threadMessages, type MessageViewMode, type ThreadRow } from '$lib/message-view.js';
-  import { drawnInTurn, groupTurns, isPrompt, isWorkStep, turnStatus, turnViewMessages, type TurnStatus } from '$lib/turns.js';
+  import { drawnInTurn, groupTurns, isPrompt, isWorkStep, turnStatus, turnViewMessages, type Turn, type TurnStatus } from '$lib/turns.js';
   import { coveredByPlan } from '$lib/plan-cost.svelte.js';
   import { usageStore } from '../stores/usage.svelte.js';
   import { dayDividers, dayStart } from '$lib/message-dates.js';
@@ -258,23 +258,40 @@
     return last?.kind === 'turn' && (isRunning || !!streamingText) ? last.turn.id : null;
   });
   /** Turns the reader folded or opened, and turns whose steps they showed
-   *  or hid, by turn id. Others start open, with their steps folded; a
-   *  running one says what it's doing instead. */
+   *  or hid, by their prompt's id (readerKey). Others start open, with their
+   *  steps folded; a running one says what it's doing instead. */
   let foldedByReader = $state<Record<string, boolean>>({});
   let stepsByReader = $state<Record<string, boolean>>({});
   /** Running turns the reader asked to see every step of, not the last few. */
   let allStepsByReader = $state<Record<string, boolean>>({});
+  /** What the reader's choices for a turn are kept under: its prompt's id,
+   *  drawn or not. A turn drawn without its prompt is `continued:` and its
+   *  first message (groupTurns), and that changes as older messages join
+   *  above it, then becomes the prompt's id once the prompt draws, so it
+   *  can't hold them: the steps the reader opened would fold again. */
+  function readerKey(turn: Turn): string {
+    if (turn.prompt) return turn.prompt.id;
+    const first = turn.msgs[0];
+    for (let i = first ? filteredMessages.indexOf(first) - 1 : -1; i >= 0; i--) {
+      const msg = filteredMessages[i];
+      if (isPrompt(msg)) return msg.id;
+    }
+    return turn.id;
+  }
   let turnState = $derived.by(() => {
     const turns = groups.flatMap((g) => (g.kind === 'turn' ? [g.turn] : []));
-    const state = new Map<string, { status: TurnStatus; folded: boolean; workOpen: boolean }>();
+    const state = new Map<string, { key: string; status: TurnStatus; folded: boolean; workOpen: boolean; allSteps: boolean }>();
     for (const turn of turns) {
       const live = turn.id === liveTurnId;
       const status = turnStatus(turn, live);
       const running = status === 'working' || status === 'attention';
+      const key = readerKey(turn);
       state.set(turn.id, {
+        key,
         status,
-        folded: !running && (foldedByReader[turn.id] ?? false),
-        workOpen: stepsByReader[turn.id] ?? false,
+        folded: !running && (foldedByReader[key] ?? false),
+        workOpen: stepsByReader[key] ?? false,
+        allSteps: allStepsByReader[key] ?? false,
       });
     }
     return state;
@@ -297,11 +314,12 @@
       if (g.kind !== 'turn') continue;
       const msg = g.turn.prompt?.id === id ? g.turn.prompt : g.turn.msgs.find((m) => m.id === id);
       if (!msg) continue;
-      foldedByReader[g.turn.id] = false;
-      const status = turnState.get(g.turn.id)?.status;
-      if (isWorkStep(msg, notes, status === 'working' || status === 'attention')) {
-        stepsByReader[g.turn.id] = true;
-        allStepsByReader[g.turn.id] = true;
+      const at = turnState.get(g.turn.id);
+      if (!at) return;
+      foldedByReader[at.key] = false;
+      if (isWorkStep(msg, notes, at.status === 'working' || at.status === 'attention')) {
+        stepsByReader[at.key] = true;
+        allStepsByReader[at.key] = true;
       }
       return;
     }
@@ -991,11 +1009,11 @@
               status={at.status}
               {notes}
               folded={at.folded}
-              onfold={(folded: boolean) => { foldedByReader[turn.id] = folded; }}
+              onfold={(folded: boolean) => { foldedByReader[at.key] = folded; }}
               workOpen={at.workOpen}
-              onwork={(open: boolean) => { stepsByReader[turn.id] = open; }}
-              allSteps={allStepsByReader[turn.id] ?? false}
-              onallsteps={() => { allStepsByReader[turn.id] = true; }}
+              onwork={(open: boolean) => { stepsByReader[at.key] = open; }}
+              allSteps={at.allSteps}
+              onallsteps={() => { allStepsByReader[at.key] = true; }}
               {showCost}
               visible={paneShown}
               streaming={!!streamingText}
