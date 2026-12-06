@@ -1,8 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import {
-  DEFAULT_EMULATION, EVAL_TIMEOUT_MS, describeEmulation, emulationAction, emulationCommands, evaluateInPage, isDefaultEmulation,
-  type DevToolsSend,
-} from './preview-devtools.js';
+import { EVAL_TIMEOUT_MS, emulationCommands, evaluateInPage, type DevToolsSend } from './preview-devtools.js';
+import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
 
 describe('emulationCommands', () => {
   it('sends the real settings back for the defaults', () => {
@@ -26,28 +24,6 @@ describe('emulationCommands', () => {
     const [media, , cpu] = emulationCommands({ colorScheme: 'dark', reducedMotion: true, network: 'none', cpuSlowdown: 4 });
     expect(media.params).toEqual({ features: [{ name: 'prefers-color-scheme', value: 'dark' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
     expect(cpu.params).toEqual({ rate: 4 });
-  });
-});
-
-describe('describing the settings', () => {
-  it('reads them back', () => {
-    expect(isDefaultEmulation({ ...DEFAULT_EMULATION })).toBe(true);
-    expect(isDefaultEmulation({ ...DEFAULT_EMULATION, cpuSlowdown: 2 })).toBe(false);
-    expect(describeEmulation({ colorScheme: 'dark', reducedMotion: true, network: 'slow-4g', cpuSlowdown: 4 })).toBe([
-      'Colour scheme: dark',
-      'Reduced motion: on',
-      'Network: Slow 4G (1.6 Mbps down, 750 kbps up, 150 ms round trip)',
-      'CPU: 4× slower',
-    ].join('\n'));
-    expect(describeEmulation(DEFAULT_EMULATION)).toContain('Colour scheme: Grove Bench\'s theme');
-  });
-
-  it('names what changed for the Preview tab', () => {
-    expect(emulationAction({ colorScheme: 'dark', network: 'slow-4g' })).toBe('Switched to dark mode, Slow 4G');
-    expect(emulationAction({ colorScheme: 'default', reducedMotion: false, network: 'none', cpuSlowdown: 1 }))
-      .toBe('Switched to the app\'s colour scheme, normal motion, normal network, normal CPU');
-    expect(emulationAction({ network: 'offline', cpuSlowdown: 6 })).toBe('Switched to offline, 6× slower CPU');
-    expect(emulationAction({})).toBe('Checked the device settings');
   });
 });
 

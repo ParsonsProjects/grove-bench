@@ -34,10 +34,10 @@ import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
 import { keyPressEvents, parseKeyPress, previewKeyAction } from './preview-keys.js';
 import { focusedScript, locateScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
 import { PreviewNetwork, contentLength, decodeBody, formatRequest, formatRequestList, isTextMime, type BodyResult, type NetworkRequest } from './preview-network.js';
+import { emulationCommands, evaluateInPage, type DevToolsSend } from './preview-devtools.js';
 import {
-  CPU_SLOWDOWN_MAX, DEFAULT_EMULATION, describeEmulation, emulationAction, emulationCommands, evaluateInPage, isDefaultEmulation,
-  type DevToolsSend, type PreviewEmulation,
-} from './preview-devtools.js';
+  CPU_SLOWDOWN_MAX, DEFAULT_EMULATION, describeEmulation, emulationAction, isDefaultEmulation, type PreviewEmulation,
+} from '../shared/preview-emulation.js';
 import type { PreviewOperations, PreviewScreenshot, PreviewTarget } from './adapters/types.js';
 import { logger } from './logger.js';
 import { within } from './within.js';
@@ -1027,7 +1027,14 @@ export class PreviewManager {
     const next: PreviewEmulation = { ...page.emulation, ...given };
     for (const { method, params } of emulationCommands(next)) await wc.debugger.sendCommand(method, params);
     page.emulation = next;
-    if (Object.keys(given).length > 0) this.noteAction(sessionId, emulationAction(given));
+    // The bar under the agent's page shows the settings that differ.
+    const entry = this.entries.get(sessionId);
+    if (entry) {
+      this.updateState(entry, 'agent', {
+        emulation: isDefaultEmulation(next) ? null : { ...next },
+        ...(Object.keys(given).length > 0 ? { lastAction: { text: emulationAction(given), at: Date.now() } } : {}),
+      });
+    }
     await this.settle(wc);
     const reload = given.network && given.network !== 'none'
       ? 'The network setting applies to new requests: reload the page (preview_open with no url) to load it that way.'

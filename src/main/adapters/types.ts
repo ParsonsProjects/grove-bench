@@ -8,7 +8,7 @@ import type { ToolView } from '../../shared/tool-view.js';
 import type { SkillDirs } from '../skills.js';
 import type { MemorySearchOptions, MemorySearchResult } from '../memory-search.js';
 import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
-import type { PreviewEmulation } from '../preview-devtools.js';
+import type { PreviewEmulation } from '../../shared/preview-emulation.js';
 import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
 
 // ─── Capability Flags ───

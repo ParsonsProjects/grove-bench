@@ -5,6 +5,7 @@ import type { ThreadItems } from './thread-items.js';
 import type { ScheduleOutcome, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
 import type { CiLogTail } from './ci-log.js';
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.js';
+import type { PreviewEmulation } from './preview-emulation.js';
 
 // ─── Worktree ───
 
@@ -1650,6 +1651,9 @@ export interface PreviewPageState {
   lastAction?: { text: string; at: number } | null;
   /** The agent's page only: viewport size in CSS pixels. */
   size?: { width: number; height: number };
+  /** The agent's page only: the device settings preview_emulate changed.
+   *  Absent or null while the page runs as normal. */
+  emulation?: PreviewEmulation | null;
 }
 
 export type PreviewCommand = 'back' | 'forward' | 'reload' | 'hardReload' | 'stop' | 'devtools';

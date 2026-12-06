@@ -82,6 +82,54 @@ describe('PreviewManager.closeAgentPage', () => {
   });
 });
 
+describe('PreviewManager: the agent\'s device settings', () => {
+  type Emulate = (sessionId: string, changes: object) => Promise<string>;
+  type Internals = { entries: Map<string, unknown>; window: unknown; agentEmulate: Emulate };
+
+  function setUp() {
+    const m = new PreviewManager();
+    const internals = m as unknown as Internals;
+    const send = vi.fn();
+    internals.window = { isDestroyed: () => false, webContents: { send } };
+    const sendCommand = vi.fn(async () => ({}));
+    const wc = {
+      isDestroyed: () => false,
+      isLoading: () => false,
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+      debugger: { isAttached: () => true, sendCommand },
+    };
+    const agent = {
+      win: { isDestroyed: () => false, webContents: wc },
+      state: { url: 'http://localhost:5173/', title: '', loading: false, canGoBack: false, canGoForward: false, error: null, crashed: false, lastAction: null },
+      emulation: { colorScheme: 'default', reducedMotion: false, network: 'none', cpuSlowdown: 1 },
+      ensureDebugger: vi.fn(),
+    };
+    internals.entries.set('s1', { sessionId: 's1', worktreePath: path.join(os.tmpdir(), 'wt'), agent, user: null });
+    return { emulate: internals.agentEmulate.bind(m), send, sendCommand };
+  }
+
+  const lastState = (send: ReturnType<typeof vi.fn>) => send.mock.calls.filter((c) => c[2] === 'agent').at(-1)?.[3];
+
+  it('tells the Preview tab which settings differ, and clears them when they\'re back to normal', async () => {
+    vi.useFakeTimers();
+    const { emulate, send, sendCommand } = setUp();
+
+    const dark = emulate('s1', { colorScheme: 'dark', cpuSlowdown: 4 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(dark).resolves.toContain('CPU: 4× slower');
+    expect(sendCommand).toHaveBeenCalledWith('Emulation.setCPUThrottlingRate', { rate: 4 });
+    expect(lastState(send)).toMatchObject({
+      emulation: { colorScheme: 'dark', reducedMotion: false, network: 'none', cpuSlowdown: 4 },
+      lastAction: { text: 'Switched to dark mode, 4× slower CPU' },
+    });
+
+    const back = emulate('s1', { colorScheme: 'default', cpuSlowdown: 1 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await back;
+    expect(lastState(send)).toMatchObject({ emulation: null });
+  });
+});
+
 describe('previewPartition', () => {
   it('gives each project one store kept on disk, whatever the path\'s case', () => {
     const a = previewPartition('C:/dev/App', true);

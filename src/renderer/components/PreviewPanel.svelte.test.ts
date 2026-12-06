@@ -108,6 +108,28 @@ describe('PreviewPanel', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: /Yours/ })).toHaveAttribute('aria-checked', 'true'));
   });
 
+  it("shows the device settings the agent changed under its page", () => {
+    previewStore.setMode('s1', 'agent');
+    previewStore.applyState('s1', 'agent', page({
+      url: 'http://localhost:5173/',
+      size: { width: 1280, height: 800 },
+      emulation: { colorScheme: 'dark', reducedMotion: false, network: 'slow-4g', cpuSlowdown: 4 },
+    }));
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    expect(screen.getByText('Dark')).toHaveAttribute('title', expect.stringContaining('prefers-color-scheme'));
+    expect(screen.getByText('Slow 4G')).toHaveAttribute('title', expect.stringContaining('1.6 Mbps down'));
+    expect(screen.getByText('CPU 4× slower')).toBeInTheDocument();
+    expect(screen.queryByText('Reduced motion')).not.toBeInTheDocument();
+  });
+
+  it("shows no settings for a page running as normal", () => {
+    previewStore.setMode('s1', 'agent');
+    previewStore.applyState('s1', 'agent', page({ url: 'http://localhost:5173/', size: { width: 1280, height: 800 }, emulation: null }));
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    expect(screen.getByText('1280×800')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="badge"]')).toBeNull();
+  });
+
   it("explains the agent's empty page and lets you open a seen URL for it", async () => {
     previewStore.setMode('s1', 'agent');
     previewStore.noteText('s1', 'http://localhost:3000/');

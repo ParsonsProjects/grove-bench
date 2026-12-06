@@ -47,7 +47,7 @@ The agent can open a local page, take a screenshot, read the page's text, click,
 
 - See the page's network requests, with their headers and bodies, to check what your app sent to its API and what came back
 - Run JavaScript in the page, for example to read your app's state or an element's styles
-- Switch the page to dark or light mode or reduced motion, slow its network (Fast 4G, Slow 4G, 3G, as in Chrome's developer tools) or take it offline, and slow its CPU. These stay until the agent changes them or the page closes, and only affect the agent's page
+- Switch the page to dark or light mode or reduced motion, slow its network (Fast 4G, Slow 4G, 3G, as in Chrome's developer tools) or take it offline, and slow its CPU. These stay until the agent changes them or the page closes, and only affect the agent's page. The bar under the agent's page shows any that are on, for example **Dark** or **Slow 4G**, so a dark or slow page doesn't look like a bug. Hover over one to see what it does
 
 Ask for it in plain words, for example "start the dev server and check the signup form in the preview", or "check the settings page in dark mode on a slow connection".
 

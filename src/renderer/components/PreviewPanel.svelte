@@ -19,7 +19,9 @@
   import { loadErrorHint } from '$lib/preview-text.js';
   import { ipcErrorText } from '$lib/mcp-errors.js';
   import { formatAge } from '../../shared/format-age.js';
+  import { emulationBadges } from '../../shared/preview-emulation.js';
   import type { PreviewBounds } from '../../shared/types.js';
+  import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
@@ -464,6 +466,10 @@
           <div class="flex items-center gap-2 px-3 py-1 border-t border-border text-caption text-muted-foreground shrink-0">
             <BotIcon class="w-3 h-3 shrink-0" />
             {#if agent.size}<span class="tabular-nums shrink-0">{agent.size.width}×{agent.size.height}</span>{/if}
+            <!-- Device settings the agent changed (preview_emulate), so a dark or slow page doesn't look like a bug. -->
+            {#each emulationBadges(agent.emulation) as badge (badge.text)}
+              <Badge tone="info" title={badge.title}>{badge.text}</Badge>
+            {/each}
             {#if agent.lastAction}
               <span class="truncate min-w-0">· {agent.lastAction.text}</span>
               {#key now}<span class="shrink-0">{formatAge(agent.lastAction.at)}</span>{/key}

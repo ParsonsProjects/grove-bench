@@ -1,32 +1,17 @@
 /**
  * What two of the agent's browser tools send over the DevTools protocol:
  * preview_eval (run a script in the page and bring its value back) and
- * preview_emulate (colour scheme, reduced motion, network and CPU speed).
- * Separate from PreviewManager so they can be tested without Electron.
+ * preview_emulate (colour scheme, reduced motion, network and CPU speed;
+ * the settings themselves are in shared/preview-emulation.ts). Separate
+ * from PreviewManager so they can be tested without Electron.
  */
 import { plainValueFunction } from './preview-scripts.js';
+import type { NetworkPreset, PreviewEmulation } from '../shared/preview-emulation.js';
 
 /** Sends one DevTools protocol command (webContents.debugger.sendCommand). */
 export type DevToolsSend = (method: string, params?: object) => Promise<unknown>;
 
 // ─── preview_emulate ───
-
-export type ColorSchemeSetting = 'light' | 'dark' | 'default';
-export type NetworkPreset = 'none' | 'fast-4g' | 'slow-4g' | '3g' | 'offline';
-
-export interface PreviewEmulation {
-  /** prefers-color-scheme. 'default' follows Grove Bench's theme. */
-  colorScheme: ColorSchemeSetting;
-  /** prefers-reduced-motion: reduce. */
-  reducedMotion: boolean;
-  network: NetworkPreset;
-  /** How many times slower scripts run. 1 is normal speed. */
-  cpuSlowdown: number;
-}
-
-export const DEFAULT_EMULATION: Readonly<PreviewEmulation> = { colorScheme: 'default', reducedMotion: false, network: 'none', cpuSlowdown: 1 };
-
-export const CPU_SLOWDOWN_MAX = 20;
 
 interface NetworkConditions {
   offline: boolean;
@@ -42,12 +27,12 @@ interface NetworkConditions {
  * NetworkManager.ts in devtools-frontend). DevTools titles them "Fast 4G",
  * "Slow 4G" (called "Fast 3G" before May 2024) and "3G".
  */
-const NETWORK: Record<NetworkPreset, { conditions: NetworkConditions; name: string; label: string }> = {
-  'none': { conditions: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }, name: 'normal network', label: 'normal speed' },
-  'fast-4g': { conditions: { offline: false, latency: 60 * 2.75, downloadThroughput: 9 * 1000 * 1000 / 8 * 0.9, uploadThroughput: 1.5 * 1000 * 1000 / 8 * 0.9 }, name: 'Fast 4G', label: 'Fast 4G (9 Mbps down, 1.5 Mbps up, 60 ms round trip)' },
-  'slow-4g': { conditions: { offline: false, latency: 150 * 3.75, downloadThroughput: 1.6 * 1000 * 1000 / 8 * 0.9, uploadThroughput: 750 * 1000 / 8 * 0.9 }, name: 'Slow 4G', label: 'Slow 4G (1.6 Mbps down, 750 kbps up, 150 ms round trip)' },
-  '3g': { conditions: { offline: false, latency: 400 * 5, downloadThroughput: 500 * 1000 / 8 * 0.8, uploadThroughput: 500 * 1000 / 8 * 0.8 }, name: '3G', label: '3G (500 kbps each way, 400 ms round trip)' },
-  'offline': { conditions: { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 }, name: 'offline', label: 'offline' },
+const NETWORK_CONDITIONS: Record<NetworkPreset, NetworkConditions> = {
+  'none': { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+  'fast-4g': { offline: false, latency: 60 * 2.75, downloadThroughput: 9 * 1000 * 1000 / 8 * 0.9, uploadThroughput: 1.5 * 1000 * 1000 / 8 * 0.9 },
+  'slow-4g': { offline: false, latency: 150 * 3.75, downloadThroughput: 1.6 * 1000 * 1000 / 8 * 0.9, uploadThroughput: 750 * 1000 / 8 * 0.9 },
+  '3g': { offline: false, latency: 400 * 5, downloadThroughput: 500 * 1000 / 8 * 0.8, uploadThroughput: 500 * 1000 / 8 * 0.8 },
+  'offline': { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 },
 };
 
 /** The commands that put the page in `e`. Each sets its whole area, so
@@ -64,34 +49,9 @@ export function emulationCommands(e: PreviewEmulation): Array<{ method: string; 
         ],
       },
     },
-    { method: 'Network.emulateNetworkConditions', params: { ...NETWORK[e.network].conditions } },
+    { method: 'Network.emulateNetworkConditions', params: { ...NETWORK_CONDITIONS[e.network] } },
     { method: 'Emulation.setCPUThrottlingRate', params: { rate: e.cpuSlowdown } },
   ];
-}
-
-export function isDefaultEmulation(e: PreviewEmulation): boolean {
-  return e.colorScheme === DEFAULT_EMULATION.colorScheme && e.reducedMotion === DEFAULT_EMULATION.reducedMotion
-    && e.network === DEFAULT_EMULATION.network && e.cpuSlowdown === DEFAULT_EMULATION.cpuSlowdown;
-}
-
-/** The settings as the agent reads them back. */
-export function describeEmulation(e: PreviewEmulation): string {
-  return [
-    `Colour scheme: ${e.colorScheme === 'default' ? 'Grove Bench\'s theme' : e.colorScheme}`,
-    `Reduced motion: ${e.reducedMotion ? 'on' : 'off'}`,
-    `Network: ${NETWORK[e.network].label}`,
-    `CPU: ${e.cpuSlowdown === 1 ? 'normal speed' : `${e.cpuSlowdown}× slower`}`,
-  ].join('\n');
-}
-
-/** A few words for the Preview tab's last action line. */
-export function emulationAction(changed: Partial<PreviewEmulation>): string {
-  const parts: string[] = [];
-  if (changed.colorScheme) parts.push(changed.colorScheme === 'default' ? 'the app\'s colour scheme' : `${changed.colorScheme} mode`);
-  if (changed.reducedMotion !== undefined) parts.push(changed.reducedMotion ? 'reduced motion' : 'normal motion');
-  if (changed.network) parts.push(NETWORK[changed.network].name);
-  if (changed.cpuSlowdown !== undefined) parts.push(changed.cpuSlowdown === 1 ? 'normal CPU' : `${changed.cpuSlowdown}× slower CPU`);
-  return parts.length > 0 ? `Switched to ${parts.join(', ')}` : 'Checked the device settings';
 }
 
 // ─── preview_eval ───
