@@ -14,6 +14,12 @@ function fakeMemory(): MemoryOperations {
     read: (p) => files.get(p) ?? null,
     write: (p, c) => { files.set(p, c); },
     delete: (p) => files.delete(p),
+    search: async (query, options) => ({
+      words: query.split(' '),
+      hits: query === 'overview' && options.archived !== 'only'
+        ? [{ relativePath: 'repo/overview.md', title: 'Overview', description: 'What it is', updatedAt: '', archived: null, snippet: '# Overview', score: 1 }]
+        : [],
+    }),
   };
 }
 
@@ -38,10 +44,27 @@ describe('startGroveMcpHttp', () => {
 
     const client = await connect(running.endpoints[0]);
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(['memory_list', 'memory_read', 'memory_write', 'memory_delete']);
+    expect(tools.map((t) => t.name)).toEqual(['memory_list', 'memory_read', 'memory_search', 'memory_write', 'memory_delete']);
 
     const result = await client.callTool({ name: 'memory_read', arguments: { path: 'repo/overview.md' } });
     expect(result.content).toEqual([{ type: 'text', text: '# Overview' }]);
+    await client.close();
+  });
+
+  it('serves memory_search with its options', async () => {
+    running = await startGroveMcpHttp([memoryServer(fakeMemory())]);
+    const client = await connect(running.endpoints[0]);
+    const { tools } = await client.listTools();
+    const schema = tools.find((t) => t.name === 'memory_search')?.inputSchema as { properties: Record<string, { enum?: string[] }>; required?: string[] };
+    expect(schema.required).toEqual(['query']);
+    expect(schema.properties.archived.enum).toEqual(['include', 'exclude', 'only']);
+
+    const found = await client.callTool({ name: 'memory_search', arguments: { query: 'overview' } });
+    expect(found.content).toEqual([{ type: 'text', text: '1 file matches "overview":\n- repo/overview.md: Overview. What it is\n  # Overview\nRead a file with memory_read.' }]);
+    const none = await client.callTool({ name: 'memory_search', arguments: { query: 'overview', archived: 'only' } });
+    expect(none.content).toEqual([{ type: 'text', text: 'No archived thread note matches "overview". memory_list shows every file.' }]);
+    const bad = await client.callTool({ name: 'memory_search', arguments: { query: 'overview', archived: 'all' } });
+    expect(bad.isError).toBe(true);
     await client.close();
   });
 

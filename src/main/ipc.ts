@@ -48,6 +48,7 @@ import { ACP_PRESETS } from './adapters/acp/presets.js';
 import * as skillSuggestions from './skill-suggestions.js';
 import * as memory from './memory.js';
 import * as memoryCompact from './memory-compact.js';
+import * as memorySearch from './memory-search.js';
 import * as bookmarks from './bookmarks.js';
 import * as followUps from './follow-ups.js';
 import { deleteSchedule, listSchedules, recordScheduleRun, saveSchedule } from './skill-schedules.js';
@@ -2633,6 +2634,14 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.MEMORY_BACKUP_READ_FILE, (_event, repoPath: string, backupId: string, relativePath: string) => {
     return memoryCompact.readBackupFile(repoPath, backupId, relativePath);
+  });
+
+  ipcMain.handle(IPC.MEMORY_LIST_ARCHIVED, (_event, repoPath: string) => {
+    return memorySearch.listArchivedNotes(repoPath);
+  });
+
+  ipcMain.handle(IPC.MEMORY_DELETE_ARCHIVED, (_event, repoPath: string, relativePath: string) => {
+    return memory.deleteArchivedNote(repoPath, relativePath);
   });
 
   // ─── Bookmarks ───

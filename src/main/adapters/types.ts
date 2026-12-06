@@ -6,6 +6,7 @@
  */
 import type { ToolView } from '../../shared/tool-view.js';
 import type { SkillDirs } from '../skills.js';
+import type { MemorySearchOptions, MemorySearchResult } from '../memory-search.js';
 import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
 import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
 
@@ -151,6 +152,8 @@ export interface MemoryOperations {
   read(path: string): string | null;
   write(path: string, content: string): void;
   delete(path: string): boolean;
+  /** Keyword search over the memory files and archived thread notes (memory-search.ts). */
+  search(query: string, options: MemorySearchOptions): Promise<MemorySearchResult>;
 }
 
 // ─── Follow-up Operations ───

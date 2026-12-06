@@ -10,6 +10,7 @@
  */
 import { z } from 'zod';
 import type { FollowUpOperations, MemoryOperations, PreviewOperations } from './types.js';
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, type ArchivedScope as MemorySearchScope, type MemorySearchResult } from '../memory-search.js';
 import { groveToolOf, type GroveServerName } from '../../shared/grove-tools.js';
 import { ALL_PROJECTS, FOLLOW_UP_LIMITS, followUpOriginDetail, followUpPriority, projectName, toFollowUpPriority, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
 import { formatAge } from '../../shared/format-age.js';
@@ -53,7 +54,7 @@ export interface GroveServer {
  *  and grove-preview's looking tools. Clicking and typing in the page ask
  *  like other actions. */
 const AUTO_ALLOWED: Readonly<Record<GroveServerName, readonly string[]>> = {
-  'grove-memory': ['memory_list', 'memory_read', 'memory_write', 'memory_delete'],
+  'grove-memory': ['memory_list', 'memory_read', 'memory_search', 'memory_write', 'memory_delete'],
   'grove-preview': ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs'],
   'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
 };
@@ -90,6 +91,37 @@ function pickOne(fields: Record<string, string | undefined>): string | null {
 
 // ─── grove-memory ───
 
+/** Title and description as one line, as the memory index shows them. */
+function titleAndDescription(title: string, description: string): string {
+  const t = title.replace(/\s+/g, ' ').trim();
+  const d = description.replace(/\s+/g, ' ').trim();
+  if (!d) return t;
+  return `${t}${/[.!?:]$/.test(t) ? '' : '.'} ${d}`;
+}
+
+/** What memory_search tells the agent: one entry per hit, best first, an
+ *  archived note labelled with where it was and that it may be out of date. */
+export function formatMemorySearch(query: string, result: MemorySearchResult, scope: MemorySearchScope): string {
+  const { hits } = result;
+  if (hits.length === 0) {
+    const where = scope === 'only' ? 'No archived thread note' : 'No memory file';
+    const hint = scope === 'exclude' ? ' Archived thread notes were left out.' : '';
+    return `${where} matches "${query}".${hint} memory_list shows every file.`;
+  }
+  const lines = [`${hits.length} ${hits.length === 1 ? 'file matches' : 'files match'} "${query}":`];
+  for (const hit of hits) {
+    let label = hit.relativePath;
+    if (hit.archived) {
+      const date = (hit.updatedAt || hit.archived.archivedAt).slice(0, 10);
+      label += ` (archived thread note, was ${hit.archived.originalPath}${date ? `, last updated ${date}` : ''}, may be out of date)`;
+    }
+    lines.push(`- ${label}: ${titleAndDescription(hit.title, hit.description)}`);
+    if (hit.snippet) lines.push(`  ${hit.snippet}`);
+  }
+  lines.push('Read a file with memory_read.');
+  return lines.join('\n');
+}
+
 export function memoryServer(ops: MemoryOperations): GroveServer {
   return {
     name: 'grove-memory',
@@ -115,6 +147,28 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
           return text(content);
         },
         annotations: { readOnlyHint: true },
+      },
+      {
+        name: 'memory_search',
+        description: 'Search this project\'s memory files by the words in their title, description, path and text, best match first. '
+          + 'Use it to find a file the memory index doesn\'t list, or a fact when you don\'t know which file holds it. '
+          + 'It also searches archived thread notes (old sessions/ notes), which may be out of date: check what they say against the code. '
+          + 'Read a hit with memory_read.',
+        shape: {
+          query: z.string().describe('Words to look for, e.g. "preload ipc timeout". Longer words that start with a word also match ("compact" finds "compaction").'),
+          archived: z.enum(['include', 'exclude', 'only']).optional()
+            .describe('Archived thread notes: "include" (the default) searches them too, "exclude" leaves them out, "only" searches nothing else.'),
+          limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).optional().describe(`Most files to return: ${DEFAULT_SEARCH_LIMIT} if not given.`),
+        },
+        run: ({ query, archived, limit }: { query: string; archived?: MemorySearchScope; limit?: number }) => guarded(async () => {
+          const result = await ops.search(query, { archived, limit });
+          if (result.words.length === 0) {
+            return { content: [{ type: 'text', text: `Give words to search for: "${query}" has none once one-letter and common words are left out.` }], isError: true };
+          }
+          return text(formatMemorySearch(query, result, archived ?? 'include'));
+        }),
+        annotations: { readOnlyHint: true },
+        searchHint: 'find search memory notes keyword',
       },
       {
         name: 'memory_write',
