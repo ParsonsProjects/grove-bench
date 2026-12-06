@@ -95,6 +95,15 @@ describe('deleteArchivedNote', () => {
     expect(memory.deleteArchivedNote(REPO, '_pruned-sessions/1764950400000-sessions__fix.md')).toBe(false);
   });
 
+  it('says when it couldn\'t delete a note that is there', () => {
+    // A folder can't be unlinked, even as root, so this fails the way a
+    // locked or read-only file would on Windows
+    const folder = path.join(memory.getMemoryDir(REPO), '_pruned-sessions', '1764950400000-sessions__dir.md');
+    fs.mkdirSync(folder, { recursive: true });
+    expect(() => memory.deleteArchivedNote(REPO, '_pruned-sessions/1764950400000-sessions__dir.md')).toThrow();
+    expect(fs.existsSync(folder)).toBe(true);
+  });
+
   it('deletes nothing outside it', () => {
     const live = putFile('sessions/fix.md', '# live');
     const backup = putFile('_compact-backup/x.md', 'b');

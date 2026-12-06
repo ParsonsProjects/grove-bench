@@ -14,12 +14,12 @@ function fakeMemory(): MemoryOperations {
     read: (p) => files.get(p) ?? null,
     write: (p, c) => { files.set(p, c); },
     delete: (p) => files.delete(p),
-    search: async (query, options) => ({
-      words: query.split(' '),
-      hits: query === 'overview' && options.archived !== 'only'
+    search: async (query, options) => {
+      const hits = query === 'overview' && options.archived !== 'only'
         ? [{ relativePath: 'repo/overview.md', title: 'Overview', description: 'What it is', updatedAt: '', archived: null, snippet: '# Overview', score: 1 }]
-        : [],
-    }),
+        : [];
+      return { words: query.split(' '), hits, total: hits.length };
+    },
   };
 }
 

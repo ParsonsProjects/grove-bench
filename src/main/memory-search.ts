@@ -44,6 +44,12 @@ const MAX_QUERY_WORDS = 12;
 const SNIPPET_CHARS = 200;
 /** Files stat'ed or read at once, so a large archive doesn't open them all. */
 const IO_BATCH = 64;
+/** Projects whose index is kept between searches; the one searched longest
+ *  ago is dropped past this. */
+const MAX_INDEXES = 8;
+/** The word table is rebuilt once this many words are in no file any more
+ *  and they outnumber the live ones (files changed or deleted leave them). */
+const DEAD_WORDS_REBUILD = 1000;
 
 /** Words too common to tell files apart. */
 const COMMON_WORDS = new Set([
@@ -55,20 +61,51 @@ const COMMON_WORDS = new Set([
 
 // ─── Words ───
 
+/** Runs of text in any script: letters, the marks that combine with them
+ *  (accents, Devanagari vowel signs) and digits. */
+const WORD_RUN = /[\p{L}\p{M}\p{N}]+/gu;
+
+/** Scripts written without spaces between words. */
+const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const NO_SPACES_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{2,}/gu;
+
+const keep = (w: string) => w.length >= 2 && !COMMON_WORDS.has(w);
+
 /**
- * The words search compares: lower case, camelCase and PascalCase split
- * (`listMemoryFiles` gives list, memory, files), split on anything that isn't
- * a letter or digit in any script, without one-letter and common words.
- * Repeats are kept, for counting.
+ * The words search compares, repeats kept for counting, without one-letter
+ * and common words. Text is split into runs of letters, marks and digits in
+ * any script, after Unicode normalisation (NFC), so an accent stored as its
+ * own character stays in its word. Each run is a word, lower case, and so is
+ * each part of a camelCase or PascalCase run: `listMemoryFiles` gives
+ * listmemoryfiles, list, memory and files, and `GitHub` gives github, git and
+ * hub, so "github" and "git" both find it. Chinese and Japanese, which don't
+ * put spaces between words, also give every pair of characters, so a word
+ * inside a sentence can be found ("検索" in "メモリ検索の仕組み").
  */
 export function searchWords(text: string): string[] {
   const words: string[] = [];
-  const spaced = text
-    .replace(/(\p{Ll}|\p{N})(\p{Lu})/gu, '$1 $2')
-    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
-    .toLowerCase();
-  for (const w of spaced.split(/[^\p{L}\p{N}]+/u)) {
-    if (w.length >= 2 && !COMMON_WORDS.has(w)) words.push(w);
+  const normal = text.normalize('NFC');
+  const anyNoSpaces = NO_SPACES.test(normal);
+  for (const [run] of normal.matchAll(WORD_RUN)) {
+    const lower = run.toLowerCase();
+    if (keep(lower)) words.push(lower);
+    if (run !== lower) {
+      const parts = run
+        .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2')
+        .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
+        .toLowerCase()
+        .split(' ');
+      if (parts.length > 1) {
+        for (const part of parts) if (keep(part)) words.push(part);
+      }
+    }
+    if (anyNoSpaces && NO_SPACES.test(run)) {
+      for (const [cjk] of run.matchAll(NO_SPACES_RUN)) {
+        const chars = [...cjk];
+        if (chars.length === 2 && cjk === lower) continue; // the run itself, already in
+        for (let i = 0; i + 1 < chars.length; i++) words.push(chars[i] + chars[i + 1]);
+      }
+    }
   }
   return words;
 }
@@ -122,6 +159,7 @@ interface RefreshStats {
   read: number;
 }
 
+/** Indexes by memory folder, the one searched longest ago first. */
 const indexes = new Map<string, ProjectIndex>();
 
 /** Test hook: forget every project's index. */
@@ -129,18 +167,63 @@ export function _resetSearchIndexes(): void {
   indexes.clear();
 }
 
+/** Test hook: how many projects are indexed, and one project's word table. */
+export function _searchIndexStats(repoPath: string): { projects: number; words: number; liveWords: number; files: number } | null {
+  const index = indexes.get(memory.getMemoryDir(repoPath));
+  if (!index) return null;
+  return {
+    projects: indexes.size,
+    words: index.words.length,
+    liveWords: index.fileCounts.filter(n => n > 0).length,
+    files: index.files.size,
+  };
+}
+
+/**
+ * A copy of a string that shares no memory with the text it came from. V8
+ * keeps a substring of 13 or more characters as a pointer into its parent,
+ * so a title or word taken from a file would keep the whole file's text
+ * alive for as long as the index holds it.
+ */
+function own(text: string): string {
+  return text.length < 13 ? text : text.split('').join('');
+}
+
 function wordId(index: ProjectIndex, word: string): number {
   let id = index.wordIds.get(word);
   if (id === undefined) {
     id = index.words.length;
-    // A fresh copy: a word split out of a file can be a slice that keeps
-    // the whole file's text alive for as long as the index holds it.
-    const own = word.split('').join('');
-    index.wordIds.set(own, id);
-    index.words.push(own);
+    const copy = own(word);
+    index.wordIds.set(copy, id);
+    index.words.push(copy);
     index.fileCounts.push(0);
   }
   return id;
+}
+
+/** Drop words that are in no file any more, renumbering the rest. */
+function rebuildWords(index: ProjectIndex): void {
+  const newIds = new Int32Array(index.words.length).fill(-1);
+  const words: string[] = [];
+  const fileCounts: number[] = [];
+  const wordIds = new Map<string, number>();
+  index.words.forEach((word, id) => {
+    if (index.fileCounts[id] === 0) return;
+    newIds[id] = words.length;
+    wordIds.set(word, words.length);
+    words.push(word);
+    fileCounts.push(index.fileCounts[id]);
+  });
+  for (const file of index.files.values()) {
+    const entries = Array.from(file.ids, (id, i) => [newIds[id], file.counts[i]] as const).sort((a, b) => a[0] - b[0]);
+    entries.forEach(([id, n], i) => {
+      file.ids[i] = id;
+      file.counts[i] = n;
+    });
+  }
+  index.words = words;
+  index.wordIds = wordIds;
+  index.fileCounts = fileCounts;
 }
 
 function indexFile(
@@ -150,9 +233,11 @@ function indexFile(
   content: string,
   stat: { mtimeMs: number; size: number },
 ): IndexedFile {
-  const { title: fmTitle, description, updatedAt } = memory.parseFrontmatter(content);
+  const fm = memory.parseFrontmatter(content);
   const shownPath = archived?.originalPath ?? relativePath;
-  const title = fmTitle || path.posix.basename(shownPath.replace(/\\/g, '/')).replace(/\.md$/, '');
+  const title = own(fm.title || path.posix.basename(shownPath.replace(/\\/g, '/')).replace(/\.md$/, ''));
+  const description = own(fm.description);
+  const updatedAt = own(fm.updatedAt);
 
   const counts = new Map<string, number>();
   let length = 0;
@@ -279,6 +364,8 @@ async function refresh(index: ProjectIndex, memoryDir: string): Promise<RefreshS
     index.files.set(f.relativePath, indexFile(index, f.relativePath, archived, content, stat));
   });
 
+  const dead = index.fileCounts.reduce((n, count) => (count === 0 ? n + 1 : n), 0);
+  if (dead > DEAD_WORDS_REBUILD && dead > index.words.length - dead) rebuildWords(index);
   return { files: index.files.size, read };
 }
 
@@ -287,9 +374,15 @@ async function refresh(index: ProjectIndex, memoryDir: string): Promise<RefreshS
 async function upToDate(repoPath: string): Promise<{ index: ProjectIndex; stats: RefreshStats }> {
   const memoryDir = memory.getMemoryDir(repoPath);
   let index = indexes.get(memoryDir);
-  if (!index) {
+  if (index) {
+    indexes.delete(memoryDir); // to the end: searched most recently
+  } else {
     index = { files: new Map(), wordIds: new Map(), words: [], fileCounts: [], refreshing: Promise.resolve({ files: 0, read: 0 }) };
-    indexes.set(memoryDir, index);
+  }
+  indexes.set(memoryDir, index);
+  for (const oldest of indexes.keys()) {
+    if (indexes.size <= MAX_INDEXES) break;
+    indexes.delete(oldest); // a search still using it finishes with it
   }
   const current = index;
   const next = current.refreshing.catch(() => undefined).then(() => refresh(current, memoryDir));
@@ -324,6 +417,8 @@ export interface MemorySearchResult {
   /** The query's words that were searched for. */
   words: string[];
   hits: MemorySearchHit[];
+  /** How many files matched, of which `hits` are the best. */
+  total: number;
 }
 
 /** The words a query word matches: itself, and longer words that start with
@@ -415,7 +510,7 @@ export function bestSnippet(content: string, words: string[]): string {
       inFence = !inFence;
       continue;
     }
-    const line = (inFence ? raw : stripMarkdown(raw)).replace(/\s+/g, ' ').trim();
+    const line = (inFence ? raw : stripMarkdown(raw)).normalize('NFC').replace(/\s+/g, ' ').trim();
     if (!line) continue;
     const matched = new Set(searchWords(line).filter(w => matchesQuery(w, query)));
     if (matched.size > bestMatches) {
@@ -426,14 +521,16 @@ export function bestSnippet(content: string, words: string[]): string {
   if (!best) return '';
   if (best.length <= SNIPPET_CHARS) return best;
 
-  // Start a little before the first matching word, at a word boundary.
-  const lower = best.toLowerCase();
-  let first = best.length;
-  for (const w of words) {
-    const at = lower.indexOf(w);
-    if (at !== -1 && at < first) first = at;
+  // Start a little before the first matching word, at a word boundary. Found
+  // word by word, as the match was: a raw text search would find "auth"
+  // inside "OAuth" when only "authentication" further on matched.
+  let first = 0;
+  for (const run of best.matchAll(WORD_RUN)) {
+    if (searchWords(run[0]).some(w => matchesQuery(w, query))) {
+      first = run.index;
+      break;
+    }
   }
-  if (first === best.length) first = 0;
   let start = Math.max(0, first - Math.floor(SNIPPET_CHARS / 4));
   if (start > 0) {
     const space = best.indexOf(' ', start);
@@ -451,12 +548,13 @@ export function bestSnippet(content: string, words: string[]): string {
 export async function searchMemory(repoPath: string, query: string, options: MemorySearchOptions = {}): Promise<MemorySearchResult> {
   const started = performance.now();
   const words = [...new Set(searchWords(query))].slice(0, MAX_QUERY_WORDS);
-  if (words.length === 0) return { words, hits: [] };
+  if (words.length === 0) return { words, hits: [], total: 0 };
   const scope = options.archived ?? 'include';
   const limit = Math.min(MAX_SEARCH_LIMIT, Math.max(1, Math.floor(options.limit ?? DEFAULT_SEARCH_LIMIT)));
 
   const { index, stats } = await upToDate(repoPath);
-  const ranked = rank(index, words, scope).slice(0, limit);
+  const matched = rank(index, words, scope);
+  const ranked = matched.slice(0, limit);
   const memoryDir = memory.getMemoryDir(repoPath);
   const hits = await Promise.all(ranked.map(async ({ file, score }): Promise<MemorySearchHit> => {
     let snippet = '';
@@ -477,8 +575,8 @@ export async function searchMemory(repoPath: string, query: string, options: Mem
   }));
 
   perfLine('steps', `memory search ${path.basename(repoPath)}: ${Math.round(performance.now() - started)} ms, `
-    + `${stats.files} files (${stats.read} read), ${words.length} words, ${hits.length} hits`);
-  return { words, hits };
+    + `${stats.files} files (${stats.read} read), ${words.length} words, ${matched.length} hits`);
+  return { words, hits, total: matched.length };
 }
 
 /** A project's archived thread notes, most recently archived first: the

@@ -15,6 +15,7 @@ import {
   listArchivedNotes,
   bestSnippet,
   _resetSearchIndexes,
+  _searchIndexStats,
 } from './memory-search.js';
 
 let tmpDir: string;
@@ -52,10 +53,16 @@ function lastReadCount(): number {
 }
 
 describe('searchWords', () => {
-  it('splits camelCase, PascalCase and names with symbols', () => {
-    expect(searchWords('listMemoryFiles')).toEqual(['list', 'memory', 'files']);
-    expect(searchWords('HTMLParser parseJSON')).toEqual(['html', 'parser', 'parse', 'json']);
+  it('keeps a mixed-case word whole and adds its parts', () => {
+    expect(searchWords('listMemoryFiles')).toEqual(['listmemoryfiles', 'list', 'memory', 'files']);
+    expect(searchWords('HTMLParser parseJSON')).toEqual(['htmlparser', 'html', 'parser', 'parsejson', 'parse', 'json']);
     expect(searchWords('memory_list grove-memory src/main/ipc.ts')).toEqual(['memory', 'list', 'grove', 'memory', 'src', 'main', 'ipc', 'ts']);
+  });
+
+  it('lets a search for a brand name written in mixed case find it', () => {
+    const text = searchWords('We run GitHub Actions and OAuth login on iOS.');
+    for (const word of ['github', 'oauth', 'ios', 'git', 'hub', 'auth']) expect(text).toContain(word);
+    expect(searchWords('github')).toEqual(['github']);
   });
 
   it('keeps short technical words and drops one letter and common words', () => {
@@ -64,6 +71,21 @@ describe('searchWords', () => {
 
   it('keeps words in other scripts', () => {
     expect(searchWords('Mémoire über 記憶')).toEqual(['mémoire', 'über', '記憶']);
+  });
+
+  it('keeps the marks that are part of a word, as in Hindi', () => {
+    expect(searchWords('स्मृति खोज')).toEqual(['स्मृति', 'खोज']);
+  });
+
+  it('reads an accent stored as its own character the same as one stored with its letter', () => {
+    expect(searchWords('Me\u0301moire')).toEqual(['mémoire']);
+    expect(searchWords('Me\u0301moire')).toEqual(searchWords('M\u00e9moire'));
+  });
+
+  it('splits Chinese and Japanese into pairs of characters as well', () => {
+    expect(searchWords('メモリ検索の仕組み')).toEqual(['メモリ検索の仕組み', 'メモ', 'モリ', 'リ検', '検索', '索の', 'の仕', '仕組', '組み']);
+    expect(searchWords('検索')).toEqual(['検索']);
+    expect(searchWords('Grove検索')).toEqual(['grove検索', '検索']);
   });
 });
 
@@ -94,6 +116,18 @@ describe('searchMemory', () => {
     expect(hits[0].description).toBe('How the renderer talks to main');
     expect(hits[0].snippet).toContain('contextBridge');
     expect(hits[0].archived).toBeNull();
+  });
+
+  it('finds a mixed-case name by the whole word or a part of it', async () => {
+    put('repo/ci.md', note('CI', '', 'Builds run on GitHub Actions.'));
+    expect(paths((await searchMemory(REPO, 'github')).hits)).toEqual(['repo/ci.md']);
+    expect(paths((await searchMemory(REPO, 'hub')).hits)).toEqual(['repo/ci.md']);
+  });
+
+  it('finds a Japanese word inside a sentence', async () => {
+    put('repo/ja.md', note('メモ', '', 'メモリ検索の仕組みについて'));
+    put('repo/other.md', note('Other', '', 'メモリの保存'));
+    expect(paths((await searchMemory(REPO, '検索')).hits)).toEqual(['repo/ja.md']);
   });
 
   it('ranks a match in the title above the same word in another file\'s text', async () => {
@@ -149,9 +183,11 @@ describe('searchMemory', () => {
     expect((await searchMemory(REPO, 'zebra')).hits).toEqual([]);
   });
 
-  it('keeps to the limit, 8 by default and 20 at most', async () => {
+  it('keeps to the limit, 8 by default and 20 at most, and says how many matched', async () => {
     for (let i = 0; i < 25; i++) put(`repo/f${i}.md`, note(`File ${i}`, '', 'shared word'));
-    expect((await searchMemory(REPO, 'shared')).hits).toHaveLength(8);
+    const result = await searchMemory(REPO, 'shared');
+    expect(result.hits).toHaveLength(8);
+    expect(result.total).toBe(25);
     expect((await searchMemory(REPO, 'shared', { limit: 3 })).hits).toHaveLength(3);
     expect((await searchMemory(REPO, 'shared', { limit: 100 })).hits).toHaveLength(20);
   });
@@ -164,7 +200,7 @@ describe('searchMemory', () => {
 
   it('searches nothing for a query of only common or one-letter words', async () => {
     put('repo/a.md', note('The', '', 'the a is'));
-    expect(await searchMemory(REPO, 'the a is')).toEqual({ words: [], hits: [] });
+    expect(await searchMemory(REPO, 'the a is')).toEqual({ words: [], hits: [], total: 0 });
   });
 
   it('finds nothing in a project with no memory yet', async () => {
@@ -219,8 +255,51 @@ describe('bestSnippet', () => {
     expect(snippet.length).toBeLessThanOrEqual(202);
   });
 
+  it('starts a long line at the word that matched, not at the same letters inside another word', () => {
+    const long = `${'lorem ipsum '.repeat(10)}support ${'filler words '.repeat(20)}the port is 8080 ${'dolor sit '.repeat(30)}`;
+    const snippet = bestSnippet(note('T', '', long), ['port']);
+    expect(snippet).toContain('the port is 8080');
+    expect(snippet).not.toContain('support');
+  });
+
   it('keeps code lines as written', () => {
     expect(bestSnippet(note('T', '', '```ts\nconst x = memory_search(query);\n```'), ['memory', 'search'])).toBe('const x = memory_search(query);');
+  });
+});
+
+describe('index memory', () => {
+  const manyWords = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i.toString(36)}`).join(' ');
+
+  it('rebuilds the word table once most of its words are in no file any more', async () => {
+    put('repo/keep.md', note('Keep', '', 'alpha bravo charlie delta'));
+    put('repo/churn.md', note('Churn', '', manyWords('old', 1500)));
+    await searchMemory(REPO, 'alpha');
+    expect(_searchIndexStats(REPO)!.words).toBeGreaterThan(1500);
+
+    put('repo/churn.md', note('Churn', '', `${manyWords('new', 100)} longer now`));
+    await searchMemory(REPO, 'alpha');
+    const stats = _searchIndexStats(REPO)!;
+    expect(stats.words).toBe(stats.liveWords);
+    expect(stats.words).toBeLessThan(200);
+
+    // Words keep their counts in both files after renumbering
+    for (const word of ['alpha', 'bravo', 'charlie', 'delta']) {
+      expect(paths((await searchMemory(REPO, word)).hits)).toEqual(['repo/keep.md']);
+    }
+    expect(paths((await searchMemory(REPO, 'new1a')).hits)).toEqual(['repo/churn.md']);
+    expect((await searchMemory(REPO, 'old1a')).hits).toEqual([]);
+  });
+
+  it('keeps the indexes of the 8 projects searched most recently', async () => {
+    const repos = Array.from({ length: 9 }, (_, i) => path.join(tmpDir, `project-${i}`));
+    for (const repo of repos) await searchMemory(repo, 'anything');
+    expect(_searchIndexStats(repos[0])).toBeNull();
+    expect(_searchIndexStats(repos[8])!.projects).toBe(8);
+
+    await searchMemory(repos[1], 'anything'); // now the most recent
+    await searchMemory(repos[0], 'anything');
+    expect(_searchIndexStats(repos[1])).not.toBeNull();
+    expect(_searchIndexStats(repos[2])).toBeNull();
   });
 });
 

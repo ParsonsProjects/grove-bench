@@ -287,8 +287,10 @@ export function deleteArchivedNote(repoPath: string, relativePath: string): bool
   try {
     fs.unlinkSync(path.join(getMemoryDir(repoPath), ARCHIVE_DIR, name));
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    // Already gone is not a failure; anything else (in use, no access) is
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
   }
 }
 

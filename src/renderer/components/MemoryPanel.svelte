@@ -111,6 +111,11 @@
     ? memoryStore.archived.find((n) => n.relativePath === memoryStore.selectedFile?.path) ?? null
     : null);
 
+  /** A file tree row's colours: highlighted when it's the file shown. */
+  function treeRow(path: string): string {
+    return memoryStore.selectedFile?.path === path ? 'bg-sidebar-accent text-foreground' : 'hover:bg-sidebar-accent/50';
+  }
+
   async function confirmDeleteArchived() {
     if (confirmDeleteArchivedPath) {
       await memoryStore.deleteArchivedNote(confirmDeleteArchivedPath);
@@ -321,14 +326,15 @@
             <div class="mb-2">
               <span class="text-xs font-medium text-muted-foreground">{folder}/</span>
               {#each memoryStore.filesByFolder[folder] as file (file.relativePath)}
-                <button
+                <Button
+                  size="xs"
+                  variant="quiet"
                   onclick={() => selectFile(file.relativePath)}
-                  class="w-full text-left text-xs px-2 py-1 truncate transition-colors
-                    {memoryStore.selectedFile?.path === file.relativePath ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent/50'}"
+                  class="w-full justify-start {treeRow(file.relativePath)}"
                   title={file.description ? `${file.relativePath}\n${file.description}` : file.relativePath}
                 >
-                  {file.title || file.relativePath.split('/').pop()?.replace('.md', '')}
-                </button>
+                  <span class="truncate">{file.title || file.relativePath.split('/').pop()?.replace('.md', '')}</span>
+                </Button>
               {/each}
             </div>
           {/each}
@@ -342,14 +348,15 @@
               </summary>
               {#if archivedOpen}
                 {#each memoryStore.archived as note (note.relativePath)}
-                  <button
+                  <Button
+                    size="xs"
+                    variant="quiet"
                     onclick={() => selectArchived(note.relativePath)}
-                    class="w-full text-left text-xs px-2 py-1 truncate transition-colors
-                      {memoryStore.selectedFile?.path === note.relativePath ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent/50'}"
+                    class="w-full justify-start {treeRow(note.relativePath)}"
                     title={`Was ${note.originalPath}, archived ${formatDay(note.archivedAt)}${note.description ? `\n${note.description}` : ''}`}
                   >
-                    {note.title}
-                  </button>
+                    <span class="truncate">{note.title}</span>
+                  </Button>
                 {/each}
               {/if}
             </details>
@@ -772,7 +779,7 @@
         </Dialog.Description>
       </Dialog.Header>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => confirmDeleteArchivedPath = null}>Cancel</Button>
+        <Button variant="subtle" onclick={() => confirmDeleteArchivedPath = null}>Cancel</Button>
         <Button variant="destructive" onclick={confirmDeleteArchived}>Delete</Button>
       </Dialog.Footer>
     </Dialog.Content>

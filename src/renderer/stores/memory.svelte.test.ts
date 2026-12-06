@@ -493,4 +493,14 @@ describe('archived notes', () => {
     expect(memoryStore.selectedFile).toBeNull();
     expect(memoryStore.archived).toEqual([]);
   });
+
+  it('says why when a delete fails, and keeps the note shown', async () => {
+    memoryStore.archived = [NOTE];
+    memoryStore.selectedFile = { path: NOTE.relativePath, content: 'x', archived: true };
+    mockGroveBench.memoryDeleteArchived.mockRejectedValueOnce(new Error('EBUSY: resource busy or locked'));
+    await memoryStore.deleteArchivedNote(NOTE.relativePath);
+    expect(memoryStore.error).toContain('EBUSY');
+    expect(memoryStore.selectedFile).toEqual({ path: NOTE.relativePath, content: 'x', archived: true });
+    expect(memoryStore.archived).toEqual([NOTE]);
+  });
 });

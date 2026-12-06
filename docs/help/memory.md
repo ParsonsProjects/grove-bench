@@ -15,7 +15,7 @@ The index is taken when the thread starts. Notes saved during the thread don't a
 
 ## Search
 
-The agent can also search memory with `memory_search`. It gives a few words and gets back the files that match best, each with its title, description and the line that matches. It then reads the ones it wants. Search looks at each file's title, description, path and text, so it finds a fact even when the file's description doesn't mention it, and it finds files left out of the index. A word also matches longer words that start with it: "compact" finds "compaction".
+The agent can also search memory with `memory_search`. It gives a few words and gets back the files that match best, each with its title, description and the line that matches. It then reads the ones it wants. Search looks at each file's title, description, path and text, so it finds a fact even when the file's description doesn't mention it, and it finds files left out of the index. A word also matches longer words that start with it: "compact" finds "compaction". A name written in mixed case is found by the whole name or a part of it: "GitHub" by "github", "git" or "hub". Notes in other languages work too. Chinese and Japanese, which don't put spaces between words, are also searched by pairs of characters, so a word inside a sentence is found. Other languages written without spaces, such as Thai, only match a whole run of text or its start.
 
 Search also covers archived thread notes (see below), unless the agent asks it not to. They rank a little below current files, and the agent is told they may be out of date.
 

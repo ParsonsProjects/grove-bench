@@ -108,12 +108,17 @@ export function formatMemorySearch(query: string, result: MemorySearchResult, sc
     const hint = scope === 'exclude' ? ' Archived thread notes were left out.' : '';
     return `${where} matches "${query}".${hint} memory_list shows every file.`;
   }
-  const lines = [`${hits.length} ${hits.length === 1 ? 'file matches' : 'files match'} "${query}":`];
+  const total = Math.max(result.total, hits.length);
+  const lines = [total > hits.length
+    ? `${total} files match "${query}", showing the best ${hits.length}:`
+    : `${total} ${total === 1 ? 'file matches' : 'files match'} "${query}":`];
   for (const hit of hits) {
     let label = hit.relativePath;
     if (hit.archived) {
-      const date = (hit.updatedAt || hit.archived.archivedAt).slice(0, 10);
-      label += ` (archived thread note, was ${hit.archived.originalPath}${date ? `, last updated ${date}` : ''}, may be out of date)`;
+      const updated = hit.updatedAt.slice(0, 10);
+      const archived = hit.archived.archivedAt.slice(0, 10);
+      const date = updated ? `, last updated ${updated}` : archived ? `, archived ${archived}` : '';
+      label += ` (archived thread note, was ${hit.archived.originalPath}${date}, may be out of date)`;
     }
     lines.push(`- ${label}: ${titleAndDescription(hit.title, hit.description)}`);
     if (hit.snippet) lines.push(`  ${hit.snippet}`);

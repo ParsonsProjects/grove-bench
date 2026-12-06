@@ -19,7 +19,7 @@ function fakeMemory(): MemoryOperations {
     read: (p) => files.get(p) ?? null,
     write: (p, c) => { files.set(p, c); },
     delete: (p) => files.delete(p),
-    search: async () => ({ words: [], hits: [] }),
+    search: async () => ({ words: [], hits: [], total: 0 }),
   };
 }
 
