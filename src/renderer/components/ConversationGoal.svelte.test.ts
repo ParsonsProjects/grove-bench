@@ -20,10 +20,10 @@ function goal(over: Partial<Goal> = {}): Goal {
   return { text: 'Add a dark mode toggle', source: 'auto', hidden: false, ...over };
 }
 
-async function renderWith(saved: Goal, messages: ChatMessage[] = REPLIED) {
+async function renderWith(saved: Goal, messages: ChatMessage[] = REPLIED, column = false) {
   messageStore.messagesBySession = { [SID]: messages };
   mockGroveBench.getConversationGoal.mockResolvedValue(saved);
-  render(ConversationGoal, { props: { sessionId: SID } });
+  render(ConversationGoal, { props: { sessionId: SID, column } });
   await waitFor(() => expect(goalStore.isLoaded(SID)).toBe(true));
 }
 
@@ -46,6 +46,18 @@ describe('ConversationGoal', () => {
     await renderWith(goal());
     expect(screen.getByTestId('conversation-goal')).toBeInTheDocument();
     expect(screen.getByText('Add a dark mode toggle')).toBeInTheDocument();
+  });
+
+  it("sits in the thread's reading column when asked (Summary and Focus)", async () => {
+    await renderWith(goal(), REPLIED, true);
+    expect(screen.getByTestId('conversation-goal')).toHaveClass('thread-column');
+    expect(screen.getByTestId('conversation-goal')).not.toHaveClass('px-4');
+  });
+
+  it('spans the pane otherwise (Detailed)', async () => {
+    await renderWith(goal());
+    expect(screen.getByTestId('conversation-goal')).toHaveClass('px-4');
+    expect(screen.getByTestId('conversation-goal')).not.toHaveClass('thread-column');
   });
 
   it('cuts a long goal off after two lines until it is clicked', async () => {

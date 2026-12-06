@@ -37,6 +37,8 @@ Click any file to see its diff. Two view modes are available:
 - **Unified** — Shows changes inline with added lines in green and removed lines in red
 - **Side-by-side** — Shows the old and new versions of the file next to each other
 
+**open in Changes** on an edit in the [Thread tab](thread-tab.md) opens this tab at that file. If it isn't among the uncommitted changes (the agent committed it), the tab switches to **Branch**, which has it. **Back to the thread** in the diff header takes you back to the Thread tab; it goes once you leave the tab another way.
+
 ## File Search
 
 Use the **Filter files** box at the top of the file list to filter files by name. This is helpful when the agent has modified many files.

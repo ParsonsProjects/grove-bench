@@ -8,6 +8,7 @@
   import { store as sessionStore } from '../stores/sessions.svelte.js';
   import { reviewStore } from '../stores/review.svelte.js';
   import { backgroundAgentStore } from '../stores/background-agent.svelte.js';
+  import { changesFocusStore } from '../stores/changesFocus.svelte.js';
   import type { GitStatusEntry, DiffScope, PrReviewEvent, PrReviewSubmitResult } from '../../shared/types.js';
   import ReviewDiffPanel from './ReviewDiffPanel.svelte';
   import LinkedChangesPanel from './LinkedChangesPanel.svelte';
@@ -40,6 +41,13 @@
   /** The linked project shown, or null for the thread's own. */
   let shownLinked = $derived(shownRepo !== OWN_PROJECT && linkedRepos.includes(shownRepo) ? shownRepo : null);
   let tabActive = $derived(sessionStore.activeSessionId === sessionId && messageStore.getActiveTab(sessionId) === 'changes');
+  // Open in Changes (from an edit in the thread): the file it named, and a
+  // way back while the tab stays open.
+  let focusFile = $derived(changesFocusStore.requested[sessionId] ?? null);
+  let fromThread = $derived(!!changesFocusStore.fromThread[sessionId]);
+  $effect(() => {
+    if (!tabActive) untrack(() => changesFocusStore.forget(sessionId));
+  });
 
   /** Rebase / squash / cherry-pick dialog (branch operations between agent branches). */
   let gitOpsOpen = $state(false);
@@ -89,6 +97,14 @@
 
   let switchingScope = $state(false);
   let sourceKey = $derived(isBranchScope ? `branch:${scopeState.base ?? ''}` : 'working');
+
+  /** The file asked for isn't among the uncommitted changes: committed
+   *  already, it's on the branch, which shows everything committed or not.
+   *  On the branch, wait: the list may not have caught up with the edit.
+   *  Nor before the list has been read at all. */
+  function focusMissing() {
+    if (!isBranchScope && gitStatusStore.hasStatus(sessionId)) void setScope('branch');
+  }
 
   async function setScope(scope: DiffScope) {
     if (scope === scopeState.scope || switchingScope) return;
@@ -432,6 +448,11 @@
 {/snippet}
 
 {#snippet headerActions(entry: GitStatusEntry)}
+  {#if fromThread}
+    <Button size="xs" variant="quiet" onclick={() => changesFocusStore.back(sessionId)} title="Back to the Thread tab, where you opened this file (Alt+1)">
+      ‹ Back to the thread
+    </Button>
+  {/if}
   <!-- A conflict can't be reverted (revertFile refuses it): it is resolved,
        then marked resolved, or the merge is aborted in the terminal. -->
   {#if !isBranchScope && entry.status !== 'conflicted'}
@@ -580,5 +601,8 @@
   {reviewBarActions}
   {headerActions}
   {dialogs}
+  {focusFile}
+  onFocusFound={() => changesFocusStore.found(sessionId)}
+  onFocusMissing={focusMissing}
 />
 {/if}

@@ -20,6 +20,7 @@ import { settingsStore } from '../stores/settings.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
 import { linkedStore } from '../stores/linked.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
+import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 import type { GitStatusEntry } from '../../shared/types.js';
 
 // Counts syntax-highlight calls; otherwise the real module. The real
@@ -1383,5 +1384,92 @@ describe('ChangesReviewPanel with linked projects', () => {
     const view = render(ChangesReviewPanel, { sessionId: SID });
     await tick();
     expect(view.queryByTestId('changes-project-switch')).toBeNull();
+  });
+});
+
+describe('ChangesReviewPanel — opened at a file from the thread', () => {
+  const selected = (container: HTMLElement, key: string) =>
+    container.querySelector(`[data-file-key="${key}"]`)?.className.includes('border-primary') ?? false;
+
+  beforeEach(() => {
+    gitStatusStore.scopeBySession = { [SID]: { scope: 'working' } };
+    mockGroveBench.getFileDiff.mockImplementation(async (_sid, filePath) =>
+      ({ kind: 'text' as const, patch: patch(`content of ${filePath}`) }));
+  });
+  afterEach(() => changesFocusStore.forget(SID));
+
+  it('selects the file the edit named, not the first in the list', async () => {
+    const entries = [entry('src/a.ts'), entry('src/b.ts')];
+    gitStatusStore.statusBySession = { [SID]: { entries } };
+    mockGroveBench.getGitStatus.mockResolvedValue({ entries });
+    // As a tool call names it: the full path in the worktree.
+    changesFocusStore.open(SID, 'C:\\wt\\ab12\\src\\b.ts');
+
+    const { container } = render(ChangesReviewPanel, { sessionId: SID });
+    await waitFor(() => expect(diffText(container)).toContain('content of src/b.ts'));
+    expect(selected(container, 'src/b.ts:false')).toBe(true);
+    expect(selected(container, 'src/a.ts:false')).toBe(false);
+    // Done with: a later refresh leaves your own pick alone.
+    expect(SID in changesFocusStore.requested).toBe(false);
+  });
+
+  it('selects it in a panel that was open already', async () => {
+    const entries = [entry('src/a.ts'), entry('src/b.ts')];
+    gitStatusStore.statusBySession = { [SID]: { entries } };
+    mockGroveBench.getGitStatus.mockResolvedValue({ entries });
+    const { container } = render(ChangesReviewPanel, { sessionId: SID });
+    await waitFor(() => expect(diffText(container)).toContain('content of src/a.ts'));
+
+    changesFocusStore.open(SID, 'src/b.ts');
+    await waitFor(() => expect(selected(container, 'src/b.ts:false')).toBe(true));
+  });
+
+  it('looks on the branch when the file is not among the uncommitted changes', async () => {
+    mockGroveBench.getDefaultBranch.mockResolvedValue('main');
+    gitStatusStore.statusBySession = { [SID]: { entries: [entry('src/a.ts')] } };
+    mockGroveBench.getGitStatus.mockImplementation(async (_sid: string, opts?: { scope?: string }) => opts?.scope === 'branch'
+      ? { entries: [entry('src/a.ts'), entry('src/done.ts')], baseRef: 'main' }
+      : { entries: [entry('src/a.ts')] });
+    changesFocusStore.open(SID, 'src/done.ts');
+
+    const { container } = render(ChangesReviewPanel, { sessionId: SID });
+    await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'main' }));
+    await waitFor(() => expect(selected(container, 'src/done.ts:false')).toBe(true));
+  });
+
+  it('offers a way back to the thread while the tab stays open', async () => {
+    const entries = [entry('src/a.ts')];
+    gitStatusStore.statusBySession = { [SID]: { entries } };
+    mockGroveBench.getGitStatus.mockResolvedValue({ entries });
+    changesFocusStore.open(SID, 'src/a.ts');
+    const { findByRole, queryByRole } = render(ChangesReviewPanel, { sessionId: SID });
+
+    await fireEvent.click(await findByRole('button', { name: /Back to the thread/ }));
+    expect(messageStore.getActiveTab(SID)).toBe('activity');
+
+    // Back on Changes by its tab: nothing to go back to.
+    messageStore.setActiveTab(SID, 'changes');
+    await tick();
+    expect(queryByRole('button', { name: /Back to the thread/ })).toBeNull();
+  });
+
+  it('forgets the way back once you leave the tab yourself', async () => {
+    const entries = [entry('src/a.ts')];
+    gitStatusStore.statusBySession = { [SID]: { entries } };
+    mockGroveBench.getGitStatus.mockResolvedValue({ entries });
+    changesFocusStore.open(SID, 'src/a.ts');
+    const { findByRole } = render(ChangesReviewPanel, { sessionId: SID });
+    await findByRole('button', { name: /Back to the thread/ });
+
+    messageStore.setActiveTab(SID, 'checkpoints');
+    await tick();
+    expect(SID in changesFocusStore.fromThread).toBe(false);
+  });
+
+  it('offers no way back when opened from its tab', async () => {
+    gitStatusStore.statusBySession = { [SID]: { entries: [entry('src/a.ts')] } };
+    const { container, queryByRole } = render(ChangesReviewPanel, { sessionId: SID });
+    await waitFor(() => expect(diffText(container)).toContain('content of src/a.ts'));
+    expect(queryByRole('button', { name: /Back to the thread/ })).toBeNull();
   });
 });

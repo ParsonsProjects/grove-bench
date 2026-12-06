@@ -61,6 +61,10 @@
   // (ThreadTurn), its steps folded behind the line rather than left out.
   // Detailed and Focus draw rows.
   let turnView = $derived(viewMode === 'summary');
+  // Summary and Focus are for reading: one centred column. Detailed, for
+  // seeing every step, uses the width for commands' output and diffs, with
+  // the prose still kept to a readable line.
+  let column = $derived(viewMode !== 'detailed');
   // Subagents' messages are in their own threads (SubagentPanel).
   let thread = $derived(threadMessages(allMessages));
   /** What the view draws of a thread. */
@@ -861,7 +865,8 @@
 <div class="flex-1 relative overflow-hidden">
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="pixel-bg h-full overflow-y-auto overflow-x-hidden px-4 py-3 relative"
+  class="pixel-bg h-full overflow-y-auto overflow-x-hidden py-3 relative {column ? 'thread-column' : 'thread-wide px-4'}"
+  data-thread-width={column ? 'column' : 'wide'}
   class:flex={arrival !== null}
   class:flex-col={arrival !== null}
   bind:this={scrollContainer}
@@ -1142,3 +1147,24 @@
 <SelectionMenu {sessionId} container={scrollContainer} />
 <ActivityContextMenu {sessionId} container={scrollContainer} />
 <LazyImageLightbox images={threadImages} />
+
+<style>
+  /* Detailed: the prose keeps to 80 characters a line (WCAG 1.4.8),
+     left-aligned with the commands and diffs, which use the width. Tables
+     take what their columns need. */
+  .thread-wide :global(.markdown-content > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote)) {
+    max-width: 80ch;
+  }
+  .thread-wide :global(.user-prompt) {
+    max-width: calc(80ch + 1.5rem);
+  }
+  /* The wrapper too, so the table's copy button stays at its corner. */
+  .thread-wide :global(.markdown-content .table-wrapper) {
+    width: fit-content;
+    max-width: 100%;
+  }
+  .thread-wide :global(.markdown-content table) {
+    width: auto;
+    max-width: 100%;
+  }
+</style>

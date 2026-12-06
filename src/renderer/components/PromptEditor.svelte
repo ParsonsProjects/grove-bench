@@ -30,7 +30,9 @@
   import { extractAtRefs, buildRefTags, buildOutgoingMessage } from '$lib/prompt-file-refs.js';
   import { withAttachmentLabel } from '../../shared/prompt-text.js';
 
-  let { sessionId }: { sessionId: string } = $props();
+  /** `column`: under the Thread tab in Summary or Focus, so the box lines
+   *  up with the thread's reading column. */
+  let { sessionId, column = false }: { sessionId: string; column?: boolean } = $props();
 
   // Restore the draft before the first render (sessionId is stable per
   // instance). Set in onMount instead, the resize below would measure the
@@ -624,7 +626,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={container}
-  class="bg-background border-t border-border relative flex flex-col shrink-0 max-h-[50vh]"
+  class="bg-background border-t border-border relative flex flex-col shrink-0 max-h-[50vh] {column ? 'thread-column-inset' : ''}"
   class:ring-2={dragOver}
   class:ring-primary={dragOver}
   class:ring-inset={dragOver}

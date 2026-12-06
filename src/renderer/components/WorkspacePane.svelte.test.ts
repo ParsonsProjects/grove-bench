@@ -10,6 +10,7 @@ import { messageStore } from '../stores/messages.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
+import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 
 const agents = { 'claude-code': { available: true, authenticated: true } };
 
@@ -127,6 +128,48 @@ describe('WorkspacePane thread view picker', () => {
 
     await waitFor(() => expect(messageStore.getViewMode('n1')).toBe('focus'));
     expect(screen.getByRole('button', { name: /^Thread view: Focus/ })).toBeInTheDocument();
+  });
+});
+
+describe('WorkspacePane reading column', () => {
+  beforeEach(() => {
+    store.prerequisites = { git: { available: true, meetsMinimum: true }, agents };
+    messageStore.setActiveTab('n1', 'activity');
+  });
+  afterEach(() => {
+    messageStore.setViewMode('n1', 'detailed');
+    markdownPreviewStore.close();
+  });
+
+  const composerInColumn = () => document.querySelector('.thread-column-inset') !== null;
+
+  it('lines the message box up with the thread in Summary, and lets it go full width in Detailed', async () => {
+    messageStore.setViewMode('n1', 'summary');
+    render(WorkspacePane, { sessionId: 'n1' });
+    await waitFor(() => expect(composerInColumn()).toBe(true));
+
+    messageStore.setViewMode('n1', 'detailed');
+    await waitFor(() => expect(composerInColumn()).toBe(false));
+  });
+
+  it('keeps the message box full width on other tabs', async () => {
+    messageStore.setViewMode('n1', 'focus');
+    render(WorkspacePane, { sessionId: 'n1' });
+    await waitFor(() => expect(composerInColumn()).toBe(true));
+
+    messageStore.setActiveTab('n1', 'checkpoints');
+    await waitFor(() => expect(composerInColumn()).toBe(false));
+  });
+
+  it('keeps it full width while a panel is docked beside the thread, which it runs under too', async () => {
+    messageStore.setViewMode('n1', 'summary');
+    render(WorkspacePane, { sessionId: 'n1' });
+    await waitFor(() => expect(composerInColumn()).toBe(true));
+
+    markdownPreviewStore.show('# Notes', 'notes.md', 'n1');
+    await waitFor(() => expect(composerInColumn()).toBe(false));
+    markdownPreviewStore.close();
+    await waitFor(() => expect(composerInColumn()).toBe(true));
   });
 });
 

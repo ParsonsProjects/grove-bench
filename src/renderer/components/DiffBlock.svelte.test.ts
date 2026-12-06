@@ -3,6 +3,8 @@ import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
+import { changesFocusStore } from '../stores/changesFocus.svelte.js';
+import { messageStore } from '../stores/messages.svelte.js';
 
 // The default export is a factory in this environment; build a real
 // sanitizer on jsdom's window so highlight.js spans survive it.
@@ -208,5 +210,25 @@ describe('DiffBlock large edits', () => {
   it('names the button plainly for an edit with no path', () => {
     render(DiffBlock, { sessionId: 's1', view: { kind: 'edit', write: big }, pending: false });
     expect(screen.getByRole('button', { name: 'Show edit' })).toBeInTheDocument();
+  });
+});
+
+describe('DiffBlock: open in Changes', () => {
+  afterEach(() => {
+    changesFocusStore.forget('s1');
+    messageStore.setActiveTab('s1', 'activity');
+  });
+
+  it('opens the Changes tab at the file it edited', async () => {
+    render(DiffBlock, { sessionId: 's1', view: edit, pending: false });
+    await fireEvent.click(screen.getByRole('button', { name: 'open in Changes' }));
+    expect(messageStore.getActiveTab('s1')).toBe('changes');
+    expect(changesFocusStore.requested.s1).toBe('src/server.ts');
+    expect(changesFocusStore.fromThread.s1).toBe(true);
+  });
+
+  it('is offered on one line (Summary) too', () => {
+    render(DiffBlock, { sessionId: 's1', view: edit, pending: false, summaryMode: true });
+    expect(screen.getByRole('button', { name: 'open in Changes' })).toBeInTheDocument();
   });
 });

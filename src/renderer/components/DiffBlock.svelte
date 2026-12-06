@@ -10,6 +10,7 @@
   import type { ToolView } from '../../shared/tool-view.js';
   import { isMarkdownFile } from '../../shared/attachments.js';
   import { openWorktreeFile } from '$lib/worktree-files.js';
+  import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 
   let {
     sessionId,
@@ -95,6 +96,17 @@
         >
           {summaryOpen ? 'hide' : 'show'}
         </Button>
+        {#if view.path}
+          <Button
+            variant="quiet"
+            size="inline"
+            onclick={() => changesFocusStore.open(sessionId, filePath)}
+            class="shrink-0 select-none"
+            title="See this file's changes in the Changes tab, where they show in full (Alt+2)"
+          >
+            open in Changes
+          </Button>
+        {/if}
       {/if}
     </div>
     {#if summaryOpen}
@@ -119,7 +131,7 @@
       {:else if isError && !headless}
         <span class="text-destructive">error</span>
       {:else if heldBack || diffLines.length > 0}
-        <div class="ml-auto flex items-center gap-1">
+        <div class="ml-auto flex items-center gap-3">
           <CopyButton text={copyContent} class="opacity-0 group-hover/diff-hdr:opacity-100" />
           {#if isMarkdown}
             <Button
@@ -131,6 +143,17 @@
               title={gone ? `${filePath} is no longer in the worktree` : 'Read the file as it is now, rendered, in the Focus panel'}
             >
               preview
+            </Button>
+          {/if}
+          {#if view.path}
+            <Button
+              variant="quiet"
+              size="inline"
+              onclick={() => changesFocusStore.open(sessionId, filePath)}
+              class="select-none"
+              title="See this file's changes in the Changes tab, where they show in full (Alt+2)"
+            >
+              open in Changes
             </Button>
           {/if}
           {#if !isWrite && diffLines.length > 0}
