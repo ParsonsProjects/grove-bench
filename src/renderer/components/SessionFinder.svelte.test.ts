@@ -6,6 +6,8 @@ import SessionFinder from './SessionFinder.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
+import { goalStore } from '../stores/goals.svelte.js';
+import { settingsStore } from '../stores/settings.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { AGENT_SPRITES } from '../lib/agent-sprite.js';
 import type { CrossSessionSearchHit } from '../../shared/types.js';
@@ -47,6 +49,7 @@ afterEach(() => {
   mockGroveBench.getSessionPreviews.mockReset();
   store.sessions = [];
   store.activeSessionId = null;
+  goalStore.goals = {};
 });
 
 async function typeQuery(text: string) {
@@ -250,5 +253,106 @@ describe('SessionFinder', () => {
 
     await fireEvent.keyDown(input, { key: 'Enter' });
     expect(onclose).toHaveBeenCalledWith('s2');
+  });
+});
+
+describe('SessionFinder: words and fields', () => {
+  afterEach(() => {
+    settingsStore.current.showConversationGoal = false;
+    mockGroveBench.getConversationGoals.mockReset();
+    mockGroveBench.getConversationGoals.mockResolvedValue({});
+  });
+
+  /** The thread rows' names, top to bottom (message hit rows have no status dot). */
+  function rowNames(): string[] {
+    return [...document.querySelectorAll('button')]
+      .filter((b) => b.querySelector('[role="img"]'))
+      .map((b) => b.querySelector('.font-medium')?.textContent ?? '');
+  }
+
+  it('finds a thread by words in any order, across its fields', async () => {
+    render(SessionFinder, { onclose: vi.fn() });
+    await screen.findByText('fix the parser bug');
+    await typeQuery('bug parser');
+    expect(rowNames()).toContain('fix-parser');
+    expect(rowNames()).not.toContain('Sidebar revamp');
+    expect(screen.getByText('bug', { selector: 'mark' })).toBeInTheDocument();
+  });
+
+  it("shows a named thread's branch, and finds the thread by it", async () => {
+    render(SessionFinder, { onclose: vi.fn() });
+    expect(screen.getByText('feat-x')).toBeInTheDocument();
+    await typeQuery('feat');
+    expect(rowNames()).toEqual(['Sidebar revamp']);
+    expect(screen.getByText('feat', { selector: 'mark' })).toBeInTheDocument();
+  });
+
+  it('shows the goal under a thread when the goal holds the words', async () => {
+    settingsStore.current.showConversationGoal = true;
+    mockGroveBench.getConversationGoals.mockResolvedValue({
+      s1: { text: 'Make the sidebar collapsible', source: 'auto', hidden: false },
+    });
+    render(SessionFinder, { onclose: vi.fn() });
+    await vi.waitFor(() => expect(goalStore.get('s1').text).toBe('Make the sidebar collapsible'));
+    await typeQuery('collapsible');
+    expect(rowNames()).toEqual(['Sidebar revamp']);
+    expect(screen.getByText('Goal')).toBeInTheDocument();
+    expect(screen.getByText('collapsible', { selector: 'mark' })).toBeInTheDocument();
+  });
+
+  it('leaves out goals the sidebar would not show', async () => {
+    settingsStore.current.showConversationGoal = true;
+    goalStore.goals = {
+      s1: { text: 'Make the sidebar collapsible', source: 'auto', hidden: true },
+      s2: { text: 'Collapsible parser output', source: 'auto', hidden: false },
+    };
+    render(SessionFinder, { onclose: vi.fn() });
+    // s1's goal bar is closed.
+    await typeQuery('collapsible');
+    expect(rowNames()).toEqual(['fix-parser']);
+    cleanup();
+
+    // Goals turned off.
+    settingsStore.current.showConversationGoal = false;
+    render(SessionFinder, { onclose: vi.fn() });
+    await typeQuery('collapsible');
+    expect(rowNames()).toEqual([]);
+  });
+
+  it('keeps the rows in place when a thread finishes a turn', async () => {
+    store.sessions = [
+      { id: 'a', branch: 'first', repoPath: '/repo-a', status: 'running', lastActiveAt: 3_000 },
+      { id: 'b', branch: 'second', repoPath: '/repo-a', status: 'running', lastActiveAt: 2_000 },
+      { id: 'c', branch: 'third', repoPath: '/repo-a', status: 'running', lastActiveAt: 1_000 },
+    ] as any;
+    render(SessionFinder, { onclose: vi.fn() });
+    store.updateLastActive('c');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(rowNames()).toEqual(['first', 'second', 'third']);
+
+    // A thread added while the finder is open goes first.
+    store.addSession({ id: 'd', branch: 'fourth', repoPath: '/repo-a', status: 'running' }, false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(rowNames()).toEqual(['fourth', 'first', 'second', 'third']);
+  });
+
+  it('lists the most recent threads first before a query', () => {
+    store.sessions = [
+      { id: 'old', branch: 'old-one', repoPath: '/repo-a', status: 'stopped', lastActiveAt: 1_000 },
+      { id: 'new', branch: 'new-one', repoPath: '/repo-a', status: 'stopped', lastActiveAt: 3_000 },
+      { id: 'mid', branch: 'mid-one', repoPath: '/repo-a', status: 'stopped', createdAt: 2_000 },
+    ] as any;
+    render(SessionFinder, { onclose: vi.fn() });
+    expect(rowNames()).toEqual(['new-one', 'mid-one', 'old-one']);
+  });
+
+  it('highlights each word of a message hit that holds them apart', async () => {
+    mockGroveBench.searchAllEventHistory.mockResolvedValue([
+      { sessionId: 's2', eventIndex: 3, kind: 'assistant', snippet: 'fixed the bug in the old parser', wordsApart: true },
+    ]);
+    render(SessionFinder, { onclose: vi.fn() });
+    await typeQuery('parser bug');
+    expect(snippetMark('parser')).toBeInTheDocument();
+    expect(snippetMark('bug')).toBeInTheDocument();
   });
 });

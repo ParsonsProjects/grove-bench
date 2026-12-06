@@ -9,7 +9,7 @@ import { linkChangeNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
 import { todaySpend } from './session-limits.js';
 import { deletePrBranch, isCommitSha, isMergeMethod, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prTarget, prUpdateBranch, type PrTarget } from './pr-actions.js';
-import { searchEvents, findEventIndexByUuid, extractSessionPreview, firstUserPrompt } from './event-search.js';
+import { searchEvents, togetherFirst, findEventIndexByUuid, extractSessionPreview, firstUserPrompt, type EventSearchOptions } from './event-search.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { isFollowUpPriority } from '../shared/follow-ups.js';
 import { decideAutoName } from './session-auto-name.js';
@@ -135,14 +135,16 @@ async function generateAndSaveGoal(sessionId: string, current: ConversationGoal,
 
 /** Search a session in prelaunchPrefixedEvents' index space, using the cached
  *  search index for the history instead of scanning the combined array. */
-function searchPrefixedHistory(sessionId: string, query: string, limit: number): import('../shared/types.js').EventSearchHit[] {
+function searchPrefixedHistory(sessionId: string, query: string, limit: number, opts: EventSearchOptions = {}): import('../shared/types.js').EventSearchHit[] {
   const prelaunch = prelaunchEvents.get(sessionId) ?? [];
-  const hits = sessionManager.searchEventHistory(sessionId, query, limit);
+  const hits = sessionManager.searchEventHistory(sessionId, query, limit, opts);
   if (prelaunch.length === 0) return hits;
   // Prelaunch events sit before the history, so they hold the oldest matches.
   const shifted = hits.map((h) => ({ ...h, eventIndex: h.eventIndex + prelaunch.length }));
-  if (shifted.length >= limit) return shifted;
-  return [...shifted, ...searchEvents(prelaunch, query, limit - shifted.length)];
+  // A prelaunch event holding the query as typed still outranks a later one
+  // holding its words apart.
+  if (shifted.length >= limit && !shifted.some((h) => h.wordsApart)) return shifted;
+  return togetherFirst([...shifted, ...searchEvents(prelaunch, query, limit, opts)]).slice(0, limit);
 }
 
 /** Latest AGENT_HISTORY_SEARCH_ALL request; older ones stop at their next yield. */
@@ -1594,18 +1596,23 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.AGENT_HISTORY_SEARCH_ALL, async (_event, sessionIds: string[], query: string, limitPerSession?: number, maxHits?: number) => {
     // Cross-session search for the SessionFinder. Same prelaunch-prefixed index
-    // space as AGENT_HISTORY_SEARCH, so hits feed the same jump path.
+    // space as AGENT_HISTORY_SEARCH, so hits feed the same jump path. Its words
+    // may be in any order; events holding the query as typed come first, and
+    // only enough of those end the search early, so hits holding the words
+    // apart in newer threads can't crowd them out.
     const generation = ++searchAllGeneration;
     const endSweep = sessionManager.beginSearch({ sweep: true });
     try {
-      const hits: import('../shared/types.js').CrossSessionSearchHit[] = [];
+      const together: import('../shared/types.js').CrossSessionSearchHit[] = [];
+      const apart: import('../shared/types.js').CrossSessionSearchHit[] = [];
       const perSession = limitPerSession ?? 5;
       let sliceStart = performance.now();
       for (const id of sessionIds ?? []) {
-        if (maxHits !== undefined && hits.length >= maxHits) break;
+        if (maxHits !== undefined && together.length >= maxHits) break;
         try {
-          for (const hit of searchPrefixedHistory(id, query, perSession)) {
-            hits.push({ ...hit, sessionId: id });
+          for (const hit of searchPrefixedHistory(id, query, perSession, { mode: 'words' })) {
+            if (!hit.wordsApart) together.push({ ...hit, sessionId: id });
+            else if (maxHits === undefined || apart.length < maxHits) apart.push({ ...hit, sessionId: id });
           }
         } catch (e) {
           logger.warn(`[history-search-all] search failed for ${id}:`, e);
@@ -1619,6 +1626,7 @@ export function registerHandlers() {
           sliceStart = performance.now();
         }
       }
+      const hits = [...together, ...apart];
       return maxHits !== undefined ? hits.slice(0, maxHits) : hits;
     } finally {
       endSweep();

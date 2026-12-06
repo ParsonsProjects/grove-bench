@@ -552,6 +552,9 @@ export interface EventSearchHit {
   kind: string;
   /** Whitespace-collapsed text window around the match, ellipsised when truncated. */
   snippet: string;
+  /** Words search (the thread finder): the event holds every word of the
+   *  query, but not together as typed. Such hits rank after the others. */
+  wordsApart?: boolean;
 }
 
 /** A search match from the cross-session search (SessionFinder "in conversations"). */

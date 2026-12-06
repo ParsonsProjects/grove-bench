@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { searchEvents, searchableEventText, eventKind, findEventIndexByUuid, extractSessionPreview, firstUserPrompt, EventSearchIndex, SearchIndexCache } from './event-search.js';
+import { searchEvents, searchableEventText, eventKind, findEventIndexByUuid, extractSessionPreview, firstUserPrompt, EventSearchIndex, SearchIndexCache, togetherFirst } from './event-search.js';
 import type { AgentEvent } from '../shared/types.js';
 
 describe('searchableEventText', () => {
@@ -125,6 +125,68 @@ describe('searchEvents', () => {
   });
 });
 
+describe('searchEvents in words mode', () => {
+  const words = { mode: 'words' } as const;
+  const msg = (text: string): AgentEvent => ({ type: 'assistant_text', text, uuid: '' });
+
+  it('finds the words in any order, where the phrase search does not', () => {
+    const events = [msg('the bug in the login form')];
+    expect(searchEvents(events, 'login bug', 10)).toEqual([]);
+    expect(searchEvents(events, 'login bug', 10, words)).toEqual([
+      { eventIndex: 0, kind: 'assistant', snippet: 'the bug in the login form', wordsApart: true },
+    ]);
+  });
+
+  it('needs every word in the same event', () => {
+    expect(searchEvents([msg('the login form'), msg('a bug')], 'login bug', 10, words)).toEqual([]);
+  });
+
+  it('ranks events holding the query as typed first, even older ones', () => {
+    const events = [msg('a login bug'), msg('bug in login'), msg('login bug again'), msg('bug, then login')];
+    const hits = searchEvents(events, 'login bug', 10, words);
+    expect(hits.map((h) => [h.eventIndex, !!h.wordsApart])).toEqual([[2, false], [0, false], [3, true], [1, true]]);
+    // The limit keeps the ones holding the phrase, though newer ones hold the words.
+    expect(searchEvents(events, 'login bug', 2, words).map((h) => h.eventIndex)).toEqual([2, 0]);
+  });
+
+  it('marks nothing apart for a one-word query, as phrase search', () => {
+    const events = [msg('parser'), msg('the parser again')];
+    expect(searchEvents(events, 'parser', 10, words)).toEqual(searchEvents(events, 'parser', 10));
+  });
+
+  it('shows the words together in the snippet when they are close', () => {
+    const text = 'a'.repeat(100) + ' fixed the login form, the bug was in validation ' + 'b'.repeat(100);
+    const [hit] = searchEvents([msg(text)], 'bug login', 10, words);
+    expect(hit.snippet).toContain('login');
+    expect(hit.snippet).toContain('bug');
+    expect(hit.snippet.startsWith('…')).toBe(true);
+    expect(hit.snippet.endsWith('…')).toBe(true);
+  });
+
+  it('keeps less text before words spread wide, so the last one shows on a short line', () => {
+    const text = 'x'.repeat(100) + ' fixed the login form validation and the error handling, the bug was there ' + 'y'.repeat(100);
+    const [hit] = searchEvents([msg(text)], 'login bug', 10, words);
+    expect(hit.snippet.indexOf('bug')).toBeLessThan(70);
+    // A phrase hit keeps the full lead, as the in-thread search shows it.
+    const [phrase] = searchEvents([msg(text)], 'login form', 10, words);
+    expect(phrase.snippet.indexOf('login')).toBe(41);
+  });
+
+  it('centres a snippet on the longest word when they are far apart', () => {
+    const text = 'the ' + 'x '.repeat(200) + 'websocket reconnect';
+    const [hit] = searchEvents([msg(text)], 'the websocket', 10, words);
+    expect(hit.snippet).toContain('websocket');
+    expect(hit.snippet).not.toContain('the');
+  });
+});
+
+describe('togetherFirst', () => {
+  it('puts hits holding the query as typed first, keeping the order within each', () => {
+    const hit = (eventIndex: number, wordsApart?: boolean) => ({ eventIndex, kind: 'user', snippet: '', ...(wordsApart ? { wordsApart } : {}) });
+    expect(togetherFirst([hit(5, true), hit(4), hit(3, true), hit(2)]).map((h) => h.eventIndex)).toEqual([4, 2, 5, 3]);
+  });
+});
+
 describe('EventSearchIndex', () => {
   const events: AgentEvent[] = [
     { type: 'user_message', text: 'investigate the parser bug' },
@@ -138,9 +200,11 @@ describe('EventSearchIndex', () => {
   it('returns the same hits as searchEvents', () => {
     const index = new EventSearchIndex();
     index.append(events);
-    for (const q of ['parser', 'PARSER', 'is recursive', 'parser.ts', 'answer', 'nothing', '', 'x']) {
+    for (const q of ['parser', 'PARSER', 'is recursive', 'parser.ts', 'answer', 'nothing', '', 'x', 'bug parser', 'recursive parser x']) {
       for (const limit of [1, 2, 100]) {
-        expect(index.search(q, limit)).toEqual(searchEvents(events, q, limit));
+        for (const mode of ['phrase', 'words'] as const) {
+          expect(index.search(q, limit, { mode })).toEqual(searchEvents(events, q, limit, { mode }));
+        }
       }
     }
   });
