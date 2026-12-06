@@ -1,10 +1,13 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import Fuse from 'fuse.js';
+  import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import { store } from '../stores/sessions.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
+  import { goalStore } from '../stores/goals.svelte.js';
+  import { prStore } from '../stores/pr.svelte.js';
   import { sortSessions } from '../lib/session-sort.js';
+  import { createFinderIndex, finderSearch, detailLine, focusOnMatch, type FinderEntry } from '../lib/finder-search.js';
   import { firstPromptSnippet } from '../lib/session-subtitle.js';
   import { sessionSpriteState } from '../lib/session-sprite-state.js';
   import type { AgentSpriteState } from '../lib/agent-sprite.js';
@@ -27,68 +30,54 @@
   /** A first prompt's length, matching the main-process preview (PREVIEW_MAX_LEN). */
   const PROMPT_MAX_LEN = 160;
 
-  /** What the search looks at. Live state (status, running) is read per row
-   *  instead, so it can change without rebuilding the search index. */
-  interface SessionEntry {
-    id: string;
-    label: string;
-    branch: string;
-    repoName: string;
-    repoPath: string;
-    firstPrompt: string;
-  }
-
   onMount(() => {
     inputEl?.focus();
+    const ids = store.sessions.map((s) => s.id);
     // Previews give stopped sessions (no loaded messages) a searchable first prompt.
-    void sessionPreviewStore.ensure(store.sessions.map((s) => s.id));
+    void sessionPreviewStore.ensure(ids);
+    void goalStore.loadMany(ids);
   });
 
   // Re-read on every message (the first prompt comes from the messages), but
   // kept as a string: the index below is only rebuilt when the searchable
   // text changes, not each time any conversation gets a message.
-  let entriesKey = $derived(JSON.stringify(store.sessions.map((s): SessionEntry => {
-    // The same plain text (and length) as the main-process preview, so a
-    // conversation reads the same whether or not its messages are loaded.
-    const firstPrompt =
-      firstPromptSnippet(messageStore.getMessages(s.id), PROMPT_MAX_LEN) ||
-      sessionPreviewStore.get(s.id)?.firstPrompt ||
-      '';
-    return {
-      id: s.id,
-      label: s.displayName || s.branch || 'New thread',
-      branch: s.branch,
-      repoName: store.repoDisplayName(s.repoPath),
-      repoPath: s.repoPath,
-      firstPrompt,
-    };
-  })));
-  let entries = $derived(JSON.parse(entriesKey) as SessionEntry[]);
+  let entriesKey = $derived.by(() => {
+    const sessions = [...store.sessions];
+    // Most recent first: the list before a query, and the winner of a tie.
+    // Read untracked, so a turn ending doesn't rebuild the index or move
+    // rows under the highlighted one.
+    const recent = untrack(() => sortSessions(sessions, { key: 'age', dir: 'desc' }));
+    return JSON.stringify(recent.map((s): FinderEntry => {
+      // The same plain text (and length) as the main-process preview, so a
+      // conversation reads the same whether or not its messages are loaded.
+      const firstPrompt =
+        firstPromptSnippet(messageStore.getMessages(s.id), PROMPT_MAX_LEN) ||
+        sessionPreviewStore.get(s.id)?.firstPrompt ||
+        '';
+      return {
+        id: s.id,
+        name: s.displayName || s.branch || 'New thread',
+        branch: s.displayName ? s.branch : '',
+        repoName: store.repoDisplayName(s.repoPath),
+        repoPath: s.repoPath,
+        firstPrompt,
+        goal: goalStore.get(s.id).text ?? '',
+        pr: prStore.getPrs(s.id).map((pr) => (pr.title ? `#${pr.number} ${pr.title}` : `#${pr.number}`)).join(' · '),
+      };
+    }));
+  });
+  let entries = $derived(JSON.parse(entriesKey) as FinderEntry[]);
 
   /** Same state, so the same dot, as the conversation's sidebar row. */
   function spriteStateOf(id: string): AgentSpriteState {
     return sessionSpriteState(store.sessions.find((s) => s.id === id) ?? { id, status: 'stopped' });
   }
 
-  let fuse = $derived(
-    new Fuse(entries, {
-      keys: [
-        { name: 'label', weight: 0.4 },
-        { name: 'branch', weight: 0.2 },
-        { name: 'repoName', weight: 0.2 },
-        { name: 'firstPrompt', weight: 0.2 },
-      ],
-      // Match anywhere in the text: Fuse's default only scores matches near
-      // the start, so words ~40 chars into a first prompt never matched. The
-      // stricter threshold stops loose matches creeping in from long prompts.
-      ignoreLocation: true,
-      threshold: 0.3,
-    })
-  );
+  let fuse = $derived(createFinderIndex(entries));
 
   let sessionResults = $derived.by(() => {
     if (!query.trim()) return entries;
-    return fuse.search(query, { limit: 20 }).map((r) => r.item);
+    return finderSearch(fuse, query);
   });
 
   // ─── Cross-session content search (main-process, over full event histories) ───
@@ -144,7 +133,7 @@
     return { repoName: store.repoDisplayName(s.repoPath), label: s.displayName || s.branch || 'New thread' };
   }
 
-  function selectSession(entry: SessionEntry) {
+  function selectSession(entry: FinderEntry) {
     store.activeSessionId = entry.id;
     store.clearNeedsAttention(entry.id);
     onclose(entry.id);
@@ -226,6 +215,7 @@
           <SectionLabel class="px-3 pt-2 pb-1">Threads</SectionLabel>
           {#each sessionResults as entry, i (entry.id)}
             {@const isActive = store.activeSessionId === entry.id}
+            {@const detail = detailLine(entry, query)}
             <button
               class="w-full text-left px-3 py-2 text-xs flex flex-col gap-0.5 transition-colors
                 {i === selectedIndex ? 'bg-accent text-accent-foreground' : 'text-popover-foreground/80 hover:bg-accent/50'}"
@@ -236,13 +226,21 @@
                 <StatusDot state={spriteStateOf(entry.id)} />
                 <span class="text-muted-foreground shrink-0"><HighlightedText text={entry.repoName} {query} words /></span>
                 <span class="text-muted-foreground/40 shrink-0">/</span>
-                <span class="font-medium truncate min-w-0"><HighlightedText text={entry.label} {query} words /></span>
+                <span class="font-medium truncate min-w-0"><HighlightedText text={entry.name} {query} words /></span>
+                {#if entry.branch}
+                  <span class="flex items-center gap-1 min-w-0 shrink-[2] text-muted-foreground" title={entry.branch}>
+                    <GitBranchIcon class="size-3 shrink-0" aria-hidden="true" />
+                    <span class="truncate"><HighlightedText text={entry.branch} {query} words /></span>
+                  </span>
+                {/if}
                 {#if isActive}
-                  <span class="ml-auto text-muted-foreground text-micro">active</span>
+                  <span class="ml-auto shrink-0 text-muted-foreground text-micro">active</span>
                 {/if}
               </div>
-              {#if entry.firstPrompt}
-                <span class="text-muted-foreground truncate pl-3.5"><HighlightedText text={entry.firstPrompt} {query} words /></span>
+              {#if detail}
+                <span class="text-muted-foreground truncate pl-3.5">
+                  {#if detail.label}<span class="mr-1.5 text-micro uppercase font-semibold">{detail.label}</span>{/if}<HighlightedText text={focusOnMatch(detail.text, query)} {query} words />
+                </span>
               {/if}
             </button>
           {/each}
@@ -270,7 +268,7 @@
                 <span class="text-muted-foreground/40 shrink-0">/</span>
                 <span class="font-medium truncate min-w-0">{src.label}</span>
               </div>
-              <span class="text-muted-foreground truncate min-w-0 max-w-full pl-3.5"><HighlightedText text={hit.snippet} {query} /></span>
+              <span class="text-muted-foreground truncate min-w-0 max-w-full pl-3.5"><HighlightedText text={hit.snippet} {query} words={!!hit.wordsApart} /></span>
             </button>
           {/each}
         {/if}

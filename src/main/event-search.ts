@@ -87,11 +87,13 @@ export function findEventIndexByUuid(events: AgentEvent[], uuid: string): number
 }
 
 const SNIPPET_RADIUS = 40;
+/** Widest stretch between matched words that one snippet shows (words search). */
+const SNIPPET_MAX_SPAN = 60;
 
-/** Build a whitespace-collapsed window around the match, with ellipses when cut. */
-function makeSnippet(normalized: string, matchIndex: number, queryLen: number): string {
-  const start = Math.max(0, matchIndex - SNIPPET_RADIUS);
-  const end = Math.min(normalized.length, matchIndex + queryLen + SNIPPET_RADIUS);
+/** Build a whitespace-collapsed window around [from, to), with ellipses when cut. */
+function makeSnippet(normalized: string, from: number, to: number): string {
+  const start = Math.max(0, from - SNIPPET_RADIUS);
+  const end = Math.min(normalized.length, to + SNIPPET_RADIUS);
   let snippet = normalized.slice(start, end);
   if (start > 0) snippet = `…${snippet}`;
   if (end < normalized.length) snippet = `${snippet}…`;
@@ -154,8 +156,8 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** A query compiled for case-insensitive matching against event text. */
-interface CompiledQuery {
+/** One piece of a query, compiled for case-insensitive matching. */
+interface Term {
   /** Tests raw event text: any whitespace run matches a space in the query,
    *  so events don't need normalising until one actually matches. */
   raw: RegExp;
@@ -163,19 +165,88 @@ interface CompiledQuery {
   normalized: RegExp;
 }
 
-function compileQuery(query: string): CompiledQuery | null {
-  const q = query.replace(/\s+/g, ' ').trim();
-  if (!q) return null;
-  const literal = escapeRegExp(q);
+/** A query compiled for matching against event text. */
+interface CompiledQuery {
+  /** The whole query, as typed. */
+  phrase: Term;
+  /** Words search only, for a query of two or more words: each word, which
+   *  must all appear in an event, in any order. Null otherwise. */
+  words: Term[] | null;
+}
+
+/** How a query matches. `phrase` (default): the query as typed, as the
+ *  in-thread search bar does. `words`: every word, in any order, with events
+ *  holding the query as typed ranked first, as the thread finder does. */
+export interface EventSearchOptions {
+  mode?: 'phrase' | 'words';
+}
+
+function compileTerm(text: string): Term {
+  const literal = escapeRegExp(text);
   return { raw: new RegExp(literal.replace(/ /g, '\\s+'), 'i'), normalized: new RegExp(literal, 'i') };
 }
 
-/** Build the hit for an event whose raw text matched. */
-function makeHit(text: string, query: CompiledQuery, eventIndex: number, kind: string): EventSearchHit | null {
+function compileQuery(query: string, opts: EventSearchOptions = {}): CompiledQuery | null {
+  const q = query.replace(/\s+/g, ' ').trim();
+  if (!q) return null;
+  const parts = q.split(' ');
+  const words = opts.mode === 'words' && parts.length > 1
+    ? [...new Set(parts.map((w) => w.toLowerCase()))].map(compileTerm)
+    : null;
+  return { phrase: compileTerm(q), words };
+}
+
+/** Where a snippet should centre in whitespace-collapsed text: around the
+ *  longest term's match, widened to take in the others that fit. Null when a
+ *  term isn't there. */
+function matchSpan(normalized: string, terms: readonly Term[]): [number, number] | null {
+  const found: [number, number][] = [];
+  for (const term of terms) {
+    const match = term.normalized.exec(normalized);
+    if (!match) return null;
+    found.push([match.index, match.index + match[0].length]);
+  }
+  let [from, to] = found.reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a));
+  for (const [s, e] of found) {
+    if (Math.max(to, e) - Math.min(from, s) <= SNIPPET_MAX_SPAN) [from, to] = [Math.min(from, s), Math.max(to, e)];
+  }
+  return [from, to];
+}
+
+/** Build the hit for an event whose raw text matched every term. */
+function makeHit(text: string, terms: readonly Term[], eventIndex: number, kind: string): EventSearchHit | null {
   const normalized = text.replace(/\s+/g, ' ').trim();
-  const match = query.normalized.exec(normalized);
-  if (!match) return null;
-  return { eventIndex, kind, snippet: makeSnippet(normalized, match.index, match[0].length) };
+  const span = matchSpan(normalized, terms);
+  if (!span) return null;
+  return { eventIndex, kind, snippet: makeSnippet(normalized, span[0], span[1]) };
+}
+
+/**
+ * Up to `limit` hits over `count` texts, newest (highest index) first. In
+ * words mode, events holding the query as typed come before those that only
+ * hold its words apart (marked `wordsApart`), so the whole history is read
+ * unless `limit` of the first kind turn up.
+ */
+function collectHits(
+  query: CompiledQuery,
+  limit: number,
+  count: number,
+  at: (k: number) => { text: string; eventIndex: number; kind: string },
+): EventSearchHit[] {
+  const together: EventSearchHit[] = [];
+  const apart: EventSearchHit[] = [];
+  for (let k = count - 1; k >= 0 && together.length < limit; k--) {
+    const { text, eventIndex, kind } = at(k);
+    if (!text) continue;
+    if (query.phrase.raw.test(text)) {
+      const hit = makeHit(text, [query.phrase], eventIndex, kind);
+      if (hit) together.push(hit);
+    } else if (query.words && apart.length < limit && query.words.every((w) => w.raw.test(text))) {
+      const hit = makeHit(text, query.words, eventIndex, kind);
+      if (hit) apart.push({ ...hit, wordsApart: true });
+    }
+  }
+  return [...together, ...apart].slice(0, limit);
 }
 
 /**
@@ -183,19 +254,19 @@ function makeHit(text: string, query: CompiledQuery, eventIndex: number, kind: s
  * `limit` hits, each with the absolute event index (so the renderer can page in
  * exactly that depth) and a snippet for the results dropdown.
  */
-export function searchEvents(events: readonly AgentEvent[], query: string, limit = 100): EventSearchHit[] {
-  const compiled = compileQuery(query);
+export function searchEvents(events: readonly AgentEvent[], query: string, limit = 100, opts: EventSearchOptions = {}): EventSearchHit[] {
+  const compiled = compileQuery(query, opts);
   if (!compiled) return [];
+  return collectHits(compiled, limit, events.length, (i) => ({
+    text: searchableEventText(events[i]),
+    eventIndex: i,
+    kind: eventKind(events[i]),
+  }));
+}
 
-  const hits: EventSearchHit[] = [];
-  // Iterate newest-first so the limit keeps the most recent matches.
-  for (let i = events.length - 1; i >= 0 && hits.length < limit; i--) {
-    const text = searchableEventText(events[i]);
-    if (!text || !compiled.raw.test(text)) continue;
-    const hit = makeHit(text, compiled, i, eventKind(events[i]));
-    if (hit) hits.push(hit);
-  }
-  return hits;
+/** Hits holding the query as typed first, keeping each group's order. */
+export function togetherFirst<T extends EventSearchHit>(hits: T[]): T[] {
+  return [...hits.filter((h) => !h.wordsApart), ...hits.filter((h) => h.wordsApart)];
 }
 
 /**
@@ -232,16 +303,14 @@ export class EventSearchIndex {
   }
 
   /** Newest-first hits, at most one per event. */
-  search(query: string, limit = 100): EventSearchHit[] {
-    const compiled = compileQuery(query);
-    const hits: EventSearchHit[] = [];
-    if (!compiled) return hits;
-    for (let k = this.texts.length - 1; k >= 0 && hits.length < limit; k--) {
-      if (!compiled.raw.test(this.texts[k])) continue;
-      const hit = makeHit(this.texts[k], compiled, this.eventIndices[k], this.kinds[k]);
-      if (hit) hits.push(hit);
-    }
-    return hits;
+  search(query: string, limit = 100, opts: EventSearchOptions = {}): EventSearchHit[] {
+    const compiled = compileQuery(query, opts);
+    if (!compiled) return [];
+    return collectHits(compiled, limit, this.texts.length, (k) => ({
+      text: this.texts[k],
+      eventIndex: this.eventIndices[k],
+      kind: this.kinds[k],
+    }));
   }
 }
 
