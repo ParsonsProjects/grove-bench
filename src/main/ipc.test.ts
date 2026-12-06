@@ -841,11 +841,12 @@ describe('SESSION_CREATE', () => {
   });
 
   it('direct mode runs on the checkout\'s current branch', async () => {
-    vi.mocked(git.git).mockResolvedValue('main\n');
-    m.worktreeManager.registerDirect.mockResolvedValue({ id: 'd1', branch: 'main', path: '/repo' });
+    // Not the default branch ('main'), so using that instead would fail.
+    vi.mocked(git.git).mockResolvedValue('feature/x\n');
+    m.worktreeManager.registerDirect.mockResolvedValue({ id: 'd1', branch: 'feature/x', path: '/repo' });
 
-    expect(await create({ direct: true })).toEqual({ id: 'd1', branch: 'main', agentType: 'claude' });
-    expect(m.worktreeManager.registerDirect).toHaveBeenCalledWith('/repo', 'main', { noGit: false, id: expect.stringMatching(/^[0-9a-f]{8}$/) });
+    expect(await create({ direct: true })).toEqual({ id: 'd1', branch: 'feature/x', agentType: 'claude' });
+    expect(m.worktreeManager.registerDirect).toHaveBeenCalledWith('/repo', 'feature/x', { noGit: false, id: expect.stringMatching(/^[0-9a-f]{8}$/) });
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'd1', cwd: '/repo' }));
   });
 

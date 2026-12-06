@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 
+import { mockGroveBench } from '../__mocks__/setup.js';
 import BookmarksDrawer from './BookmarksDrawer.svelte';
 import { bookmarkStore } from '../stores/bookmarks.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
@@ -56,13 +57,15 @@ describe('BookmarksDrawer', () => {
   });
 
   it('delete calls the store and removes the row', async () => {
-    const removeSpy = vi.spyOn(bookmarkStore, 'remove').mockResolvedValue();
-    bookmarkStore.list = [bm({ id: 'a', selectedText: 'doomed' })];
+    bookmarkStore.list = [bm({ id: 'b', selectedText: 'kept' }), bm({ id: 'a', selectedText: 'doomed' })];
     render(BookmarksDrawer);
 
-    await fireEvent.click(screen.getByTitle('Delete bookmark'));
+    const row = screen.getByText('doomed').closest<HTMLElement>('.group')!;
+    await fireEvent.click(within(row).getByTitle('Delete bookmark'));
 
-    expect(removeSpy).toHaveBeenCalledWith('a');
+    expect(mockGroveBench.removeBookmark).toHaveBeenCalledWith('a');
+    await waitFor(() => expect(screen.queryByText('doomed')).not.toBeInTheDocument());
+    expect(screen.getByText('kept')).toBeInTheDocument();
   });
 
   it('Jump switches the active session and requests a jump when the session is open', async () => {
