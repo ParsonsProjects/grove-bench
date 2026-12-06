@@ -441,6 +441,10 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.MEMORY_BACKUP_PREVIEW, repoPath, backupId),
   memoryReadBackupFile: (repoPath: string, backupId: string, relativePath: string) =>
     ipcRenderer.invoke(IPC.MEMORY_BACKUP_READ_FILE, repoPath, backupId, relativePath),
+  memoryListArchived: (repoPath: string) =>
+    ipcRenderer.invoke(IPC.MEMORY_LIST_ARCHIVED, repoPath),
+  memoryDeleteArchived: (repoPath: string, relativePath: string) =>
+    ipcRenderer.invoke(IPC.MEMORY_DELETE_ARCHIVED, repoPath, relativePath),
 
   // PTY Terminal (per-session persistent shell)
   ptySpawn: (sessionId: string) =>

@@ -17,6 +17,7 @@ function entry(relativePath: string, ageDays: number | null): MemoryEntry {
 beforeEach(() => {
   vi.clearAllMocks();
   memoryStore.files = [];
+  memoryStore.archived = [];
   memoryStore.selectedFile = null;
   memoryStore.activeRepo = '/repo';
   memoryStore.error = null;
@@ -439,5 +440,67 @@ describe('backup preview', () => {
     mockGroveBench.memoryReadBackupFile.mockResolvedValueOnce(null);
     await memoryStore.readBackupFile('snap-1', 'repo/a.md');
     expect(memoryStore.backupPreviewFile).toEqual({ path: 'repo/a.md', content: '(unreadable)' });
+  });
+});
+
+describe('archived notes', () => {
+  const NOTE = {
+    relativePath: '_pruned-sessions/1775001600000-sessions__a.md',
+    originalPath: 'sessions/a.md',
+    title: 'A',
+    description: '',
+    updatedAt: '',
+    archivedAt: '2026-04-01T00:00:00.000Z',
+  };
+
+  it('loads with the project', async () => {
+    mockGroveBench.memoryListArchived.mockResolvedValueOnce([NOTE]);
+    await memoryStore.loadForRepo('/repo');
+    expect(mockGroveBench.memoryListArchived).toHaveBeenCalledWith('/repo');
+    expect(memoryStore.archived).toEqual([NOTE]);
+  });
+
+  it('leaves the folder empty, with no error, when the archive can\'t be listed', async () => {
+    mockGroveBench.memoryListArchived.mockRejectedValueOnce(new Error('disk gone'));
+    await memoryStore.loadForRepo('/repo');
+    expect(memoryStore.archived).toEqual([]);
+    expect(memoryStore.error).toBeNull();
+  });
+
+  it('keeps a slow answer for another project out', async () => {
+    let answer!: (notes: typeof NOTE[]) => void;
+    mockGroveBench.memoryListArchived.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    const first = memoryStore.loadForRepo('/repo');
+    memoryStore.activeRepo = '/other';
+    answer([NOTE]);
+    await first;
+    expect(memoryStore.archived).toEqual([]);
+  });
+
+  it('reads one as an archived file', async () => {
+    mockGroveBench.memoryRead.mockResolvedValueOnce('old text');
+    await memoryStore.readArchivedNote(NOTE.relativePath);
+    expect(memoryStore.selectedFile).toEqual({ path: NOTE.relativePath, content: 'old text', archived: true });
+  });
+
+  it('deletes one through the archive call, never the ordinary delete', async () => {
+    memoryStore.archived = [NOTE];
+    memoryStore.selectedFile = { path: NOTE.relativePath, content: 'x', archived: true };
+    mockGroveBench.memoryListArchived.mockResolvedValueOnce([]);
+    await memoryStore.deleteArchivedNote(NOTE.relativePath);
+    expect(mockGroveBench.memoryDeleteArchived).toHaveBeenCalledWith('/repo', NOTE.relativePath);
+    expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
+    expect(memoryStore.selectedFile).toBeNull();
+    expect(memoryStore.archived).toEqual([]);
+  });
+
+  it('says why when a delete fails, and keeps the note shown', async () => {
+    memoryStore.archived = [NOTE];
+    memoryStore.selectedFile = { path: NOTE.relativePath, content: 'x', archived: true };
+    mockGroveBench.memoryDeleteArchived.mockRejectedValueOnce(new Error('EBUSY: resource busy or locked'));
+    await memoryStore.deleteArchivedNote(NOTE.relativePath);
+    expect(memoryStore.error).toContain('EBUSY');
+    expect(memoryStore.selectedFile).toEqual({ path: NOTE.relativePath, content: 'x', archived: true });
+    expect(memoryStore.archived).toEqual([NOTE]);
   });
 });

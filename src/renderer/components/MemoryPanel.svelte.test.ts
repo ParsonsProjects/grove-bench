@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, waitFor, screen, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, waitFor, screen, fireEvent, within } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import MemoryPanel from './MemoryPanel.svelte';
 import { memoryStore } from '../stores/memory.svelte.js';
@@ -9,6 +9,7 @@ import { store } from '../stores/sessions.svelte.js';
 beforeEach(() => {
   vi.clearAllMocks();
   mockGroveBench.memoryList.mockResolvedValue([]);
+  mockGroveBench.memoryListArchived.mockResolvedValue([]);
   store.repos = ['/repo-a', '/repo-b'];
   store.sessions = [
     { id: 'a1', branch: 'x', repoPath: '/repo-a', status: 'running' },
@@ -31,6 +32,60 @@ afterEach(() => {
 });
 
 describe('MemoryPanel', () => {
+  describe('Archived folder', () => {
+    const NOTE = {
+      relativePath: '_pruned-sessions/1775001600000-sessions__fix-ipc.md',
+      originalPath: 'sessions/fix-ipc.md',
+      title: 'Fix IPC timeout',
+      description: 'Preload waited forever',
+      updatedAt: '2026-03-02T00:00:00.000Z',
+      archivedAt: '2026-04-01T00:00:00.000Z',
+    };
+
+    it('lists archived notes, closed until opened', async () => {
+      mockGroveBench.memoryListArchived.mockResolvedValue([NOTE]);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      const folder = await screen.findByText('archived/ (1)');
+      expect(mockGroveBench.memoryListArchived).toHaveBeenCalledWith('/repo-a');
+      expect(screen.queryByRole('button', { name: 'Fix IPC timeout' })).not.toBeInTheDocument();
+
+      await fireEvent.click(folder);
+      expect(await screen.findByRole('button', { name: 'Fix IPC timeout' })).toBeInTheDocument();
+    });
+
+    it('shows an archived note read-only, and deletes it only once confirmed', async () => {
+      mockGroveBench.memoryListArchived.mockResolvedValue([NOTE]);
+      mockGroveBench.memoryRead.mockResolvedValueOnce('# Fix IPC timeout\nThe preload waited.');
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await fireEvent.click(await screen.findByText('archived/ (1)'));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Fix IPC timeout' }));
+
+      expect(await screen.findByText(/The preload waited/)).toBeInTheDocument();
+      expect(mockGroveBench.memoryRead).toHaveBeenCalledWith('/repo-a', NOTE.relativePath);
+      expect(screen.getByText(/was sessions\/fix-ipc\.md/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(await screen.findByText('Delete Archived Note?')).toBeInTheDocument();
+      expect(mockGroveBench.memoryDeleteArchived).not.toHaveBeenCalled();
+      expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
+
+      mockGroveBench.memoryListArchived.mockResolvedValue([]);
+      const dialog = screen.getByRole('dialog', { name: 'Delete Archived Note?' });
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(mockGroveBench.memoryDeleteArchived).toHaveBeenCalledWith('/repo-a', NOTE.relativePath));
+      await waitFor(() => expect(screen.queryByText('archived/ (1)')).not.toBeInTheDocument());
+      expect(memoryStore.selectedFile).toBeNull();
+    });
+
+    it('shows the folder when the archive is all there is', async () => {
+      mockGroveBench.memoryListArchived.mockResolvedValue([NOTE]);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      expect(await screen.findByText('archived/ (1)')).toBeInTheDocument();
+      expect(screen.queryByText(/No memory files yet/)).not.toBeInTheDocument();
+    });
+  });
+
   it('opens on the open conversation\'s project', async () => {
     render(MemoryPanel, { open: true, onclose: vi.fn() });
     await waitFor(() => expect(mockGroveBench.memoryList).toHaveBeenCalledWith('/repo-a'));

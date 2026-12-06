@@ -2099,6 +2099,9 @@ export interface GroveBenchAPI {
   memoryStats(repoPath: string): Promise<MemoryStatsResult>;
   memoryBackupPreview(repoPath: string, backupId: string): Promise<MemoryBackupFile[]>;
   memoryReadBackupFile(repoPath: string, backupId: string, relativePath: string): Promise<string | null>;
+  /** Archived thread notes, most recently archived first. Read one with memoryRead. */
+  memoryListArchived(repoPath: string): Promise<ArchivedMemoryNote[]>;
+  memoryDeleteArchived(repoPath: string, relativePath: string): Promise<boolean>;
 
   // PTY Terminal (per-session persistent shell)
   /** Waits for a new thread's worktree if it's still being made. */
@@ -2598,6 +2601,21 @@ export interface MemoryEntry {
   folder: string;        // e.g. "repo", "conventions", "sessions"
 }
 
+/** A thread note archived when it expired or was pruned: the Memory panel's
+ *  Archived folder, and what memory search finds there. */
+export interface ArchivedMemoryNote {
+  /** Its path for memoryRead, e.g. "_pruned-sessions/1775001600000-sessions__fix.md". */
+  relativePath: string;
+  /** Where it was before it was archived, e.g. "sessions/fix.md". */
+  originalPath: string;
+  title: string;
+  description: string;
+  /** ISO date from its frontmatter, or '' when it has none. */
+  updatedAt: string;
+  /** When it was archived (ISO), from its file name, or '' when that can't be read. */
+  archivedAt: string;
+}
+
 export interface MemoryCompactionStatus {
   compacted: boolean;
   skippedReason?: string;   // why compaction was skipped, when it was
@@ -3039,6 +3057,8 @@ export const IPC = {
   MEMORY_STATS: 'memory:stats',
   MEMORY_BACKUP_PREVIEW: 'memory:backupPreview',
   MEMORY_BACKUP_READ_FILE: 'memory:backupReadFile',
+  MEMORY_LIST_ARCHIVED: 'memory:listArchived',
+  MEMORY_DELETE_ARCHIVED: 'memory:deleteArchived',
   // PTY channels (per-session persistent terminal)
   PTY_SPAWN: 'pty:spawn',
   PTY_WRITE: 'pty:write',

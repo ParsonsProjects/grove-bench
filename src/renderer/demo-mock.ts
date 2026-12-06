@@ -339,9 +339,29 @@ const updateListeners = new Set<(status: unknown) => void>();
   updateListeners.forEach((l) => l(status));
 };
 
+/** Thread notes archived after 30 days: the Memory panel's Archived folder. */
+let archivedNotes = [
+  {
+    relativePath: '_pruned-sessions/1775001600000-sessions__fix-ipc-timeout.md',
+    originalPath: 'sessions/fix-ipc-timeout.md',
+    title: 'Fix IPC timeout',
+    description: 'Preload waited on a handler that never answered',
+    updatedAt: '2026-03-02T10:00:00.000Z',
+    archivedAt: '2026-04-01T00:00:00.000Z',
+    content: '---\ntitle: "Fix IPC timeout"\ndescription: "Preload waited on a handler that never answered"\nupdatedAt: "2026-03-02T10:00:00.000Z"\n---\n\nThe timeout came from the preload waiting on a handler that threw before answering.\n',
+  },
+];
+
 const api: Record<string, unknown> = {
   memoryList: async () => memoryFiles.map(({ content: _c, ...entry }) => entry),
-  memoryRead: async (_repo: string, p: string) => memoryFiles.find(f => f.relativePath === p)?.content ?? null,
+  memoryRead: async (_repo: string, p: string) =>
+    memoryFiles.find(f => f.relativePath === p)?.content ?? archivedNotes.find(n => n.relativePath === p)?.content ?? null,
+  memoryListArchived: async () => archivedNotes.map(({ content: _c, ...note }) => note),
+  memoryDeleteArchived: async (_repo: string, p: string) => {
+    const before = archivedNotes.length;
+    archivedNotes = archivedNotes.filter(n => n.relativePath !== p);
+    return archivedNotes.length < before;
+  },
   memoryWrite: async (_repo: string, p: string, content: string) => {
     const existing = memoryFiles.find(f => f.relativePath === p);
     if (existing) existing.content = content;

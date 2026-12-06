@@ -40,6 +40,9 @@
   }
   let newFileFolder = $state('repo');
   let confirmDeletePath = $state<string | null>(null);
+  /** The Archived folder is closed until asked for: it can hold many notes. */
+  let archivedOpen = $state(false);
+  let confirmDeleteArchivedPath = $state<string | null>(null);
   let showBackups = $state(false);
   let confirmRestoreId = $state<string | null>(null);
   let showPrune = $state(false);
@@ -98,8 +101,35 @@
     void memoryStore.readFile(path);
   }
 
+  function selectArchived(path: string) {
+    isEditing = false;
+    void memoryStore.readArchivedNote(path);
+  }
+
+  /** The archived note shown, when the file shown is one. */
+  const selectedArchivedNote = $derived(memoryStore.selectedFile?.archived
+    ? memoryStore.archived.find((n) => n.relativePath === memoryStore.selectedFile?.path) ?? null
+    : null);
+
+  /** A file tree row's colours: highlighted when it's the file shown. */
+  function treeRow(path: string): string {
+    return memoryStore.selectedFile?.path === path ? 'bg-sidebar-accent text-foreground' : 'hover:bg-sidebar-accent/50';
+  }
+
+  async function confirmDeleteArchived() {
+    if (confirmDeleteArchivedPath) {
+      await memoryStore.deleteArchivedNote(confirmDeleteArchivedPath);
+      confirmDeleteArchivedPath = null;
+    }
+  }
+
+  function formatDay(iso: string): string {
+    const d = new Date(iso);
+    return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString() : 'unknown date';
+  }
+
   function startEdit() {
-    if (memoryStore.selectedFile) {
+    if (memoryStore.selectedFile && !memoryStore.selectedFile.archived) {
       editContent = memoryStore.selectedFile.content;
       isEditing = true;
     }
@@ -250,7 +280,7 @@
             {#if memoryStore.stats.unlistedFiles.length > 0}
               <span
                 class="text-amber-500 font-medium"
-                title={`Not in the agent's index, though it can still find them with memory_list: ${memoryStore.stats.unlistedFiles.join(', ')}`}
+                title={`Not in the agent's index, though it can still find them with memory_search or memory_list: ${memoryStore.stats.unlistedFiles.join(', ')}`}
               >
                 · {memoryStore.stats.unlistedFiles.length} {memoryStore.stats.unlistedFiles.length === 1 ? 'file' : 'files'} left out of the index
               </span>
@@ -287,26 +317,50 @@
           </Button>
         </div>
 
-        {#if memoryStore.loading && memoryStore.files.length === 0}
+        {#if memoryStore.loading && memoryStore.files.length === 0 && memoryStore.archived.length === 0}
           <p class="text-xs text-muted-foreground">Loading...</p>
-        {:else if memoryStore.files.length === 0}
+        {:else if memoryStore.files.length === 0 && memoryStore.archived.length === 0}
           <p class="text-xs text-muted-foreground">No memory files yet. Click + to create one.</p>
         {:else}
           {#each memoryStore.folders as folder (folder)}
             <div class="mb-2">
               <span class="text-xs font-medium text-muted-foreground">{folder}/</span>
               {#each memoryStore.filesByFolder[folder] as file (file.relativePath)}
-                <button
+                <Button
+                  size="xs"
+                  variant="quiet"
                   onclick={() => selectFile(file.relativePath)}
-                  class="w-full text-left text-xs px-2 py-1 truncate transition-colors
-                    {memoryStore.selectedFile?.path === file.relativePath ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent/50'}"
+                  class="w-full justify-start {treeRow(file.relativePath)}"
                   title={file.description ? `${file.relativePath}\n${file.description}` : file.relativePath}
                 >
-                  {file.title || file.relativePath.split('/').pop()?.replace('.md', '')}
-                </button>
+                  <span class="truncate">{file.title || file.relativePath.split('/').pop()?.replace('.md', '')}</span>
+                </Button>
               {/each}
             </div>
           {/each}
+          {#if memoryStore.archived.length > 0}
+            <details class="mb-2" bind:open={archivedOpen}>
+              <summary
+                class="text-xs font-medium text-muted-foreground cursor-pointer select-none hover:text-foreground"
+                title="Old thread notes, archived when they expired. Agents find them with memory_search, so delete any that are wrong."
+              >
+                archived/ ({memoryStore.archived.length})
+              </summary>
+              {#if archivedOpen}
+                {#each memoryStore.archived as note (note.relativePath)}
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    onclick={() => selectArchived(note.relativePath)}
+                    class="w-full justify-start {treeRow(note.relativePath)}"
+                    title={`Was ${note.originalPath}, archived ${formatDay(note.archivedAt)}${note.description ? `\n${note.description}` : ''}`}
+                  >
+                    <span class="truncate">{note.title}</span>
+                  </Button>
+                {/each}
+              {/if}
+            </details>
+          {/if}
         {/if}
       </div>
 
@@ -318,7 +372,11 @@
               {memoryStore.selectedFile.path}
             </span>
             <div class="flex items-center gap-1 shrink-0">
-              {#if isEditing}
+              {#if memoryStore.selectedFile.archived}
+                <Button size="sm" variant="outline-destructive" onclick={() => confirmDeleteArchivedPath = memoryStore.selectedFile!.path}>
+                  Delete
+                </Button>
+              {:else if isEditing}
                 <Button size="sm" variant="quiet" onclick={cancelEdit}>Cancel</Button>
                 <Button size="sm" onclick={saveEdit} disabled={memoryStore.saving}>
                   {memoryStore.saving ? 'Saving...' : 'Save'}
@@ -331,6 +389,13 @@
               {/if}
             </div>
           </div>
+
+          {#if memoryStore.selectedFile.archived}
+            <p class="text-xs text-muted-foreground mb-2">
+              Archived thread note{selectedArchivedNote ? `: was ${selectedArchivedNote.originalPath}, archived ${formatDay(selectedArchivedNote.archivedAt)}` : ''}.
+              Read-only. Agents can find it with memory_search and may take it as current, so delete it if it's wrong.
+            </p>
+          {/if}
 
           {#if isEditing}
             <textarea
@@ -452,7 +517,7 @@
         </div>
       </div>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => showNewFile = false}>Cancel</Button>
+        <Button variant="subtle" onclick={() => showNewFile = false}>Cancel</Button>
         <Button onclick={createNewFile}>Create</Button>
       </Dialog.Footer>
     </Dialog.Content>
@@ -654,7 +719,7 @@
       {/if}
 
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => showPrune = false}>Cancel</Button>
+        <Button variant="subtle" onclick={() => showPrune = false}>Cancel</Button>
         <Button
           variant="destructive"
           disabled={pruneSelectedPaths.length === 0}
@@ -678,7 +743,7 @@
         </Dialog.Description>
       </Dialog.Header>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => confirmPrune = false}>Cancel</Button>
+        <Button variant="subtle" onclick={() => confirmPrune = false}>Cancel</Button>
         <Button variant="destructive" onclick={deletePruned}>Delete</Button>
       </Dialog.Footer>
     </Dialog.Content>
@@ -696,8 +761,26 @@
         </Dialog.Description>
       </Dialog.Header>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => confirmRestoreId = null}>Cancel</Button>
+        <Button variant="subtle" onclick={() => confirmRestoreId = null}>Cancel</Button>
         <Button onclick={confirmRestore}>Restore</Button>
+      </Dialog.Footer>
+    </Dialog.Content>
+  </Dialog.Root>
+{/if}
+
+<!-- Delete archived note confirmation -->
+{#if confirmDeleteArchivedPath}
+  <Dialog.Root open={true} onOpenChange={(o) => { if (!o) confirmDeleteArchivedPath = null; }}>
+    <Dialog.Content class="max-w-xs">
+      <Dialog.Header>
+        <Dialog.Title>Delete Archived Note?</Dialog.Title>
+        <Dialog.Description>
+          Delete <span class="text-foreground font-medium">{confirmDeleteArchivedPath}</span>? It's the only copy: backups don't hold archived notes. This cannot be undone.
+        </Dialog.Description>
+      </Dialog.Header>
+      <Dialog.Footer>
+        <Button variant="subtle" onclick={() => confirmDeleteArchivedPath = null}>Cancel</Button>
+        <Button variant="destructive" onclick={confirmDeleteArchived}>Delete</Button>
       </Dialog.Footer>
     </Dialog.Content>
   </Dialog.Root>
@@ -714,7 +797,7 @@
         </Dialog.Description>
       </Dialog.Header>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => confirmDeletePath = null}>Cancel</Button>
+        <Button variant="subtle" onclick={() => confirmDeletePath = null}>Cancel</Button>
         <Button variant="destructive" onclick={confirmDelete}>Delete</Button>
       </Dialog.Footer>
     </Dialog.Content>
