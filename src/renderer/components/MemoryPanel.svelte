@@ -517,7 +517,7 @@
         </div>
       </div>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => showNewFile = false}>Cancel</Button>
+        <Button variant="subtle" onclick={() => showNewFile = false}>Cancel</Button>
         <Button onclick={createNewFile}>Create</Button>
       </Dialog.Footer>
     </Dialog.Content>
@@ -719,7 +719,7 @@
       {/if}
 
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => showPrune = false}>Cancel</Button>
+        <Button variant="subtle" onclick={() => showPrune = false}>Cancel</Button>
         <Button
           variant="destructive"
           disabled={pruneSelectedPaths.length === 0}
@@ -743,7 +743,7 @@
         </Dialog.Description>
       </Dialog.Header>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => confirmPrune = false}>Cancel</Button>
+        <Button variant="subtle" onclick={() => confirmPrune = false}>Cancel</Button>
         <Button variant="destructive" onclick={deletePruned}>Delete</Button>
       </Dialog.Footer>
     </Dialog.Content>
@@ -761,7 +761,7 @@
         </Dialog.Description>
       </Dialog.Header>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => confirmRestoreId = null}>Cancel</Button>
+        <Button variant="subtle" onclick={() => confirmRestoreId = null}>Cancel</Button>
         <Button onclick={confirmRestore}>Restore</Button>
       </Dialog.Footer>
     </Dialog.Content>
@@ -797,7 +797,7 @@
         </Dialog.Description>
       </Dialog.Header>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => confirmDeletePath = null}>Cancel</Button>
+        <Button variant="subtle" onclick={() => confirmDeletePath = null}>Cancel</Button>
         <Button variant="destructive" onclick={confirmDelete}>Delete</Button>
       </Dialog.Footer>
     </Dialog.Content>
