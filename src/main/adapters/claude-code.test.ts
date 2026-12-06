@@ -115,9 +115,10 @@ describe('getControls()', () => {
   });
 
   it('matches dated ids by longest prefix so Opus 5.5 never reads as Opus 5', () => {
-    expect(claudeModelCaps('claude-opus-5-5-20260901')).toBe(claudeModelCaps('claude-opus-5-5'));
-    expect(claudeModelCaps('claude-opus-5-20260801')).toBe(claudeModelCaps('claude-opus-5'));
-    expect(claudeModelCaps('claude-haiku-4-5-20251001')).toBe(claudeModelCaps('claude-haiku-4-5'));
+    // Opus 5.5 and Opus 5 differ in default effort and whether thinking can be turned off.
+    expect(claudeModelCaps('claude-opus-5-5-20260901')).toMatchObject({ defaultEffort: 'medium', thinkingOff: false });
+    expect(claudeModelCaps('claude-opus-5-20260801')).toMatchObject({ defaultEffort: 'high', thinkingOff: true });
+    expect(claudeModelCaps('claude-haiku-4-5-20251001')).toMatchObject({ effortLevels: [], defaultEffort: null });
   });
 
   it('builds query-start thinking and effort from recorded controls', () => {

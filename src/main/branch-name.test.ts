@@ -83,10 +83,10 @@ describe('cleanBranchName()', () => {
   });
 
   it('caps the length at a word boundary', () => {
-    const long = `feat/${'word-'.repeat(30)}end`;
-    const cleaned = cleanBranchName(long);
-    expect(cleaned.length).toBeLessThanOrEqual(80);
-    expect(cleaned.endsWith('-')).toBe(false);
+    // The 80th character falls inside a word, so the cut goes back to the
+    // last '-' before it.
+    const long = `feat/${'words-'.repeat(20)}`;
+    expect(cleanBranchName(long)).toBe(`feat/${'words-'.repeat(11)}words`);
   });
 
   it('returns an empty string when nothing is left', () => {

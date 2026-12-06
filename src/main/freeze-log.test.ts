@@ -243,7 +243,8 @@ describe('startStallWatch', () => {
     vi.useFakeTimers();
     const on = vi.fn();
     startStallWatch({ on });
-    expect(on.mock.calls.map(([event]) => event)).toEqual(['suspend', 'resume']);
+    // What each handler does is tested above ('ignores the gap a system sleep leaves').
+    expect(on.mock.calls).toEqual([['suspend', freezeLog.suspend], ['resume', freezeLog.resume]]);
   });
 
   it('measures from when the timer starts, not from when the file loaded', () => {
