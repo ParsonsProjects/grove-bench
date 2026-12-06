@@ -12,9 +12,8 @@
  */
 import type { AgentSpriteState } from './agent-sprite.js';
 import {
-  type Art, GROUND, BLOOMS, ROOM, ROUND_TREE, PINE, SMALL_TREE, BUSH, ROCK, MUSHROOM, POND, LAMP_POST, BENCH, SIGNPOST,
-  WINDOW, CLOCK, NOTICE_BOARD, BOOKSHELF, BIG_PLANT, DESK_PLANT, LANTERN, CRATE, PAPERS, MUG, EASEL, WATERING_CAN, SPROUT,
-  FLAG, fence, desks,
+  type Art, type MapTime, GROUND, BLOOMS, ROOM, ROCK, MUSHROOM, BENCH, SIGNPOST, CLOCK, NOTICE_BOARD, BOOKSHELF, BIG_PLANT,
+  DESK_PLANT, CRATE, PAPERS, MUG, EASEL, WATERING_CAN, SPROUT, FLAG, fence, desks, sceneryArt,
 } from './grove-map-art.js';
 
 /** Screen pixels per art unit. */
@@ -182,8 +181,15 @@ function draw(out: Pixel[], a: Art, x: number, y: number): void {
 
 const size = (a: Art): { w: number; h: number } => ({ w: a.rows[0].length, h: a.rows.length });
 
-export function layoutGroveMap(projects: MapProject[]): GroveMapLayout {
+/** `time` follows the theme: night in the dark one, day in the light one. */
+export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'): GroveMapLayout {
   const M = MAP_SCALE;
+  // The same places by day and by night, in their own colours; only the
+  // night has lamp light.
+  const groundColours = GROUND[time];
+  const roomColours = ROOM[time];
+  const { ROUND_TREE, PINE, SMALL_TREE, BUSH, POND, LAMP_POST, WINDOW, LANTERN } = sceneryArt(time);
+  const lit = time === 'night';
   const shown = projects.filter((p) => p.threads.length > 0);
 
   // Rooms, into the shorter column.
@@ -229,24 +235,24 @@ export function layoutGroveMap(projects: MapProject[]): GroveMapLayout {
   ];
   const isFree = (r: Rect) => r.x >= 0 && r.x + r.w <= MAP_W && r.y >= 0 && !taken.some((t) => overlaps(r, t));
 
-  const ground: Pixel[] = [{ x: 0, y: 0, w: MAP_W, h: rowsTotal, fill: GROUND.grass }];
+  const ground: Pixel[] = [{ x: 0, y: 0, w: MAP_W, h: rowsTotal, fill: groundColours.grass }];
   const rand = seeded(7);
   for (let i = 0; i < Math.round(rowsTotal / 3.5); i++) {
-    ground.push({ x: Math.floor(rand() * MAP_W), y: Math.floor(rand() * rowsTotal), w: 2 + Math.floor(rand() * 5), h: 1 + Math.floor(rand() * 3), fill: GROUND.patch });
+    ground.push({ x: Math.floor(rand() * MAP_W), y: Math.floor(rand() * rowsTotal), w: 2 + Math.floor(rand() * 5), h: 1 + Math.floor(rand() * 3), fill: groundColours.patch });
   }
   for (let i = 0; i < rowsTotal; i++) {
     const x = Math.floor(rand() * (MAP_W - 3));
     const y = Math.floor(rand() * (rowsTotal - 2));
-    const fill = rand() < 0.5 ? GROUND.tuftDark : GROUND.tuftLight;
+    const fill = rand() < 0.5 ? groundColours.tuftDark : groundColours.tuftLight;
     ground.push({ x, y, w: 1, h: 1, fill }, { x: x + 2, y, w: 1, h: 1, fill }, { x: x + 1, y: y + 1, w: 1, h: 1, fill });
   }
   for (let i = 0; i < Math.round(rowsTotal / 6); i++) {
     ground.push({ x: Math.floor(rand() * MAP_W), y: Math.floor(rand() * rowsTotal), w: 1, h: 1, fill: BLOOMS[i % BLOOMS.length] });
   }
   for (const p of paths) {
-    ground.push({ ...p, fill: GROUND.path }, { x: p.x, y: p.y, w: p.w, h: 1, fill: GROUND.pathEdge });
+    ground.push({ ...p, fill: groundColours.path }, { x: p.x, y: p.y, w: p.w, h: 1, fill: groundColours.pathEdge });
     for (let i = 0; i < Math.round((p.w * p.h) / 9); i++) {
-      ground.push({ x: p.x + 1 + Math.floor(rand() * Math.max(1, p.w - 2)), y: p.y + 1 + Math.floor(rand() * Math.max(1, p.h - 2)), w: 1, h: 1, fill: rand() < 0.5 ? GROUND.pebble : GROUND.pebbleLight });
+      ground.push({ x: p.x + 1 + Math.floor(rand() * Math.max(1, p.w - 2)), y: p.y + 1 + Math.floor(rand() * Math.max(1, p.h - 2)), w: 1, h: 1, fill: rand() < 0.5 ? groundColours.pebble : groundColours.pebbleLight });
     }
   }
 
@@ -256,7 +262,7 @@ export function layoutGroveMap(projects: MapProject[]): GroveMapLayout {
   const stand = (a: Art, x: number, y: number) => standing.push({ art: a, x, y });
   const lamp = (x: number, y: number) => {
     stand(LAMP_POST, x, y);
-    glows.push({ x: (x + 2.5) * M, y: (y + 2) * M, size: 220 });
+    if (lit) glows.push({ x: (x + 2.5) * M, y: (y + 2) * M, size: 220 });
   };
 
   // The treeline along the top.
@@ -305,9 +311,9 @@ export function layoutGroveMap(projects: MapProject[]): GroveMapLayout {
   const g = gardenY;
   const garden: Pixel[] = [];
   for (const bed of [{ x: 66, y: g + 8 }, { x: 66, y: g + 16 }, { x: 96, y: g + 8 }, { x: 96, y: g + 16 }]) {
-    garden.push({ x: bed.x, y: bed.y, w: 14, h: 5, fill: GROUND.bedEdge }, { x: bed.x + 1, y: bed.y + 1, w: 12, h: 3, fill: GROUND.bed });
+    garden.push({ x: bed.x, y: bed.y, w: 14, h: 5, fill: groundColours.bedEdge }, { x: bed.x + 1, y: bed.y + 1, w: 12, h: 3, fill: groundColours.bed });
     for (let i = 0; i < 6; i++) {
-      garden.push({ x: bed.x + 2 + i * 2, y: bed.y + 1, w: 1, h: 1, fill: BLOOMS[(i + bed.y) % BLOOMS.length] }, { x: bed.x + 2 + i * 2, y: bed.y + 2, w: 1, h: 1, fill: GROUND.tuftLight });
+      garden.push({ x: bed.x + 2 + i * 2, y: bed.y + 1, w: 1, h: 1, fill: BLOOMS[(i + bed.y) % BLOOMS.length] }, { x: bed.x + 2 + i * 2, y: bed.y + 2, w: 1, h: 1, fill: groundColours.tuftLight });
     }
   }
   draw(garden, POND, 8, g + 10);
@@ -341,26 +347,26 @@ export function layoutGroveMap(projects: MapProject[]): GroveMapLayout {
     const px = (x: number) => (r.x + x) * M;
     const py = (y: number) => (r.y + y) * M;
     const at = (x: number, y: number, w: number, h: number, fill: string) => inside.push({ x: r.x + x, y: r.y + y, w, h, fill });
-    at(0, r.h, ROOM_W, 2, ROOM.shadow);
+    at(0, r.h, ROOM_W, 2, roomColours.shadow);
     // Floor, a two-tone check.
-    at(2, WALL_H, ROOM_W - 4, r.h - WALL_H - 2, ROOM.floor);
+    at(2, WALL_H, ROOM_W - 4, r.h - WALL_H - 2, roomColours.floor);
     for (let y = WALL_H; y < r.h - 2; y += 4) {
-      for (let x = 2 + (((y - WALL_H) / 4) % 2) * 4; x < ROOM_W - 2; x += 8) at(x, y, Math.min(4, ROOM_W - 2 - x), Math.min(4, r.h - 2 - y), ROOM.floorAlt);
+      for (let x = 2 + (((y - WALL_H) / 4) % 2) * 4; x < ROOM_W - 2; x += 8) at(x, y, Math.min(4, ROOM_W - 2 - x), Math.min(4, r.h - 2 - y), roomColours.floorAlt);
     }
     // Back wall: logs under a cap, a trim along the floor.
-    at(0, 0, ROOM_W, WALL_H, ROOM.log);
-    for (let y = 3; y < WALL_H - 1; y += 3) at(0, y, ROOM_W, 1, ROOM.logSeam);
-    at(0, 0, ROOM_W, 1, ROOM.wallCap);
-    at(0, WALL_H - 1, ROOM_W, 1, ROOM.trim);
+    at(0, 0, ROOM_W, WALL_H, roomColours.log);
+    for (let y = 3; y < WALL_H - 1; y += 3) at(0, y, ROOM_W, 1, roomColours.logSeam);
+    at(0, 0, ROOM_W, 1, roomColours.wallCap);
+    at(0, WALL_H - 1, ROOM_W, 1, roomColours.trim);
     // Side walls, and the step in front with its door.
-    at(0, 0, 2, r.h, ROOM.side);
-    at(1, WALL_H, 1, r.h - WALL_H, ROOM.sideInner);
-    at(ROOM_W - 2, 0, 2, r.h, ROOM.side);
-    at(ROOM_W - 2, WALL_H, 1, r.h - WALL_H, ROOM.sideInner);
-    at(0, r.h - 2, DOOR_X, 2, ROOM.step);
-    at(0, r.h - 2, DOOR_X, 1, ROOM.stepTop);
-    at(DOOR_X + DOOR_W, r.h - 2, ROOM_W - DOOR_X - DOOR_W, 2, ROOM.step);
-    at(DOOR_X + DOOR_W, r.h - 2, ROOM_W - DOOR_X - DOOR_W, 1, ROOM.stepTop);
+    at(0, 0, 2, r.h, roomColours.side);
+    at(1, WALL_H, 1, r.h - WALL_H, roomColours.sideInner);
+    at(ROOM_W - 2, 0, 2, r.h, roomColours.side);
+    at(ROOM_W - 2, WALL_H, 1, r.h - WALL_H, roomColours.sideInner);
+    at(0, r.h - 2, DOOR_X, 2, roomColours.step);
+    at(0, r.h - 2, DOOR_X, 1, roomColours.stepTop);
+    at(DOOR_X + DOOR_W, r.h - 2, ROOM_W - DOOR_X - DOOR_W, 2, roomColours.step);
+    at(DOOR_X + DOOR_W, r.h - 2, ROOM_W - DOOR_X - DOOR_W, 1, roomColours.stepTop);
 
     const color = p.color ?? '#a8a29e';
     const decor: Pixel[] = [];
@@ -380,7 +386,7 @@ export function layoutGroveMap(projects: MapProject[]): GroveMapLayout {
     if (touch === 2) place(FLAG, 66, 28);
     if (touch !== 1) place(CRATE, 66, r.h - 9);
     place(LANTERN, 3, r.h - 18);
-    glows.push({ x: px(5.5), y: py(r.h - 16), size: 150 });
+    if (lit) glows.push({ x: px(5.5), y: py(r.h - 16), size: 150 });
 
     p.threads.forEach((t, i) => {
       const cluster = Math.floor(i / 4);
@@ -392,10 +398,10 @@ export function layoutGroveMap(projects: MapProject[]): GroveMapLayout {
         const twoSided = inCluster > 2;
         // The rug, three rings in the project colour over the floor.
         const rug = { x: DESK_X - 3, y: top - 2, w: 50, h: twoSided ? 23 : 25 };
-        at(rug.x, rug.y, rug.w, rug.h, mix(color, ROOM.floor, 0.3));
-        at(rug.x + 1, rug.y + 1, rug.w - 2, rug.h - 2, mix(color, ROOM.floor, 0.12));
-        at(rug.x + 2, rug.y + 2, rug.w - 4, rug.h - 4, mix(color, ROOM.floor, 0.2));
-        at(rug.x + 3, rug.y + 3, rug.w - 6, rug.h - 6, mix(color, ROOM.floor, 0.12));
+        at(rug.x, rug.y, rug.w, rug.h, mix(color, roomColours.floor, 0.3));
+        at(rug.x + 1, rug.y + 1, rug.w - 2, rug.h - 2, mix(color, roomColours.floor, 0.12));
+        at(rug.x + 2, rug.y + 2, rug.w - 4, rug.h - 4, mix(color, roomColours.floor, 0.2));
+        at(rug.x + 3, rug.y + 3, rug.w - 6, rug.h - 6, mix(color, roomColours.floor, 0.12));
         place(desks(inCluster > 1 ? 2 : 1, twoSided), DESK_X, top + 7);
       }
       const front = k < 2;

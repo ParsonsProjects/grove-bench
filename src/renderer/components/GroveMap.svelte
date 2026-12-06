@@ -9,7 +9,8 @@
   import { agentUp } from '../lib/thread-working.js';
   import { AGENT_SPRITES, SPRITE_W, type AgentSpriteState } from '../lib/agent-sprite.js';
   import { layoutGroveMap, MAP_SCALE, type MapProject, type MapThread } from '../lib/grove-map.js';
-  import { SCENE } from '../lib/grove-map-art.js';
+  import { SCENE, BLOOMS, type MapTime } from '../lib/grove-map-art.js';
+  import { prefersLight, onColorSchemeChange } from '../lib/terminal-theme.js';
 
   /**
    * The grove map (alpha, Settings > Grove map): the landing when no thread
@@ -52,11 +53,18 @@
       .sort((a, b) => place(a.repo) - place(b.repo) || a.repo.localeCompare(b.repo))
       .map((p) => ({ ...p, threads: [...p.threads].sort(byStart) }));
   });
-  let map = $derived(layoutGroveMap(projects));
+  // Day in the light theme, night in the dark one, following the Theme
+  // setting as it changes.
+  let light = $state(prefersLight());
+  $effect(() => onColorSchemeChange((isLight) => { light = isLight; }));
+  let time = $derived<MapTime>(light ? 'day' : 'night');
+  let scene = $derived(SCENE[time]);
+
+  let map = $derived(layoutGroveMap(projects, time));
 
   // The scenery only changes with the rooms: which projects, their colours
   // and how many threads each has, not what the threads are doing.
-  let shape = $derived(projects.map((p) => `${p.repo}\u0000${p.color ?? ''}\u0000${p.threads.length}`).join('\u0001'));
+  let shape = $derived(time + projects.map((p) => `${p.repo}\u0000${p.color ?? ''}\u0000${p.threads.length}`).join('\u0001'));
 
   let canvas = $state<HTMLCanvasElement>();
   $effect(() => {
@@ -145,7 +153,7 @@
 
 <div
   class="flex-1 min-h-0 flex flex-col bg-background"
-  style="--map-backdrop: {SCENE.backdrop}; --sign-fill: {SCENE.signFill}; --sign-edge: {SCENE.signEdge}; --sign-shadow: {SCENE.signShadow}; --sign-text: {SCENE.signText}; --sign-count: {SCENE.signCount}; --screen-edge: {SCENE.screenEdge}; --screen-off: {SCENE.screenOff}; --lamp-light: {SCENE.lampLight}; --lamp-light-far: {SCENE.lampLightFar}; --firefly: {SCENE.firefly}; --dusk: {SCENE.dusk}"
+  style="--map-backdrop: {scene.backdrop}; --sign-fill: {scene.signFill}; --sign-edge: {scene.signEdge}; --sign-shadow: {scene.signShadow}; --sign-text: {scene.signText}; --sign-count: {scene.signCount}; --screen-edge: {scene.screenEdge}; --screen-off: {scene.screenOff}; --lamp-light: {scene.lampLight}; --lamp-light-far: {scene.lampLightFar}; --firefly: {scene.firefly}; --cloud: {scene.cloud}; --cloud-far: {scene.cloudFar}; --dusk: {scene.dusk}"
 >
   <div class="flex items-center flex-wrap gap-x-3 gap-y-1 px-3 py-2 border-b border-border shrink-0">
     <h1 class="font-pixel text-base text-foreground/90">Pick a thread</h1>
@@ -167,6 +175,7 @@
       role="group"
       aria-label="Threads by project"
       data-grove-map
+      data-time={time}
     >
       <canvas
         bind:this={canvas}
@@ -236,20 +245,30 @@
         </section>
       {/each}
 
-      <!-- Lamp light and fireflies over everything; neither takes a click. -->
+      <!-- Over everything, taking no clicks: lamp light and fireflies by
+           night; butterflies and drifting cloud shade by day. -->
       {#each map.glows as g, i (i)}
         <span class="glow absolute pointer-events-none" style="left: {g.x - g.size / 2}px; top: {g.y - g.size / 2}px; width: {g.size}px; height: {g.size}px" aria-hidden="true"></span>
       {/each}
       {#each map.flies as f, i (i)}
-        <span class="firefly absolute pointer-events-none" style="left: {f.x}px; top: {f.y}px; animation-delay: {f.delay}s" aria-hidden="true"></span>
+        {#if time === 'day'}
+          <span class="butterfly absolute pointer-events-none" style="left: {f.x}px; top: {f.y}px; animation-delay: {f.delay}s; --wing: {BLOOMS[i % BLOOMS.length]}" aria-hidden="true"></span>
+        {:else}
+          <span class="firefly absolute pointer-events-none" style="left: {f.x}px; top: {f.y}px; animation-delay: {f.delay}s" aria-hidden="true"></span>
+        {/if}
       {/each}
+      {#if time === 'day'}
+        {#each [40, 380, 640] as top, i (i)}
+          <span class="cloud absolute pointer-events-none" style="left: 0; top: {top}px; animation-delay: {-20 - i * 50}s" aria-hidden="true" data-cloud></span>
+        {/each}
+      {/if}
       <span class="vignette absolute inset-0 pointer-events-none" aria-hidden="true"></span>
     </div>
   </div>
 </div>
 
 <style>
-  /* The map is night in both themes: the grove at night. */
+  /* Colours come from SCENE (grove-map-art.ts), by day or by night. */
   .map-viewport {
     background: var(--map-backdrop);
     cursor: grab;
@@ -289,6 +308,32 @@
     0%, 100% { opacity: 0.1; }
     50% { opacity: 0.9; }
   }
+  /* Two pixels of wing either side, folding as it flies. */
+  .butterfly {
+    width: 6px;
+    height: 4px;
+    background: var(--wing);
+    box-shadow: 6px 0 0 var(--wing);
+    animation: butterfly-flutter 2.4s ease-in-out infinite;
+  }
+  @keyframes butterfly-flutter {
+    0%, 100% { transform: translate(0, 0) scaleX(1); }
+    25% { transform: translate(4px, -6px) scaleX(0.4); }
+    50% { transform: translate(10px, -2px) scaleX(1); }
+    75% { transform: translate(5px, 4px) scaleX(0.4); }
+  }
+  /* A cloud's shadow passing over, slowly. */
+  .cloud {
+    width: 420px;
+    height: 200px;
+    mix-blend-mode: multiply;
+    background: radial-gradient(closest-side, var(--cloud), var(--cloud-far) 60%, transparent 100%);
+    animation: cloud-drift 140s linear infinite;
+  }
+  @keyframes cloud-drift {
+    from { transform: translateX(-520px); }
+    to { transform: translateX(1200px); }
+  }
   .vignette {
     box-shadow: inset 0 0 180px 30px var(--dusk);
   }
@@ -296,6 +341,10 @@
     .firefly {
       animation: none;
       opacity: 0.6;
+    }
+    .butterfly,
+    .cloud {
+      animation: none;
     }
   }
 </style>

@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 
 import GroveMap from './GroveMap.svelte';
 import { store } from '../stores/sessions.svelte.js';
@@ -58,6 +59,33 @@ describe('GroveMap', () => {
     expect(within(screen.getByRole('button', { name: /Console filters/ })).getByText('Needs you')).toBeInTheDocument();
     expect(within(screen.getByRole('button', { name: /Refund export/ })).getByText('Error')).toBeInTheDocument();
     expect(within(screen.getByRole('button', { name: /Fix the dates/ })).queryByText('Needs you')).toBeNull();
+  });
+
+  it('is night in the dark theme and day in the light one, following the theme as it changes', async () => {
+    let light = false;
+    const listeners = new Set<(e: { matches: boolean }) => void>();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() { return query.includes('light') && light; },
+      addEventListener: (_: string, fn: (e: { matches: boolean }) => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: (e: { matches: boolean }) => void) => listeners.delete(fn),
+    }));
+    seed();
+    render(GroveMap);
+    const map = document.querySelector('[data-grove-map]')!;
+    expect(map.getAttribute('data-time')).toBe('night');
+    expect(document.querySelector('.firefly')).not.toBeNull();
+    expect(document.querySelector('[data-cloud]')).toBeNull();
+
+    light = true;
+    for (const fn of listeners) fn({ matches: true });
+    await tick();
+    expect(map.getAttribute('data-time')).toBe('day');
+    expect(document.querySelector('.firefly')).toBeNull();
+    expect(document.querySelector('.butterfly')).not.toBeNull();
+    expect(document.querySelector('[data-cloud]')).not.toBeNull();
+    // The same people in the same places.
+    expect(screen.getByRole('button', { name: 'Fix the dates: Working' })).toBeInTheDocument();
+    vi.unstubAllGlobals();
   });
 
   it('opens a thread when you click its person', async () => {

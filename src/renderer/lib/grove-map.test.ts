@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { layoutGroveMap, roomHeight, MAP_SCALE, type MapProject, type MapThread } from './grove-map.js';
-import { MAP_ART, desks, fence } from './grove-map-art.js';
+import { MAP_ART, GROUND, desks, fence, sceneryArt } from './grove-map-art.js';
 import type { AgentSpriteState } from './agent-sprite.js';
 
 const thread = (id: string, state: AgentSpriteState = 'ready', helpers = 0): MapThread => ({ id, name: `Thread ${id}`, state, helpers });
@@ -109,8 +109,30 @@ describe('layoutGroveMap', () => {
   });
 });
 
+describe('the grove by day', () => {
+  const projects = [project('/a', 6), project('/b', 2)];
+
+  it('is the same places as by night, so nobody moves when the theme changes', () => {
+    const night = layoutGroveMap(projects, 'night');
+    const day = layoutGroveMap(projects, 'day');
+    expect(day.seats).toEqual(night.seats);
+    expect(day.rooms).toEqual(night.rooms);
+    expect(day.helpers).toEqual(night.helpers);
+    expect(day.scenery.map(({ x, y, w, h }) => [x, y, w, h])).toEqual(night.scenery.map(({ x, y, w, h }) => [x, y, w, h]));
+  });
+
+  it('is in daylight colours, with the lamps off', () => {
+    const day = layoutGroveMap(projects, 'day');
+    expect(day.scenery[0].fill).toBe(GROUND.day.grass);
+    expect(day.scenery.some((p) => p.fill === GROUND.night.grass)).toBe(false);
+    expect(day.glows).toEqual([]);
+    expect(layoutGroveMap(projects, 'night').glows.length).toBeGreaterThan(0);
+  });
+});
+
 describe('grove map art', () => {
-  const maps = { ...MAP_ART, DESKS_1: desks(1, false), DESKS_2: desks(2, true), FENCE: fence(13) };
+  const byTime = (time: 'night' | 'day') => Object.fromEntries(Object.entries(sceneryArt(time)).map(([k, v]) => [`${k} (${time})`, v]));
+  const maps = { ...MAP_ART, ...byTime('night'), ...byTime('day'), DESKS_1: desks(1, false), DESKS_2: desks(2, true), FENCE: fence(13) };
 
   it('has rows of one width, drawn only in its own colours', () => {
     for (const [name, a] of Object.entries(maps)) {
