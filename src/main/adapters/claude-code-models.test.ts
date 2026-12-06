@@ -11,7 +11,14 @@ const modelsDev = vi.hoisted(() => ({
 }));
 vi.mock('../catalogs.js', () => ({
   catalogs: {
-    model: (id: string, provider?: string) => modelsDev.models.get(`${provider ?? ''}:${id}`) ?? null,
+    models: () => {
+      const data: Record<string, Record<string, { context?: number }>> = {};
+      for (const [key, details] of modelsDev.models) {
+        const [provider, id] = key.split(':');
+        (data[provider] ??= {})[id] = details;
+      }
+      return data;
+    },
     onChange: (listener: () => void) => {
       modelsDev.listeners.add(listener);
       return () => modelsDev.listeners.delete(listener);
@@ -100,11 +107,12 @@ describe('ClaudeCodeAdapter model list', () => {
     adapter.onModelsChanged(listener);
 
     expect(adapter.learnModels(SDK_ROWS as never)).toBe(true);
-    // Context sizes from models.dev where it has the model, none where not.
+    // Context sizes from models.dev; the models Grove sends the 1M beta for
+    // count as 1M without it.
     expect(adapter.getModels()).toEqual([
       { id: 'claude-opus-5-5', label: 'Opus 5.5', family: 'Claude', contextWindow: 1_000_000 },
-      { id: 'claude-sonnet-5', label: 'Sonnet 5', family: 'Claude' },
-      { id: 'claude-fable-5-2', label: 'Fable 5.2', family: 'Claude' },
+      { id: 'claude-sonnet-5', label: 'Sonnet 5', family: 'Claude', contextWindow: 1_000_000 },
+      { id: 'claude-fable-5-2', label: 'Fable 5.2', family: 'Claude', contextWindow: 1_000_000 },
       { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', family: 'Claude', contextWindow: 200_000 },
     ]);
     expect(store.saved).toHaveLength(1);
@@ -139,12 +147,40 @@ describe('ClaudeCodeAdapter model list', () => {
     expect(adapter.backgroundModel).toBe('claude-haiku-5');
   });
 
-  it('tells listeners when models.dev brings new details', () => {
+  it("reads models.dev's Anthropic entries only, also under the id without its date", () => {
+    // Another provider's limit for the same id isn't Anthropic's.
+    modelsDev.models.set('gateway:claude-haiku-4-5-20251001', { context: 64_000 });
     const adapter = new ClaudeCodeAdapter(memoryStore());
+    adapter.learnModels(SDK_ROWS as never);
+    const haiku = () => adapter.getModels().find((m) => m.id === 'claude-haiku-4-5-20251001');
+    expect(haiku()?.contextWindow).toBeUndefined();
+    modelsDev.models.set('anthropic:claude-haiku-4-5', { context: 200_000 });
+    expect(haiku()?.contextWindow).toBe(200_000);
+  });
+
+  it('tells listeners when models.dev changes a size it shows, and only then', () => {
+    const adapter = new ClaudeCodeAdapter(memoryStore());
+    adapter.learnModels(SDK_ROWS as never);
     const listener = vi.fn();
-    adapter.onModelsChanged(listener);
+    const stop = adapter.onModelsChanged(listener);
+    // A catalogs update that changes no size shown (the ACP registry's).
+    for (const l of modelsDev.listeners) l();
+    expect(listener).not.toHaveBeenCalled();
+    modelsDev.models.set('anthropic:claude-haiku-4-5-20251001', { context: 200_000 });
     for (const l of modelsDev.listeners) l();
     expect(listener).toHaveBeenCalledOnce();
+    // The last listener gone, it stops listening to catalogs.
+    stop();
+    expect(modelsDev.listeners.size).toBe(0);
+  });
+
+  it("doesn't pass on a listener's error", () => {
+    const adapter = new ClaudeCodeAdapter(memoryStore());
+    const after = vi.fn();
+    adapter.onModelsChanged(() => { throw new Error('window gone'); });
+    adapter.onModelsChanged(after);
+    expect(() => adapter.learnModels(SDK_ROWS as never)).not.toThrow();
+    expect(after).toHaveBeenCalledOnce();
   });
 });
 
@@ -161,13 +197,15 @@ describe('ClaudeCodeAdapter context windows from turns', () => {
     const listener = vi.fn();
     adapter.onModelsChanged(listener);
 
-    // Keys as the CLI writes them: suffixed, dated, or with a canonical id.
+    // Keys as the CLI writes them: suffixed, or another provider's id with
+    // the canonical (pricing) id, which drops the date.
     expect(adapter.learnContextWindows({
       'claude-opus-5-5[1m]': { contextWindow: 1_000_000 },
-      'some-alias': { contextWindow: 200_000, canonicalModel: 'claude-haiku-4-5-20251001' },
+      'us.anthropic.claude-haiku-4-5-20251001-v1:0': { contextWindow: 200_000, canonicalModel: 'claude-haiku-4-5' },
+      'claude-sonnet-5': { contextWindow: 500_000, canonicalModel: 'claude-sonnet-5' },
     })).toBe(true);
     const windows = Object.fromEntries(adapter.getModels().map((m) => [m.id, m.contextWindow]));
-    expect(windows).toEqual({ 'claude-opus-5-5': 1_000_000, 'claude-sonnet-5': undefined, 'claude-fable-5-2': undefined, 'claude-haiku-4-5-20251001': 200_000 });
+    expect(windows).toEqual({ 'claude-opus-5-5': 1_000_000, 'claude-sonnet-5': 500_000, 'claude-fable-5-2': 1_000_000, 'claude-haiku-4-5-20251001': 200_000 });
     expect(listener).toHaveBeenCalledOnce();
     expect(parseLearnedModels(store.saved.at(-1))?.find((m) => m.id === 'claude-opus-5-5')?.contextWindow).toBe(1_000_000);
   });
@@ -181,6 +219,8 @@ describe('ClaudeCodeAdapter context windows from turns', () => {
 
     expect(adapter.learnContextWindows({ 'claude-sonnet-5': { contextWindow: 1_000_000 } })).toBe(false);
     expect(adapter.learnContextWindows({ 'claude-unknown-1': { contextWindow: 500_000 } })).toBe(false);
+    // An id that only starts with a listed id (Sonnet 5) isn't that model.
+    expect(adapter.learnContextWindows({ 'claude-sonnet-5-5': { contextWindow: 500_000, canonicalModel: 'claude-sonnet-5-5' } })).toBe(false);
     expect(adapter.learnContextWindows({ 'claude-opus-5-5': { contextWindow: 0 } })).toBe(false);
     expect(adapter.learnContextWindows({ 'claude-opus-5-5': {} })).toBe(false);
     expect(store.saved).toHaveLength(saves);

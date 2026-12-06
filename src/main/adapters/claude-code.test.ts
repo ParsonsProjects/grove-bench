@@ -42,6 +42,8 @@ const learnedModel = (id: string, caps: Partial<LearnedModel>): LearnedModel => 
 const OPUS_5_5 = learnedModel('claude-opus-5-5', { effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], adaptiveThinking: true, fastMode: true, autoMode: true });
 const OPUS_4_6 = learnedModel('claude-opus-4-6', { effortLevels: ['low', 'medium', 'high', 'max'], adaptiveThinking: true, autoMode: true });
 const HAIKU = learnedModel('claude-haiku-4-5-20251001', {});
+const OPUS_5 = learnedModel('claude-opus-5', { effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], adaptiveThinking: true, autoMode: true });
+const adaptive = (id: string) => learnedModel(id, { effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], adaptiveThinking: true });
 
 describe('getControls()', () => {
   const adapter = new ClaudeCodeAdapter();
@@ -53,7 +55,7 @@ describe('getControls()', () => {
   });
 
   it('offers every Grove permission mode in the status-bar order', () => {
-    const mode = adapter.getControls('claude-opus-5').find((d) => d.id === 'permissionMode')!;
+    const mode = claudeControlsFor('claude-opus-5', OPUS_5).find((d) => d.id === 'permissionMode')!;
     expect(mode.options.map((o) => o.value)).toEqual(['default', 'plan', 'acceptEdits', 'auto', 'readSafe']);
     expect(mode.default).toBe('default');
     // Grove's own mode is grouped so the UI divides it from Claude's modes.
@@ -64,14 +66,16 @@ describe('getControls()', () => {
     const haiku = claudeControlsFor('claude-haiku-4-5-20251001', HAIKU).find((d) => d.id === 'permissionMode')!;
     expect(haiku.options.map((o) => o.value)).toEqual(['default', 'plan', 'acceptEdits', 'readSafe']);
     expect(haiku.options.at(-1)?.group).toBe('Grove Bench');
-    expect(supportsAutoMode(HAIKU)).toBe(false);
-    expect(supportsAutoMode(OPUS_4_6)).toBe(true);
-    // Before the SDK has described the model, it is offered.
-    expect(supportsAutoMode(undefined)).toBe(true);
+    expect(supportsAutoMode('claude-haiku-4-5-20251001', HAIKU)).toBe(false);
+    expect(supportsAutoMode('claude-opus-4-6', OPUS_4_6)).toBe(true);
+    // With no model picked it is offered; a model the SDK hasn't described
+    // doesn't get it.
+    expect(supportsAutoMode(null)).toBe(true);
+    expect(supportsAutoMode('claude-haiku-4-5-20251001')).toBe(false);
   });
 
   it('offers Thinking as On/Off on adaptive models and fixed budgets where the SDK says there is no adaptive thinking', () => {
-    const opus = adapter.getControls('claude-opus-5').find((d) => d.id === 'thinking')!;
+    const opus = claudeControlsFor('claude-opus-5', OPUS_5).find((d) => d.id === 'thinking')!;
     expect(opus.options.map((o) => o.value)).toEqual(['off', 'adaptive']);
     expect(opus.default).toBe('adaptive');
 
@@ -82,68 +86,82 @@ describe('getControls()', () => {
 
   it('has no Thinking control on models that reject disabled thinking', () => {
     for (const model of ['claude-opus-5-5', 'claude-fable-5', 'claude-fable-5-2']) {
-      expect(ids(model), model).not.toContain('thinking');
-      expect(claudeModelCaps(model).thinkingOff, model).toBe(false);
+      expect(claudeControlsFor(model, adaptive(model)).map((d) => d.id), model).not.toContain('thinking');
+      expect(claudeModelCaps(model, adaptive(model)).thinkingOff, model).toBe(false);
     }
+  });
+
+  it("offers nothing for a model the SDK hasn't described, and sends nothing for it", () => {
+    // A thread on a Haiku the SDK no longer lists: no adaptive thinking,
+    // effort, fast or auto mode guessed for it.
+    expect(ids('claude-haiku-4-5-20251001')).toEqual(['permissionMode']);
+    expect(adapter.getControls('claude-haiku-4-5-20251001')[0].options.map((o) => o.value)).not.toContain('auto');
+    expect(reasoningOptionsFor('claude-haiku-4-5-20251001', { thinking: 'low', effort: 'high' }))
+      .toEqual({ thinking: null, effort: undefined });
   });
 
   it('offers Default, then the effort levels the SDK reports, or every level before it has', () => {
     const effort = (model: string, learned?: LearnedModel) => claudeControlsFor(model, learned).find((d) => d.id === 'effort');
-    expect(effort('claude-opus-5-5')).toMatchObject({ default: DEFAULT_EFFORT });
-    expect(effort('claude-opus-5-5')!.options.map((o) => o.value)).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(effort('claude-opus-5-5', OPUS_5_5)).toMatchObject({ default: DEFAULT_EFFORT });
+    expect(effort('claude-opus-5-5', OPUS_5_5)!.options.map((o) => o.value)).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high', 'xhigh', 'max']);
+    // No model picked: every level.
+    expect(claudeControlsFor(null).find((d) => d.id === 'effort')!.options.map((o) => o.value)).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high', 'xhigh', 'max']);
     expect(effort('claude-opus-4-6', OPUS_4_6)!.options.map((o) => o.value)).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high', 'max']);
     expect(effort('claude-haiku-4-5-20251001', HAIKU)).toBeUndefined();
   });
 
   it('matches dated ids by prefix so Opus 5.5 never reads as Opus 5', () => {
-    expect(claudeModelCaps('claude-opus-5-5-20260901').thinkingOff).toBe(false);
-    expect(claudeModelCaps('claude-opus-5-20260801').thinkingOff).toBe(true);
+    expect(claudeModelCaps('claude-opus-5-5-20260901', OPUS_5_5).thinkingOff).toBe(false);
+    expect(claudeModelCaps('claude-opus-5-20260801', OPUS_5).thinkingOff).toBe(true);
     expect(claudeModelCaps(null).thinkingOff).toBe(true);
   });
 
   it('builds query-start thinking and effort from recorded controls', () => {
-    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'off', effort: 'low' }))
+    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'off', effort: 'low' }, OPUS_5))
       .toEqual({ thinking: { type: 'disabled' }, effort: 'low' });
     // Opus 5.5 can't turn thinking off: a carried-over 'off' is not sent, but
     // adaptive is, so the thinking display can be set.
-    expect(reasoningOptionsFor('claude-opus-5-5', { thinking: 'off', effort: 'medium' }))
+    expect(reasoningOptionsFor('claude-opus-5-5', { thinking: 'off', effort: 'medium' }, OPUS_5_5))
       .toEqual({ thinking: { type: 'adaptive', display: 'summarized' }, effort: 'medium' });
-    expect(reasoningOptionsFor('claude-fable-5', undefined))
+    expect(reasoningOptionsFor('claude-fable-5', undefined, adaptive('claude-fable-5')))
       .toEqual({ thinking: { type: 'adaptive', display: 'summarized' }, effort: undefined });
     expect(reasoningOptionsFor('claude-haiku-4-5-20251001', { thinking: 'low', effort: 'high' }, HAIKU))
       .toEqual({ thinking: { type: 'enabled', budgetTokens: THINKING_LEVEL_TOKENS.low, display: 'summarized' }, effort: undefined });
-    expect(reasoningOptionsFor('claude-opus-5', undefined)).toEqual({ thinking: null, effort: undefined });
-    expect(reasoningOptionsFor('claude-opus-5', { effort: DEFAULT_EFFORT })).toEqual({ thinking: null, effort: undefined });
+    expect(reasoningOptionsFor('claude-opus-5', undefined, OPUS_5)).toEqual({ thinking: null, effort: undefined });
+    expect(reasoningOptionsFor('claude-opus-5', { effort: DEFAULT_EFFORT }, OPUS_5)).toEqual({ thinking: null, effort: undefined });
   });
 
   it('asks for no thinking text when summaries are turned off', () => {
-    expect(reasoningOptionsFor('claude-opus-5-5', {}, undefined, 'omitted').thinking)
+    expect(reasoningOptionsFor('claude-opus-5-5', {}, OPUS_5_5, 'omitted').thinking)
       .toEqual({ type: 'adaptive', display: 'omitted' });
-    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'adaptive' }, undefined, 'omitted').thinking)
+    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'adaptive' }, OPUS_5, 'omitted').thinking)
       .toEqual({ type: 'adaptive', display: 'omitted' });
-    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'off' }, undefined, 'omitted').thinking)
+    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'off' }, OPUS_5, 'omitted').thinking)
       .toEqual({ type: 'disabled' });
   });
 
   it('only sends effort levels the model accepts, and none for Default', () => {
-    expect(effortFor('claude-opus-5-5', 'max')).toBe('max');
+    expect(effortFor('claude-opus-5-5', 'max', OPUS_5_5)).toBe('max');
+    expect(effortFor(null, 'max')).toBe('max');
+    expect(effortFor('claude-opus-5-5', 'max')).toBeUndefined();
     expect(effortFor('claude-opus-4-6', 'xhigh', OPUS_4_6)).toBeUndefined();
     expect(effortFor('claude-haiku-4-5-20251001', 'high', HAIKU)).toBeUndefined();
-    expect(effortFor('claude-opus-5', undefined)).toBeUndefined();
-    expect(effortFor('claude-opus-5', DEFAULT_EFFORT)).toBeUndefined();
+    expect(effortFor('claude-opus-5', undefined, OPUS_5)).toBeUndefined();
+    expect(effortFor('claude-opus-5', DEFAULT_EFFORT, OPUS_5)).toBeUndefined();
   });
 
-  it('offers fast mode where the SDK says the model has it, and before it has said', () => {
+  it('offers fast mode where the SDK says the model has it, and with no model picked', () => {
     expect(claudeControlsFor('claude-opus-5-5', OPUS_5_5).map((d) => d.id)).toContain('speed');
     expect(claudeControlsFor('claude-opus-4-6', OPUS_4_6).map((d) => d.id)).not.toContain('speed');
-    expect(supportsFastMode(OPUS_5_5)).toBe(true);
-    expect(supportsFastMode(HAIKU)).toBe(false);
-    expect(supportsFastMode(undefined)).toBe(true);
+    expect(supportsFastMode('claude-opus-5-5', OPUS_5_5)).toBe(true);
+    expect(supportsFastMode('claude-haiku-4-5-20251001', HAIKU)).toBe(false);
+    expect(supportsFastMode(null)).toBe(true);
+    expect(supportsFastMode('claude-opus-5-5')).toBe(false);
   });
 
   it('gives every option a badge label and a tone, and every default is a real option', () => {
     const cases: Array<[string | null, LearnedModel | undefined]> = [
-      [null, undefined], ['claude-opus-5-5', undefined], ['claude-opus-5', undefined],
+      [null, undefined], ['claude-opus-5-5', undefined], ['claude-opus-5', OPUS_5],
       ['claude-opus-5-5', OPUS_5_5], ['claude-opus-4-6', OPUS_4_6], ['claude-haiku-4-5-20251001', HAIKU],
     ];
     for (const [model, learned] of cases) {

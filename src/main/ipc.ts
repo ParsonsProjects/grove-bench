@@ -21,7 +21,7 @@ import { canStoreApiKey, clearApiKey, parseApiKey, saveApiKey } from './credenti
 import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
-import { agentForProject, recordedAgent } from './background-tasks.js';
+import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, commit, push, syncStatus, branchCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
@@ -2489,7 +2489,11 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.CLAUDE_ACCOUNT_ADD, (_event, input: unknown): { setting: ClaudeAccountSetting; adapterId: string } => {
     const { account, setting } = newClaudeAccount(accountInput(input), settings.getSettings().claudeAccounts);
-    forwardModelChanges(registerClaudeAccount(account));
+    const adapter = registerClaudeAccount(account);
+    forwardModelChanges(adapter);
+    // Its own model list, as the launch read gives the others
+    // (refreshAgentModels). It never throws.
+    void adapter.refreshModels();
     logger.info(`[claude-accounts] Added ${account.id} (${account.configDir})`);
     return { setting, adapterId: account.id };
   });
@@ -2533,20 +2537,23 @@ export function registerHandlers() {
     // An account taken out of Settings stays registered for threads already
     // on it until a restart; it is marked so it isn't offered.
     const saved = new Set(claudeAccounts(settings.getSettings().claudeAccounts).map((a) => a.id));
-    return ordered.map(a => ({
-      id: a.id,
-      displayName: a.displayName,
-      // mcpConfig: the adapter can list and edit configured MCP servers (the
-      // Settings MCP tab). Derived from the optional methods, which have no
-      // capability flag of their own.
-      capabilities: { ...a.capabilities, mcpConfig: !!a.listConfiguredMcpServers },
-      isDefault: a.id === defaultId,
-      ...(a.stage ? { stage: a.stage } : {}),
-      ...(a.backgroundModel ? { backgroundModel: a.backgroundModel } : {}),
-      ...(a.mcp ? { mcp: a.mcp } : {}),
-      ...(a.generatedFiles?.length ? { generatedFiles: [...a.generatedFiles] } : {}),
-      ...(a.account ? { account: { name: a.account.name, configDir: a.account.configDir, ...(saved.has(a.id) ? {} : { removed: true }) } } : {}),
-    }));
+    return ordered.map(a => {
+      const backgroundModel = namedBackgroundModel(a);
+      return {
+        id: a.id,
+        displayName: a.displayName,
+        // mcpConfig: the adapter can list and edit configured MCP servers (the
+        // Settings MCP tab). Derived from the optional methods, which have no
+        // capability flag of their own.
+        capabilities: { ...a.capabilities, mcpConfig: !!a.listConfiguredMcpServers },
+        isDefault: a.id === defaultId,
+        ...(a.stage ? { stage: a.stage } : {}),
+        ...(backgroundModel ? { backgroundModel } : {}),
+        ...(a.mcp ? { mcp: a.mcp } : {}),
+        ...(a.generatedFiles?.length ? { generatedFiles: [...a.generatedFiles] } : {}),
+        ...(a.account ? { account: { name: a.account.name, configDir: a.account.configDir, ...(saved.has(a.id) ? {} : { removed: true }) } } : {}),
+      };
+    });
   });
 
   ipcMain.handle(IPC.AGENT_GET_ADAPTER_CONTROLS, (_event, adapterType?: string, model?: string | null) => {
