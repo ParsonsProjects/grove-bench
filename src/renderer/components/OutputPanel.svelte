@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, tick, untrack } from 'svelte';
+  import { onMount, onDestroy, tick, untrack, type Snippet } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -8,6 +8,7 @@
   import XIcon from '@lucide/svelte/icons/x';
   import MarkdownBlock from './MarkdownBlock.svelte';
   import ThreadMessage from './ThreadMessage.svelte';
+  import ThreadTurn from './ThreadTurn.svelte';
   import MessageSearchBar from './MessageSearchBar.svelte';
   import SelectionMenu from './SelectionMenu.svelte';
   import BookmarkLinks from './BookmarkLinks.svelte';
@@ -18,7 +19,10 @@
   import { bookmarkStore } from '../stores/bookmarks.svelte.js';
   import { arrivalScene } from '../stores/arrivalScene.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
-  import { filterVisibleMessages, foldNarration, hasAgentReply, narrationIds, threadMessages } from '$lib/message-view.js';
+  import { filterVisibleMessages, foldNarration, hasAgentReply, narrationIds, threadMessages, type MessageViewMode, type ThreadRow } from '$lib/message-view.js';
+  import { drawnInTurn, groupTurns, isPrompt, isWorkStep, turnStatus, turnViewMessages, type Turn, type TurnStatus } from '$lib/turns.js';
+  import { coveredByPlan } from '$lib/plan-cost.svelte.js';
+  import { usageStore } from '../stores/usage.svelte.js';
   import { dayDividers, dayStart } from '$lib/message-dates.js';
   import { whileShown } from '$lib/while-shown.js';
   import { sessionRepoColor } from '$lib/session-repo-color.js';
@@ -48,16 +52,25 @@
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let activity = $derived(messageStore.getActivity(sessionId));
 
-  // View mode — Detailed shows everything; Summary hides thinking & most tool
-  // calls; Focus shows only assistant text, questions (with answers) and
-  // unanswered permissions.
+  // View mode — Detailed shows everything; Summary draws each turn with its
+  // steps folded behind a summary line; Focus shows only assistant text,
+  // questions (with answers) and unanswered permissions.
   // The toggle lives in the status bar; the default comes from settings.
   let viewMode = $derived(messageStore.getViewMode(sessionId));
+  // Summary draws each turn as its prompt, a summary line and its answer
+  // (ThreadTurn), its steps folded behind the line rather than left out.
+  // Detailed and Focus draw rows.
+  let turnView = $derived(viewMode === 'summary');
   // Subagents' messages are in their own threads (SubagentPanel).
   let thread = $derived(threadMessages(allMessages));
-  let filteredMessages = $derived(filterVisibleMessages(thread, viewMode));
-  // Summary and Focus fold the agent's notes while working into one line per
-  // run. In Summary the edits and commands it keeps split the runs.
+  /** What the view draws of a thread. */
+  function visibleOf(msgs: ChatMessage[], mode: MessageViewMode): ChatMessage[] {
+    return mode === 'summary' ? turnViewMessages(msgs) : filterVisibleMessages(msgs, mode);
+  }
+  let filteredMessages = $derived(visibleOf(thread, viewMode));
+  // Focus folds the agent's notes while working into one line per run, and
+  // so does Summary before the first prompt (rows). In a Summary turn they
+  // are steps, folded behind its summary line.
   const NO_NOTES = new Set<string>();
   let notes = $derived(viewMode === 'detailed' ? NO_NOTES : narrationIds(thread));
 
@@ -161,23 +174,33 @@
     const el = scrollContainer;
     const row = el && el.clientHeight > 0 ? rowInView(el) : undefined;
     // A fold of notes is drawn anew when older notes join it (it's keyed by
-    // its first), so it's found again by a message it holds.
+    // its first), so it's found again by a message it holds; so is a turn
+    // whose prompt joins it.
     const id = row?.dataset.msgId ?? row?.querySelector<HTMLElement>('[data-msg-id]')?.dataset.msgId;
-    const before = row?.getBoundingClientRect().top ?? 0;
+    const before = row ? placeOf(row, id).getBoundingClientRect().top : 0;
     change();
     await tick();
     if (!el || !row) return;
     const now = row.isConnected ? row : id ? rowHolding(el, id) : undefined;
     if (!now) return;
-    const moved = now.getBoundingClientRect().top - before;
+    const moved = placeOf(now, id).getBoundingClientRect().top - before;
     if (Math.abs(moved) >= 1) el.scrollTop += moved;
   }
 
-  /** The first row (a message, or a fold of notes) at least partly in view. */
+  /** Where the reader sees a row's message `id`: the row itself, for a
+   *  message or a fold of notes; in a turn, the message. A prompt joining a
+   *  turn above its first message moves that, while the turn's own top
+   *  stays put. */
+  function placeOf(row: HTMLElement, id: string | undefined): HTMLElement {
+    if (row.dataset.turnRow === undefined || !id) return row;
+    return row.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(id)}"]`) ?? row;
+  }
+
+  /** The first row (a message, a fold of notes or a turn) at least partly in view. */
   function rowInView(el: HTMLElement): HTMLElement | undefined {
     const viewTop = el.getBoundingClientRect().top;
     for (const child of Array.from(el.children)) {
-      if (!(child instanceof HTMLElement) || !(child.dataset.msgId || child.dataset.notes !== undefined)) continue;
+      if (!(child instanceof HTMLElement) || !(child.dataset.msgId || child.dataset.notes !== undefined || child.dataset.turnRow !== undefined)) continue;
       if (child.getBoundingClientRect().bottom > viewTop) return child;
     }
     return undefined;
@@ -197,15 +220,110 @@
   }
 
   let renderedCount = $derived(Math.min(visibleCount, renderCap));
-  let messages = $derived.by(() => {
+  /** The messages drawn, and where the held ones are left out of them (-1:
+   *  none are). */
+  let drawn = $derived.by(() => {
     const all = filteredMessages;
     const start = Math.max(0, all.length - renderedCount);
     if (held && held.to > start && held.to <= all.length) {
-      return [...all.slice(start, Math.max(start, held.from)), ...all.slice(held.to)];
+      const before = all.slice(start, Math.max(start, held.from));
+      return { msgs: [...before, ...all.slice(held.to)], gapAt: before.length };
     }
-    return start > 0 ? all.slice(start) : all;
+    return { msgs: start > 0 ? all.slice(start) : all, gapAt: -1 };
   });
-  let rows = $derived(foldNarration(messages, notes));
+  let messages = $derived(drawn.msgs);
+  let rows = $derived(turnView ? [] : foldNarration(messages, notes));
+
+  // ─── Summary: the drawn messages as turns ───
+  /** A run of drawn messages starting at `first` comes after a prompt that
+   *  isn't drawn just before it. */
+  function continuesTurnAt(first: ChatMessage | undefined): boolean {
+    if (!first || isPrompt(first)) return false;
+    const firstPrompt = filteredMessages.findIndex(isPrompt);
+    return firstPrompt >= 0 && filteredMessages.indexOf(first) > firstPrompt;
+  }
+  let groups = $derived.by(() => {
+    if (!turnView) return [];
+    const { msgs, gapAt } = drawn;
+    if (gapAt < 0) return groupTurns(msgs, continuesTurnAt(msgs[0]));
+    // The newest messages drawn after the held ones aren't the rest of the
+    // turn before them: they open with the rest of their own.
+    const before = msgs.slice(0, gapAt);
+    const after = msgs.slice(gapAt);
+    return [...groupTurns(before, continuesTurnAt(before[0])), ...groupTurns(after, continuesTurnAt(after[0]))];
+  });
+  /** The turn the agent is working on: the last, while it runs. */
+  let liveTurnId = $derived.by(() => {
+    const last = groups.at(-1);
+    return last?.kind === 'turn' && (isRunning || !!streamingText) ? last.turn.id : null;
+  });
+  /** Turns the reader folded or opened, and turns whose steps they showed
+   *  or hid, by their prompt's id (readerKey). Others start open, with their
+   *  steps folded; a running one says what it's doing instead. */
+  let foldedByReader = $state<Record<string, boolean>>({});
+  let stepsByReader = $state<Record<string, boolean>>({});
+  /** Running turns the reader asked to see every step of, not the last few. */
+  let allStepsByReader = $state<Record<string, boolean>>({});
+  /** What the reader's choices for a turn are kept under: its prompt's id,
+   *  drawn or not. A turn drawn without its prompt is `continued:` and its
+   *  first message (groupTurns), and that changes as older messages join
+   *  above it, then becomes the prompt's id once the prompt draws, so it
+   *  can't hold them: the steps the reader opened would fold again. */
+  function readerKey(turn: Turn): string {
+    if (turn.prompt) return turn.prompt.id;
+    const first = turn.msgs[0];
+    for (let i = first ? filteredMessages.indexOf(first) - 1 : -1; i >= 0; i--) {
+      const msg = filteredMessages[i];
+      if (isPrompt(msg)) return msg.id;
+    }
+    return turn.id;
+  }
+  let turnState = $derived.by(() => {
+    const turns = groups.flatMap((g) => (g.kind === 'turn' ? [g.turn] : []));
+    const state = new Map<string, { key: string; status: TurnStatus; folded: boolean; workOpen: boolean; allSteps: boolean }>();
+    for (const turn of turns) {
+      const live = turn.id === liveTurnId;
+      const status = turnStatus(turn, live);
+      const running = status === 'working' || status === 'attention';
+      const key = readerKey(turn);
+      state.set(turn.id, {
+        key,
+        status,
+        folded: !running && (foldedByReader[key] ?? false),
+        workOpen: stepsByReader[key] ?? false,
+        allSteps: allStepsByReader[key] ?? false,
+      });
+    }
+    return state;
+  });
+  /** On a plan, a turn's cost isn't billed, so turns leave it out. */
+  let showCost = $derived(coveredByPlan(sessionId) !== true);
+  // Whether it's a plan isn't known until plan usage is asked for, which a
+  // live turn's end does, but not a thread opened from history: ask, as the
+  // status bar does (the store throttles and shares it across threads).
+  $effect(() => {
+    if (!paneShown || coveredByPlan(sessionId) !== null) return;
+    if (!groups.some((g) => g.kind === 'turn' && g.turn.result?.totalCostUsd !== undefined)) return;
+    void untrack(() => usageStore.refresh(sessionId).catch(() => {}));
+  });
+
+  /** Open the turn a message is in, and its steps if it's one, so a jump
+   *  can scroll to it. */
+  function revealInTurn(id: string) {
+    for (const g of groups) {
+      if (g.kind !== 'turn') continue;
+      const msg = g.turn.prompt?.id === id ? g.turn.prompt : g.turn.msgs.find((m) => m.id === id);
+      if (!msg) continue;
+      const at = turnState.get(g.turn.id);
+      if (!at) return;
+      foldedByReader[at.key] = false;
+      if (isWorkStep(msg, notes, at.status === 'working' || at.status === 'attention')) {
+        stepsByReader[at.key] = true;
+        allStepsByReader[at.key] = true;
+      }
+      return;
+    }
+  }
 
   // ─── Day dividers above the first prompt of each day ───
   // Over the messages drawn, so the first prompt drawn always has one and
@@ -233,9 +351,10 @@
 
   // ─── First turn: the agent walks to its bench (stores/arrivalScene) ───
   // Stands in for the empty chat and the working row until the first reply
-  // shows, as the view mode shows it: in Summary, say, a first turn of reads
-  // keeps the scene up. Live thinking doesn't end it; the caption says
-  // "Thinking..." instead.
+  // shows, as the view mode shows it: in Focus, say, a first turn of reads
+  // keeps the scene up. In Summary the turn's first step ends it, as the turn
+  // then says what the agent is doing (ThreadTurn). Live thinking doesn't
+  // end it; the caption says "Thinking..." instead.
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   let agentLive = $derived(session?.status === 'starting' || session?.status === 'installing' || session?.status === 'running');
   // A turn's end counts even where Focus hides it (it went fine).
@@ -267,6 +386,9 @@
     sessionId; // track
     visibleCount = PAGE_SIZE;
     filledCount = 0;
+    foldedByReader = {};
+    stepsByReader = {};
+    allStepsByReader = {};
   });
 
   function expandVisibleCount(newCount: number) {
@@ -291,7 +413,7 @@
     await messageStore.loadOlderEvents(sessionId);
     // Show all messages after loading older events (they're already in the
     // store). Counted there: switched away meanwhile, this chat stands still.
-    const count = filterVisibleMessages(threadMessages(messageStore.getMessages(sessionId)), viewMode).length;
+    const count = visibleOf(threadMessages(messageStore.getMessages(sessionId)), viewMode).length;
     await keepingPlace(() => {
       drawAll();
       visibleCount = count;
@@ -434,13 +556,17 @@
    *  can re-resolve a stale index or fall back). */
   async function jumpToEventIndex(eventIndex: number): Promise<boolean> {
     await messageStore.loadOlderUntil(sessionId, eventIndex);
-    const id = await messageStore.findMessageForEvent(sessionId, eventIndex);
+    let id = await messageStore.findMessageForEvent(sessionId, eventIndex);
     // Switched away meanwhile: this chat stands still, so the target may not
     // be in it yet. A bookmark's jump waits until it's open again.
     if (!id || !threadOpen) return false;
     // The target must be drawn to scroll to it, even mid-way through a load.
     drawAll();
 
+    // Summary and Focus don't draw the result of a turn that went fine (a
+    // search finds the answer in it too): go to the turn's answer, which
+    // both draw, rather than switch to Detailed for it.
+    if (viewMode !== 'detailed') id = drawnInTurn(turnViewMessages(thread), id);
     // The target may be hidden by the current view mode (thinking or a
     // filtered tool call). Reveal details so it can be scrolled to.
     if (viewMode !== 'detailed' && !filteredMessages.some((m) => m.id === id)) {
@@ -453,6 +579,11 @@
       if (matchIdx >= 0) {
         visibleCount = Math.max(visibleCount, filteredMessages.length - matchIdx);
       }
+      await tick();
+    }
+    // In Summary, the turn it's in may be folded, or its steps hidden.
+    if (turnView) {
+      revealInTurn(id);
       await tick();
     }
     currentMatchId = id;
@@ -809,15 +940,17 @@
     </div>
   {/if}
 
+  {#snippet dayDivider(day: string)}
+    <div role="separator" aria-label={day} class="flex items-center gap-3 mt-3 mb-1 text-caption text-muted-foreground select-none">
+      <span class="flex-1 border-t border-border"></span>
+      {day}
+      <span class="flex-1 border-t border-border"></span>
+    </div>
+  {/snippet}
+
   {#snippet messageRow(msg: ChatMessage, top = false)}
     {@const day = dividers.get(msg.id)}
-    {#if day}
-      <div role="separator" aria-label={day} class="flex items-center gap-3 mt-3 mb-1 text-caption text-muted-foreground select-none">
-        <span class="flex-1 border-t border-border"></span>
-        {day}
-        <span class="flex-1 border-t border-border"></span>
-      </div>
-    {/if}
+    {#if day}{@render dayDivider(day)}{/if}
     <div
       data-msg-id={msg.id}
       class={currentMatchId === msg.id ? 'ring-1 ring-yellow-500/60 bg-yellow-500/10' : ''}
@@ -827,41 +960,114 @@
     </div>
   {/snippet}
 
-  {#each rows as row (row.kind === 'message' ? row.msg.id : `notes-${row.msgs[0].id}`)}
-    {#if row.kind === 'message'}
-      {@render messageRow(row.msg, true)}
-    {:else}
-      <!-- Keyed by its first note, so it stays open as more notes join. -->
-      <details data-notes class="py-1 text-xs" use:watchRow>
-        <summary class="cursor-pointer text-muted-foreground hover:text-foreground/60 italic select-none">
-          {row.msgs.length === 1 ? '1 note' : `${row.msgs.length} notes`} while working
-        </summary>
-        <div class="mt-1 pl-3 border-l-2 border-border">
-          {#each row.msgs as msg (msg.id)}
-            {@render messageRow(msg)}
-          {/each}
-        </div>
-      </details>
-    {/if}
-  {/each}
-
-  <!-- Streaming thinking (live) — suppressed in focus mode -->
-  {#if streamingThinking && viewMode !== 'focus' && arrival === null}
-    {@const trimmed = streamingThinking.trimEnd()}
-    {@const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1).trim() || 'thinking...'}
-    <div class="py-1 flex items-center gap-2 text-xs text-muted-foreground italic truncate">
-      <span class="inline-block w-1.5 h-3 bg-purple-400 animate-pulse shrink-0"></span>
-      <span class="truncate">{lastLine}</span>
+  <!-- A message in a Summary turn: the turn is the row watched, and its day
+       divider goes above the turn. -->
+  {#snippet turnRow(msg: ChatMessage, mode: MessageViewMode, content: Snippet | undefined)}
+    <div
+      data-msg-id={msg.id}
+      class={currentMatchId === msg.id ? 'ring-1 ring-yellow-500/60 bg-yellow-500/10' : ''}
+    >
+      {#if content}{@render content()}{:else}<ThreadMessage {sessionId} {msg} viewMode={mode} />{/if}
     </div>
+  {/snippet}
+
+  {#snippet threadRows(list: ThreadRow[])}
+    {#each list as row (row.kind === 'message' ? row.msg.id : `notes-${row.msgs[0].id}`)}
+      {#if row.kind === 'message'}
+        {@render messageRow(row.msg, true)}
+      {:else}
+        <!-- Keyed by its first note, so it stays open as more notes join. -->
+        <details data-notes class="py-1 text-xs" use:watchRow>
+          <summary class="cursor-pointer text-muted-foreground hover:text-foreground/60 italic select-none">
+            {row.msgs.length === 1 ? '1 note' : `${row.msgs.length} notes`} while working
+          </summary>
+          <div class="mt-1 pl-3 border-l-2 border-border">
+            {#each row.msgs as msg (msg.id)}
+              {@render messageRow(msg)}
+            {/each}
+          </div>
+        </details>
+      {/if}
+    {/each}
+  {/snippet}
+
+  {#if turnView}
+    {#each groups as group (group.kind === 'turn' ? group.turn.id : group.id)}
+      {#if group.kind === 'rows'}
+        <!-- Before the first prompt: rows, as the view always drew them. -->
+        {@render threadRows(foldNarration(group.msgs, notes))}
+      {:else}
+        {@const turn = group.turn}
+        {@const at = turnState.get(turn.id)}
+        {@const day = turn.prompt ? dividers.get(turn.prompt.id) : undefined}
+        {#if at}
+          <div data-turn-row use:watchRow>
+            {#if day}{@render dayDivider(day)}{/if}
+            <ThreadTurn
+              {sessionId}
+              {turn}
+              status={at.status}
+              {notes}
+              folded={at.folded}
+              onfold={(folded: boolean) => { foldedByReader[at.key] = folded; }}
+              workOpen={at.workOpen}
+              onwork={(open: boolean) => { stepsByReader[at.key] = open; }}
+              allSteps={at.allSteps}
+              onallsteps={() => { allStepsByReader[at.key] = true; }}
+              {showCost}
+              visible={paneShown}
+              streaming={!!streamingText}
+              row={turnRow}
+              activity={turn.id === liveTurnId && arrival === null ? liveActivity : undefined}
+              live={turn.id === liveTurnId && arrival === null ? liveText : undefined}
+            />
+          </div>
+        {/if}
+      {/if}
+    {/each}
+  {:else}
+    {@render threadRows(rows)}
   {/if}
 
-  <!-- Streaming text (live) -->
-  {#if streamingText}
-    <div class="py-1 text-sm text-foreground">
-      {#if paneShown}<MarkdownBlock content={streamingText} streaming {sessionId} />{/if}
-      <span class="inline-block w-1.5 h-4 bg-muted-foreground animate-pulse ml-0.5 align-text-bottom"></span>
-    </div>
-  {:else if arrival !== null}
+  <!-- What the agent is doing now (its thinking, or the working line) and
+       the reply it's writing: in the running turn in Summary (the first
+       under its summary line, the second where its answer goes), else
+       under the thread. -->
+  {#snippet liveActivity()}
+    <!-- Streaming thinking (live) — suppressed in focus mode -->
+    {#if streamingThinking && viewMode !== 'focus' && arrival === null}
+      {@const trimmed = streamingThinking.trimEnd()}
+      {@const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1).trim() || 'thinking...'}
+      <div class="py-1 flex items-center gap-2 text-xs text-muted-foreground italic truncate">
+        <span class="inline-block w-1.5 h-3 bg-purple-400 animate-pulse shrink-0"></span>
+        <span class="truncate">{lastLine}</span>
+      </div>
+    {/if}
+
+    {#if !streamingText && arrival === null && isRunning && (!streamingThinking || viewMode === 'focus')}
+      <div class="py-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <Pulse motion="spin" />
+        {@render activityLabel()}
+      </div>
+    {/if}
+  {/snippet}
+
+  {#snippet liveText()}
+    <!-- Streaming text (live) -->
+    {#if streamingText}
+      <div class="py-1 text-sm text-foreground">
+        {#if paneShown}<MarkdownBlock content={streamingText} streaming {sessionId} />{/if}
+        <span class="inline-block w-1.5 h-4 bg-muted-foreground animate-pulse ml-0.5 align-text-bottom"></span>
+      </div>
+    {/if}
+  {/snippet}
+
+  {#if !(turnView && liveTurnId !== null && arrival === null)}
+    {@render liveActivity()}
+    {@render liveText()}
+  {/if}
+
+  {#if !streamingText && arrival !== null}
     <!-- The first turn: the agent walks up to its bench and gets to work.
          Only the open conversation draws it, so it picks up from its start
          time when shown again rather than replaying a stale animation. -->
@@ -881,11 +1087,6 @@
           {/snippet}
         </GroveWalk>
       {/if}
-    </div>
-  {:else if isRunning && (!streamingThinking || viewMode === 'focus')}
-    <div class="py-2 flex items-center gap-2 text-xs text-muted-foreground">
-      <Pulse motion="spin" />
-      {@render activityLabel()}
     </div>
   {/if}
 

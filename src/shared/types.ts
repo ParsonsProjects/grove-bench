@@ -4,7 +4,7 @@ import type { LimitKind } from './limits.js';
 import type { ThreadItems } from './thread-items.js';
 import type { ScheduleOutcome, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
 import type { CiLogTail } from './ci-log.js';
-import type { FollowUp, FollowUpsChange } from './follow-ups.js';
+import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.js';
 
 // ─── Worktree ───
 
@@ -552,6 +552,9 @@ export interface EventSearchHit {
   kind: string;
   /** Whitespace-collapsed text window around the match, ellipsised when truncated. */
   snippet: string;
+  /** Words search (the thread finder): the event holds every word of the
+   *  query, but not together as typed. Such hits rank after the others. */
+  wordsApart?: boolean;
 }
 
 /** A search match from the cross-session search (SessionFinder "in conversations"). */
@@ -1575,6 +1578,25 @@ export interface SessionSortState {
   dir: 'asc' | 'desc';
 }
 
+/** The board's lanes (renderer lib/board.ts): none, one row per project, or
+ *  one per group, in the order the board offers them. Main's saved layout
+ *  checks against this list too, so a new value only needs adding here. */
+export const BOARD_LANES = ['none', 'project', 'group'] as const;
+export type BoardLanes = (typeof BOARD_LANES)[number];
+
+/** The order of a column's thread cards on the board: the ones that need a
+ *  look first (unread, then a pull request that needs you), or most recently
+ *  active first. In the order the board offers them; like BOARD_LANES, main
+ *  checks the saved layout against it. */
+export const BOARD_SORTS = ['unread-first', 'last-active'] as const;
+export type BoardSort = (typeof BOARD_SORTS)[number];
+
+/** How the board was laid out, saved in app state so it opens that way again. */
+export interface BoardLayout {
+  lanes: BoardLanes;
+  sort: BoardSort;
+}
+
 /** Conversations that belong to one piece of work, usually in different
  *  projects (an API change and the web change that uses it). Short-lived:
  *  the group goes when its last conversation leaves it. Each conversation
@@ -1808,8 +1830,12 @@ export interface GroveBenchAPI {
   listFollowUps(): Promise<FollowUp[] | null>;
   /** Add one by hand to a project. `existing` when an open one already has
    *  that title: it is returned and nothing is added. */
-  addFollowUp(repoPath: string, title: string, details: string): Promise<{ followUp: FollowUp; existing: boolean }>;
+  addFollowUp(repoPath: string, title: string, details: string, priority?: FollowUpPriority): Promise<{ followUp: FollowUp; existing: boolean }>;
+  /** Mark one done (true), or open it again (false), done or closed. */
   setFollowUpDone(id: string, done: boolean): Promise<void>;
+  /** Close one without doing it. setFollowUpDone(id, false) reopens it. */
+  closeFollowUp(id: string): Promise<void>;
+  setFollowUpPriority(id: string, priority: FollowUpPriority): Promise<void>;
   followUpStarted(id: string, sessionId: string): Promise<void>;
   removeFollowUp(id: string): Promise<void>;
   /** What changed in each save, by an agent or another window
@@ -2073,6 +2099,9 @@ export interface GroveBenchAPI {
   memoryStats(repoPath: string): Promise<MemoryStatsResult>;
   memoryBackupPreview(repoPath: string, backupId: string): Promise<MemoryBackupFile[]>;
   memoryReadBackupFile(repoPath: string, backupId: string, relativePath: string): Promise<string | null>;
+  /** Archived thread notes, most recently archived first. Read one with memoryRead. */
+  memoryListArchived(repoPath: string): Promise<ArchivedMemoryNote[]>;
+  memoryDeleteArchived(repoPath: string, relativePath: string): Promise<boolean>;
 
   // PTY Terminal (per-session persistent shell)
   /** Waits for a new thread's worktree if it's still being made. */
@@ -2098,10 +2127,16 @@ export interface GroveBenchAPI {
   setCollapsedRepos(map: Record<string, boolean>): void;
   getSessionSort(): Promise<SessionSortState>;
   setSessionSort(sort: SessionSortState): void;
+  /** The board's saved layout, or null before it was first changed. */
+  getBoardLayout(): Promise<BoardLayout | null>;
+  setBoardLayout(layout: BoardLayout): void;
   getSidebarWidth(): Promise<number | null>;
   setSidebarWidth(width: number): void;
   getCollapsedPanels(): Promise<CollapsedPanels>;
   setCollapsedPanels(panels: CollapsedPanels): void;
+  /** Projects folded in the Follow-ups drawer, by path. */
+  getCollapsedFollowUpProjects(): Promise<string[]>;
+  setCollapsedFollowUpProjects(repoPaths: string[]): void;
   /** The saved groups, or null while app-state.json can't be read (a
    *  passing lock), so "none" is never mistaken for the real list. */
   getConversationGroups(): Promise<ConversationGroup[] | null>;
@@ -2570,6 +2605,21 @@ export interface MemoryEntry {
   folder: string;        // e.g. "repo", "conventions", "sessions"
 }
 
+/** A thread note archived when it expired or was pruned: the Memory panel's
+ *  Archived folder, and what memory search finds there. */
+export interface ArchivedMemoryNote {
+  /** Its path for memoryRead, e.g. "_pruned-sessions/1775001600000-sessions__fix.md". */
+  relativePath: string;
+  /** Where it was before it was archived, e.g. "sessions/fix.md". */
+  originalPath: string;
+  title: string;
+  description: string;
+  /** ISO date from its frontmatter, or '' when it has none. */
+  updatedAt: string;
+  /** When it was archived (ISO), from its file name, or '' when that can't be read. */
+  archivedAt: string;
+}
+
 export interface MemoryCompactionStatus {
   compacted: boolean;
   skippedReason?: string;   // why compaction was skipped, when it was
@@ -2935,10 +2985,14 @@ export const IPC = {
   APP_STATE_SET_COLLAPSED_REPOS: 'appState:setCollapsedRepos',
   APP_STATE_GET_SESSION_SORT: 'appState:getSessionSort',
   APP_STATE_SET_SESSION_SORT: 'appState:setSessionSort',
+  APP_STATE_GET_BOARD_LAYOUT: 'appState:getBoardLayout',
+  APP_STATE_SET_BOARD_LAYOUT: 'appState:setBoardLayout',
   APP_STATE_GET_SIDEBAR_WIDTH: 'appState:getSidebarWidth',
   APP_STATE_SET_SIDEBAR_WIDTH: 'appState:setSidebarWidth',
   APP_STATE_GET_COLLAPSED_PANELS: 'appState:getCollapsedPanels',
   APP_STATE_SET_COLLAPSED_PANELS: 'appState:setCollapsedPanels',
+  APP_STATE_GET_COLLAPSED_FOLLOW_UP_PROJECTS: 'appState:getCollapsedFollowUpProjects',
+  APP_STATE_SET_COLLAPSED_FOLLOW_UP_PROJECTS: 'appState:setCollapsedFollowUpProjects',
   APP_STATE_GET_GROUPS: 'appState:getConversationGroups',
   APP_STATE_SET_GROUPS: 'appState:setConversationGroups',
   APP_STATE_GET_UNREAD: 'appState:getUnreadSessions',
@@ -2984,6 +3038,10 @@ export const IPC = {
   FOLLOW_UP_ADD: 'followUps:add',
   /** Renderer → main: mark one done (true) or open it again (false). */
   FOLLOW_UP_SET_DONE: 'followUps:setDone',
+  /** Renderer → main: close one without doing it. */
+  FOLLOW_UP_CLOSE: 'followUps:close',
+  /** Renderer → main: change how soon one should be picked up. */
+  FOLLOW_UP_SET_PRIORITY: 'followUps:setPriority',
   /** Renderer → main: a thread was started from one. */
   FOLLOW_UP_STARTED: 'followUps:started',
   FOLLOW_UP_REMOVE: 'followUps:remove',
@@ -3003,6 +3061,8 @@ export const IPC = {
   MEMORY_STATS: 'memory:stats',
   MEMORY_BACKUP_PREVIEW: 'memory:backupPreview',
   MEMORY_BACKUP_READ_FILE: 'memory:backupReadFile',
+  MEMORY_LIST_ARCHIVED: 'memory:listArchived',
+  MEMORY_DELETE_ARCHIVED: 'memory:deleteArchived',
   // PTY channels (per-session persistent terminal)
   PTY_SPAWN: 'pty:spawn',
   PTY_WRITE: 'pty:write',

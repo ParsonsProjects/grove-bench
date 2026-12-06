@@ -841,11 +841,12 @@ describe('SESSION_CREATE', () => {
   });
 
   it('direct mode runs on the checkout\'s current branch', async () => {
-    vi.mocked(git.git).mockResolvedValue('main\n');
-    m.worktreeManager.registerDirect.mockResolvedValue({ id: 'd1', branch: 'main', path: '/repo' });
+    // Not the default branch ('main'), so using that instead would fail.
+    vi.mocked(git.git).mockResolvedValue('feature/x\n');
+    m.worktreeManager.registerDirect.mockResolvedValue({ id: 'd1', branch: 'feature/x', path: '/repo' });
 
-    expect(await create({ direct: true })).toEqual({ id: 'd1', branch: 'main', agentType: 'claude' });
-    expect(m.worktreeManager.registerDirect).toHaveBeenCalledWith('/repo', 'main', { noGit: false, id: expect.stringMatching(/^[0-9a-f]{8}$/) });
+    expect(await create({ direct: true })).toEqual({ id: 'd1', branch: 'feature/x', agentType: 'claude' });
+    expect(m.worktreeManager.registerDirect).toHaveBeenCalledWith('/repo', 'feature/x', { noGit: false, id: expect.stringMatching(/^[0-9a-f]{8}$/) });
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'd1', cwd: '/repo' }));
   });
 
@@ -1489,6 +1490,23 @@ describe('history', () => {
 
     expect(await first).toEqual([]);
     expect(await second).toEqual([{ eventIndex: 0, sessionId: 's1' }]);
+  });
+
+  it('cross-conversation search matches words in any order, holding hits with the words together first', async () => {
+    const byId: Record<string, object[]> = {
+      new: [{ eventIndex: 4, kind: 'user', snippet: 'bug in login', wordsApart: true }],
+      mid: [{ eventIndex: 3, kind: 'user', snippet: 'login bug' }],
+      old: [{ eventIndex: 2, kind: 'user', snippet: 'the login bug' }],
+    };
+    m.sessionManager.searchEventHistory.mockImplementation((id: string) => byId[id] ?? []);
+
+    // Holding only the words apart, `new` doesn't use up the two hits: `old` is still searched.
+    const hits = await invoke(IPC.AGENT_HISTORY_SEARCH_ALL, ['new', 'mid', 'old'], 'login bug', 3, 2);
+    expect(hits.map((h: { sessionId: string }) => h.sessionId)).toEqual(['mid', 'old']);
+    expect(m.sessionManager.searchEventHistory).toHaveBeenCalledWith('old', 'login bug', 3, { mode: 'words' });
+
+    const all = await invoke(IPC.AGENT_HISTORY_SEARCH_ALL, ['new', 'mid', 'old'], 'login bug', 3, 10);
+    expect(all.map((h: { sessionId: string }) => h.sessionId)).toEqual(['mid', 'old', 'new']);
   });
 
   it("previews say when a thread's last turn was cut off, counting one left unfinished only with no agent running", async () => {

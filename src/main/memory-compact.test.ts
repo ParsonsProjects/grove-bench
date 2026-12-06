@@ -164,7 +164,7 @@ describe('memory prompt', () => {
     expect(stats.unlistedFiles.length).toBeGreaterThan(0);
     expect(stats.unlistedFiles).toContain('sessions/s.md');
     expect(stats.promptBytes).toBeLessThanOrEqual(stats.budgetBytes);
-    expect(prompt).toContain(`${stats.unlistedFiles.length} more files are not listed here`);
+    expect(prompt).toContain(`${stats.unlistedFiles.length} more files are not listed here; memory_search finds them`);
     for (const p of stats.unlistedFiles) expect(prompt).not.toContain(`- ${p}:`);
   });
 

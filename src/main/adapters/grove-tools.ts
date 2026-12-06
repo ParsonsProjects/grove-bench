@@ -10,8 +10,9 @@
  */
 import { z } from 'zod';
 import type { FollowUpOperations, MemoryOperations, PreviewOperations } from './types.js';
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, type ArchivedScope as MemorySearchScope, type MemorySearchResult } from '../memory-search.js';
 import { groveToolOf, type GroveServerName } from '../../shared/grove-tools.js';
-import { FOLLOW_UP_LIMITS, type FollowUp } from '../../shared/follow-ups.js';
+import { ALL_PROJECTS, FOLLOW_UP_LIMITS, followUpOriginDetail, followUpPriority, projectName, toFollowUpPriority, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
 import { formatAge } from '../../shared/format-age.js';
 
 export { groveToolOf, type GroveServerName };
@@ -53,9 +54,9 @@ export interface GroveServer {
  *  and grove-preview's looking tools. Clicking and typing in the page ask
  *  like other actions. */
 const AUTO_ALLOWED: Readonly<Record<GroveServerName, readonly string[]>> = {
-  'grove-memory': ['memory_list', 'memory_read', 'memory_write', 'memory_delete'],
+  'grove-memory': ['memory_list', 'memory_read', 'memory_search', 'memory_write', 'memory_delete'],
   'grove-preview': ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs'],
-  'grove-followups': ['followup_add', 'followup_list', 'followup_done'],
+  'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
 };
 
 /** Whether a call is one of Grove's own tools that need no prompt
@@ -90,6 +91,42 @@ function pickOne(fields: Record<string, string | undefined>): string | null {
 
 // ─── grove-memory ───
 
+/** Title and description as one line, as the memory index shows them. */
+function titleAndDescription(title: string, description: string): string {
+  const t = title.replace(/\s+/g, ' ').trim();
+  const d = description.replace(/\s+/g, ' ').trim();
+  if (!d) return t;
+  return `${t}${/[.!?:]$/.test(t) ? '' : '.'} ${d}`;
+}
+
+/** What memory_search tells the agent: one entry per hit, best first, an
+ *  archived note labelled with where it was and that it may be out of date. */
+export function formatMemorySearch(query: string, result: MemorySearchResult, scope: MemorySearchScope): string {
+  const { hits } = result;
+  if (hits.length === 0) {
+    const where = scope === 'only' ? 'No archived thread note' : 'No memory file';
+    const hint = scope === 'exclude' ? ' Archived thread notes were left out.' : '';
+    return `${where} matches "${query}".${hint} memory_list shows every file.`;
+  }
+  const total = Math.max(result.total, hits.length);
+  const lines = [total > hits.length
+    ? `${total} files match "${query}", showing the best ${hits.length}:`
+    : `${total} ${total === 1 ? 'file matches' : 'files match'} "${query}":`];
+  for (const hit of hits) {
+    let label = hit.relativePath;
+    if (hit.archived) {
+      const updated = hit.updatedAt.slice(0, 10);
+      const archived = hit.archived.archivedAt.slice(0, 10);
+      const date = updated ? `, last updated ${updated}` : archived ? `, archived ${archived}` : '';
+      label += ` (archived thread note, was ${hit.archived.originalPath}${date}, may be out of date)`;
+    }
+    lines.push(`- ${label}: ${titleAndDescription(hit.title, hit.description)}`);
+    if (hit.snippet) lines.push(`  ${hit.snippet}`);
+  }
+  lines.push('Read a file with memory_read.');
+  return lines.join('\n');
+}
+
 export function memoryServer(ops: MemoryOperations): GroveServer {
   return {
     name: 'grove-memory',
@@ -115,6 +152,28 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
           return text(content);
         },
         annotations: { readOnlyHint: true },
+      },
+      {
+        name: 'memory_search',
+        description: 'Search this project\'s memory files by the words in their title, description, path and text, best match first. '
+          + 'Use it to find a file the memory index doesn\'t list, or a fact when you don\'t know which file holds it. '
+          + 'It also searches archived thread notes (old sessions/ notes), which may be out of date: check what they say against the code. '
+          + 'Read a hit with memory_read.',
+        shape: {
+          query: z.string().describe('Words to look for, e.g. "preload ipc timeout". Longer words that start with a word also match ("compact" finds "compaction").'),
+          archived: z.enum(['include', 'exclude', 'only']).optional()
+            .describe('Archived thread notes: "include" (the default) searches them too, "exclude" leaves them out, "only" searches nothing else.'),
+          limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).optional().describe(`Most files to return: ${DEFAULT_SEARCH_LIMIT} if not given.`),
+        },
+        run: ({ query, archived, limit }: { query: string; archived?: MemorySearchScope; limit?: number }) => guarded(async () => {
+          const result = await ops.search(query, { archived, limit });
+          if (result.words.length === 0) {
+            return { content: [{ type: 'text', text: `Give words to search for: "${query}" has none once one-letter and common words are left out.` }], isError: true };
+          }
+          return text(formatMemorySearch(query, result, archived ?? 'include'));
+        }),
+        annotations: { readOnlyHint: true },
+        searchHint: 'find search memory notes keyword',
       },
       {
         name: 'memory_write',
@@ -151,13 +210,23 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
 
 // ─── grove-followups ───
 
+const PRIORITY_TEXT: Record<FollowUpPriority, string> = {
+  high: 'High priority',
+  normal: 'Normal priority',
+  low: 'Low priority',
+};
+
 /** One follow-up as followup_list shows it: its details in full, or cut to
- *  FOLLOW_UP_LIMITS.detailsInList when it lists several. */
-function describeFollowUp(f: FollowUp, now: number, full: boolean): string {
-  const from = f.fromLabel ? ` in "${f.fromLabel}"${f.fromBranch ? ` (branch ${f.fromBranch})` : ''}` : '';
-  const lines = [`## ${f.id}: ${f.title}`, `Added ${formatAge(f.createdAt, { now, long: true })}${from}.`];
+ *  FOLLOW_UP_LIMITS.detailsInList when it lists several. `withProject`
+ *  names its project, for a list that isn't only the thread's own. */
+function describeFollowUp(f: FollowUp, now: number, full: boolean, withProject = false): string {
+  const from = f.fromLabel ? ` in "${f.fromLabel}"${followUpOriginDetail(f)}`
+    : f.fromRepoPath ? ` from project ${projectName(f.fromRepoPath)}` : '';
+  const project = withProject ? ` Project ${projectName(f.repoPath)}.` : '';
+  const lines = [`## ${f.id}: ${f.title}`, `${PRIORITY_TEXT[followUpPriority(f)]}.${project} Added ${formatAge(f.createdAt, { now, long: true })}${from}.`];
   if (f.startedSessionIds?.length) lines.push(`A thread was started from it ${f.startedSessionIds.length === 1 ? 'once' : `${f.startedSessionIds.length} times`}.`);
   if (f.doneAt !== undefined) lines.push(`Done ${formatAge(f.doneAt, { now, long: true })}${f.doneNote ? `: ${f.doneNote}` : '.'}`);
+  if (f.closedAt !== undefined) lines.push(`Closed without being done ${formatAge(f.closedAt, { now, long: true })}${f.closeReason ? `: ${f.closeReason}` : '.'}`);
   if (f.details) {
     const cut = !full && f.details.length > FOLLOW_UP_LIMITS.detailsInList;
     lines.push('', cut ? `${f.details.slice(0, FOLLOW_UP_LIMITS.detailsInList).trimEnd()}…` : f.details);
@@ -168,24 +237,34 @@ function describeFollowUp(f: FollowUp, now: number, full: boolean): string {
 /** Tool bodies, separate from the tool definitions so they can be tested alone. */
 export function followUpToolHandlers(ops: FollowUpOperations, now: () => number = Date.now) {
   return {
-    add: ({ title, details }: { title: string; details?: string }) => guarded(async () => {
-      const { followUp, existing } = ops.add({ title, details: details ?? '' });
+    add: ({ title, details, priority, project }: { title: string; details?: string; priority?: string; project?: string }) => guarded(async () => {
+      const { followUp, existing, raised } = await ops.add({ title, details: details ?? '', priority: toFollowUpPriority(priority), project });
+      const level = `${followUpPriority(followUp)} priority`;
+      const where = project?.trim() ? ` in project ${projectName(followUp.repoPath)}` : '';
+      if (raised) return text(`An open follow-up with that title is already listed${where}: ${followUp.id}. It is now ${level}; nothing else was changed.`);
       return text(existing
-        ? `An open follow-up with that title is already listed: ${followUp.id}. Nothing was added.`
-        : `Added follow-up ${followUp.id}: ${followUp.title}. The user can start a thread from it in Grove Bench's Follow-ups drawer.`);
+        ? `An open follow-up with that title is already listed${where}: ${followUp.id} (${level}). Nothing was added.`
+        : `Added follow-up ${followUp.id} (${level})${where}: ${followUp.title}. `
+          + 'The user can start a thread from it in Grove Bench\'s Follow-ups drawer.');
     }),
 
-    list: ({ includeDone, id }: { includeDone?: boolean; id?: string }) => guarded(async () => {
+    list: ({ includeDone, id, project }: { includeDone?: boolean; id?: string; project?: string }) => guarded(async () => {
       const at = now();
       if (id?.trim()) {
         const key = id.trim().toLowerCase();
-        const one = ops.list({ includeDone: true }).find((f) => f.id === key);
-        if (!one) throw new Error(`There is no follow-up ${id.trim()} in this project.`);
-        return text(describeFollowUp(one, at, true));
+        // Any project's: ids are unique across them.
+        const one = (await ops.list({ includeDone: true, project: ALL_PROJECTS })).find((f) => f.id === key);
+        if (!one) throw new Error(`There is no follow-up ${id.trim()}.`);
+        return text(describeFollowUp(one, at, true, true));
       }
-      const list = ops.list({ includeDone });
-      if (list.length === 0) return text(includeDone ? 'This project has no follow-ups.' : 'This project has no open follow-ups.');
-      const listed = list.map((f) => describeFollowUp(f, at, false)).join('\n\n');
+      const named = project?.trim();
+      const list = await ops.list({ includeDone, project: named });
+      if (list.length === 0) {
+        const what = includeDone ? 'follow-ups' : 'open follow-ups';
+        if (!named) return text(`This project has no ${what}.`);
+        return text(named.toLowerCase() === ALL_PROJECTS ? `No project has ${what}.` : `Project ${named} has no ${what}.`);
+      }
+      const listed = list.map((f) => describeFollowUp(f, at, false, !!named)).join('\n\n');
       const cut = list.some((f) => f.details.length > FOLLOW_UP_LIMITS.detailsInList);
       return text(cut ? `${listed}\n\nDetails longer than ${FOLLOW_UP_LIMITS.detailsInList} characters are cut here; `
         + 'call followup_list with an id to read one in full.' : listed);
@@ -194,6 +273,12 @@ export function followUpToolHandlers(ops: FollowUpOperations, now: () => number 
     done: ({ id, note }: { id: string; note?: string }) => guarded(async () => {
       const f = ops.done(id, note);
       return text(`Marked follow-up ${f.id} done: ${f.title}`);
+    }),
+
+    close: ({ id, reason }: { id: string; reason?: string }) => guarded(async () => {
+      const f = ops.close(id, reason);
+      if (f.doneAt !== undefined) return text(`Follow-up ${f.id} is already done, so it was left as it is: ${f.title}`);
+      return text(`Closed follow-up ${f.id} without doing it: ${f.title}`);
     }),
   };
 }
@@ -209,7 +294,7 @@ export function followUpsServer(ops: FollowUpOperations): GroveServer {
     tools: [
       {
         name: 'followup_add',
-        description: 'Add a follow-up: work for a later thread in this project, which the user can start from Grove Bench\'s '
+        description: 'Add a follow-up: work for a later thread in this project (or another one, with project), which the user can start from Grove Bench\'s '
           + 'Follow-ups drawer. Use it for work outside what this thread is for that shouldn\'t be lost: a bug you noticed, '
           + 'a refactor or test you left out, something the user said to do later. Not for work you are about to do here. '
           + 'The new thread starts with none of this thread\'s context, so the details must stand alone.',
@@ -217,6 +302,15 @@ export function followUpsServer(ops: FollowUpOperations): GroveServer {
           title: z.string().min(1).describe(`One line saying what to do, e.g. "Handle an expired token in refreshSession". Cut to ${FOLLOW_UP_LIMITS.title} characters.`),
           details: z.string().optional().describe('What a new thread needs to start: what and why, where (files, functions), what you found, '
             + `and what done looks like. Cut to ${FOLLOW_UP_LIMITS.details} characters.`),
+          // Any text, not an enum: a word the store doesn't know makes it
+          // normal rather than refusing the whole call and losing the work.
+          priority: z.string().optional().describe(
+            'How soon it should be picked up: "high", "normal" or "low"; the user can change it. Most follow-ups are "normal" '
+            + '(the default, and what any other word means): a bug with a workaround, a missing test, a refactor that would help. '
+            + '"high" only for something broken that people will hit, a security or data-loss risk, or something that blocks other '
+            + 'work. "low" for tidying and nice-to-haves. Adding one already listed with a higher priority raises its priority.'),
+          project: z.string().optional().describe('Add it to another project in Grove Bench instead of this thread\'s: the project\'s name '
+            + '(its folder\'s name) or its path. Leave it out for this project.'),
         },
         run: run.add,
         searchHint: 'follow-up later task todo backlog next thread',
@@ -224,11 +318,13 @@ export function followUpsServer(ops: FollowUpOperations): GroveServer {
       },
       {
         name: 'followup_list',
-        description: 'List this project\'s follow-ups (work for later threads), oldest first, with the start of their details. '
-          + 'Give an id to read one in full.',
+        description: 'List this project\'s follow-ups (work for later threads), or another project\'s, highest priority first, then oldest first, with the start of their details. '
+          + 'Give an id to read one in full, from any project.',
         shape: {
-          includeDone: z.boolean().optional().describe('Also list the ones that are done (the most recent ones are kept).'),
-          id: z.string().optional().describe('Show only this follow-up, with its details in full, done or not.'),
+          includeDone: z.boolean().optional().describe('Also list the ones that are done or closed (the most recent ones are kept).'),
+          id: z.string().optional().describe('Show only this follow-up, with its details in full, open or not, whatever its project.'),
+          project: z.string().optional().describe('List another project\'s instead: its name (its folder\'s name) or its path, '
+            + 'or "all" for every project\'s. Leave it out for this project.'),
         },
         run: run.list,
         searchHint: 'list follow-ups later tasks backlog',
@@ -236,13 +332,26 @@ export function followUpsServer(ops: FollowUpOperations): GroveServer {
       },
       {
         name: 'followup_done',
-        description: 'Mark a follow-up done once this thread has finished its work.',
+        description: 'Mark a follow-up done once this thread has finished its work. Works on any project\'s follow-up.',
         shape: {
           id: z.string().min(1).describe('The follow-up\'s id, e.g. "3fa2c1".'),
           note: z.string().optional().describe(`One or two sentences on what was done, shown to the user. Cut to ${FOLLOW_UP_LIMITS.note} characters.`),
         },
         run: run.done,
         searchHint: 'mark follow-up done complete',
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      {
+        name: 'followup_close',
+        description: 'Close a follow-up that won\'t be done: it isn\'t needed any more (already fixed, or no longer applies), '
+          + 'or the user said to drop it. Works on any project\'s follow-up, but close another project\'s only when the user asks. '
+          + 'The user can reopen it. For one whose work is finished, use followup_done instead.',
+        shape: {
+          id: z.string().min(1).describe('The follow-up\'s id, e.g. "3fa2c1".'),
+          reason: z.string().optional().describe(`One or two sentences on why it is closed, shown to the user. Cut to ${FOLLOW_UP_LIMITS.note} characters.`),
+        },
+        run: run.close,
+        searchHint: 'close dismiss drop follow-up not needed wont do',
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
     ],

@@ -1,15 +1,19 @@
 <script lang="ts">
   import { Button } from '$lib/components/ui/button/index.js';
+  import FollowUpPriorityPicker from './FollowUpPriorityPicker.svelte';
   import { formatAge } from '../../shared/format-age.js';
-  import type { FollowUp } from '../../shared/follow-ups.js';
+  import { followUpPriority, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
 
   /**
    * A follow-up in the board's first column: work for a later thread, not
    * started yet. A dashed edge, like the new thread's mark in the sidebar:
    * nothing is running for it. Start thread opens the new thread with it as
-   * the first message (draftStore.openFollowUp), as the drawer does.
+   * the first message (draftStore.openFollowUp), as the drawer does. Done
+   * and Close take it off the board (Close: it won't be done). Its
+   * priority, on the right of the buttons, can be changed there; high
+   * gives the card an amber edge.
    */
-  let { followUp, startedBefore, projectName, projectColor, showProject, onstart, ondone }: {
+  let { followUp, startedBefore, projectName, projectColor, showProject, onstart, ondone, onclose, onpriority }: {
     followUp: FollowUp;
     /** A thread was started from it and closed before the work was done. */
     startedBefore: boolean;
@@ -19,12 +23,16 @@
     showProject: boolean;
     onstart: () => void;
     ondone: () => void;
+    onclose: () => void;
+    onpriority: (priority: FollowUpPriority) => void;
   } = $props();
+
+  const priority = $derived(followUpPriority(followUp));
 </script>
 
 <article
-  class="w-full min-w-0 flex flex-col gap-1 px-2 py-1.5 bg-card border border-dashed border-input"
-  aria-label="Follow-up: {followUp.title}"
+  class="w-full min-w-0 flex flex-col gap-1 px-2 py-1.5 bg-card border border-dashed {priority === 'high' ? 'border-amber-500/50' : 'border-input'}"
+  aria-label="Follow-up: {followUp.title}{priority === 'normal' ? '' : `, ${priority} priority`}"
   data-board-follow-up={followUp.id}
 >
   <h4 class="text-xs font-medium text-foreground line-clamp-2 break-words" title={followUp.title}>{followUp.title}</h4>
@@ -41,13 +49,22 @@
       {formatAge(followUp.createdAt)}{#if startedBefore}{' · '}<span class="text-foreground/80">started before</span>{/if}{#if followUp.fromLabel}{' · '}from {followUp.fromLabel}{/if}
     </span>
   </span>
-  <span class="flex items-center gap-1 pt-0.5">
+  <!-- Wraps in a narrow column, so the priority goes under the buttons
+       rather than past the card's edge. -->
+  <span class="flex flex-wrap items-center gap-1 pt-0.5">
     <Button
       variant="subtle-primary"
       size="2xs"
       onclick={onstart}
       title="Open a new thread with this follow-up as its first message, to look over and send"
     >{startedBefore ? 'Start another' : 'Start thread'}</Button>
-    <Button variant="subtle" size="2xs" onclick={ondone} title="Mark it done">Done</Button>
+    <Button variant="subtle" size="2xs" onclick={ondone} title="Mark it done: the work is finished">Done</Button>
+    <Button
+      variant="subtle"
+      size="2xs"
+      onclick={onclose}
+      title="Close it without doing it: it isn't needed, or won't be done. You can reopen it in Follow-ups."
+    >Close</Button>
+    <span class="ml-auto"><FollowUpPriorityPicker value={priority} title={followUp.title} onchange={onpriority} /></span>
   </span>
 </article>

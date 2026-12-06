@@ -19,6 +19,7 @@ import { store } from '../stores/sessions.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
 import { linkedStore } from '../stores/linked.svelte.js';
+import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 import type { GitStatusEntry } from '../../shared/types.js';
 
 // Counts syntax-highlight calls; otherwise the real module. The real
@@ -907,6 +908,8 @@ describe('ChangesReviewPanel — Markdown preview', () => {
 
     (await findByRole('button', { name: 'Preview' })).click();
     await waitFor(() => expect(mockGroveBench.openWorktreeFile).toHaveBeenCalledWith(SID, 'docs/plan.md'));
+    await waitFor(() => expect(markdownPreviewStore).toMatchObject({ open: true, content: '# Plan', title: 'docs/plan.md' }));
+    markdownPreviewStore.close();
   });
 
   it('says when the file is no longer there to read', async () => {

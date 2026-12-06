@@ -6,7 +6,7 @@
 
 import type { ThreadItems } from '../shared/thread-items.js';
 import type { SkillSchedule, SkillScheduleInput } from '../shared/skill-schedules.js';
-import type { FollowUp, FollowUpsChange } from '../shared/follow-ups.js';
+import type { FollowUp, FollowUpPriority, FollowUpsChange } from '../shared/follow-ups.js';
 
 // Capture uncaught errors (a template error can kill Svelte's effect loop).
 const errs: string[] = [];
@@ -42,6 +42,7 @@ const demoFollowUps: FollowUp[] = [
     details: 'The footer icons wrap onto two rows when the sidebar is narrow (Sidebar.svelte, footerTools). '
       + 'Move everything but Settings into an overflow menu under 260px. Done when the footer stays one row at the narrowest width.',
     createdAt: now - 40 * min, fromSessionId: 's-sidebar', fromLabel: 'Sidebar revamp', fromBranch: 'claude/sidebar-revamp',
+    priority: 'low',
   },
   {
     id: '8b10e4', repoPath: REPO_A, title: 'Add a test for the retry banner on a second 401',
@@ -53,6 +54,7 @@ const demoFollowUps: FollowUp[] = [
     id: 'c2d9a7', repoPath: REPO_B, title: 'Expire refresh tokens that were issued before the key rotation',
     details: 'Found while fixing the refresh: tokens signed with the old key still pass verify() in auth/tokens.ts.',
     createdAt: now - 3 * 60 * min, fromSessionId: 's-oauth', fromLabel: 'claude/fix-oauth-refresh', fromBranch: 'claude/fix-oauth-refresh',
+    priority: 'high',
   },
   {
     id: 'e7f310', repoPath: REPO_B, title: 'Find out why the login e2e test is flaky',
@@ -63,6 +65,11 @@ const demoFollowUps: FollowUp[] = [
   {
     id: '51ee02', repoPath: REPO_B, title: 'Drop the unused retry helper', details: '',
     createdAt: now - 2 * 24 * 60 * min, doneAt: now - 26 * 60 * min, doneBySessionId: 's-perf', doneNote: 'Removed retryWithJitter and its test.',
+  },
+  {
+    id: '9a04bd', repoPath: REPO_B, title: 'Cache the JWKS response between refreshes', details: '',
+    createdAt: now - 3 * 24 * 60 * min, closedAt: now - 30 * 60 * min, closedBySessionId: 's-oauth',
+    closeReason: 'The key rotation fix fetches the keys once per process, so there is nothing left to cache.',
   },
 ];
 
@@ -333,9 +340,29 @@ const updateListeners = new Set<(status: unknown) => void>();
   updateListeners.forEach((l) => l(status));
 };
 
+/** Thread notes archived after 30 days: the Memory panel's Archived folder. */
+let archivedNotes = [
+  {
+    relativePath: '_pruned-sessions/1775001600000-sessions__fix-ipc-timeout.md',
+    originalPath: 'sessions/fix-ipc-timeout.md',
+    title: 'Fix IPC timeout',
+    description: 'Preload waited on a handler that never answered',
+    updatedAt: '2026-03-02T10:00:00.000Z',
+    archivedAt: '2026-04-01T00:00:00.000Z',
+    content: '---\ntitle: "Fix IPC timeout"\ndescription: "Preload waited on a handler that never answered"\nupdatedAt: "2026-03-02T10:00:00.000Z"\n---\n\nThe timeout came from the preload waiting on a handler that threw before answering.\n',
+  },
+];
+
 const api: Record<string, unknown> = {
   memoryList: async () => memoryFiles.map(({ content: _c, ...entry }) => entry),
-  memoryRead: async (_repo: string, p: string) => memoryFiles.find(f => f.relativePath === p)?.content ?? null,
+  memoryRead: async (_repo: string, p: string) =>
+    memoryFiles.find(f => f.relativePath === p)?.content ?? archivedNotes.find(n => n.relativePath === p)?.content ?? null,
+  memoryListArchived: async () => archivedNotes.map(({ content: _c, ...note }) => note),
+  memoryDeleteArchived: async (_repo: string, p: string) => {
+    const before = archivedNotes.length;
+    archivedNotes = archivedNotes.filter(n => n.relativePath !== p);
+    return archivedNotes.length < before;
+  },
   memoryWrite: async (_repo: string, p: string, content: string) => {
     const existing = memoryFiles.find(f => f.relativePath === p);
     if (existing) existing.content = content;
@@ -561,10 +588,12 @@ const api: Record<string, unknown> = {
     followUpListeners.add(callback);
     return () => followUpListeners.delete(callback);
   },
-  addFollowUp: async (repoPath: string, title: string, details: string) => {
-    const same = demoFollowUps.find((f) => f.repoPath === repoPath && f.doneAt === undefined && f.title.toLowerCase() === title.trim().toLowerCase());
+  addFollowUp: async (repoPath: string, title: string, details: string, priority?: FollowUpPriority) => {
+    const same = demoFollowUps.find((f) => f.repoPath === repoPath && f.doneAt === undefined && f.closedAt === undefined && f.title.toLowerCase() === title.trim().toLowerCase());
     if (same) return { followUp: structuredClone(same), existing: true };
-    const followUp: FollowUp = { id: Math.random().toString(16).slice(2, 8), repoPath, title: title.trim(), details: details.trim(), createdAt: Date.now() };
+    const followUp: FollowUp = {
+      id: Math.random().toString(16).slice(2, 8), repoPath, title: title.trim(), details: details.trim(), createdAt: Date.now(), priority: priority ?? 'normal',
+    };
     demoFollowUps.push(followUp);
     changeFollowUp(followUp);
     return { followUp: structuredClone(followUp), existing: false };
@@ -572,8 +601,29 @@ const api: Record<string, unknown> = {
   setFollowUpDone: async (id: string, done: boolean) => {
     const f = demoFollowUps.find((x) => x.id === id);
     if (!f) return;
-    if (done) f.doneAt = Date.now();
-    else delete f.doneAt;
+    // As main does: done replaces closed, and reopening drops both.
+    delete f.closedAt;
+    delete f.closedBySessionId;
+    delete f.closeReason;
+    if (done) {
+      f.doneAt = Date.now();
+    } else {
+      delete f.doneAt;
+      delete f.doneBySessionId;
+      delete f.doneNote;
+    }
+    changeFollowUp(f);
+  },
+  closeFollowUp: async (id: string) => {
+    const f = demoFollowUps.find((x) => x.id === id);
+    if (!f || f.doneAt !== undefined || f.closedAt !== undefined) return;
+    f.closedAt = Date.now();
+    changeFollowUp(f);
+  },
+  setFollowUpPriority: async (id: string, priority: FollowUpPriority) => {
+    const f = demoFollowUps.find((x) => x.id === id);
+    if (!f) return;
+    f.priority = priority;
     changeFollowUp(f);
   },
   followUpStarted: async (id: string, sessionId: string) => {
@@ -585,8 +635,11 @@ const api: Record<string, unknown> = {
   getOpenTabs: async () => [],
   getCollapsedRepos: async () => ({ [REPO_A]: false, [REPO_B]: false }),
   getSessionSort: async () => ({ key: 'age', dir: 'desc' }),
+  getBoardLayout: async () => null,
+  setBoardLayout: () => {},
   getSidebarWidth: async () => 320,
   getCollapsedPanels: async () => ({}),
+  getCollapsedFollowUpProjects: async () => [],
   // One piece of work across both projects: the API fix and the sign-in UI that uses it.
   getConversationGroups: async () => [
     { id: 'g-oauth', name: 'OAuth refresh', sessionIds: ['s-oauth', 's-oauth-ui'] },

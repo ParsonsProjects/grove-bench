@@ -51,15 +51,43 @@ export function getMemoryDir(repoPath: string): string {
   return path.join(MEMORY_ROOT(), sanitizeRepoPath(repoPath));
 }
 
-function validateAndResolvePath(repoPath: string, relativePath: string): string {
+/** Hidden folder where expired and pruned thread notes are archived instead
+ *  of destroyed (memory-compact.ts). They are the only copy: compaction
+ *  backups don't hold them. */
+export const ARCHIVE_DIR = '_pruned-sessions';
+
+/** A memory path's folder and file names, however it's spelled. */
+function pathSegments(relativePath: string): string[] {
+  return relativePath.split(/[\\/]+/).filter(s => s !== '' && s !== '.');
+}
+
+/** Whether a path names an archived thread note: a file directly in ARCHIVE_DIR. */
+export function isArchivedNotePath(relativePath: string): boolean {
+  const segments = pathSegments(relativePath);
+  return segments.length === 2 && segments[0] === ARCHIVE_DIR;
+}
+
+/**
+ * Names starting with `_` are Grove's own (_index.json, the archive, compaction
+ * backups and state), which listMemoryFiles hides. Reading may reach archived
+ * thread notes, which memory search finds; nothing may write or delete any of
+ * them through the memory functions. The panel deletes archived notes with
+ * deleteArchivedNote.
+ */
+function checkGroveOwnPath(relativePath: string, access: 'read' | 'change'): void {
+  if (!pathSegments(relativePath).some(s => s.startsWith('_'))) return;
+  if (access === 'read' && isArchivedNotePath(relativePath)) return;
+  throw new Error(access === 'read'
+    ? `Memory paths starting with _ are Grove's own files and can't be read, except archived thread notes in ${ARCHIVE_DIR}/: ${relativePath}`
+    : `Memory paths starting with _ are Grove's own files and can't be written or deleted: ${relativePath}`);
+}
+
+function validateAndResolvePath(repoPath: string, relativePath: string, access: 'read' | 'change'): string {
   const normalized = path.normalize(relativePath);
   if (path.isAbsolute(normalized) || normalized.startsWith('..')) {
     throw new Error(`Invalid memory path: ${relativePath}`);
   }
-  // Block _index.json from being read/written via the memory tools
-  if (normalized === '_index.json') {
-    throw new Error('Cannot access _index.json via memory tools');
-  }
+  checkGroveOwnPath(normalized, access);
   // Post-join containment check to prevent any path traversal
   const memDir = getMemoryDir(repoPath);
   const resolved = path.resolve(memDir, normalized);
@@ -71,7 +99,7 @@ function validateAndResolvePath(repoPath: string, relativePath: string): string 
 
 // ─── Frontmatter parsing ───
 
-function parseFrontmatter(content: string): { title: string; description: string; updatedAt: string } {
+export function parseFrontmatter(content: string): { title: string; description: string; updatedAt: string } {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) return { title: '', description: '', updatedAt: '' };
 
@@ -218,7 +246,7 @@ export async function readMemoryFilesAsync(repoPath: string): Promise<Array<{ en
 }
 
 export function readMemoryFile(repoPath: string, relativePath: string): string | null {
-  const filePath = validateAndResolvePath(repoPath, relativePath);
+  const filePath = validateAndResolvePath(repoPath, relativePath, 'read');
   try {
     return fs.readFileSync(filePath, 'utf-8');
   } catch {
@@ -231,7 +259,7 @@ export function writeMemoryFile(repoPath: string, relativePath: string, content:
     throw new Error('Memory files must have a .md extension');
   }
 
-  const filePath = validateAndResolvePath(repoPath, relativePath);
+  const filePath = validateAndResolvePath(repoPath, relativePath, 'change');
   ensureRepoMemory(repoPath);
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -239,12 +267,30 @@ export function writeMemoryFile(repoPath: string, relativePath: string, content:
 }
 
 export function deleteMemoryFile(repoPath: string, relativePath: string): boolean {
-  const filePath = validateAndResolvePath(repoPath, relativePath);
+  const filePath = validateAndResolvePath(repoPath, relativePath, 'change');
   try {
     fs.unlinkSync(filePath);
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Delete an archived thread note: the Memory panel's Archived folder. The
+ *  agents' memory tools can't, since the archive holds the only copy. */
+export function deleteArchivedNote(repoPath: string, relativePath: string): boolean {
+  const normalized = path.normalize(relativePath);
+  if (path.isAbsolute(normalized) || !isArchivedNotePath(normalized)) {
+    throw new Error(`Not an archived thread note: ${relativePath}`);
+  }
+  const name = pathSegments(normalized)[1];
+  try {
+    fs.unlinkSync(path.join(getMemoryDir(repoPath), ARCHIVE_DIR, name));
+    return true;
+  } catch (err) {
+    // Already gone is not a failure; anything else (in use, no access) is
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
   }
 }
 
@@ -405,7 +451,7 @@ export function getMemoryForSystemPrompt(repoPath: string): string {
         + notes.map(i => i.line).join('\n');
     }
     if (plan.unlisted.length > 0) {
-      index += `\n\n${plan.unlisted.length} more ${plan.unlisted.length === 1 ? 'file is' : 'files are'} not listed here; memory_list shows every file.`;
+      index += `\n\n${plan.unlisted.length} more ${plan.unlisted.length === 1 ? 'file is' : 'files are'} not listed here; memory_search finds them by topic and memory_list shows every file.`;
     }
     sections.push(index);
   }
@@ -415,11 +461,12 @@ export function getMemoryForSystemPrompt(repoPath: string): string {
     prompt += '<project_memory>\n' + sections.join('\n\n') + '\n</project_memory>\n\n';
   }
 
-  prompt += `You have access to Grove memory tools (memory_list, memory_read, memory_write, memory_delete)
+  prompt += `You have access to Grove memory tools (memory_list, memory_read, memory_search, memory_write, memory_delete)
 via the grove-memory MCP server to manage persistent notes about this project.
 These tools are your PRIMARY memory system — prefer them over any built-in memory.
 
 READING: only conventions/ is loaded in full above. Every other file is listed in the index by path, title and description: use memory_read on the ones that matter for your task.
+memory_search finds files by the words in them: use it when the index doesn't show which file covers something, or for a fact you expect memory to hold. It also searches archived thread notes (sessions/ notes archived after ${SESSION_NOTE_MAX_AGE_DAYS} days), which may be out of date, so check them against the code.
 
 SAVING: save to memory without being asked.
 - On your FIRST interaction with a project that has no memory files, explore the codebase and save: tech stack, framework, language, build tools, project structure, and key architectural patterns.
