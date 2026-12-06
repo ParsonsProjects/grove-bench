@@ -7,6 +7,7 @@ import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
+import { settingsStore } from '../stores/settings.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { AGENT_SPRITES } from '../lib/agent-sprite.js';
 import type { CrossSessionSearchHit } from '../../shared/types.js';
@@ -48,6 +49,7 @@ afterEach(() => {
   mockGroveBench.getSessionPreviews.mockReset();
   store.sessions = [];
   store.activeSessionId = null;
+  goalStore.goals = {};
 });
 
 async function typeQuery(text: string) {
@@ -256,7 +258,7 @@ describe('SessionFinder', () => {
 
 describe('SessionFinder: words and fields', () => {
   afterEach(() => {
-    goalStore.goals = {};
+    settingsStore.current.showConversationGoal = false;
     mockGroveBench.getConversationGoals.mockReset();
     mockGroveBench.getConversationGoals.mockResolvedValue({});
   });
@@ -286,6 +288,7 @@ describe('SessionFinder: words and fields', () => {
   });
 
   it('shows the goal under a thread when the goal holds the words', async () => {
+    settingsStore.current.showConversationGoal = true;
     mockGroveBench.getConversationGoals.mockResolvedValue({
       s1: { text: 'Make the sidebar collapsible', source: 'auto', hidden: false },
     });
@@ -295,6 +298,42 @@ describe('SessionFinder: words and fields', () => {
     expect(rowNames()).toEqual(['Sidebar revamp']);
     expect(screen.getByText('Goal')).toBeInTheDocument();
     expect(screen.getByText('collapsible', { selector: 'mark' })).toBeInTheDocument();
+  });
+
+  it('leaves out goals the sidebar would not show', async () => {
+    settingsStore.current.showConversationGoal = true;
+    goalStore.goals = {
+      s1: { text: 'Make the sidebar collapsible', source: 'auto', hidden: true },
+      s2: { text: 'Collapsible parser output', source: 'auto', hidden: false },
+    };
+    render(SessionFinder, { onclose: vi.fn() });
+    // s1's goal bar is closed.
+    await typeQuery('collapsible');
+    expect(rowNames()).toEqual(['fix-parser']);
+    cleanup();
+
+    // Goals turned off.
+    settingsStore.current.showConversationGoal = false;
+    render(SessionFinder, { onclose: vi.fn() });
+    await typeQuery('collapsible');
+    expect(rowNames()).toEqual([]);
+  });
+
+  it('keeps the rows in place when a thread finishes a turn', async () => {
+    store.sessions = [
+      { id: 'a', branch: 'first', repoPath: '/repo-a', status: 'running', lastActiveAt: 3_000 },
+      { id: 'b', branch: 'second', repoPath: '/repo-a', status: 'running', lastActiveAt: 2_000 },
+      { id: 'c', branch: 'third', repoPath: '/repo-a', status: 'running', lastActiveAt: 1_000 },
+    ] as any;
+    render(SessionFinder, { onclose: vi.fn() });
+    store.updateLastActive('c');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(rowNames()).toEqual(['first', 'second', 'third']);
+
+    // A thread added while the finder is open goes first.
+    store.addSession({ id: 'd', branch: 'fourth', repoPath: '/repo-a', status: 'running' }, false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(rowNames()).toEqual(['fourth', 'first', 'second', 'third']);
   });
 
   it('lists the most recent threads first before a query', () => {

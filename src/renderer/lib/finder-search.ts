@@ -13,9 +13,8 @@ export interface FinderEntry {
   repoName: string;
   repoPath: string;
   firstPrompt: string;
+  /** '' when goals are turned off or this thread's goal bar is closed. */
   goal: string;
-  /** Its pull requests, as "#12 Title". */
-  pr: string;
 }
 
 /** The fields searched, and how much a match in each counts. */
@@ -24,7 +23,6 @@ const KEYS = [
   { name: 'branch', weight: 2 },
   { name: 'goal', weight: 2 },
   { name: 'firstPrompt', weight: 2 },
-  { name: 'pr', weight: 1 },
   { name: 'repoName', weight: 1 },
 ] as const satisfies readonly { name: keyof FinderEntry; weight: number }[];
 
@@ -72,30 +70,26 @@ function wordsIn(text: string, words: string[]): number {
 /** The line a row shows under its name. */
 export interface DetailLine {
   /** Says which field it is; null for the first prompt, the usual line. */
-  label: 'Goal' | 'PR' | null;
+  label: 'Goal' | null;
   text: string;
 }
 
 /**
- * The first prompt, unless the goal or a pull request holds more of the
- * query's words, so a row shows why it matched. Null when there is nothing
- * to show.
+ * The first prompt, unless the goal holds more of the query's words, so a
+ * row shows why it matched. Null when there is nothing to show.
  */
 export function detailLine(entry: FinderEntry, query: string): DetailLine | null {
   const words = queryWords(query);
-  const options: DetailLine[] = [
-    { label: null, text: entry.firstPrompt },
-    { label: 'Goal', text: entry.goal },
-    { label: 'PR', text: entry.pr },
-  ];
-  let best: DetailLine | null = null;
-  let bestCount = 0;
-  for (const option of options) {
-    const count = option.text ? wordsIn(option.text, words) : 0;
-    if (count > bestCount) [best, bestCount] = [option, count];
+  const prompt: DetailLine = { label: null, text: entry.firstPrompt };
+  if (entry.goal && wordsIn(entry.goal, words) > wordsIn(entry.firstPrompt, words)) {
+    return { label: 'Goal', text: entry.goal };
   }
-  if (best) return best;
-  return entry.firstPrompt ? options[0] : null;
+  return entry.firstPrompt ? prompt : null;
+}
+
+/** Escape a string for literal use in a RegExp. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** Characters a row shows before the first match without cutting. */
@@ -109,11 +103,15 @@ const KEPT_LEAD = 16;
  * with an ellipsis.
  */
 export function focusOnMatch(text: string, query: string): string {
-  const lower = text.toLowerCase();
-  const first = Math.min(...queryWords(query).map((w) => lower.indexOf(w)).filter((i) => i >= 0));
-  if (!Number.isFinite(first) || first <= VISIBLE_LEAD) return text;
+  const words = queryWords(query);
+  if (words.length === 0) return text;
+  // Found in the text itself, not a lowercased copy, whose length can differ.
+  const first = new RegExp(words.map(escapeRegExp).join('|'), 'i').exec(text)?.index;
+  if (first === undefined || first <= VISIBLE_LEAD) return text;
   let start = first - KEPT_LEAD;
   const space = text.indexOf(' ', start);
   if (space >= 0 && space < first) start = space + 1;
+  // Not between the two halves of a character such as an emoji.
+  else if (/[\uDC00-\uDFFF]/.test(text[start])) start++;
   return `…${text.slice(start)}`;
 }

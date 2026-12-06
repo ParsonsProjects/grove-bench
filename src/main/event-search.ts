@@ -89,10 +89,13 @@ export function findEventIndexByUuid(events: AgentEvent[], uuid: string): number
 const SNIPPET_RADIUS = 40;
 /** Widest stretch between matched words that one snippet shows (words search). */
 const SNIPPET_MAX_SPAN = 60;
+/** Least text kept before a wide span of words, which needs the room. */
+const SNIPPET_MIN_LEAD = 8;
 
-/** Build a whitespace-collapsed window around [from, to), with ellipses when cut. */
-function makeSnippet(normalized: string, from: number, to: number): string {
-  const start = Math.max(0, from - SNIPPET_RADIUS);
+/** Build a whitespace-collapsed window around [from, to), with ellipses when
+ *  cut, keeping `lead` characters before it. */
+function makeSnippet(normalized: string, from: number, to: number, lead = SNIPPET_RADIUS): string {
+  const start = Math.max(0, from - lead);
   const end = Math.min(normalized.length, to + SNIPPET_RADIUS);
   let snippet = normalized.slice(start, end);
   if (start > 0) snippet = `…${snippet}`;
@@ -218,7 +221,11 @@ function makeHit(text: string, terms: readonly Term[], eventIndex: number, kind:
   const normalized = text.replace(/\s+/g, ' ').trim();
   const span = matchSpan(normalized, terms);
   if (!span) return null;
-  return { eventIndex, kind, snippet: makeSnippet(normalized, span[0], span[1]) };
+  const [from, to] = span;
+  // The finder shows a snippet on one cut-off line: the wider the span of
+  // words, the less comes before it, so the last word still shows.
+  const lead = terms.length > 1 ? Math.max(SNIPPET_MIN_LEAD, SNIPPET_RADIUS - (to - from)) : SNIPPET_RADIUS;
+  return { eventIndex, kind, snippet: makeSnippet(normalized, from, to, lead) };
 }
 
 /**

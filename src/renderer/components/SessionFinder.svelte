@@ -5,7 +5,7 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
   import { goalStore } from '../stores/goals.svelte.js';
-  import { prStore } from '../stores/pr.svelte.js';
+  import { settingsStore } from '../stores/settings.svelte.js';
   import { sortSessions } from '../lib/session-sort.js';
   import { createFinderIndex, finderSearch, detailLine, focusOnMatch, type FinderEntry } from '../lib/finder-search.js';
   import { firstPromptSnippet } from '../lib/session-subtitle.js';
@@ -35,19 +35,26 @@
     const ids = store.sessions.map((s) => s.id);
     // Previews give stopped sessions (no loaded messages) a searchable first prompt.
     void sessionPreviewStore.ensure(ids);
-    void goalStore.loadMany(ids);
+    // Goals are searched only where the sidebar shows them.
+    if (settingsStore.current.showConversationGoal) void goalStore.loadMany(ids);
   });
+
+  /** Each thread's place when the finder opened, most recent first: the list
+   *  before a query, and the winner of a tie. Kept as it was, so a turn
+   *  ending (which replaces store.sessions) doesn't move rows under the
+   *  highlighted one or rebuild the index. Threads added since go first. */
+  const openedRank = new Map(
+    sortSessions(store.sessions, { key: 'age', dir: 'desc' }).map((s, i) => [s.id, i]),
+  );
 
   // Re-read on every message (the first prompt comes from the messages), but
   // kept as a string: the index below is only rebuilt when the searchable
   // text changes, not each time any conversation gets a message.
   let entriesKey = $derived.by(() => {
-    const sessions = [...store.sessions];
-    // Most recent first: the list before a query, and the winner of a tie.
-    // Read untracked, so a turn ending doesn't rebuild the index or move
-    // rows under the highlighted one.
-    const recent = untrack(() => sortSessions(sessions, { key: 'age', dir: 'desc' }));
-    return JSON.stringify(recent.map((s): FinderEntry => {
+    const showGoals = settingsStore.current.showConversationGoal;
+    const ordered = [...store.sessions].sort((a, b) => (openedRank.get(a.id) ?? -1) - (openedRank.get(b.id) ?? -1));
+    return JSON.stringify(ordered.map((s): FinderEntry => {
+      const goal = goalStore.get(s.id);
       // The same plain text (and length) as the main-process preview, so a
       // conversation reads the same whether or not its messages are loaded.
       const firstPrompt =
@@ -61,8 +68,7 @@
         repoName: store.repoDisplayName(s.repoPath),
         repoPath: s.repoPath,
         firstPrompt,
-        goal: goalStore.get(s.id).text ?? '',
-        pr: prStore.getPrs(s.id).map((pr) => (pr.title ? `#${pr.number} ${pr.title}` : `#${pr.number}`)).join(' · '),
+        goal: showGoals && !goal.hidden ? goal.text ?? '' : '',
       };
     }));
   });

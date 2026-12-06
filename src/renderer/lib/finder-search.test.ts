@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { createFinderIndex, detailLine, finderSearch, focusOnMatch, queryWords, type FinderEntry } from './finder-search.js';
 
 function entry(id: string, fields: Partial<FinderEntry> = {}): FinderEntry {
-  return { id, name: id, branch: '', repoName: 'web', repoPath: '/web', firstPrompt: '', goal: '', pr: '', ...fields };
+  return { id, name: id, branch: '', repoName: 'web', repoPath: '/web', firstPrompt: '', goal: '', ...fields };
 }
 
 const ids = (entries: FinderEntry[]) => entries.map((e) => e.id);
@@ -50,14 +50,9 @@ describe('finderSearch', () => {
     expect(ids(finderSearch(tie, 'websocket'))).toEqual(['both', 'branch']);
   });
 
-  it('searches goals and pull requests', () => {
-    const more = createFinderIndex([
-      entry('goal', { goal: 'Speed up the board' }),
-      entry('pr', { pr: '#482 Retry failed uploads' }),
-    ]);
+  it('searches goals', () => {
+    const more = createFinderIndex([entry('goal', { goal: 'Speed up the board' }), entry('other')]);
     expect(ids(finderSearch(more, 'board speed'))).toEqual(['goal']);
-    expect(ids(finderSearch(more, '#482'))).toEqual(['pr']);
-    expect(ids(finderSearch(more, 'uploads retry'))).toEqual(['pr']);
   });
 
   it('returns nothing for a blank query', () => {
@@ -66,16 +61,16 @@ describe('finderSearch', () => {
 });
 
 describe('detailLine', () => {
-  const e = entry('x', { firstPrompt: 'Fix the flaky tests', goal: 'Make CI green again', pr: '#12 Stabilise CI' });
+  const e = entry('x', { firstPrompt: 'Fix the flaky tests', goal: 'Make CI green again' });
 
   it('shows the first prompt by default', () => {
     expect(detailLine(e, '')).toEqual({ label: null, text: 'Fix the flaky tests' });
     expect(detailLine(e, 'nothing')).toEqual({ label: null, text: 'Fix the flaky tests' });
   });
 
-  it('shows the field holding the most query words', () => {
+  it('shows the goal when it holds more of the query words', () => {
     expect(detailLine(e, 'green ci')).toEqual({ label: 'Goal', text: 'Make CI green again' });
-    expect(detailLine(e, 'stabilise')).toEqual({ label: 'PR', text: '#12 Stabilise CI' });
+    expect(detailLine(e, 'flaky green ci')).toEqual({ label: 'Goal', text: 'Make CI green again' });
   });
 
   it('prefers the first prompt on a tie', () => {
@@ -103,5 +98,16 @@ describe('focusOnMatch', () => {
 
   it('keeps the earliest of several words in view', () => {
     expect(focusOnMatch(text, 'reconnect sidebar')).toBe(text);
+  });
+
+  it('cuts at the match in text whose lowercase is longer', () => {
+    // 'İ'.toLowerCase() is two characters, which would shift a cut made from a lowercased copy.
+    const turkish = 'İİİİİİİİİİİİİİİİİİİİ dosyaları ve klasörleri kontrol et, sonra websocket bağlantısı';
+    expect(focusOnMatch(turkish, 'websocket')).toBe('…et, sonra websocket bağlantısı');
+  });
+
+  it('does not cut an emoji in half', () => {
+    const cut = focusOnMatch('😀'.repeat(30) + 'websocket', 'websocket');
+    expect(cut.codePointAt(1)).toBe(0x1f600);
   });
 });

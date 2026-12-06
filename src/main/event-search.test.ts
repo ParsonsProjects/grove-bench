@@ -163,6 +163,15 @@ describe('searchEvents in words mode', () => {
     expect(hit.snippet.endsWith('…')).toBe(true);
   });
 
+  it('keeps less text before words spread wide, so the last one shows on a short line', () => {
+    const text = 'x'.repeat(100) + ' fixed the login form validation and the error handling, the bug was there ' + 'y'.repeat(100);
+    const [hit] = searchEvents([msg(text)], 'login bug', 10, words);
+    expect(hit.snippet.indexOf('bug')).toBeLessThan(70);
+    // A phrase hit keeps the full lead, as the in-thread search shows it.
+    const [phrase] = searchEvents([msg(text)], 'login form', 10, words);
+    expect(phrase.snippet.indexOf('login')).toBe(41);
+  });
+
   it('centres a snippet on the longest word when they are far apart', () => {
     const text = 'the ' + 'x '.repeat(200) + 'websocket reconnect';
     const [hit] = searchEvents([msg(text)], 'the websocket', 10, words);
