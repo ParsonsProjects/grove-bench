@@ -6,9 +6,9 @@
  * (agent-sprite.ts), drawn over the scenery.
  *
  * Each map is rows of one width; '.' is empty, every other key must be in
- * the map's palette (grove-map-art.test.ts checks).
+ * the map's palette (grove-map.test.ts checks).
  */
-import { PALETTE } from '../../shared/brand.js';
+import { PALETTE, NIGHT } from '../../shared/brand.js';
 
 type Palette = Record<string, string>;
 
@@ -50,6 +50,24 @@ export const ROOM = {
   floor: '#6f5644',
   floorAlt: '#684f3e',
   shadow: 'rgba(0, 0, 0, 0.35)',
+};
+
+/** The map's colours outside the canvas: the night around it, the room
+ *  signs, the desk screens when off, lamp light and fireflies.
+ *  GroveMap.svelte sets them as CSS variables. */
+export const SCENE = {
+  backdrop: '#0e140e',
+  signFill: ROOM.wallCap,
+  signEdge: PALETTE.bark,
+  signShadow: '#241c15',
+  signText: NIGHT.bright,
+  signCount: '#e6e1d6',
+  screenEdge: '#57534e',
+  screenOff: '#262c33',
+  lampLight: 'rgb(255 214 150 / 0.15)',
+  lampLightFar: 'rgb(255 214 150 / 0.05)',
+  firefly: '#e8e2a0',
+  dusk: 'rgb(0 0 0 / 0.5)',
 };
 
 const LEAVES: Palette = { O: '#10241a', a: PALETTE.leaf, b: PALETTE.moss, c: PALETTE.fern, d: '#2f8040', e: PALETTE.forest, t: PALETTE.bark, T: PALETTE.root, S: '#0b130c' };

@@ -157,23 +157,24 @@
 
   <div class="flex-1 app-drag px-3 flex items-center h-full relative z-10">
     <!-- The way home: no thread open, so the landing shows (Pick a thread,
-         or the grove map). -->
+         or the grove map). Only the tree, so the name still drags the
+         window and double-clicks to maximize. -->
     <button
       type="button"
       onclick={goHome}
-      class="home-btn -ml-1.5 h-6 px-1.5 flex items-center text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring transition-colors"
+      class="home-btn -ml-1.5 mr-0.5 h-6 px-1.5 flex items-center hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring transition-colors"
       title="Pick a thread (Ctrl+G)"
       aria-label="Grove Bench: pick a thread"
       aria-keyshortcuts="Control+G"
     >
-      <svg width="11" height="13" viewBox="0 0 21 24" fill="none" class="mr-1.5 shrink-0" aria-hidden="true">
+      <svg width="11" height="13" viewBox="0 0 21 24" fill="none" class="shrink-0" aria-hidden="true">
         <!-- Pixel art tree: 2px pixels with 1px gaps on a 3px grid -->
         {#each PIXEL_TREE as p (`${p.x},${p.y}`)}
           <rect x={p.x} y={p.y} width="2" height="2" fill={p.fill}/>
         {/each}
       </svg>
-      <span class="text-xs">Grove Bench</span>
     </button>
+    <span class="text-xs text-muted-foreground">Grove Bench</span>
     <UpdateNotification />
   </div>
   <div class="flex items-center h-full relative z-10">

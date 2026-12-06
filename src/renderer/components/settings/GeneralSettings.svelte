@@ -103,7 +103,7 @@
   <CheckboxSetting
     setting="grove-map"
     label="Grove map (alpha)"
-    description="When no thread is open, shows your open threads as people at desks in a pixel grove, a room per project, in place of the Pick a thread list. Click the Grove Bench logo or press Ctrl+G to get back to it from a thread. Still being tested."
+    description="When no thread is open, shows your open threads as people at desks in a pixel grove, a room per project, in place of the Pick a thread list. Click the tree logo in the title bar or press Ctrl+G to get back to it from a thread. Still being tested."
     bind:checked={settingsStore.draft.groveMap}
   />
 </SettingsGroup>

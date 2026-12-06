@@ -74,16 +74,56 @@ describe('GroveMap', () => {
     render(GroveMap);
     const seat = screen.getByRole('button', { name: /Fix the dates/ });
     const viewport = seat.closest('.map-viewport')!;
-    await fireEvent.pointerDown(viewport, { button: 0, clientX: 100, clientY: 100, pointerId: 1 });
-    await fireEvent.pointerMove(viewport, { clientX: 160, clientY: 130, pointerId: 1 });
+    await fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 100, clientY: 100, pointerId: 1 });
+    await fireEvent.pointerMove(viewport, { buttons: 1, clientX: 160, clientY: 130, pointerId: 1 });
     await fireEvent.pointerUp(viewport, { pointerId: 1 });
     await fireEvent.click(seat);
     expect(store.activeSessionId).toBeNull();
 
     // A plain click afterwards opens it.
-    await fireEvent.pointerDown(viewport, { button: 0, clientX: 100, clientY: 100, pointerId: 1 });
+    await fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 100, clientY: 100, pointerId: 1 });
     await fireEvent.pointerUp(viewport, { pointerId: 1 });
     await fireEvent.click(seat);
     expect(store.activeSessionId).toBe('a');
+  });
+
+  it('opens someone from the keyboard after a drag', async () => {
+    seed();
+    render(GroveMap);
+    const seat = screen.getByRole('button', { name: /Fix the dates/ });
+    const viewport = seat.closest('.map-viewport')!;
+    await fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 100, clientY: 100, pointerId: 1 });
+    await fireEvent.pointerMove(viewport, { buttons: 1, clientX: 160, clientY: 130, pointerId: 1 });
+    await fireEvent.pointerUp(viewport, { pointerId: 1 });
+    await new Promise((r) => setTimeout(r, 0));
+    // Enter on a focused button: a click with no pointer before it.
+    await fireEvent.click(seat);
+    expect(store.activeSessionId).toBe('a');
+  });
+
+  it('ends a drag whose button came up somewhere else', async () => {
+    seed();
+    render(GroveMap);
+    const seat = screen.getByRole('button', { name: /Fix the dates/ });
+    const viewport = seat.closest('.map-viewport')!;
+    await fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 100, clientY: 100, pointerId: 1 });
+    // Back over the map with no button held: no drag, so nothing to stop the click.
+    await fireEvent.pointerMove(viewport, { buttons: 0, clientX: 300, clientY: 300, pointerId: 1 });
+    await fireEvent.pointerUp(viewport, { pointerId: 1 });
+    await fireEvent.click(seat);
+    expect(store.activeSessionId).toBe('a');
+  });
+
+  it('keeps rooms in Projects order and people in the order their threads started, whatever the sort', () => {
+    store.repos = ['/code/site', '/code/app'];
+    store.sessions = [
+      { id: 'late', branch: 'b1', repoPath: '/code/app', status: 'running', displayName: 'Started last', createdAt: 30, lastActiveAt: 99 },
+      { id: 'early', branch: 'b2', repoPath: '/code/app', status: 'running', displayName: 'Started first', createdAt: 10, lastActiveAt: 1 },
+      { id: 'site', branch: 'b3', repoPath: '/code/site', status: 'running', displayName: 'Site work', createdAt: 20, lastActiveAt: 50 },
+    ] as never;
+    render(GroveMap);
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['site', 'app']);
+    const app = screen.getByRole('region', { name: 'app' });
+    expect([...app.querySelectorAll('[data-seat]')].map((el) => el.getAttribute('data-seat'))).toEqual(['early', 'late']);
   });
 });

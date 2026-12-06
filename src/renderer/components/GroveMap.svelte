@@ -8,7 +8,8 @@
   import { sessionRepoColor } from '../lib/session-repo-color.js';
   import { agentUp } from '../lib/thread-working.js';
   import { AGENT_SPRITES, SPRITE_W, type AgentSpriteState } from '../lib/agent-sprite.js';
-  import { layoutGroveMap, MAP_SCALE, type MapProject } from '../lib/grove-map.js';
+  import { layoutGroveMap, MAP_SCALE, type MapProject, type MapThread } from '../lib/grove-map.js';
+  import { SCENE } from '../lib/grove-map-art.js';
 
   /**
    * The grove map (alpha, Settings > Grove map): the landing when no thread
@@ -21,15 +22,20 @@
    * with their states, colours and labels, drawn over it with their tags.
    */
 
-  // Same list and order as Pick a thread (and the sidebar), a room per project.
+  // The same threads as Pick a thread, a room per project. Not in the
+  // sidebar's order, which can change as threads work (the Age sort): a map
+  // stays put. Rooms follow the Projects list, and people sit in the order
+  // their threads started.
   let projects = $derived.by((): MapProject[] => {
     const byRepo = new Map<string, MapProject>();
+    const started = new Map<string, number>();
     for (const s of store.openConversations) {
       let p = byRepo.get(s.repoPath);
       if (!p) {
         p = { repo: s.repoPath, name: store.repoDisplayName(s.repoPath), color: sessionRepoColor(s.id), threads: [] };
         byRepo.set(s.repoPath, p);
       }
+      started.set(s.id, s.createdAt ?? 0);
       p.threads.push({
         id: s.id,
         name: s.displayName || s.branch || 'New thread',
@@ -37,7 +43,14 @@
         helpers: agentUp(s) ? backgroundTaskStore.runningAgents(s.id).length : 0,
       });
     }
-    return [...byRepo.values()];
+    const place = (repo: string) => {
+      const i = store.repos.indexOf(repo);
+      return i === -1 ? Number.MAX_SAFE_INTEGER : i;
+    };
+    const byStart = (a: MapThread, b: MapThread) => (started.get(a.id) ?? 0) - (started.get(b.id) ?? 0) || a.id.localeCompare(b.id);
+    return [...byRepo.values()]
+      .sort((a, b) => place(a.repo) - place(b.repo) || a.repo.localeCompare(b.repo))
+      .map((p) => ({ ...p, threads: [...p.threads].sort(byStart) }));
   });
   let map = $derived(layoutGroveMap(projects));
 
@@ -77,19 +90,32 @@
     error: 'bg-status-error',
   };
 
-  // Drag to look around. A drag that moved doesn't open the person it
-  // started on.
+  // Drag to look around. The click that ends a drag opens nobody; the next
+  // one does, from the keyboard too.
   let viewport = $state<HTMLDivElement>();
   let drag: { x: number; y: number; left: number; top: number; moved: boolean } | null = null;
   let dragged = false;
 
+  function onScrollbar(e: PointerEvent, el: HTMLDivElement): boolean {
+    const box = el.getBoundingClientRect();
+    return (el.offsetWidth > el.clientWidth && e.clientX - box.left >= el.clientWidth)
+      || (el.offsetHeight > el.clientHeight && e.clientY - box.top >= el.clientHeight);
+  }
+
   function onpointerdown(e: PointerEvent) {
+    // A new press: whatever ended the last drag has passed.
     dragged = false;
-    if (e.button !== 0 || !viewport) return;
+    // A scrollbar scrolls the usual way.
+    if (e.button !== 0 || !viewport || onScrollbar(e, viewport)) return;
     drag = { x: e.clientX, y: e.clientY, left: viewport.scrollLeft, top: viewport.scrollTop, moved: false };
   }
   function onpointermove(e: PointerEvent) {
     if (!drag || !viewport) return;
+    // The button came up somewhere the map didn't hear it: the drag is over.
+    if ((e.buttons & 1) === 0) {
+      drag = null;
+      return;
+    }
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
     if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 4) {
@@ -102,7 +128,11 @@
     }
   }
   function onpointerup() {
-    if (drag?.moved) dragged = true;
+    if (drag?.moved) {
+      dragged = true;
+      // The click, if any, comes in the same task as this.
+      setTimeout(() => { dragged = false; }, 0);
+    }
     drag = null;
   }
 
@@ -113,7 +143,10 @@
   }
 </script>
 
-<div class="flex-1 min-h-0 flex flex-col bg-background">
+<div
+  class="flex-1 min-h-0 flex flex-col bg-background"
+  style="--map-backdrop: {SCENE.backdrop}; --sign-fill: {SCENE.signFill}; --sign-edge: {SCENE.signEdge}; --sign-shadow: {SCENE.signShadow}; --sign-text: {SCENE.signText}; --sign-count: {SCENE.signCount}; --screen-edge: {SCENE.screenEdge}; --screen-off: {SCENE.screenOff}; --lamp-light: {SCENE.lampLight}; --lamp-light-far: {SCENE.lampLightFar}; --firefly: {SCENE.firefly}; --dusk: {SCENE.dusk}"
+>
   <div class="flex items-center flex-wrap gap-x-3 gap-y-1 px-3 py-2 border-b border-border shrink-0">
     <h1 class="font-pixel text-base text-foreground/90">Pick a thread</h1>
     <p class="text-caption text-muted-foreground">Click someone to open their thread, or choose one from the sidebar. Drag the map to look around.</p>
@@ -218,7 +251,7 @@
 <style>
   /* The map is night in both themes: the grove at night. */
   .map-viewport {
-    background: #0e140e;
+    background: var(--map-backdrop);
     cursor: grab;
   }
   .map-viewport:active {
@@ -228,28 +261,28 @@
     image-rendering: pixelated;
   }
   .room-sign {
-    background: #3f3025;
-    border: 2px solid #8a6a4a;
-    box-shadow: 0 4px 0 #241c15;
-    color: #f6f5f2;
+    background: var(--sign-fill);
+    border: 2px solid var(--sign-edge);
+    box-shadow: 0 4px 0 var(--sign-shadow);
+    color: var(--sign-text);
   }
   .room-sign-count {
-    color: #e6e1d6;
+    color: var(--sign-count);
   }
   .screen {
-    border: 1px solid #57534e;
+    border: 1px solid var(--screen-edge);
   }
   .screen-off {
-    background: #262c33;
+    background: var(--screen-off);
   }
   .glow {
     mix-blend-mode: screen;
-    background: radial-gradient(closest-side, rgb(255 214 150 / 0.15), rgb(255 214 150 / 0.05) 50%, rgb(255 214 150 / 0) 100%);
+    background: radial-gradient(closest-side, var(--lamp-light), var(--lamp-light-far) 50%, transparent 100%);
   }
   .firefly {
     width: 4px;
     height: 4px;
-    background: #e8e2a0;
+    background: var(--firefly);
     animation: firefly-glow 3.2s ease-in-out infinite;
   }
   @keyframes firefly-glow {
@@ -257,7 +290,7 @@
     50% { opacity: 0.9; }
   }
   .vignette {
-    box-shadow: inset 0 0 180px 30px rgb(0 0 0 / 0.5);
+    box-shadow: inset 0 0 180px 30px var(--dusk);
   }
   @media (prefers-reduced-motion: reduce) {
     .firefly {
