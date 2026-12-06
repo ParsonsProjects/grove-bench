@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { previewKeyAction, type KeyInput } from './preview-keys.js';
+import { keyPressEvents, parseKeyPress, previewKeyAction, type KeyInput } from './preview-keys.js';
 
 const key = (k: string, mods: Partial<KeyInput> = {}): KeyInput => ({
   type: 'keyDown', key: k, control: false, shift: false, alt: false, meta: false, ...mods,
@@ -53,5 +53,74 @@ describe('previewKeyAction', () => {
 
   it('ignores key-up events', () => {
     expect(previewKeyAction({ ...key('F5'), type: 'keyUp' })).toBeNull();
+  });
+});
+
+describe('parseKeyPress', () => {
+  it('reads named keys, aliases and single characters', () => {
+    expect(parseKeyPress('Escape')).toMatchObject({ label: 'Escape', modifiers: 0, main: { key: 'Escape', code: 'Escape', keyCode: 27 } });
+    expect(parseKeyPress('esc').label).toBe('Escape');
+    expect(parseKeyPress(' arrowdown ').main).toMatchObject({ key: 'ArrowDown', keyCode: 40 });
+    expect(parseKeyPress('Enter').main).toMatchObject({ key: 'Enter', text: '\r' });
+    expect(parseKeyPress('Space')).toMatchObject({ label: 'Space', main: { key: ' ', code: 'Space', text: ' ' } });
+    expect(parseKeyPress('F12').main).toMatchObject({ key: 'F12', keyCode: 123 });
+    expect(parseKeyPress('a').main).toEqual({ key: 'a', code: 'KeyA', keyCode: 65, text: 'a' });
+    expect(parseKeyPress('A').main).toEqual({ key: 'a', code: 'KeyA', keyCode: 65, text: 'a' });
+    expect(parseKeyPress('7').main).toEqual({ key: '7', code: 'Digit7', keyCode: 55, text: '7' });
+    expect(parseKeyPress('/').main).toEqual({ key: '/', code: 'Slash', keyCode: 191, text: '/' });
+    expect(parseKeyPress('?').main).toEqual({ key: '?', code: '', keyCode: 0, text: '?' });
+  });
+
+  it('reads modifiers in any case and order, and labels them in order', () => {
+    const press = parseKeyPress('shift+ctrl+k');
+    expect(press.label).toBe('Control+Shift+K');
+    expect(press.modifiers).toBe(2 | 8);
+    expect(press.modifierKeys.map((m) => m.key)).toEqual(['Control', 'Shift']);
+    // A shortcut, so no text is typed.
+    expect(press.main).toEqual({ key: 'K', code: 'KeyK', keyCode: 75 });
+    expect(parseKeyPress('Shift+a').main).toMatchObject({ key: 'A', text: 'A' });
+    expect(parseKeyPress('Cmd+Option+x')).toMatchObject({ label: 'Alt+Meta+X', main: { key: 'x' } });
+    expect(parseKeyPress('x').label).toBe('x');
+    expect(parseKeyPress('Shift+Tab')).toMatchObject({ label: 'Shift+Tab', modifiers: 8 });
+  });
+
+  it('reads the plus key itself', () => {
+    expect(parseKeyPress('+').main).toMatchObject({ key: '+', text: '+' });
+    expect(parseKeyPress('Control++')).toMatchObject({ label: 'Control++', modifiers: 2, main: { key: '+' } });
+  });
+
+  it('explains what it cannot read', () => {
+    expect(() => parseKeyPress('')).toThrow('No key given.');
+    expect(() => parseKeyPress('Control+')).toThrow('has no key after the modifiers');
+    expect(() => parseKeyPress('Hyper+a')).toThrow('"Hyper" isn\'t a modifier.');
+    expect(() => parseKeyPress('Foo')).toThrow('Unknown key "Foo". Use a key name');
+    expect(() => parseKeyPress('F13')).toThrow('Unknown key "F13"');
+  });
+});
+
+describe('keyPressEvents', () => {
+  it('types a character with keyDown and its text', () => {
+    expect(keyPressEvents(parseKeyPress('x'))).toEqual([
+      { type: 'keyDown', key: 'x', code: 'KeyX', windowsVirtualKeyCode: 88, nativeVirtualKeyCode: 88, modifiers: 0, text: 'x', unmodifiedText: 'x' },
+      { type: 'keyUp', key: 'x', code: 'KeyX', windowsVirtualKeyCode: 88, nativeVirtualKeyCode: 88, modifiers: 0 },
+    ]);
+  });
+
+  it('holds modifiers around a shortcut, sent as rawKeyDown', () => {
+    const events = keyPressEvents(parseKeyPress('Control+Shift+a'));
+    expect(events.map((e) => [e.type, e.key, e.modifiers])).toEqual([
+      ['rawKeyDown', 'Control', 2],
+      ['rawKeyDown', 'Shift', 10],
+      ['rawKeyDown', 'A', 10],
+      ['keyUp', 'A', 10],
+      ['keyUp', 'Shift', 2],
+      ['keyUp', 'Control', 0],
+    ]);
+    expect(events[0]).toMatchObject({ code: 'ControlLeft', windowsVirtualKeyCode: 17, location: 1 });
+    expect(events.some((e) => 'text' in e)).toBe(false);
+  });
+
+  it('sends a non-typing key as rawKeyDown', () => {
+    expect(keyPressEvents(parseKeyPress('Escape')).map((e) => e.type)).toEqual(['rawKeyDown', 'keyUp']);
   });
 });

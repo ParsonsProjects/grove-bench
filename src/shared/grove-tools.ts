@@ -5,7 +5,10 @@
  */
 export const GROVE_TOOL_NAMES = {
   'grove-memory': ['memory_list', 'memory_read', 'memory_search', 'memory_write', 'memory_delete'],
-  'grove-preview': ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs', 'preview_click', 'preview_type'],
+  'grove-preview': [
+    'preview_open', 'preview_screenshot', 'preview_read', 'preview_logs', 'preview_click', 'preview_type',
+    'preview_press_key', 'preview_hover', 'preview_network', 'preview_eval', 'preview_emulate',
+  ],
   'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
 } as const;
 

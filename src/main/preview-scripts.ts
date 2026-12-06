@@ -194,6 +194,110 @@ function readInPage(spec: { selector?: string; maxChars: number }) {
   return { ...base, ok: true, text, truncated, controls };
 }
 
+/**
+ * Runs in the page, on the value a preview_eval script returned (`this`):
+ * the value as plain JSON data, the way the console would describe it.
+ * DOM nodes become a short tag, Maps and Sets their entries, functions their
+ * name, cycles "[circular]"; deep or long values are cut short.
+ */
+function plainValueInPage(this: unknown) {
+  'use strict';
+  const MAX_DEPTH = 6;
+  const MAX_ITEMS = 100;
+  const ancestors = new Set<object>();
+  const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+  const node = (n: Node): string => {
+    if (n.nodeType === Node.ELEMENT_NODE) {
+      const el = n as Element;
+      const id = el.id ? `#${el.id}` : '';
+      const classes = Array.from(el.classList).slice(0, 3).map((c) => `.${c}`).join('');
+      const text = clean((el as HTMLElement).innerText ?? el.textContent).slice(0, 60);
+      return `<${el.tagName.toLowerCase()}${id}${classes}>${text ? ` "${text}"` : ''}`;
+    }
+    if (n.nodeType === Node.TEXT_NODE) return `#text "${clean(n.textContent).slice(0, 60)}"`;
+    if (n.nodeType === Node.DOCUMENT_NODE) return `#document (${(n as Document).URL})`;
+    return n.nodeName;
+  };
+  const items = <T>(list: T[], each: (item: T) => unknown): unknown[] => {
+    const out = list.slice(0, MAX_ITEMS).map(each);
+    if (list.length > MAX_ITEMS) out.push(`… ${list.length - MAX_ITEMS} more`);
+    return out;
+  };
+  const plain = (v: unknown, depth: number): unknown => {
+    if (v === null) return null;
+    switch (typeof v) {
+      case 'string':
+      case 'boolean':
+        return v;
+      case 'number':
+        return Number.isFinite(v) ? v : String(v);
+      case 'undefined':
+        return '[undefined]';
+      case 'bigint':
+        return `${v}n`;
+      case 'symbol':
+        return v.toString();
+      case 'function':
+        return `[function ${(v as { name?: string }).name || '(anonymous)'}]`;
+    }
+    const obj = v;
+    if (ancestors.has(obj)) return '[circular]';
+    if (obj === globalThis) return `[window ${location.href}]`;
+    if (typeof Node !== 'undefined' && obj instanceof Node) return node(obj);
+    if (obj instanceof Date) return Number.isNaN(obj.getTime()) ? 'Invalid Date' : obj.toISOString();
+    if (obj instanceof RegExp) return String(obj);
+    if (obj instanceof Error) return `${obj.name}: ${obj.message}`;
+    if (obj instanceof Promise) return '[Promise]';
+    if (ArrayBuffer.isView(obj)) return `[${obj.constructor.name}, ${obj.byteLength} bytes]`;
+    if (depth >= MAX_DEPTH) return Array.isArray(obj) ? `[array of ${obj.length}]` : '[object]';
+    ancestors.add(obj);
+    try {
+      if (obj instanceof Map) return { '[Map]': items(Array.from(obj.entries()), ([k, val]) => [plain(k, depth + 1), plain(val, depth + 1)]) };
+      if (obj instanceof Set) return { '[Set]': items(Array.from(obj), (val) => plain(val, depth + 1)) };
+      const isList = Array.isArray(obj) || (typeof NodeList !== 'undefined' && obj instanceof NodeList)
+        || (typeof HTMLCollection !== 'undefined' && obj instanceof HTMLCollection);
+      if (isList) return items(Array.from(obj as ArrayLike<unknown>), (val) => plain(val, depth + 1));
+      const out: Record<string, unknown> = {};
+      const keys = Object.keys(obj);
+      for (const key of keys.slice(0, MAX_ITEMS)) {
+        try {
+          out[key] = plain((obj as Record<string, unknown>)[key], depth + 1);
+        } catch (e) {
+          out[key] = `[could not read: ${(e as Error)?.message ?? e}]`;
+        }
+      }
+      if (keys.length > MAX_ITEMS) out['…'] = `${keys.length - MAX_ITEMS} more keys`;
+      return out;
+    } finally {
+      ancestors.delete(obj);
+    }
+  };
+  return plain(this, 0);
+}
+
+/** For Runtime.callFunctionOn: turns the object it's called on into plain data. */
+export function plainValueFunction(): string {
+  return plainValueInPage.toString();
+}
+
+/** Runs in the page: what has keyboard focus, as preview_press_key reports it. */
+function focusedInPage(): string {
+  const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+  const el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return 'the page';
+  const tag = el.tagName.toLowerCase();
+  const type = el.getAttribute('type');
+  const isField = el.matches('input, select, textarea');
+  const label = isField ? clean(Array.from((el as HTMLInputElement).labels ?? []).map((l) => l.textContent).join(' ')) : '';
+  const text = (isField ? label : clean((el as HTMLElement).innerText ?? el.textContent).slice(0, 60))
+    || clean(el.getAttribute('aria-label')) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('name'));
+  return `<${tag}${type ? ` type="${type}"` : ''}>${text ? ` "${text}"` : ''}`;
+}
+
+export function focusedScript(): string {
+  return `(${focusedInPage.toString()})()`;
+}
+
 /** `option` is the text being typed, used to pick an option when the target
  *  turns out to be a <select>. */
 export function locateScript(target: ElementTarget, purpose: 'click' | 'type', clear?: boolean, option?: string): string {
@@ -206,4 +310,4 @@ export function readScript(opts: { selector?: string; maxChars: number }): strin
 }
 
 // Exported for tests, which run them against jsdom.
-export const __test = { locateInPage, readInPage };
+export const __test = { locateInPage, readInPage, plainValueInPage, focusedInPage };

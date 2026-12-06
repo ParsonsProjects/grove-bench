@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { __test, locateScript, readScript } from './preview-scripts.js';
+import { __test, locateScript, plainValueFunction, readScript } from './preview-scripts.js';
 
-const { locateInPage, readInPage } = __test;
+const { locateInPage, readInPage, plainValueInPage, focusedInPage } = __test;
 
 /** jsdom has no layout: give every element a box unless it's marked zero-size,
  *  and let tests decide what sits on top at a point. */
@@ -186,5 +186,99 @@ describe('script builders', () => {
     document.body.innerHTML = '<button>Go</button>';
     expect((0, eval)(locateScript({ text: 'Go' }, 'click')).ok).toBe(true);
     expect((0, eval)(readScript({ maxChars: 100 })).text).toContain('Go');
+  });
+});
+
+describe('plainValueInPage', () => {
+  const plain = (value: unknown) => plainValueInPage.call(value);
+
+  it('keeps plain data as it is', () => {
+    expect(plain({ a: 1, b: 'x', c: [true, null], d: { e: 2 } })).toEqual({ a: 1, b: 'x', c: [true, null], d: { e: 2 } });
+  });
+
+  it('describes what JSON cannot carry', () => {
+    const fn = function save() {};
+    expect(plain({
+      n: NaN,
+      inf: -Infinity,
+      big: 10n,
+      sym: Symbol('s'),
+      fn,
+      anon: [() => {}][0],
+      none: undefined,
+      date: new Date(Date.UTC(2026, 0, 2)),
+      bad: new Date('x'),
+      re: /a+/g,
+      err: new TypeError('bad thing'),
+      promise: Promise.resolve(1),
+      bytes: new Uint8Array(4),
+    })).toEqual({
+      n: 'NaN',
+      inf: '-Infinity',
+      big: '10n',
+      sym: 'Symbol(s)',
+      fn: '[function save]',
+      anon: '[function (anonymous)]',
+      none: '[undefined]',
+      date: '2026-01-02T00:00:00.000Z',
+      bad: 'Invalid Date',
+      re: '/a+/g',
+      err: 'TypeError: bad thing',
+      promise: '[Promise]',
+      bytes: '[Uint8Array, 4 bytes]',
+    });
+  });
+
+  it('lists Maps and Sets', () => {
+    expect(plain(new Map<unknown, unknown>([['a', 1], [{ k: 1 }, new Set([1, 2])]]))).toEqual({ '[Map]': [['a', 1], [{ k: 1 }, { '[Set]': [1, 2] }]] });
+  });
+
+  it('describes DOM nodes, lists and the window', () => {
+    document.body.innerHTML = '<button id="save" class="btn primary">  Save\n now </button><p>a</p><p>b</p>';
+    expect(plain(document.getElementById('save'))).toBe('<button#save.btn.primary> "Save now"');
+    expect(plain(document.querySelectorAll('p'))).toEqual(['<p> "a"', '<p> "b"']);
+    expect(plain(document.body.getElementsByTagName('p'))).toEqual(['<p> "a"', '<p> "b"']);
+    expect(plain({ text: document.querySelector('p')!.firstChild })).toEqual({ text: '#text "a"' });
+    expect(plain(document)).toMatch(/^#document \(/);
+    expect(plain({ w: window })).toEqual({ w: `[window ${location.href}]` });
+  });
+
+  it('marks cycles, but not a value used twice', () => {
+    const shared = { x: 1 };
+    const loop: Record<string, unknown> = { shared, again: shared };
+    loop.self = loop;
+    expect(plain(loop)).toEqual({ shared: { x: 1 }, again: { x: 1 }, self: '[circular]' });
+  });
+
+  it('cuts deep and long values short', () => {
+    const deep = { a: { b: { c: { d: { e: { f: { g: 1 } } } } } } };
+    expect(plain(deep)).toEqual({ a: { b: { c: { d: { e: { f: '[object]' } } } } } });
+    const long = plain(Array.from({ length: 150 }, (_, i) => i)) as unknown[];
+    expect(long).toHaveLength(101);
+    expect(long[100]).toBe('… 50 more');
+    const wide = plain(Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`k${i}`, i]))) as Record<string, unknown>;
+    expect(Object.keys(wide)).toHaveLength(101);
+    expect(wide['…']).toBe('20 more keys');
+  });
+
+  it('notes a property that throws when read', () => {
+    const obj = Object.defineProperty({}, 'boom', { enumerable: true, get() { throw new Error('no'); } });
+    expect(plain(obj)).toEqual({ boom: '[could not read: no]' });
+  });
+
+  it('works from its source, as the page runs it', () => {
+    const fn = (0, eval)(`(${plainValueFunction()})`) as typeof plainValueInPage;
+    expect(fn.call({ a: [1, new Set(['x'])] })).toEqual({ a: [1, { '[Set]': ['x'] }] });
+  });
+});
+
+describe('focusedInPage', () => {
+  it('names the focused element, or the page', () => {
+    document.body.innerHTML = '<label for="e">Email</label><input id="e" type="email"><button>Go</button>';
+    expect(focusedInPage()).toBe('the page');
+    (document.getElementById('e') as HTMLInputElement).focus();
+    expect(focusedInPage()).toBe('<input type="email"> "Email"');
+    document.querySelector('button')!.focus();
+    expect(focusedInPage()).toBe('<button> "Go"');
   });
 });
