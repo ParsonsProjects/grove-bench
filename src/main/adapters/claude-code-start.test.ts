@@ -29,7 +29,7 @@ vi.mock('./preview-mcp-server.js', () => ({ createPreviewMcpServer: servers.crea
 const toSdkMcpServer = vi.hoisted(() => vi.fn((server: { name: string }) => Promise.resolve({ server: server.name })));
 vi.mock('./sdk-mcp.js', () => ({ toSdkMcpServer }));
 
-import { ClaudeCodeAdapter, CONTEXT_1M_BETA, LIMIT_STOP_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests } from './claude-code.js';
+import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, LIMIT_STOP_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests } from './claude-code.js';
 import { STEER_HOLD_MS } from './claude-steers.js';
 import { ResumeNotFoundError, type AdapterConfig, type AdapterEvent, type AgentQueryHandle, type PermissionResponse } from './types.js';
 import type { ClaudeAccount } from './claude-accounts.js';
@@ -316,6 +316,19 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     const second = await start({}, on);
     expect(first.fake.q.supportedModels).toHaveBeenCalledOnce();
     expect(second.fake.q.supportedModels).not.toHaveBeenCalled();
+  });
+
+  it('records the context window each listed model reported in a result', async () => {
+    const on = adapter();
+    on.learnModels([{ value: 'opus', resolvedModel: 'claude-opus-4-8', displayName: 'Opus', description: 'Opus 4.8 · Deep' }] as never);
+    const { handle, fake } = await start({ model: 'claude-opus-4-8' }, on);
+    fake.send({
+      type: 'result', subtype: 'success', is_error: false, result: 'done', duration_ms: 1, num_turns: 1, total_cost_usd: 1,
+      modelUsage: { 'claude-opus-4-8': { inputTokens: 10, outputTokens: 1, contextWindow: 1_000_000 } },
+    });
+    fake.end();
+    await drain(handle);
+    expect(on.getModels()).toEqual([{ id: 'claude-opus-4-8', label: 'Opus 4.8', family: 'Claude', contextWindow: 1_000_000 }]);
   });
 });
 
@@ -635,10 +648,12 @@ describe('ClaudeCodeAdapter.start(): the handle', () => {
     await handle.setControl!('thinking', 'low');
     await handle.setControl!('thinking', 'off');
     await handle.setControl!('effort', 'max');
+    // Default hands effort back to the model's own default.
+    await handle.setControl!('effort', DEFAULT_EFFORT);
     await handle.setControl!('speed', 'fast');
     await handle.setControl!('speed', 'standard');
     expect(fake.q.setMaxThinkingTokens.mock.calls).toEqual([[THINKING_LEVEL_TOKENS.low, 'summarized'], [0, undefined]]);
-    expect(fake.q.applyFlagSettings.mock.calls).toEqual([[{ effortLevel: 'max' }], [{ fastMode: true }], [{ fastMode: false }]]);
+    expect(fake.q.applyFlagSettings.mock.calls).toEqual([[{ effortLevel: 'max' }], [{ effortLevel: null }], [{ fastMode: true }], [{ fastMode: false }]]);
     await expect(handle.setControl!('temperature', 'hot')).rejects.toThrow('Unknown control "temperature" for Claude Code');
   });
 
@@ -743,5 +758,70 @@ describe('editDenyRule', () => {
     expect(editDenyRule('/')).toBeNull();
     expect(editDenyRule('C:\\code\\[old]')).toBeNull();
     expect(editDenyRule('/home/me/b*')).toBeNull();
+  });
+});
+
+describe('refreshModels()', () => {
+  const OPUS_ROW = { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5 · Best' };
+
+  it('reads the model list from a query that sends nothing, then closes it', async () => {
+    const fake = fakeQuery();
+    fake.q.supportedModels.mockResolvedValueOnce([OPUS_ROW] as never);
+    query.mockImplementationOnce(() => fake.q);
+    const on = adapter();
+
+    await on.refreshModels();
+    expect(on.getModels().map((m) => m.id)).toEqual(['claude-opus-5-5']);
+    const { prompt, options } = query.mock.calls[0][0];
+    expect(fake.q.close).toHaveBeenCalledOnce();
+    expect(options.abortController.signal.aborted).toBe(true);
+    // No message went in: the prompt ended when the query was closed.
+    const sent: unknown[] = [];
+    for await (const message of prompt) sent.push(message);
+    expect(sent).toEqual([]);
+  });
+
+  it('reads once a run, so a thread started later does not ask again', async () => {
+    const fake = fakeQuery();
+    fake.q.supportedModels.mockResolvedValueOnce([OPUS_ROW] as never);
+    query.mockImplementationOnce(() => fake.q);
+    const on = adapter();
+    await on.refreshModels();
+    await on.refreshModels();
+    expect(query).toHaveBeenCalledOnce();
+    expect((await start({}, on)).fake.q.supportedModels).not.toHaveBeenCalled();
+  });
+
+  it('tries again when the CLI could not answer', async () => {
+    const failed = fakeQuery();
+    failed.q.supportedModels.mockRejectedValueOnce(new Error('spawn ENOENT'));
+    query.mockImplementationOnce(() => failed.q);
+    const on = adapter();
+    await on.refreshModels();
+    expect(on.getModels()).toEqual([]);
+    expect(failed.q.close).toHaveBeenCalledOnce();
+
+    const again = fakeQuery();
+    again.q.supportedModels.mockResolvedValueOnce([OPUS_ROW] as never);
+    query.mockImplementationOnce(() => again.q);
+    await on.refreshModels();
+    expect(on.getModels().map((m) => m.id)).toEqual(['claude-opus-5-5']);
+  });
+
+  it('gives up on a CLI that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = fakeQuery();
+      silent.q.supportedModels.mockReturnValueOnce(new Promise(() => {}) as never);
+      query.mockImplementationOnce(() => silent.q);
+      const on = adapter();
+      const done = on.refreshModels();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await done;
+      expect(silent.q.close).toHaveBeenCalledOnce();
+      expect(on.getModels()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

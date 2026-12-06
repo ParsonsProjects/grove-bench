@@ -12,7 +12,7 @@ import { logger } from './logger.js';
 import { terminalManager } from './terminal.js';
 import { previewManager } from './preview.js';
 import { IPC, type CutOffReason } from '../shared/types.js';
-import { followDefaultAgent, initAdapters } from './adapters/index.js';
+import { followDefaultAgent, initAdapters, refreshAgentModels } from './adapters/index.js';
 import { initAutoUpdater } from './auto-updater.js';
 import { installProcessErrorHandlers } from './crash-handling.js';
 import { installSpellcheckMenu } from './spellcheck.js';
@@ -221,6 +221,11 @@ void app.whenReady().then(() => {
   appEvents.once('restore-complete', () => setTimeout(() => {
     if (settings.getSettings().onlineCatalogs) void catalogs.refresh();
   }, 10_000));
+  // Each agent's model list, read from its program once per launch, so the
+  // model pickers are current before the first thread starts.
+  appEvents.once('restore-complete', () => setTimeout(() => {
+    refreshAgentModels().catch((e) => logger.warn('Reading the agents\' model lists failed:', e));
+  }, 5_000));
   const scheduleSweep = () => setTimeout(() => { runSweep(); scheduleSweep(); }, 15 * 60_000);
   scheduleSweep();
 

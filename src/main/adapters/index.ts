@@ -22,6 +22,15 @@ export function initAdapters(
   }
 }
 
+/** Read each agent's current model list, one agent at a time so their
+ *  programs don't all start at once, for the pickers to have it before a
+ *  thread starts (refreshModels). */
+export async function refreshAgentModels(): Promise<void> {
+  for (const adapter of adapterRegistry.list()) {
+    await adapter.refreshModels?.();
+  }
+}
+
 /** The agent the user picked for new threads (settings.defaultAgent), or
  *  null for the built-in default: none picked, or one that isn't offered for
  *  new threads (an alpha agent turned off, an account taken out of Settings,
