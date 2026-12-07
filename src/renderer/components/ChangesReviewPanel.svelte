@@ -41,13 +41,49 @@
   /** The linked project shown, or null for the thread's own. */
   let shownLinked = $derived(shownRepo !== OWN_PROJECT && linkedRepos.includes(shownRepo) ? shownRepo : null);
   let tabActive = $derived(sessionStore.activeSessionId === sessionId && messageStore.getActiveTab(sessionId) === 'changes');
-  // Open in Changes (from an edit in the thread): the file it named, and a
-  // way back while the tab stays open.
-  let focusFile = $derived(changesFocusStore.requested[sessionId] ?? null);
+  // Open in Changes (from an edit in the thread): the file it named, a way
+  // back while the tab stays open, and a note when the file isn't there.
+  let request = $derived(changesFocusStore.requested[sessionId] ?? null);
   let fromThread = $derived(!!changesFocusStore.fromThread[sessionId]);
+  let notFound = $derived(changesFocusStore.notFound[sessionId] ?? null);
   $effect(() => {
     if (!tabActive) untrack(() => changesFocusStore.forget(sessionId));
   });
+  // Show the project the file is in. A linked project no longer linked
+  // can't show it.
+  $effect(() => {
+    const r = request;
+    if (!r) return;
+    untrack(() => {
+      if (r.repo !== null && !linkedRepos.includes(r.repo)) changesFocusStore.missing(sessionId);
+      else shownRepo = r.repo ?? OWN_PROJECT;
+    });
+  });
+  /** Picked by hand: a file still being looked for in another project
+   *  shouldn't pull the tab back to it. */
+  function pickProject(repo: string) {
+    if (repo === shownRepo) return;
+    shownRepo = repo;
+    changesFocusStore.found(sessionId);
+  }
+
+  /** The request whose file the thread's own list has been read for since
+   *  it was made, so an older list (from before the edit) never decides. */
+  let readFor = $state<number | null>(null);
+  /** Only the id: trying Branch changes the request, not which one it is. */
+  let ownRequestId = $derived(request?.repo === null ? request.id : null);
+  $effect(() => {
+    const id = ownRequestId;
+    if (id === null || untrack(() => readFor) === id) return;
+    // Untracked: the read looks at the scope, and a scope change mustn't
+    // start another read (trying Branch reads for itself).
+    untrack(() => {
+      void gitStatusStore.reload(sessionId).finally(() => {
+        if (changesFocusStore.requested[sessionId]?.id === id) readFor = id;
+      });
+    });
+  });
+  let ownFocus = $derived(request?.repo === null && readFor === request.id ? request.path : null);
 
   /** Rebase / squash / cherry-pick dialog (branch operations between agent branches). */
   let gitOpsOpen = $state(false);
@@ -98,12 +134,22 @@
   let switchingScope = $state(false);
   let sourceKey = $derived(isBranchScope ? `branch:${scopeState.base ?? ''}` : 'working');
 
-  /** The file asked for isn't among the uncommitted changes: committed
-   *  already, it's on the branch, which shows everything committed or not.
-   *  On the branch, wait: the list may not have caught up with the edit.
-   *  Nor before the list has been read at all. */
-  function focusMissing() {
-    if (!isBranchScope && gitStatusStore.hasStatus(sessionId)) void setScope('branch');
+  /** The file asked for isn't in the list just read. In Uncommitted the
+   *  agent may have committed it: Branch has every change, committed or not,
+   *  so look there once. Not when the tab fell back to Uncommitted by itself
+   *  (auto), because Branch can't be shown here. Otherwise it isn't changed
+   *  (undone, or ignored by git): say so. */
+  async function focusMissing() {
+    const r = request;
+    if (!r) return;
+    if (isBranchScope || r.triedBranch || scopeState.auto) {
+      changesFocusStore.missing(sessionId);
+      return;
+    }
+    changesFocusStore.tryBranch(sessionId);
+    readFor = null;
+    await setScope('branch');
+    if (changesFocusStore.requested[sessionId]?.id === r.id) readFor = r.id;
   }
 
   async function setScope(scope: DiffScope) {
@@ -448,11 +494,6 @@
 {/snippet}
 
 {#snippet headerActions(entry: GitStatusEntry)}
-  {#if fromThread}
-    <Button size="xs" variant="quiet" onclick={() => changesFocusStore.back(sessionId)} title="Back to the Thread tab, where you opened this file (Alt+1)">
-      ‹ Back to the thread
-    </Button>
-  {/if}
   <!-- A conflict can't be reverted (revertFile refuses it): it is resolved,
        then marked resolved, or the merge is aborted in the terminal. -->
   {#if !isBranchScope && entry.status !== 'conflicted'}
@@ -545,29 +586,54 @@
   {/if}
 {/snippet}
 
-{#if linkedRepos.length > 0}
-  <div class="flex items-center gap-2 px-2 py-1 border-b border-border shrink-0 min-w-0 text-xs text-muted-foreground" data-testid="changes-project-switch">
-    <span class="shrink-0">Project</span>
-    <Segmented.Root
-      bind:value={() => shownLinked ?? OWN_PROJECT, (v) => (shownRepo = v as string)}
-      aria-label="Project"
-      class="min-w-0"
-    >
-      <Segmented.Item value={OWN_PROJECT} title="{threadEntry?.repoPath ?? ''}: this thread's own project" class="min-w-0">
-        <span class="truncate">{sessionStore.repoDisplayName(threadEntry?.repoPath ?? '')}</span>
-      </Segmented.Item>
-      {#each linkedRepos as repo (repo)}
-        <Segmented.Item value={repo} title="{repo}: also worked in by this thread, read only here" class="min-w-0">
-          <span class="truncate">{sessionStore.repoDisplayName(repo)}</span>
-        </Segmented.Item>
-      {/each}
-    </Segmented.Root>
+<!-- The project switch, and while opened from an edit in the thread, the
+     way back and what became of the file. Above the list, so it shows with
+     no file selected and for a linked project too. -->
+{#if linkedRepos.length > 0 || fromThread || notFound}
+  <div class="flex items-center gap-2 px-2 py-1 border-b border-border shrink-0 min-w-0 text-xs text-muted-foreground">
+    {#if linkedRepos.length > 0}
+      <div class="flex items-center gap-2 min-w-0" data-testid="changes-project-switch">
+        <span class="shrink-0">Project</span>
+        <Segmented.Root
+          bind:value={() => shownLinked ?? OWN_PROJECT, (v) => pickProject(v as string)}
+          aria-label="Project"
+          class="min-w-0"
+        >
+          <Segmented.Item value={OWN_PROJECT} title="{threadEntry?.repoPath ?? ''}: this thread's own project" class="min-w-0">
+            <span class="truncate">{sessionStore.repoDisplayName(threadEntry?.repoPath ?? '')}</span>
+          </Segmented.Item>
+          {#each linkedRepos as repo (repo)}
+            <Segmented.Item value={repo} title="{repo}: also worked in by this thread, read only here" class="min-w-0">
+              <span class="truncate">{sessionStore.repoDisplayName(repo)}</span>
+            </Segmented.Item>
+          {/each}
+        </Segmented.Root>
+      </div>
+    {/if}
+    {#if notFound}
+      <span class="truncate min-w-0" role="status" title="It has no changes now: the edit may have been undone, or git ignores the file.">
+        {notFound.split('/').pop()} isn't among these changes
+      </span>
+    {/if}
+    {#if fromThread}
+      <Button size="xs" variant="quiet" class="ml-auto shrink-0" onclick={() => changesFocusStore.back(sessionId)} title="Back to the Thread tab, where you opened this file (Alt+1)">
+        ‹ Back to the thread
+      </Button>
+    {/if}
   </div>
 {/if}
 
 {#if shownLinked}
   {#key shownLinked}
-    <LinkedChangesPanel {sessionId} repoPath={shownLinked} active={tabActive} />
+    <LinkedChangesPanel
+      {sessionId}
+      repoPath={shownLinked}
+      active={tabActive}
+      focus={request?.repo === shownLinked ? request : null}
+      onFocusFound={() => changesFocusStore.found(sessionId)}
+      onFocusTryBranch={() => changesFocusStore.tryBranch(sessionId)}
+      onFocusMissing={() => changesFocusStore.missing(sessionId)}
+    />
   {/key}
 {:else}
 {#if operation}
@@ -601,7 +667,7 @@
   {reviewBarActions}
   {headerActions}
   {dialogs}
-  {focusFile}
+  focusFile={ownFocus}
   onFocusFound={() => changesFocusStore.found(sessionId)}
   onFocusMissing={focusMissing}
 />

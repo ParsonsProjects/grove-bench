@@ -167,6 +167,9 @@ const mockGroveBench = {
   openAttachedFile: vi.fn(() => Promise.resolve(true)),
   readAttachedFile: vi.fn((): Promise<string | null> => Promise.resolve(null)),
   openWorktreeFile: vi.fn((): Promise<OpenWorktreeFileResult> => Promise.resolve({ kind: 'opened' })),
+  // A relative path is the thread's own project's.
+  locateChangedFile: vi.fn((_sessionId: string, filePath: string): Promise<import('../../shared/types.js').ChangedFileLocation | null> =>
+    Promise.resolve({ path: filePath.replace(/\\/g, '/') })),
   downloadImage: vi.fn((): Promise<string | null> => Promise.resolve('image.png')),
   showImageInFolder: vi.fn(() => Promise.resolve(true)),
   notify: vi.fn(),

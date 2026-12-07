@@ -113,9 +113,9 @@
     /** Which saved flag folds the file sidebar down to a rail. */
     panel: CollapsiblePanel;
     sidebarTop?: Snippet;
-    /** A file to select, as a tool call named it ("Open in Changes"):
-     *  selected once the list has it (onFocusFound), or onFocusMissing
-     *  while the list, loaded, doesn't. */
+    /** A file to select ("open in Changes"), relative to the project:
+     *  given once the list has been read since it was asked. Selected if
+     *  the list has it (onFocusFound), else onFocusMissing. */
     focusFile?: string | null;
     onFocusFound?: () => void;
     onFocusMissing?: () => void;
@@ -425,8 +425,8 @@
     void loadDiff(entry);
   }
 
-  // Asked to show a file (Open in Changes): select it once the list has it,
-  // over whatever was selected first.
+  // Asked to show a file (open in Changes): select it over whatever was
+  // selected first, or say it isn't in the list.
   $effect(() => {
     const wanted = focusFile;
     if (!wanted || loading) return;

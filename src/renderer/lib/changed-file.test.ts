@@ -7,21 +7,14 @@ const entry = (filePath: string, staged = false): GitStatusEntry => ({ filePath,
 describe('findChangedFile', () => {
   const entries = [entry('app.ts'), entry('src/app.ts'), entry('src/lib/util.ts')];
 
-  it('finds a file from a full Windows path in the worktree', () => {
-    expect(findChangedFile(entries, 'C:\\Users\\me\\.grove\\wt\\ab12\\src\\lib\\util.ts')?.filePath).toBe('src/lib/util.ts');
+  it('finds the file at that path in the project, not one that ends it', () => {
+    expect(findChangedFile(entries, 'src/app.ts')?.filePath).toBe('src/app.ts');
+    expect(findChangedFile(entries, 'app.ts')?.filePath).toBe('app.ts');
+    expect(findChangedFile(entries, 'lib/util.ts')).toBeNull();
   });
 
-  it('takes the longest path that fits, not a shorter one that ends it too', () => {
-    expect(findChangedFile(entries, 'C:\\wt\\ab12\\src\\app.ts')?.filePath).toBe('src/app.ts');
-    expect(findChangedFile(entries, 'C:\\wt\\ab12\\app.ts')?.filePath).toBe('app.ts');
-  });
-
-  it('matches a relative path, and ignores case as Windows does', () => {
-    expect(findChangedFile(entries, 'SRC/App.ts')?.filePath).toBe('src/app.ts');
-  });
-
-  it('only matches whole folder names', () => {
-    expect(findChangedFile([entry('app.ts')], 'C:\\wt\\myapp.ts')).toBeNull();
+  it('ignores case and slashes, as Windows does', () => {
+    expect(findChangedFile(entries, 'SRC\\Lib\\Util.ts')?.filePath).toBe('src/lib/util.ts');
   });
 
   it('prefers the unstaged copy of a file that is in both', () => {
@@ -31,7 +24,7 @@ describe('findChangedFile', () => {
   });
 
   it('gives null when the file has no changes', () => {
-    expect(findChangedFile(entries, 'C:\\wt\\README.md')).toBeNull();
+    expect(findChangedFile(entries, 'README.md')).toBeNull();
     expect(findChangedFile([], 'src/app.ts')).toBeNull();
   });
 });

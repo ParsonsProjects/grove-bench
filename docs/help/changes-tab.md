@@ -37,7 +37,7 @@ Click any file to see its diff. Two view modes are available:
 - **Unified** — Shows changes inline with added lines in green and removed lines in red
 - **Side-by-side** — Shows the old and new versions of the file next to each other
 
-**open in Changes** on an edit in the [Thread tab](thread-tab.md) opens this tab at that file. If it isn't among the uncommitted changes (the agent committed it), the tab switches to **Branch**, which has it. **Back to the thread** in the diff header takes you back to the Thread tab; it goes once you leave the tab another way.
+**open in Changes** on an edit in the [Thread tab](thread-tab.md) opens this tab at that file, in the project it's in: the thread's own, or a linked one. If you chose **Uncommitted** and the file isn't there (the agent committed it), the tab switches to **Branch**, which has it. If the file isn't in the list (the edit was undone, or git ignores the file), the line above the list says so, and the tab stays as it is. **Back to the thread**, at the right of that line, takes you back to the Thread tab; it goes once you leave the tab another way.
 
 ## File Search
 

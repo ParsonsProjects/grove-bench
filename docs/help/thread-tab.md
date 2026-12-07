@@ -45,7 +45,7 @@ Common tool types:
 
 When a tool returns images, such as a screenshot from the Preview tab or an MCP browser tool, or an image file the agent read, they show as thumbnails under the tool. Click one to see it full size. When the agent writes an image file itself (an SVG, for example), it shows under the Write too.
 
-An edit's diff has **open in Changes** in its header (in Summary, on the edit's line too). It opens the [Changes tab](changes-tab.md) at that file, where the whole change shows at the full width of the pane, with **Back to the thread** to return. If the file is committed already, the tab switches to **Branch** to find it.
+An edit that went through has **open in Changes** in its diff's header (in Summary, on the edit's line too). It opens the [Changes tab](changes-tab.md) at that file, where the whole change shows at the full width of the pane, with **Back to the thread** to return. An edit in a linked project opens that project there. A file outside the thread's projects isn't in the Changes tab, so the link says so instead. Edits that failed or are still running, and threads without git, don't offer it.
 
 ### Files Made
 When a turn creates or changes files in the worktree that are worth looking at, a **Files made** list appears just before the turn ends. It catches files made any way: a screenshot saved by a script the agent ran, a chart, a PDF or HTML report, a video from a test run. Images show as thumbnails; click one to see it full size. Other files are chips: click a web page to open it in the Preview tab, or a PDF, video, audio file, spreadsheet or document to open it in its default app. If a file is gone when you click it, its chip is greyed out.
