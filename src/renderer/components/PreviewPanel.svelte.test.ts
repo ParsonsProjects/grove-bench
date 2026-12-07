@@ -117,7 +117,7 @@ describe('PreviewPanel', () => {
     }));
     render(PreviewPanel, { sessionId: 's1', active: true });
     expect(screen.getByText('Dark')).toHaveAttribute('title', expect.stringContaining('prefers-color-scheme'));
-    expect(screen.getByText('Slow 4G')).toHaveAttribute('title', expect.stringContaining('1.6 Mbps down'));
+    expect(screen.getByText('Slow 4G')).toHaveAttribute('title', expect.stringContaining('1.44 Mbps down'));
     expect(screen.getByText('CPU 4× slower')).toBeInTheDocument();
     expect(screen.queryByText('Reduced motion')).not.toBeInTheDocument();
   });

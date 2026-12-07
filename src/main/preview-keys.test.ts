@@ -65,10 +65,12 @@ describe('parseKeyPress', () => {
     expect(parseKeyPress('Space')).toMatchObject({ label: 'Space', main: { key: ' ', code: 'Space', text: ' ' } });
     expect(parseKeyPress('F12').main).toMatchObject({ key: 'F12', keyCode: 123 });
     expect(parseKeyPress('a').main).toEqual({ key: 'a', code: 'KeyA', keyCode: 65, text: 'a' });
-    expect(parseKeyPress('A').main).toEqual({ key: 'a', code: 'KeyA', keyCode: 65, text: 'a' });
+    // A capital on its own is typed with Shift, as on a keyboard.
+    expect(parseKeyPress('A')).toMatchObject({ label: 'A', modifiers: 8, main: { key: 'A', code: 'KeyA', keyCode: 65, text: 'A' } });
     expect(parseKeyPress('7').main).toEqual({ key: '7', code: 'Digit7', keyCode: 55, text: '7' });
     expect(parseKeyPress('/').main).toEqual({ key: '/', code: 'Slash', keyCode: 191, text: '/' });
-    expect(parseKeyPress('?').main).toEqual({ key: '?', code: '', keyCode: 0, text: '?' });
+    expect(parseKeyPress('?')).toMatchObject({ label: '?', modifiers: 8, main: { key: '?', code: 'Slash', keyCode: 191, text: '?' } });
+    expect(parseKeyPress('é').main).toEqual({ key: 'é', code: '', keyCode: 0, text: 'é' });
   });
 
   it('reads modifiers in any case and order, and labels them in order', () => {
@@ -84,9 +86,17 @@ describe('parseKeyPress', () => {
     expect(parseKeyPress('Shift+Tab')).toMatchObject({ label: 'Shift+Tab', modifiers: 8 });
   });
 
+  it('types what Shift gives on a US keyboard', () => {
+    expect(parseKeyPress('Shift+/')).toMatchObject({ label: 'Shift+/', modifiers: 8, main: { key: '?', code: 'Slash', text: '?' } });
+    expect(parseKeyPress('Shift+1').main).toMatchObject({ key: '!', code: 'Digit1', keyCode: 49, text: '!' });
+    expect(parseKeyPress('!')).toMatchObject({ modifiers: 8, main: { key: '!', code: 'Digit1' } });
+    expect(parseKeyPress('Control+A')).toMatchObject({ label: 'Control+A', modifiers: 2, main: { key: 'a' } });
+  });
+
   it('reads the plus key itself', () => {
     expect(parseKeyPress('+').main).toMatchObject({ key: '+', text: '+' });
-    expect(parseKeyPress('Control++')).toMatchObject({ label: 'Control++', modifiers: 2, main: { key: '+' } });
+    // + takes Shift on a US keyboard (Shift+=).
+    expect(parseKeyPress('Control++')).toMatchObject({ label: 'Control++', modifiers: 2 | 8, main: { key: '+', code: 'Equal' } });
   });
 
   it('explains what it cannot read', () => {

@@ -197,13 +197,24 @@ function readInPage(spec: { selector?: string; maxChars: number }) {
 /**
  * Runs in the page, on the value a preview_eval script returned (`this`):
  * the value as plain JSON data, the way the console would describe it.
- * DOM nodes become a short tag, Maps and Sets their entries, functions their
- * name, cycles "[circular]"; deep or long values are cut short.
+ * DOM nodes become a short tag, Maps, Sets and Headers their entries,
+ * functions their name, cycles "[circular]". An object with a toJSON method
+ * (DOMRect, URL, a performance entry) is what that returns, as with
+ * JSON.stringify. Browser objects keep their data in getters on their
+ * prototype (a Response's status, navigator.userAgent), so those are read
+ * too, but only the browser's own: a page's getters could do anything.
+ * Deep, long or large values are cut short, and once the result reaches
+ * about BUDGET characters the rest is left out, so a big graph of objects
+ * is neither walked nor sent whole.
  */
 function plainValueInPage(this: unknown) {
   'use strict';
   const MAX_DEPTH = 6;
   const MAX_ITEMS = 100;
+  // The result is cut at 20,000 characters later (preview-devtools.ts).
+  const BUDGET = 40_000;
+  const CUT = '[… the rest is cut: the result is too big]';
+  let used = 0;
   const ancestors = new Set<object>();
   const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   const node = (n: Node): string => {
@@ -218,56 +229,149 @@ function plainValueInPage(this: unknown) {
     if (n.nodeType === Node.DOCUMENT_NODE) return `#document (${(n as Document).URL})`;
     return n.nodeName;
   };
-  const items = <T>(list: T[], each: (item: T) => unknown): unknown[] => {
-    const out = list.slice(0, MAX_ITEMS).map(each);
-    if (list.length > MAX_ITEMS) out.push(`… ${list.length - MAX_ITEMS} more`);
+  const isNative = (fn: unknown): boolean => {
+    try {
+      return typeof fn === 'function' && /\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(fn));
+    } catch {
+      return false;
+    }
+  };
+  const errorText = (e: unknown) => `[could not read: ${(e as Error | null)?.message ?? String(e)}]`;
+  /** Up to MAX_ITEMS of a list (`total` long), stopping once the budget is spent. */
+  const items = <T>(list: Iterable<T>, total: number, each: (item: T) => unknown): unknown[] => {
+    const out: unknown[] = [];
+    for (const item of list) {
+      if (out.length >= MAX_ITEMS) break;
+      if (used >= BUDGET) {
+        out.push(CUT);
+        return out;
+      }
+      used += 1;
+      out.push(each(item));
+    }
+    if (total > out.length) {
+      const more = `… ${total - out.length} more`;
+      used += more.length + 2;
+      out.push(more);
+    }
+    return out;
+  };
+  /** An object from [key, read] pairs: up to MAX_ITEMS, stopping once the budget is spent. */
+  const record = (entries: Array<[string, () => unknown]>, depth: number, noun: string): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    // defineProperty, so a key named __proto__ is a key, not the prototype.
+    const put = (key: string, value: unknown) => Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+    let shown = 0;
+    for (const [key, read] of entries) {
+      if (shown >= MAX_ITEMS) break;
+      if (used >= BUDGET) {
+        put('…', CUT);
+        return out;
+      }
+      shown++;
+      used += key.length + 4;
+      let value: unknown;
+      try {
+        value = plain(read(), depth + 1);
+      } catch (e) {
+        value = errorText(e);
+      }
+      put(key, value);
+    }
+    if (entries.length > shown) put('…', `${entries.length - shown} more ${noun}`);
     return out;
   };
   const plain = (v: unknown, depth: number): unknown => {
-    if (v === null) return null;
+    if (used >= BUDGET) return CUT;
+    if (v === null) {
+      used += 4;
+      return null;
+    }
     switch (typeof v) {
-      case 'string':
+      case 'string': {
+        const room = BUDGET - used;
+        const text = v.length > room ? `${v.slice(0, room)}… (${v.length - room} more characters)` : v;
+        used += text.length + 2;
+        return text;
+      }
       case 'boolean':
+        used += 5;
         return v;
       case 'number':
+        used += 8;
         return Number.isFinite(v) ? v : String(v);
       case 'undefined':
+        used += 11;
         return '[undefined]';
       case 'bigint':
+        used += 8;
         return `${v}n`;
       case 'symbol':
+        used += 12;
         return v.toString();
       case 'function':
+        used += 20;
         return `[function ${(v as { name?: string }).name || '(anonymous)'}]`;
     }
     const obj = v;
-    if (ancestors.has(obj)) return '[circular]';
-    if (obj === globalThis) return `[window ${location.href}]`;
-    if (typeof Node !== 'undefined' && obj instanceof Node) return node(obj);
-    if (obj instanceof Date) return Number.isNaN(obj.getTime()) ? 'Invalid Date' : obj.toISOString();
-    if (obj instanceof RegExp) return String(obj);
-    if (obj instanceof Error) return `${obj.name}: ${obj.message}`;
-    if (obj instanceof Promise) return '[Promise]';
-    if (ArrayBuffer.isView(obj)) return `[${obj.constructor.name}, ${obj.byteLength} bytes]`;
-    if (depth >= MAX_DEPTH) return Array.isArray(obj) ? `[array of ${obj.length}]` : '[object]';
+    const leaf = (text: string) => {
+      used += text.length + 2;
+      return text;
+    };
+    if (ancestors.has(obj)) return leaf('[circular]');
+    if (obj === globalThis) return leaf(`[window ${location.href}]`);
+    if (typeof Node !== 'undefined' && obj instanceof Node) return leaf(node(obj));
+    if (obj instanceof Date) return leaf(Number.isNaN(obj.getTime()) ? 'Invalid Date' : obj.toISOString());
+    if (obj instanceof RegExp) return leaf(String(obj));
+    if (obj instanceof Error) return leaf(`${obj.name}: ${obj.message}`);
+    if (obj instanceof Promise) return leaf('[Promise]');
+    if (ArrayBuffer.isView(obj)) return leaf(`[${obj.constructor.name}, ${obj.byteLength} bytes]`);
+    if (depth >= MAX_DEPTH) return leaf(Array.isArray(obj) ? `[array of ${obj.length}]` : '[object]');
+    used += 2;
     ancestors.add(obj);
     try {
-      if (obj instanceof Map) return { '[Map]': items(Array.from(obj.entries()), ([k, val]) => [plain(k, depth + 1), plain(val, depth + 1)]) };
-      if (obj instanceof Set) return { '[Set]': items(Array.from(obj), (val) => plain(val, depth + 1)) };
+      if (obj instanceof Map) return { '[Map]': items(obj.entries(), obj.size, ([k, val]) => [plain(k, depth + 1), plain(val, depth + 1)]) };
+      if (obj instanceof Set) return { '[Set]': items(obj.values(), obj.size, (val) => plain(val, depth + 1)) };
       const isList = Array.isArray(obj) || (typeof NodeList !== 'undefined' && obj instanceof NodeList)
         || (typeof HTMLCollection !== 'undefined' && obj instanceof HTMLCollection);
-      if (isList) return items(Array.from(obj as ArrayLike<unknown>), (val) => plain(val, depth + 1));
-      const out: Record<string, unknown> = {};
-      const keys = Object.keys(obj);
-      for (const key of keys.slice(0, MAX_ITEMS)) {
-        try {
-          out[key] = plain((obj as Record<string, unknown>)[key], depth + 1);
-        } catch (e) {
-          out[key] = `[could not read: ${(e as Error)?.message ?? e}]`;
+      if (isList) {
+        const list = obj as ArrayLike<unknown>;
+        return items(Array.prototype.values.call(list) as Iterable<unknown>, list.length, (val) => plain(val, depth + 1));
+      }
+      for (const kind of ['Headers', 'URLSearchParams', 'FormData'] as const) {
+        const type = (globalThis as Record<string, unknown>)[kind];
+        if (typeof type === 'function' && obj instanceof type) {
+          const pairs = Array.from((obj as unknown as { entries(): Iterable<[string, unknown]> }).entries());
+          return { [`[${kind}]`]: items(pairs, pairs.length, ([k, val]) => [k, plain(val, depth + 1)]) };
         }
       }
-      if (keys.length > MAX_ITEMS) out['…'] = `${keys.length - MAX_ITEMS} more keys`;
-      return out;
+      // getComputedStyle(el) and el.style: each property set, with its value.
+      if (typeof CSSStyleDeclaration !== 'undefined' && obj instanceof CSSStyleDeclaration) {
+        const names = Array.from({ length: obj.length }, (_, i) => obj[i]);
+        return record(names.map((name) => [name, () => obj.getPropertyValue(name)]), depth, 'properties');
+      }
+      const toJSON = (obj as { toJSON?: unknown }).toJSON;
+      if (typeof toJSON === 'function') {
+        let json: unknown = obj;
+        try {
+          json = (toJSON as () => unknown).call(obj);
+        } catch {
+          // Fall back to its properties.
+        }
+        if (json !== obj) return plain(json, depth + 1);
+      }
+      const own = Object.keys(obj);
+      const entries: Array<[string, () => unknown]> = own.map((key) => [key, () => (obj as Record<string, unknown>)[key]]);
+      const seen = new Set(own);
+      for (let proto = Object.getPrototypeOf(obj) as object | null; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto) as object | null) {
+        for (const [key, desc] of Object.entries(Object.getOwnPropertyDescriptors(proto))) {
+          const getter = (desc as { get?: unknown }).get;
+          if (!getter || seen.has(key) || !isNative(getter)) continue;
+          seen.add(key);
+          entries.push([key, () => (obj as Record<string, unknown>)[key]]);
+        }
+      }
+      return record(entries, depth, 'keys');
     } finally {
       ancestors.delete(obj);
     }

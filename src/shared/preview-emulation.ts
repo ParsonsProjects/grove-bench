@@ -23,14 +23,47 @@ export const DEFAULT_EMULATION: Readonly<PreviewEmulation> = { colorScheme: 'def
 
 export const CPU_SLOWDOWN_MAX = 20;
 
-/** Chrome DevTools' names for its presets, and what each one is. */
-const NETWORK: Record<NetworkPreset, { name: string; label: string }> = {
-  'none': { name: 'normal network', label: 'normal speed' },
-  'fast-4g': { name: 'Fast 4G', label: 'Fast 4G (9 Mbps down, 1.5 Mbps up, 60 ms round trip)' },
-  'slow-4g': { name: 'Slow 4G', label: 'Slow 4G (1.6 Mbps down, 750 kbps up, 150 ms round trip)' },
-  '3g': { name: '3G', label: '3G (500 kbps each way, 400 ms round trip)' },
-  'offline': { name: 'offline', label: 'offline' },
+export interface NetworkConditions {
+  offline: boolean;
+  /** Least time from sending a request to its response starting, ms. */
+  latency: number;
+  /** Bytes per second; -1 is no limit. */
+  downloadThroughput: number;
+  uploadThroughput: number;
+}
+
+/**
+ * Chrome DevTools' own presets, with the adjustment factors it applies to
+ * them (front_end/core/sdk/NetworkManager.ts in devtools-frontend). DevTools
+ * titles them "Fast 4G", "Slow 4G" (called "Fast 3G" before May 2024) and "3G".
+ */
+export const NETWORK_CONDITIONS: Record<NetworkPreset, NetworkConditions> = {
+  'none': { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+  'fast-4g': { offline: false, latency: 60 * 2.75, downloadThroughput: 9 * 1000 * 1000 / 8 * 0.9, uploadThroughput: 1.5 * 1000 * 1000 / 8 * 0.9 },
+  'slow-4g': { offline: false, latency: 150 * 3.75, downloadThroughput: 1.6 * 1000 * 1000 / 8 * 0.9, uploadThroughput: 750 * 1000 / 8 * 0.9 },
+  '3g': { offline: false, latency: 400 * 5, downloadThroughput: 500 * 1000 / 8 * 0.8, uploadThroughput: 500 * 1000 / 8 * 0.8 },
+  'offline': { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 },
 };
+
+const NETWORK_NAMES: Record<NetworkPreset, string> = {
+  'none': 'normal network', 'fast-4g': 'Fast 4G', 'slow-4g': 'Slow 4G', '3g': '3G', 'offline': 'offline',
+};
+
+function rate(bytesPerSecond: number): string {
+  const bits = bytesPerSecond * 8;
+  return bits >= 1_000_000 ? `${+(bits / 1_000_000).toFixed(2)} Mbps` : `${Math.round(bits / 1000)} kbps`;
+}
+
+/** A preset with the speeds and latency it actually applies. */
+function networkLabel(preset: NetworkPreset): string {
+  if (preset === 'none') return 'normal speed';
+  if (preset === 'offline') return 'offline';
+  const c = NETWORK_CONDITIONS[preset];
+  const speeds = c.downloadThroughput === c.uploadThroughput
+    ? `${rate(c.downloadThroughput)} each way`
+    : `${rate(c.downloadThroughput)} down, ${rate(c.uploadThroughput)} up`;
+  return `${NETWORK_NAMES[preset]} (${speeds}, ${Math.round(c.latency)} ms latency)`;
+}
 
 export function isDefaultEmulation(e: PreviewEmulation): boolean {
   return e.colorScheme === DEFAULT_EMULATION.colorScheme && e.reducedMotion === DEFAULT_EMULATION.reducedMotion
@@ -42,7 +75,7 @@ export function describeEmulation(e: PreviewEmulation): string {
   return [
     `Colour scheme: ${e.colorScheme === 'default' ? 'Grove Bench\'s theme' : e.colorScheme}`,
     `Reduced motion: ${e.reducedMotion ? 'on' : 'off'}`,
-    `Network: ${NETWORK[e.network].label}`,
+    `Network: ${networkLabel(e.network)}`,
     `CPU: ${e.cpuSlowdown === 1 ? 'normal speed' : `${e.cpuSlowdown}× slower`}`,
   ].join('\n');
 }
@@ -52,7 +85,7 @@ export function emulationAction(changed: Partial<PreviewEmulation>): string {
   const parts: string[] = [];
   if (changed.colorScheme) parts.push(changed.colorScheme === 'default' ? 'the app\'s colour scheme' : `${changed.colorScheme} mode`);
   if (changed.reducedMotion !== undefined) parts.push(changed.reducedMotion ? 'reduced motion' : 'normal motion');
-  if (changed.network) parts.push(NETWORK[changed.network].name);
+  if (changed.network) parts.push(NETWORK_NAMES[changed.network]);
   if (changed.cpuSlowdown !== undefined) parts.push(changed.cpuSlowdown === 1 ? 'normal CPU' : `${changed.cpuSlowdown}× slower CPU`);
   return parts.length > 0 ? `Switched to ${parts.join(', ')}` : 'Checked the device settings';
 }
@@ -67,7 +100,7 @@ export function emulationBadges(e: PreviewEmulation | null | undefined): Array<{
   }
   if (e.reducedMotion) badges.push({ text: 'Reduced motion', title: 'The page is told you prefer reduced motion (prefers-reduced-motion)' });
   if (e.network === 'offline') badges.push({ text: 'Offline', title: 'The page has no network: its requests fail' });
-  else if (e.network !== 'none') badges.push({ text: NETWORK[e.network].name, title: `The page's network is slowed to ${NETWORK[e.network].label}, as in Chrome's developer tools` });
+  else if (e.network !== 'none') badges.push({ text: NETWORK_NAMES[e.network], title: `The page's network is slowed to ${networkLabel(e.network)}, as in Chrome's developer tools` });
   if (e.cpuSlowdown > 1) badges.push({ text: `CPU ${e.cpuSlowdown}× slower`, title: `The page's scripts run ${e.cpuSlowdown} times slower, as on a slower device` });
   return badges;
 }

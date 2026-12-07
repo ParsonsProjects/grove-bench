@@ -190,6 +190,16 @@ describe('headerValue', () => {
       .toBe('sid=(hidden); HttpOnly; Path=/\n    theme=(hidden)');
     expect(headerValue('Content-Type', 'application/json')).toBe('application/json');
   });
+
+  it('hides headers that usually carry a key or token', () => {
+    expect(headerValue('X-API-Key', 'sk_live_123')).toBe('(hidden, 11 characters)');
+    expect(headerValue('x-auth-token', 'abc')).toBe('(hidden, 3 characters)');
+    expect(headerValue('X-CSRF-Token', 'abc')).toBe('(hidden, 3 characters)');
+    expect(headerValue('x_api_key', 'abc')).toBe('(hidden, 3 characters)');
+    expect(headerValue('X-Amz-Security-Token', 'abc')).toBe('(hidden, 3 characters)');
+    expect(headerValue('Content-Security-Policy', "default-src 'self'")).toBe("default-src 'self'");
+    expect(headerValue('Sec-Fetch-Mode', 'cors')).toBe('cors');
+  });
 });
 
 describe('bodies', () => {

@@ -5,9 +5,9 @@ import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
 describe('emulationCommands', () => {
   it('sends the real settings back for the defaults', () => {
     expect(emulationCommands(DEFAULT_EMULATION)).toEqual([
-      { method: 'Emulation.setEmulatedMedia', params: { features: [{ name: 'prefers-color-scheme', value: '' }, { name: 'prefers-reduced-motion', value: '' }] } },
-      { method: 'Network.emulateNetworkConditions', params: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 } },
-      { method: 'Emulation.setCPUThrottlingRate', params: { rate: 1 } },
+      { method: 'Emulation.setEmulatedMedia', params: { features: [{ name: 'prefers-color-scheme', value: '' }, { name: 'prefers-reduced-motion', value: '' }] }, sets: ['colorScheme', 'reducedMotion'] },
+      { method: 'Network.emulateNetworkConditions', params: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }, sets: ['network'] },
+      { method: 'Emulation.setCPUThrottlingRate', params: { rate: 1 }, sets: ['cpuSlowdown'] },
     ]);
   });
 
@@ -27,6 +27,12 @@ describe('emulationCommands', () => {
   });
 });
 
+/** The object group an evaluateInPage call used. */
+function groupOf(send: ReturnType<typeof vi.fn>): string {
+  const call = send.mock.calls.find(([m]) => m === 'Runtime.evaluate' || m === 'Runtime.releaseObjectGroup');
+  return (call?.[1] as { objectGroup: string }).objectGroup;
+}
+
 /** A fake DevTools connection answering by method. */
 function fakeSend(answers: Record<string, unknown>) {
   const send = vi.fn(async (method: string, _params?: object) => {
@@ -42,9 +48,9 @@ describe('evaluateInPage', () => {
     const send = fakeSend({ 'Runtime.evaluate': { result: { type: 'string', value: 'Home' } } });
     expect(await evaluateInPage(send, 'document.title')).toBe('"Home"');
     expect(send).toHaveBeenCalledWith('Runtime.evaluate', expect.objectContaining({
-      expression: 'document.title', replMode: true, awaitPromise: true, returnByValue: false, timeout: EVAL_TIMEOUT_MS,
+      expression: 'document.title', replMode: true, includeCommandLineAPI: true, awaitPromise: true, returnByValue: false, timeout: EVAL_TIMEOUT_MS,
     }));
-    expect(send).toHaveBeenLastCalledWith('Runtime.releaseObjectGroup', { objectGroup: 'grove-preview-eval' });
+    expect(send).toHaveBeenCalledWith('Runtime.releaseObjectGroup', { objectGroup: groupOf(send) });
   });
 
   it('reads undefined, NaN, bigints and symbols', async () => {
@@ -85,7 +91,7 @@ describe('evaluateInPage', () => {
   it('reports what the script threw, or the promise rejected with', async () => {
     const threw = fakeSend({ 'Runtime.evaluate': { result: { type: 'object' }, exceptionDetails: { text: 'Uncaught', exception: { type: 'object', description: 'ReferenceError: x is not defined\n    at <anonymous>:1:1' } } } });
     await expect(evaluateInPage(threw, 'x')).rejects.toThrow('The script threw: ReferenceError: x is not defined');
-    expect(threw).toHaveBeenLastCalledWith('Runtime.releaseObjectGroup', { objectGroup: 'grove-preview-eval' });
+    expect(threw).toHaveBeenCalledWith('Runtime.releaseObjectGroup', { objectGroup: groupOf(threw) });
 
     const rejected = fakeSend({
       'Runtime.evaluate': { result: { type: 'object', subtype: 'promise', objectId: 'p' } },
@@ -98,16 +104,51 @@ describe('evaluateInPage', () => {
     vi.useFakeTimers();
     try {
       const send = fakeSend({});
+      // What Electron 45 answers when Runtime.evaluate's timeout stops a script.
       send.mockImplementationOnce(async () => {
-        vi.advanceTimersByTime(EVAL_TIMEOUT_MS);
+        vi.advanceTimersByTime(EVAL_TIMEOUT_MS + 200);
         throw new Error('Internal error');
       });
       await expect(evaluateInPage(send, 'while (true) {}')).rejects.toThrow('ran for more than 30s without finishing and was stopped');
+
+      // A late failure for another reason isn't called a timeout.
+      const navigated = fakeSend({});
+      navigated.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(EVAL_TIMEOUT_MS + 200);
+        throw new Error('Inspected target navigated or closed');
+      });
+      await expect(evaluateInPage(navigated, 'await later()')).rejects.toThrow('Inspected target navigated or closed');
     } finally {
       vi.useRealTimers();
     }
     const failed = fakeSend({ 'Runtime.evaluate': new Error('Target closed') });
     await expect(evaluateInPage(failed, '1')).rejects.toThrow('Target closed');
+  });
+
+  it('stops waiting for a promise that never settles, and keeps its objects apart from the next call', async () => {
+    vi.useFakeTimers();
+    try {
+      let settle!: (v: object) => void;
+      const send = fakeSend({});
+      send.mockImplementationOnce(() => new Promise<object>((r) => { settle = r; }));
+      const waiting = evaluateInPage(send, 'await new Promise(() => {})');
+      const check = expect(waiting).rejects.toThrow('was still waiting after 30s, on a promise that didn\'t settle');
+      await vi.advanceTimersByTimeAsync(EVAL_TIMEOUT_MS + 2_000);
+      await check;
+      const first = groupOf(send);
+
+      const next = fakeSend({ 'Runtime.evaluate': { result: { type: 'number', value: 2 } } });
+      await expect(evaluateInPage(next, '1 + 1')).resolves.toBe('2');
+      expect(groupOf(next)).not.toBe(first);
+
+      // The first script settles late: its own group is released again, not the next call's.
+      send.mockClear();
+      settle({ result: { type: 'object', objectId: 'late' } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).toHaveBeenCalledWith('Runtime.releaseObjectGroup', { objectGroup: first });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('cuts a long result', async () => {

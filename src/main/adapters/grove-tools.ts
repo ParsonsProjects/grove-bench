@@ -550,7 +550,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_network',
         description: 'The network requests of the page open in your Preview browser, oldest first: method, URL, status, type, size and time. '
           + 'Lists page loads, fetch/XHR, WebSocket and EventSource requests and anything that failed; include "all" adds scripts, styles, images and fonts. '
-          + 'Pass id to see one request in full: request and response headers and bodies (sign-in headers and cookie values are hidden). '
+          + 'Pass id to see one request in full: request and response headers and bodies (sign-in, key and token headers and cookie values are hidden). '
           + 'Use it to check what the app sent to its API and what came back. It keeps the last 300 requests.',
         shape: {
           id: z.string().optional().describe('A request\'s number from the list, e.g. "12", to see it in full.'),
@@ -565,9 +565,10 @@ export function previewServer(ops: PreviewOperations): GroveServer {
       {
         name: 'preview_eval',
         description: 'Run JavaScript in the page open in your Preview browser, as in the DevTools console, and get the value back. '
-          + 'The last expression is the result, await works and a promise it returns is awaited. Objects come back as JSON, DOM elements '
-          + 'as a short tag. Use it to read app state, the DOM or computed styles (getComputedStyle), or to call the page\'s own code. '
-          + 'For what they cover, preview_read, preview_click and preview_type are simpler. A script still running after 30s is stopped.',
+          + 'The last expression is the result, await works, a promise it returns is awaited and the console\'s $, $$ and $x are there. '
+          + 'Objects come back as JSON, DOM elements as a short tag, and a large result is cut short. Use it to read app state, the DOM '
+          + 'or computed styles (getComputedStyle), or to call the page\'s own code. For what they cover, preview_read, preview_click and '
+          + 'preview_type are simpler. A script still running or waiting after 30s is stopped or left.',
         shape: {
           script: z.string().min(1).describe('JavaScript to run, e.g. "document.title" or "getComputedStyle(document.querySelector(\'h1\')).fontSize".'),
         },

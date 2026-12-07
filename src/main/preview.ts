@@ -137,6 +137,12 @@ interface AgentPage {
   ensureDebugger: () => void;
   /** Settles once the protocol's Page and Network domains are on. */
   devtoolsReady: Promise<void>;
+  /** The blank first load of a new page (warmUpAgentPage), shared by every
+   *  way of opening it. */
+  warmUp: Promise<void> | null;
+  /** True from that blank load until a real page commits: the blank page
+   *  isn't shown as the page's address. */
+  warmingUp: boolean;
 }
 
 interface Entry {
@@ -428,6 +434,8 @@ export class PreviewManager {
       emulation: { ...DEFAULT_EMULATION },
       ensureDebugger: () => {},
       devtoolsReady: Promise.resolve(),
+      warmUp: null,
+      warmingUp: false,
     };
     entry.agent = page;
     this.wireDevTools(page, wc);
@@ -505,9 +513,11 @@ export class PreviewManager {
 
     wc.on('did-start-loading', () => update({ loading: true }));
     wc.on('did-stop-loading', () => update({ loading: false }));
-    wc.on('did-navigate', (_e, url) => update({ url, error: null, crashed: false }));
+    // The agent's new page loads about:blank first (warmUpAgentPage), which isn't its address.
+    const warmingUp = () => kind === 'agent' && !!entry.agent?.warmingUp;
+    wc.on('did-navigate', (_e, url) => { if (!(warmingUp() && url === 'about:blank')) update({ url, error: null, crashed: false }); });
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => { if (isMainFrame) update({ url }); });
-    wc.on('page-title-updated', (_e, title) => update({ title }));
+    wc.on('page-title-updated', (_e, title) => { if (!warmingUp()) update({ title }); });
     wc.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
       if (!isMainFrame || code === ERR_ABORTED) return;
       update({ error: { code, description, url }, url: url || entry[kind]?.state.url || '' });
@@ -645,8 +655,14 @@ export class PreviewManager {
     const check = checkNavigation(url, kind, worktreePath);
     if (!check.ok) throw new Error(check.reason);
     const entry = this.ensureEntry(sessionId, worktreePath, repoPath);
-    const wc = kind === 'user' ? this.ensureUserPage(entry).view.webContents : this.ensureAgentPage(entry).win.webContents;
-    wc.loadURL(url).catch(() => { /* did-fail-load reports it */ });
+    if (kind === 'user') {
+      this.ensureUserPage(entry).view.webContents.loadURL(url).catch(() => { /* did-fail-load reports it */ });
+      return;
+    }
+    const page = this.ensureAgentPage(entry);
+    void this.warmUpAgentPage(entry, page).then(() => {
+      if (!page.win.isDestroyed()) page.win.webContents.loadURL(url).catch(() => { /* did-fail-load reports it */ });
+    });
   }
 
   command(sessionId: string, kind: PreviewPageKind, command: PreviewCommand): void {
@@ -785,6 +801,36 @@ export class PreviewManager {
     return page;
   }
 
+  /**
+   * A new agent page gets its renderer on its first load, and the DevTools
+   * protocol only starts reporting requests once it has one: the first
+   * page's own scripts, styles and images would be missing from
+   * preview_network. So a new page loads a blank page first and waits for
+   * the protocol. The blank page isn't shown as the page's address, and
+   * once a real page commits it's cleared from history, so Back doesn't go
+   * there. preview_open and the Preview tab's address bar both come here.
+   */
+  private warmUpAgentPage(entry: Entry, page: AgentPage): Promise<void> {
+    if (page.warmUp) return page.warmUp;
+    const wc = page.win.webContents;
+    if (wc.getURL()) return Promise.resolve();
+    page.warmingUp = true;
+    const committed = (_e: unknown, url: string) => {
+      if (url === 'about:blank') return;
+      wc.off('did-navigate', committed);
+      page.warmingUp = false;
+      if (wc.isDestroyed()) return;
+      wc.navigationHistory.clear();
+      this.updateState(entry, 'agent', {});
+    };
+    wc.on('did-navigate', committed);
+    page.warmUp = (async () => {
+      await wc.loadURL('about:blank').catch(() => {});
+      await within(page.devtoolsReady, 2000);
+    })();
+    return page.warmUp;
+  }
+
   private noteAction(sessionId: string, text: string): void {
     const entry = this.entries.get(sessionId);
     if (entry?.agent) this.updateState(entry, 'agent', { lastAction: { text, at: Date.now() } });
@@ -810,15 +856,7 @@ export class PreviewManager {
 
     const page = this.ensureAgentPage(entry);
     const wc = page.win.webContents;
-    const blankFirst = !wc.getURL();
-    if (blankFirst) {
-      // A new page gets its renderer on its first load, and the DevTools
-      // protocol only starts reporting requests once it has one: the first
-      // page's own scripts, styles and images would be missing from
-      // preview_network. A blank page first gives it a renderer to start in.
-      await wc.loadURL('about:blank').catch(() => {});
-      await within(page.devtoolsReady, 2000);
-    }
+    await this.warmUpAgentPage(entry, page);
     if (opts.width || opts.height) {
       const width = clamp(opts.width ?? page.state.size!.width, AGENT_MIN_SIZE.width, AGENT_MAX_SIZE.width);
       const height = clamp(opts.height ?? page.state.size!.height, AGENT_MIN_SIZE.height, AGENT_MAX_SIZE.height);
@@ -858,11 +896,6 @@ export class PreviewManager {
       timedOut = !(await this.waitForStop(wc, LOAD_TIMEOUT_MS));
     } finally {
       stopWaiting?.();
-      // The blank page shouldn't be somewhere Back goes.
-      if (blankFirst && !wc.isDestroyed()) {
-        wc.navigationHistory.clear();
-        this.updateState(entry, 'agent', {});
-      }
     }
     await sleep(SETTLE_MS);
     const size = page.state.size!;
@@ -927,10 +960,11 @@ export class PreviewManager {
         let at = { x: found.x, y: found.y };
         await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
         // Moving the mouse can move the element: a tooltip or hover style
-        // elsewhere goes away and the layout shifts. Find it again.
+        // elsewhere goes away and the layout shifts. Find it again. Hovering
+        // can also change the element itself (Following shows Unfollow), so
+        // if it can't be found now, click where it was.
         const now = await wc.executeJavaScript(locateScript(target, 'click')) as LocateResult;
-        if (!now.ok) throw new Error(`${now.error} (after the mouse moved to it)`);
-        if (now.x !== at.x || now.y !== at.y) {
+        if (now.ok && (now.x !== at.x || now.y !== at.y)) {
           at = { x: now.x, y: now.y };
           await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
         }
@@ -976,7 +1010,9 @@ export class PreviewManager {
     const mark = page.log.lastSeq;
     const found = await wc.executeJavaScript(locateScript(target, 'click')) as LocateResult;
     if (!found.ok) throw new Error(found.error);
-    await this.withDebugger(wc, (send) => send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: found.x, y: found.y }));
+    // A mouseover handler can open a dialog: the lasting connection answers it.
+    await this.withDialogAnswer(page, undefined, () =>
+      this.withDebugger(wc, (send) => send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: found.x, y: found.y })));
     this.noteAction(sessionId, `Hovered over ${found.description}`);
     await this.settle(wc);
     const which = found.matches > 1 ? ` (the first of ${found.matches} matches)` : '';
@@ -1025,15 +1061,26 @@ export class PreviewManager {
     if (changes.network !== undefined) given.network = changes.network;
     if (changes.cpuSlowdown !== undefined) given.cpuSlowdown = clamp(changes.cpuSlowdown, 1, CPU_SLOWDOWN_MAX);
     const next: PreviewEmulation = { ...page.emulation, ...given };
-    for (const { method, params } of emulationCommands(next)) await wc.debugger.sendCommand(method, params);
-    page.emulation = next;
-    // The bar under the agent's page shows the settings that differ.
-    const entry = this.entries.get(sessionId);
-    if (entry) {
-      this.updateState(entry, 'agent', {
-        emulation: isDefaultEmulation(next) ? null : { ...next },
-        ...(Object.keys(given).length > 0 ? { lastAction: { text: emulationAction(given), at: Date.now() } } : {}),
-      });
+    // Kept in step command by command, so if one fails partway the record
+    // (sent again on reconnect) and the badges match what the page has.
+    const applied: PreviewEmulation = { ...page.emulation };
+    let done = false;
+    try {
+      for (const { method, params, sets } of emulationCommands(next)) {
+        await wc.debugger.sendCommand(method, params);
+        Object.assign(applied, Object.fromEntries(sets.map((key) => [key, next[key]])));
+      }
+      done = true;
+    } finally {
+      page.emulation = applied;
+      // The bar under the agent's page shows the settings that differ.
+      const entry = this.entries.get(sessionId);
+      if (entry) {
+        this.updateState(entry, 'agent', {
+          emulation: isDefaultEmulation(applied) ? null : { ...applied },
+          ...(done && Object.keys(given).length > 0 ? { lastAction: { text: emulationAction(given), at: Date.now() } } : {}),
+        });
+      }
     }
     await this.settle(wc);
     const reload = given.network && given.network !== 'none'
@@ -1099,9 +1146,10 @@ export class PreviewManager {
   }
 
   /** Real (trusted) input goes through the DevTools protocol, which works on
-   *  an offscreen page without focus. The dialog handler normally keeps the
-   *  debugger attached (see answerDialogs); if that attach failed, this one
-   *  lasts only for the action. */
+   *  an offscreen page without focus. The page's lasting connection (see
+   *  wireDevTools: dialogs, network recording, device settings) is normally
+   *  attached already; if that attach failed, this one lasts only for the
+   *  action. */
   private async withDebugger<T>(wc: WebContents, fn: (send: (method: string, params?: object) => Promise<unknown>) => Promise<T>): Promise<T> {
     const dbg = wc.debugger;
     const attachedHere = !dbg.isAttached();

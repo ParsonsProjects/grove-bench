@@ -266,6 +266,54 @@ describe('plainValueInPage', () => {
     expect(plain(obj)).toEqual({ boom: '[could not read: no]' });
   });
 
+  it('uses toJSON where an object has one, as JSON.stringify does', () => {
+    expect(plain({ rect: { toJSON: () => ({ x: 1, width: 20 }) }, url: new URL('http://localhost:5173/a?b=1') }))
+      .toEqual({ rect: { x: 1, width: 20 }, url: 'http://localhost:5173/a?b=1' });
+    expect(plain({ broken: { toJSON() { throw new Error('no'); }, a: 1 } })).toMatchObject({ broken: { a: 1 } });
+  });
+
+  it('reads the browser\'s own getters, but never the page\'s', () => {
+    // ArrayBuffer keeps byteLength in a native getter on its prototype, as DOMRect and Response do in a browser.
+    expect(plain(new ArrayBuffer(8))).toMatchObject({ byteLength: 8 });
+    let calls = 0;
+    class Account {
+      id = 7;
+      get balance() { calls++; return 100; }
+    }
+    expect(plain(new Account())).toEqual({ id: 7 });
+    expect(calls).toBe(0);
+  });
+
+  it('lists URLSearchParams and styles by entry', () => {
+    expect(plain(new URLSearchParams('a=1&b=2'))).toEqual({ '[URLSearchParams]': [['a', '1'], ['b', '2']] });
+    const el = document.createElement('div');
+    el.style.color = 'red';
+    el.style.marginTop = '4px';
+    expect(plain(el.style)).toEqual({ 'color': 'red', 'margin-top': '4px' });
+  });
+
+  it('keeps a key named __proto__ as a key', () => {
+    const value = plain(JSON.parse('{"__proto__": 1, "a": 2}')) as Record<string, unknown>;
+    expect(Object.keys(value)).toEqual(['__proto__', 'a']);
+    expect(Object.getPrototypeOf(value)).toBe(Object.prototype);
+  });
+
+  it('stops once the result is too big, however many objects it could reach', () => {
+    type User = { id: number; name: string; friends: User[] };
+    const users: User[] = Array.from({ length: 100 }, (_, id) => ({ id, name: `user ${id}`, friends: [] }));
+    // Each user's own list of everyone else: about 100^6 paths without a limit.
+    for (const u of users) u.friends = users.filter((other) => other !== u);
+    const started = performance.now();
+    const text = JSON.stringify(plain({ users }));
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(text.length).toBeLessThan(60_000);
+    expect(text).toContain('the rest is cut: the result is too big');
+
+    const long = plain('a'.repeat(100_000)) as string;
+    expect(long.length).toBeLessThan(40_100);
+    expect(long).toMatch(/… \(60000 more characters\)$/);
+  });
+
   it('works from its source, as the page runs it', () => {
     const fn = (0, eval)(`(${plainValueFunction()})`) as typeof plainValueInPage;
     expect(fn.call({ a: [1, new Set(['x'])] })).toEqual({ a: [1, { '[Set]': ['x'] }] });

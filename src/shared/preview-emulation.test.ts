@@ -8,7 +8,7 @@ describe('describing the settings', () => {
     expect(describeEmulation({ colorScheme: 'dark', reducedMotion: true, network: 'slow-4g', cpuSlowdown: 4 })).toBe([
       'Colour scheme: dark',
       'Reduced motion: on',
-      'Network: Slow 4G (1.6 Mbps down, 750 kbps up, 150 ms round trip)',
+      'Network: Slow 4G (1.44 Mbps down, 675 kbps up, 563 ms latency)',
       'CPU: 4× slower',
     ].join('\n'));
     expect(describeEmulation(DEFAULT_EMULATION)).toContain('Colour scheme: Grove Bench\'s theme');
@@ -21,6 +21,13 @@ describe('describing the settings', () => {
     expect(emulationAction({ network: 'offline', cpuSlowdown: 6 })).toBe('Switched to offline, 6× slower CPU');
     expect(emulationAction({})).toBe('Checked the device settings');
   });
+});
+
+it('labels each network preset with what Chrome DevTools applies', () => {
+  const label = (network: 'fast-4g' | 'slow-4g' | '3g') => describeEmulation({ ...DEFAULT_EMULATION, network }).split('\n')[2];
+  expect(label('fast-4g')).toBe('Network: Fast 4G (8.1 Mbps down, 1.35 Mbps up, 165 ms latency)');
+  expect(label('slow-4g')).toBe('Network: Slow 4G (1.44 Mbps down, 675 kbps up, 563 ms latency)');
+  expect(label('3g')).toBe('Network: 3G (400 kbps each way, 2000 ms latency)');
 });
 
 describe('emulationBadges', () => {
@@ -41,7 +48,7 @@ describe('emulationBadges', () => {
     const [scheme, motion, net, cpu] = emulationBadges({ colorScheme: 'dark', reducedMotion: true, network: '3g', cpuSlowdown: 6 });
     expect(scheme.title).toContain('prefers-color-scheme');
     expect(motion.title).toContain('prefers-reduced-motion');
-    expect(net.title).toContain('3G (500 kbps each way, 400 ms round trip)');
+    expect(net.title).toContain('3G (400 kbps each way, 2000 ms latency)');
     expect(cpu.title).toContain('6 times slower');
   });
 });

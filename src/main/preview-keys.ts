@@ -103,9 +103,22 @@ const PUNCTUATION: Record<string, [code: string, keyCode: number]> = {
   ']': ['BracketRight', 221], '\'': ['Quote', 222],
 };
 
+/** US layout: what each digit and punctuation key types with Shift. */
+const SHIFTED: Record<string, string> = {
+  '1': '!', '2': '@', '3': '#', '4': '$', '5': '%', '6': '^', '7': '&', '8': '*', '9': '(', '0': ')',
+  ';': ':', '=': '+', ',': '<', '-': '_', '.': '>', '/': '?', '`': '~', '[': '{', '\\': '|', ']': '}', '\'': '"',
+};
+const UNSHIFTED: Record<string, string> = Object.fromEntries(Object.entries(SHIFTED).map(([plain, shifted]) => [shifted, plain]));
+
 const KEY_HELP = 'Use a key name (Enter, Escape, Tab, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space, F1 to F12) or a single character, with any modifiers first, joined by "+": Control+A, Shift+Tab.';
 
-function keyDef(name: string, shift: boolean): KeyDef | null {
+/**
+ * The key for `name`, as a US keyboard sends it. A character that takes
+ * Shift there (?, !, a capital letter typed on its own) comes back with
+ * `needsShift`, so the press holds Shift as a real one would. A capital
+ * letter in a shortcut (Control+A) is just the letter, as menus write it.
+ */
+function keyDef(name: string, shift: boolean, shortcut: boolean): (KeyDef & { needsShift?: boolean }) | null {
   const lower = name.toLowerCase();
   const named = NAMED_KEYS[KEY_ALIASES[lower] ?? lower];
   if (named) return named;
@@ -113,13 +126,17 @@ function keyDef(name: string, shift: boolean): KeyDef | null {
   if (fn) return { key: `F${fn[1]}`, code: `F${fn[1]}`, keyCode: 111 + Number(fn[1]) };
   if ([...name].length !== 1) return null;
   if (/^[a-z]$/i.test(name)) {
-    const key = shift ? name.toUpperCase() : name.toLowerCase();
-    return { key, code: `Key${name.toUpperCase()}`, keyCode: name.toUpperCase().charCodeAt(0), text: key };
+    const needsShift = !shift && !shortcut && name !== lower;
+    const key = shift || needsShift ? name.toUpperCase() : lower;
+    return { key, code: `Key${name.toUpperCase()}`, keyCode: name.toUpperCase().charCodeAt(0), text: key, ...(needsShift ? { needsShift } : {}) };
   }
-  if (/^\d$/.test(name)) return { key: name, code: `Digit${name}`, keyCode: name.charCodeAt(0), text: name };
+  const unshifted = UNSHIFTED[name];
+  if (unshifted) return { ...keyDef(unshifted, true, shortcut)!, needsShift: true };
+  const typed = shift ? SHIFTED[name] ?? name : name;
+  if (/^\d$/.test(name)) return { key: typed, code: `Digit${name}`, keyCode: name.charCodeAt(0), text: typed };
   const punct = PUNCTUATION[name];
-  if (punct) return { key: name, code: punct[0], keyCode: punct[1], text: name };
-  // Any other character (é, ?, !): the page sees the character, with no key code.
+  if (punct) return { key: typed, code: punct[0], keyCode: punct[1], text: typed };
+  // Any other character (é, €): the page sees the character, with no key code.
   return { key: name, code: '', keyCode: 0, text: name };
 }
 
@@ -140,18 +157,25 @@ export function parseKeyPress(input: string): KeyPress {
     if (!mod) throw new Error(`"${part}" isn't a modifier. Use Control, Shift, Alt or Meta, joined by "+".`);
     mods.add(mod);
   }
-  const ordered = ['control', 'alt', 'shift', 'meta'].filter((m) => mods.has(m));
-  const def = keyDef(keyName, mods.has('shift'));
-  if (!def) throw new Error(`Unknown key "${keyName}". ${KEY_HELP}`);
-
   // Control, Alt and Meta make a shortcut, not typing.
   const types = !mods.has('control') && !mods.has('alt') && !mods.has('meta');
+  const found = keyDef(keyName, mods.has('shift'), !types);
+  if (!found) throw new Error(`Unknown key "${keyName}". ${KEY_HELP}`);
+  const { needsShift, ...def } = found;
+  // The label names the modifiers asked for: "?" rather than "Shift+?".
+  const named = ['control', 'alt', 'shift', 'meta'].filter((m) => mods.has(m));
+  if (needsShift) mods.add('shift');
+  const ordered = ['control', 'alt', 'shift', 'meta'].filter((m) => mods.has(m));
+
   const main: KeyDef = { ...def };
   if (!types) delete main.text;
-  // Shortcuts are written with a capital letter, as menus show them.
-  const keyLabel = def.key === ' ' ? 'Space' : ordered.length > 0 && /^[a-z]$/.test(def.key) ? def.key.toUpperCase() : def.key;
+  // Letters with modifiers are written as capitals, as menus show them.
+  // Other characters are named as given ("Shift+/" rather than "Shift+?").
+  const keyLabel = def.key === ' ' ? 'Space'
+    : /^[a-z]$/i.test(keyName) ? (named.length > 0 ? keyName.toUpperCase() : def.key)
+    : [...keyName].length === 1 ? keyName : def.key;
   return {
-    label: [...ordered.map((m) => MODIFIERS[m].name), keyLabel].join('+'),
+    label: [...named.map((m) => MODIFIERS[m].name), keyLabel].join('+'),
     modifiers: ordered.reduce((bits, m) => bits | MODIFIERS[m].bit, 0),
     modifierKeys: ordered.map((m) => MODIFIERS[m].def),
     main,

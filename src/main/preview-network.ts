@@ -7,6 +7,13 @@
 
 /** Sign-in headers: shown as present, never with their value. */
 const SECRET_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie', 'set-cookie']);
+/** Other headers that usually carry a key or token: X-API-Key, X-Auth-Token,
+ *  X-CSRF-Token, X-Amz-Security-Token, X-Session-Id, X-Hub-Signature. */
+const SECRET_HEADER_WORDS = /(api-?key|token|secret|session|csrf|xsrf|signature|password|credential)/i;
+
+function isSecretHeader(lower: string): boolean {
+  return SECRET_HEADERS.has(lower) || SECRET_HEADER_WORDS.test(lower.replace(/_/g, '-'));
+}
 
 /** Types listed by default: what an app's own code asks for, not its files. */
 const API_TYPES = new Set(['Document', 'Fetch', 'XHR', 'EventSource', 'WebSocket', 'Preflight']);
@@ -310,7 +317,7 @@ export function contentLength(headers: Record<string, string> | undefined): numb
 /** A header's value with any sign-in secret taken out. */
 export function headerValue(name: string, value: string): string {
   const lower = name.toLowerCase();
-  if (!SECRET_HEADERS.has(lower)) return value;
+  if (!isSecretHeader(lower)) return value;
   if (lower === 'cookie') {
     const names = value.split(';').map((c) => c.split('=')[0].trim()).filter(Boolean);
     return `${names.join(', ') || '(empty)'} (values hidden)`;
