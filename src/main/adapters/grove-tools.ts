@@ -51,11 +51,13 @@ export interface GroveServer {
 
 /** Grove's tools that run without a prompt in every mode: all of
  *  grove-memory and grove-followups (they only change Grove's own lists),
- *  and grove-preview's looking tools. Clicking and typing in the page ask
- *  like other actions. */
+ *  and grove-preview's looking tools: hovering and the device settings only
+ *  change what the agent's own page shows. Clicking, typing, pressing keys
+ *  and running scripts in the page ask like other actions, since they can
+ *  change the app's data. */
 const AUTO_ALLOWED: Readonly<Record<GroveServerName, readonly string[]>> = {
   'grove-memory': ['memory_list', 'memory_read', 'memory_search', 'memory_write', 'memory_delete'],
-  'grove-preview': ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs'],
+  'grove-preview': ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs', 'preview_network', 'preview_hover', 'preview_emulate'],
   'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
 };
 
@@ -394,6 +396,23 @@ export function previewToolHandlers(ops: PreviewOperations) {
         if (problem) throw new Error(problem);
         return text(await ops.type({ selector, label }, value, { clear, submit, dialogs }));
       }),
+
+    hover: ({ selector, text: label }: { selector?: string; text?: string }) => guarded(async () => {
+      const problem = pickOne({ selector, text: label });
+      if (problem) throw new Error(problem);
+      return text(await ops.hover({ selector, text: label }));
+    }),
+
+    pressKey: ({ key, dialogs }: { key: string; dialogs?: 'accept' | 'dismiss' }) =>
+      guarded(async () => text(await ops.pressKey(key, { dialogs }))),
+
+    evaluate: ({ script }: { script: string }) => guarded(async () => text(await ops.evaluate(script))),
+
+    network: ({ id, filter, include, limit }: { id?: string; filter?: string; include?: 'api' | 'all'; limit?: number }) =>
+      guarded(async () => text(await ops.network({ id, filter, include, limit }))),
+
+    emulate: ({ colorScheme, reducedMotion, network, cpuSlowdown }: { colorScheme?: 'light' | 'dark' | 'default'; reducedMotion?: boolean; network?: 'none' | 'fast-4g' | 'slow-4g' | '3g' | 'offline'; cpuSlowdown?: number }) =>
+      guarded(async () => text(await ops.emulate({ colorScheme, reducedMotion, network, cpuSlowdown }))),
   };
 }
 
@@ -404,7 +423,9 @@ export function previewServer(ops: PreviewOperations): GroveServer {
     instructions: 'A browser for checking web UI work. It opens local pages only, in this conversation\'s Preview tab in '
       + 'Grove Bench, where the user can watch. After changing a web UI, start its dev server, open the URL with '
       + 'preview_open, then check it with preview_screenshot, preview_read and preview_logs, and try flows with '
-      + 'preview_click and preview_type. To look at a local page or an .html file in this worktree, use these tools '
+      + 'preview_click, preview_type, preview_press_key and preview_hover. To dig deeper: preview_network shows the '
+      + 'page\'s requests with their headers and bodies, preview_eval runs JavaScript in the page, and preview_emulate '
+      + 'switches dark mode, reduced motion, a slow network or a slow CPU. To look at a local page or an .html file in this worktree, use these tools '
       + 'rather than any other browser: not other browser tools you may have (such as a Playwright or Chrome DevTools '
       + 'MCP server), and not a headless browser started from the shell (a Playwright or Puppeteer script, or npx '
       + 'playwright screenshot). Those run a separate browser outside Grove Bench that the user can\'t see. Running the '
@@ -496,6 +517,78 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         },
         run: run.type,
         searchHint: 'type fill form field in browser preview',
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      {
+        name: 'preview_press_key',
+        description: 'Press a key or key combination in the page open in your Preview browser. It goes to whatever has focus, '
+          + 'so click or type into a field first to aim it there. For example Escape to close a dialog, Tab or Shift+Tab to move focus, '
+          + 'ArrowDown in a menu, Enter, or Control+A. Put modifiers first, joined by "+": Control, Shift, Alt, Meta. '
+          + 'Returns the page URL afterwards and any new errors. An alert or confirm dialog it opens is answered OK unless dialogs is "dismiss".',
+        shape: {
+          key: z.string().min(1).describe('The key, e.g. "Escape", "Tab", "Shift+Tab", "ArrowDown", "Control+A" or "a".'),
+          dialogs: z.enum(['accept', 'dismiss']).optional().describe('How to answer an alert or confirm the key opens: accept (OK, default) or dismiss (Cancel).'),
+        },
+        run: run.pressKey,
+        searchHint: 'press key keyboard shortcut escape tab enter in browser preview',
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      {
+        name: 'preview_hover',
+        description: 'Move the mouse over an element in the page open in your Preview browser, to bring up its tooltip, hover style or hover menu. '
+          + 'Then look with preview_screenshot. Target it with a CSS selector, or the visible text of a button, link or other clickable element. '
+          + 'The mouse stays there until your next hover or click.',
+        shape: {
+          selector: z.string().optional().describe('CSS selector of the element.'),
+          text: z.string().optional().describe('Visible text of the element, e.g. "Settings".'),
+        },
+        run: run.hover,
+        searchHint: 'hover mouse over tooltip menu in browser preview',
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      {
+        name: 'preview_network',
+        description: 'The network requests of the page open in your Preview browser, oldest first: method, URL, status, type, size and time. '
+          + 'Lists page loads, fetch/XHR, WebSocket and EventSource requests and anything that failed; include "all" adds scripts, styles, images and fonts. '
+          + 'Pass id to see one request in full: request and response headers and bodies (sign-in, key and token headers and cookie values are hidden). '
+          + 'Use it to check what the app sent to its API and what came back. It keeps the last 300 requests.',
+        shape: {
+          id: z.string().optional().describe('A request\'s number from the list, e.g. "12", to see it in full.'),
+          filter: z.string().optional().describe('Only requests whose URL contains this, e.g. "/api/".'),
+          include: z.enum(['api', 'all']).optional().describe('api (default): pages, fetch/XHR, sockets and failures. all: every request.'),
+          limit: z.number().int().min(1).max(300).optional().describe('How many of the newest matching requests to list (default 50).'),
+        },
+        run: run.network,
+        searchHint: 'network requests api fetch xhr response body headers status in browser preview',
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      {
+        name: 'preview_eval',
+        description: 'Run JavaScript in the page open in your Preview browser, as in the DevTools console, and get the value back. '
+          + 'The last expression is the result, await works, a promise it returns is awaited and the console\'s $, $$ and $x are there. '
+          + 'Objects come back as JSON, DOM elements as a short tag, and a large result is cut short. Use it to read app state, the DOM '
+          + 'or computed styles (getComputedStyle), or to call the page\'s own code. For what they cover, preview_read, preview_click and '
+          + 'preview_type are simpler. A script still running or waiting after 30s is stopped or left.',
+        shape: {
+          script: z.string().min(1).describe('JavaScript to run, e.g. "document.title" or "getComputedStyle(document.querySelector(\'h1\')).fontSize".'),
+        },
+        run: run.evaluate,
+        searchHint: 'run javascript evaluate script console in browser preview page',
+        annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      },
+      {
+        name: 'preview_emulate',
+        description: 'Change how the page open in your Preview browser sees its device: light or dark colour scheme, reduced motion, '
+          + 'a slower network (Chrome DevTools\' presets) or offline, and a slower CPU. Only the settings you pass change. They stay until you change '
+          + 'them or the page closes. Returns all the current settings; call with nothing to just read them.',
+        shape: {
+          colorScheme: z.enum(['light', 'dark', 'default']).optional().describe('prefers-color-scheme. default follows Grove Bench\'s theme.'),
+          reducedMotion: z.boolean().optional().describe('prefers-reduced-motion: reduce.'),
+          network: z.enum(['none', 'fast-4g', 'slow-4g', '3g', 'offline']).optional().describe('Network speed. none removes throttling.'),
+          cpuSlowdown: z.number().int().min(1).max(20).optional().describe('Run the page this many times slower, e.g. 4. 1 is normal speed.'),
+        },
+        run: run.emulate,
+        searchHint: 'emulate dark mode color scheme reduced motion slow network offline throttle cpu in browser preview',
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
     ],

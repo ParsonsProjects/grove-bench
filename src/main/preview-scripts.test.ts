@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { __test, locateScript, readScript } from './preview-scripts.js';
+import { __test, locateScript, plainValueFunction, readScript } from './preview-scripts.js';
 
-const { locateInPage, readInPage } = __test;
+const { locateInPage, readInPage, plainValueInPage, focusedInPage } = __test;
 
 /** jsdom has no layout: give every element a box unless it's marked zero-size,
  *  and let tests decide what sits on top at a point. */
@@ -186,5 +186,147 @@ describe('script builders', () => {
     document.body.innerHTML = '<button>Go</button>';
     expect((0, eval)(locateScript({ text: 'Go' }, 'click')).ok).toBe(true);
     expect((0, eval)(readScript({ maxChars: 100 })).text).toContain('Go');
+  });
+});
+
+describe('plainValueInPage', () => {
+  const plain = (value: unknown) => plainValueInPage.call(value);
+
+  it('keeps plain data as it is', () => {
+    expect(plain({ a: 1, b: 'x', c: [true, null], d: { e: 2 } })).toEqual({ a: 1, b: 'x', c: [true, null], d: { e: 2 } });
+  });
+
+  it('describes what JSON cannot carry', () => {
+    const fn = function save() {};
+    expect(plain({
+      n: NaN,
+      inf: -Infinity,
+      big: 10n,
+      sym: Symbol('s'),
+      fn,
+      anon: [() => {}][0],
+      none: undefined,
+      date: new Date(Date.UTC(2026, 0, 2)),
+      bad: new Date('x'),
+      re: /a+/g,
+      err: new TypeError('bad thing'),
+      promise: Promise.resolve(1),
+      bytes: new Uint8Array(4),
+    })).toEqual({
+      n: 'NaN',
+      inf: '-Infinity',
+      big: '10n',
+      sym: 'Symbol(s)',
+      fn: '[function save]',
+      anon: '[function (anonymous)]',
+      none: '[undefined]',
+      date: '2026-01-02T00:00:00.000Z',
+      bad: 'Invalid Date',
+      re: '/a+/g',
+      err: 'TypeError: bad thing',
+      promise: '[Promise]',
+      bytes: '[Uint8Array, 4 bytes]',
+    });
+  });
+
+  it('lists Maps and Sets', () => {
+    expect(plain(new Map<unknown, unknown>([['a', 1], [{ k: 1 }, new Set([1, 2])]]))).toEqual({ '[Map]': [['a', 1], [{ k: 1 }, { '[Set]': [1, 2] }]] });
+  });
+
+  it('describes DOM nodes, lists and the window', () => {
+    document.body.innerHTML = '<button id="save" class="btn primary">  Save\n now </button><p>a</p><p>b</p>';
+    expect(plain(document.getElementById('save'))).toBe('<button#save.btn.primary> "Save now"');
+    expect(plain(document.querySelectorAll('p'))).toEqual(['<p> "a"', '<p> "b"']);
+    expect(plain(document.body.getElementsByTagName('p'))).toEqual(['<p> "a"', '<p> "b"']);
+    expect(plain({ text: document.querySelector('p')!.firstChild })).toEqual({ text: '#text "a"' });
+    expect(plain(document)).toMatch(/^#document \(/);
+    expect(plain({ w: window })).toEqual({ w: `[window ${location.href}]` });
+  });
+
+  it('marks cycles, but not a value used twice', () => {
+    const shared = { x: 1 };
+    const loop: Record<string, unknown> = { shared, again: shared };
+    loop.self = loop;
+    expect(plain(loop)).toEqual({ shared: { x: 1 }, again: { x: 1 }, self: '[circular]' });
+  });
+
+  it('cuts deep and long values short', () => {
+    const deep = { a: { b: { c: { d: { e: { f: { g: 1 } } } } } } };
+    expect(plain(deep)).toEqual({ a: { b: { c: { d: { e: { f: '[object]' } } } } } });
+    const long = plain(Array.from({ length: 150 }, (_, i) => i)) as unknown[];
+    expect(long).toHaveLength(101);
+    expect(long[100]).toBe('… 50 more');
+    const wide = plain(Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`k${i}`, i]))) as Record<string, unknown>;
+    expect(Object.keys(wide)).toHaveLength(101);
+    expect(wide['…']).toBe('20 more keys');
+  });
+
+  it('notes a property that throws when read', () => {
+    const obj = Object.defineProperty({}, 'boom', { enumerable: true, get() { throw new Error('no'); } });
+    expect(plain(obj)).toEqual({ boom: '[could not read: no]' });
+  });
+
+  it('uses toJSON where an object has one, as JSON.stringify does', () => {
+    expect(plain({ rect: { toJSON: () => ({ x: 1, width: 20 }) }, url: new URL('http://localhost:5173/a?b=1') }))
+      .toEqual({ rect: { x: 1, width: 20 }, url: 'http://localhost:5173/a?b=1' });
+    expect(plain({ broken: { toJSON() { throw new Error('no'); }, a: 1 } })).toMatchObject({ broken: { a: 1 } });
+  });
+
+  it('reads the browser\'s own getters, but never the page\'s', () => {
+    // ArrayBuffer keeps byteLength in a native getter on its prototype, as DOMRect and Response do in a browser.
+    expect(plain(new ArrayBuffer(8))).toMatchObject({ byteLength: 8 });
+    let calls = 0;
+    class Account {
+      id = 7;
+      get balance() { calls++; return 100; }
+    }
+    expect(plain(new Account())).toEqual({ id: 7 });
+    expect(calls).toBe(0);
+  });
+
+  it('lists URLSearchParams and styles by entry', () => {
+    expect(plain(new URLSearchParams('a=1&b=2'))).toEqual({ '[URLSearchParams]': [['a', '1'], ['b', '2']] });
+    const el = document.createElement('div');
+    el.style.color = 'red';
+    el.style.marginTop = '4px';
+    expect(plain(el.style)).toEqual({ 'color': 'red', 'margin-top': '4px' });
+  });
+
+  it('keeps a key named __proto__ as a key', () => {
+    const value = plain(JSON.parse('{"__proto__": 1, "a": 2}')) as Record<string, unknown>;
+    expect(Object.keys(value)).toEqual(['__proto__', 'a']);
+    expect(Object.getPrototypeOf(value)).toBe(Object.prototype);
+  });
+
+  it('stops once the result is too big, however many objects it could reach', () => {
+    type User = { id: number; name: string; friends: User[] };
+    const users: User[] = Array.from({ length: 100 }, (_, id) => ({ id, name: `user ${id}`, friends: [] }));
+    // Each user's own list of everyone else: about 100^6 paths without a limit.
+    for (const u of users) u.friends = users.filter((other) => other !== u);
+    const started = performance.now();
+    const text = JSON.stringify(plain({ users }));
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(text.length).toBeLessThan(60_000);
+    expect(text).toContain('the rest is cut: the result is too big');
+
+    const long = plain('a'.repeat(100_000)) as string;
+    expect(long.length).toBeLessThan(40_100);
+    expect(long).toMatch(/… \(60000 more characters\)$/);
+  });
+
+  it('works from its source, as the page runs it', () => {
+    const fn = (0, eval)(`(${plainValueFunction()})`) as typeof plainValueInPage;
+    expect(fn.call({ a: [1, new Set(['x'])] })).toEqual({ a: [1, { '[Set]': ['x'] }] });
+  });
+});
+
+describe('focusedInPage', () => {
+  it('names the focused element, or the page', () => {
+    document.body.innerHTML = '<label for="e">Email</label><input id="e" type="email"><button>Go</button>';
+    expect(focusedInPage()).toBe('the page');
+    (document.getElementById('e') as HTMLInputElement).focus();
+    expect(focusedInPage()).toBe('<input type="email"> "Email"');
+    document.querySelector('button')!.focus();
+    expect(focusedInPage()).toBe('<button> "Go"');
   });
 });
