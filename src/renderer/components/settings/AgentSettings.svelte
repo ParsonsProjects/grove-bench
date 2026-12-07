@@ -3,8 +3,6 @@
   import { settingsStore } from '../../stores/settings.svelte.js';
   import { store } from '../../stores/sessions.svelte.js';
   import { agentsStore } from '../../stores/agents.svelte.js';
-  import ApiKeyField from '../ApiKeyField.svelte';
-  import CommandLine from '../CommandLine.svelte';
   import RegistryAgents from './RegistryAgents.svelte';
   import { prerequisitesStore } from '../../stores/prerequisites.svelte.js';
   import * as Select from '$lib/components/ui/select/index.js';
@@ -18,6 +16,9 @@
   import SettingsGroup from './SettingsGroup.svelte';
   import AlphaBadge from '../AlphaBadge.svelte';
   import ClaudeAccountDialog from './ClaudeAccountDialog.svelte';
+  import AgentSignIn from './AgentSignIn.svelte';
+  import { Badge } from '$lib/components/ui/badge/index.js';
+  import { hasSignIn, signInBadge, signInKind } from '$lib/sign-in-state.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -52,23 +53,28 @@
     /** Set for one of the user's other Claude accounts. */
     account?: { name: string; configDir: string };
   }
-  /** Why the last Check sign-in didn't sign an agent in, by agent id. */
-  let signInErrors = $state<Record<string, string>>({});
-  async function checkSignIn(adapterId: string) {
-    signInErrors = { ...signInErrors, [adapterId]: '' };
-    try {
-      await prerequisitesStore.checkSignIn(adapterId);
-      if (store.prerequisites?.agents[adapterId]?.authenticated === false) {
-        signInErrors = { ...signInErrors, [adapterId]: 'Still not signed in.' };
-      }
-    } catch (e) {
-      signInErrors = { ...signInErrors, [adapterId]: e instanceof Error ? e.message : String(e) };
-    }
-  }
-
   let agentGroups = $state<AgentGroup[]>([]);
   let agentGroupsLoading = $state(false);
   let agentGroupsRequest = 0;
+
+  // People sign in from their own terminal, so look again when this section
+  // opens and when they come back to the window, while an agent here waits
+  // for something the core check can see: an install, or a sign-in it reads
+  // itself (`claude auth status`). That check starts no agent; agents that
+  // need starting to tell (signInCheckable) wait for Check sign-in.
+  let lookedOnOpen = false;
+  function waitsForSignIn(): boolean {
+    const agents = store.prerequisites?.agents ?? {};
+    return agentGroups.some((a) => {
+      const status = agents[a.id];
+      if (!hasSignIn(status) || (a.stage === 'alpha' && !settingsStore.isAlphaEnabled(a.id))) return false;
+      const kind = signInKind(status);
+      return kind === 'not-installed' || (kind === 'signed-out' && (!status.available || !status.signInCheckable));
+    });
+  }
+  $effect(() => window.groveBench.onWindowFocus(() => {
+    if (waitsForSignIn()) void prerequisitesStore.refresh();
+  }));
 
   async function loadAgentGroups(defaultModels: Record<string, string>) {
     const request = ++agentGroupsRequest;
@@ -95,7 +101,13 @@
           ...(a.account ? { account: { name: a.account.name, configDir: a.account.configDir } } : {}),
         };
       }));
-      if (request === agentGroupsRequest) agentGroups = groups;
+      if (request === agentGroupsRequest) {
+        agentGroups = groups;
+        if (!lookedOnOpen) {
+          lookedOnOpen = true;
+          if (waitsForSignIn()) void prerequisitesStore.refresh();
+        }
+      }
     } catch {
       if (request === agentGroupsRequest) agentGroups = [];
     } finally {
@@ -253,6 +265,11 @@
   >
     {#snippet titleAside()}
       {#if agent.stage === 'alpha'}<AlphaBadge />{/if}
+      <!-- Where its sign-in stands, so it shows with the group folded -->
+      {#if (agent.stage !== 'alpha' || settingsStore.isAlphaEnabled(agent.id)) && hasSignIn(status)}
+        {@const badge = signInBadge(signInKind(status))}
+        <Badge tone={badge.tone} data-testid="sign-in-badge">{badge.label}</Badge>
+      {/if}
     {/snippet}
     {#snippet actions()}
       {#if agent.addsAccounts}
@@ -278,44 +295,8 @@
     {/if}
 
     {#if agent.stage !== 'alpha' || settingsStore.isAlphaEnabled(agent.id)}
-      <!-- Credentials: asked for when a conversation starts, changed here -->
-      {#if status && (status.apiKey || status.cliSignIn || status.installCommand)}
-        <div data-setting="credentials" class="flex flex-col gap-2">
-          {#if !status.available && status.installCommand}
-            <p class="text-xs text-muted-foreground">
-              {status.cliSignIn?.cliName ?? agent.displayName} isn't installed. Run this in a terminal (PowerShell), then come back:
-            </p>
-            <CommandLine command={status.installCommand} label="Install command" />
-          {/if}
-          <p class="text-xs text-muted-foreground" data-testid="sign-in-state">
-            {#if status.apiKey?.saved && status.apiKey.rejected}
-              The saved API key was refused.
-            {:else if status.apiKey?.saved}
-              Using the saved API key.
-            {:else if status.available && status.authenticated === false && status.cliSignIn}
-              Not signed in{status.authMessage && !/^authentication required\.?$/i.test(status.authMessage.trim()) ? ` (${agent.displayName} said: ${status.authMessage.replace(/[.\s]*$/, '')})` : ''}.
-            {:else if status.authUnchecked}
-              {status.apiKey ? 'No key saved. ' : ''}{agent.displayName} uses its own sign-in if you set one up in a terminal. Grove Bench finds out when a thread starts{status.signInCheckable ? ', or when you check here' : ''}.
-            {:else if status.authenticated}
-              Signed in{status.email ? ` as ${status.email}` : ''}{status.authMethod ? ` via ${status.authMethod}` : ''}.
-            {:else}
-              No credentials found. {status.apiKey ? 'Add a key, or sign in' : 'Sign in'} with the CLI in a terminal.
-            {/if}
-          </p>
-          {#if status.cliSignIn && status.available && !status.apiKey?.saved}
-            <div class="flex items-center gap-2">
-              <div class="flex-1 min-w-0"><CommandLine command={status.cliSignIn.command} label="Sign-in command" /></div>
-              {#if status.signInCheckable}
-                <Button variant="subtle-primary" size="sm" disabled={prerequisitesStore.checking} onclick={() => checkSignIn(agent.id)}>Check sign-in</Button>
-              {/if}
-            </div>
-            {#if signInErrors[agent.id]}<p class="text-xs text-destructive" role="alert">{signInErrors[agent.id]}</p>{/if}
-          {/if}
-          {#if status.apiKey}
-            <ApiKeyField adapterId={agent.id} />
-          {/if}
-        </div>
-      {/if}
+      <!-- Credentials: asked for when a thread starts, changed here -->
+      <AgentSignIn adapterId={agent.id} displayName={agent.displayName} />
 
       <SettingRow
         setting="default-model"

@@ -333,6 +333,27 @@ const DEMO_UPDATES: Record<string, unknown> = {
   error: { state: 'error', message: 'net::ERR_INTERNET_DISCONNECTED', during: 'download', manual: false },
   'up-to-date': { state: 'not-available', manual: true },
 };
+/** Claude Agent's sign-in, picked with ?signin= (Settings > Agents and the
+ *  new-thread screen show it). Signed in by default. */
+const DEMO_CLAUDE_CLI_SIGN_IN = {
+  accountLabel: 'Claude plan', accountDetail: 'Pro, Max, Team or Enterprise', cliName: 'Claude Code',
+  command: 'claude auth login', setupUrl: 'https://code.claude.com/docs/en/setup',
+};
+const DEMO_ANTHROPIC_KEY = {
+  label: 'Anthropic API key', helpUrl: 'https://platform.claude.com/', canStore: true,
+  billingNote: 'Billed per use by Anthropic, separately from any Claude plan.',
+};
+const DEMO_SIGN_INS: Record<string, unknown> = {
+  in: { available: true, authenticated: true, authMethod: 'claude.ai', email: 'demo@example.com', cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
+  out: { available: true, authenticated: false, authMethod: 'none', cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
+  key: { available: true, authenticated: true, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: true } },
+  'key-refused': { available: true, authenticated: false, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: true, rejected: true } },
+  unchecked: { available: true, authenticated: true, authUnchecked: true, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
+  'not-installed': { available: false, authenticated: false, installCommand: 'irm https://claude.ai/install.ps1 | iex', cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
+};
+const DEMO_CLAUDE_SIGN_IN = DEMO_SIGN_INS[new URLSearchParams(location.search).get('signin') ?? '']
+  ?? { available: true, authenticated: true, authMethod: 'claude.ai', email: 'demo@example.com' };
+
 let demoUpdateStatus: unknown = DEMO_UPDATES[new URLSearchParams(location.search).get('update') ?? ''] ?? null;
 const updateListeners = new Set<(status: unknown) => void>();
 (window as never as Record<string, unknown>).__demoUpdate = (status: unknown) => {
@@ -544,7 +565,7 @@ const api: Record<string, unknown> = {
     git: { available: true, version: '2.47.0', meetsMinimum: true },
     gh: { available: true, version: '2.65.0', authenticated: true },
     agents: {
-      'claude-code': { available: true, authenticated: true, authMethod: 'oauth', email: 'demo@example.com' },
+      'claude-code': DEMO_CLAUDE_SIGN_IN,
       codex: { available: true, authenticated: true },
     },
   }),
