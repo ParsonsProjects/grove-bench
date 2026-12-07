@@ -862,6 +862,12 @@ const api: Record<string, unknown> = {
   },
   exportThread: async () => null,
   // A thread image's Download and Open file location (no disk in a browser).
+  // The demo's worktrees: <anything>\wt\<id>\<file>, or a relative path.
+  locateChangedFile: async (_sessionId: string, filePath: string) => {
+    const p = filePath.replace(/\\/g, '/');
+    const inWorktree = /\/wt\/[^/]+\/(.+)$/i.exec(p);
+    return inWorktree ? { path: inWorktree[1] } : /^([a-z]:)?\//i.test(p) ? null : { path: p };
+  },
   downloadImage: async (_sessionId: string, _source: unknown, name?: string) => name?.split(/[\\/]/).pop() || 'image.png',
   showImageInFolder: async () => true,
   switchAgent: async () => {},

@@ -413,6 +413,21 @@
   background: transparent;
 }
 
+/* The Thread tab's reading column, in Summary and Focus: the thread, its
+   goal and the message box share one centred column, 50rem wide. The
+   padding does the centring, so the thread's rows stay direct children of
+   its scroller (OutputPanel finds them there). Detailed uses the width. */
+.thread-column {
+  --thread-column: 50rem;
+  padding-inline: max(1rem, calc((100% - var(--thread-column)) / 2));
+}
+/* The message box's rows pad themselves by 1rem: take that off, so its
+   text lines up with the thread's. */
+.thread-column-inset {
+  --thread-column: 50rem;
+  padding-inline: max(0px, calc((100% - var(--thread-column)) / 2 - 1rem));
+}
+
 /* Pixel-textured empty state background */
 .pixel-bg {
   background:

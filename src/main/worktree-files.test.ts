@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { shell } from 'electron';
-import { normalizeAgentPath, openWorktreeFile, resolveWorktreeFile, worktreeImageResponse } from './worktree-files.js';
+import { locateChangedFile, normalizeAgentPath, openWorktreeFile, resolveWorktreeFile, worktreeImageResponse } from './worktree-files.js';
 
 // A 1×1 transparent PNG.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
@@ -80,6 +80,46 @@ describe('resolveWorktreeFile', () => {
     expect(await resolveWorktreeFile('', 'shots/home.png')).toBeNull();
   });
 
+});
+
+describe('locateChangedFile', () => {
+  const checkout = {
+    path: 'C:\\Users\\me\\.grove\\wt\\ab12',
+    linked: [{ repoPath: 'C:\\code\\api', path: 'C:\\Users\\me\\.grove\\wt\\9f3e\\ab12' }],
+  };
+  const locate = (filePath: string, c: Parameters<typeof locateChangedFile>[0] = checkout) => locateChangedFile(c, filePath, 'win32');
+
+  it("gives a file in the thread's worktree relative to it", () => {
+    expect(locate('C:\\Users\\me\\.grove\\wt\\ab12\\src\\app.ts')).toEqual({ path: 'src/app.ts' });
+  });
+
+  it('ignores case, as Windows does, and reads Git Bash and relative paths', () => {
+    expect(locate('c:\\users\\ME\\.grove\\WT\\ab12\\src\\app.ts')).toEqual({ path: 'src/app.ts' });
+    expect(locate('/c/Users/me/.grove/wt/ab12/src/app.ts')).toEqual({ path: 'src/app.ts' });
+    expect(locate('src\\app.ts')).toEqual({ path: 'src/app.ts' });
+  });
+
+  it("names the linked project for a file in its worktree", () => {
+    expect(locate('C:\\Users\\me\\.grove\\wt\\9f3e\\ab12\\package.json')).toEqual({ linkedRepo: 'C:\\code\\api', path: 'package.json' });
+  });
+
+  it('gives null outside them all, or for the folder itself', () => {
+    expect(locate('C:\\code\\api\\package.json')).toBeNull();
+    expect(locate('C:\\Users\\me\\.grove\\wt\\ab12-other\\app.ts')).toBeNull();
+    expect(locate('..\\elsewhere\\app.ts')).toBeNull();
+    expect(locate('D:\\src\\app.ts')).toBeNull();
+    expect(locate('C:\\Users\\me\\.grove\\wt\\ab12')).toBeNull();
+    expect(locate('')).toBeNull();
+  });
+
+  it('gives null without git, where there is no Changes tab', () => {
+    expect(locate('C:\\notes\\todo.md', { path: 'C:\\notes', noGit: true })).toBeNull();
+  });
+
+  it('works with POSIX paths too', () => {
+    expect(locateChangedFile({ path: '/home/me/wt/ab12' }, '/home/me/wt/ab12/src/app.ts', 'linux')).toEqual({ path: 'src/app.ts' });
+    expect(locateChangedFile({ path: '/home/me/wt/ab12' }, '/home/me/wt/AB12/src/app.ts', 'linux')).toBeNull();
+  });
 });
 
 describe('normalizeAgentPath', () => {

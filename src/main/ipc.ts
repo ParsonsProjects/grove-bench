@@ -30,11 +30,11 @@ import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
 import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showImageInFolder } from './attachments.js';
-import { openWorktreeFile } from './worktree-files.js';
+import { locateChangedFile, openWorktreeFile } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { BranchCommitsResult, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ImageDiffContent, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrInfo, PrReviewSubmitResult } from '../shared/types.js';
+import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ImageDiffContent, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrInfo, PrReviewSubmitResult } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
 import { parseGitStatusPorcelain, parseNumstat, parseNameStatus, parseHashObjectOutput } from './git-status-parser.js';
@@ -1340,6 +1340,11 @@ export function registerHandlers() {
     const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
     if (!worktree || typeof filePath !== 'string') return { kind: 'missing' };
     return openWorktreeFile(worktree.path, filePath);
+  });
+
+  ipcMain.handle(IPC.WORKTREE_FILE_LOCATE, (_event, sessionId: unknown, filePath: unknown): ChangedFileLocation | null => {
+    const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
+    return worktree && typeof filePath === 'string' ? locateChangedFile(worktree, filePath) : null;
   });
 
   // An image in the thread: a saved copy (checked against the stored-name

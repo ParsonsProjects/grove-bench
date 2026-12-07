@@ -1506,6 +1506,15 @@ export interface MadeFile {
   image?: StoredImage;
 }
 
+/** Where a file an edit named sits among the thread's projects, for the
+ *  Changes tab (main/worktree-files.ts locateChangedFile): its path relative
+ *  to the project, with forward slashes, and the linked project it's in
+ *  (none: the thread's own). */
+export interface ChangedFileLocation {
+  linkedRepo?: string;
+  path: string;
+}
+
 /** What opening a worktree file did: opened it in its default app, showed it
  *  in its folder, or (a web page) handed back the URL to open in the Preview
  *  tab. `missing` when it's gone or outside the worktree. */
@@ -1783,6 +1792,9 @@ export interface GroveBenchAPI {
   /** Open a file in the conversation's worktree that the agent made or
    *  linked to (main/worktree-files.ts). */
   openWorktreeFile(sessionId: string, filePath: string): Promise<OpenWorktreeFileResult>;
+  /** Which of the thread's projects a file an edit named is in, and its path
+   *  there ("open in Changes"). Null outside them all, or without git. */
+  locateChangedFile(sessionId: string, filePath: string): Promise<ChangedFileLocation | null>;
   /** Save a copy of an image in the thread to the Downloads folder, under
    *  `name` (a number added if it's taken). The name it was saved under, or
    *  null when the image is gone. */
@@ -2876,6 +2888,7 @@ export const IPC = {
   ATTACHMENT_OPEN: 'attachment:open',
   ATTACHMENT_READ: 'attachment:read',
   WORKTREE_FILE_OPEN: 'worktree:openFile',
+  WORKTREE_FILE_LOCATE: 'worktree:locateFile',
   IMAGE_DOWNLOAD: 'image:download',
   IMAGE_SHOW_IN_FOLDER: 'image:showInFolder',
   AGENT_PERMISSION: 'agent:permission',

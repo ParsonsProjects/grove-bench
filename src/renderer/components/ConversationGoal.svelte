@@ -18,7 +18,8 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import XIcon from '@lucide/svelte/icons/x';
 
-  let { sessionId }: { sessionId: string } = $props();
+  /** `column`: in the Thread tab's reading column (Summary and Focus). */
+  let { sessionId, column = false }: { sessionId: string; column?: boolean } = $props();
 
   let goal = $derived(goalStore.get(sessionId));
   let generating = $derived(goalStore.isGenerating(sessionId));
@@ -80,7 +81,7 @@
 </script>
 
 {#if visible}
-  <div class="px-4 pt-2 pb-1 shrink-0 min-w-0" data-testid="conversation-goal">
+  <div class="pt-2 pb-1 shrink-0 min-w-0 {column ? 'thread-column' : 'px-4'}" data-testid="conversation-goal">
     <div class="flex items-start gap-2 border border-input bg-card px-3 py-1.5 text-sm min-w-0">
       <span class="flex items-center gap-1.5 py-0.5 font-medium text-muted-foreground shrink-0">
         <GoalFlagIcon />

@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen, fireEvent } from '@testing-library/svelte';
+import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
+import { changesFocusStore } from '../stores/changesFocus.svelte.js';
+import { messageStore } from '../stores/messages.svelte.js';
+import { store } from '../stores/sessions.svelte.js';
 
 // The default export is a factory in this environment; build a real
 // sanitizer on jsdom's window so highlight.js spans survive it.
@@ -208,5 +211,65 @@ describe('DiffBlock large edits', () => {
   it('names the button plainly for an edit with no path', () => {
     render(DiffBlock, { sessionId: 's1', view: { kind: 'edit', write: big }, pending: false });
     expect(screen.getByRole('button', { name: 'Show edit' })).toBeInTheDocument();
+  });
+});
+
+describe('DiffBlock: open in Changes', () => {
+  afterEach(() => {
+    changesFocusStore.forget('s1');
+    messageStore.setActiveTab('s1', 'activity');
+    store.sessions = [];
+    mockGroveBench.locateChangedFile.mockClear();
+  });
+
+  const link = () => screen.queryByRole('button', { name: 'open in Changes' });
+
+  it('opens the Changes tab at the file, where main says it is', async () => {
+    render(DiffBlock, { sessionId: 's1', view: edit, pending: false });
+    await fireEvent.click(link()!);
+    expect(mockGroveBench.locateChangedFile).toHaveBeenCalledWith('s1', 'src/server.ts');
+    await vi.waitFor(() => expect(messageStore.getActiveTab('s1')).toBe('changes'));
+    expect(changesFocusStore.requested.s1).toMatchObject({ repo: null, path: 'src/server.ts' });
+    expect(changesFocusStore.fromThread.s1).toBe(true);
+  });
+
+  it('opens a linked project at its file', async () => {
+    mockGroveBench.locateChangedFile.mockResolvedValueOnce({ linkedRepo: 'C:\\code\\api', path: 'package.json' });
+    render(DiffBlock, { sessionId: 's1', view: { kind: 'edit', path: 'C:\\wt\\9f3e\\s1\\package.json', write: '{}' }, pending: false });
+    await fireEvent.click(link()!);
+    await vi.waitFor(() => expect(changesFocusStore.requested.s1).toMatchObject({ repo: 'C:\\code\\api', path: 'package.json' }));
+  });
+
+  it("stays put, and says why, for a file outside the thread's projects", async () => {
+    mockGroveBench.locateChangedFile.mockResolvedValueOnce(null);
+    render(DiffBlock, { sessionId: 's1', view: { kind: 'edit', path: 'C:\\Users\\me\\notes.txt', write: 'x' }, pending: false });
+    await fireEvent.click(link()!);
+    await vi.waitFor(() => expect(link()).toBeDisabled());
+    expect(link()).toHaveAttribute('title', expect.stringContaining("isn't in this thread's projects"));
+    expect(messageStore.getActiveTab('s1')).toBe('activity');
+    expect('s1' in changesFocusStore.requested).toBe(false);
+  });
+
+  it('is offered on one line (Summary) too', () => {
+    render(DiffBlock, { sessionId: 's1', view: edit, pending: false, summaryMode: true });
+    expect(link()).toBeInTheDocument();
+  });
+
+  it("isn't offered for an edit that failed or is still running, which changed nothing", () => {
+    render(DiffBlock, { sessionId: 's1', view: edit, pending: false, isError: true, result: 'old_string not found' });
+    expect(link()).toBeNull();
+    cleanup();
+    // A Summary step opened to its diff (headless) too.
+    render(DiffBlock, { sessionId: 's1', view: edit, pending: false, isError: true, result: 'old_string not found', headless: true });
+    expect(link()).toBeNull();
+    cleanup();
+    render(DiffBlock, { sessionId: 's1', view: edit, pending: true });
+    expect(link()).toBeNull();
+  });
+
+  it("isn't offered in a thread without git, which has no Changes tab", () => {
+    store.sessions = [{ id: 's1', branch: '', repoPath: '/notes', status: 'running', direct: true, noGit: true }];
+    render(DiffBlock, { sessionId: 's1', view: edit, pending: false });
+    expect(link()).toBeNull();
   });
 });
