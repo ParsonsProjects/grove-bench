@@ -15,12 +15,14 @@ If [git](https://git-scm.com/downloads) isn't installed, the first screen and ea
 
 The first time you start a thread, it may ask for the agent's credentials. Claude Agent runs on Claude Code, so it signs in the same way. There are two ways in:
 
-- **Use your Claude plan** (Pro, Max, Team or Enterprise): install Claude Code (copy the install command shown, or **How to install Claude Code** opens Anthropic's setup page), run `claude` in a terminal and sign in when it asks, then click **Re-check**. Grove Bench never sees your sign-in; the agent reads it itself.
+- **Use your Claude plan** (Pro, Max, Team or Enterprise): install Claude Code (copy the install command shown, or **How to install Claude Code** opens Anthropic's setup page), run `claude auth login` in a terminal and sign in when it asks, then click **Re-check**. Grove Bench never sees your sign-in; the agent reads it itself.
 - **Or use an API key**: paste an Anthropic API key (**Get a key** opens the Claude Console) and click **Save key**. Grove Bench checks the key with Anthropic before saving it, so a mistyped key is turned away there and then. If Anthropic can't be reached, the key is saved anyway and your first message shows whether it works. API usage is billed per use by Anthropic, separately from any Claude plan. The key is stored encrypted on this computer, and while saved it is used instead of a plan sign-in. You can change or remove it later in **Settings → Agents (Grovekeepers)**.
 
 If you already set `ANTHROPIC_API_KEY`, just click **Re-check**.
 
 If a thread can't sign in later (a key was revoked, or the plan sign-in expired), the Thread tab says so with a link to **Settings → Agents (Grovekeepers)**, and new threads ask for credentials again until you replace or remove the key.
+
+To see how an agent signs in, switch to another account or change the key later, open **Settings → Agents (Grovekeepers)**: each agent's group shows **Signed in**, **Not signed in** or the like next to its name.
 
 ### Other agents
 

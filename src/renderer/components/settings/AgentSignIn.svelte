@@ -5,7 +5,7 @@
   import CommandLine from '../CommandLine.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
-  import { hasSignIn, signInKind } from '$lib/sign-in-state.js';
+  import { hasSignIn, signInKind, type SignInKind } from '$lib/sign-in-state.js';
 
   /** One agent's Sign-in row in Settings > Agents: where its sign-in stands,
    *  then the ways in, each in its own block: the agent's CLI sign-in, which
@@ -47,21 +47,41 @@
     }
   });
 
-  /** Why the last check didn't sign the agent in. */
-  let error = $state('');
+  /** Why the last check didn't get the agent in, and the state it was about:
+   *  it shows only while that state holds, so a key saved or a sign-in seen
+   *  since (a check on window focus) doesn't leave it contradicting the rest. */
+  let failure = $state<{ message: string; kind: SignInKind | null } | null>(null);
+  const error = $derived(failure && failure.kind === kind ? failure.message : '');
+  // Once the state moves on, the message is gone for good: coming back to the
+  // same state later (a key saved, then removed) isn't the same failure.
+  $effect(() => {
+    if (failure && failure.kind !== kind) failure = null;
+  });
+
   /** Ask the agent itself where it can (it starts briefly); otherwise run the
    *  core check again, which for Claude reads `claude auth status`. */
   async function check() {
-    error = '';
+    failure = null;
+    let message = '';
     try {
-      if (status?.available && status.signInCheckable) await prerequisitesStore.checkSignIn(adapterId);
-      else await prerequisitesStore.refresh();
+      if (status?.available && status.signInCheckable) {
+        await prerequisitesStore.checkSignIn(adapterId);
+      } else {
+        const failed = await prerequisitesStore.refresh();
+        if (failed) message = `Couldn't check: ${failed.replace(/[.\s]*$/, '')}. Try again.`;
+      }
       const now = store.prerequisites?.agents[adapterId];
-      if (now && !now.available && now.installCommand) error = `${cli?.cliName ?? displayName} still isn't installed.`;
-      else if (now?.authenticated === false) error = 'Still not signed in.';
+      if (message || !now) {
+        // The check didn't run: say so rather than repeat the old answer.
+      } else if (!now.available && now.installCommand) {
+        message = `${cli?.cliName ?? displayName} still isn't installed.`;
+      } else if (hasSignIn(now) && signInKind(now) === 'signed-out') {
+        message = 'Still not signed in.';
+      }
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      message = e instanceof Error ? e.message : String(e);
     }
+    if (message) failure = { message, kind };
   }
 </script>
 

@@ -351,8 +351,10 @@ const DEMO_SIGN_INS: Record<string, unknown> = {
   unchecked: { available: true, authenticated: true, authUnchecked: true, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
   'not-installed': { available: false, authenticated: false, installCommand: 'irm https://claude.ai/install.ps1 | iex', cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
 };
-const DEMO_CLAUDE_SIGN_IN = DEMO_SIGN_INS[new URLSearchParams(location.search).get('signin') ?? '']
-  ?? { available: true, authenticated: true, authMethod: 'claude.ai', email: 'demo@example.com' };
+const DEMO_SIGN_IN_PICKED = new URLSearchParams(location.search).get('signin') ?? '';
+const DEMO_CLAUDE_SIGN_IN = Object.hasOwn(DEMO_SIGN_INS, DEMO_SIGN_IN_PICKED)
+  ? DEMO_SIGN_INS[DEMO_SIGN_IN_PICKED]
+  : { available: true, authenticated: true, authMethod: 'claude.ai', email: 'demo@example.com' };
 
 let demoUpdateStatus: unknown = DEMO_UPDATES[new URLSearchParams(location.search).get('update') ?? ''] ?? null;
 const updateListeners = new Set<(status: unknown) => void>();

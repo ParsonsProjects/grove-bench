@@ -6,10 +6,19 @@ import type { AgentPrerequisiteStatus } from '../../shared/types.js';
 export type SignInKind = 'not-installed' | 'key-refused' | 'key' | 'unchecked' | 'signed-in' | 'signed-out';
 
 /** Whether the agent has a sign-in to show at all: a key it takes, a CLI
- *  sign-in or an install command. Agents with none get no Sign-in row. */
-export function hasSignIn(status: AgentPrerequisiteStatus | undefined): status is AgentPrerequisiteStatus {
+ *  sign-in or an install command. Agents with none get no Sign-in row.
+ *  Narrows only when true: false can still be a status, with none of them. */
+export function hasSignIn(status: AgentPrerequisiteStatus | undefined): status is AgentPrerequisiteStatus & SignInParts {
   return !!status && !!(status.apiKey || status.cliSignIn || status.installCommand);
 }
+
+/** One of these is set on a status hasSignIn accepts. A predicate's type
+ *  narrows the false branch to what it excludes, so it names a type a status
+ *  without them isn't, rather than the status type itself. */
+type SignInParts =
+  | { apiKey: NonNullable<AgentPrerequisiteStatus['apiKey']> }
+  | { cliSignIn: NonNullable<AgentPrerequisiteStatus['cliSignIn']> }
+  | { installCommand: string };
 
 export function signInKind(status: AgentPrerequisiteStatus): SignInKind {
   // An agent that runs its own installed program can't start without it,

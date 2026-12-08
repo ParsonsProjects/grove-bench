@@ -709,6 +709,54 @@ describe('SettingsPanel Claude sign-in', () => {
     expect(mockGroveBench.checkPrerequisites).toHaveBeenCalledTimes(2);
   });
 
+  it('drops a failed check\'s message once the state moves on, and doesn\'t bring it back', async () => {
+    store.prerequisites = signedOut;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Check sign-in' }));
+    expect(await within(claudeGroup()).findByRole('alert')).toHaveTextContent('Still not signed in.');
+
+    const keySaved = { git: { available: true }, agents: { 'claude-code': { ...signedOut.agents['claude-code'], apiKey: { ...apiKey, saved: true } } } };
+    mockGroveBench.setApiKey.mockResolvedValueOnce(keySaved);
+    await fireEvent.input(within(claudeGroup()).getByLabelText('Or use your Anthropic API key'), { target: { value: 'sk-test' } });
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Save key' }));
+    await waitFor(() => expect(within(claudeGroup()).getByTestId('sign-in-state')).toHaveTextContent('Using the saved API key.'));
+    expect(within(claudeGroup()).queryByRole('alert')).not.toBeInTheDocument();
+
+    mockGroveBench.clearApiKey.mockResolvedValueOnce(signedOut);
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Remove saved key' }));
+    await waitFor(() => expect(within(claudeGroup()).getByTestId('sign-in-state')).toHaveTextContent('Not signed in.'));
+    expect(within(claudeGroup()).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('says when the check itself failed, not that the agent is still signed out', async () => {
+    store.prerequisites = signedOut;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await waitFor(() => expect(mockGroveBench.checkPrerequisites).toHaveBeenCalled());
+
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockGroveBench.checkPrerequisites.mockRejectedValueOnce(new Error('The process host stopped.'));
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Check sign-in' }));
+    expect(await within(claudeGroup()).findByRole('alert')).toHaveTextContent("Couldn't check: The process host stopped. Try again.");
+    consoleError.mockRestore();
+  });
+
+  it('opens the folded ways in when search goes to the key while signed in', async () => {
+    store.prerequisites = signedIn;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    const field = within(claudeGroup()).getByLabelText('Or use your Anthropic API key');
+    expect(field).not.toBeVisible();
+
+    await fireEvent.input(screen.getByRole('searchbox', { name: 'Search settings' }), { target: { value: 'api key' } });
+    await fireEvent.click(await screen.findByRole('button', { name: /^Sign-in/ }));
+
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(field).toBeVisible();
+  });
+
   it('shows a saved key in place of the CLI sign-in', async () => {
     store.prerequisites = { git: { available: true }, agents: { 'claude-code': { ...signedOut.agents['claude-code'], apiKey: { ...apiKey, saved: true } } } };
     await openAgentSection();

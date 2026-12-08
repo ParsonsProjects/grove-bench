@@ -134,17 +134,25 @@
     }
   }
 
-  function reveal(row: HTMLElement) {
-    // Unfold any folded group it sits in, or there is nothing to show.
-    for (let fold = row.closest('details'); fold; fold = fold.parentElement?.closest('details') ?? null) {
+  /** Open every fold `el` sits in, up to (not past) `within`. */
+  function unfold(el: HTMLElement, within: HTMLElement | null) {
+    for (let fold = el.closest('details'); fold && (!within || within.contains(fold)); fold = fold.parentElement?.closest('details') ?? null) {
       fold.open = true;
     }
-    row.scrollIntoView?.({ block: 'center' });
+  }
+
+  function reveal(row: HTMLElement) {
+    // Unfold any folded group it sits in, or there is nothing to show.
+    unfold(row, null);
     // The control the row's label names, else its first one: a row can have
     // buttons on its label's line (the system prompt's Write / Preview).
     const forId = row.querySelector('label[for]')?.getAttribute('for');
     const named = forId ? document.getElementById(forId) : null;
     const control = named && row.contains(named) ? named : row.querySelector<HTMLElement>('input, textarea, button');
+    // A row can fold part of itself away too (an agent's Sign-in, once signed
+    // in), and a control in a closed fold can't take focus.
+    if (control) unfold(control, row);
+    row.scrollIntoView?.({ block: 'center' });
     control?.focus({ preventScroll: true });
     row.animate?.(
       [{ backgroundColor: 'var(--accent)' }, { backgroundColor: 'transparent' }],
