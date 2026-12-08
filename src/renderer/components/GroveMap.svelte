@@ -60,18 +60,38 @@
   let time = $derived<MapTime>(light ? 'day' : 'night');
   let scene = $derived(SCENE[time]);
 
-  let map = $derived(layoutGroveMap(projects, time));
+  // The map fills the view's width, its rooms in as many columns as fit.
+  // Measured in whole art units, so it's laid out again only when that
+  // changes. 0 until measured (and in tests): two columns.
+  let viewport = $state<HTMLDivElement>();
+  let viewUnits = $state(0);
+  $effect(() => {
+    const el = viewport;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => { viewUnits = Math.floor(el.clientWidth / MAP_SCALE); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  let map = $derived(layoutGroveMap(projects, time, viewUnits > 0 ? viewUnits * MAP_SCALE : undefined));
 
   // The scenery only changes with the rooms: which projects, their colours
-  // and how many threads each has, not what the threads are doing.
-  let shape = $derived(time + projects.map((p) => `${p.repo}\u0000${p.color ?? ''}\u0000${p.threads.length}`).join('\u0001'));
+  // and how many threads each has, and the map's width, not what the
+  // threads are doing.
+  let shape = $derived(`${time}\u0002${map.cols}\u0002` + projects.map((p) => `${p.repo}\u0000${p.color ?? ''}\u0000${p.threads.length}`).join('\u0001'));
+
+  // Cloud shade crosses the map (cloud-drift, from 520px off the left edge
+  // to 100px off the right) at 1720px in 140s, whatever its width.
+  let cloudSeconds = $derived(Math.round(((map.width + 620) * 140) / 1720));
 
   let canvas = $state<HTMLCanvasElement>();
   $effect(() => {
     void shape;
     const el = canvas;
     if (!el) return;
-    const scenery = untrack(() => map.scenery);
+    const { scenery, cols, rows } = untrack(() => map);
     let ctx: CanvasRenderingContext2D | null = null;
     try {
       ctx = el.getContext('2d');
@@ -79,6 +99,11 @@
       // No canvas (tests): the people and their tags still show.
     }
     if (!ctx) return;
+    // Sized here, not in the markup: resizing a canvas clears it, and the
+    // markup can catch up after this has drawn (when the width was measured
+    // in the same update), leaving it blank.
+    if (el.width !== cols) el.width = cols;
+    if (el.height !== rows) el.height = rows;
     ctx.clearRect(0, 0, el.width, el.height);
     for (const p of scenery) {
       ctx.fillStyle = p.fill;
@@ -100,7 +125,6 @@
 
   // Drag to look around. The click that ends a drag opens nobody; the next
   // one does, from the keyboard too.
-  let viewport = $state<HTMLDivElement>();
   let drag: { x: number; y: number; left: number; top: number; moved: boolean } | null = null;
   let dragged = false;
 
@@ -171,7 +195,7 @@
   >
     <div
       class="relative mx-auto overflow-hidden select-none"
-      style="width: {map.width}px; height: {map.height}px"
+      style="width: {map.width}px; height: {map.height}px; --map-width: {map.width}px"
       role="group"
       aria-label="Threads by project"
       data-grove-map
@@ -180,8 +204,6 @@
       <canvas
         bind:this={canvas}
         class="map-scenery absolute inset-0"
-        width={map.cols}
-        height={map.rows}
         style="width: {map.width}px; height: {map.height}px"
         aria-hidden="true"
       ></canvas>
@@ -259,7 +281,12 @@
       {/each}
       {#if time === 'day'}
         {#each [40, 380, 640] as top, i (i)}
-          <span class="cloud absolute pointer-events-none" style="left: 0; top: {top}px; animation-delay: {-20 - i * 50}s" aria-hidden="true" data-cloud></span>
+          <span
+            class="cloud absolute pointer-events-none"
+            style="left: 0; top: {top}px; animation-duration: {cloudSeconds}s; animation-delay: {-Math.round(cloudSeconds * (20 + i * 50) / 140)}s"
+            aria-hidden="true"
+            data-cloud
+          ></span>
         {/each}
       {/if}
       <span class="vignette absolute inset-0 pointer-events-none" aria-hidden="true"></span>
@@ -330,9 +357,10 @@
     background: radial-gradient(closest-side, var(--cloud), var(--cloud-far) 60%, transparent 100%);
     animation: cloud-drift 140s linear infinite;
   }
+  /* From just off the left edge to just off the right, whatever the width. */
   @keyframes cloud-drift {
     from { transform: translateX(-520px); }
-    to { transform: translateX(1200px); }
+    to { transform: translateX(calc(var(--map-width) + 100px)); }
   }
   .vignette {
     box-shadow: inset 0 0 180px 30px var(--dusk);

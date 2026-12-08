@@ -88,6 +88,25 @@ describe('GroveMap', () => {
     vi.unstubAllGlobals();
   });
 
+  it('fills the width of the view, its rooms side by side when they fit', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(2000);
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    seed();
+    render(GroveMap);
+    await tick();
+    const map = document.querySelector<HTMLElement>('[data-grove-map]')!;
+    // Whole art units (6px) of the 2000px view.
+    expect(map.style.width).toBe('1998px');
+    const app = screen.getByRole('region', { name: 'app' });
+    const site = screen.getByRole('region', { name: 'site' });
+    expect(app.style.top).toBe(site.style.top);
+    expect(parseInt(site.style.left)).toBeGreaterThan(parseInt(app.style.left));
+    vi.unstubAllGlobals();
+  });
+
   it('opens a thread when you click its person', async () => {
     seed();
     store.needsAttention = { c: true };

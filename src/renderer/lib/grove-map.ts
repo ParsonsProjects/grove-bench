@@ -3,8 +3,9 @@
  * no thread is open. Each project is a log cabin room; each of its open
  * threads is a person at a desk. Desks are pushed together in fours: the
  * back row faces you, the front row faces away, its screens lit in the
- * thread's status colour. Rooms stack in two columns, joined by paths, with
- * a garden below and trees in the space between.
+ * thread's status colour. Rooms stack in as many columns as the view has
+ * room for, joined by paths, with a garden below and trees in the space
+ * between; the grass runs to the view's edges.
  *
  * Everything here is plain data on a 6px grid ("art units"), so the layout
  * can be tested without a DOM. GroveMap.svelte draws the scenery on a canvas
@@ -19,8 +20,6 @@ import {
 /** Screen pixels per art unit. */
 export const MAP_SCALE = 6;
 
-/** The map's width, in art units. */
-const MAP_W = 176;
 /** A room's width, its back wall's height, and the desks' left edge. */
 const ROOM_W = 76;
 const WALL_H = 16;
@@ -31,17 +30,23 @@ const SEAT_W = 22;
  *  desks to the next, room for the banners in between. */
 const FIRST_ROW = 25;
 const CLUSTER_STRIDE = 37;
-/** The two columns of rooms, the path between them, and the gap between
- *  rooms in a column (a path runs through it). */
-const COLUMN_X = [6, 94] as const;
-const GUTTER_X = 84;
+/** A column of rooms: the room 6 units in, then the path its rooms turn to
+ *  2 units past the room, then the gap to the next column. */
+const COLUMN_W = 88;
+const COLUMN_PAD = 6;
+const GUTTER_GAP = 2;
 const PATH_W = 4;
+/** The gap between rooms in a column (a path runs through it). */
 const FIRST_ROOM_Y = 12;
 const ROOM_GAP = 16;
 /** The door: a gap in the front step, centred. */
 const DOOR_X = 34;
 const DOOR_W = 8;
+/** The garden as drawn for two columns of rooms; a wider map adds more of
+ *  it either side, a step at a time. */
+const GARDEN_W = 176;
 const GARDEN_H = 44;
+const GARDEN_STEP = 44;
 /** The back row's people show down to their laptop: the desk hides the rest. */
 const BACK_ROW_ROWS = 7;
 
@@ -181,8 +186,17 @@ function draw(out: Pixel[], a: Art, x: number, y: number): void {
 
 const size = (a: Art): { w: number; h: number } => ({ w: a.rows[0].length, h: a.rows.length });
 
-/** `time` follows the theme: night in the dark one, day in the light one. */
-export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'): GroveMapLayout {
+/** How many columns of rooms fit `viewWidth` screen pixels: as many as
+ *  fit, at least one, and no more than there are rooms. */
+function mapColumns(rooms: number, viewWidth: number): number {
+  return Math.max(1, Math.min(rooms, Math.floor(viewWidth / (COLUMN_W * MAP_SCALE))));
+}
+
+/** `time` follows the theme: night in the dark one, day in the light one.
+ *  `viewWidth`, in screen pixels: the width to fill, with the rooms in as
+ *  many columns as fit and centred, the grass running out to the edges.
+ *  When one column is wider than that, the map is one column wide. */
+export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night', viewWidth = GARDEN_W * MAP_SCALE): GroveMapLayout {
   const M = MAP_SCALE;
   // The same places by day and by night, in their own colours; only the
   // night has lamp light.
@@ -192,12 +206,24 @@ export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'):
   const lit = time === 'night';
   const shown = projects.filter((p) => p.threads.length > 0);
 
-  // Rooms, into the shorter column.
-  const columnY = [FIRST_ROOM_Y, FIRST_ROOM_Y];
+  const columns = mapColumns(shown.length, viewWidth);
+  /** The map's width, in art units. */
+  const mapW = Math.max(columns * COLUMN_W, Math.floor(viewWidth / M));
+  const firstColumn = Math.floor((mapW - columns * COLUMN_W) / 2);
+  const columnX = (c: number) => firstColumn + c * COLUMN_W + COLUMN_PAD;
+  /** The path down the right of column `c`. */
+  const gutterX = (c: number) => columnX(c) + ROOM_W + GUTTER_GAP;
+  /** The one a column's rooms turn to: columns in pairs share the path
+   *  between them; a column left over uses the one on its left, or on its
+   *  right when it's the only one. */
+  const gutterOf = (c: number) => (c % 2 === 1 || (c + 1 === columns && c > 0) ? c - 1 : c);
+
+  // Rooms, into the shortest column (the leftmost of those as short).
+  const columnY: number[] = Array.from({ length: columns }, () => FIRST_ROOM_Y);
   const placed = shown.map((p, index) => {
-    const column = columnY[0] <= columnY[1] ? 0 : 1;
+    const column = columnY.indexOf(Math.min(...columnY));
     const h = roomHeight(p.threads.length);
-    const room = { project: p, index, column, x: COLUMN_X[column], y: columnY[column], w: ROOM_W, h };
+    const room = { project: p, index, column, x: columnX(column), y: columnY[column], w: ROOM_W, h };
     columnY[column] += h + ROOM_GAP;
     return room;
   });
@@ -209,9 +235,9 @@ export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'):
   // A path along the bottom. The lowest room in each column walks straight
   // down to it; a room with another under it turns along the gap between
   // them to a path between the columns.
-  const paths: Rect[] = [{ x: 0, y: mainPathY, w: MAP_W, h: PATH_W }];
-  const lastInColumn = new Set([0, 1].map((c) => placed.filter((r) => r.column === c).pop()));
-  let gutterTop = Infinity;
+  const paths: Rect[] = [{ x: 0, y: mainPathY, w: mapW, h: PATH_W }];
+  const lastInColumn = new Set(Array.from({ length: columns }, (_, c) => placed.filter((r) => r.column === c).pop()));
+  const gutterTop = new Map<number, number>();
   for (const r of placed) {
     const bottom = r.y + r.h;
     const doorMid = r.x + DOOR_X + DOOR_W / 2;
@@ -220,34 +246,40 @@ export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'):
       continue;
     }
     paths.push({ x: doorMid - PATH_W / 2, y: bottom, w: PATH_W, h: 6 });
-    paths.push(r.column === 0
-      ? { x: doorMid - PATH_W / 2, y: bottom + 5, w: GUTTER_X + PATH_W - (doorMid - PATH_W / 2), h: PATH_W }
-      : { x: GUTTER_X, y: bottom + 5, w: doorMid + PATH_W / 2 - GUTTER_X, h: PATH_W });
-    gutterTop = Math.min(gutterTop, bottom + 5);
+    const gutter = gutterOf(r.column);
+    const gx = gutterX(gutter);
+    paths.push(gx > doorMid
+      ? { x: doorMid - PATH_W / 2, y: bottom + 5, w: gx + PATH_W - (doorMid - PATH_W / 2), h: PATH_W }
+      : { x: gx, y: bottom + 5, w: doorMid + PATH_W / 2 - gx, h: PATH_W });
+    gutterTop.set(gutter, Math.min(gutterTop.get(gutter) ?? Infinity, bottom + 5));
   }
-  if (gutterTop < mainPathY) paths.push({ x: GUTTER_X, y: gutterTop, w: PATH_W, h: mainPathY - gutterTop });
+  for (const [gutter, top] of gutterTop) {
+    if (top < mainPathY) paths.push({ x: gutterX(gutter), y: top, w: PATH_W, h: mainPathY - top });
+  }
 
   // What the scenery mustn't cover: rooms (with their shadow) and paths.
   const taken: Rect[] = [
     ...placed.map((r) => grow({ x: r.x, y: r.y, w: r.w, h: r.h + 2 }, 2)),
     ...paths.map((p) => grow(p, 1)),
-    { x: 0, y: mainPathY - 1, w: MAP_W, h: rowsTotal - mainPathY + 1 },
+    { x: 0, y: mainPathY - 1, w: mapW, h: rowsTotal - mainPathY + 1 },
   ];
-  const isFree = (r: Rect) => r.x >= 0 && r.x + r.w <= MAP_W && r.y >= 0 && !taken.some((t) => overlaps(r, t));
+  const isFree = (r: Rect) => r.x >= 0 && r.x + r.w <= mapW && r.y >= 0 && !taken.some((t) => overlaps(r, t));
 
-  const ground: Pixel[] = [{ x: 0, y: 0, w: MAP_W, h: rowsTotal, fill: groundColours.grass }];
+  const ground: Pixel[] = [{ x: 0, y: 0, w: mapW, h: rowsTotal, fill: groundColours.grass }];
   const rand = seeded(7);
-  for (let i = 0; i < Math.round(rowsTotal / 3.5); i++) {
-    ground.push({ x: Math.floor(rand() * MAP_W), y: Math.floor(rand() * rowsTotal), w: 2 + Math.floor(rand() * 5), h: 1 + Math.floor(rand() * 3), fill: groundColours.patch });
+  // As thick on a wide map as a narrow one.
+  const spread = mapW / GARDEN_W;
+  for (let i = 0; i < Math.round((rowsTotal / 3.5) * spread); i++) {
+    ground.push({ x: Math.floor(rand() * mapW), y: Math.floor(rand() * rowsTotal), w: 2 + Math.floor(rand() * 5), h: 1 + Math.floor(rand() * 3), fill: groundColours.patch });
   }
-  for (let i = 0; i < rowsTotal; i++) {
-    const x = Math.floor(rand() * (MAP_W - 3));
+  for (let i = 0; i < Math.round(rowsTotal * spread); i++) {
+    const x = Math.floor(rand() * (mapW - 3));
     const y = Math.floor(rand() * (rowsTotal - 2));
     const fill = rand() < 0.5 ? groundColours.tuftDark : groundColours.tuftLight;
     ground.push({ x, y, w: 1, h: 1, fill }, { x: x + 2, y, w: 1, h: 1, fill }, { x: x + 1, y: y + 1, w: 1, h: 1, fill });
   }
-  for (let i = 0; i < Math.round(rowsTotal / 6); i++) {
-    ground.push({ x: Math.floor(rand() * MAP_W), y: Math.floor(rand() * rowsTotal), w: 1, h: 1, fill: BLOOMS[i % BLOOMS.length] });
+  for (let i = 0; i < Math.round((rowsTotal / 6) * spread); i++) {
+    ground.push({ x: Math.floor(rand() * mapW), y: Math.floor(rand() * rowsTotal), w: 1, h: 1, fill: BLOOMS[i % BLOOMS.length] });
   }
   for (const p of paths) {
     ground.push({ ...p, fill: groundColours.path }, { x: p.x, y: p.y, w: p.w, h: 1, fill: groundColours.pathEdge });
@@ -266,24 +298,27 @@ export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'):
   };
 
   // The treeline along the top.
-  for (let x = 0, i = 0; x < MAP_W - 6; x += 12, i++) {
+  for (let x = 0, i = 0; x < mapW - 6; x += 12, i++) {
     const a = i % 3 === 1 ? ROUND_TREE : PINE;
     stand(a, x - (a === ROUND_TREE ? 1 : 0), -9 + Math.floor(hash2(x, 1) * 5));
   }
 
-  // Lamps by the path between the columns, where there's room.
-  for (let y = FIRST_ROOM_Y + 18; y + 16 < mainPathY; y += 44) {
-    const spot = { x: GUTTER_X + PATH_W + 1, y, w: 5, h: 16 };
-    if (isFree(spot)) {
-      lamp(spot.x, spot.y);
-      taken.push(spot);
+  // Lamps by the paths between the columns (or beside the one column),
+  // where there's room.
+  for (let gutter = 0; gutter < Math.max(1, columns - 1); gutter++) {
+    for (let y = FIRST_ROOM_Y + 18; y + 16 < mainPathY; y += 44) {
+      const spot = { x: gutterX(gutter) + PATH_W + 1, y, w: 5, h: 16 };
+      if (isFree(spot)) {
+        lamp(spot.x, spot.y);
+        taken.push(spot);
+      }
     }
   }
 
   // The space between: a big tree where a 20-unit square is free, else a
   // smaller thing, chosen by place so it stays put.
   for (let y = 2; y + 20 <= mainPathY - 1; y += 10) {
-    for (let x = 0; x + 20 <= MAP_W; x += 10) {
+    for (let x = 0; x + 20 <= mapW; x += 10) {
       const cell = { x, y, w: 20, h: 20 };
       if (!isFree(cell) || hash2(x, y) > 0.55) continue;
       const a = hash2(y, x) < 0.5 ? ROUND_TREE : PINE;
@@ -295,7 +330,7 @@ export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'):
   }
   const small = [SMALL_TREE, BUSH, BUSH, ROCK, MUSHROOM];
   for (let y = 2; y + 10 <= mainPathY - 1; y += 10) {
-    for (let x = 0; x + 10 <= MAP_W; x += 10) {
+    for (let x = 0; x + 10 <= mapW; x += 10) {
       const cell = { x, y, w: 10, h: 10 };
       const roll = hash2(x + 101, y);
       if (!isFree(cell) || roll > 0.7) continue;
@@ -307,31 +342,64 @@ export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'):
     }
   }
 
-  // The garden, below the path along the bottom.
+  // The garden, below the path along the bottom: drawn for two columns,
+  // centred. A narrower map shows the middle of it; a wider one gets more
+  // either side, out to the edges. Trees and fences may run off an edge;
+  // the rest is left out unless it's all on the map.
   const g = gardenY;
+  const gx = Math.floor((mapW - GARDEN_W) / 2);
+  const onMap = (x: number, w: number) => x >= 0 && x + w <= mapW;
+  const touchesMap = (x: number, w: number) => x + w > 0 && x < mapW;
+  const put = (a: Art, x: number, y: number) => {
+    if (onMap(x, size(a).w)) stand(a, x, y);
+  };
+  const edge = (a: Art, x: number, y: number) => {
+    if (touchesMap(x, size(a).w)) stand(a, x, y);
+  };
+  const gardenLamp = (x: number) => {
+    if (onMap(x, size(LAMP_POST).w)) lamp(x, g + 2);
+  };
   const garden: Pixel[] = [];
-  for (const bed of [{ x: 66, y: g + 8 }, { x: 66, y: g + 16 }, { x: 96, y: g + 8 }, { x: 96, y: g + 16 }]) {
+  for (const bed of [{ x: gx + 66, y: g + 8 }, { x: gx + 66, y: g + 16 }, { x: gx + 96, y: g + 8 }, { x: gx + 96, y: g + 16 }]) {
+    if (!onMap(bed.x, 14)) continue;
     garden.push({ x: bed.x, y: bed.y, w: 14, h: 5, fill: groundColours.bedEdge }, { x: bed.x + 1, y: bed.y + 1, w: 12, h: 3, fill: groundColours.bed });
     for (let i = 0; i < 6; i++) {
       garden.push({ x: bed.x + 2 + i * 2, y: bed.y + 1, w: 1, h: 1, fill: BLOOMS[(i + bed.y) % BLOOMS.length] }, { x: bed.x + 2 + i * 2, y: bed.y + 2, w: 1, h: 1, fill: groundColours.tuftLight });
     }
   }
-  draw(garden, POND, 8, g + 10);
-  stand(fence(38), 1, g);
-  stand(fence(36), 48, g);
-  stand(fence(36), 92, g);
-  stand(fence(38), 137, g);
-  stand(BENCH, 30, g + 18);
-  stand(BENCH, 50, g + 18);
-  stand(BENCH, 118, g + 18);
-  stand(BENCH, 140, g + 18);
-  stand(SIGNPOST, 160, g + 8);
-  for (const [a, x, y] of [[ROCK, 32, g + 12], [ROCK, 4, g + 8], [ROCK, 84, g + 14], [MUSHROOM, 26, g + 28], [MUSHROOM, 61, g + 26], [MUSHROOM, 128, g + 30]] as const) stand(a, x, y);
+  if (onMap(gx + 8, size(POND).w)) draw(garden, POND, gx + 8, g + 10);
+  edge(fence(38), gx + 1, g);
+  edge(fence(36), gx + 48, g);
+  edge(fence(36), gx + 92, g);
+  edge(fence(38), gx + 137, g);
+  for (const x of [30, 50, 118, 140]) put(BENCH, gx + x, g + 18);
+  put(SIGNPOST, gx + 160, g + 8);
+  for (const [a, x, y] of [[ROCK, 32, g + 12], [ROCK, 4, g + 8], [ROCK, 84, g + 14], [MUSHROOM, 26, g + 28], [MUSHROOM, 61, g + 26], [MUSHROOM, 128, g + 30]] as const) put(a, gx + x, y);
   for (const [a, x] of [[ROUND_TREE, 0], [PINE, 22], [ROUND_TREE, 44], [PINE, 70], [ROUND_TREE, 98], [PINE, 124], [ROUND_TREE, 146], [PINE, 164]] as const) {
-    stand(a, x, g + 27 + Math.floor(hash2(x, g) * 3));
+    edge(a, gx + x, g + 27 + Math.floor(hash2(x, g) * 3));
   }
-  lamp(44, g + 2);
-  lamp(133, g + 2);
+  gardenLamp(gx + 44);
+  gardenLamp(gx + 133);
+  // More of it either side, a stretch at a time: a fence with a gate
+  // between stretches, two trees, and now and then a bench, a rock or a
+  // small tree, chosen by place so it stays put.
+  for (let n = 0; gx - n * GARDEN_STEP > 0 || gx + GARDEN_W + n * GARDEN_STEP < mapW; n++) {
+    for (const x of [gx - (n + 1) * GARDEN_STEP, gx + GARDEN_W + n * GARDEN_STEP]) {
+      if (!touchesMap(x, GARDEN_STEP)) continue;
+      // Positive, for the hash.
+      const at = x - gx + 4096;
+      edge(fence(36), x + 4, g);
+      edge(hash2(at, 1) < 0.5 ? ROUND_TREE : PINE, x + 2, g + 27 + Math.floor(hash2(at, g) * 3));
+      edge(hash2(at, 2) < 0.5 ? ROUND_TREE : PINE, x + 24, g + 27 + Math.floor(hash2(at + 24, g) * 3));
+      const roll = hash2(at, 3);
+      if (roll < 0.35) put(BENCH, x + 16, g + 18);
+      else if (roll < 0.6) {
+        put(ROCK, x + 10, g + 12);
+        put(MUSHROOM, x + 32, g + 26);
+      } else if (roll < 0.8) put(SMALL_TREE, x + 18, g + 10);
+      if (n % 2 === 1) gardenLamp(x < gx ? x + GARDEN_STEP - 2 : x - 2);
+    }
+  }
 
   standing.sort((a, b) => (a.y + a.art.rows.length) - (b.y + b.art.rows.length));
   const trees: Pixel[] = [];
@@ -441,8 +509,9 @@ export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'):
   // Fireflies over the open grass.
   const fly = seeded(23);
   const flies: MapFly[] = [];
-  for (let tries = 0; flies.length < 18 && tries < 400; tries++) {
-    const x = Math.floor(fly() * MAP_W);
+  const flyCount = Math.round(18 * spread);
+  for (let tries = 0; flies.length < flyCount && tries < flyCount * 22; tries++) {
+    const x = Math.floor(fly() * mapW);
     const y = Math.floor(fly() * rowsTotal);
     if (!placed.some((r) => overlaps({ x, y, w: 1, h: 1 }, { x: r.x, y: r.y, w: r.w, h: r.h }))) {
       flies.push({ x: x * M, y: y * M, delay: Math.round(fly() * 300) / 100 });
@@ -450,9 +519,9 @@ export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night'):
   }
 
   return {
-    cols: MAP_W,
+    cols: mapW,
     rows: rowsTotal,
-    width: MAP_W * M,
+    width: mapW * M,
     height: rowsTotal * M,
     rooms: roomsOut,
     seats,

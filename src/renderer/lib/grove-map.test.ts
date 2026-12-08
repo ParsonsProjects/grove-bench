@@ -77,6 +77,60 @@ describe('layoutGroveMap', () => {
     expect(d.x).toBe(b.x);
   });
 
+  describe('across the width of the view', () => {
+    const columnsOf = (map: ReturnType<typeof layoutGroveMap>) => new Set(map.rooms.map((r) => r.x)).size;
+    const six = ['/a', '/b', '/c', '/d', '/e', '/f'].map((repo, i) => project(repo, 1 + (i % 3)));
+    // A column is 88 art units: the room, the path beside it and the gaps.
+    const column = 88 * MAP_SCALE;
+
+    it('puts the rooms in as many columns as fit, and fills the width', () => {
+      for (const [view, columns] of [[column * 2, 2], [column * 3 + 40, 3], [column * 5, 5]] as const) {
+        const map = layoutGroveMap(six, 'night', view);
+        expect(columnsOf(map), `${view}px`).toBe(columns);
+        expect(map.width, `${view}px`).toBe(Math.floor(view / MAP_SCALE) * MAP_SCALE);
+      }
+    });
+
+    it('keeps to one column in a narrow view, scrolling sideways only when even that is too wide', () => {
+      const narrow = layoutGroveMap(six, 'night', column * 2 - 1);
+      expect(columnsOf(narrow)).toBe(1);
+      expect(narrow.width).toBe(Math.floor((column * 2 - 1) / MAP_SCALE) * MAP_SCALE);
+      const tiny = layoutGroveMap(six, 'night', 300);
+      expect(columnsOf(tiny)).toBe(1);
+      expect(tiny.width).toBe(column);
+    });
+
+    it('uses no more columns than there are rooms, centred, with grass either side', () => {
+      const map = layoutGroveMap([project('/a', 2), project('/b', 3)], 'night', 2400);
+      expect(map.width).toBe(2400);
+      expect(columnsOf(map)).toBe(2);
+      const left = Math.min(...map.rooms.map((r) => r.x));
+      const right = Math.max(...map.rooms.map((r) => r.x + r.w));
+      expect(Math.abs(left - (map.width - right))).toBeLessThanOrEqual(MAP_SCALE * 12);
+    });
+
+    it('never lets rooms or seats overlap, or a room go off the map, at any width', () => {
+      const overlap = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+      for (const view of [300, 900, 1056, 1300, 1700, 2560, 3840]) {
+        const map = layoutGroveMap([...six, project('/g', 9), project('/h', 4)], 'night', view);
+        for (const [i, a] of map.rooms.entries()) {
+          expect(a.x, `${view}px ${a.repo}`).toBeGreaterThanOrEqual(0);
+          expect(a.x + a.w, `${view}px ${a.repo}`).toBeLessThanOrEqual(map.width);
+          for (const b of map.rooms.slice(i + 1)) expect(overlap(a, b), `${view}px ${a.repo} ${b.repo}`).toBe(false);
+        }
+        for (const [i, a] of map.seats.entries()) for (const b of map.seats.slice(i + 1)) expect(overlap(a, b), `${view}px ${a.id} ${b.id}`).toBe(false);
+      }
+    });
+
+    it('keeps the grass as thick, and as many fireflies to the yard, on a wide map', () => {
+      const narrow = layoutGroveMap(six, 'night', column * 2);
+      const wide = layoutGroveMap(six, 'night', column * 4);
+      expect(wide.flies.length).toBeGreaterThan(narrow.flies.length);
+      expect(wide.scenery.length).toBeGreaterThan(narrow.scenery.length);
+    });
+  });
+
   it('leaves out projects with no open threads, and copes with none at all', () => {
     expect(layoutGroveMap([project('/a', 0), project('/b', 1)]).rooms.map((r) => r.repo)).toEqual(['/b']);
     const empty = layoutGroveMap([]);
