@@ -340,6 +340,11 @@ describe('a refused sign-in mid-conversation', () => {
   it('points to the Agents settings by their plain name', () => {
     expect(CLAUDE_AUTH_ERROR_MESSAGE).toContain('Settings → Agents');
   });
+
+  it('signs in with `claude auth login`, which also switches account (plain `claude` asks only on first launch)', () => {
+    expect(new ClaudeCodeAdapter().cliSignIn.command).toBe('claude auth login');
+    expect(CLAUDE_AUTH_ERROR_MESSAGE).toContain('run "claude auth login"');
+  });
 });
 
 describe('ClaudeCodeAdapter for another Claude account', () => {
@@ -358,7 +363,7 @@ describe('ClaudeCodeAdapter for another Claude account', () => {
   it("signs in with Claude Code's own command, pointed at the account's folder", () => {
     expect(adapter.cliSignIn.command).toBe("$env:CLAUDE_CONFIG_DIR = '/home/me/.claude-work'; claude auth login; Remove-Item Env:CLAUDE_CONFIG_DIR");
     expect(adapter.authErrorMessage).toContain('Work');
-    expect(adapter.authErrorMessage).not.toContain('run "claude"');
+    expect(adapter.authErrorMessage).not.toContain('run "claude');
   });
 
   it('reads the sign-in in its folder and ignores credentials in Grove\'s environment', async () => {

@@ -1211,26 +1211,39 @@ export function registerHandlers() {
   // result is cached, pass or fail: the renderer shows it at the next launch
   // while a fresh check runs, and nothing blocks on it.
   ipcMain.handle(IPC.PREREQUISITES_CHECK, async (): Promise<PrerequisiteStatus> => {
-    const core = await checkCorePrerequisites();
-    const status: PrerequisiteStatus = { ...core, gh: loadPrerequisiteCache()?.status.gh };
+    return savedCoreStatus(await checkCorePrerequisites());
+  });
+
+  /** A core check, cached and ready to send. Each agent's key state is read
+   *  again here, in the same tick as the save and the reply: the check takes
+   *  seconds, and a key saved or removed meanwhile (whose own reply goes out
+   *  first) mustn't be undone by the check's older reading. */
+  function savedCoreStatus(core: PrerequisiteStatus): PrerequisiteStatus {
+    const agents = Object.fromEntries(Object.entries(core.agents).map(([id, agent]) => {
+      const adapter = adapterRegistry.get(id);
+      return [id, adapter?.apiKey ? { ...agent, apiKey: apiKeyState(adapter) } : agent];
+    }));
+    const status: PrerequisiteStatus = { ...core, agents, gh: loadPrerequisiteCache()?.status.gh };
     savePrerequisiteCache(status);
     return status;
-  });
+  }
 
   ipcMain.handle(IPC.PREREQUISITES_CACHED, (): PrerequisiteStatus | null => {
     return loadPrerequisiteCache()?.status ?? null;
   });
 
   // One agent's sign-in, checked for real (it starts the agent briefly),
-  // then the core check again so the answer shows everywhere.
+  // then the core check again so the answer shows everywhere. A check that
+  // couldn't tell (the agent didn't start, or timed out) changes nothing, and
+  // says why rather than leaving the old answer to look like a new one.
   ipcMain.handle(IPC.PREREQUISITES_CHECK_SIGN_IN, async (_event, adapterId: unknown): Promise<PrerequisiteStatus> => {
     const adapter = typeof adapterId === 'string' ? adapterRegistry.get(adapterId) : undefined;
     if (!adapter?.checkSignIn) throw new Error('This agent can\'t be asked whether it is signed in.');
-    await adapter.checkSignIn();
-    const core = await checkCorePrerequisites();
-    const status: PrerequisiteStatus = { ...core, gh: loadPrerequisiteCache()?.status.gh };
-    savePrerequisiteCache(status);
-    return status;
+    const check = await adapter.checkSignIn();
+    if (check.signedIn === null) {
+      throw new Error(`Couldn't check the sign-in: ${check.message?.replace(/[.\s]*$/, '') || `${adapter.displayName} didn't answer`}. Try again.`);
+    }
+    return savedCoreStatus(await checkCorePrerequisites());
   });
 
   ipcMain.handle(IPC.PREREQUISITES_GH, async () => {

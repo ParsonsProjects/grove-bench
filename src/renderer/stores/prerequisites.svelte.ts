@@ -14,10 +14,22 @@ function errorMessage(err: unknown): string {
  * which the sidebar and status bar already read.
  */
 class PrerequisitesStore {
-  /** A git + agent check is running. */
-  checking = $state(false);
+  /** Checks running: a git + agent check, or one agent's sign-in check. */
+  private running = $state(0);
 
-  private inFlight: Promise<void> | null = null;
+  /** A git + agent check or a sign-in check is running. */
+  get checking(): boolean {
+    return this.running > 0;
+  }
+
+  private inFlight: Promise<string | null> | null = null;
+
+  /** Numbers each request when it starts, and each change (a key saved or
+   *  removed, a sign-in checked) when its answer lands. A check that started
+   *  before the latest change landed may have read the state from before it,
+   *  so its answer is dropped: the change's own answer is newer. */
+  private sequence = 0;
+  private lastChange = 0;
 
   /** Show the last known result straight away, then re-check. */
   async init(): Promise<void> {
@@ -29,8 +41,9 @@ class PrerequisitesStore {
     this.refreshGh();
   }
 
-  /** Re-run the git + agent check. Concurrent calls share one run. */
-  refresh(): Promise<void> {
+  /** Re-run the git + agent check. Concurrent calls share one run. Resolves
+   *  with why the check couldn't run, or null when it did. */
+  refresh(): Promise<string | null> {
     this.inFlight ??= this.run().finally(() => { this.inFlight = null; });
     return this.inFlight;
   }
@@ -38,7 +51,7 @@ class PrerequisitesStore {
   /** Save an API key for one agent. Throws a user-facing message. */
   async saveApiKey(adapterId: string, key: string): Promise<void> {
     try {
-      this.apply(await window.groveBench.setApiKey(adapterId, key));
+      this.applyChange(await window.groveBench.setApiKey(adapterId, key));
     } catch (err) {
       throw new Error(errorMessage(err), { cause: err });
     }
@@ -46,34 +59,43 @@ class PrerequisitesStore {
 
   /** Start the agent briefly to find out whether it is signed in. */
   async checkSignIn(adapterId: string): Promise<void> {
-    this.checking = true;
+    this.running++;
     try {
-      this.apply(await window.groveBench.checkAgentSignIn(adapterId));
+      this.applyChange(await window.groveBench.checkAgentSignIn(adapterId));
     } catch (err) {
       throw new Error(errorMessage(err), { cause: err });
     } finally {
-      this.checking = false;
+      this.running--;
     }
   }
 
   async clearApiKey(adapterId: string): Promise<void> {
     try {
-      this.apply(await window.groveBench.clearApiKey(adapterId));
+      this.applyChange(await window.groveBench.clearApiKey(adapterId));
     } catch (err) {
       throw new Error(errorMessage(err), { cause: err });
     }
   }
 
-  private async run(): Promise<void> {
-    this.checking = true;
+  private async run(): Promise<string | null> {
+    const started = ++this.sequence;
+    this.running++;
     try {
-      this.apply(await window.groveBench.checkPrerequisites());
+      const status = await window.groveBench.checkPrerequisites();
+      if (started > this.lastChange) this.apply(status);
+      return null;
     } catch (err) {
       // Keep the last known result. Callers show a Re-check button.
       console.error('Prerequisite check failed:', err);
+      return errorMessage(err);
     } finally {
-      this.checking = false;
+      this.running--;
     }
+  }
+
+  private applyChange(status: PrerequisiteStatus): void {
+    this.lastChange = ++this.sequence;
+    this.apply(status);
   }
 
   /** The core check doesn't run gh, so keep the gh status we already have. */

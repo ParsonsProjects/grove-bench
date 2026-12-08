@@ -98,6 +98,9 @@ beforeEach(() => {
   mockGroveBench.saveSettings.mockResolvedValue(undefined);
   mockGroveBench.getModels.mockResolvedValue([{ id: 'claude-opus-5-5', label: 'Opus 5.5' }]);
   mockGroveBench.getAdapterControls.mockResolvedValue([MODE]);
+  // Settings > Agents checks again while an agent is signed out; that finds
+  // what the test put in the store, unless the test says otherwise.
+  mockGroveBench.checkPrerequisites.mockImplementation(() => Promise.resolve(store.prerequisites ?? { git: { available: true }, agents: {} }));
 });
 
 afterEach(() => {
@@ -614,6 +617,156 @@ describe('SettingsPanel alpha agents', () => {
     } finally {
       store.prerequisites = null;
     }
+  });
+});
+
+describe('SettingsPanel Claude sign-in', () => {
+  const cliSignIn = { accountLabel: 'Claude plan', accountDetail: 'Pro, Max, Team or Enterprise', cliName: 'Claude Code', command: 'claude auth login', setupUrl: 'https://example.com' };
+  const apiKey = { label: 'Anthropic API key', helpUrl: 'https://example.com', saved: false, canStore: true };
+  const signedOut = { git: { available: true }, agents: { 'claude-code': { available: true, authenticated: false, authMethod: 'none', cliSignIn, apiKey } } };
+  const signedIn = { git: { available: true }, agents: { 'claude-code': { available: true, authenticated: true, authMethod: 'claude.ai', email: 'me@example.com', cliSignIn, apiKey } } };
+
+  afterEach(() => { store.prerequisites = null; });
+
+  /** The Claude agent's group, folded or not. */
+  function claudeGroup() {
+    return screen.getByText('Claude Agent', { selector: 'h4' }).closest('section')!;
+  }
+
+  it('shows the state on the group, so it reads with the group folded', async () => {
+    store.prerequisites = signedOut;
+    settingsStore.folds.set('agent:claude-code', false);
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+
+    expect(claudeGroup().querySelector('details')).not.toHaveAttribute('open');
+    expect(within(claudeGroup()).getByTestId('sign-in-badge')).toHaveTextContent('Not signed in');
+  });
+
+  it('lays out the two ways in when signed out: the plan first, then a key', async () => {
+    store.prerequisites = signedOut;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+
+    const group = claudeGroup();
+    expect(within(group).getByTestId('sign-in-state')).toHaveTextContent('Not signed in.');
+    const plan = within(group).getByRole('region', { name: 'Sign in with Claude Code' });
+    expect(plan).toHaveTextContent('Use your Claude plan (Pro, Max, Team or Enterprise)');
+    expect(plan).toHaveTextContent('Run this in a terminal (PowerShell) and sign in when it asks. Grove Bench checks again when you come back.');
+    expect(within(plan).getByRole('group', { name: 'Sign-in command' })).toHaveTextContent('claude auth login');
+    expect(within(group).getByLabelText('Or use your Anthropic API key')).toBeVisible();
+  });
+
+  it('checks with `claude auth status` (the core check) for Claude, which has no agent-started check', async () => {
+    store.prerequisites = signedOut;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await waitFor(() => expect(mockGroveBench.checkPrerequisites).toHaveBeenCalled());
+    mockGroveBench.checkPrerequisites.mockClear();
+
+    mockGroveBench.checkPrerequisites.mockResolvedValueOnce(signedOut);
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Check sign-in' }));
+    expect(await within(claudeGroup()).findByRole('alert')).toHaveTextContent('Still not signed in.');
+
+    mockGroveBench.checkPrerequisites.mockResolvedValueOnce(signedIn);
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Check sign-in' }));
+    await waitFor(() => expect(within(claudeGroup()).getByTestId('sign-in-badge')).toHaveTextContent('Signed in'));
+    expect(within(claudeGroup()).getByTestId('sign-in-state')).toHaveTextContent('Signed in as me@example.com via claude.ai.');
+    expect(within(claudeGroup()).queryByRole('alert')).not.toBeInTheDocument();
+    expect(mockGroveBench.checkAgentSignIn).not.toHaveBeenCalled();
+  });
+
+  it('folds the ways in away once signed in, under one line for switching', async () => {
+    store.prerequisites = signedIn;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+
+    const group = claudeGroup();
+    expect(within(group).getByTestId('sign-in-badge')).toHaveTextContent('Signed in');
+    expect(within(group).getByRole('group', { name: 'Sign-in command' })).not.toBeVisible();
+    expect(within(group).getByLabelText('Or use your Anthropic API key')).not.toBeVisible();
+
+    await fireEvent.click(within(group).getByText('Switch account or use an API key'));
+    expect(within(group).getByRole('group', { name: 'Sign-in command' })).toBeVisible();
+    expect(within(group).getByRole('region', { name: 'Sign in with Claude Code' })).toHaveTextContent('To use another account, run this in a terminal (PowerShell) and sign in when it asks. Then click Check sign-in.');
+  });
+
+  it('checks again when the section opens and when the window comes back, only while signed out', async () => {
+    store.prerequisites = signedOut;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await waitFor(() => expect(mockGroveBench.checkPrerequisites).toHaveBeenCalledTimes(1));
+
+    // The shared mock is typed without its callback.
+    const [onFocus] = mockGroveBench.onWindowFocus.mock.calls.at(-1) as unknown as [() => void];
+    mockGroveBench.checkPrerequisites.mockResolvedValueOnce(signedIn);
+    onFocus();
+    await waitFor(() => expect(within(claudeGroup()).getByTestId('sign-in-badge')).toHaveTextContent('Signed in'));
+    expect(mockGroveBench.checkPrerequisites).toHaveBeenCalledTimes(2);
+
+    // Signed in now: coming back to the window checks nothing.
+    onFocus();
+    expect(mockGroveBench.checkPrerequisites).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a failed check\'s message once the state moves on, and doesn\'t bring it back', async () => {
+    store.prerequisites = signedOut;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Check sign-in' }));
+    expect(await within(claudeGroup()).findByRole('alert')).toHaveTextContent('Still not signed in.');
+
+    const keySaved = { git: { available: true }, agents: { 'claude-code': { ...signedOut.agents['claude-code'], apiKey: { ...apiKey, saved: true } } } };
+    mockGroveBench.setApiKey.mockResolvedValueOnce(keySaved);
+    await fireEvent.input(within(claudeGroup()).getByLabelText('Or use your Anthropic API key'), { target: { value: 'sk-test' } });
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Save key' }));
+    await waitFor(() => expect(within(claudeGroup()).getByTestId('sign-in-state')).toHaveTextContent('Using the saved API key.'));
+    expect(within(claudeGroup()).queryByRole('alert')).not.toBeInTheDocument();
+
+    mockGroveBench.clearApiKey.mockResolvedValueOnce(signedOut);
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Remove saved key' }));
+    await waitFor(() => expect(within(claudeGroup()).getByTestId('sign-in-state')).toHaveTextContent('Not signed in.'));
+    expect(within(claudeGroup()).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('says when the check itself failed, not that the agent is still signed out', async () => {
+    store.prerequisites = signedOut;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await waitFor(() => expect(mockGroveBench.checkPrerequisites).toHaveBeenCalled());
+
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockGroveBench.checkPrerequisites.mockRejectedValueOnce(new Error('The process host stopped.'));
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Check sign-in' }));
+    expect(await within(claudeGroup()).findByRole('alert')).toHaveTextContent("Couldn't check: The process host stopped. Try again.");
+    consoleError.mockRestore();
+  });
+
+  it('opens the folded ways in when search goes to the key while signed in', async () => {
+    store.prerequisites = signedIn;
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    const field = within(claudeGroup()).getByLabelText('Or use your Anthropic API key');
+    expect(field).not.toBeVisible();
+
+    await fireEvent.input(screen.getByRole('searchbox', { name: 'Search settings' }), { target: { value: 'api key' } });
+    await fireEvent.click(await screen.findByRole('button', { name: /^Sign-in/ }));
+
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(field).toBeVisible();
+  });
+
+  it('shows a saved key in place of the CLI sign-in', async () => {
+    store.prerequisites = { git: { available: true }, agents: { 'claude-code': { ...signedOut.agents['claude-code'], apiKey: { ...apiKey, saved: true } } } };
+    await openAgentSection();
+    await screen.findByRole('button', { name: 'Claude Agent default model' });
+
+    const group = claudeGroup();
+    expect(within(group).getByTestId('sign-in-badge')).toHaveTextContent('API key');
+    expect(within(group).getByTestId('sign-in-state')).toHaveTextContent('Using the saved API key.');
+    expect(within(group).queryByRole('group', { name: 'Sign-in command' })).not.toBeInTheDocument();
+    expect(within(group).getByLabelText('Anthropic API key')).toBeVisible();
   });
 });
 

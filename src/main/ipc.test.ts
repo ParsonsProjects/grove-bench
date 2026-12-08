@@ -2172,6 +2172,44 @@ describe('prerequisites and API keys', () => {
 
     expect(await invoke(IPC.PREREQUISITES_CHECK)).toEqual({ git: { ok: true }, agents: {}, gh: lastGh });
   });
+
+  it('PREREQUISITES_CHECK reads key state again at the end, so a key saved during the check stays saved', async () => {
+    let saveKeyNow!: () => void;
+    let keySaved = false;
+    m.prerequisites.checkCorePrerequisites.mockImplementation(async () => {
+      // The check read the key before it was saved, then took a while.
+      const read = { git: { ok: true }, agents: { claude: { available: true, apiKey: { saved: keySaved } }, other: { available: true } } };
+      await new Promise<void>((resolve) => { saveKeyNow = () => { keySaved = true; resolve(); }; });
+      return read;
+    });
+    m.adapterRegistry.get.mockImplementation((id: string) => (id === 'claude' ? claude : { id, displayName: id }));
+    m.prerequisites.apiKeyState.mockImplementation(() => ({ saved: keySaved }));
+
+    const checking = invoke(IPC.PREREQUISITES_CHECK);
+    await vi.waitFor(() => expect(saveKeyNow).toBeDefined());
+    saveKeyNow();
+    const status = await checking;
+
+    expect(status.agents.claude.apiKey).toEqual({ saved: true });
+    // An agent that takes no key keeps what the check found.
+    expect(status.agents.other).toEqual({ available: true });
+    expect(m.appState.savePrerequisiteCache).toHaveBeenCalledWith(status);
+  });
+
+  it('PREREQUISITES_CHECK_SIGN_IN says why when the check couldn\'t tell, and changes nothing', async () => {
+    const checkSignIn = vi.fn().mockResolvedValue({ signedIn: null, message: 'Gemini CLI sign-in check timed out after 30s' });
+    m.adapterRegistry.get.mockReturnValue({ id: 'gemini', displayName: 'Gemini CLI', checkSignIn });
+
+    await expect(invoke(IPC.PREREQUISITES_CHECK_SIGN_IN, 'gemini')).rejects.toThrow(
+      "Couldn't check the sign-in: Gemini CLI sign-in check timed out after 30s. Try again.",
+    );
+    expect(m.prerequisites.checkCorePrerequisites).not.toHaveBeenCalled();
+    expect(m.appState.savePrerequisiteCache).not.toHaveBeenCalled();
+
+    checkSignIn.mockResolvedValue({ signedIn: false, message: 'Authentication required' });
+    m.prerequisites.checkCorePrerequisites.mockResolvedValue({ git: { ok: true }, agents: {} });
+    await expect(invoke(IPC.PREREQUISITES_CHECK_SIGN_IN, 'gemini')).resolves.toMatchObject({ git: { ok: true } });
+  });
 });
 
 // ─── Checks on renderer input ───

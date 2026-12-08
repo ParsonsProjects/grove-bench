@@ -61,10 +61,10 @@ function runClaudeCli(file: string, args: string[], options: AgentHostRunOptions
 
 /** Shown when Claude can't sign in: a bad or revoked API key, or an expired
  *  Claude Code sign-in. */
-export const CLAUDE_AUTH_ERROR_MESSAGE = 'Claude couldn\'t sign in. Check or replace your Anthropic API key in Settings → Agents (Grovekeepers), or run "claude" in a terminal and sign in, then try again.';
+export const CLAUDE_AUTH_ERROR_MESSAGE = 'Claude couldn\'t sign in. Check or replace your Anthropic API key in Settings → Agents (Grovekeepers), or run "claude auth login" in a terminal and sign in, then try again.';
 
 /** CLAUDE_AUTH_ERROR_MESSAGE for one of the user's other accounts, which
- *  signs in with its own command rather than plain "claude". */
+ *  signs in with its own command, for its own folder. */
 export function claudeAccountAuthErrorMessage(accountName: string): string {
   return `Claude couldn't sign in to your ${accountName} account. Check or replace its Anthropic API key in Settings → Agents (Grovekeepers), or run its sign-in command from there in a terminal, then try again.`;
 }
@@ -1790,7 +1790,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       accountLabel: 'Claude plan',
       accountDetail: 'Pro, Max, Team or Enterprise',
       cliName: 'Claude Code',
-      command: account ? accountSignInCommand(account.configDir) : 'claude',
+      // `claude auth login` goes straight to the sign-in and exits. Plain
+      // `claude` asks only on first launch, then opens a session, so it can't
+      // switch account (https://code.claude.com/docs/en/authentication,
+      // https://code.claude.com/docs/en/cli-reference).
+      command: account ? accountSignInCommand(account.configDir) : 'claude auth login',
       setupUrl: 'https://code.claude.com/docs/en/setup',
     };
     this.skillDirs = account

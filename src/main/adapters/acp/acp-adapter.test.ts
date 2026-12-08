@@ -502,7 +502,13 @@ describe('AcpAdapter', () => {
   }, SPAWNS_TIMEOUT_MS);
 
   it('checks sign-in by opening a session it throws away', async () => {
+    const checked = new AcpAdapter(def());
+    // Never checked: assumed fine, and said to be unchecked.
+    expect(await checked.checkPrerequisites()).toMatchObject({ authenticated: true, authUnchecked: true });
     expect(await new AcpAdapter(def()).checkSignIn!()).toEqual({ signedIn: true });
+    // Once a check got in, that is known rather than assumed.
+    expect(await checked.checkPrerequisites()).toMatchObject({ authenticated: true });
+    expect(await checked.checkPrerequisites()).not.toHaveProperty('authUnchecked');
     expect(await new AcpAdapter(def('auth')).checkSignIn!()).toEqual({ signedIn: false, message: 'Authentication required' });
     expect(signIn.get('fake-acp')).toMatchObject({ signedIn: false });
     // An agent without Check sign-in isn't held back by an old refusal.
