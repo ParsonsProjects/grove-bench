@@ -63,6 +63,8 @@ export interface Draft {
   /** The follow-up this draft was started from (openFollowUp): the thread
    *  is noted against it once it starts. */
   followUpId?: string;
+  /** The thread whose agent starts this one (CreateSessionOpts.startedBy). */
+  startedBy?: string;
 }
 
 /** Whether a draft has a first message to send: something typed, or
@@ -89,6 +91,8 @@ export interface ThreadSetup {
   strictAgent?: boolean;
   /** Leave the refusal toast to the caller, which gets the reason back. */
   quiet?: boolean;
+  /** The thread whose agent starts this one (shared/managed-threads.ts). */
+  startedBy?: string;
 }
 
 /** What startThreadFor did: the new thread's id, or why it didn't start. */
@@ -573,6 +577,7 @@ class DraftStore {
       ...(mode ? { permissionMode: mode as CreateSessionOpts['permissionMode'] } : {}),
       // Main refuses links for a thread in the project folder.
       ...(d.start.kind !== 'folder' && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
+      ...(d.startedBy ? { startedBy: d.startedBy } : {}),
     };
     switch (d.start.kind) {
       case 'folder':
@@ -665,6 +670,7 @@ class DraftStore {
       start: (!sessionStore.isFolderProject(repo) && setup.start) || defaultStart(repo),
       text: setup.text,
       attachments: [],
+      ...(setup.startedBy ? { startedBy: setup.startedBy } : {}),
     };
     // The new row takes the screen; a refusal shouldn't leave the landing
     // screen where the asking thread was.

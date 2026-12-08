@@ -100,6 +100,10 @@ export interface CreateSessionOpts {
   /** Starting values for the agent's other controls (effort, thinking, …),
    *  keyed by control id. Values the model doesn't offer are ignored. */
   controls?: Record<string, string>;
+  /** The thread whose agent started this one (grove-threads' thread_start),
+   *  which may then message, stop, close or delete it. Main refuses a
+   *  thread that isn't open, or that another thread started. */
+  startedBy?: string;
 }
 
 /** 'sleeping': an open conversation whose agent process was shut down after
@@ -2181,6 +2185,11 @@ export interface GroveBenchAPI {
   /** The scheduler changed the schedules (a run taken or missed). */
   onSkillSchedulesChanged(callback: (schedules: SkillSchedule[]) => void): () => void;
 
+  // Threads that manage threads (shared/managed-threads.ts)
+  /** A thread's agent asks the window to change a thread; answer with threadActionDone. */
+  onThreadAction(callback: (requestId: string, action: import('./managed-threads.js').ThreadAction) => void): () => void;
+  threadActionDone(requestId: string, result: import('./managed-threads.js').ThreadActionResult): void;
+
   // App lifecycle
   onAppClosing(callback: () => void): () => void;
   onPowerResume(callback: (resumeIds: string[]) => void): () => void;
@@ -2445,6 +2454,12 @@ export interface GroveBenchSettings {
    *  (local URLs only). Applies when a conversation's agent next starts.
    *  Default true. */
   previewAgentTools: boolean;
+
+  // Threads
+  /** Give the agent the grove-threads tools: read and wait for other
+   *  threads, and start threads it then manages (shared/managed-threads.ts).
+   *  Applies when a thread's agent next starts. Default true. */
+  agentThreadTools: boolean;
 
   // Sessions
   /** Put a conversation to sleep after this many minutes idle (not focused,
@@ -3024,6 +3039,11 @@ export const IPC = {
   SKILL_SCHEDULE_DUE: 'skillSchedules:due',
   /** Main → renderer: the scheduler changed the schedules. */
   SKILL_SCHEDULES_CHANGED: 'skillSchedules:changed',
+  /** Main → renderer: a thread's agent asks to start, message, stop,
+   *  close, sleep or delete a thread (shared/managed-threads.ts). */
+  THREAD_ACTION: 'threads:action',
+  /** Renderer → main: what the window did about a THREAD_ACTION. */
+  THREAD_ACTION_DONE: 'threads:actionDone',
   /** Main → renderer: an uncaught main-process error. */
   APP_ERROR: 'app:error',
   /** Renderer → main: an uncaught renderer error, for the file log. */

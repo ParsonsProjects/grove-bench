@@ -531,6 +531,17 @@ const api: GroveBenchAPI = {
       ipcRenderer.removeListener(IPC.SKILL_SCHEDULES_CHANGED, handler);
     };
   },
+
+  // Threads that manage threads
+  onThreadAction: (callback: (requestId: string, action: import('../shared/managed-threads.js').ThreadAction) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, requestId: string, action: import('../shared/managed-threads.js').ThreadAction) => callback(requestId, action);
+    ipcRenderer.on(IPC.THREAD_ACTION, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.THREAD_ACTION, handler);
+    };
+  },
+  threadActionDone: (requestId: string, result: import('../shared/managed-threads.js').ThreadActionResult) =>
+    ipcRenderer.send(IPC.THREAD_ACTION_DONE, requestId, result),
   getSidebarWidth: () =>
     ipcRenderer.invoke(IPC.APP_STATE_GET_SIDEBAR_WIDTH) as Promise<number | null>,
   setSidebarWidth: (width: number) =>

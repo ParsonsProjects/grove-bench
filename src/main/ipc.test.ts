@@ -122,6 +122,12 @@ vi.mock('./branch-name.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./branch-name.js')>()),
   generateBranchName: vi.fn(),
 }));
+vi.mock('./managed-threads.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./managed-threads.js')>()),
+  managerOf: vi.fn(),
+  recordStartedBy: vi.fn(),
+  forgetManagedThread: vi.fn(),
+}));
 vi.mock('./session-goal.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./session-goal.js')>()),
   generateGoal: vi.fn(),
@@ -143,6 +149,7 @@ import * as prActions from './pr-actions.js';
 import { applyAttentionBadge } from './attention-badge.js';
 import { recordedAgent } from './background-tasks.js';
 import { generateCommitMessage } from './commit-message.js';
+import * as managedThreads from './managed-threads.js';
 import { registerHandlers, IDLE_LOG_MAX_CHARS } from './ipc.js';
 
 // ─── Harness ───
@@ -470,6 +477,27 @@ describe('SESSION_CREATE', () => {
     headRead('main\n');
     await expect(direct).rejects.toThrow();
     expect(m.worktreeManager.registerDirect).not.toHaveBeenCalled();
+  });
+
+  describe('started by another thread (startedBy)', () => {
+    it("records the thread that started it, once it's under way", async () => {
+      m.sessionManager.getSession.mockImplementation((id: string) => (id === 'boss1' ? { id, status: 'idle' } : undefined));
+      const { id } = await create({ startedBy: 'boss1' });
+      expect(managedThreads.recordStartedBy).toHaveBeenCalledWith(id, 'boss1');
+      await lastSetup().promise;
+    });
+
+    it("refuses one from a thread that isn't open, or was started by a thread itself", async () => {
+      await expect(create({ startedBy: 'gone1' })).rejects.toThrow("The thread starting this one isn't open.");
+      await expect(create({ startedBy: '../x' })).rejects.toThrow("isn't open");
+      m.sessionManager.getSession.mockImplementation((id: string) => ({ id, status: 'stopped' }));
+      await expect(create({ startedBy: 'boss1' })).rejects.toThrow("isn't open");
+      m.sessionManager.getSession.mockImplementation((id: string) => ({ id, status: 'running' }));
+      vi.mocked(managedThreads.managerOf).mockReturnValue('top1');
+      await expect(create({ startedBy: 'kid1' })).rejects.toThrow("can't start threads of its own");
+      expect(m.sessionManager.trackPendingSetup).not.toHaveBeenCalled();
+      expect(managedThreads.recordStartedBy).not.toHaveBeenCalled();
+    });
   });
 
   it('names the picked agent for a worktree conversation before its setup finishes', async () => {
@@ -971,6 +999,8 @@ describe('conversation lifecycle', () => {
     expect(order(m.terminalManager.killAllForSession)).toBeLessThan(order(m.sessionManager.destroySession));
     expect(order(m.sessionManager.destroySession)).toBeLessThan(order(m.worktreeManager.remove));
     expect(order(m.worktreeManager.remove)).toBeLessThan(order(m.bookmarks.removeBookmarksForSession));
+    // Which thread started it, or it started (managed-threads.ts)
+    expect(managedThreads.forgetManagedThread).toHaveBeenCalledWith('s1');
   });
 });
 

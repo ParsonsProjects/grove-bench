@@ -3,10 +3,8 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
-  import { terminalStore } from '../stores/terminal.svelte.js';
   import { bookmarkStore } from '../stores/bookmarks.svelte.js';
   import { followUpsStore } from '../stores/followUps.svelte.js';
-  import { trackEvent } from '../lib/analytics.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { addProject } from '../lib/add-project.js';
   import { backgroundAgentRunning } from '../lib/thread-working.js';
@@ -61,7 +59,7 @@
   import { prStore, type BranchShip } from '../stores/pr.svelte.js';
   import type { ShipStage } from '../lib/ship-track.js';
   import ShipIcon from './ShipIcon.svelte';
-  import { forgetConversation } from '$lib/forget-conversation.js';
+  import { closeThread, deleteThread } from '$lib/thread-lifecycle.js';
   import { sessionSpriteState } from '../lib/session-sprite-state.js';
   import AgentSprite from './AgentSprite.svelte';
   import StatusDot from './StatusDot.svelte';
@@ -617,24 +615,9 @@
     store.clearNeedsAttention(id);
   }
 
-  /** Close Conversation: stop a session non-destructively. Shuts down its agent,
-   *  background tasks and terminal (freeing any ports they held) but keeps the
-   *  worktree so it can be resumed by clicking it (auto-resume in App.svelte).
-   *  Closing it means it was dealt with, so it no longer counts as unread. */
-  async function stopSession(id: string) {
-    store.pushRecentlyClosed(id);
-    store.clearNeedsAttention(id);
-    // Back to the landing screen rather than jumping into another conversation.
-    if (store.activeSessionId === id) store.activeSessionId = null;
-    store.updateStatus(id, 'stopped');
-    store.clearDeferredResume(id);
-    terminalStore.markClosed(id);
-    // Refetch this session's preview next time it's needed — the cached one
-    // (if any) predates the conversation that just ended.
-    sessionPreviewStore.invalidate(id);
-    try {
-      await window.groveBench.closeSession(id);
-    } catch { /* session may already be dead */ }
+  /** Close Conversation: stop a session non-destructively (closeThread). */
+  function stopSession(id: string) {
+    return closeThread(id);
   }
 
   /** What closing does: the quick ✕'s tooltip, and its description for
@@ -855,18 +838,8 @@
    *  shown as the app's error unless `onError` takes it instead. */
   async function destroySessionById(id: string, deleteBranch: boolean, onError: (message: string) => void = (m) => store.setError(m)): Promise<boolean> {
     destroying = new Set([...destroying, id]);
-
-    // Mark stopped immediately so the tab closes right away
-    store.updateStatus(id, 'stopped');
-
-    // Deactivate so the auto-resume $effect doesn't bring the tab back, and
-    // land on the landing screen rather than another conversation.
-    if (store.activeSessionId === id) store.activeSessionId = null;
-
     try {
-      await window.groveBench.destroySession(id, deleteBranch);
-      trackEvent('session_destroyed');
-      forgetConversation(id);
+      await deleteThread(id, deleteBranch);
       return true;
     } catch (e) {
       onError(errorMessage(e));

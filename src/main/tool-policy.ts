@@ -101,13 +101,14 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
 }
 
 /** The Grove servers an agent is given for a session: memory and
- *  follow-ups when the session has their operations, Preview when the user
- *  left the agent's browser tools on. */
-export function groveServersOf(config: Pick<AdapterConfig, 'memoryOperations' | 'previewOperations' | 'followUpOperations'>): ReadonlySet<GroveServerName> {
+ *  follow-ups when the session has their operations, Preview and threads
+ *  when the user left those tools on. */
+export function groveServersOf(config: Pick<AdapterConfig, 'memoryOperations' | 'previewOperations' | 'followUpOperations' | 'threadOperations'>): ReadonlySet<GroveServerName> {
   const servers = new Set<GroveServerName>();
   if (config.memoryOperations) servers.add('grove-memory');
   if (config.previewOperations) servers.add('grove-preview');
   if (config.followUpOperations) servers.add('grove-followups');
+  if (config.threadOperations) servers.add('grove-threads');
   return servers;
 }
 

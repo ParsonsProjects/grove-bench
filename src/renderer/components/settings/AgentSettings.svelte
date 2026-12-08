@@ -541,6 +541,13 @@
     description="Gives the agent its own page in the Preview tab to open, screenshot, read, click and type in. Local addresses only. Applies to agents started after the change."
     bind:checked={settingsStore.draft.previewAgentTools}
   />
+
+  <CheckboxSetting
+    setting="agent-thread-tools"
+    label="Let the agent manage other threads"
+    description="Gives the agent tools to see other threads, read their replies and wait for them, and to start threads it can then message, stop, close or delete. It can only change threads it started, and those changes ask you first unless the mode allows them. Applies to agents started after the change."
+    bind:checked={settingsStore.draft.agentThreadTools}
+  />
 </SettingsGroup>
 
 <SettingsGroup

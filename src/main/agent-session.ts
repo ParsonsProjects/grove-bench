@@ -23,6 +23,7 @@ import * as memorySearch from './memory-search.js';
 import * as memoryAutosave from './memory-autosave.js';
 import * as memoryCompact from './memory-compact.js';
 import * as followUps from './follow-ups.js';
+import * as managedThreads from './managed-threads.js';
 import { adapterRegistry } from './adapters/index.js';
 import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-accounts.js';
 import type { AgentAdapter, AgentQueryHandle, UserMessage } from './adapters/types.js';
@@ -652,6 +653,15 @@ class AgentSessionManager {
         search: (query, options) => memorySearch.searchMemory(session.repoPath, query, options),
       },
       followUpOperations: followUps.followUpOperationsFor(session, async () => listProjects(await worktreeManager.listRepos())),
+      threadOperations: currentSettings.agentThreadTools
+        ? managedThreads.threadOperationsFor(session, {
+          sessions: this,
+          stored: (threadId) => worktreeManager.getWorktreeOrManifest(threadId),
+          projects: async () => listProjects(await worktreeManager.listRepos()),
+          agents: () => adapterRegistry.list().map((a) => ({ id: a.id, displayName: a.displayName })),
+          act: (action) => managedThreads.requestThreadAction(action),
+        })
+        : null,
       previewOperations: currentSettings.previewAgentTools
         ? previewManager.operationsFor(id, session.worktreePath, session.repoPath)
         : null,

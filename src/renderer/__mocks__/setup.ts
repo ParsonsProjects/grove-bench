@@ -213,6 +213,8 @@ const mockGroveBench = {
   recordSkillScheduleRun: vi.fn((_id: string, _outcome: object) => Promise.resolve(null as import('../../shared/skill-schedules.js').SkillSchedule | null)),
   onSkillScheduleDue: vi.fn((_callback: (id: string) => void) => () => {}),
   onSkillSchedulesChanged: vi.fn((_callback: (schedules: import('../../shared/skill-schedules.js').SkillSchedule[]) => void) => () => {}),
+  onThreadAction: vi.fn((_callback: (requestId: string, action: import('../../shared/managed-threads.js').ThreadAction) => void) => () => {}),
+  threadActionDone: vi.fn(),
   onAppError: vi.fn(() => () => {}),
   reportError: vi.fn(),
   reportFreeze: vi.fn(),

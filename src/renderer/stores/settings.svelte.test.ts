@@ -29,6 +29,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   submoduleSetup: 'off',
   worktreeFolder: '',
   previewAgentTools: true,
+  agentThreadTools: true,
   idleSleepMinutes: 30,
   defaultBaseBranch: 'main',
   branchNamingRule: '',

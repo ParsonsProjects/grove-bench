@@ -10,6 +10,10 @@ export const GROVE_TOOL_NAMES = {
     'preview_press_key', 'preview_hover', 'preview_network', 'preview_eval', 'preview_emulate',
   ],
   'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
+  'grove-threads': [
+    'thread_list', 'thread_read', 'thread_wait', 'thread_start', 'thread_message',
+    'thread_stop', 'thread_close', 'thread_sleep', 'thread_delete',
+  ],
 } as const;
 
 export type GroveServerName = keyof typeof GROVE_TOOL_NAMES;
@@ -18,9 +22,14 @@ type GroveToolName = (typeof GROVE_TOOL_NAMES)[GroveServerName][number];
 
 /** Grove's tools the Thread tab's Summary still shows, where it hides the
  *  rest of Grove's: adding a follow-up, marking one done and closing one
- *  change what is left for later threads. Typed against the table, so a rename there
- *  can't leave this list behind. */
-export const GROVE_TOOLS_IN_SUMMARY: ReadonlySet<string> = new Set<GroveToolName>(['followup_add', 'followup_done', 'followup_close']);
+ *  change what is left for later threads, and starting, messaging,
+ *  stopping, closing, putting to sleep and deleting a thread change other
+ *  threads. Typed against the table, so a rename there can't leave this
+ *  list behind. */
+export const GROVE_TOOLS_IN_SUMMARY: ReadonlySet<string> = new Set<GroveToolName>([
+  'followup_add', 'followup_done', 'followup_close',
+  'thread_start', 'thread_message', 'thread_stop', 'thread_close', 'thread_sleep', 'thread_delete',
+]);
 
 export const GROVE_SERVER_NAMES = Object.keys(GROVE_TOOL_NAMES) as GroveServerName[];
 

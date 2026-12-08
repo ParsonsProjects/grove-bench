@@ -43,6 +43,9 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   // Preview
   previewAgentTools: true,
 
+  // Threads
+  agentThreadTools: true,
+
   // Sessions
   idleSleepMinutes: 30,
 
@@ -267,6 +270,7 @@ const settingsSchema = z.object({
   worktreeFolder: z.string().trim().catch(DEFAULT_SETTINGS.worktreeFolder),
 
   previewAgentTools: z.boolean().catch(DEFAULT_SETTINGS.previewAgentTools),
+  agentThreadTools: z.boolean().catch(DEFAULT_SETTINGS.agentThreadTools),
 
   idleSleepMinutes: z.number().finite().nonnegative().catch(DEFAULT_SETTINGS.idleSleepMinutes),
 

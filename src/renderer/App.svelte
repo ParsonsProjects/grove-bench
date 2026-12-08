@@ -42,6 +42,7 @@
   import { todoStore } from './stores/todo.svelte.js';
   import { followUpsStore } from './stores/followUps.svelte.js';
   import { schedulesStore } from './stores/schedules.svelte.js';
+  import { listenForThreadActions } from './lib/thread-actions.js';
   import { threadCutOff } from './lib/cut-off.js';
   import { skillsPanelStore } from './stores/skillsPanel.svelte.js';
   import { agentMonitorStore } from './stores/agentMonitor.svelte.js';
@@ -489,6 +490,8 @@
     void followUpsStore.load();
     // Listens before the restore ends: main's scheduler starts after it.
     schedulesStore.init();
+    // Agents' grove-threads tools change threads through the window.
+    listenForThreadActions();
     void panelStore.load();
     void boardStore.load();
     memoryStore.init();

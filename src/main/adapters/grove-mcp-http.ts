@@ -8,7 +8,7 @@
  * each Grove server at `/mcp/<name>`. Every request must carry the bearer
  * token made for that query, and Host must name the loopback address, so
  * other local processes and web pages (DNS rebinding) can't reach the
- * user's memory or Preview browser. Stateless: each request gets its own
+ * user's memory, Preview browser or threads. Stateless: each request gets its own
  * MCP server and transport, so an agent that reconnects just works.
  */
 import http from 'node:http';
@@ -40,8 +40,9 @@ function mcpServerFor(def: GroveServer): McpServer {
     server.registerTool(
       tool.name,
       { description: tool.description, inputSchema: tool.shape, annotations: tool.annotations },
-      // The MCP layer has validated args against the shape.
-      async (args: unknown) => tool.run(args ?? {}),
+      // The MCP layer has validated args against the shape. `extra` carries
+      // the request's abort signal, for a tool that waits (thread_wait).
+      async (args: unknown, extra: unknown) => tool.run(args ?? {}, extra),
     );
   }
   return server;

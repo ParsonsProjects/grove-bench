@@ -26,6 +26,7 @@ import { measureSystem } from './perf-system.js';
 import { agentHostPid, startProcessHost, stopProcessHost } from './process-host.js';
 import { measureProcesses, windowsExeName } from './process-memory.js';
 import { startSkillScheduler, stopSkillScheduler } from './skill-schedules.js';
+import { setThreadActionWindow } from './managed-threads.js';
 import { ChildProcess } from 'node:child_process';
 
 // Time every process launch from the start: on Windows each one blocks the
@@ -230,6 +231,10 @@ void app.whenReady().then(() => {
   const startSchedules = () => startSkillScheduler(() => mainWindow);
   appEvents.once('restore-complete', startSchedules);
   setTimeout(startSchedules, 60_000);
+
+  // Agents' grove-threads tools ask the window to start, message, stop,
+  // close and delete threads (managed-threads.ts).
+  setThreadActionWindow(() => mainWindow);
 
   // Note in the performance log whenever the main process stops
   // responding, and sum up how the app is doing every few minutes.

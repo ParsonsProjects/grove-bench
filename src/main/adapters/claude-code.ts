@@ -33,7 +33,7 @@ import { SteerTracker, STEER_HOLD_MS, type SteerObservation } from './claude-ste
 import { checkKeyWithGet, type KeyCheckFetch } from './key-check.js';
 import { createMemoryMcpServer } from './memory-mcp-server.js';
 import { createPreviewMcpServer } from './preview-mcp-server.js';
-import { followUpsServer } from './grove-tools.js';
+import { followUpsServer, threadsServer } from './grove-tools.js';
 import { toSdkMcpServer } from './sdk-mcp.js';
 import * as skillsModule from '../skills.js';
 import { accountEnv, accountSignInCommand, type ClaudeAccount } from './claude-accounts.js';
@@ -2034,6 +2034,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (config.followUpOperations) {
       const followUps = await toSdkMcpServer(followUpsServer(config.followUpOperations));
       mcpServers = { ...(mcpServers ?? {}), 'grove-followups': followUps };
+    }
+
+    // Other threads: reading and waiting run without a prompt; changes ask.
+    if (config.threadOperations) {
+      const threads = await toSdkMcpServer(threadsServer(config.threadOperations));
+      mcpServers = { ...(mcpServers ?? {}), 'grove-threads': threads };
     }
 
     // Create input stream for multi-turn conversations

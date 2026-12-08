@@ -57,6 +57,7 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: 'response-style', section: 'agents', label: 'Response style', keywords: 'caveman terse brief tokens' },
   { id: 'thinking-summaries', section: 'agents', label: 'Show thinking summaries', keywords: 'reasoning' },
   { id: 'preview-agent-tools', section: 'agents', label: 'Let the agent use the Preview browser', keywords: 'screenshot browser tools' },
+  { id: 'agent-thread-tools', section: 'agents', label: 'Let the agent manage other threads', keywords: 'threads orchestrate parallel start delegate sub-threads grove-threads' },
 
   { id: 'allow-rules', section: 'permissions', label: 'Tool allow rules', keywords: 'approve shell bash commands' },
   { id: 'deny-rules', section: 'permissions', label: 'Tool deny rules', keywords: 'block' },

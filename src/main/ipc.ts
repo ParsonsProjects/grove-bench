@@ -51,6 +51,7 @@ import * as memoryCompact from './memory-compact.js';
 import * as memorySearch from './memory-search.js';
 import * as bookmarks from './bookmarks.js';
 import * as followUps from './follow-ups.js';
+import * as managedThreads from './managed-threads.js';
 import { deleteSchedule, listSchedules, recordScheduleRun, saveSchedule } from './skill-schedules.js';
 import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
@@ -349,15 +350,29 @@ export function registerHandlers() {
     // them, and deleting it stops them before anything is made. A check that
     // fails takes the row away again.
     const id = newSessionId(opts.id);
+    const startedBy = startingThread(opts.startedBy);
     const checksAbort = new AbortController();
     let checksDone!: () => void;
     sessionManager.trackPendingSetup(id, new Promise<void>((resolve) => { checksDone = resolve; }), checksAbort);
     try {
-      return await startNewSession(event, opts, id, startedAt, checksAbort.signal);
+      const started = await startNewSession(event, opts, id, startedAt, checksAbort.signal);
+      if (startedBy) managedThreads.recordStartedBy(id, startedBy);
+      return started;
     } finally {
       checksDone();
     }
   });
+
+  /** The thread an agent starts a new one from (CreateSessionOpts.startedBy),
+   *  checked as thread_start checks it: open, and not started by a thread
+   *  itself. Undefined when the user started it. */
+  function startingThread(startedBy: unknown): string | undefined {
+    if (startedBy === undefined) return undefined;
+    const manager = isThreadId(startedBy) ? sessionManager.getSession(startedBy) : undefined;
+    if (!manager || manager.status === 'stopped' || manager.status === 'error') throw new Error('The thread starting this one isn\'t open.');
+    if (managedThreads.managerOf(manager.id)) throw new Error('A thread started by another thread can\'t start threads of its own.');
+    return manager.id;
+  }
 
   /**
    * A linked project's new worktree's submodules, as a thread's own get
@@ -939,6 +954,7 @@ export function registerHandlers() {
     try { bookmarks.removeBookmarksForSession(id); } catch (err) { logger.warn(`Could not remove bookmarks for ${id}:`, err); }
     void removeAttachments(id); // images and files shown in its thread
     goalAutoAttempts.delete(id);
+    managedThreads.forgetManagedThread(id);
     logger.info(`Session destroyed: id=${id}`);
   });
 
@@ -2830,6 +2846,12 @@ export function registerHandlers() {
   });
   ipcMain.handle(IPC.SKILL_SCHEDULES_RECORD_RUN, (_event, id: unknown, outcome: unknown) =>
     typeof id === 'string' ? recordScheduleRun(id, outcome) : null);
+
+  // ─── Threads that manage threads (managed-threads.ts) ───
+
+  ipcMain.on(IPC.THREAD_ACTION_DONE, (_event, requestId: unknown, result: unknown) => {
+    managedThreads.settleThreadAction(requestId, result);
+  });
 
   // ─── Error reporting ───
 

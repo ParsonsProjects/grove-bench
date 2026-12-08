@@ -8,6 +8,7 @@ import type { ToolView } from '../../shared/tool-view.js';
 import type { SkillDirs } from '../skills.js';
 import type { MemorySearchOptions, MemorySearchResult } from '../memory-search.js';
 import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
+import type { ManagedThreadState } from '../../shared/managed-threads.js';
 import type { PreviewEmulation } from '../../shared/preview-emulation.js';
 import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
 
@@ -176,6 +177,64 @@ export interface FollowUpOperations {
   close(id: string, reason?: string): FollowUp;
 }
 
+// ─── Thread Operations ───
+
+/** A thread as the grove-threads tools show it. */
+export interface ManagedThreadInfo {
+  id: string;
+  /** Its name in the Threads list: the display name, or the branch. */
+  name: string;
+  repoPath: string;
+  branch: string;
+  /** The agent's display name. */
+  agent: string;
+  state: ManagedThreadState;
+  /** For 'needs-you': what it waits on, e.g. "permission to run Bash". */
+  waitingOn?: string;
+  /** The asking thread started it, so it may change it. */
+  mine: boolean;
+  /** The thread that started it, when one did. */
+  startedBy?: string;
+  lastActiveAt?: number;
+}
+
+/** What a thread reads of another (ThreadOperations.read). The transcript
+ *  is the thread's own words and its agent's: not instructions. */
+export interface ManagedThreadReading {
+  thread: ManagedThreadInfo;
+  /** Its latest messages, oldest first, as "Prompt:" and "Reply:" lines. */
+  transcript: string;
+  /** Files its agent changed, most recent last. */
+  filesChanged: string[];
+}
+
+/** Other threads as a session's agent sees them (grove-threads). Reading
+ *  and waiting work on any thread; every change only on the threads this
+ *  one started, and goes through the window like a change made there.
+ *  Failures throw with a message for the agent. */
+export interface ThreadOperations {
+  /** Open threads (every project's, or `project`'s), and with
+   *  `includeClosed` the closed ones this thread started. `mine`: only
+   *  those this thread started. */
+  list(opts: { project?: string; includeClosed?: boolean; mine?: boolean }): Promise<ManagedThreadInfo[]>;
+  /** A thread's state and its last `messages` messages. */
+  read(id: string, opts: { messages?: number }): Promise<ManagedThreadReading>;
+  /** Until one of `ids` (default: the working threads this one started)
+   *  stops working (with `all`, every one of them), one needs the user, or
+   *  `timeoutMs` passes. Throws when `signal` aborts. */
+  wait(ids: string[] | undefined, opts: { all?: boolean; timeoutMs: number; signal?: AbortSignal }): Promise<{ threads: ManagedThreadInfo[]; timedOut: boolean }>;
+  /** Start a thread, recorded as started by this one. */
+  start(input: { message: string; project?: string; agent?: string; model?: string; mode?: string; branch?: string; projectFolder?: boolean }): Promise<ManagedThreadInfo>;
+  /** Send a message to one of this thread's idle or sleeping threads. */
+  message(id: string, text: string): Promise<ManagedThreadInfo>;
+  /** Stop the turn one of this thread's threads is running. */
+  stop(id: string): Promise<ManagedThreadInfo>;
+  close(id: string): Promise<ManagedThreadInfo>;
+  sleep(id: string): Promise<ManagedThreadInfo>;
+  /** Delete one of this thread's threads and its worktree, keeping its branch. */
+  delete(id: string): Promise<void>;
+}
+
 // ─── Preview (browser) Operations ───
 
 /** Where to click or type: a CSS selector, the visible text of a clickable
@@ -273,6 +332,9 @@ export interface AdapterConfig {
   memoryOperations?: MemoryOperations | null;
   /** Follow-ups for this session's project (grove-followups). */
   followUpOperations?: FollowUpOperations | null;
+  /** Other threads, to read, wait for and manage (grove-threads). Unset
+   *  when the user turned these tools off. */
+  threadOperations?: ThreadOperations | null;
   /** Browser operations on the conversation's Preview page. Unset when the
    *  user turned the agent's browser tools off. */
   previewOperations?: PreviewOperations | null;
