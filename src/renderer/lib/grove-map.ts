@@ -303,9 +303,11 @@ export function layoutGroveMap(projects: MapProject[], time: MapTime = 'night', 
     stand(a, x - (a === ROUND_TREE ? 1 : 0), -9 + Math.floor(hash2(x, 1) * 5));
   }
 
-  // Lamps by the paths between the columns (or beside the one column),
-  // where there's room.
-  for (let gutter = 0; gutter < Math.max(1, columns - 1); gutter++) {
+  // Lamps by the paths rooms turn to (between columns, or beside the one
+  // column), where there's room. Not by a gap between columns that no
+  // room turns to, which has no path.
+  const usedGutters = new Set(Array.from({ length: columns }, (_, c) => gutterOf(c)));
+  for (const gutter of usedGutters) {
     for (let y = FIRST_ROOM_Y + 18; y + 16 < mainPathY; y += 44) {
       const spot = { x: gutterX(gutter) + PATH_W + 1, y, w: 5, h: 16 };
       if (isFree(spot)) {

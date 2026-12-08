@@ -14,6 +14,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  // Here, not at a test's end, so a failed test can't leave them stubbed.
+  vi.unstubAllGlobals();
   cleanup();
   store.sessions = [];
   store.repos = [];
@@ -85,7 +87,6 @@ describe('GroveMap', () => {
     expect(document.querySelector('[data-cloud]')).not.toBeNull();
     // The same people in the same places.
     expect(screen.getByRole('button', { name: 'Fix the dates: Working' })).toBeInTheDocument();
-    vi.unstubAllGlobals();
   });
 
   it('fills the width of the view, its rooms side by side when they fit', async () => {
@@ -104,7 +105,6 @@ describe('GroveMap', () => {
     const site = screen.getByRole('region', { name: 'site' });
     expect(app.style.top).toBe(site.style.top);
     expect(parseInt(site.style.left)).toBeGreaterThan(parseInt(app.style.left));
-    vi.unstubAllGlobals();
   });
 
   it('opens a thread when you click its person', async () => {
