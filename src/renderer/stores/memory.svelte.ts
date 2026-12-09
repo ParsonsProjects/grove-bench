@@ -1,4 +1,5 @@
 import type {
+  ArchivedMemoryNote,
   MemoryEntry,
   MemoryBackupInfo,
   MemoryBackupFile,
@@ -21,7 +22,11 @@ export interface MemoryToast {
 
 class MemoryStore {
   files = $state<MemoryEntry[]>([]);
-  selectedFile = $state<{ path: string; content: string } | null>(null);
+  /** Archived thread notes, most recently archived first: the panel's
+   *  Archived folder. Read-only; Delete is the one thing they offer. */
+  archived = $state<ArchivedMemoryNote[]>([]);
+  /** `archived` when the file shown is an archived thread note. */
+  selectedFile = $state<{ path: string; content: string; archived?: boolean } | null>(null);
   activeRepo = $state<string | null>(null);
   loading = $state(false);
   saving = $state(false);
@@ -149,6 +154,7 @@ class MemoryStore {
     this.compactMessage = null;
     this.backups = [];
     this.lastCompaction = null;
+    this.archived = [];
     try {
       this.files = await window.groveBench.memoryList(repoPath);
     } catch (e) {
@@ -156,7 +162,20 @@ class MemoryStore {
     } finally {
       this.loading = false;
     }
-    await this.loadStats();
+    await Promise.all([this.loadStats(), this.loadArchived(repoPath)]);
+  }
+
+  /** The Archived folder's notes, for `repo` (the panel's project). A failure
+   *  leaves the folder empty rather than putting an error over the panel's
+   *  own files, and an answer for a project the panel has left is dropped. */
+  async loadArchived(repo = this.activeRepo) {
+    if (!repo) return;
+    try {
+      const notes = await window.groveBench.memoryListArchived(repo);
+      if (this.activeRepo === repo) this.archived = notes;
+    } catch {
+      if (this.activeRepo === repo) this.archived = [];
+    }
   }
 
   async loadStats() {
@@ -179,6 +198,26 @@ class MemoryStore {
       this.error = errorMessage(e);
     } finally {
       this.loading = false;
+    }
+  }
+
+  /** Show an archived thread note, read-only. */
+  async readArchivedNote(relativePath: string) {
+    await this.readFile(relativePath);
+    if (this.selectedFile?.path === relativePath) this.selectedFile = { ...this.selectedFile, archived: true };
+  }
+
+  /** Delete an archived thread note: the only copy, as backups don't hold them. */
+  async deleteArchivedNote(relativePath: string) {
+    const repo = this.activeRepo;
+    if (!repo) return;
+    this.error = null;
+    try {
+      await window.groveBench.memoryDeleteArchived(repo, relativePath);
+      if (this.selectedFile?.path === relativePath) this.selectedFile = null;
+      await this.loadArchived(repo);
+    } catch (e) {
+      this.error = errorMessage(e);
     }
   }
 
@@ -276,7 +315,7 @@ class MemoryStore {
       if (this.activeRepo === repo) {
         this.selectedFile = null;
         this.files = await window.groveBench.memoryList(repo);
-        await this.loadStats();
+        await Promise.all([this.loadStats(), this.loadArchived(repo)]);
       }
     } catch (e) {
       if (this.panelOpen) this.error = errorMessage(e);

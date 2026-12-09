@@ -110,10 +110,21 @@ describe('getControls()', () => {
     expect(effort('claude-haiku-4-5-20251001', HAIKU)).toBeUndefined();
   });
 
-  it('matches dated ids by prefix so Opus 5.5 never reads as Opus 5', () => {
+  it('matches dated ids by longest prefix so Opus 5.5 never reads as Opus 5', () => {
     expect(claudeModelCaps('claude-opus-5-5-20260901', OPUS_5_5).thinkingOff).toBe(false);
     expect(claudeModelCaps('claude-opus-5-20260801', OPUS_5).thinkingOff).toBe(true);
     expect(claudeModelCaps(null).thinkingOff).toBe(true);
+    // Through the adapter's own lookup, with models that differ, so a lookup
+    // that picked the wrong row (or none) fails.
+    const opus5 = learnedModel('claude-opus-5', { effortLevels: ['low', 'medium', 'high'], adaptiveThinking: true });
+    const listed = new ClaudeCodeAdapter({ load: () => [opus5, OPUS_5_5, HAIKU], save: () => {} });
+    const controls = (model: string) => listed.getControls(model);
+    const levels = (model: string) => controls(model).find((d) => d.id === 'effort')?.options.map((o) => o.value);
+    expect(levels('claude-opus-5-5-20260901')).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(levels('claude-opus-5-20260801')).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high']);
+    // Haiku's row: fixed thinking budgets, where an unmatched id gets none.
+    expect(controls('claude-haiku-4-5-20251001').find((d) => d.id === 'thinking')?.options.map((o) => o.value))
+      .toEqual(['off', 'low', 'medium', 'high']);
   });
 
   it('builds query-start thinking and effort from recorded controls', () => {

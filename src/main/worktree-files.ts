@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { shell } from 'electron';
-import type { OpenWorktreeFileResult } from '../shared/types.js';
+import type { ChangedFileLocation, LinkedCheckout, OpenWorktreeFileResult } from '../shared/types.js';
 import { isMarkdownFile, madeFileKind, worktreeImageType } from '../shared/attachments.js';
 import { isPathInside } from './agent-utils.js';
 import { looksBinary } from './git.js';
@@ -37,6 +37,36 @@ export function normalizeAgentPath(filePath: string, platform: NodeJS.Platform):
   }
   if (platform === 'win32' && /^\/[a-zA-Z]\//.test(p)) p = `${p[1]}:${p.slice(2)}`;
   return p;
+}
+
+/**
+ * Where a file an edit named sits among the thread's checkouts: its own
+ * worktree or a linked project's (relative paths are the thread's own), as
+ * a path relative to that checkout, for the Changes tab. Null outside them
+ * all, and for a thread without git, which has no Changes tab. Only the
+ * path is read, not the disk: the file may be gone since the edit.
+ */
+export function locateChangedFile(
+  checkout: { path: string; noGit?: boolean; linked?: readonly Pick<LinkedCheckout, 'repoPath' | 'path'>[] },
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): ChangedFileLocation | null {
+  if (checkout.noGit || !checkout.path) return null;
+  const p = normalizeAgentPath(filePath, platform);
+  if (!p) return null;
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const own = paths.resolve(checkout.path);
+  const file = paths.resolve(own, p);
+  let found: { root: string; linkedRepo?: string } | null = null;
+  for (const root of [{ root: own }, ...(checkout.linked ?? []).map((l) => ({ root: paths.resolve(l.path), linkedRepo: l.repoPath }))]) {
+    // path.relative: case-insensitive on Windows, and absolute across drives.
+    const rel = paths.relative(root.root, file);
+    if (!rel || rel === '..' || rel.startsWith('..' + paths.sep) || paths.isAbsolute(rel)) continue;
+    if (!found || root.root.length > found.root.length) found = root;
+  }
+  if (!found) return null;
+  const rel = paths.relative(found.root, file).split(paths.sep).join('/');
+  return found.linkedRepo ? { linkedRepo: found.linkedRepo, path: rel } : { path: rel };
 }
 
 /**

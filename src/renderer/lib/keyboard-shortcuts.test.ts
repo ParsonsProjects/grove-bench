@@ -34,3 +34,10 @@ describe('Settings shortcut inside the Preview page', () => {
     expect(isGroveWindowShortcut({ key: ',', ctrl: true, shift: false, alt: false })).toBe(true);
   });
 });
+
+describe('Ctrl+G inside the Preview page', () => {
+  it('is handed back to Grove, so it still goes back to Pick a thread', () => {
+    expect(isGroveWindowShortcut({ key: 'g', ctrl: true, shift: false, alt: false })).toBe(true);
+    expect(isGroveWindowShortcut({ key: 'G', ctrl: true, shift: false, alt: false })).toBe(true);
+  });
+});

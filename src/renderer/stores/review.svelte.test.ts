@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { linkedReviewKey, reviewStore } from './review.svelte.js';
 
 const SID = 'review-session';
@@ -31,10 +31,14 @@ describe('reviewStore — viewed', () => {
     expect(reviewStore.changedSinceViewed(SID, 'b.ts', 'later')).toBe(false);
   });
 
-  it('persists to localStorage and reloads', () => {
+  it('persists to localStorage and reloads', async () => {
     reviewStore.setViewed(SID, 'a.ts', 'h1', true);
-    reviewStore.bySession = {};
-    expect(reviewStore.isViewed(SID, 'a.ts', 'h1')).toBe(true);
+    // A reload starts a new store with nothing in memory, so it can only
+    // know what was stored.
+    vi.resetModules();
+    const { reviewStore: reloaded } = await import('./review.svelte.js');
+    expect(reloaded).not.toBe(reviewStore);
+    expect(reloaded.isViewed(SID, 'a.ts', 'h1')).toBe(true);
   });
 });
 

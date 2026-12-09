@@ -2067,3 +2067,29 @@ describe('OutputPanel: turns in Summary', () => {
     expect(container.querySelector('[data-msg-id="a1"]')!.closest('[data-turn]')).toHaveAttribute('data-turn', 'u1');
   });
 });
+
+describe('OutputPanel: width by view', () => {
+  afterEach(() => messageStore.setViewMode(SID, 'detailed'));
+
+  it('reads in one centred column in Summary and Focus, and uses the width in Detailed', async () => {
+    store.activeSessionId = SID;
+    messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }] };
+    messageStore.setViewMode(SID, 'summary');
+    const { container } = render(OutputPanel, { sessionId: SID });
+    const scroller = container.querySelector<HTMLElement>('[data-thread-width]')!;
+    expect(scroller.dataset.threadWidth).toBe('column');
+    expect(scroller).toHaveClass('thread-column');
+
+    messageStore.setViewMode(SID, 'focus');
+    await tick();
+    expect(scroller.dataset.threadWidth).toBe('column');
+
+    messageStore.setViewMode(SID, 'detailed');
+    await tick();
+    expect(scroller.dataset.threadWidth).toBe('wide');
+    expect(scroller).toHaveClass('thread-wide');
+    expect(scroller).not.toHaveClass('thread-column');
+    // Still the scroller the rows sit in, so finding rows by it holds.
+    expect(scroller).toHaveClass('overflow-y-auto');
+  });
+});

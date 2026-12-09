@@ -19,6 +19,7 @@ import { perfLine } from './perf-log.js';
 import { worktreeManager } from './worktree-manager.js';
 import * as settings from './settings.js';
 import * as memory from './memory.js';
+import * as memorySearch from './memory-search.js';
 import * as memoryAutosave from './memory-autosave.js';
 import * as memoryCompact from './memory-compact.js';
 import * as followUps from './follow-ups.js';
@@ -32,7 +33,7 @@ import { getGitIdentity } from './git.js';
 import { capToolResult, findRewindForkPoint, isAuthFailure, lastTurnUuid } from './agent-utils.js';
 import { hasApiKey, isApiKeyRejected, markApiKeyRejected } from './credentials.js';
 import { CheckpointManager } from './checkpoints.js';
-import type { EventSearchHit } from './event-search.js';
+import type { EventSearchHit, EventSearchOptions } from './event-search.js';
 import { noGitCheckpoints } from './no-git-checkpoints.js';
 import { within } from './within.js';
 import { previewManager } from './preview.js';
@@ -648,6 +649,7 @@ class AgentSessionManager {
         read: (p) => memory.readMemoryFile(session.repoPath, p),
         write: (p, c) => memory.writeMemoryFile(session.repoPath, p, c),
         delete: (p) => memory.deleteMemoryFile(session.repoPath, p),
+        search: (query, options) => memorySearch.searchMemory(session.repoPath, query, options),
       },
       followUpOperations: followUps.followUpOperationsFor(session, async () => listProjects(await worktreeManager.listRepos())),
       previewOperations: currentSettings.previewAgentTools
@@ -2708,8 +2710,8 @@ class AgentSessionManager {
   }
 
   /** Search a session's history, newest match first (see searchEvents). */
-  searchEventHistory(id: string, query: string, limit: number): EventSearchHit[] {
-    return this.events.search(id, this.sessions.get(id)?.eventHistory, query, limit);
+  searchEventHistory(id: string, query: string, limit: number, opts: EventSearchOptions = {}): EventSearchHit[] {
+    return this.events.search(id, this.sessions.get(id)?.eventHistory, query, limit, opts);
   }
 
   /**

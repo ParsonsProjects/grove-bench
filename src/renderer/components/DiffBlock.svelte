@@ -10,6 +10,8 @@
   import type { ToolView } from '../../shared/tool-view.js';
   import { isMarkdownFile } from '../../shared/attachments.js';
   import { openWorktreeFile } from '$lib/worktree-files.js';
+  import { changesFocusStore } from '../stores/changesFocus.svelte.js';
+  import { store as sessionStore } from '../stores/sessions.svelte.js';
 
   let {
     sessionId,
@@ -56,6 +58,24 @@
     window.groveBench.openInEditor(sessionId, filePath).catch(() => {});
   }
 
+  /** An edit that went through can be seen in full in the Changes tab: not
+   *  one still running or failed, which changed nothing, nor in a thread
+   *  without git, which has no Changes tab. */
+  let canOpenInChanges = $derived(
+    !!view.path && !pending && !isError && !sessionStore.sessions.find((s) => s.id === sessionId)?.noGit,
+  );
+  /** Main found it outside the thread's projects (another folder). */
+  let outsideProjects = $state(false);
+  async function openInChanges() {
+    try {
+      const where = await window.groveBench.locateChangedFile(sessionId, filePath);
+      if (where) changesFocusStore.open(sessionId, where);
+      else outsideProjects = true;
+    } catch (err) {
+      console.warn(`Could not find ${filePath} among the thread's projects:`, err);
+    }
+  }
+
   /** A Markdown file can be read as it renders, in the Focus panel. */
   let isMarkdown = $derived(isMarkdownFile(filePath));
   /** It's no longer in the worktree. */
@@ -95,6 +115,9 @@
         >
           {summaryOpen ? 'hide' : 'show'}
         </Button>
+        {#if canOpenInChanges}
+          {@render openInChangesButton('shrink-0 select-none')}
+        {/if}
       {/if}
     </div>
     {#if summaryOpen}
@@ -119,7 +142,7 @@
       {:else if isError && !headless}
         <span class="text-destructive">error</span>
       {:else if heldBack || diffLines.length > 0}
-        <div class="ml-auto flex items-center gap-1">
+        <div class="ml-auto flex items-center gap-3">
           <CopyButton text={copyContent} class="opacity-0 group-hover/diff-hdr:opacity-100" />
           {#if isMarkdown}
             <Button
@@ -132,6 +155,9 @@
             >
               preview
             </Button>
+          {/if}
+          {#if canOpenInChanges}
+            {@render openInChangesButton('select-none')}
           {/if}
           {#if !isWrite && diffLines.length > 0}
             <Button
@@ -154,6 +180,21 @@
     {/if}
   </div>
 {/if}
+
+{#snippet openInChangesButton(cls: string)}
+  <Button
+    variant="quiet"
+    size="inline"
+    onclick={openInChanges}
+    disabled={outsideProjects}
+    class={cls}
+    title={outsideProjects
+      ? `${filePath} isn't in this thread's projects, so the Changes tab doesn't have it`
+      : "Show this file's whole change in the Changes tab"}
+  >
+    open in Changes
+  </Button>
+{/snippet}
 
 {#snippet diffBody()}
   {#if heldBack}

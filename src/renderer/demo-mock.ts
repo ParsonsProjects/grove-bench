@@ -146,6 +146,7 @@ const SETTINGS = {
   groveCharacters: true,
   // On in the demo, so the board can be tried without opening Settings.
   boardView: true,
+  groveMap: false,
   diffViewMode: 'unified',
   defaultActivityView: 'summary',
   spellcheck: true,
@@ -332,6 +333,29 @@ const DEMO_UPDATES: Record<string, unknown> = {
   error: { state: 'error', message: 'net::ERR_INTERNET_DISCONNECTED', during: 'download', manual: false },
   'up-to-date': { state: 'not-available', manual: true },
 };
+/** Claude Agent's sign-in, picked with ?signin= (Settings > Agents and the
+ *  new-thread screen show it). Signed in by default. */
+const DEMO_CLAUDE_CLI_SIGN_IN = {
+  accountLabel: 'Claude plan', accountDetail: 'Pro, Max, Team or Enterprise', cliName: 'Claude Code',
+  command: 'claude auth login', setupUrl: 'https://code.claude.com/docs/en/setup',
+};
+const DEMO_ANTHROPIC_KEY = {
+  label: 'Anthropic API key', helpUrl: 'https://platform.claude.com/', canStore: true,
+  billingNote: 'Billed per use by Anthropic, separately from any Claude plan.',
+};
+const DEMO_SIGN_INS: Record<string, unknown> = {
+  in: { available: true, authenticated: true, authMethod: 'claude.ai', email: 'demo@example.com', cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
+  out: { available: true, authenticated: false, authMethod: 'none', cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
+  key: { available: true, authenticated: true, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: true } },
+  'key-refused': { available: true, authenticated: false, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: true, rejected: true } },
+  unchecked: { available: true, authenticated: true, authUnchecked: true, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
+  'not-installed': { available: false, authenticated: false, installCommand: 'irm https://claude.ai/install.ps1 | iex', cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
+};
+const DEMO_SIGN_IN_PICKED = new URLSearchParams(location.search).get('signin') ?? '';
+const DEMO_CLAUDE_SIGN_IN = Object.hasOwn(DEMO_SIGN_INS, DEMO_SIGN_IN_PICKED)
+  ? DEMO_SIGN_INS[DEMO_SIGN_IN_PICKED]
+  : { available: true, authenticated: true, authMethod: 'claude.ai', email: 'demo@example.com' };
+
 let demoUpdateStatus: unknown = DEMO_UPDATES[new URLSearchParams(location.search).get('update') ?? ''] ?? null;
 const updateListeners = new Set<(status: unknown) => void>();
 (window as never as Record<string, unknown>).__demoUpdate = (status: unknown) => {
@@ -339,9 +363,29 @@ const updateListeners = new Set<(status: unknown) => void>();
   updateListeners.forEach((l) => l(status));
 };
 
+/** Thread notes archived after 30 days: the Memory panel's Archived folder. */
+let archivedNotes = [
+  {
+    relativePath: '_pruned-sessions/1775001600000-sessions__fix-ipc-timeout.md',
+    originalPath: 'sessions/fix-ipc-timeout.md',
+    title: 'Fix IPC timeout',
+    description: 'Preload waited on a handler that never answered',
+    updatedAt: '2026-03-02T10:00:00.000Z',
+    archivedAt: '2026-04-01T00:00:00.000Z',
+    content: '---\ntitle: "Fix IPC timeout"\ndescription: "Preload waited on a handler that never answered"\nupdatedAt: "2026-03-02T10:00:00.000Z"\n---\n\nThe timeout came from the preload waiting on a handler that threw before answering.\n',
+  },
+];
+
 const api: Record<string, unknown> = {
   memoryList: async () => memoryFiles.map(({ content: _c, ...entry }) => entry),
-  memoryRead: async (_repo: string, p: string) => memoryFiles.find(f => f.relativePath === p)?.content ?? null,
+  memoryRead: async (_repo: string, p: string) =>
+    memoryFiles.find(f => f.relativePath === p)?.content ?? archivedNotes.find(n => n.relativePath === p)?.content ?? null,
+  memoryListArchived: async () => archivedNotes.map(({ content: _c, ...note }) => note),
+  memoryDeleteArchived: async (_repo: string, p: string) => {
+    const before = archivedNotes.length;
+    archivedNotes = archivedNotes.filter(n => n.relativePath !== p);
+    return archivedNotes.length < before;
+  },
   memoryWrite: async (_repo: string, p: string, content: string) => {
     const existing = memoryFiles.find(f => f.relativePath === p);
     if (existing) existing.content = content;
@@ -523,7 +567,7 @@ const api: Record<string, unknown> = {
     git: { available: true, version: '2.47.0', meetsMinimum: true },
     gh: { available: true, version: '2.65.0', authenticated: true },
     agents: {
-      'claude-code': { available: true, authenticated: true, authMethod: 'oauth', email: 'demo@example.com' },
+      'claude-code': DEMO_CLAUDE_SIGN_IN,
       codex: { available: true, authenticated: true },
     },
   }),
@@ -841,6 +885,12 @@ const api: Record<string, unknown> = {
   },
   exportThread: async () => null,
   // A thread image's Download and Open file location (no disk in a browser).
+  // The demo's worktrees: <anything>\wt\<id>\<file>, or a relative path.
+  locateChangedFile: async (_sessionId: string, filePath: string) => {
+    const p = filePath.replace(/\\/g, '/');
+    const inWorktree = /\/wt\/[^/]+\/(.+)$/i.exec(p);
+    return inWorktree ? { path: inWorktree[1] } : /^([a-z]:)?\//i.test(p) ? null : { path: p };
+  },
   downloadImage: async (_sessionId: string, _source: unknown, name?: string) => name?.split(/[\\/]/).pop() || 'image.png',
   showImageInFolder: async () => true,
   switchAgent: async () => {},

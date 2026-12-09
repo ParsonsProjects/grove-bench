@@ -5,6 +5,7 @@ import type { ThreadItems } from './thread-items.js';
 import type { ScheduleOutcome, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
 import type { CiLogTail } from './ci-log.js';
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.js';
+import type { PreviewEmulation } from './preview-emulation.js';
 
 // ─── Worktree ───
 
@@ -552,6 +553,9 @@ export interface EventSearchHit {
   kind: string;
   /** Whitespace-collapsed text window around the match, ellipsised when truncated. */
   snippet: string;
+  /** Words search (the thread finder): the event holds every word of the
+   *  query, but not together as typed. Such hits rank after the others. */
+  wordsApart?: boolean;
 }
 
 /** A search match from the cross-session search (SessionFinder "in conversations"). */
@@ -1502,6 +1506,15 @@ export interface MadeFile {
   image?: StoredImage;
 }
 
+/** Where a file an edit named sits among the thread's projects, for the
+ *  Changes tab (main/worktree-files.ts locateChangedFile): its path relative
+ *  to the project, with forward slashes, and the linked project it's in
+ *  (none: the thread's own). */
+export interface ChangedFileLocation {
+  linkedRepo?: string;
+  path: string;
+}
+
 /** What opening a worktree file did: opened it in its default app, showed it
  *  in its folder, or (a web page) handed back the URL to open in the Preview
  *  tab. `missing` when it's gone or outside the worktree. */
@@ -1647,6 +1660,9 @@ export interface PreviewPageState {
   lastAction?: { text: string; at: number } | null;
   /** The agent's page only: viewport size in CSS pixels. */
   size?: { width: number; height: number };
+  /** The agent's page only: the device settings preview_emulate changed.
+   *  Absent or null while the page runs as normal. */
+  emulation?: PreviewEmulation | null;
 }
 
 export type PreviewCommand = 'back' | 'forward' | 'reload' | 'hardReload' | 'stop' | 'devtools';
@@ -1776,6 +1792,9 @@ export interface GroveBenchAPI {
   /** Open a file in the conversation's worktree that the agent made or
    *  linked to (main/worktree-files.ts). */
   openWorktreeFile(sessionId: string, filePath: string): Promise<OpenWorktreeFileResult>;
+  /** Which of the thread's projects a file an edit named is in, and its path
+   *  there ("open in Changes"). Null outside them all, or without git. */
+  locateChangedFile(sessionId: string, filePath: string): Promise<ChangedFileLocation | null>;
   /** Save a copy of an image in the thread to the Downloads folder, under
    *  `name` (a number added if it's taken). The name it was saved under, or
    *  null when the image is gone. */
@@ -2096,6 +2115,9 @@ export interface GroveBenchAPI {
   memoryStats(repoPath: string): Promise<MemoryStatsResult>;
   memoryBackupPreview(repoPath: string, backupId: string): Promise<MemoryBackupFile[]>;
   memoryReadBackupFile(repoPath: string, backupId: string, relativePath: string): Promise<string | null>;
+  /** Archived thread notes, most recently archived first. Read one with memoryRead. */
+  memoryListArchived(repoPath: string): Promise<ArchivedMemoryNote[]>;
+  memoryDeleteArchived(repoPath: string, relativePath: string): Promise<boolean>;
 
   // PTY Terminal (per-session persistent shell)
   /** Waits for a new thread's worktree if it's still being made. */
@@ -2461,6 +2483,10 @@ export interface GroveBenchSettings {
    *  threads as cards in columns by stage (Working, Needs you, Review,
    *  Done), with optional lanes per project or group. Default false. */
   boardView: boolean;
+  /** Alpha: with no thread open, the main pane shows the open threads as
+   *  people at desks in a pixel grove, a room per project, in place of the
+   *  Pick a thread list. Default false. */
+  groveMap: boolean;
 
   // Editor
   /** Default diff view mode in the Changes tab. */
@@ -2593,6 +2619,21 @@ export interface MemoryEntry {
   description?: string;
   updatedAt: string;     // ISO date from frontmatter
   folder: string;        // e.g. "repo", "conventions", "sessions"
+}
+
+/** A thread note archived when it expired or was pruned: the Memory panel's
+ *  Archived folder, and what memory search finds there. */
+export interface ArchivedMemoryNote {
+  /** Its path for memoryRead, e.g. "_pruned-sessions/1775001600000-sessions__fix.md". */
+  relativePath: string;
+  /** Where it was before it was archived, e.g. "sessions/fix.md". */
+  originalPath: string;
+  title: string;
+  description: string;
+  /** ISO date from its frontmatter, or '' when it has none. */
+  updatedAt: string;
+  /** When it was archived (ISO), from its file name, or '' when that can't be read. */
+  archivedAt: string;
 }
 
 export interface MemoryCompactionStatus {
@@ -2847,6 +2888,7 @@ export const IPC = {
   ATTACHMENT_OPEN: 'attachment:open',
   ATTACHMENT_READ: 'attachment:read',
   WORKTREE_FILE_OPEN: 'worktree:openFile',
+  WORKTREE_FILE_LOCATE: 'worktree:locateFile',
   IMAGE_DOWNLOAD: 'image:download',
   IMAGE_SHOW_IN_FOLDER: 'image:showInFolder',
   AGENT_PERMISSION: 'agent:permission',
@@ -3036,6 +3078,8 @@ export const IPC = {
   MEMORY_STATS: 'memory:stats',
   MEMORY_BACKUP_PREVIEW: 'memory:backupPreview',
   MEMORY_BACKUP_READ_FILE: 'memory:backupReadFile',
+  MEMORY_LIST_ARCHIVED: 'memory:listArchived',
+  MEMORY_DELETE_ARCHIVED: 'memory:deleteArchived',
   // PTY channels (per-session persistent terminal)
   PTY_SPAWN: 'pty:spawn',
   PTY_WRITE: 'pty:write',

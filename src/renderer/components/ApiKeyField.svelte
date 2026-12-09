@@ -9,7 +9,13 @@
   /** API key entry for one agent. Used by the New Conversation dialog and
    *  Settings > Agents. The saved key never comes back to the renderer; only
    *  whether one is saved. */
-  let { adapterId, autofocus = false }: { adapterId: string; autofocus?: boolean } = $props();
+  let { adapterId, autofocus = false, label }: {
+    adapterId: string;
+    autofocus?: boolean;
+    /** In place of the key's own label ("Anthropic API key"), such as
+     *  "Or use your Anthropic API key" when it is one of two ways in. */
+    label?: string;
+  } = $props();
 
   const apiKey = $derived(store.prerequisites?.agents[adapterId]?.apiKey);
   const inputId = $derived(`api-key-${adapterId}`);
@@ -62,7 +68,7 @@
 {#if apiKey}
   <div class="flex flex-col gap-1">
     <div class="flex items-baseline justify-between">
-      <Label for={inputId}>{apiKey.label}</Label>
+      <Label for={inputId}>{label ?? apiKey.label}</Label>
       <Button
         variant="external"
         size="inline"

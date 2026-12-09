@@ -3,6 +3,7 @@
   import { messageStore, type ChatToolCallMessage } from '../stores/messages.svelte.js';
   import DiffView from './DiffView.svelte';
   import { parseDiffLines } from '../lib/diff-parse.js';
+  import { findChangedFile } from '../lib/changed-file.js';
   import { fullEditDiff, quickEditDiff, type EditDiff } from '../lib/edit-diff.js';
   import OldThenNewNotice from './OldThenNewNotice.svelte';
   import { toolViewOf } from '../../shared/tool-view.js';
@@ -73,6 +74,9 @@
     operation,
     reviewKey: reviewKeyProp,
     linkedRepo,
+    focusFile = null,
+    onFocusFound,
+    onFocusMissing,
   }: {
     sessionId: string;
     /** Identity of what is being compared. When it changes every per-file
@@ -109,6 +113,12 @@
     /** Which saved flag folds the file sidebar down to a rail. */
     panel: CollapsiblePanel;
     sidebarTop?: Snippet;
+    /** A file to select ("open in Changes"), relative to the project:
+     *  given once the list has been read since it was asked. Selected if
+     *  the list has it (onFocusFound), else onFocusMissing. */
+    focusFile?: string | null;
+    onFocusFound?: () => void;
+    onFocusMissing?: () => void;
     sidebarSummaryExtra?: Snippet;
     /** Right after the change count ("12 changes vs main"). */
     sidebarSummaryNote?: Snippet;
@@ -414,6 +424,23 @@
     selectedFileKey = fileKey(entry);
     void loadDiff(entry);
   }
+
+  // Asked to show a file (open in Changes): select it over whatever was
+  // selected first, or say it isn't in the list.
+  $effect(() => {
+    const wanted = focusFile;
+    if (!wanted || loading) return;
+    const match = findChangedFile(entries, wanted);
+    untrack(() => {
+      if (match) {
+        if (selectedFileKey !== fileKey(match)) selectFile(match);
+        scrollSidebarItemIntoView(fileKey(match));
+        onFocusFound?.();
+      } else {
+        onFocusMissing?.();
+      }
+    });
+  });
 
   function toggleEditHistory(key: string) {
     const next = new Set(editHistoryExpanded);

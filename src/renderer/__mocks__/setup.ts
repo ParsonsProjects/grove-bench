@@ -167,6 +167,9 @@ const mockGroveBench = {
   openAttachedFile: vi.fn(() => Promise.resolve(true)),
   readAttachedFile: vi.fn((): Promise<string | null> => Promise.resolve(null)),
   openWorktreeFile: vi.fn((): Promise<OpenWorktreeFileResult> => Promise.resolve({ kind: 'opened' })),
+  // A relative path is the thread's own project's.
+  locateChangedFile: vi.fn((_sessionId: string, filePath: string): Promise<import('../../shared/types.js').ChangedFileLocation | null> =>
+    Promise.resolve({ path: filePath.replace(/\\/g, '/') })),
   downloadImage: vi.fn((): Promise<string | null> => Promise.resolve('image.png')),
   showImageInFolder: vi.fn(() => Promise.resolve(true)),
   notify: vi.fn(),
@@ -259,6 +262,8 @@ const mockGroveBench = {
   } as import('../../shared/types.js').MemoryStatsResult)),
   memoryBackupPreview: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').MemoryBackupFile[])),
   memoryReadBackupFile: vi.fn(() => Promise.resolve(null as string | null)),
+  memoryListArchived: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').ArchivedMemoryNote[])),
+  memoryDeleteArchived: vi.fn(() => Promise.resolve(true)),
   openExternal: vi.fn(() => Promise.resolve()),
   previewNavigate: vi.fn(() => Promise.resolve()),
   previewCommand: vi.fn(() => Promise.resolve()),

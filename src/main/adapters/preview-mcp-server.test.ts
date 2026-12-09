@@ -12,6 +12,11 @@ function fakeOps(overrides: Partial<PreviewOperations> = {}): PreviewOperations 
     logs: vi.fn(async () => 'No console or network messages since the last check.'),
     click: vi.fn(async () => 'Clicked <button> "save".'),
     type: vi.fn(async () => 'Typed "a" into <input>.'),
+    evaluate: vi.fn(async () => 'Result: "Home"'),
+    network: vi.fn(async () => 'No requests yet.'),
+    emulate: vi.fn(async () => 'The page now runs with: ...'),
+    hover: vi.fn(async () => 'The mouse is over <button> "Menu".'),
+    pressKey: vi.fn(async () => 'Pressed Escape in the page.'),
     ...overrides,
   };
 }
@@ -64,14 +69,46 @@ describe('previewToolHandlers', () => {
     await previewToolHandlers(ops).logs({ errorsOnly: true });
     expect(ops.logs).toHaveBeenCalledWith({ errorsOnly: true, all: undefined });
   });
+
+  it('needs exactly one hover target', async () => {
+    const ops = fakeOps();
+    const run = previewToolHandlers(ops);
+    expect(await run.hover({})).toMatchObject({ isError: true, content: [{ text: 'Give one of: selector, text.' }] });
+    expect(await run.hover({ selector: '#m', text: 'Menu' })).toMatchObject({ isError: true });
+    expect(ops.hover).not.toHaveBeenCalled();
+    expect(await run.hover({ text: 'Menu' })).toEqual({ content: [{ type: 'text', text: 'The mouse is over <button> "Menu".' }] });
+    expect(ops.hover).toHaveBeenCalledWith({ selector: undefined, text: 'Menu' });
+  });
+
+  it('passes key presses, scripts, network and device settings through', async () => {
+    const ops = fakeOps();
+    const run = previewToolHandlers(ops);
+    await run.pressKey({ key: 'Escape', dialogs: 'dismiss' });
+    expect(ops.pressKey).toHaveBeenCalledWith('Escape', { dialogs: 'dismiss' });
+    expect(await run.evaluate({ script: 'document.title' })).toEqual({ content: [{ type: 'text', text: 'Result: "Home"' }] });
+    expect(ops.evaluate).toHaveBeenCalledWith('document.title');
+    await run.network({ id: '12' });
+    expect(ops.network).toHaveBeenCalledWith({ id: '12', filter: undefined, include: undefined, limit: undefined });
+    await run.emulate({ colorScheme: 'dark', network: 'slow-4g' });
+    expect(ops.emulate).toHaveBeenCalledWith({ colorScheme: 'dark', reducedMotion: undefined, network: 'slow-4g', cpuSlowdown: undefined });
+  });
+
+  it('reports a script error as a tool error', async () => {
+    const ops = fakeOps({ evaluate: vi.fn(async () => { throw new Error('The script threw: ReferenceError: x is not defined'); }) });
+    expect(await previewToolHandlers(ops).evaluate({ script: 'x' })).toEqual({
+      content: [{ type: 'text', text: 'The script threw: ReferenceError: x is not defined' }],
+      isError: true,
+    });
+  });
 });
 
 describe('tool names', () => {
   it('auto-allows looking but not acting', () => {
-    for (const tool of ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs']) {
+    for (const tool of ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs', 'preview_network', 'preview_hover', 'preview_emulate']) {
       expect(isAutoAllowedGroveTool(`mcp__grove-preview__${tool}`, new Set(['grove-preview'])), tool).toBe(true);
     }
-    for (const tool of ['preview_click', 'preview_type']) {
+    // These can change the app's data: a click, a key, a script that calls its API.
+    for (const tool of ['preview_click', 'preview_type', 'preview_press_key', 'preview_eval']) {
       expect(isAutoAllowedGroveTool(`mcp__grove-preview__${tool}`, new Set(['grove-preview'])), tool).toBe(false);
     }
   });

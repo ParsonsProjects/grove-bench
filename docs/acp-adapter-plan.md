@@ -74,7 +74,8 @@ Code: `src/main/adapters/acp/`.
   Grove. An `auth_required` error keeps the agent's own reason, says which
   command to run, and is remembered (`agentSignIn` in app state) so the next
   draft asks first. An agent with a CLI sign-in can be checked for real
-  (`checkSignIn`: a throwaway session in an empty folder). When a key is
+  (`checkSignIn`: a throwaway session in an empty folder); once a check or a
+  session gets in, it counts as signed in, not unchecked. When a key is
   saved and the agent offers the key's method (Gemini CLI's
   `gemini-api-key`), Grove calls `authenticate` with it and tries again.
 - **Install**: Grove never installs anything. A missing agent shows its
