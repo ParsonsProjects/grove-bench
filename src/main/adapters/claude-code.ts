@@ -23,6 +23,7 @@ import type {
 import { ResumeNotFoundError } from './types.js';
 import { getApiKey } from '../credentials.js';
 import { loadModelCatalog, saveModelCatalog } from '../app-state.js';
+import { catalogs } from '../catalogs.js';
 import { z } from 'zod';
 import { asarUnpackedPath, cleanEnv, isPathInside, toolCallSpecifier, readableStreamToAsyncIterable } from '../agent-utils.js';
 import { decideToolCall, groveServersOf, type PolicyDecision } from '../tool-policy.js';
@@ -817,14 +818,15 @@ export function transformMessage(
 export const CONTEXT_1M_BETA = 'context-1m-2025-08-07';
 
 /**
- * Whether to request the 1M-token context window for `model`.
+ * Whether to send CONTEXT_1M_BETA when starting `model`. This only decides the
+ * request; the context size Grove shows comes from the turn's usage and
+ * models.dev (see getModels).
  *
- * The Claude Code CLI gates the 1M window behind CONTEXT_1M_BETA — without it,
- * even 1M-capable models (Opus, Sonnet) report the 200k default in modelUsage,
- * which is what the status bar then shows. Haiku is 200k-only, so we skip the
- * beta there rather than send an unsupported beta header. When the model is
- * unset the SDK uses its own default (currently a 1M-capable model), so we
- * opt in.
+ * In the bundled CLI's model table, Opus 4.7+, Sonnet 5 and Fable have 1M
+ * natively, while Sonnet 4.x and Opus 4.6 reach 1M only with this beta. The
+ * CLI adds the SDK's betas to every request without checking the model, so
+ * Haiku is left out rather than sent a beta it may not accept. When the model
+ * is unset the SDK uses its own default (a 1M-capable model), so we opt in.
  */
 export function supportsLargeContext(model: string | null | undefined): boolean {
   if (!model) return true;
@@ -890,8 +892,6 @@ export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 export interface ClaudeModelCaps {
   /** Effort levels offered, lowest first; empty = no effort parameter. */
   effortLevels: readonly EffortLevel[];
-  /** The model's own effort default, used when the session has no choice. */
-  defaultEffort: EffortLevel | null;
   /** Adaptive thinking (the model decides when and how much to think). */
   adaptiveThinking: boolean;
   /** Thinking can be switched off. Fable 5/5.1/5.2 and Opus 5.5 reject it, and
@@ -899,79 +899,46 @@ export interface ClaudeModelCaps {
   thinkingOff: boolean;
 }
 
-const ALL_EFFORT = EFFORT_LEVELS;
-const NO_XHIGH: readonly EffortLevel[] = ['low', 'medium', 'high', 'max'];
-
 /**
- * Per-model thinking/effort capabilities, from the model catalog in Claude
- * Code 2.1.281 (the CLI bundled with the agent SDK). For models the SDK lists
- * (see modelsFromSdk), its effort levels and adaptive-thinking flag win; this
- * table still supplies each model's default effort and whether thinking can
- * be switched off, which the SDK doesn't report.
+ * Models that reject turning thinking off, matched by prefix, so
+ * 'claude-fable-5' also covers Fable 5.1 and 5.2. The SDK's model rows don't
+ * say this, so it is the one model fact Grove still keeps itself.
  */
-const MODEL_CAPS: Record<string, ClaudeModelCaps> = {
-  'claude-fable-5': { effortLevels: ALL_EFFORT, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: false },
-  'claude-opus-5-5': { effortLevels: ALL_EFFORT, defaultEffort: 'medium', adaptiveThinking: true, thinkingOff: false },
-  'claude-opus-5': { effortLevels: ALL_EFFORT, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: true },
-  'claude-opus-4-8': { effortLevels: ALL_EFFORT, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: true },
-  'claude-opus-4-7': { effortLevels: ALL_EFFORT, defaultEffort: 'xhigh', adaptiveThinking: true, thinkingOff: true },
-  'claude-opus-4-6': { effortLevels: NO_XHIGH, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: true },
-  'claude-sonnet-4-6': { effortLevels: NO_XHIGH, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: true },
-  'claude-haiku-4-5': { effortLevels: [], defaultEffort: null, adaptiveThinking: false, thinkingOff: true },
-};
-
-/** Unset or unrecognised model: offer everything and let Claude Code
- *  downgrade what the model can't take. */
-const GENERIC_CAPS: ClaudeModelCaps = { effortLevels: ALL_EFFORT, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: true };
+const THINKING_ALWAYS_ON = ['claude-fable-5', 'claude-opus-5-5'];
 
 /**
- * Capabilities for `model`. Dated and suffixed ids ("claude-opus-5-5-<date>",
- * "[1m]") match by longest known prefix, so "claude-opus-5-5" never falls
- * through to "claude-opus-5".
- *
- * `learned` is what the SDK reported for this model (see modelsFromSdk). It
- * wins for effort levels and adaptive thinking. The SDK doesn't report a
- * model's default effort or whether thinking can be switched off, so those
- * still come from the table above (or the generic fallback).
+ * A model the SDK hasn't described: a thread on a model it no longer lists,
+ * a custom id, or any model before the first read. Nothing is offered or
+ * sent (no effort, no thinking setting), so Claude Code uses the model's own
+ * defaults rather than Grove guessing, say, adaptive thinking for a Haiku
+ * that only takes fixed budgets. `thinkingOff` false here means no Thinking
+ * control, as for the models that can't turn it off.
+ */
+const UNDESCRIBED_CAPS: ClaudeModelCaps = { effortLevels: [], adaptiveThinking: false, thinkingOff: false };
+
+/**
+ * Capabilities for `model`. `learned` is what the SDK reported for it (see
+ * modelsFromSdk), which gives its effort levels and adaptive thinking. With
+ * no model (Claude Code picks its own default) everything is offered and
+ * Claude Code downgrades what the model can't take; a model the SDK hasn't
+ * described gets nothing (UNDESCRIBED_CAPS).
  */
 export function claudeModelCaps(model: string | null | undefined, learned?: LearnedModel): ClaudeModelCaps {
-  const base = staticModelCaps(model);
-  if (!learned) return base;
-  const effortLevels = EFFORT_LEVELS.filter((l) => learned.effortLevels.includes(l));
-  const defaultEffort = effortLevels.length === 0 ? null
-    : base.defaultEffort && effortLevels.includes(base.defaultEffort) ? base.defaultEffort
-    : effortLevels.includes('high') ? 'high'
-    : effortLevels[effortLevels.length - 1];
-  return { effortLevels, defaultEffort, adaptiveThinking: learned.adaptiveThinking, thinkingOff: base.thinkingOff };
-}
-
-function staticModelCaps(model: string | null | undefined): ClaudeModelCaps {
-  if (!model) return GENERIC_CAPS;
-  const id = Object.keys(MODEL_CAPS)
-    .filter((k) => model.startsWith(k))
-    .sort((a, b) => b.length - a.length)[0];
-  if (id) return MODEL_CAPS[id];
-  if (/haiku/i.test(model)) return MODEL_CAPS['claude-haiku-4-5'];
-  return GENERIC_CAPS;
+  if (model && !learned) return UNDESCRIBED_CAPS;
+  return {
+    effortLevels: learned ? EFFORT_LEVELS.filter((l) => learned.effortLevels.includes(l)) : EFFORT_LEVELS,
+    adaptiveThinking: learned ? learned.adaptiveThinking : true,
+    thinkingOff: !model || !THINKING_ALWAYS_ON.some((prefix) => model.startsWith(prefix)),
+  };
 }
 
 /**
- * Adaptive thinking (the model decides when and how much to think) exists on
- * the Claude 4.6+ generations; Haiku 4.5 only takes fixed budgets. Unset
- * model = SDK default, which is adaptive-capable.
- */
-export function supportsAdaptiveThinking(model: string | null | undefined): boolean {
-  return claudeModelCaps(model).adaptiveThinking;
-}
-
-/**
- * Fast mode (faster output, same model) is an Opus-only feature from 4.8 on.
- * Unset model = SDK default, which currently qualifies.
+ * Fast mode (faster output, same model), where the SDK says the model has it.
+ * With no model it is offered, as effort is; a model the SDK hasn't
+ * described doesn't get it.
  */
 export function supportsFastMode(model: string | null | undefined, learned?: LearnedModel): boolean {
-  if (learned) return learned.fastMode;
-  if (!model) return true;
-  return /opus-(4-(8|9)|5)/i.test(model);
+  return learned ? learned.fastMode : !model;
 }
 
 const PERMISSION_MODE_OPTIONS: ControlOption[] = [
@@ -985,14 +952,12 @@ const PERMISSION_MODE_OPTIONS: ControlOption[] = [
 ];
 
 /**
- * Auto mode (a classifier model reviews actions instead of prompting) needs
- * Opus 4.6+, Sonnet 4.6+ or Fable; Haiku is not supported. Unset model = SDK
- * default, which qualifies.
+ * Auto mode (a classifier model reviews actions instead of prompting), where
+ * the SDK says the model has it. With no model it is offered, as effort is; a
+ * model the SDK hasn't described doesn't get it.
  */
 export function supportsAutoMode(model: string | null | undefined, learned?: LearnedModel): boolean {
-  if (learned) return learned.autoMode;
-  if (!model) return true;
-  return !/haiku/i.test(model);
+  return learned ? learned.autoMode : !model;
 }
 
 // Labels are shown under a "Thinking" heading and in the status-bar subtitle,
@@ -1003,6 +968,17 @@ const THINKING_OPTIONS: Record<ThinkingLevel, ControlOption> = {
   medium: { value: 'medium', label: 'Medium', tone: 'accent-soft', description: 'Moderate reasoning budget' },
   high: { value: 'high', label: 'High', tone: 'accent', description: 'Provider default / maximum reasoning' },
   adaptive: { value: 'adaptive', label: 'On', tone: 'accent', description: 'Model decides when and how much to think; Effort sets how much' },
+};
+
+/** The effort control's value for the model's own default effort. Grove
+ *  sends no effort and clears the session's, at a thread's start (before its
+ *  first message) and when picked mid-thread, so Default means the same in
+ *  both. An effort saved in Claude Code's own settings doesn't apply, as it
+ *  didn't before Default existed (Grove always sent a level then). */
+export const DEFAULT_EFFORT = 'default';
+
+const DEFAULT_EFFORT_OPTION: ControlOption = {
+  value: DEFAULT_EFFORT, label: 'Default', tone: 'neutral', description: "The model's own default effort",
 };
 
 const EFFORT_OPTIONS: Record<EffortLevel, ControlOption> = {
@@ -1044,12 +1020,12 @@ export function claudeControlsFor(model?: string | null, learned?: LearnedModel)
   const controls: ControlDescriptor[] = [
     { id: CONTROL_IDS.permissionMode, label: 'Mode', options: modeOptions, default: 'default' },
   ];
-  if (caps.effortLevels.length > 0 && caps.defaultEffort) {
+  if (caps.effortLevels.length > 0) {
     controls.push({
       id: CONTROL_IDS.effort,
       label: 'Effort',
-      options: caps.effortLevels.map((l) => EFFORT_OPTIONS[l]),
-      default: caps.defaultEffort,
+      options: [DEFAULT_EFFORT_OPTION, ...caps.effortLevels.map((l) => EFFORT_OPTIONS[l])],
+      default: DEFAULT_EFFORT,
     });
   }
   const thinking = thinkingOptionsFor(caps);
@@ -1091,24 +1067,6 @@ export function effortFor(model: string | null | undefined, value: string | unde
 
 type SdkModelInfo = import('@anthropic-ai/claude-agent-sdk').ModelInfo;
 
-/**
- * Models this app version knew about, default first. Only used until the SDK
- * reports its own list (see modelsFromSdk), which then replaces this and is
- * cached for the next launch.
- */
-export const FALLBACK_MODELS: readonly ModelInfo[] = [
-  { id: 'claude-opus-5-5', label: 'Opus 5.5', family: 'Claude', contextWindow: 1_000_000 },
-  { id: 'claude-fable-5-2', label: 'Fable 5.2', family: 'Claude', contextWindow: 1_000_000 },
-  { id: 'claude-sonnet-5', label: 'Sonnet 5', family: 'Claude', contextWindow: 1_000_000 },
-  { id: 'claude-opus-5', label: 'Opus 5', family: 'Claude', contextWindow: 1_000_000 },
-  { id: 'claude-fable-5', label: 'Fable 5', family: 'Claude', contextWindow: 1_000_000 },
-  { id: 'claude-opus-4-8', label: 'Opus 4.8', family: 'Claude', contextWindow: 1_000_000 },
-  { id: 'claude-opus-4-7', label: 'Opus 4.7', family: 'Claude', contextWindow: 1_000_000 },
-  { id: 'claude-opus-4-6', label: 'Opus 4.6', family: 'Claude', contextWindow: 1_000_000 },
-  { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', family: 'Claude', contextWindow: 1_000_000 },
-  { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', family: 'Claude', contextWindow: 200_000 },
-];
-
 /** A model as reported by the SDK, with the capabilities it declares. */
 export interface LearnedModel {
   /** The concrete model id (the SDK row's resolvedModel). */
@@ -1121,6 +1079,9 @@ export interface LearnedModel {
   adaptiveThinking: boolean;
   fastMode: boolean;
   autoMode: boolean;
+  /** The context window a turn on this model last reported (modelUsage).
+   *  The SDK's model rows don't give it. */
+  contextWindow?: number;
 }
 
 const learnedModelSchema = z.object({
@@ -1131,14 +1092,29 @@ const learnedModelSchema = z.object({
   adaptiveThinking: z.boolean(),
   fastMode: z.boolean(),
   autoMode: z.boolean(),
+  contextWindow: z.number().int().positive().optional(),
 });
 
 /** The family new conversations start on when the user hasn't picked a model:
  *  Opus, as before the list came from the SDK. Its row is listed first. */
 const DEFAULT_ALIAS = 'opus';
-/** The family background tasks use unless the user picks another model. */
+/** The family background tasks use unless the user picks another model.
+ *  Sent as the alias itself until the SDK's list says which model it is:
+ *  Claude Code resolves it. */
 const BACKGROUND_ALIAS = 'haiku';
-const FALLBACK_BACKGROUND_MODEL = 'claude-haiku-4-5-20251001';
+
+/** The models.dev provider Claude's model ids belong to, for context sizes. */
+const MODELS_DEV_PROVIDER = 'anthropic';
+
+/** How long the launch-time model list read may take before it gives up. */
+const MODEL_LIST_TIMEOUT_MS = 30_000;
+
+/** How long a thread's first message waits for Default effort to be applied
+ *  (start) before it goes anyway. */
+const EFFORT_RESET_TIMEOUT_MS = 15_000;
+
+/** The 1M context Grove asks for with CONTEXT_1M_BETA. */
+const LARGE_CONTEXT_WINDOW = 1_000_000;
 
 /**
  * Turn the SDK's model rows (`Query.supportedModels()`) into Grove's list.
@@ -1179,6 +1155,54 @@ export function modelsFromSdk(rows: readonly SdkModelInfo[]): LearnedModel[] {
 export function parseLearnedModels(raw: unknown): LearnedModel[] | null {
   const parsed = z.array(learnedModelSchema).safeParse(raw);
   return parsed.success && parsed.data.length > 0 ? parsed.data : null;
+}
+
+/** The entry in `models` for `model`, matching dated or suffixed ids
+ *  ("claude-opus-5-5-<date>", "[1m]") by the longest id they start with, so
+ *  "claude-opus-5-5" never reads as "claude-opus-5". */
+function matchLearned(models: readonly LearnedModel[], model: string | null | undefined): LearnedModel | undefined {
+  if (!model) return undefined;
+  return models
+    .filter((m) => model.startsWith(m.id))
+    .sort((a, b) => b.id.length - a.id.length)[0];
+}
+
+/** A model id without its date ("-20251001") or context suffix ("[1m]"). */
+function baseModelId(id: string): string {
+  return id.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+}
+
+/** The listed model a turn's usage entry is for: by its key (the id the turn
+ *  sent), else its canonical (pricing) id, which drops the date. Ids are
+ *  compared whole, without date or suffix, so a model missing from the list
+ *  never takes the window of one whose id it starts with. */
+function usageModel(models: readonly LearnedModel[], key: string, canonical?: string): LearnedModel | undefined {
+  for (const id of [key, canonical]) {
+    if (!id) continue;
+    const base = baseModelId(id);
+    const hit = models.find((m) => m.id === id) ?? models.find((m) => baseModelId(m.id) === base);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** `source`, read only once `gate` settles: a query's messages wait for
+ *  settings that must apply before its first turn. */
+async function* afterGate<T>(source: AsyncIterable<T>, gate: Promise<void>): AsyncGenerator<T> {
+  await gate;
+  yield* source;
+}
+
+/** A prompt stream that sends nothing and ends when `signal` aborts, for a
+ *  query opened only to ask the CLI something (refreshModels). */
+function idlePrompt(signal: AbortSignal): AsyncIterable<SDKUserMessage> {
+  const inputStream = new ReadableStream<SDKUserMessage>({
+    start(controller) {
+      if (signal.aborted) controller.close();
+      else signal.addEventListener('abort', () => controller.close(), { once: true });
+    },
+  });
+  return readableStreamToAsyncIterable(inputStream);
 }
 
 /** Where the adapter keeps its learned list between launches. */
@@ -1809,15 +1833,23 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   // ─── Models ───
-  // The list comes from the SDK (`Query.supportedModels()`), read when a
-  // conversation starts and cached for the next launch. FALLBACK_MODELS only
-  // covers the time before the first read.
+  // The list comes from the SDK (`Query.supportedModels()`), read at launch
+  // (refreshModels) or when a thread starts, and cached for the next launch.
+  // Until the first read there is no list: new threads then start on the
+  // SDK's own default model. Context sizes come from the turns' usage, then
+  // models.dev.
 
   /** undefined until the cache has been read; null when there is none. */
   private learned: LearnedModel[] | null | undefined;
-  /** Set once a read has been started this run; cleared if it fails. */
-  private modelsRequested = false;
+  /** This run's read of the list: true once read, false when it failed.
+   *  null before one starts, and again after a failure so a later call can
+   *  try again. */
+  private modelsRead: Promise<boolean> | null = null;
   private modelListeners = new Set<() => void>();
+  private unsubscribeCatalogs: (() => void) | null = null;
+  /** The models.dev sizes last shown, so a catalogs update that doesn't
+   *  change them (the ACP registry's) doesn't notify. */
+  private modelsDevShown = '';
 
   private learnedModels(): LearnedModel[] | null {
     if (this.learned === undefined) {
@@ -1833,29 +1865,39 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** What the SDK reported for `model`, matching dated or suffixed ids by the
    *  longest known prefix. */
   private learnedFor(model: string | null | undefined): LearnedModel | undefined {
-    if (!model) return undefined;
-    return (this.learnedModels() ?? [])
-      .filter((m) => model.startsWith(m.id))
-      .sort((a, b) => b.id.length - a.id.length)[0];
+    return matchLearned(this.learnedModels() ?? [], model);
   }
 
   getModels(): ModelInfo[] {
-    const learned = this.learnedModels();
-    if (!learned) return [...FALLBACK_MODELS];
-    return learned.map((m) => ({
-      id: m.id,
-      label: m.label,
-      family: 'Claude',
-      // The SDK doesn't report context size; the turn's usage does, and the
-      // status bar prefers that. Until then, follow the 1M-context rule.
-      contextWindow: FALLBACK_MODELS.find((f) => f.id === m.id)?.contextWindow
-        ?? (supportsLargeContext(m.id) ? 1_000_000 : 200_000),
-    }));
+    return (this.learnedModels() ?? []).map((m) => {
+      const contextWindow = m.contextWindow ?? this.guessedContextWindow(m.id);
+      return { id: m.id, label: m.label, family: 'Claude', ...(contextWindow ? { contextWindow } : {}) };
+    });
+  }
+
+  /** A model's context size before a turn on it has reported one (a turn's
+   *  report reflects the 1M beta and the account). models.dev gives the
+   *  standard size; Grove asks for 1M for the models supportsLargeContext
+   *  names, so those count as 1M, as they did before models.dev was used. */
+  private guessedContextWindow(id: string): number | undefined {
+    const listed = this.modelsDevContext(id);
+    return supportsLargeContext(id) ? Math.max(listed ?? 0, LARGE_CONTEXT_WINDOW) : listed;
+  }
+
+  /** models.dev's context size for `id`, from Anthropic's own entries only
+   *  (another provider's limit for the same id can be lower). */
+  private modelsDevContext(id: string): number | undefined {
+    const models = catalogs.models()[MODELS_DEV_PROVIDER];
+    return (models?.[id] ?? models?.[baseModelId(id)])?.context;
+  }
+
+  private modelsDevSignature(): string {
+    return JSON.stringify((this.learnedModels() ?? []).map((m) => this.modelsDevContext(m.id) ?? null));
   }
 
   /** The SDK's current Haiku, so background tasks follow new Haiku releases. */
   get backgroundModel(): string {
-    return this.learnedModels()?.find((m) => m.alias === BACKGROUND_ALIAS)?.id ?? FALLBACK_BACKGROUND_MODEL;
+    return this.learnedModels()?.find((m) => m.alias === BACKGROUND_ALIAS)?.id ?? BACKGROUND_ALIAS;
   }
 
   getControls(model?: string | null): ControlDescriptor[] {
@@ -1863,38 +1905,139 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   onModelsChanged(listener: () => void): () => void {
+    // New context sizes from models.dev reach the pickers like a new list.
+    if (!this.unsubscribeCatalogs) {
+      this.modelsDevShown = this.modelsDevSignature();
+      this.unsubscribeCatalogs = catalogs.onChange(() => {
+        const shown = this.modelsDevSignature();
+        if (shown === this.modelsDevShown) return;
+        this.modelsDevShown = shown;
+        this.notifyModelsChanged();
+      });
+    }
     this.modelListeners.add(listener);
-    return () => { this.modelListeners.delete(listener); };
+    return () => {
+      this.modelListeners.delete(listener);
+      if (this.modelListeners.size === 0) {
+        this.unsubscribeCatalogs?.();
+        this.unsubscribeCatalogs = null;
+      }
+    };
   }
 
-  /** Record the SDK's model rows. Saves and notifies only when the list
-   *  changed. Returns whether it did. */
-  learnModels(rows: readonly SdkModelInfo[]): boolean {
-    const models = modelsFromSdk(rows);
-    if (models.length === 0) return false;
-    if (JSON.stringify(models) === JSON.stringify(this.learnedModels())) return false;
+  /** Tell each listener. One that throws is logged, not passed on: this runs
+   *  inside a thread's message loop (learnContextWindows). */
+  private notifyModelsChanged(): void {
+    for (const listener of this.modelListeners) {
+      try {
+        listener();
+      } catch (err) {
+        logger.warn('[ClaudeCodeAdapter] a model list listener failed:', err);
+      }
+    }
+  }
+
+  /** Keep `models` as the learned list, saved for the next launch. */
+  private setLearned(models: LearnedModel[]): void {
     this.learned = models;
     try {
       this.modelStore.save(this.id, models);
     } catch (err) {
       logger.warn('[ClaudeCodeAdapter] could not cache the model list:', err);
     }
-    for (const listener of this.modelListeners) listener();
+    this.notifyModelsChanged();
+  }
+
+  /** Record the SDK's model rows. Saves and notifies only when the list
+   *  changed. Returns whether it did. */
+  learnModels(rows: readonly SdkModelInfo[]): boolean {
+    const previous = this.learnedModels() ?? [];
+    // The rows have no context size: keep the ones turns reported.
+    const models = modelsFromSdk(rows).map((m) => {
+      const contextWindow = previous.find((p) => p.id === m.id)?.contextWindow;
+      return contextWindow ? { ...m, contextWindow } : m;
+    });
+    if (models.length === 0) return false;
+    if (JSON.stringify(models) === JSON.stringify(previous)) return false;
+    this.setLearned(models);
     return true;
   }
 
-  /** Read the model list from a live query, once per run. The list only
-   *  changes when the bundled CLI or the account does. */
-  private refreshModelsFrom(q: Query): void {
-    // Never let the model list get in the way of starting a conversation.
-    if (this.modelsRequested || typeof q.supportedModels !== 'function') return;
-    this.modelsRequested = true;
-    q.supportedModels()
-      .then((rows) => { this.learnModels(rows); })
-      .catch((err) => {
-        this.modelsRequested = false;
-        logger.debug('[ClaudeCodeAdapter] supportedModels failed:', err);
+  /** Record the context window each model in a result's `modelUsage`
+   *  reported, for the listed models (usageModel). Saves and notifies only
+   *  when one changed. Returns whether one did. */
+  learnContextWindows(usage: Readonly<Record<string, { contextWindow?: number; canonicalModel?: string }>>): boolean {
+    const learned = this.learnedModels();
+    if (!learned) return false;
+    const sizes = new Map<string, number>();
+    for (const [key, u] of Object.entries(usage)) {
+      const size = u.contextWindow;
+      if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0) continue;
+      const model = usageModel(learned, key, u.canonicalModel);
+      if (model && model.contextWindow !== size) sizes.set(model.id, size);
+    }
+    if (sizes.size === 0) return false;
+    this.setLearned(learned.map((m) => (sizes.has(m.id) ? { ...m, contextWindow: sizes.get(m.id) } : m)));
+    return true;
+  }
+
+  /** Start a read of the list with `read`, as this run's read (modelsRead).
+   *  Resolves true once learned, false when it failed. */
+  private readModels(read: () => Promise<readonly SdkModelInfo[]>): Promise<boolean> {
+    const attempt: Promise<boolean> = Promise.resolve().then(read).then(
+      (rows) => { this.learnModels(rows); return true; },
+      (err: unknown) => {
+        logger.debug('[ClaudeCodeAdapter] could not read the model list:', err);
+        if (this.modelsRead === attempt) this.modelsRead = null;
+        return false;
+      },
+    );
+    this.modelsRead = attempt;
+    return attempt;
+  }
+
+  /** Read the model list now, without a thread: a query whose prompt sends
+   *  nothing, closed once the list is in. Called at launch so the pickers
+   *  have the CLI's current models before a thread starts. Sends no prompt,
+   *  so no turn is run. Does nothing once a read has started this run. */
+  async refreshModels(): Promise<void> {
+    if (this.modelsRead) return;
+    const abortController = new AbortController();
+    let q: Query | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await this.readModels(async () => {
+        const sdk = await getSdk();
+        q = sdk.query({ prompt: idlePrompt(abortController.signal), options: this.textQueryOptions('', undefined, abortController) });
+        return Promise.race([
+          q.supportedModels(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`no answer in ${MODEL_LIST_TIMEOUT_MS / 1000} s`)), MODEL_LIST_TIMEOUT_MS);
+          }),
+        ]);
       });
+    } finally {
+      clearTimeout(timer);
+      abortController.abort();
+      try { q?.close(); } catch { /* already ended */ }
+    }
+  }
+
+  /** Read the model list from a thread's query, once per run. The list only
+   *  changes when the bundled CLI or the account does. While another read
+   *  is under way (the launch read), this one waits, and asks this query
+   *  only if that read fails. */
+  private refreshModelsFrom(q: Query): void {
+    // Never let the model list get in the way of starting a thread.
+    if (typeof q.supportedModels !== 'function') return;
+    const pending = this.modelsRead;
+    if (!pending) {
+      void this.readModels(() => q.supportedModels());
+      return;
+    }
+    void pending.then((read) => {
+      if (!read && !this.modelsRead) void this.readModels(() => q.supportedModels());
+    });
   }
 
   async checkPrerequisites(): Promise<AdapterPrerequisiteStatus> {
@@ -2116,6 +2259,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const learned = this.learnedFor(config.model);
     const thinkingDisplay = thinkingDisplayFor(config.thinkingSummaries);
     const { thinking, effort } = reasoningOptionsFor(config.model, config.controls, learned, thinkingDisplay);
+    // Default effort is the model's own, as picking Default mid-thread gives
+    // (setControl): cleared before the first message, so an effort saved in
+    // Claude Code's settings doesn't apply at the start only.
+    const clearEffort = !effort && claudeModelCaps(config.model, learned).effortLevels.length > 0;
+    let openInput = () => {};
+    const inputOpen = new Promise<void>((resolve) => { openInput = resolve; });
     const fastMode = config.controls?.[CONTROL_IDS.speed] === 'fast' && supportsFastMode(config.model, learned);
     // Skills turned off in Grove are off for the model and for /, by name.
     // A deny list rather than the `skills` allowlist, so every other skill
@@ -2133,7 +2282,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     };
 
     const q: Query = queryFn({
-      prompt: readableStreamToAsyncIterable(inputStream),
+      prompt: afterGate(readableStreamToAsyncIterable(inputStream), inputOpen),
       options: {
         cwd: config.cwd,
         ...(config.additionalDirectories?.length ? { additionalDirectories: [...config.additionalDirectories] } : {}),
@@ -2209,8 +2358,21 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       },
     });
 
+    if (clearEffort && typeof q.applyFlagSettings === 'function') {
+      const timer = setTimeout(openInput, EFFORT_RESET_TIMEOUT_MS);
+      q.applyFlagSettings({ effortLevel: null })
+        .catch((err: unknown) => { logger.debug('[ClaudeCodeAdapter] could not apply Default effort:', err); })
+        .finally(() => { clearTimeout(timer); openInput(); });
+    } else {
+      openInput();
+    }
+
     // Learn the current model list from the CLI (once per run).
     this.refreshModelsFrom(q);
+    // Each model's context window, from the turns' usage (getModels).
+    const learnContextWindows = (usage: Parameters<ClaudeCodeAdapter['learnContextWindows']>[0]) => {
+      this.learnContextWindows(usage);
+    };
 
     // Message context for the transform function
     const ctx: MessageContext = {
@@ -2232,6 +2394,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       if (message.type === 'system' && message.subtype === 'init') {
         sessionId = message.session_id;
       }
+      if (message.type === 'result' && message.modelUsage) learnContextWindows(message.modelUsage);
 
       // The conversation to resume is gone. Say so instead of passing on
       // the error result, so the session manager can start a new one.
@@ -2398,8 +2561,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             return;
           case CONTROL_IDS.effort:
             // Session-scoped; 'max' is accepted here though never persisted
-            // to Claude Code's own settings files.
-            await q.applyFlagSettings({ effortLevel: value as EffortLevel });
+            // to Claude Code's own settings files. null goes back to the
+            // model's own default effort, as a thread starting on Default
+            // gets (start).
+            await q.applyFlagSettings({ effortLevel: value === DEFAULT_EFFORT ? null : value as EffortLevel });
             return;
           case CONTROL_IDS.speed:
             await q.applyFlagSettings({ fastMode: value === 'fast' });

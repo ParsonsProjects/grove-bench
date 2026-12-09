@@ -1302,6 +1302,7 @@ describe('previewCompaction', () => {
     writeMemory('repo/a.md', 'A', 'a body');
     (mockAdapter as { displayName?: string }).displayName = 'Mock Agent';
     (mockAdapter as { backgroundModel?: string }).backgroundModel = 'cheap-default';
+    (mockAdapter as { getModels?: () => Array<{ id: string; label: string }> }).getModels = () => [{ id: 'cheap-default', label: 'Cheap' }];
     try {
       const preview = await previewCompaction({ repoPath: REPO, adapterType: 'mock' });
 
@@ -1320,6 +1321,23 @@ describe('previewCompaction', () => {
     } finally {
       delete (mockAdapter as { displayName?: string }).displayName;
       delete (mockAdapter as { backgroundModel?: string }).backgroundModel;
+      delete (mockAdapter as { getModels?: unknown }).getModels;
+    }
+  });
+
+  it("names no model for an alias the agent sends before its list is read, but names the user's pick", async () => {
+    writeMemory('repo/a.md', 'A', 'a body');
+    (mockAdapter as { backgroundModel?: string }).backgroundModel = 'haiku';
+    (mockAdapter as { getModels?: () => Array<{ id: string; label: string }> }).getModels = () => [];
+    try {
+      expect((await previewCompaction({ repoPath: REPO, adapterType: 'mock' })).model).toBeNull();
+      vi.mocked(settings.getSettings).mockReturnValue(
+        { memoryAutoSave: true, backgroundModels: { mock: 'claude-sonnet-4-6' } } as unknown as ReturnType<typeof settings.getSettings>,
+      );
+      expect((await previewCompaction({ repoPath: REPO, adapterType: 'mock' })).model).toBe('claude-sonnet-4-6');
+    } finally {
+      delete (mockAdapter as { backgroundModel?: string }).backgroundModel;
+      delete (mockAdapter as { getModels?: unknown }).getModels;
     }
   });
 

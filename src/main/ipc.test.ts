@@ -35,7 +35,7 @@ const m = vi.hoisted(() => {
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
     previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject'),
     adapterRegistry: fns('get', 'getDefault', 'getBuiltInDefault', 'list'),
-    registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id })),
+    registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects'),
     appState: fns(
       'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
@@ -80,7 +80,7 @@ const sharing = vi.hoisted(() => ({ skillSharing: vi.fn(), linkSkills: vi.fn(), 
 vi.mock('./skill-sharing.js', () => sharing);
 const skillFiles = vi.hoisted(() => ({ readSkillFile: vi.fn(), saveSkillFile: vi.fn() }));
 vi.mock('./skills.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./skills.js')>()), ...skillFiles }));
-vi.mock('./background-tasks.js', () => ({ agentForProject: vi.fn(), recordedAgent: vi.fn(), backgroundModelFor: vi.fn() }));
+vi.mock('./background-tasks.js', () => ({ agentForProject: vi.fn(), recordedAgent: vi.fn(), backgroundModelFor: vi.fn(), namedBackgroundModel: vi.fn() }));
 vi.mock('./editor-launch.js', () => ({ launchEditor: vi.fn() }));
 vi.mock('./deps-install.js', () => ({ detectPackageManager: vi.fn(), installDependencies: vi.fn() }));
 // hasSubmodules reads the worktree for real; reading git's config and the
@@ -141,7 +141,7 @@ import { initSubmodules, readSubmoduleConfig } from './worktree-submodules.js';
 import { logRendererError } from './crash-handling.js';
 import * as prActions from './pr-actions.js';
 import { applyAttentionBadge } from './attention-badge.js';
-import { recordedAgent } from './background-tasks.js';
+import { namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { generateCommitMessage } from './commit-message.js';
 import { registerHandlers, IDLE_LOG_MAX_CHARS } from './ipc.js';
 
@@ -423,6 +423,16 @@ describe('AGENT_LIST_ADAPTERS', () => {
     const list = await invoke(IPC.AGENT_LIST_ADAPTERS);
     expect(list.map((a: { id: string; isDefault: boolean }) => [a.id, a.isDefault]))
       .toEqual([['claude-code', true], ['gemini-cli', false]]);
+  });
+
+  it('names an agent\'s background model only when it is one of its models (namedBackgroundModel)', async () => {
+    const claude = { id: 'claude-code', displayName: 'Claude Agent', capabilities: {}, backgroundModel: 'haiku' };
+    m.adapterRegistry.list.mockReturnValue([claude]);
+    m.adapterRegistry.getBuiltInDefault.mockReturnValue(claude);
+    vi.mocked(namedBackgroundModel).mockReturnValueOnce(undefined);
+    expect((await invoke(IPC.AGENT_LIST_ADAPTERS))[0]).not.toHaveProperty('backgroundModel');
+    vi.mocked(namedBackgroundModel).mockReturnValueOnce('claude-haiku-4-5-20251001');
+    expect((await invoke(IPC.AGENT_LIST_ADAPTERS))[0].backgroundModel).toBe('claude-haiku-4-5-20251001');
   });
 });
 
@@ -2646,6 +2656,8 @@ describe('Claude accounts', () => {
     const result = await invoke(IPC.CLAUDE_ACCOUNT_ADD, { name: 'Client', configDir: '' });
     expect(result).toEqual({ setting: { id: 'client', name: 'Client', configDir: '' }, adapterId: 'claude-account-client' });
     expect(m.registerClaudeAccount).toHaveBeenCalledWith(expect.objectContaining({ id: 'claude-account-client', name: 'Client' }));
+    // Its models are read now, not when a thread first runs on it.
+    expect(m.registerClaudeAccount.mock.results.at(-1)!.value.refreshModels).toHaveBeenCalledOnce();
   });
 
   it('turns an account away without registering it', async () => {

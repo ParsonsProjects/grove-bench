@@ -16,7 +16,7 @@ vi.mock('./worktree-manager.js', () => ({
   worktreeManager: { getAdapterType: vi.fn(), list: vi.fn() },
 }));
 
-import { agentForProject, backgroundAgentFor, backgroundModelFor, newestAgent, recordedAgent } from './background-tasks.js';
+import { agentForProject, backgroundAgentFor, backgroundModelFor, namedBackgroundModel, newestAgent, recordedAgent } from './background-tasks.js';
 import { worktreeManager } from './worktree-manager.js';
 
 const conversation = (id: string, agentType: string | undefined, lastActiveAt?: number, createdAt = 0) =>
@@ -45,6 +45,20 @@ describe('backgroundModelFor()', () => {
   it("never uses another agent's pick", () => {
     settings.backgroundModels = { 'claude-code': 'claude-sonnet-4-6' };
     expect(backgroundModelFor(adapters.codex as AgentAdapter)).toBeUndefined();
+  });
+});
+
+describe('namedBackgroundModel()', () => {
+  const agent = (backgroundModel: string | undefined, models: string[]) =>
+    ({ id: 'claude-code', backgroundModel, getModels: () => models.map((id) => ({ id, label: id })) }) as unknown as AgentAdapter;
+
+  it("names the agent's own background model once it lists it", () => {
+    expect(namedBackgroundModel(agent('claude-haiku-4-5-20251001', ['claude-opus-5-5', 'claude-haiku-4-5-20251001']))).toBe('claude-haiku-4-5-20251001');
+  });
+
+  it("doesn't name an alias it sends before its list is read, or none", () => {
+    expect(namedBackgroundModel(agent('haiku', []))).toBeUndefined();
+    expect(namedBackgroundModel(agent(undefined, ['claude-opus-5-5']))).toBeUndefined();
   });
 });
 

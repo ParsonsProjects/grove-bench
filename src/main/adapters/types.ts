@@ -534,6 +534,11 @@ export interface AgentAdapter {
    *  as getControls or backgroundModel). Returns an unsubscribe function. */
   onModelsChanged?(listener: () => void): () => void;
 
+  /** Read the current model list now, without a thread, where the agent can.
+   *  Grove calls it once at launch (refreshAgentModels). Resolves when done,
+   *  failed or not: a failure is the adapter's to log. */
+  refreshModels?(): Promise<void>;
+
   /** Runtime controls this provider exposes for `model` (null = provider
    *  default model). Must include a `permissionMode` descriptor whose values
    *  are Grove PermissionMode ids the adapter can honour; every other id is

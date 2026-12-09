@@ -7,7 +7,7 @@ import { perfLine } from './perf-log.js';
 import { formatBytes } from './freeze-log.js';
 import * as memory from './memory.js';
 import * as settings from './settings.js';
-import { backgroundAgentFor, backgroundModelFor } from './background-tasks.js';
+import { backgroundAgentFor, backgroundModelFor, namedBackgroundModel } from './background-tasks.js';
 import { effectiveCompactTimeoutSeconds } from '../shared/compact-timeout.js';
 import { extractJsonObject } from './extract-json.js';
 import { isRecord } from './persisted-state.js';
@@ -902,7 +902,10 @@ export async function previewCompaction(opts: { repoPath: string; adapterType?: 
   const preview: MemoryCompactionPreview = {
     agentId: adapter?.id ?? opts.adapterType ?? '',
     agentName: adapter?.displayName ?? opts.adapterType ?? '',
-    model: adapter ? (backgroundModelFor(adapter) ?? null) : null,
+    // The model to name: the user's pick, else the agent's own once it is a
+    // listed model (namedBackgroundModel). The run itself uses
+    // backgroundModelFor.
+    model: adapter ? (settings.getSettings().backgroundModels?.[adapter.id] || namedBackgroundModel(adapter) || null) : null,
     fileCount: planned.length,
     totalBytes: totalBytes(contents),
     maxGroups: MAX_GROUPS_PER_RUN,
