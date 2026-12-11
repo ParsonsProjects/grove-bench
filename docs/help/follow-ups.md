@@ -26,7 +26,7 @@ To change one, click its priority (next to **Delete** here, or on the right of i
 
 Click **+** at the top of the list (or in the board's Follow-ups column) to open **New follow-up**. Write what needs doing, and if you like the details a thread with none of your context needs to start: where, why, and what done looks like. Pick its **Priority** (it starts at **Normal**). With more than one project, pick the one it belongs to (it starts in the project of the thread you're in). Click **Add follow-up**, or press `Ctrl+Enter` in the details. **Cancel** or `Esc` closes it without adding anything.
 
-One you add works like an agent's: start a thread from it, and that thread's agent marks it done. If the project already has an open follow-up with the same title, Grove Bench says so and doesn't add it twice.
+One you add works like an agent's: start a thread from it, and that thread's agent marks it done. If the project already has an open follow-up with the same title, Grove Bench says so and doesn't add it twice. A done or closed one with the same title doesn't stop you: you can add it again.
 
 ## On the board
 
@@ -42,7 +42,7 @@ Once the thread starts, the follow-up says **Started in** with a link to it, and
 
 ## Marking one done
 
-When the thread's agent finishes the work, it marks the follow-up done and says what it did. You can also click **Done** yourself. Done follow-ups fold under **Show done** in each project, with the note the agent left and the thread that did the work. **Reopen** puts one back on the list.
+When the thread's agent finishes the work, it marks the follow-up done and says what it did, and Grove Bench notes the branch it did it on. You can also click **Done** yourself. Done follow-ups fold under **Show done** in each project, with the note the agent left and the thread that did the work. **Reopen** puts one back on the list.
 
 ## Closing one
 
@@ -56,7 +56,11 @@ Grove Bench keeps the 50 most recent done and closed follow-ups in each project,
 
 ## What agents are told
 
-Each new thread is told what follow-ups are, when to add one (work outside what you asked for in that thread), and to write the details so a thread with none of its context can start on them. It is also given the titles of up to ten open follow-ups in its project, highest priority first, so it doesn't add one twice and can mark one done if its work finishes it. High and low ones say so, and titles a thread was started from are marked as possibly in progress. Because other agents wrote them, the titles are marked as notes, not instructions. It is told not to start on a follow-up unless you ask.
+Each new thread is told what follow-ups are, when to add one (work outside what you asked for in that thread), and to write the details so a thread with none of its context can start on them. It is also given the titles of up to ten open follow-ups in its project, highest priority first, so it doesn't add one twice and can mark one done if its work finishes it. High and low ones say so, and titles a thread was started from are marked as possibly in progress. It is given up to ten done or closed in the last two weeks too, most recent first, with the branch a done one was done on. Because other agents wrote them, the titles are marked as notes, not instructions. It is told not to start on a follow-up unless you ask.
+
+## Work done on another branch
+
+A follow-up can be done on one thread's branch before that branch is merged. Another thread, on code without the fix, can then run into the same problem. So an agent can't add a follow-up again when one with the same title in its project is done or closed: Grove Bench tells it which one, when, and the branch it was done on, and the agent tells you instead. If the work is already in its branch and the problem is still there, the agent adds a new follow-up that says what is still wrong. To bring back a closed one, **Reopen** it. This only catches the same title (in any case): one worded differently is added as a new follow-up.
 
 Agents use four tools from Grove Bench's `grove-followups` server: `followup_add`, `followup_list`, `followup_done` and `followup_close`. `followup_add` takes the priority, with what each one is for. `followup_list` lists them highest priority first, with the first 200 characters of each one's details; given an id, it shows that one in full. `followup_close` takes the reason it was closed. They run without asking you, like the memory tools, because they only change Grove Bench's own list. In the Thread tab's Summary view, adding, marking done and closing a follow-up stay in view.
 

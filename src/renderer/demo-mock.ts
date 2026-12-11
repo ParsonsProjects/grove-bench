@@ -634,6 +634,7 @@ const api: Record<string, unknown> = {
       delete f.doneAt;
       delete f.doneBySessionId;
       delete f.doneNote;
+      delete f.doneBranch;
     }
     changeFollowUp(f);
   },
