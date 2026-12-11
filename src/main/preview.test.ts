@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -79,6 +80,109 @@ describe('PreviewManager.closeAgentPage', () => {
     m.closeAgentPage('unknown');
     expect(win.destroy).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledOnce();
+  });
+});
+
+describe('PreviewManager: a new agent page\'s first load', () => {
+  type WarmUp = (entry: unknown, page: unknown) => Promise<void>;
+
+  function setUp() {
+    const m = new PreviewManager();
+    const internals = m as unknown as { entries: Map<string, unknown>; window: unknown; warmUpAgentPage: WarmUp };
+    internals.window = { isDestroyed: () => false, webContents: { send: vi.fn() } };
+    let url = '';
+    const wc = Object.assign(new EventEmitter(), {
+      getURL: () => url,
+      isDestroyed: () => false,
+      navigationHistory: { clear: vi.fn(), canGoBack: () => false, canGoForward: () => false },
+      loadURL: vi.fn(async (to: string) => { url = to; wc.emit('did-navigate', {}, to); }),
+    });
+    const page = { win: { isDestroyed: () => false, webContents: wc }, state: { url: '' }, devtoolsReady: Promise.resolve(), warmUp: null, warmingUp: false };
+    const entry = { sessionId: 's1', agent: page, user: null };
+    internals.entries.set('s1', entry);
+    return { warmUp: () => internals.warmUpAgentPage.call(m, entry, page), wc, page };
+  }
+
+  it('loads a blank page once, however many callers ask, and clears it from history once a real page commits', async () => {
+    const { warmUp, wc, page } = setUp();
+    await Promise.all([warmUp(), warmUp()]);
+    expect(wc.loadURL).toHaveBeenCalledOnce();
+    expect(wc.loadURL).toHaveBeenCalledWith('about:blank');
+    expect(page.warmingUp).toBe(true);
+    expect(wc.navigationHistory.clear).not.toHaveBeenCalled();
+
+    await wc.loadURL('http://localhost:5173/');
+    expect(page.warmingUp).toBe(false);
+    expect(wc.navigationHistory.clear).toHaveBeenCalledOnce();
+    await wc.loadURL('http://localhost:5173/about');
+    expect(wc.navigationHistory.clear).toHaveBeenCalledOnce();
+  });
+
+  it('leaves a page that already has something loaded alone', async () => {
+    const { warmUp, wc } = setUp();
+    await wc.loadURL('http://localhost:5173/');
+    await warmUp();
+    expect(wc.loadURL).toHaveBeenCalledOnce();
+  });
+});
+
+describe('PreviewManager: the agent\'s device settings', () => {
+  type Emulate = (sessionId: string, changes: object) => Promise<string>;
+  type Internals = { entries: Map<string, unknown>; window: unknown; agentEmulate: Emulate };
+
+  function setUp() {
+    const m = new PreviewManager();
+    const internals = m as unknown as Internals;
+    const send = vi.fn();
+    internals.window = { isDestroyed: () => false, webContents: { send } };
+    const sendCommand = vi.fn(async (_method: string, _params?: object) => ({}));
+    const wc = {
+      isDestroyed: () => false,
+      isLoading: () => false,
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+      debugger: { isAttached: () => true, sendCommand },
+    };
+    const agent = {
+      win: { isDestroyed: () => false, webContents: wc },
+      state: { url: 'http://localhost:5173/', title: '', loading: false, canGoBack: false, canGoForward: false, error: null, crashed: false, lastAction: null },
+      emulation: { colorScheme: 'default', reducedMotion: false, network: 'none', cpuSlowdown: 1 },
+      ensureDebugger: vi.fn(),
+    };
+    internals.entries.set('s1', { sessionId: 's1', worktreePath: path.join(os.tmpdir(), 'wt'), agent, user: null });
+    return { emulate: internals.agentEmulate.bind(m), send, sendCommand };
+  }
+
+  const lastState = (send: ReturnType<typeof vi.fn>) => send.mock.calls.filter((c) => c[2] === 'agent').at(-1)?.[3];
+
+  it('tells the Preview tab which settings differ, and clears them when they\'re back to normal', async () => {
+    vi.useFakeTimers();
+    const { emulate, send, sendCommand } = setUp();
+
+    const dark = emulate('s1', { colorScheme: 'dark', cpuSlowdown: 4 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(dark).resolves.toContain('CPU: 4× slower');
+    expect(sendCommand).toHaveBeenCalledWith('Emulation.setCPUThrottlingRate', { rate: 4 });
+    expect(lastState(send)).toMatchObject({
+      emulation: { colorScheme: 'dark', reducedMotion: false, network: 'none', cpuSlowdown: 4 },
+      lastAction: { text: 'Switched to dark mode, 4× slower CPU' },
+    });
+
+    const back = emulate('s1', { colorScheme: 'default', cpuSlowdown: 1 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await back;
+    expect(lastState(send)).toMatchObject({ emulation: null });
+  });
+
+  it('shows what the page has when a setting fails partway', async () => {
+    const { emulate, send, sendCommand } = setUp();
+    sendCommand.mockImplementation(async (method: string) => {
+      if (method === 'Network.emulateNetworkConditions') throw new Error('Inspected target navigated or closed');
+      return {};
+    });
+    await expect(emulate('s1', { colorScheme: 'dark', network: 'slow-4g' })).rejects.toThrow('Inspected target navigated or closed');
+    // Dark mode went through; the network didn't.
+    expect(lastState(send)).toMatchObject({ emulation: { colorScheme: 'dark', network: 'none' } });
+    expect(lastState(send).lastAction).toBeNull();
   });
 });
 

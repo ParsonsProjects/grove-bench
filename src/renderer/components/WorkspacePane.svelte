@@ -48,6 +48,12 @@
   const TAB_PAD_CLASS = '@3xl:px-4';
 
   let activeTab = $derived(messageStore.getActiveTab(sessionId));
+  /** Summary and Focus read in one centred column (OutputPanel); the goal
+   *  and the message box line up with it. Detailed uses the width. */
+  let readingColumn = $derived(messageStore.getViewMode(sessionId) !== 'detailed');
+  /** A panel in the dock beside the thread: the message box runs under
+   *  both, so it can't line up with the thread's column and stays full width. */
+  let dockOpen = $state(false);
 
   let gitStatus = $derived(gitStatusStore.getStatus(sessionId));
   let hasChanges = $derived(gitStatus.entries.length > 0);
@@ -416,7 +422,7 @@
   <div class="flex-1 min-h-0 flex">
     <div class="flex-1 min-w-0 flex flex-col">
       <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'activity' ? '' : 'hidden'}">
-        <ConversationGoal {sessionId} />
+        <ConversationGoal {sessionId} column={readingColumn} />
         <OutputPanel {sessionId} />
       </div>
       <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'changes' ? '' : 'hidden'}">
@@ -453,14 +459,14 @@
         {/if}
       </div>
     </div>
-    <SideDock {sessionId} shared={store.activeSessionId === sessionId} />
+    <SideDock {sessionId} shared={store.activeSessionId === sessionId} bind:open={dockOpen} />
   </div>
 
   <StatusBar {sessionId} />
   {#if activeTab === 'activity' || activeTab === 'changes' || activeTab === 'preview'}
     <!-- The Changes and Preview tabs share the prompt input; sending from them
          jumps back to Activity (handled in PromptEditor) so the response is visible. -->
-    <PromptEditor {sessionId} />
+    <PromptEditor {sessionId} column={activeTab === 'activity' && readingColumn && !dockOpen} />
   {:else if activeTab === 'terminal'}
     <!-- Terminal has its own input -->
   {:else}

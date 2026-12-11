@@ -10,6 +10,11 @@ describe('searchSettings', () => {
     expect(ids('crash')).toEqual(['crash-reports']);
   });
 
+  it('finds the grove map by its name and by what it shows', () => {
+    expect(ids('grove map')).toContain('grove-map');
+    expect(ids('desks')).toContain('grove-map');
+  });
+
   it('finds a setting by another word for it', () => {
     expect(ids('api key')).toContain('credentials');
     expect(ids('caveman')).toContain('response-style');

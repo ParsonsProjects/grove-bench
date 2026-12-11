@@ -10,6 +10,7 @@
  */
 import { z } from 'zod';
 import type { FollowUpOperations, MemoryOperations, PreviewOperations } from './types.js';
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, type ArchivedScope as MemorySearchScope, type MemorySearchResult } from '../memory-search.js';
 import { groveToolOf, type GroveServerName } from '../../shared/grove-tools.js';
 import { ALL_PROJECTS, FOLLOW_UP_LIMITS, followUpOriginDetail, followUpPriority, projectName, toFollowUpPriority, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
 import { formatAge } from '../../shared/format-age.js';
@@ -50,11 +51,13 @@ export interface GroveServer {
 
 /** Grove's tools that run without a prompt in every mode: all of
  *  grove-memory and grove-followups (they only change Grove's own lists),
- *  and grove-preview's looking tools. Clicking and typing in the page ask
- *  like other actions. */
+ *  and grove-preview's looking tools: hovering and the device settings only
+ *  change what the agent's own page shows. Clicking, typing, pressing keys
+ *  and running scripts in the page ask like other actions, since they can
+ *  change the app's data. */
 const AUTO_ALLOWED: Readonly<Record<GroveServerName, readonly string[]>> = {
-  'grove-memory': ['memory_list', 'memory_read', 'memory_write', 'memory_delete'],
-  'grove-preview': ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs'],
+  'grove-memory': ['memory_list', 'memory_read', 'memory_search', 'memory_write', 'memory_delete'],
+  'grove-preview': ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs', 'preview_network', 'preview_hover', 'preview_emulate'],
   'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
 };
 
@@ -90,6 +93,42 @@ function pickOne(fields: Record<string, string | undefined>): string | null {
 
 // ─── grove-memory ───
 
+/** Title and description as one line, as the memory index shows them. */
+function titleAndDescription(title: string, description: string): string {
+  const t = title.replace(/\s+/g, ' ').trim();
+  const d = description.replace(/\s+/g, ' ').trim();
+  if (!d) return t;
+  return `${t}${/[.!?:]$/.test(t) ? '' : '.'} ${d}`;
+}
+
+/** What memory_search tells the agent: one entry per hit, best first, an
+ *  archived note labelled with where it was and that it may be out of date. */
+export function formatMemorySearch(query: string, result: MemorySearchResult, scope: MemorySearchScope): string {
+  const { hits } = result;
+  if (hits.length === 0) {
+    const where = scope === 'only' ? 'No archived thread note' : 'No memory file';
+    const hint = scope === 'exclude' ? ' Archived thread notes were left out.' : '';
+    return `${where} matches "${query}".${hint} memory_list shows every file.`;
+  }
+  const total = Math.max(result.total, hits.length);
+  const lines = [total > hits.length
+    ? `${total} files match "${query}", showing the best ${hits.length}:`
+    : `${total} ${total === 1 ? 'file matches' : 'files match'} "${query}":`];
+  for (const hit of hits) {
+    let label = hit.relativePath;
+    if (hit.archived) {
+      const updated = hit.updatedAt.slice(0, 10);
+      const archived = hit.archived.archivedAt.slice(0, 10);
+      const date = updated ? `, last updated ${updated}` : archived ? `, archived ${archived}` : '';
+      label += ` (archived thread note, was ${hit.archived.originalPath}${date}, may be out of date)`;
+    }
+    lines.push(`- ${label}: ${titleAndDescription(hit.title, hit.description)}`);
+    if (hit.snippet) lines.push(`  ${hit.snippet}`);
+  }
+  lines.push('Read a file with memory_read.');
+  return lines.join('\n');
+}
+
 export function memoryServer(ops: MemoryOperations): GroveServer {
   return {
     name: 'grove-memory',
@@ -115,6 +154,28 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
           return text(content);
         },
         annotations: { readOnlyHint: true },
+      },
+      {
+        name: 'memory_search',
+        description: 'Search this project\'s memory files by the words in their title, description, path and text, best match first. '
+          + 'Use it to find a file the memory index doesn\'t list, or a fact when you don\'t know which file holds it. '
+          + 'It also searches archived thread notes (old sessions/ notes), which may be out of date: check what they say against the code. '
+          + 'Read a hit with memory_read.',
+        shape: {
+          query: z.string().describe('Words to look for, e.g. "preload ipc timeout". Longer words that start with a word also match ("compact" finds "compaction").'),
+          archived: z.enum(['include', 'exclude', 'only']).optional()
+            .describe('Archived thread notes: "include" (the default) searches them too, "exclude" leaves them out, "only" searches nothing else.'),
+          limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).optional().describe(`Most files to return: ${DEFAULT_SEARCH_LIMIT} if not given.`),
+        },
+        run: ({ query, archived, limit }: { query: string; archived?: MemorySearchScope; limit?: number }) => guarded(async () => {
+          const result = await ops.search(query, { archived, limit });
+          if (result.words.length === 0) {
+            return { content: [{ type: 'text', text: `Give words to search for: "${query}" has none once one-letter and common words are left out.` }], isError: true };
+          }
+          return text(formatMemorySearch(query, result, archived ?? 'include'));
+        }),
+        annotations: { readOnlyHint: true },
+        searchHint: 'find search memory notes keyword',
       },
       {
         name: 'memory_write',
@@ -350,6 +411,23 @@ export function previewToolHandlers(ops: PreviewOperations) {
         if (problem) throw new Error(problem);
         return text(await ops.type({ selector, label }, value, { clear, submit, dialogs }));
       }),
+
+    hover: ({ selector, text: label }: { selector?: string; text?: string }) => guarded(async () => {
+      const problem = pickOne({ selector, text: label });
+      if (problem) throw new Error(problem);
+      return text(await ops.hover({ selector, text: label }));
+    }),
+
+    pressKey: ({ key, dialogs }: { key: string; dialogs?: 'accept' | 'dismiss' }) =>
+      guarded(async () => text(await ops.pressKey(key, { dialogs }))),
+
+    evaluate: ({ script }: { script: string }) => guarded(async () => text(await ops.evaluate(script))),
+
+    network: ({ id, filter, include, limit }: { id?: string; filter?: string; include?: 'api' | 'all'; limit?: number }) =>
+      guarded(async () => text(await ops.network({ id, filter, include, limit }))),
+
+    emulate: ({ colorScheme, reducedMotion, network, cpuSlowdown }: { colorScheme?: 'light' | 'dark' | 'default'; reducedMotion?: boolean; network?: 'none' | 'fast-4g' | 'slow-4g' | '3g' | 'offline'; cpuSlowdown?: number }) =>
+      guarded(async () => text(await ops.emulate({ colorScheme, reducedMotion, network, cpuSlowdown }))),
   };
 }
 
@@ -360,7 +438,9 @@ export function previewServer(ops: PreviewOperations): GroveServer {
     instructions: 'A browser for checking web UI work. It opens local pages only, in this conversation\'s Preview tab in '
       + 'Grove Bench, where the user can watch. After changing a web UI, start its dev server, open the URL with '
       + 'preview_open, then check it with preview_screenshot, preview_read and preview_logs, and try flows with '
-      + 'preview_click and preview_type. To look at a local page or an .html file in this worktree, use these tools '
+      + 'preview_click, preview_type, preview_press_key and preview_hover. To dig deeper: preview_network shows the '
+      + 'page\'s requests with their headers and bodies, preview_eval runs JavaScript in the page, and preview_emulate '
+      + 'switches dark mode, reduced motion, a slow network or a slow CPU. To look at a local page or an .html file in this worktree, use these tools '
       + 'rather than any other browser: not other browser tools you may have (such as a Playwright or Chrome DevTools '
       + 'MCP server), and not a headless browser started from the shell (a Playwright or Puppeteer script, or npx '
       + 'playwright screenshot). Those run a separate browser outside Grove Bench that the user can\'t see. Running the '
@@ -452,6 +532,78 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         },
         run: run.type,
         searchHint: 'type fill form field in browser preview',
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      {
+        name: 'preview_press_key',
+        description: 'Press a key or key combination in the page open in your Preview browser. It goes to whatever has focus, '
+          + 'so click or type into a field first to aim it there. For example Escape to close a dialog, Tab or Shift+Tab to move focus, '
+          + 'ArrowDown in a menu, Enter, or Control+A. Put modifiers first, joined by "+": Control, Shift, Alt, Meta. '
+          + 'Returns the page URL afterwards and any new errors. An alert or confirm dialog it opens is answered OK unless dialogs is "dismiss".',
+        shape: {
+          key: z.string().min(1).describe('The key, e.g. "Escape", "Tab", "Shift+Tab", "ArrowDown", "Control+A" or "a".'),
+          dialogs: z.enum(['accept', 'dismiss']).optional().describe('How to answer an alert or confirm the key opens: accept (OK, default) or dismiss (Cancel).'),
+        },
+        run: run.pressKey,
+        searchHint: 'press key keyboard shortcut escape tab enter in browser preview',
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      {
+        name: 'preview_hover',
+        description: 'Move the mouse over an element in the page open in your Preview browser, to bring up its tooltip, hover style or hover menu. '
+          + 'Then look with preview_screenshot. Target it with a CSS selector, or the visible text of a button, link or other clickable element. '
+          + 'The mouse stays there until your next hover or click.',
+        shape: {
+          selector: z.string().optional().describe('CSS selector of the element.'),
+          text: z.string().optional().describe('Visible text of the element, e.g. "Settings".'),
+        },
+        run: run.hover,
+        searchHint: 'hover mouse over tooltip menu in browser preview',
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      {
+        name: 'preview_network',
+        description: 'The network requests of the page open in your Preview browser, oldest first: method, URL, status, type, size and time. '
+          + 'Lists page loads, fetch/XHR, WebSocket and EventSource requests and anything that failed; include "all" adds scripts, styles, images and fonts. '
+          + 'Pass id to see one request in full: request and response headers and bodies (sign-in, key and token headers and cookie values are hidden). '
+          + 'Use it to check what the app sent to its API and what came back. It keeps the last 300 requests.',
+        shape: {
+          id: z.string().optional().describe('A request\'s number from the list, e.g. "12", to see it in full.'),
+          filter: z.string().optional().describe('Only requests whose URL contains this, e.g. "/api/".'),
+          include: z.enum(['api', 'all']).optional().describe('api (default): pages, fetch/XHR, sockets and failures. all: every request.'),
+          limit: z.number().int().min(1).max(300).optional().describe('How many of the newest matching requests to list (default 50).'),
+        },
+        run: run.network,
+        searchHint: 'network requests api fetch xhr response body headers status in browser preview',
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      {
+        name: 'preview_eval',
+        description: 'Run JavaScript in the page open in your Preview browser, as in the DevTools console, and get the value back. '
+          + 'The last expression is the result, await works, a promise it returns is awaited and the console\'s $, $$ and $x are there. '
+          + 'Objects come back as JSON, DOM elements as a short tag, and a large result is cut short. Use it to read app state, the DOM '
+          + 'or computed styles (getComputedStyle), or to call the page\'s own code. For what they cover, preview_read, preview_click and '
+          + 'preview_type are simpler. A script still running or waiting after 30s is stopped or left.',
+        shape: {
+          script: z.string().min(1).describe('JavaScript to run, e.g. "document.title" or "getComputedStyle(document.querySelector(\'h1\')).fontSize".'),
+        },
+        run: run.evaluate,
+        searchHint: 'run javascript evaluate script console in browser preview page',
+        annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      },
+      {
+        name: 'preview_emulate',
+        description: 'Change how the page open in your Preview browser sees its device: light or dark colour scheme, reduced motion, '
+          + 'a slower network (Chrome DevTools\' presets) or offline, and a slower CPU. Only the settings you pass change. They stay until you change '
+          + 'them or the page closes. Returns all the current settings; call with nothing to just read them.',
+        shape: {
+          colorScheme: z.enum(['light', 'dark', 'default']).optional().describe('prefers-color-scheme. default follows Grove Bench\'s theme.'),
+          reducedMotion: z.boolean().optional().describe('prefers-reduced-motion: reduce.'),
+          network: z.enum(['none', 'fast-4g', 'slow-4g', '3g', 'offline']).optional().describe('Network speed. none removes throttling.'),
+          cpuSlowdown: z.number().int().min(1).max(20).optional().describe('Run the page this many times slower, e.g. 4. 1 is normal speed.'),
+        },
+        run: run.emulate,
+        searchHint: 'emulate dark mode color scheme reduced motion slow network offline throttle cpu in browser preview',
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
     ],

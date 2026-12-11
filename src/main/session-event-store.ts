@@ -11,7 +11,7 @@ import type { AgentEvent } from '../shared/types.js';
 import { formatBytes, freezeLog } from './freeze-log.js';
 import { logger } from './logger.js';
 import { perfLine } from './perf-log.js';
-import { SearchIndexCache, type EventSearchIndex, type EventSearchHit } from './event-search.js';
+import { SearchIndexCache, type EventSearchIndex, type EventSearchHit, type EventSearchOptions } from './event-search.js';
 import type { ManagedSession } from './session-types.js';
 
 // Shared with the renderer, which reconciles live events with replayed ones.
@@ -396,8 +396,8 @@ export class SessionEventStore {
 
   /** Search a conversation's history, newest match first (see searchEvents).
    *  `live` is the session's history when it is running. */
-  search(id: string, live: AgentEvent[] | undefined, query: string, limit: number): EventSearchHit[] {
-    return this.searchIndex(id, live)?.search(query, limit) ?? [];
+  search(id: string, live: AgentEvent[] | undefined, query: string, limit: number, opts: EventSearchOptions = {}): EventSearchHit[] {
+    return this.searchIndex(id, live)?.search(query, limit, opts) ?? [];
   }
 
   /**

@@ -314,7 +314,7 @@ describe('AcpAdapter', () => {
 
   it('serves Grove\'s tools to the agent over authenticated HTTP', async () => {
     const adapter = new AcpAdapter(def());
-    const memoryOperations = { list: () => [], read: () => null, write: () => {}, delete: () => false };
+    const memoryOperations = { list: () => [], read: () => null, write: () => {}, delete: () => false, search: async () => ({ words: [], hits: [], total: 0 }) };
     const handle = await adapter.start(config({ memoryOperations }));
     await until(handle, 'system_init');
     handle.sendMessage({ text: 'mcp' });
@@ -326,7 +326,7 @@ describe('AcpAdapter', () => {
 
   it("serves Grove's follow-up tools beside memory", async () => {
     const adapter = new AcpAdapter(def());
-    const memoryOperations = { list: () => [], read: () => null, write: () => {}, delete: () => false };
+    const memoryOperations = { list: () => [], read: () => null, write: () => {}, delete: () => false, search: async () => ({ words: [], hits: [], total: 0 }) };
     const followUpOperations = { add: vi.fn(), list: vi.fn(() => []), done: vi.fn() } as never;
     const handle = await adapter.start(config({ memoryOperations, followUpOperations }));
     await until(handle, 'system_init');
@@ -445,6 +445,7 @@ describe('AcpAdapter', () => {
       read: (p: string) => (p === 'repo/overview.md' ? '# Overview' : null),
       write: () => {},
       delete: () => false,
+      search: async () => ({ words: [], hits: [], total: 0 }),
     };
     const handle = await adapter.start(config({ memoryOperations }));
     await until(handle, 'system_init');
@@ -501,7 +502,13 @@ describe('AcpAdapter', () => {
   }, SPAWNS_TIMEOUT_MS);
 
   it('checks sign-in by opening a session it throws away', async () => {
+    const checked = new AcpAdapter(def());
+    // Never checked: assumed fine, and said to be unchecked.
+    expect(await checked.checkPrerequisites()).toMatchObject({ authenticated: true, authUnchecked: true });
     expect(await new AcpAdapter(def()).checkSignIn!()).toEqual({ signedIn: true });
+    // Once a check got in, that is known rather than assumed.
+    expect(await checked.checkPrerequisites()).toMatchObject({ authenticated: true });
+    expect(await checked.checkPrerequisites()).not.toHaveProperty('authUnchecked');
     expect(await new AcpAdapter(def('auth')).checkSignIn!()).toEqual({ signedIn: false, message: 'Authentication required' });
     expect(signIn.get('fake-acp')).toMatchObject({ signedIn: false });
     // An agent without Check sign-in isn't held back by an old refusal.
@@ -584,7 +591,7 @@ describe('AcpAdapter', () => {
     const attachmentsDir = path.join(cwd, '..', 'attachments-s1');
     const adapter = new AcpAdapter(def());
     const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'no' }));
-    const memoryOperations = { list: () => [], read: () => null, write: () => {}, delete: () => false };
+    const memoryOperations = { list: () => [], read: () => null, write: () => {}, delete: () => false, search: async () => ({ words: [], hits: [], total: 0 }) };
     const handle = await adapter.start(config({ attachmentsDir, memoryOperations, onPermissionRequest }));
     await until(handle, 'system_init');
     for (const ask of ['ask-for grove-memory_memory_write', `ask-for read ${path.join(attachmentsDir, 'a.pdf')}`]) {

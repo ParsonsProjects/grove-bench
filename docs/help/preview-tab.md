@@ -43,10 +43,17 @@ When a page can't load, the tab says why. For example, a refused connection usua
 
 ## The agent's browser
 
-The agent can open a local page, take a screenshot, read the page's text, click, type and read console errors and failed network requests. Ask for it in plain words, for example "start the dev server and check the signup form in the preview".
+The agent can open a local page, take a screenshot, read the page's text, click, type, press keys, hover over things and read console errors. Like the browser's developer tools, it can also:
+
+- See the page's network requests, with their headers and bodies, to check what your app sent to its API and what came back
+- Run JavaScript in the page, for example to read your app's state or an element's styles
+- Switch the page to dark or light mode or reduced motion, slow its network (Fast 4G, Slow 4G, 3G, as in Chrome's developer tools) or take it offline, and slow its CPU. These stay until the agent changes them or the page closes, and only affect the agent's page. The bar under the agent's page shows any that are on, for example **Dark** or **Slow 4G**, so a dark or slow page doesn't look like a bug. Hover over one to see what it does
+
+Ask for it in plain words, for example "start the dev server and check the signup form in the preview", or "check the settings page in dark mode on a slow connection".
 
 - It only opens local addresses (`localhost`, `127.0.0.1`, `[::1]`) and HTML files in the thread's worktree. Links and redirects to other sites are blocked
-- Opening, screenshots, reading and logs run without asking. Clicking and typing ask for permission like other actions. **Always allow** stops asking for that action (for example every click) for the rest of the thread
+- Opening, screenshots, reading, logs, network requests, hovering and the dark mode and speed settings run without asking. Clicking, typing, pressing keys and running JavaScript ask for permission like other actions, since they can change your app's data. **Always allow** stops asking for that action (for example every click) for the rest of the thread
+- In network requests, sign-in headers, headers that look like they carry a key or token (such as `X-API-Key`) and cookie values are hidden from the agent. Request and response bodies are shown as they are, so a sign-in form's body includes what was typed into it
 - If the page shows an alert or a confirm box, it's answered OK unless the agent asked for Cancel, and the agent is told what it said
 - Files load only from the thread's worktree, and the agent's page only loads web files (HTML, CSS, scripts, images, fonts, media)
 - A dot on the Preview tab means the agent used its browser since you last looked

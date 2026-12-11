@@ -6,7 +6,9 @@
  */
 import type { ToolView } from '../../shared/tool-view.js';
 import type { SkillDirs } from '../skills.js';
+import type { MemorySearchOptions, MemorySearchResult } from '../memory-search.js';
 import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
+import type { PreviewEmulation } from '../../shared/preview-emulation.js';
 import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
 
 // ─── Capability Flags ───
@@ -151,6 +153,8 @@ export interface MemoryOperations {
   read(path: string): string | null;
   write(path: string, content: string): void;
   delete(path: string): boolean;
+  /** Keyword search over the memory files and archived thread notes (memory-search.ts). */
+  search(query: string, options: MemorySearchOptions): Promise<MemorySearchResult>;
 }
 
 // ─── Follow-up Operations ───
@@ -201,6 +205,15 @@ export interface PreviewOperations {
   /** `dialogs`: how to answer an alert or confirm the action opens (default accept). */
   click(target: PreviewTarget, opts?: { dialogs?: 'accept' | 'dismiss' }): Promise<string>;
   type(target: PreviewTarget, text: string, opts: { clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }): Promise<string>;
+  /** Run a script in the page and return its value as text. */
+  evaluate(script: string): Promise<string>;
+  /** The page's requests, or with `id` one request in full. */
+  network(opts: { id?: string; filter?: string; include?: 'api' | 'all'; limit?: number }): Promise<string>;
+  /** Change the settings given (colour scheme, reduced motion, network and
+   *  CPU speed) and return all of them. */
+  emulate(opts: Partial<PreviewEmulation>): Promise<string>;
+  hover(target: PreviewTarget): Promise<string>;
+  pressKey(key: string, opts?: { dialogs?: 'accept' | 'dismiss' }): Promise<string>;
 }
 
 // ─── Adapter Configuration ───

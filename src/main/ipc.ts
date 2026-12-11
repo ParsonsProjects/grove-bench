@@ -9,7 +9,7 @@ import { linkChangeNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
 import { todaySpend } from './session-limits.js';
 import { deletePrBranch, isCommitSha, isMergeMethod, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prTarget, prUpdateBranch, type PrTarget } from './pr-actions.js';
-import { searchEvents, findEventIndexByUuid, extractSessionPreview, firstUserPrompt } from './event-search.js';
+import { searchEvents, togetherFirst, findEventIndexByUuid, extractSessionPreview, firstUserPrompt, type EventSearchOptions } from './event-search.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { isFollowUpPriority } from '../shared/follow-ups.js';
 import { decideAutoName } from './session-auto-name.js';
@@ -30,11 +30,11 @@ import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
 import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showImageInFolder } from './attachments.js';
-import { openWorktreeFile } from './worktree-files.js';
+import { locateChangedFile, openWorktreeFile } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { BranchCommitsResult, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ImageDiffContent, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrInfo, PrReviewSubmitResult } from '../shared/types.js';
+import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ImageDiffContent, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrInfo, PrReviewSubmitResult } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
 import { parseGitStatusPorcelain, parseNumstat, parseNameStatus, parseHashObjectOutput } from './git-status-parser.js';
@@ -48,6 +48,7 @@ import { ACP_PRESETS } from './adapters/acp/presets.js';
 import * as skillSuggestions from './skill-suggestions.js';
 import * as memory from './memory.js';
 import * as memoryCompact from './memory-compact.js';
+import * as memorySearch from './memory-search.js';
 import * as bookmarks from './bookmarks.js';
 import * as followUps from './follow-ups.js';
 import { deleteSchedule, listSchedules, recordScheduleRun, saveSchedule } from './skill-schedules.js';
@@ -135,14 +136,16 @@ async function generateAndSaveGoal(sessionId: string, current: ConversationGoal,
 
 /** Search a session in prelaunchPrefixedEvents' index space, using the cached
  *  search index for the history instead of scanning the combined array. */
-function searchPrefixedHistory(sessionId: string, query: string, limit: number): import('../shared/types.js').EventSearchHit[] {
+function searchPrefixedHistory(sessionId: string, query: string, limit: number, opts: EventSearchOptions = {}): import('../shared/types.js').EventSearchHit[] {
   const prelaunch = prelaunchEvents.get(sessionId) ?? [];
-  const hits = sessionManager.searchEventHistory(sessionId, query, limit);
+  const hits = sessionManager.searchEventHistory(sessionId, query, limit, opts);
   if (prelaunch.length === 0) return hits;
   // Prelaunch events sit before the history, so they hold the oldest matches.
   const shifted = hits.map((h) => ({ ...h, eventIndex: h.eventIndex + prelaunch.length }));
-  if (shifted.length >= limit) return shifted;
-  return [...shifted, ...searchEvents(prelaunch, query, limit - shifted.length)];
+  // A prelaunch event holding the query as typed still outranks a later one
+  // holding its words apart.
+  if (shifted.length >= limit && !shifted.some((h) => h.wordsApart)) return shifted;
+  return togetherFirst([...shifted, ...searchEvents(prelaunch, query, limit, opts)]).slice(0, limit);
 }
 
 /** Latest AGENT_HISTORY_SEARCH_ALL request; older ones stop at their next yield. */
@@ -1208,26 +1211,39 @@ export function registerHandlers() {
   // result is cached, pass or fail: the renderer shows it at the next launch
   // while a fresh check runs, and nothing blocks on it.
   ipcMain.handle(IPC.PREREQUISITES_CHECK, async (): Promise<PrerequisiteStatus> => {
-    const core = await checkCorePrerequisites();
-    const status: PrerequisiteStatus = { ...core, gh: loadPrerequisiteCache()?.status.gh };
+    return savedCoreStatus(await checkCorePrerequisites());
+  });
+
+  /** A core check, cached and ready to send. Each agent's key state is read
+   *  again here, in the same tick as the save and the reply: the check takes
+   *  seconds, and a key saved or removed meanwhile (whose own reply goes out
+   *  first) mustn't be undone by the check's older reading. */
+  function savedCoreStatus(core: PrerequisiteStatus): PrerequisiteStatus {
+    const agents = Object.fromEntries(Object.entries(core.agents).map(([id, agent]) => {
+      const adapter = adapterRegistry.get(id);
+      return [id, adapter?.apiKey ? { ...agent, apiKey: apiKeyState(adapter) } : agent];
+    }));
+    const status: PrerequisiteStatus = { ...core, agents, gh: loadPrerequisiteCache()?.status.gh };
     savePrerequisiteCache(status);
     return status;
-  });
+  }
 
   ipcMain.handle(IPC.PREREQUISITES_CACHED, (): PrerequisiteStatus | null => {
     return loadPrerequisiteCache()?.status ?? null;
   });
 
   // One agent's sign-in, checked for real (it starts the agent briefly),
-  // then the core check again so the answer shows everywhere.
+  // then the core check again so the answer shows everywhere. A check that
+  // couldn't tell (the agent didn't start, or timed out) changes nothing, and
+  // says why rather than leaving the old answer to look like a new one.
   ipcMain.handle(IPC.PREREQUISITES_CHECK_SIGN_IN, async (_event, adapterId: unknown): Promise<PrerequisiteStatus> => {
     const adapter = typeof adapterId === 'string' ? adapterRegistry.get(adapterId) : undefined;
     if (!adapter?.checkSignIn) throw new Error('This agent can\'t be asked whether it is signed in.');
-    await adapter.checkSignIn();
-    const core = await checkCorePrerequisites();
-    const status: PrerequisiteStatus = { ...core, gh: loadPrerequisiteCache()?.status.gh };
-    savePrerequisiteCache(status);
-    return status;
+    const check = await adapter.checkSignIn();
+    if (check.signedIn === null) {
+      throw new Error(`Couldn't check the sign-in: ${check.message?.replace(/[.\s]*$/, '') || `${adapter.displayName} didn't answer`}. Try again.`);
+    }
+    return savedCoreStatus(await checkCorePrerequisites());
   });
 
   ipcMain.handle(IPC.PREREQUISITES_GH, async () => {
@@ -1337,6 +1353,11 @@ export function registerHandlers() {
     const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
     if (!worktree || typeof filePath !== 'string') return { kind: 'missing' };
     return openWorktreeFile(worktree.path, filePath);
+  });
+
+  ipcMain.handle(IPC.WORKTREE_FILE_LOCATE, (_event, sessionId: unknown, filePath: unknown): ChangedFileLocation | null => {
+    const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
+    return worktree && typeof filePath === 'string' ? locateChangedFile(worktree, filePath) : null;
   });
 
   // An image in the thread: a saved copy (checked against the stored-name
@@ -1594,18 +1615,23 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.AGENT_HISTORY_SEARCH_ALL, async (_event, sessionIds: string[], query: string, limitPerSession?: number, maxHits?: number) => {
     // Cross-session search for the SessionFinder. Same prelaunch-prefixed index
-    // space as AGENT_HISTORY_SEARCH, so hits feed the same jump path.
+    // space as AGENT_HISTORY_SEARCH, so hits feed the same jump path. Its words
+    // may be in any order; events holding the query as typed come first, and
+    // only enough of those end the search early, so hits holding the words
+    // apart in newer threads can't crowd them out.
     const generation = ++searchAllGeneration;
     const endSweep = sessionManager.beginSearch({ sweep: true });
     try {
-      const hits: import('../shared/types.js').CrossSessionSearchHit[] = [];
+      const together: import('../shared/types.js').CrossSessionSearchHit[] = [];
+      const apart: import('../shared/types.js').CrossSessionSearchHit[] = [];
       const perSession = limitPerSession ?? 5;
       let sliceStart = performance.now();
       for (const id of sessionIds ?? []) {
-        if (maxHits !== undefined && hits.length >= maxHits) break;
+        if (maxHits !== undefined && together.length >= maxHits) break;
         try {
-          for (const hit of searchPrefixedHistory(id, query, perSession)) {
-            hits.push({ ...hit, sessionId: id });
+          for (const hit of searchPrefixedHistory(id, query, perSession, { mode: 'words' })) {
+            if (!hit.wordsApart) together.push({ ...hit, sessionId: id });
+            else if (maxHits === undefined || apart.length < maxHits) apart.push({ ...hit, sessionId: id });
           }
         } catch (e) {
           logger.warn(`[history-search-all] search failed for ${id}:`, e);
@@ -1619,6 +1645,7 @@ export function registerHandlers() {
           sliceStart = performance.now();
         }
       }
+      const hits = [...together, ...apart];
       return maxHits !== undefined ? hits.slice(0, maxHits) : hits;
     } finally {
       endSweep();
@@ -2633,6 +2660,14 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.MEMORY_BACKUP_READ_FILE, (_event, repoPath: string, backupId: string, relativePath: string) => {
     return memoryCompact.readBackupFile(repoPath, backupId, relativePath);
+  });
+
+  ipcMain.handle(IPC.MEMORY_LIST_ARCHIVED, (_event, repoPath: string) => {
+    return memorySearch.listArchivedNotes(repoPath);
+  });
+
+  ipcMain.handle(IPC.MEMORY_DELETE_ARCHIVED, (_event, repoPath: string, relativePath: string) => {
+    return memory.deleteArchivedNote(repoPath, relativePath);
   });
 
   // ─── Bookmarks ───

@@ -9,6 +9,7 @@
   import { linkedReviewKey } from '../stores/review.svelte.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
   import { errorMessage } from '../../shared/error-message.js';
+  import type { ChangesRequest } from '../stores/changesFocus.svelte.js';
 
   /**
    * The Changes tab's view of one of the thread's linked projects
@@ -20,7 +21,26 @@
    * changes, every few seconds while the agent works, at the end of each
    * turn and when the window comes back into focus.
    */
-  let { sessionId, repoPath, active }: { sessionId: string; repoPath: string; active: boolean } = $props();
+  let {
+    sessionId,
+    repoPath,
+    active,
+    focus = null,
+    onFocusFound,
+    onFocusTryBranch,
+    onFocusMissing,
+  }: {
+    sessionId: string;
+    repoPath: string;
+    active: boolean;
+    /** A file in this project to select ("open in Changes"): looked for
+     *  once in a list read after it was asked, and on the branch once if
+     *  Uncommitted lacks it (onFocusTryBranch); then found or missing. */
+    focus?: ChangesRequest | null;
+    onFocusFound?: () => void;
+    onFocusTryBranch?: () => void;
+    onFocusMissing?: () => void;
+  } = $props();
 
   /** How often the files are read again while the agent works. */
   const WHILE_WORKING_MS = 5_000;
@@ -109,6 +129,34 @@
     scope = next;
   }
 
+  /** The request the list has been read for since it was asked, so a list
+   *  from before the edit never decides. */
+  let readFor = $state<number | null>(null);
+  let focusId = $derived(focus?.id ?? null);
+  $effect(() => {
+    const id = focusId;
+    if (id === null || untrack(() => readFor) === id) return;
+    untrack(() => {
+      void refresh().finally(() => {
+        if (focus?.id === id) readFor = id;
+      });
+    });
+  });
+  let focusFile = $derived(focus && readFor === focus.id ? focus.path : null);
+  async function focusMissing() {
+    const f = focus;
+    if (!f) return;
+    if (isBranchScope || f.triedBranch) {
+      onFocusMissing?.();
+      return;
+    }
+    onFocusTryBranch?.();
+    readFor = null;
+    setScope('branch');
+    await refresh();
+    if (focus?.id === f.id) readFor = f.id;
+  }
+
   let sourceKey = $derived(`linked:${repoPath}:${isBranchScope ? `branch:${base ?? ''}` : 'working'}`);
   /** Said with each line comment the agent gets: the files are another
    *  project's, in the worktree the thread has of it (the prompt says
@@ -190,4 +238,7 @@
   {sidebarTop}
   {sidebarSummaryNote}
   {sidebarFooter}
+  {focusFile}
+  {onFocusFound}
+  onFocusMissing={focusMissing}
 />

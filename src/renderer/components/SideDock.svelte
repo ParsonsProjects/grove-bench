@@ -26,7 +26,13 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
 
-  let { sessionId = null, shared = false }: { sessionId?: string | null; shared?: boolean } = $props();
+  /** `open`: out, whether a panel shows here (WorkspacePane keeps the
+   *  message box out of the reading column while one does). */
+  let {
+    sessionId = null,
+    shared = false,
+    open = $bindable(false),
+  }: { sessionId?: string | null; shared?: boolean; open?: boolean } = $props();
 
   let focusHere = $derived(markdownPreviewStore.open && sessionId !== null && markdownPreviewStore.threadId === sessionId);
   let subagentHere = $derived(subagentPanelStore.open && sessionId !== null && subagentPanelStore.sessionId === sessionId);
@@ -38,6 +44,10 @@
     ...(bookmarksHere ? [{ panel: 'bookmarks' as const, opening: bookmarkStore.opening }] : []),
     ...(followUpsHere ? [{ panel: 'followups' as const, opening: followUpsStore.opening }] : []),
   ]));
+
+  $effect(() => {
+    open = !!showing;
+  });
 
   /** Until dragged: up to 720px for reading (Bookmarks and Follow-ups 24rem), never more
    *  than half the room, which leaves about 490px of thread in a 1280px

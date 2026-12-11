@@ -144,7 +144,7 @@ const MAX_BACKUPS = 5;
 
 /** Hidden folder where expired and pruned session notes are archived
  *  instead of destroyed. Nothing is ever deleted from it automatically. */
-const PRUNED_ARCHIVE_DIR = '_pruned-sessions';
+const PRUNED_ARCHIVE_DIR = memory.ARCHIVE_DIR;
 
 /** Compaction currently running, keyed by repo path. */
 const inProgress = new Set<string>();

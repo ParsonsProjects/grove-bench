@@ -13,6 +13,12 @@ When a thread starts, the agent gets:
 
 The index is taken when the thread starts. Notes saved during the thread don't appear in it, but the agent can see them with `memory_list`. Each file's one-line `description` (in its frontmatter) is what the agent sees before it decides to read the file, so keep it accurate.
 
+## Search
+
+The agent can also search memory with `memory_search`. It gives a few words and gets back the files that match best, each with its title, description and the line that matches. It then reads the ones it wants. Search looks at each file's title, description, path and text, so it finds a fact even when the file's description doesn't mention it, and it finds files left out of the index. A word also matches longer words that start with it: "compact" finds "compaction". A name written in mixed case is found by the whole name or a part of it: "GitHub" by "github", "git" or "hub". Notes in other languages work too. Chinese and Japanese, which don't put spaces between words, are also searched by pairs of characters, so a word inside a sentence is found. Other languages written without spaces, such as Thai, only match a whole run of text or its start.
+
+Search also covers archived thread notes (see below), unless the agent asks it not to. They rank a little below current files, and the agent is told they may be out of date.
+
 ## Folders
 
 Memory is organized into four folders:
@@ -29,6 +35,8 @@ With **Auto-save project memory** on, a background model reads the recent part o
 ## Thread Note Expiry
 
 Thread notes are archived when they haven't been updated for 30 days, and at most the 20 newest are kept. This happens after every memory auto-save, when a thread starts and when you compact. A note's age is the later of its `updatedAt` frontmatter and the file's modification time, so a note that was just written is never archived by mistake. Archived notes go to a hidden folder inside the memory directory (`_pruned-sessions`), where they stay until you delete them.
+
+The panel lists them under **archived/**, closed until you open it. Archived notes are read-only, and Delete is the only thing you can do with one. Agents find them with `memory_search` and may take them as current, so delete any that are wrong. The archive holds the only copy (backups don't include thread notes), so deleting one is permanent. Agents can read archived notes but can't change or delete them, or any other of Grove's own files in the memory folder.
 
 ## Compaction
 
@@ -53,7 +61,7 @@ While a run goes, the panel lists each model call: whether it is running, done, 
 
 Before a run changes anything, the previous contents are saved as a timestamped snapshot inside the memory folder (the 5 most recent snapshots are kept). A step whose result would destroy most of its files, or write a file over 16 KB, is rejected and the rest of the run carries on. After a run, a summary lists every file that was rewritten or removed with the reason, and **Undo** restores the snapshot, reverting the whole run in one click. **Backups** (the clock with an arrow, next to Compact) lists all snapshots: use **View** to inspect a snapshot's files before restoring it. Restoring takes a snapshot of the current state first, so the restore itself can be undone.
 
-The Memory panel shows a budget meter (**Agent prompt budget**): how much of the 16 KB memory budget the conventions and the index take in the agent's system prompt, and when the last compaction changed something. If the index outgrows the budget, the meter says how many files were left out of it. The agent can still find those with `memory_list`, but won't know to look, so compact or clean up when you see it.
+The Memory panel shows a budget meter (**Agent prompt budget**): how much of the 16 KB memory budget the conventions and the index take in the agent's system prompt, and when the last compaction changed something. If the index outgrows the budget, the meter says how many files were left out of it. The agent can still find those with `memory_search` or `memory_list`, but only if it thinks to look, so compact or clean up when you see it.
 
 **Clean up notes** (the broom, next to Backups) lists thread notes older than a chosen cutoff (any number of days) so you can review exactly what will be removed before deleting it. This deletes memory files only — your actual threads in the sidebar are never touched. Notes without a readable date are surfaced at the top as "unknown date" rather than deleted silently. Unlike compaction, thread-note deletion is permanent — thread notes are not included in backups. (To remove old *threads* themselves, use **Clean up old threads** in the sidebar.)
 

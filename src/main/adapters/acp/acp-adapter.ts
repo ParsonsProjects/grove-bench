@@ -534,8 +534,8 @@ export class AcpAdapter implements AgentAdapter {
     };
   }
 
-  /** Sign-in as last found out: turned down, or (not known to be otherwise)
-   *  assumed fine until a session says so. */
+  /** Sign-in as last found out: turned down, let in by the last check, or
+   *  (never checked) assumed fine until a session says so. */
   private knownSignIn(): Pick<AdapterPrerequisiteStatus, 'authenticated' | 'authUnchecked' | 'authMessage'> {
     // Only an agent that can be checked again (Check sign-in) is held back
     // by an old refusal; any other would have no way back but a conversation
@@ -548,6 +548,9 @@ export class AcpAdapter implements AgentAdapter {
       // unknown
     }
     if (known && !known.signedIn) return { authenticated: false, ...(known.message ? { authMessage: known.message } : {}) };
+    // A check got in: that is known, not assumed. A session that is turned
+    // down later records it, as above.
+    if (known?.signedIn) return { authenticated: true };
     return { authenticated: true, authUnchecked: true };
   }
 
