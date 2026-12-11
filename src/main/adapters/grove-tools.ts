@@ -166,7 +166,10 @@ function describeFollowUp(f: FollowUp, now: number, full: boolean, withProject =
   const project = withProject ? ` Project ${projectName(f.repoPath)}.` : '';
   const lines = [`## ${f.id}: ${f.title}`, `${PRIORITY_TEXT[followUpPriority(f)]}.${project} Added ${formatAge(f.createdAt, { now, long: true })}${from}.`];
   if (f.startedSessionIds?.length) lines.push(`A thread was started from it ${f.startedSessionIds.length === 1 ? 'once' : `${f.startedSessionIds.length} times`}.`);
-  if (f.doneAt !== undefined) lines.push(`Done ${formatAge(f.doneAt, { now, long: true })}${f.doneNote ? `: ${f.doneNote}` : '.'}`);
+  if (f.doneAt !== undefined) {
+    const branch = f.doneBranch ? ` on branch ${f.doneBranch}` : '';
+    lines.push(`Done ${formatAge(f.doneAt, { now, long: true })}${branch}${f.doneNote ? `: ${f.doneNote}` : '.'}`);
+  }
   if (f.closedAt !== undefined) lines.push(`Closed without being done ${formatAge(f.closedAt, { now, long: true })}${f.closeReason ? `: ${f.closeReason}` : '.'}`);
   if (f.details) {
     const cut = !full && f.details.length > FOLLOW_UP_LIMITS.detailsInList;
@@ -183,6 +186,18 @@ export function followUpToolHandlers(ops: FollowUpOperations, now: () => number 
       const level = `${followUpPriority(followUp)} priority`;
       const where = project?.trim() ? ` in project ${projectName(followUp.repoPath)}` : '';
       if (raised) return text(`An open follow-up with that title is already listed${where}: ${followUp.id}. It is now ${level}; nothing else was changed.`);
+      // Done or closed already (addFollowUp returns those to an agent too).
+      if (existing && followUp.doneAt !== undefined) {
+        const branch = followUp.doneBranch ? ` on branch ${followUp.doneBranch}` : '';
+        return text(`Follow-up ${followUp.id} has that title and was done ${formatAge(followUp.doneAt, { now: now(), long: true })}${branch}${where}. Nothing was added. `
+          + `Its work may not be merged into your branch yet, which would leave the problem in your code: tell the user it was done${branch ? ' there' : ''} instead of adding it again. `
+          + `If that work is already in your branch and the problem is still there, add a follow-up whose title says what is still wrong, and name ${followUp.id} in its details.`);
+      }
+      if (existing && followUp.closedAt !== undefined) {
+        return text(`Follow-up ${followUp.id} has that title and was closed without being done ${formatAge(followUp.closedAt, { now: now(), long: true })}${where}`
+          + `${followUp.closeReason ? ` (${followUp.closeReason})` : ''}. Nothing was added. `
+          + 'Don\'t add it again; if the user wants it back, they can reopen it in Grove Bench\'s Follow-ups drawer.');
+      }
       return text(existing
         ? `An open follow-up with that title is already listed${where}: ${followUp.id} (${level}). Nothing was added.`
         : `Added follow-up ${followUp.id} (${level})${where}: ${followUp.title}. `

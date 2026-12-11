@@ -80,6 +80,9 @@ export interface FollowUp {
   doneBySessionId?: string;
   /** What the agent said it did. */
   doneNote?: string;
+  /** The branch that agent's thread was on: the work is there, and may not
+   *  be merged into other threads' branches yet. */
+  doneBranch?: string;
   /** Set once it is closed without being done: it isn't needed any more, or
    *  won't be done. By an agent (followup_close) or by you. */
   closedAt?: number;
