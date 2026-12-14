@@ -156,6 +156,7 @@ export async function generateBranchName(
     BRANCH_NAME_SYSTEM_PROMPT,
     buildBranchNamePrompt({ task: opts.task, title: opts.title, recentBranches, rule: opts.rule }),
     opts.cwd,
+    { purpose: 'branch name' },
   );
 
   const name = cleanBranchName(raw);

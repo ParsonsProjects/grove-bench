@@ -2053,6 +2053,30 @@ describe('loadSystemInfo', () => {
   });
 });
 
+describe('loadContextUsage', () => {
+  it("shows the context main saved, which the history doesn't keep", async () => {
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 12, cacheReadTokens: 42_000, cacheCreationTokens: 1_000, contextWindow: 1_000_000 });
+    await messageStore.loadContextUsage(SID);
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 12, cacheReadTokens: 42_000, cacheCreationTokens: 1_000 });
+    expect(messageStore.getContextWindow(SID)).toBe(1_000_000);
+  });
+
+  it('keeps live figures that came while it was asked for, and is quiet when there are none', async () => {
+    let answer!: (u: import('../../shared/types.js').ThreadContextUsage | null) => void;
+    mockGroveBench.getContextUsage.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    const loading = messageStore.loadContextUsage(SID);
+    messageStore.ingestEvent(SID, { type: 'usage', inputTokens: 99, outputTokens: 1, cacheReadTokens: 50_000, cacheCreationTokens: 0 });
+    answer({ inputTokens: 1, cacheReadTokens: 2, cacheCreationTokens: 3, noCacheSplit: true });
+    await loading;
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 99, cacheReadTokens: 50_000, cacheCreationTokens: 0 });
+
+    messageStore.destroyAllSessions();
+    mockGroveBench.getContextUsage.mockResolvedValueOnce(null);
+    await messageStore.loadContextUsage(SID);
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+  });
+});
+
 describe('updateMcpServers', () => {
   it('replaces the MCP snapshot while preserving other system info', () => {
     messageStore.setSystemInfo(SID, { tools: ['Read'], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] });

@@ -13,10 +13,12 @@ import type {
   AdapterPrerequisiteStatus,
   ApiKeyDescriptor,
   CliSignInDescriptor,
+  ContextBreakdown,
   GenerateTextOptions,
   ModelInfo,
   PreparedText,
   PrepareTextOptions,
+  TextCallUsage,
   ToolImageData,
   UserMessage,
 } from './types.js';
@@ -38,6 +40,7 @@ import { toSdkMcpServer } from './sdk-mcp.js';
 import * as skillsModule from '../skills.js';
 import { accountEnv, accountSignInCommand, type ClaudeAccount } from './claude-accounts.js';
 import { logger } from '../logger.js';
+import { textCallUsageLine } from '../token-usage-log.js';
 import { writeFileAtomic } from '../fs-utils.js';
 import { RunningCost, RunningModels, RunningTokens, type RunningModel } from './running-cost.js';
 import { runProcess, spawnProcess, type HostedOptions, type HostedProcess, type ProcessResult } from '../process-host.js';
@@ -1715,6 +1718,80 @@ export async function* watchStart(
   }
 }
 
+/** The tokens a one-turn text query used, from its result: every model's
+ *  running totals (modelUsage), else the main loop's own usage. */
+export function textCallUsageOf(result: Extract<SDKMessage, { type: 'result' }>): TextCallUsage {
+  const modelUsage = (result.modelUsage ?? {}) as Record<string, {
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheReadInputTokens?: number;
+    cacheCreationInputTokens?: number;
+    canonicalModel?: string;
+  }>;
+  const entries = Object.entries(modelUsage);
+  const usage = result.usage as { input_tokens?: number | null; output_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null } | undefined;
+  const totals = entries.length > 0
+    ? entries.reduce((t, [, u]) => ({
+      input: t.input + (u.inputTokens ?? 0),
+      cacheRead: t.cacheRead + (u.cacheReadInputTokens ?? 0),
+      cacheWrite: t.cacheWrite + (u.cacheCreationInputTokens ?? 0),
+      output: t.output + (u.outputTokens ?? 0),
+    }), { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 })
+    : {
+      input: usage?.input_tokens ?? 0,
+      cacheRead: usage?.cache_read_input_tokens ?? 0,
+      cacheWrite: usage?.cache_creation_input_tokens ?? 0,
+      output: usage?.output_tokens ?? 0,
+    };
+  const cost = result.total_cost_usd;
+  return {
+    models: entries.map(([key, u]) => u.canonicalModel || key),
+    ...totals,
+    ...(typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? { costUsd: cost } : {}),
+    ...(typeof result.duration_ms === 'number' ? { durationMs: result.duration_ms } : {}),
+  };
+}
+
+/** The messages as they come, logging what the request used once its
+ *  result comes (token-usage-log.ts). */
+export async function* logTextUsage(
+  messages: AsyncIterable<SDKMessage>,
+  purpose: string | undefined,
+  promptChars: number,
+): AsyncGenerator<SDKMessage> {
+  for await (const message of messages) {
+    if (message.type === 'result') {
+      try {
+        logger.info(textCallUsageLine(purpose ?? 'text request', promptChars, textCallUsageOf(message)));
+      } catch (err) {
+        logger.warn('[token-usage] could not read a text request\'s usage:', err);
+      }
+    }
+    yield message;
+  }
+}
+
+/** What a thread's context holds, from the CLI's /context figures: the
+ *  parts that take room or are held back (not the free space or the
+ *  compaction reserve), its instruction files, and each MCP server's tools
+ *  under the name it is configured by. */
+export function contextBreakdownOf(
+  usage: import('@anthropic-ai/claude-agent-sdk').SDKControlGetContextUsageResponse,
+  serverNames: readonly string[],
+): ContextBreakdown {
+  return {
+    model: usage.model,
+    totalTokens: usage.totalTokens,
+    maxTokens: usage.maxTokens,
+    categories: usage.categories
+      // An older CLI gives no kind; its free space and reserve rows then go by name.
+      .filter((c) => c.kind ? c.kind === 'used' || c.kind === 'deferred' : !/free space|buffer/i.test(c.name))
+      .map((c) => ({ name: c.name, tokens: c.tokens, deferred: c.kind ? c.kind === 'deferred' : !!c.isDeferred })),
+    memoryFiles: (usage.memoryFiles ?? []).map((f) => ({ path: f.path, type: f.type, tokens: f.tokens })),
+    mcpServers: mcpContextCostByServer(usage.mcpTools ?? [], serverNames),
+  };
+}
+
 /** One user message, as the prompt of a one-turn text query. */
 function oneMessage(text: string): AsyncIterable<SDKUserMessage> {
   let inputController: ReadableStreamDefaultController<SDKUserMessage> | null = null;
@@ -2455,6 +2532,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         }));
       },
 
+      async getContextBreakdown(): Promise<ContextBreakdown> {
+        // 'summary' estimates each part locally, with no token-count calls.
+        const [usage, statuses] = await Promise.all([
+          q.getContextUsage({ detail: 'summary' }),
+          q.mcpServerStatus(),
+        ]);
+        return contextBreakdownOf(usage, statuses.map((s) => s.name));
+      },
+
       async getMcpContextCost(): Promise<McpServerContextCost[]> {
         // 'summary' estimates locally instead of calling the token-count API
         // for every category; close enough for a per-server figure.
@@ -2589,7 +2675,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       options: this.textQueryOptions(systemPrompt, options, abortController),
     });
 
-    return collectGeneratedText(watchStart(q, options ?? {}), this.authErrorMessage);
+    const promptChars = systemPrompt.length + userMessage.length;
+    return collectGeneratedText(logTextUsage(watchStart(q, options ?? {}), options?.purpose, promptChars), this.authErrorMessage);
   }
 
   /** The SDK's startup() runs the CLI and its initialize handshake now, and
@@ -2615,7 +2702,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           }
           sendOptions?.onStarted?.();
           const q = handle.query(oneMessage(userMessage));
-          return await collectGeneratedText(watchStart(q, { onModel: sendOptions?.onModel }), this.authErrorMessage);
+          const promptChars = systemPrompt.length + userMessage.length;
+          return await collectGeneratedText(
+            logTextUsage(watchStart(q, { onModel: sendOptions?.onModel }), options?.purpose, promptChars),
+            this.authErrorMessage,
+          );
         } finally {
           sendOptions?.abortSignal?.removeEventListener('abort', onAbort);
         }

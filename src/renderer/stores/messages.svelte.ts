@@ -1124,6 +1124,30 @@ class MessageStore {
     }
   }
 
+  /** Show how full the context was at the thread's latest reply, as main
+   *  saved it. Usage events aren't kept in the history, so a thread opened
+   *  again (after a restart too) would show no meter until its next reply.
+   *  Figures that arrived meanwhile are newer, and stay. */
+  async loadContextUsage(sessionId: string) {
+    try {
+      const saved = await window.groveBench.getContextUsage(sessionId);
+      if (!saved) return;
+      if (!this.usageBySession[sessionId]) {
+        this.usageBySession[sessionId] = {
+          inputTokens: saved.inputTokens,
+          cacheReadTokens: saved.cacheReadTokens,
+          cacheCreationTokens: saved.cacheCreationTokens,
+          ...(saved.noCacheSplit ? { noCacheSplit: true } : {}),
+        };
+      }
+      if (saved.contextWindow && !this.contextWindowBySession[sessionId]) {
+        this.contextWindowBySession[sessionId] = saved.contextWindow;
+      }
+    } catch (e) {
+      console.warn('[loadContextUsage] failed:', e);
+    }
+  }
+
   /** Replace the MCP server list with a live status snapshot (from listMcpServers). */
   updateMcpServers(sessionId: string, servers: McpServerInfo[]) {
     // An agent that doesn't report its servers at startup has no entry yet.

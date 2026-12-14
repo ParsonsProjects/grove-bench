@@ -394,6 +394,8 @@ export interface AgentQueryHandle {
   /** The tokens the context window holds now, counted rather than taken
    *  from the last reply. Read after a compaction, which no reply follows. */
   getContextTokens?(): Promise<number>;
+  /** What the context holds, part by part, for the token log. */
+  getContextBreakdown?(): Promise<ContextBreakdown>;
   /** The agent's slash commands (its skills among them) as it has them now,
    *  by the names its system_init gives them, for an agent that reports
    *  that only with the first prompt. Ones it can't name that way are taken
@@ -478,9 +480,39 @@ export interface CliSignInDescriptor {
   setupUrl: string;
 }
 
+/** What a thread's context holds, part by part, as its agent counts it
+ *  (Claude Code's /context), for the token log (token-usage-log.ts). */
+export interface ContextBreakdown {
+  model: string;
+  totalTokens: number;
+  maxTokens: number;
+  /** The parts that take room (system prompt, tools, memory files,
+   *  messages). `deferred`: tool definitions held back until the agent
+   *  looks them up, which take none yet. */
+  categories: { name: string; tokens: number; deferred: boolean }[];
+  /** Instruction files the agent loaded (CLAUDE.md and the like). */
+  memoryFiles: { path: string; type: string; tokens: number }[];
+  mcpServers: McpServerContextCost[];
+}
+
+/** The tokens one text request (generateText) used, as its agent reported
+ *  them, for the token log. `input` is what wasn't read from the cache. */
+export interface TextCallUsage {
+  models: string[];
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  costUsd?: number;
+  durationMs?: number;
+}
+
 /** Options fixed when an agent is started for one text request. */
 export interface PrepareTextOptions {
   cwd?: string;
+  /** What the request is for ("commit message"), naming it in the token
+   *  log (token-usage-log.ts). */
+  purpose?: string;
   /** The model to ask for. An agent that can't switch to it answers on its
    *  own default: onModel says which. */
   model?: string;

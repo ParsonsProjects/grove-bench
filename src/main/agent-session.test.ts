@@ -63,6 +63,8 @@ vi.mock('./worktree-manager.js', () => ({
     saveAdapterType: vi.fn().mockResolvedValue(undefined),
     saveThreadLimits: vi.fn().mockResolvedValue(undefined),
     getThreadLimits: vi.fn().mockResolvedValue(undefined),
+    saveContextUsage: vi.fn().mockResolvedValue(undefined),
+    getContextUsage: vi.fn().mockResolvedValue(undefined),
     writeAgentSettings: vi.fn().mockResolvedValue(undefined),
     list: vi.fn().mockResolvedValue([]),
     getWorktreeOrManifest: vi.fn().mockResolvedValue(undefined),
@@ -1511,6 +1513,73 @@ describe('AgentSessionManager limits', () => {
     expect((await sessionManager.usageSummary(null)).byThread).toEqual([expect.objectContaining({ thread: 'test-ledger', title: 'feat/usage', removed: true, usd: 0.4 })]);
 
     await sessionManager.destroySession('test-ledger');
+  });
+
+  it('saves how full the context is at each turn\'s end, for the meter of a thread opened again', async () => {
+    const win = makeMockWindow();
+    await sessionManager.createSession({ id: 'test-context', branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    vi.mocked(worktreeManager.saveContextUsage).mockClear();
+    mockAdapter.control!.emitEvent({ type: 'usage', inputTokens: 10, outputTokens: 5, cacheReadTokens: 40_000, cacheCreationTokens: 2_000 });
+    await vi.waitFor(() => expect(sessionManager.getSession('test-context')!.contextUsage).toMatchObject({ inputTokens: 10 }));
+    // Not on every reply: a turn has dozens.
+    expect(worktreeManager.saveContextUsage).not.toHaveBeenCalled();
+    mockAdapter.control!.emitEvent({ type: 'usage', inputTokens: 12, outputTokens: 5, cacheReadTokens: 42_000, cacheCreationTokens: 1_000 });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false, contextWindow: 1_000_000 });
+    const figures = { inputTokens: 12, cacheReadTokens: 42_000, cacheCreationTokens: 1_000, contextWindow: 1_000_000 };
+    await vi.waitFor(() => expect(worktreeManager.saveContextUsage).toHaveBeenCalledWith('test-context', figures));
+    expect(await sessionManager.contextUsage('test-context')).toEqual(figures);
+
+    // A turn with the same figures isn't saved again.
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false, contextWindow: 1_000_000 });
+    await vi.waitFor(() => expect(sessionManager.getEventHistory('test-context').filter((e) => e.type === 'result')).toHaveLength(2));
+    expect(worktreeManager.saveContextUsage).toHaveBeenCalledTimes(1);
+
+    // A compaction's count comes with no reply after it: saved at once.
+    mockAdapter.control!.emitEvent({ type: 'usage', inputTokens: 9_000, outputTokens: 0, noCacheSplit: true });
+    await vi.waitFor(() => expect(worktreeManager.saveContextUsage).toHaveBeenLastCalledWith('test-context', {
+      inputTokens: 9_000, cacheReadTokens: 0, cacheCreationTokens: 0, noCacheSplit: true, contextWindow: 1_000_000,
+    }));
+
+    // /clear empties the context: forgotten, here and in the manifest.
+    sessionManager.clearEventHistory('test-context');
+    expect(worktreeManager.saveContextUsage).toHaveBeenLastCalledWith('test-context', null);
+    expect(sessionManager.getSession('test-context')!.contextUsage).toBeNull();
+
+    await sessionManager.destroySession('test-context');
+  });
+
+  it('logs what the context holds after the first turn of each agent start, with Grove\'s prompt parts', async () => {
+    const win = makeMockWindow();
+    await sessionManager.createSession({ id: 'test-breakdown', branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    const getContextBreakdown = vi.fn(async () => ({
+      model: 'opus', totalTokens: 20_000, maxTokens: 200_000,
+      categories: [{ name: 'System prompt', tokens: 4_000, deferred: false }],
+      memoryFiles: [], mcpServers: [],
+    }));
+    mockAdapter.lastHandle!.getContextBreakdown = getContextBreakdown;
+    vi.mocked(logger.info).mockClear();
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.getEventHistory('test-breakdown').filter((e) => e.type === 'result')).toHaveLength(2));
+    await vi.waitFor(() => expect(vi.mocked(logger.info).mock.calls.some(([line]) => String(line).startsWith('[token-usage] thread test-breakdown'))).toBe(true));
+    // Once per agent start, not every turn.
+    expect(getContextBreakdown).toHaveBeenCalledTimes(1);
+    const line = String(vi.mocked(logger.info).mock.calls.find(([l]) => String(l).startsWith('[token-usage] thread test-breakdown'))![0]);
+    expect(line).toContain('System prompt: 4,000');
+    expect(line).toMatch(/Grove's system prompt addition: path rules [\d,]+ chars/);
+
+    await sessionManager.destroySession('test-breakdown');
+  });
+
+  it('answers a closed thread\'s context figures from the manifest', async () => {
+    const saved = { inputTokens: 3, cacheReadTokens: 80_000, cacheCreationTokens: 500, contextWindow: 200_000 };
+    vi.mocked(worktreeManager.getContextUsage).mockResolvedValueOnce(saved);
+    expect(await sessionManager.contextUsage('not-open')).toEqual(saved);
+    expect(worktreeManager.getContextUsage).toHaveBeenCalledWith('not-open');
+    vi.mocked(worktreeManager.getContextUsage).mockRejectedValueOnce(new Error('unreadable'));
+    expect(await sessionManager.contextUsage('not-open')).toBeNull();
   });
 
   it('adds up each turn\'s tokens for the thread and saves them, even with no cost', async () => {
@@ -5912,7 +5981,7 @@ describe('AgentSessionManager skill suggestions', () => {
     const opts = analyzeRepo.mock.calls[0][0];
     expect(opts.sessionIds).toEqual(['a', 'c']);
     await opts.generateText!('system', 'user', { cwd: '/repo' });
-    expect(generateText).toHaveBeenCalledWith('system', 'user', { cwd: '/repo', model: 'cheap-model' });
+    expect(generateText).toHaveBeenCalledWith('system', 'user', { cwd: '/repo', model: 'cheap-model', purpose: 'skill suggestions' });
   });
 
   it('keeps the cached suggestions when no agent in the project has skills', async () => {

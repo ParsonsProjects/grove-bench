@@ -94,6 +94,35 @@ beforeEach(() => {
   vi.mocked(getDefaultBranch).mockResolvedValue('main');
 });
 
+describe('saveContextUsage / getContextUsage', () => {
+  it('records how full a thread\'s context is, reads it back, and forgets it', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
+    const usage = { inputTokens: 12, cacheReadTokens: 42_000, cacheCreationTokens: 1_000, contextWindow: 1_000_000 };
+    await manager.saveContextUsage('wt-1', usage);
+    expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000, contextUsage: usage } });
+    expect(await manager.getContextUsage('wt-1')).toEqual(usage);
+
+    await manager.saveContextUsage('wt-1', null);
+    expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } });
+    expect(await manager.getContextUsage('wt-1')).toBeUndefined();
+  });
+
+  it('writes nothing to forget none, or for a thread no longer in the manifest', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'a', createdAt: 1 } }));
+    await manager.saveContextUsage('wt-1', null);
+    await manager.saveContextUsage('gone', { inputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 });
+    expect(mockFs.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing back that isn\'t a snapshot', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({
+      'wt-bad': { repoPath: '/repo', branch: 'a', createdAt: 1, contextUsage: { inputTokens: 'lots' } },
+    }));
+    expect(await manager.getContextUsage('wt-bad')).toBeUndefined();
+    expect(await manager.getContextUsage('unknown')).toBeUndefined();
+  });
+});
+
 describe('saveThreadLimits / getThreadLimits', () => {
   it('records a thread\'s spend and allowance, and drops an allowance it no longer has', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({

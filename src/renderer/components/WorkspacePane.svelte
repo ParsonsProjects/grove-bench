@@ -189,6 +189,8 @@
       // What its agent has (MCP servers, skills, commands), from main: the
       // page may not reach back to its last report.
       void messageStore.loadSystemInfo(sessionId);
+      // How full its context is: the history doesn't keep that.
+      void messageStore.loadContextUsage(sessionId);
 
       // Suppress this session's git refreshes during replay to avoid N IPC
       // calls (per-session so concurrent pane mounts don't clear each other's).
