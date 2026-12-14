@@ -244,8 +244,10 @@ class AgentSessionManager {
         this.events.append(session, event);
       }
 
-      // What the context meter shows, which the history doesn't keep.
+      // What the context meter shows, which the history doesn't keep. A new
+      // conversation starts empty: the old figures would say it is full.
       if (event.type === 'usage' || event.type === 'result') this.noteContextUsage(session, event);
+      else if (event.type === 'status' && event.newConversation) this.resetContextUsage(session);
 
       this.deliver(session, event);
     };
@@ -253,15 +255,19 @@ class AgentSessionManager {
     return emit;
   }
 
-  /** The agent runs whose context breakdown is in the token log. */
-  private contextLogged = new WeakSet<AgentQueryHandle>();
+  /** Agent runs that started a new conversation (no resume) and have not
+   *  had their context breakdown logged yet. A resumed run's first turn
+   *  holds the whole earlier conversation, which says nothing about the
+   *  fixed cost. */
+  private freshRuns = new WeakSet<AgentQueryHandle>();
 
   /** Write what the thread's context holds, part by part, to the app log
-   *  (token-usage-log.ts), so where its fixed cost goes can be seen. */
+   *  (token-usage-log.ts), so where its fixed cost goes can be seen. One
+   *  call a line: the log tags only a message's first line. */
   private async logContextBreakdown(session: ManagedSession, handle: AgentQueryHandle): Promise<void> {
     try {
       const breakdown = await handle.getContextBreakdown!();
-      logger.info(contextBreakdownLines(session.id, breakdown, session.appendPromptSizes ?? []).join('\n'));
+      for (const line of contextBreakdownLines(session.id, breakdown, session.appendPromptSizes ?? [])) logger.info(line);
     } catch (err) {
       // A run closed meanwhile rejects the call: nothing to log.
       if (session.queryHandle === handle) logger.warn(`[token-usage] could not read the context of ${session.id}:`, err);
@@ -274,24 +280,53 @@ class AgentSessionManager {
    *  reply: a turn has dozens. */
   private noteContextUsage(session: ManagedSession, event: Extract<AgentEvent, { type: 'usage' | 'result' }>): void {
     session.contextUsage = nextContextUsage(session.contextUsage ?? null, event);
-    if (event.type === 'result' || event.noCacheSplit) this.saveContextUsage(session);
+    if (event.type === 'result' || event.noCacheSplit) void this.saveContextUsage(session);
   }
 
-  /** Save the thread's context figures unless they are what was saved last. */
-  private saveContextUsage(session: ManagedSession): void {
+  /** Save the thread's context figures unless they are what was saved last.
+   *  Settles once written, and never rejects. */
+  private saveContextUsage(session: ManagedSession): Promise<void> {
     const usage = session.contextUsage ?? null;
-    if (!usage || sameContextUsage(usage, session.savedContextUsage)) return;
+    if (!usage || sameContextUsage(usage, session.savedContextUsage)) return Promise.resolve();
     session.savedContextUsage = usage;
-    worktreeManager.saveContextUsage(session.id, usage).catch((e) => {
+    return worktreeManager.saveContextUsage(session.id, usage).catch((e: unknown) => {
       logger.warn(`Failed to save the context usage of ${session.id}:`, e);
     });
   }
 
-  /** How full a thread's context was at its latest reply: a running thread's
-   *  as its agent last said, else as last saved. Null when there is none. */
+  /** Forget the thread's context figures, here and in what is saved: its
+   *  agent starts a new conversation, or its history was cleared. */
+  private resetContextUsage(session: ManagedSession): void {
+    session.contextUsage = null;
+    session.savedContextUsage = null;
+    worktreeManager.saveContextUsage(session.id, null).catch((e: unknown) => {
+      logger.warn(`Failed to clear the context usage of ${session.id}:`, e);
+    });
+  }
+
+  /** Start from the figures saved with the thread, so the context window
+   *  they carry isn't lost and a save before the first result keeps it.
+   *  Only while the agent has said nothing: its own figures, or a reset,
+   *  are newer. */
+  private async seedContextUsage(session: ManagedSession): Promise<void> {
+    let saved: ThreadContextUsage | undefined;
+    try {
+      saved = await worktreeManager.getContextUsage(session.id);
+    } catch (e) {
+      logger.warn(`Could not read the saved context usage of ${session.id}:`, e);
+      return;
+    }
+    if (session.contextUsage !== undefined) return;
+    session.contextUsage = saved ?? null;
+    session.savedContextUsage = saved ?? null;
+  }
+
+  /** How full a thread's context was at its latest reply: an open thread's
+   *  as its agent last said (null after a reset), else as last saved. Null
+   *  when there is none. */
   async contextUsage(id: string): Promise<ThreadContextUsage | null> {
     const live = this.sessions.get(id)?.contextUsage;
-    if (live) return live;
+    if (live !== undefined) return live;
     try {
       return (await worktreeManager.getContextUsage(id)) ?? null;
     } catch (e) {
@@ -479,6 +514,7 @@ class AgentSessionManager {
     };
 
     this.sessions.set(id, session);
+    void this.seedContextUsage(session);
 
     this.events.ensureDir();
 
@@ -671,6 +707,8 @@ class AgentSessionManager {
       return;
     }
     let handle: AgentQueryHandle;
+    // An agent that can't resume starts a new conversation each time.
+    const freshConversation = !(caps.resume && session.providerSessionId);
     try {
     const folders = agentFolders(session.worktreePath, currentSettings.workingDirectories, session.linked);
     handle = await session.adapter.start({
@@ -793,6 +831,7 @@ class AgentSessionManager {
     perfSteps.finish(id, 'agent start');
     session.queryHandle = handle;
     session.isStartingQuery = false;
+    if (freshConversation) this.freshRuns.add(handle);
     // A new agent process: the previous one's background tasks went with it,
     // and the agent only reports its set when it changes. The renderer is
     // told too, or tasks the old process was running would show as running
@@ -1131,10 +1170,9 @@ class AgentSessionManager {
       if (threadSpendUsd !== spent || threadTokens.input !== input || threadTokens.output !== output) this.saveThreadLimits(session);
       const record = recordOf(event, { id, agent: session.adapter.id, repoPath: session.repoPath, title: session.displayName || session.branch });
       if (record) this.usage.record(record);
-      // Once per agent start: what the context holds before the
-      // conversation grows (the token log).
-      if (handle.getContextBreakdown && !this.contextLogged.has(handle)) {
-        this.contextLogged.add(handle);
+      // After a new conversation's first turn: what its context holds
+      // before it grows (the token log).
+      if (handle.getContextBreakdown && this.freshRuns.delete(handle)) {
         void this.logContextBreakdown(session, handle);
       }
       session.lastResult = {
@@ -2583,8 +2621,9 @@ class AgentSessionManager {
     session.abortController.abort();
     // The run sends nothing more after the abort: send what it streamed last.
     this.flushStream(session);
-    // A turn cut off here has no result to save its context figures.
-    this.saveContextUsage(session);
+    // A turn cut off here has no result to save its context figures. Waited
+    // for below: the app may quit once this returns.
+    const contextSaved = this.saveContextUsage(session);
 
     // Resolve any pending permissions as denied
     denyPendingPermissions(session, reason, session.emit);
@@ -2619,6 +2658,7 @@ class AgentSessionManager {
     // holds its folder: wait for the turn's watch to stop (ended above, or by
     // the run's tail before), at most UNWATCH_WAIT_MS.
     await session.turnFilesStopped;
+    await contextSaved;
   }
 
   /** App quit: stop every live agent the way closing its conversation does.

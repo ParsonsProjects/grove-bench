@@ -1752,22 +1752,46 @@ export function textCallUsageOf(result: Extract<SDKMessage, { type: 'result' }>)
   };
 }
 
-/** The messages as they come, logging what the request used once its
- *  result comes (token-usage-log.ts). */
+/** The tokens of one reply, from an assistant message's own usage: what a
+ *  request that ended before its result has to show. */
+function replyUsageOf(message: Extract<SDKMessage, { type: 'assistant' }>): TextCallUsage | null {
+  const usage = message.message?.usage as { input_tokens?: number | null; output_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null } | undefined;
+  if (!usage) return null;
+  const model = (message.message as { model?: string } | undefined)?.model;
+  return {
+    models: model ? [model] : [],
+    input: usage.input_tokens ?? 0,
+    cacheRead: usage.cache_read_input_tokens ?? 0,
+    cacheWrite: usage.cache_creation_input_tokens ?? 0,
+    output: usage.output_tokens ?? 0,
+  };
+}
+
+/** The messages as they come, logging what the request used
+ *  (token-usage-log.ts): from its result, or, when it ends without one (an
+ *  API error stops the reader, an abort or a time limit stops the CLI), from
+ *  its last reply, else with no counts. Every request gets its line. */
 export async function* logTextUsage(
   messages: AsyncIterable<SDKMessage>,
   purpose: string | undefined,
   promptChars: number,
 ): AsyncGenerator<SDKMessage> {
-  for await (const message of messages) {
-    if (message.type === 'result') {
-      try {
-        logger.info(textCallUsageLine(purpose ?? 'text request', promptChars, textCallUsageOf(message)));
-      } catch (err) {
-        logger.warn('[token-usage] could not read a text request\'s usage:', err);
+  const label = purpose ?? 'text request';
+  let logged = false;
+  let lastReply: TextCallUsage | null = null;
+  try {
+    for await (const message of messages) {
+      if (message.type === 'assistant') lastReply = replyUsageOf(message) ?? lastReply;
+      if (message.type === 'result' && !logged) {
+        logged = true;
+        logger.info(textCallUsageLine(label, promptChars, textCallUsageOf(message)));
       }
+      yield message;
     }
-    yield message;
+  } finally {
+    if (!logged) {
+      logger.info(textCallUsageLine(label, promptChars, lastReply, lastReply ? 'ended before its result: its last reply\'s counts' : 'ended before any reply'));
+    }
   }
 }
 

@@ -26,7 +26,7 @@ import { app } from 'electron';
 import type {
   AdapterConfig, AdapterEvent, AdapterPrerequisiteStatus, AgentAdapter, AgentCapabilities, AgentQueryHandle,
   ApiKeyDescriptor, CliSignInDescriptor, GenerateTextOptions, ModelInfo, PermissionResponse, PreparedText, PrepareTextOptions,
-  SignInCheck, UserMessage,
+  SignInCheck, TextCallUsage, UserMessage,
 } from '../types.js';
 import type { AgentStage, ControlDescriptor, ControlOption, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
 import { CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
@@ -37,6 +37,7 @@ import { runProcess, spawnProcess } from '../../process-host.js';
 import type { HostedProcess } from '../../process-host-spawn.js';
 import { getApiKey } from '../../credentials.js';
 import { logger } from '../../logger.js';
+import { textCallUsageLine } from '../../token-usage-log.js';
 import { isReadOnlyToolCall } from '../../read-only-tools.js';
 import { loadAgentSignIn, loadModelCatalog, saveAgentSignIn, saveModelCatalog } from '../../app-state.js';
 import { catalogs, installFor } from '../../catalogs.js';
@@ -166,6 +167,24 @@ class EventQueue<T> implements AsyncIterable<T> {
       },
     };
   }
+}
+
+/** What a background request used, from session/prompt's usage (null when
+ *  the agent reported none). The usage read here (AcpPromptResponse) has
+ *  no cache split or cost. */
+export function acpTextCallUsage(usage: AcpPromptResponse['usage'], model: string | null, sentAt: number | null): TextCallUsage | null {
+  const input = usage?.inputTokens;
+  const output = usage?.outputTokens;
+  if (typeof input !== 'number' && typeof output !== 'number') return null;
+  return {
+    models: model ? [model] : [],
+    input: typeof input === 'number' ? input : 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: typeof output === 'number' ? output : 0,
+    noCacheSplit: true,
+    ...(sentAt !== null ? { durationMs: Date.now() - sentAt } : {}),
+  };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -624,15 +643,25 @@ export class AcpAdapter implements AgentAdapter {
         };
         sendOptions?.abortSignal?.addEventListener('abort', abort, { once: true });
         if (sendOptions?.abortSignal?.aborted) abort();
+        const promptText = `${systemPrompt}\n\n${userMessage}`;
+        // For the [token-usage] line, logged however the request ends.
+        let model: string | null = null;
+        let usage: AcpPromptResponse['usage'] = null;
+        let sentAt: number | null = null;
+        let note: string | undefined = 'failed before it was sent';
         try {
-          const model = await ready;
+          model = await ready;
           sendOptions?.onStarted?.();
           sendOptions?.onModel?.(model);
-          await withTimeout(
-            rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: `${systemPrompt}\n\n${userMessage}` }] }),
+          sentAt = Date.now();
+          note = 'failed or stopped before its reply';
+          const res = await withTimeout(
+            rpc.request<AcpPromptResponse>('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }] }),
             sendOptions?.timeoutMs ?? GENERATE_TIMEOUT_MS,
             `${this.displayName} background request`,
           );
+          usage = res?.usage ?? null;
+          note = undefined;
           return text.trim();
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
@@ -640,6 +669,12 @@ export class AcpAdapter implements AgentAdapter {
         } finally {
           sendOptions?.abortSignal?.removeEventListener('abort', abort);
           end();
+          logger.info(textCallUsageLine(
+            options?.purpose ?? 'text request',
+            promptText.length,
+            acpTextCallUsage(usage, model, sentAt),
+            note ?? (usage ? undefined : `${this.displayName} reported no usage`),
+          ));
         }
       },
       close: () => {

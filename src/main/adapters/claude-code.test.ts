@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'node:path';
 import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsAdaptiveThinking, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision } from './claude-code.js';
 import type { AgentEvent } from '../../shared/types.js';
@@ -1366,9 +1366,18 @@ describe('textCallUsageOf()', () => {
 });
 
 describe('logTextUsage()', () => {
-  it('logs what the request used when its result passes, and passes every message on', async () => {
+  let spy: { mockRestore(): void } | undefined;
+  afterEach(() => { spy?.mockRestore(); spy = undefined; });
+
+  async function spyInfo() {
     const { logger } = await import('../logger.js');
     const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    spy = info;
+    return info;
+  }
+
+  it('logs what the request used when its result passes, and passes every message on', async () => {
+    const info = await spyInfo();
     async function* messages() {
       yield sdk({ type: 'assistant', message: { content: [] } });
       yield sdk({ type: 'result', subtype: 'success', modelUsage: { m: { inputTokens: 10, outputTokens: 2 } } });
@@ -1376,8 +1385,30 @@ describe('logTextUsage()', () => {
     const seen: string[] = [];
     for await (const m of logTextUsage(messages(), 'branch name', 80)) seen.push(m.type);
     expect(seen).toEqual(['assistant', 'result']);
+    expect(info).toHaveBeenCalledTimes(1);
     expect(info).toHaveBeenCalledWith(expect.stringMatching(/^\[token-usage\] background branch name on m: 10 input tokens .* 2 output\. Grove's prompt: 80 characters/));
-    info.mockRestore();
+  });
+
+  it('logs the last reply\'s counts when the request fails before its result', async () => {
+    const info = await spyInfo();
+    async function* messages(): AsyncGenerator<SDKMessage> {
+      yield sdk({ type: 'assistant', message: { model: 'm', content: [], usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 100 } } });
+      throw new Error('API error');
+    }
+    await expect((async () => { for await (const _ of logTextUsage(messages(), 'thread goal', 40)) { /* read on */ } })()).rejects.toThrow('API error');
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/^\[token-usage\] background thread goal on m: 107 input tokens .* 3 output \(ended before its result/));
+  });
+
+  it('logs a line with no counts when the reader stops before any reply', async () => {
+    const info = await spyInfo();
+    async function* messages(): AsyncGenerator<SDKMessage> {
+      yield sdk({ type: 'system', subtype: 'init' });
+      yield sdk({ type: 'assistant', message: { content: [] } });
+    }
+    for await (const _ of logTextUsage(messages(), 'commit message', 40)) break;
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/^\[token-usage\] background commit message: no token counts \(ended before any reply\)/));
   });
 });
 

@@ -1563,14 +1563,52 @@ describe('AgentSessionManager limits', () => {
     mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
     mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
     await vi.waitFor(() => expect(sessionManager.getEventHistory('test-breakdown').filter((e) => e.type === 'result')).toHaveLength(2));
-    await vi.waitFor(() => expect(vi.mocked(logger.info).mock.calls.some(([line]) => String(line).startsWith('[token-usage] thread test-breakdown'))).toBe(true));
-    // Once per agent start, not every turn.
+    const tagged = () => vi.mocked(logger.info).mock.calls.map(([l]) => String(l)).filter((l) => l.startsWith('[token-usage] thread test-breakdown:'));
+    await vi.waitFor(() => expect(tagged().length).toBeGreaterThan(1));
+    // After the first turn of a new conversation, not every turn.
     expect(getContextBreakdown).toHaveBeenCalledTimes(1);
-    const line = String(vi.mocked(logger.info).mock.calls.find(([l]) => String(l).startsWith('[token-usage] thread test-breakdown'))![0]);
-    expect(line).toContain('System prompt: 4,000');
-    expect(line).toMatch(/Grove's system prompt addition: path rules [\d,]+ chars/);
+    // Each line logged on its own, so each carries the tag.
+    expect(tagged()[0]).toContain("new conversation's context after its first turn on opus: 20,000 of 200,000 tokens");
+    expect(tagged()).toContainEqual(expect.stringContaining('System prompt: 4,000'));
+    expect(tagged()).toContainEqual(expect.stringMatching(/Grove's system prompt addition: path rules [\d,]+ chars/));
 
     await sessionManager.destroySession('test-breakdown');
+  });
+
+  it('logs no context breakdown for a resumed conversation, whose first turn holds the whole thread', async () => {
+    const win = makeMockWindow();
+    await sessionManager.createSession({
+      id: 'test-breakdown-resumed', branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock',
+      resumeSessionId: 'mock-session-id',
+    });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    const getContextBreakdown = vi.fn(async () => ({ model: 'opus', totalTokens: 1, maxTokens: 2, categories: [], memoryFiles: [], mcpServers: [] }));
+    mockAdapter.lastHandle!.getContextBreakdown = getContextBreakdown;
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.getEventHistory('test-breakdown-resumed').filter((e) => e.type === 'result')).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getContextBreakdown).not.toHaveBeenCalled();
+
+    await sessionManager.destroySession('test-breakdown-resumed');
+  });
+
+  it('starts from the saved figures, so a close mid-turn keeps the context window', async () => {
+    const saved = { inputTokens: 3, cacheReadTokens: 80_000, cacheCreationTokens: 500, contextWindow: 200_000 };
+    vi.mocked(worktreeManager.getContextUsage).mockResolvedValueOnce(saved);
+    const win = makeMockWindow();
+    await sessionManager.createSession({ id: 'test-context-seed', branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    await vi.waitFor(() => expect(sessionManager.getSession('test-context-seed')!.contextUsage).toEqual(saved));
+    vi.mocked(worktreeManager.saveContextUsage).mockClear();
+
+    // A reply, then the thread closes before the turn's result.
+    mockAdapter.control!.emitEvent({ type: 'usage', inputTokens: 20, outputTokens: 1, cacheReadTokens: 81_000, cacheCreationTokens: 0 });
+    await vi.waitFor(() => expect(sessionManager.getSession('test-context-seed')!.contextUsage).toMatchObject({ inputTokens: 20 }));
+    await sessionManager.destroySession('test-context-seed');
+    // Written before the close finished.
+    expect(worktreeManager.saveContextUsage).toHaveBeenCalledWith('test-context-seed', {
+      inputTokens: 20, cacheReadTokens: 81_000, cacheCreationTokens: 0, contextWindow: 200_000,
+    });
   });
 
   it('answers a closed thread\'s context figures from the manifest', async () => {
@@ -5346,6 +5384,19 @@ describe('AgentSessionManager resume of a missing conversation', () => {
   const eventsOf = (win: ReturnType<typeof makeMockWindow>) =>
     win._send.mock.calls.map(([, event]: [string, AgentEvent | string]) => event).filter((e: unknown) => typeof e === 'object') as AgentEvent[];
   const sentTexts = (handle: AgentQueryHandle) => vi.mocked(handle.sendMessage).mock.calls.map(([m]) => m.text);
+
+  it('forgets the context figures when the agent starts a new conversation', async () => {
+    const { worktreeManager } = await import('./worktree-manager.js');
+    vi.mocked(worktreeManager.getContextUsage).mockResolvedValueOnce({ inputTokens: 3, cacheReadTokens: 80_000, cacheCreationTokens: 500, contextWindow: 200_000 });
+    await resumeMissing('test-gone-context', 'gone-id');
+
+    await vi.waitFor(() => expect(worktreeManager.saveContextUsage).toHaveBeenCalledWith('test-gone-context', null));
+    expect(sessionManager.getSession('test-gone-context')!.contextUsage).toBeNull();
+    // An open thread's own answer: not the figures still being cleared on disk.
+    expect(await sessionManager.contextUsage('test-gone-context')).toBeNull();
+
+    await sessionManager.destroySession('test-gone-context');
+  });
 
   it('forgets the missing conversation and starts a new one', async () => {
     const win = await resumeMissing('test-gone', 'gone-id');

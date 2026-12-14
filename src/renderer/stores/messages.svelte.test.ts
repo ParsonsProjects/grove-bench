@@ -2075,6 +2075,37 @@ describe('loadContextUsage', () => {
     await messageStore.loadContextUsage(SID);
     expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
   });
+
+  it("replaces what a pane mounted again saw last with main's newer figures", async () => {
+    messageStore.ingestEvent(SID, { type: 'usage', inputTokens: 5, outputTokens: 1, cacheReadTokens: 10_000, cacheCreationTokens: 0 });
+    // The pane unmounts; turns go on in main; it mounts again.
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000, contextWindow: 1_000_000 });
+    await messageStore.loadContextUsage(SID);
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000 });
+    expect(messageStore.getContextWindow(SID)).toBe(1_000_000);
+  });
+
+  it('empties the meter when the agent starts a new conversation, live only', async () => {
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000, contextWindow: 1_000_000 });
+    await messageStore.loadContextUsage(SID);
+    messageStore.ingestEvent(SID, { type: 'status', message: 'starts afresh', newConversation: true });
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+
+    // An old one replayed from the history leaves main's figures.
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000 });
+    await messageStore.loadContextUsage(SID);
+    messageStore.replayEvents(SID, [{ type: 'status', message: 'starts afresh', newConversation: true }]);
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000 });
+
+    // A reset while main was asked: its answer may be from before it.
+    let answer!: (u: import('../../shared/types.js').ThreadContextUsage | null) => void;
+    mockGroveBench.getContextUsage.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    const loading = messageStore.loadContextUsage(SID);
+    messageStore.ingestEvent(SID, { type: 'status', message: 'starts afresh', newConversation: true });
+    answer({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000 });
+    await loading;
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+  });
 });
 
 describe('updateMcpServers', () => {

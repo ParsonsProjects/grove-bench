@@ -553,6 +553,10 @@ class MessageStore {
   private steerTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Steers handed to main and not answered yet, by session. */
   private steersInFlight = new Map<string, number>();
+  /** Live context figures (usage, result) and resets seen, by session: a
+   *  count loadContextUsage compares, so main's answer doesn't replace
+   *  figures that came while it was asked. */
+  private contextChanges = new Map<string, number>();
 
   /** The last Remove, Clear queue or Merge, while its Undo is offered. */
   queueUndoBySession = $state<Record<string, QueueUndo>>({});
@@ -1124,25 +1128,24 @@ class MessageStore {
     }
   }
 
-  /** Show how full the context was at the thread's latest reply, as main
-   *  saved it. Usage events aren't kept in the history, so a thread opened
-   *  again (after a restart too) would show no meter until its next reply.
-   *  Figures that arrived meanwhile are newer, and stay. */
+  /** Show how full the context is, as main has it: an open thread's latest
+   *  figures, else those saved with it. Usage events aren't kept in the
+   *  history, so a thread opened again (after a restart too) would show no
+   *  meter until its next reply, and a pane mounted again would keep what it
+   *  saw last. Figures that arrived while main was asked are newer, and
+   *  stay. */
   async loadContextUsage(sessionId: string) {
+    const changes = this.contextChanges.get(sessionId) ?? 0;
     try {
       const saved = await window.groveBench.getContextUsage(sessionId);
-      if (!saved) return;
-      if (!this.usageBySession[sessionId]) {
-        this.usageBySession[sessionId] = {
-          inputTokens: saved.inputTokens,
-          cacheReadTokens: saved.cacheReadTokens,
-          cacheCreationTokens: saved.cacheCreationTokens,
-          ...(saved.noCacheSplit ? { noCacheSplit: true } : {}),
-        };
-      }
-      if (saved.contextWindow && !this.contextWindowBySession[sessionId]) {
-        this.contextWindowBySession[sessionId] = saved.contextWindow;
-      }
+      if (!saved || (this.contextChanges.get(sessionId) ?? 0) !== changes) return;
+      this.usageBySession[sessionId] = {
+        inputTokens: saved.inputTokens,
+        cacheReadTokens: saved.cacheReadTokens,
+        cacheCreationTokens: saved.cacheCreationTokens,
+        ...(saved.noCacheSplit ? { noCacheSplit: true } : {}),
+      };
+      if (saved.contextWindow) this.contextWindowBySession[sessionId] = saved.contextWindow;
     } catch (e) {
       console.warn('[loadContextUsage] failed:', e);
     }
@@ -2308,6 +2311,7 @@ class MessageStore {
         break;
 
       case 'result':
+        if (this._replayBuffer === null) this.noteContextChange(sessionId);
         this.settleReplayedToolCalls(sessionId, false);
         this.onResult(sessionId, event);
         // A finished turn is the cheapest moment to learn what it cost the
@@ -2344,6 +2348,14 @@ class MessageStore {
           text: event.message,
           ...(event.level ? { level: event.level } : {}),
         });
+        // The agent starts a new conversation, with an empty context: the
+        // meter waits for its first reply. Live only: a replayed one is old,
+        // and the figures loaded from main are newer than it.
+        if (event.newConversation && this._replayBuffer === null) {
+          this.noteContextChange(sessionId);
+          delete this.usageBySession[sessionId];
+          delete this.contextWindowBySession[sessionId];
+        }
         break;
 
       case 'git_identity_missing':
@@ -2351,6 +2363,7 @@ class MessageStore {
         break;
 
       case 'usage': {
+        if (this._replayBuffer === null) this.noteContextChange(sessionId);
         this.usageBySession[sessionId] = {
           // input_tokens = current context window usage (latest value, not cumulative)
           inputTokens: event.inputTokens,
@@ -2583,6 +2596,10 @@ class MessageStore {
         this.onRewind(sessionId, event);
         break;
     }
+  }
+
+  private noteContextChange(sessionId: string) {
+    this.contextChanges.set(sessionId, (this.contextChanges.get(sessionId) ?? 0) + 1);
   }
 
   // ── Per-event handlers (dispatched from ingestEvent) ─────────────────────
@@ -3466,7 +3483,7 @@ class MessageStore {
   }
 
   private perSessionMaps(): Map<string, unknown>[] {
-    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.steersInFlight];
+    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.steersInFlight, this.contextChanges];
   }
 
   /** Live events that arrived while a pane was loading the history page,

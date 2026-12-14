@@ -503,6 +503,8 @@ export interface TextCallUsage {
   cacheRead: number;
   cacheWrite: number;
   output: number;
+  /** The agent gave input as one count, with no cache split (ACP). */
+  noCacheSplit?: boolean;
   costUsd?: number;
   durationMs?: number;
 }
