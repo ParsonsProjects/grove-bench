@@ -628,6 +628,7 @@ const api: Record<string, unknown> = {
     delete f.closedAt;
     delete f.closedBySessionId;
     delete f.closeReason;
+    delete f.closedBranch;
     if (done) {
       f.doneAt = Date.now();
     } else {

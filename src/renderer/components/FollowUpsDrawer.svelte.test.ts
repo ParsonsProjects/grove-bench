@@ -231,12 +231,13 @@ describe('FollowUpsDrawer', () => {
 
   it('keeps done ones folded away until asked, and can open one again', async () => {
     const setDone = vi.spyOn(followUpsStore, 'setDone').mockResolvedValue();
-    followUpsStore.list = [fu({ doneAt: Date.now(), doneNote: 'Added three tests' })];
+    followUpsStore.list = [fu({ doneAt: Date.now(), doneNote: 'Added three tests', doneBranch: 'claude/tests' })];
     render(FollowUpsDrawer);
     expect(screen.getByText('Nothing open.')).toBeInTheDocument();
     expect(screen.queryByText('Added three tests')).not.toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Show done (1)' }));
     expect(screen.getByText('Added three tests')).toBeInTheDocument();
+    expect(screen.getByText(/on branch claude\/tests/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Reopen' }));
     expect(setDone).toHaveBeenCalledWith('a1b2c3', false);
   });
@@ -253,6 +254,7 @@ describe('FollowUpsDrawer', () => {
     const closed = screen.getByRole('article', { name: 'Dropped, closed' });
     expect(within(closed).getByText(/Closed/)).toBeInTheDocument();
     expect(within(closed).getByText('Fixed upstream')).toBeInTheDocument();
+    expect(within(closed).queryByText(/on branch/)).not.toBeInTheDocument();
     expect(within(closed).getByRole('button', { name: 'Auth work' })).toBeInTheDocument();
     expect(screen.getByRole('article', { name: 'Finished, done' })).toBeInTheDocument();
     await fireEvent.click(within(closed).getByRole('button', { name: 'Reopen' }));

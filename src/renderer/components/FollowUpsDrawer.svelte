@@ -24,7 +24,7 @@
   import { getRepoColor } from '../lib/repo-colors.js';
   import { formatAge } from '../../shared/format-age.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
-  import { followUpPriority, followUpPrompt, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
+  import { followUpEndedBranch, followUpPriority, followUpPrompt, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
   import CopyButton from './CopyButton.svelte';
   import FollowUpPriorityPicker from './FollowUpPriorityPicker.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -296,6 +296,7 @@
   {@const bySession = closed ? f.closedBySessionId : f.doneBySessionId}
   {@const by = threadName(bySession)}
   {@const note = closed ? f.closeReason : f.doneNote}
+  {@const branch = followUpEndedBranch(f)}
   <article
     class="mt-1 mb-2 border p-2 {followUpsStore.revealId === f.id ? 'border-ring' : 'border-border/60'}"
     aria-label="{f.title}, {closed ? 'closed' : 'done'}"
@@ -305,6 +306,7 @@
     <div class="text-xs text-muted-foreground break-words {closed ? '' : 'line-through'}">{f.title}</div>
     <div class="mt-0.5 text-caption text-muted-foreground">
       {closed ? 'Closed' : 'Done'} {formatAge((closed ? f.closedAt : f.doneAt) ?? 0)}
+      {#if branch}on branch {branch}{/if}
       {#if bySession && by}
         in <Button variant="link" size="inline" class="text-caption" onclick={() => jumpTo(bySession)}>{by}</Button>
       {/if}
