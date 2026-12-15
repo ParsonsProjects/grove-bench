@@ -48,7 +48,12 @@ export function requestPermission(session: ManagedSession, request: PermissionRe
         decision: 'deny',
         reason: 'timeout',
       });
-      resolve({ behavior: 'deny', message: 'Permission request timed out' });
+      resolve({
+        behavior: 'deny',
+        message: `Nobody answered this permission prompt within ${PERMISSION_TIMEOUT_MINUTES} minutes, so the call did not run. `
+          + "The user may be away: don't retry the same call now. Carry on with work that needs no approval, "
+          + 'or finish and say what is waiting for their approval.',
+      });
     }, PERMISSION_TIMEOUT_MS);
 
     pendingPermissions.set(requestId, {
