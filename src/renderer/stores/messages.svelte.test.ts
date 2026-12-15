@@ -2053,6 +2053,61 @@ describe('loadSystemInfo', () => {
   });
 });
 
+describe('loadContextUsage', () => {
+  it("shows the context main saved, which the history doesn't keep", async () => {
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 12, cacheReadTokens: 42_000, cacheCreationTokens: 1_000, contextWindow: 1_000_000 });
+    await messageStore.loadContextUsage(SID);
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 12, cacheReadTokens: 42_000, cacheCreationTokens: 1_000 });
+    expect(messageStore.getContextWindow(SID)).toBe(1_000_000);
+  });
+
+  it('keeps live figures that came while it was asked for, and is quiet when there are none', async () => {
+    let answer!: (u: import('../../shared/types.js').ThreadContextUsage | null) => void;
+    mockGroveBench.getContextUsage.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    const loading = messageStore.loadContextUsage(SID);
+    messageStore.ingestEvent(SID, { type: 'usage', inputTokens: 99, outputTokens: 1, cacheReadTokens: 50_000, cacheCreationTokens: 0 });
+    answer({ inputTokens: 1, cacheReadTokens: 2, cacheCreationTokens: 3, noCacheSplit: true });
+    await loading;
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 99, cacheReadTokens: 50_000, cacheCreationTokens: 0 });
+
+    messageStore.destroyAllSessions();
+    mockGroveBench.getContextUsage.mockResolvedValueOnce(null);
+    await messageStore.loadContextUsage(SID);
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+  });
+
+  it("replaces what a pane mounted again saw last with main's newer figures", async () => {
+    messageStore.ingestEvent(SID, { type: 'usage', inputTokens: 5, outputTokens: 1, cacheReadTokens: 10_000, cacheCreationTokens: 0 });
+    // The pane unmounts; turns go on in main; it mounts again.
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000, contextWindow: 1_000_000 });
+    await messageStore.loadContextUsage(SID);
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000 });
+    expect(messageStore.getContextWindow(SID)).toBe(1_000_000);
+  });
+
+  it('empties the meter when the agent starts a new conversation, live only', async () => {
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000, contextWindow: 1_000_000 });
+    await messageStore.loadContextUsage(SID);
+    messageStore.ingestEvent(SID, { type: 'status', message: 'starts afresh', newConversation: true });
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+
+    // An old one replayed from the history leaves main's figures.
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000 });
+    await messageStore.loadContextUsage(SID);
+    messageStore.replayEvents(SID, [{ type: 'status', message: 'starts afresh', newConversation: true }]);
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000 });
+
+    // A reset while main was asked: its answer may be from before it.
+    let answer!: (u: import('../../shared/types.js').ThreadContextUsage | null) => void;
+    mockGroveBench.getContextUsage.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    const loading = messageStore.loadContextUsage(SID);
+    messageStore.ingestEvent(SID, { type: 'status', message: 'starts afresh', newConversation: true });
+    answer({ inputTokens: 8, cacheReadTokens: 60_000, cacheCreationTokens: 2_000 });
+    await loading;
+    expect(messageStore.getUsage(SID)).toEqual({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+  });
+});
+
 describe('updateMcpServers', () => {
   it('replaces the MCP snapshot while preserving other system info', () => {
     messageStore.setSystemInfo(SID, { tools: ['Read'], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] });

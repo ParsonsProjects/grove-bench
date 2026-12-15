@@ -679,6 +679,24 @@ describe('AcpAdapter', () => {
     await expect(adapter.generateText('sys', 'wait', { cwd, timeoutMs: 300 })).rejects.toThrow('Fake Agent background request timed out');
   });
 
+  it('logs what each one-off used, or that the agent said nothing of it', async () => {
+    const { logger } = await import('../../logger.js');
+    const lines = () => vi.mocked(logger.info).mock.calls.map(([l]) => String(l)).filter((l) => l.startsWith('[token-usage] background'));
+    vi.mocked(logger.info).mockClear();
+    const adapter = new AcpAdapter(def());
+    await adapter.generateText('sys', 'cost', { cwd, purpose: 'commit message' });
+    // One input count, with no cache split: none is made up.
+    expect(lines()).toEqual([expect.stringMatching(/^\[token-usage\] background commit message on m1: 900 input tokens, 40 output, [\d.]+ s\. Grove's prompt: 9 characters/)]);
+
+    vi.mocked(logger.info).mockClear();
+    await adapter.generateText('sys', 'diff here', { cwd, purpose: 'branch name' });
+    expect(lines()).toEqual([expect.stringMatching(/^\[token-usage\] background branch name: no token counts \(Fake Agent reported no usage\)/)]);
+
+    vi.mocked(logger.info).mockClear();
+    await expect(adapter.generateText('sys', 'wait', { cwd, timeoutMs: 300, purpose: 'thread goal' })).rejects.toThrow('timed out');
+    expect(lines()).toEqual([expect.stringMatching(/^\[token-usage\] background thread goal: no token counts \(failed or stopped before its reply\)/)]);
+  });
+
   it('starts the session before the message, and ends an unused one when closed', async () => {
     const adapter = new AcpAdapter(def());
     const prepared = adapter.prepareText('You write commit messages.', { cwd, model: 'm2' });

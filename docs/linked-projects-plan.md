@@ -171,7 +171,7 @@ linked?: LinkedCheckout[];
 
 ## What the agent is told
 
-`appendedSystemPrompt` (`src/main/session-config.ts`) tells the agent to use
+`appendedSystemPromptParts` (`src/main/session-config.ts`) tells the agent to use
 relative paths and "NEVER use absolute paths". With a linked project that
 would steer the agent away from B, so it becomes:
 

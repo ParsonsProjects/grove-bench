@@ -1,6 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'node:path';
-import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsAdaptiveThinking, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, collectGeneratedText, watchStart, missingConversationError, userMessageContent, sandboxDecision } from './claude-code.js';
+import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsAdaptiveThinking, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision } from './claude-code.js';
 import type { AgentEvent } from '../../shared/types.js';
 import { RunningCost, RunningModels, RunningTokens } from './running-cost.js';
 import { limitHook, LIMIT_STOP_REASON, titleListOptions, titleFromSessions } from './claude-code.js';
@@ -1338,6 +1338,121 @@ describe('watchStart()', () => {
     for await (const _ of watchStart(none(), { onStarted, onModel })) { /* nothing */ }
     expect(onStarted).not.toHaveBeenCalled();
     expect(onModel).not.toHaveBeenCalled();
+  });
+});
+
+describe('textCallUsageOf()', () => {
+  it('adds up every model the request used, with its cost and time', () => {
+    const result = sdk({
+      type: 'result', subtype: 'success', total_cost_usd: 0.012, duration_ms: 2_300,
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      modelUsage: {
+        'claude-haiku-4-5-20251001': { inputTokens: 300, outputTokens: 40, cacheReadInputTokens: 100, cacheCreationInputTokens: 9_000, canonicalModel: 'claude-haiku-4-5' },
+        'other': { inputTokens: 5, outputTokens: 2 },
+      },
+    }) as Extract<SDKMessage, { type: 'result' }>;
+    expect(textCallUsageOf(result)).toEqual({
+      models: ['claude-haiku-4-5', 'other'], input: 305, cacheRead: 100, cacheWrite: 9_000, output: 42, costUsd: 0.012, durationMs: 2_300,
+    });
+  });
+
+  it('takes the main loop\'s usage when there is no per-model count', () => {
+    const result = sdk({
+      type: 'result', subtype: 'success',
+      usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: null, cache_creation_input_tokens: 20 },
+    }) as Extract<SDKMessage, { type: 'result' }>;
+    expect(textCallUsageOf(result)).toEqual({ models: [], input: 7, cacheRead: 0, cacheWrite: 20, output: 3 });
+  });
+});
+
+describe('logTextUsage()', () => {
+  let spy: { mockRestore(): void } | undefined;
+  afterEach(() => { spy?.mockRestore(); spy = undefined; });
+
+  async function spyInfo() {
+    const { logger } = await import('../logger.js');
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    spy = info;
+    return info;
+  }
+
+  it('logs what the request used when its result passes, and passes every message on', async () => {
+    const info = await spyInfo();
+    async function* messages() {
+      yield sdk({ type: 'assistant', message: { content: [] } });
+      yield sdk({ type: 'result', subtype: 'success', modelUsage: { m: { inputTokens: 10, outputTokens: 2 } } });
+    }
+    const seen: string[] = [];
+    for await (const m of logTextUsage(messages(), 'branch name', 80)) seen.push(m.type);
+    expect(seen).toEqual(['assistant', 'result']);
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/^\[token-usage\] background branch name on m: 10 input tokens .* 2 output\. Grove's prompt: 80 characters/));
+  });
+
+  it('logs the last reply\'s counts when the request fails before its result', async () => {
+    const info = await spyInfo();
+    async function* messages(): AsyncGenerator<SDKMessage> {
+      yield sdk({ type: 'assistant', message: { model: 'm', content: [], usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 100 } } });
+      throw new Error('API error');
+    }
+    await expect((async () => { for await (const _ of logTextUsage(messages(), 'thread goal', 40)) { /* read on */ } })()).rejects.toThrow('API error');
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/^\[token-usage\] background thread goal on m: 107 input tokens .* 3 output \(ended before its result/));
+  });
+
+  it('logs a line with no counts when the reader stops before any reply', async () => {
+    const info = await spyInfo();
+    async function* messages(): AsyncGenerator<SDKMessage> {
+      yield sdk({ type: 'system', subtype: 'init' });
+      yield sdk({ type: 'assistant', message: { content: [] } });
+    }
+    for await (const _ of logTextUsage(messages(), 'commit message', 40)) break;
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/^\[token-usage\] background commit message: no token counts \(ended before any reply\)/));
+  });
+});
+
+describe('contextBreakdownOf()', () => {
+  it('keeps the parts that take room or are held back, the instruction files, and each server\'s tools', () => {
+    const usage = {
+      model: 'claude-opus-5-5', totalTokens: 30_000, maxTokens: 1_000_000, rawMaxTokens: 1_000_000, percentage: 3, gridRows: [], agents: [],
+      categories: [
+        { name: 'System prompt', tokens: 3_000, color: '', kind: 'used' },
+        { name: 'MCP tools (deferred)', tokens: 9_000, color: '', kind: 'deferred' },
+        { name: 'Free space', tokens: 900_000, color: '', kind: 'free' },
+        { name: 'Autocompact buffer', tokens: 40_000, color: '', kind: 'buffer' },
+      ],
+      memoryFiles: [{ path: 'C:/repo/CLAUDE.md', type: 'Project', tokens: 3_300 }],
+      mcpTools: [
+        { name: 'mcp__grove-preview__preview_open', serverName: 'grove-preview', tokens: 500, isLoaded: true },
+        { name: 'mcp__grove-preview__preview_eval', serverName: 'grove-preview', tokens: 700, isLoaded: false },
+      ],
+    } as unknown as import('@anthropic-ai/claude-agent-sdk').SDKControlGetContextUsageResponse;
+    expect(contextBreakdownOf(usage, ['grove-preview'])).toEqual({
+      model: 'claude-opus-5-5', totalTokens: 30_000, maxTokens: 1_000_000,
+      categories: [
+        { name: 'System prompt', tokens: 3_000, deferred: false },
+        { name: 'MCP tools (deferred)', tokens: 9_000, deferred: true },
+      ],
+      memoryFiles: [{ path: 'C:/repo/CLAUDE.md', type: 'Project', tokens: 3_300 }],
+      mcpServers: [{ serverName: 'grove-preview', tokens: 500, deferredTokens: 700 }],
+    });
+  });
+
+  it('reads an older CLI\'s rows, which have no kind', () => {
+    const usage = {
+      model: 'm', totalTokens: 1, maxTokens: 2,
+      categories: [
+        { name: 'Messages', tokens: 1, color: '' },
+        { name: 'MCP tools', tokens: 5, color: '', isDeferred: true },
+        { name: 'Free space', tokens: 1, color: '' },
+      ],
+      memoryFiles: [], mcpTools: [],
+    } as unknown as import('@anthropic-ai/claude-agent-sdk').SDKControlGetContextUsageResponse;
+    expect(contextBreakdownOf(usage, []).categories).toEqual([
+      { name: 'Messages', tokens: 1, deferred: false },
+      { name: 'MCP tools', tokens: 5, deferred: true },
+    ]);
   });
 });
 

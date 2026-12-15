@@ -200,7 +200,7 @@ export function cleanUserGoal(text: string): string {
 export async function generateGoal(input: GoalInput, adapter: AgentAdapter, cwd: string): Promise<string> {
   assertTextGeneration(adapter);
   if (input.prompts.length === 0) throw new Error('There are no messages to summarise yet');
-  const goal = cleanGoal(await generateBackgroundText(adapter, GOAL_SYSTEM_PROMPT, buildGoalPrompt(input), cwd));
+  const goal = cleanGoal(await generateBackgroundText(adapter, GOAL_SYSTEM_PROMPT, buildGoalPrompt(input), cwd, { purpose: 'thread goal' }));
   if (!goal) throw new Error('The agent returned an empty goal');
   return goal;
 }
