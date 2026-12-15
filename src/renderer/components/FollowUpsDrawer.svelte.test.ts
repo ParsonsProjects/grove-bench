@@ -262,6 +262,25 @@ describe('FollowUpsDrawer', () => {
     expect(screen.getByRole('button', { name: 'Hide done and closed' })).toBeInTheDocument();
   });
 
+  it("names the branch it was finished on, unless the thread's link already does", async () => {
+    store.sessions = [
+      { id: 's3', branch: 'claude/auth', repoPath: '/repo-a', status: 'stopped', displayName: 'Auth work' },
+      { id: 's4', branch: 'claude/tidy', repoPath: '/repo-a', status: 'stopped' },
+    ];
+    followUpsStore.list = [
+      fu({ id: 'aaaaaa', title: 'Named thread', doneAt: Date.now(), doneBySessionId: 's3', doneBranch: 'claude/auth' }),
+      fu({ id: 'bbbbbb', title: 'Unnamed thread', closedAt: Date.now(), closedBySessionId: 's4', closedBranch: 'claude/tidy' }),
+      fu({ id: 'cccccc', title: 'Thread gone', doneAt: Date.now(), doneBySessionId: 's-gone', doneBranch: 'claude/old' }),
+    ];
+    render(FollowUpsDrawer);
+    await fireEvent.click(screen.getByRole('button', { name: 'Show done and closed (3)' }));
+    expect(within(screen.getByRole('article', { name: 'Named thread, done' })).getByText(/on branch claude\/auth/)).toBeInTheDocument();
+    const unnamed = screen.getByRole('article', { name: 'Unnamed thread, closed' });
+    expect(within(unnamed).queryByText(/on branch/)).not.toBeInTheDocument();
+    expect(within(unnamed).getByRole('button', { name: 'claude/tidy' })).toBeInTheDocument();
+    expect(within(screen.getByRole('article', { name: 'Thread gone, done' })).getByText(/on branch claude\/old/)).toBeInTheDocument();
+  });
+
   it('says "closed" when every one of them was closed', () => {
     followUpsStore.list = [fu({ closedAt: Date.now() })];
     render(FollowUpsDrawer);

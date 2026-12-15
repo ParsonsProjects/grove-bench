@@ -306,7 +306,8 @@
     <div class="text-xs text-muted-foreground break-words {closed ? '' : 'line-through'}">{f.title}</div>
     <div class="mt-0.5 text-caption text-muted-foreground">
       {closed ? 'Closed' : 'Done'} {formatAge((closed ? f.closedAt : f.doneAt) ?? 0)}
-      {#if branch}on branch {branch}{/if}
+      <!-- Not when the thread link already says it: one with no name goes by its branch. -->
+      {#if branch && branch !== by}on branch {branch}{/if}
       {#if bySession && by}
         in <Button variant="link" size="inline" class="text-caption" onclick={() => jumpTo(bySession)}>{by}</Button>
       {/if}
