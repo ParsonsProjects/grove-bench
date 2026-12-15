@@ -206,6 +206,7 @@ const api: GroveBenchAPI = {
     };
   },
   getSystemInfo: (sessionId: string) => ipcRenderer.invoke(IPC.AGENT_SYSTEM_INFO, sessionId),
+  getContextUsage: (sessionId: string) => ipcRenderer.invoke(IPC.AGENT_CONTEXT_USAGE, sessionId),
   onSystemInfo: (callback: (sessionId: string, info: import('../shared/types.js').AgentSystemInfo) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, sessionId: string, info: import('../shared/types.js').AgentSystemInfo) =>
       callback(sessionId, info);

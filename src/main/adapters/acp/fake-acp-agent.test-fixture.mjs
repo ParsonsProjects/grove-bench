@@ -102,7 +102,7 @@ async function prompt(params) {
     }
     return { stopReason: 'end_turn' };
   }
-  if (text === 'cost') {
+  if (text === 'cost' || text.endsWith('\n\ncost')) {
     // Like OpenCode: usage_update carries the session's running cost, and the
     // answer the turn's token counts.
     spent += 0.01;

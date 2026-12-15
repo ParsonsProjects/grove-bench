@@ -78,6 +78,7 @@ const mockGroveBench = {
   onMcpStatus: vi.fn(() => () => {}),
   onSystemInfo: vi.fn(() => () => {}),
   getSystemInfo: vi.fn(() => Promise.resolve(null as import('../../shared/types.js').AgentSystemInfo | null)),
+  getContextUsage: vi.fn(() => Promise.resolve(null as import('../../shared/types.js').ThreadContextUsage | null)),
   mcpConfigList: vi.fn().mockResolvedValue([]),
   mcpConfigAdd: vi.fn().mockResolvedValue(undefined),
   mcpConfigRemove: vi.fn().mockResolvedValue(undefined),

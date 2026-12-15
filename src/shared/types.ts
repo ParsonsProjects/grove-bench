@@ -265,6 +265,20 @@ export interface ThreadUsage {
   tokens: TokenCounts;
 }
 
+/** How full a thread's context was at its latest reply (the counts of its
+ *  latest usage event), with the window its latest turn's result named.
+ *  Usage events aren't kept in the history (TRANSIENT_EVENT_TYPES), so main
+ *  saves this with the thread: a thread opened again, after a restart too,
+ *  shows its context meter before its next reply. */
+export interface ThreadContextUsage {
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  /** A count of the whole context (after a compaction), not split by cache. */
+  noCacheSplit?: boolean;
+  contextWindow?: number;
+}
+
 /** One model's part of a turn: its tokens (as TokenCounts) and, when the
  *  agent reports cost, its share of the turn's cost. */
 export interface ModelTurnUsage extends TokenCounts {
@@ -1810,6 +1824,9 @@ export interface GroveBenchAPI {
   getDailySpend(): Promise<number>;
   /** What one thread has used over its life: spend and tokens, as its agent reported them. */
   getThreadUsage(sessionId: string): Promise<ThreadUsage>;
+  /** How full the thread's context was at its latest reply, as main last
+   *  saw or saved it; null when it has none. */
+  getContextUsage(sessionId: string): Promise<ThreadContextUsage | null>;
   /** Usage across every thread since `since` (epoch ms; null for all time). */
   getUsageSummary(since: number | null): Promise<UsageSummary>;
   onAgentEvent(sessionId: string, callback: (event: AgentEvent) => void): () => void;
@@ -2978,6 +2995,7 @@ export const IPC = {
   AGENT_LIMIT: 'agent:limit',
   LIMITS_DAILY_SPEND: 'limits:dailySpend',
   LIMITS_THREAD_USAGE: 'limits:threadUsage',
+  AGENT_CONTEXT_USAGE: 'agent:contextUsage',
   USAGE_SUMMARY: 'usage:summary',
   MCP_CONFIG_LIST: 'mcpConfig:list',
   MCP_CONFIG_ADD: 'mcpConfig:add',

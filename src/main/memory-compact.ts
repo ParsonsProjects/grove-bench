@@ -870,6 +870,7 @@ async function callModel(ctx: RunContext, step: MemoryCompactionStep, prepared?:
       // runCompaction checks generateText before any call
       : await ctx.adapter.generateText!(step.systemPrompt, step.userMessage, {
         cwd: ctx.cwd,
+        purpose: step.index === 0 ? 'memory compaction (planning)' : 'memory compaction (merge)',
         ...(ctx.model ? { model: ctx.model } : {}),
         ...sendOptions,
       });
@@ -999,7 +1000,7 @@ async function runCompaction(
   // merge step that can run at once. Planning decides how many are used.
   const warm: PreparedText[] = [];
   const prepareMerge = (): PreparedText | undefined =>
-    adapter.prepareText?.(MERGE_SYSTEM_PROMPT, { cwd, ...(ctx.model ? { model: ctx.model } : {}) });
+    adapter.prepareText?.(MERGE_SYSTEM_PROMPT, { cwd, purpose: 'memory compaction (merge)', ...(ctx.model ? { model: ctx.model } : {}) });
   for (let i = 0; i < MAX_PARALLEL_MERGES; i++) {
     const prepared = prepareMerge();
     if (prepared) warm.push(prepared);

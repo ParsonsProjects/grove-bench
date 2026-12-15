@@ -6,10 +6,11 @@ import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRe
 import { logger } from './logger.js';
 import { removeDirectory, removeDirectoryWithRetry, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
-import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
+import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, ThreadContextUsage, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
 import { adapterRegistry } from './adapters/index.js';
 import type { AutoNameDecision, DisplayNameSource, DisplayNameState } from './session-auto-name.js';
 import type { SavedThreadLimits } from './session-limits.js';
+import { parseContextUsage } from './session-context-usage.js';
 import { getSettings } from './settings.js';
 import { isPathInside } from './agent-utils.js';
 import { worktreeFolderError } from '../shared/worktree-folder.js';
@@ -118,6 +119,9 @@ interface ManifestEntry {
   /** Tokens over the thread's life, kept with its spend. */
   threadInputTokens?: number;
   threadOutputTokens?: number;
+  /** How full the context was at the thread's latest reply, for its context
+   *  meter when it is opened again (session-context-usage.ts). */
+  contextUsage?: ThreadContextUsage;
   /** One-line goal pinned at the top of the Thread tab (see session-goal). */
   goal?: string;
   /** Who wrote the goal. Absent until one is generated or typed, which is
@@ -785,6 +789,28 @@ export class WorktreeManager {
       ...(isUsd(entry.threadInputTokens) && isUsd(entry.threadOutputTokens)
         ? { tokens: { input: entry.threadInputTokens, output: entry.threadOutputTokens } } : {}),
     };
+  }
+
+  /** Record how full a thread's context is (ManifestEntry.contextUsage), or
+   *  forget it (null: the history was cleared). */
+  async saveContextUsage(worktreeId: string, usage: ThreadContextUsage | null): Promise<void> {
+    await this.withManifest((manifest) => {
+      const entry = manifest[worktreeId];
+      if (!entry) return false;
+      if (usage) {
+        entry.contextUsage = { ...usage };
+        return true;
+      }
+      if (!entry.contextUsage) return false;
+      delete entry.contextUsage;
+      return true;
+    }, (written) => written);
+  }
+
+  /** How full a thread's context was when last saved, or undefined when
+   *  nothing was (an unknown thread, or none saved since this was kept). */
+  async getContextUsage(worktreeId: string): Promise<ThreadContextUsage | undefined> {
+    return parseContextUsage((await this.loadManifest())[worktreeId]?.contextUsage);
   }
 
   /** The agent a session runs, or undefined for an unknown session. */

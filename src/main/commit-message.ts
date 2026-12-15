@@ -172,6 +172,7 @@ export async function generateCommitMessage(worktreePath: string, adapter: Agent
     COMMIT_MESSAGE_SYSTEM_PROMPT,
     buildCommitPrompt(stat, diff, recentSubjects),
     worktreePath,
+    { purpose: 'commit message' },
   );
   const message = cleanCommitMessage(raw);
   if (!message) throw new Error('The agent returned an empty commit message');

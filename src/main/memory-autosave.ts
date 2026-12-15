@@ -396,7 +396,7 @@ async function runExtraction(
     const resultText = await adapter.generateText(
       systemPrompt,
       'Extract memories from the conversation above. Respond with JSON only.',
-      { cwd, abortSignal: abortController.signal, model },
+      { cwd, purpose: 'memory save', abortSignal: abortController.signal, model },
     );
 
     // Parse the JSON response. Take the first balanced object so fences or
