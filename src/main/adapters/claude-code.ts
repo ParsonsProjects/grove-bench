@@ -894,8 +894,9 @@ export interface ClaudeModelCaps {
   defaultEffort: EffortLevel | null;
   /** Adaptive thinking (the model decides when and how much to think). */
   adaptiveThinking: boolean;
-  /** Thinking can be switched off. Fable 5/5.1/5.2 and Opus 5.5 reject it, and
-   *  Claude Code keeps thinking on for them regardless of what is sent. */
+  /** Thinking can be switched off. Fable 5/5.1/5.2, Opus 5.5 and Sonnet 5.5
+   *  reject it, and Claude Code keeps thinking on for them regardless of what
+   *  is sent. */
   thinkingOff: boolean;
 }
 
@@ -912,6 +913,12 @@ const NO_XHIGH: readonly EffortLevel[] = ['low', 'medium', 'high', 'max'];
 const MODEL_CAPS: Record<string, ClaudeModelCaps> = {
   'claude-fable-5': { effortLevels: ALL_EFFORT, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: false },
   'claude-opus-5-5': { effortLevels: ALL_EFFORT, defaultEffort: 'medium', adaptiveThinking: true, thinkingOff: false },
+  // Not in the 2.1.281 catalog. Without these rows Sonnet 5.5 fell to the
+  // generic row (Off sends thinking: disabled, a 400 on Sonnet 5.5) and Haiku
+  // 5.5 to Haiku 4.5's (fixed budgets, a 400 on Haiku 5.5). Defaults: Sonnet
+  // 5.5 high, Haiku 5.5 medium; Haiku 5.5 takes disabled at effort high or below.
+  'claude-sonnet-5-5': { effortLevels: ALL_EFFORT, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: false },
+  'claude-haiku-5-5': { effortLevels: ALL_EFFORT, defaultEffort: 'medium', adaptiveThinking: true, thinkingOff: true },
   'claude-opus-5': { effortLevels: ALL_EFFORT, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: true },
   'claude-opus-4-8': { effortLevels: ALL_EFFORT, defaultEffort: 'high', adaptiveThinking: true, thinkingOff: true },
   'claude-opus-4-7': { effortLevels: ALL_EFFORT, defaultEffort: 'xhigh', adaptiveThinking: true, thinkingOff: true },
