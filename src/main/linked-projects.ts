@@ -65,7 +65,7 @@ export function linkInstructionFiles(worktree: string, loadsClaudeMd: boolean, e
 }
 
 /** The thread's linked projects as the agent is told about them
- *  (appendedSystemPrompt, linkChangeNote). */
+ *  (appendedSystemPromptParts, linkChangeNote). */
 export function linkedProjectNotes(links: readonly LinkedCheckout[], loadsClaudeMd: boolean): LinkedProjectNote[] {
   return links.map((l) => ({
     name: path.basename(l.repoPath),

@@ -21,10 +21,10 @@ describe('assertTextGeneration', () => {
 });
 
 describe('generateBackgroundText', () => {
-  it('asks on the background model in the given folder', async () => {
+  it('asks on the background model in the given folder, naming what for in the token log', async () => {
     const generateText = vi.fn(async () => 'reply');
-    expect(await generateBackgroundText(makeAdapter(generateText), 'sys', 'user', '/wt')).toBe('reply');
-    expect(generateText).toHaveBeenCalledWith('sys', 'user', expect.objectContaining({ cwd: '/wt', model: 'small-model' }));
+    expect(await generateBackgroundText(makeAdapter(generateText), 'sys', 'user', '/wt', { purpose: 'commit message' })).toBe('reply');
+    expect(generateText).toHaveBeenCalledWith('sys', 'user', expect.objectContaining({ cwd: '/wt', model: 'small-model', purpose: 'commit message' }));
   });
 
   it('aborts the request once the time limit passes', async () => {
@@ -36,7 +36,7 @@ describe('generateBackgroundText', () => {
         opts.abortSignal.addEventListener('abort', () => reject(new Error('aborted')));
       });
     });
-    const pending = generateBackgroundText(makeAdapter(generateText), 's', 'u', '/wt', 1_000);
+    const pending = generateBackgroundText(makeAdapter(generateText), 's', 'u', '/wt', { purpose: 'p', timeoutMs: 1_000 });
     vi.advanceTimersByTime(1_000);
     await expect(pending).rejects.toThrow('aborted');
     expect(signal?.aborted).toBe(true);
@@ -51,7 +51,7 @@ describe('generateBackgroundText', () => {
       });
     });
     const caller = new AbortController();
-    const pending = generateBackgroundText(makeAdapter(generateText), 's', 'u', '/wt', 60_000, caller.signal);
+    const pending = generateBackgroundText(makeAdapter(generateText), 's', 'u', '/wt', { purpose: 'p', signal: caller.signal });
     caller.abort();
     await expect(pending).rejects.toThrow('aborted');
     expect(signal?.aborted).toBe(true);
@@ -61,12 +61,12 @@ describe('generateBackgroundText', () => {
     const generateText = vi.fn(async () => 'reply');
     const caller = new AbortController();
     caller.abort();
-    await expect(generateBackgroundText(makeAdapter(generateText), 's', 'u', '/wt', 60_000, caller.signal)).rejects.toThrow();
+    await expect(generateBackgroundText(makeAdapter(generateText), 's', 'u', '/wt', { purpose: 'p', signal: caller.signal })).rejects.toThrow();
     expect(generateText).not.toHaveBeenCalled();
   });
 
   it('throws without asking an agent that cannot generate text', async () => {
-    await expect(generateBackgroundText(makeAdapter(), 's', 'u', '/wt')).rejects.toThrow('does not support text generation');
+    await expect(generateBackgroundText(makeAdapter(), 's', 'u', '/wt', { purpose: 'p' })).rejects.toThrow('does not support text generation');
   });
 });
 

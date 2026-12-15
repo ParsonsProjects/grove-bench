@@ -1,6 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'node:path';
-import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsAdaptiveThinking, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, collectGeneratedText, watchStart, missingConversationError, userMessageContent, sandboxDecision } from './claude-code.js';
+import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision, DEFAULT_EFFORT, type LearnedModel } from './claude-code.js';
 import type { AgentEvent } from '../../shared/types.js';
 import { RunningCost, RunningModels, RunningTokens } from './running-cost.js';
 import { limitHook, LIMIT_STOP_REASON, titleListOptions, titleFromSessions } from './claude-code.js';
@@ -33,30 +33,17 @@ describe('isPathInside()', () => {
   });
 });
 
-// ─── getModels ───
-
-describe('getModels()', () => {
-  const models = new ClaudeCodeAdapter().getModels();
-
-  it('lists Opus 5.5 first (used as the default model)', () => {
-    expect(models[0]).toMatchObject({ id: 'claude-opus-5-5', label: 'Opus 5.5' });
-  });
-
-  it('offers Fable 5 but not as the default', () => {
-    const fable = models.find((m) => m.id === 'claude-fable-5');
-    expect(fable).toMatchObject({ label: 'Fable 5', contextWindow: 1_000_000 });
-    expect(models[0].id).not.toBe('claude-fable-5');
-  });
-
-  it('reports 1M context for Opus/Sonnet models and 200k for Haiku', () => {
-    for (const m of models) {
-      const expected = m.id.startsWith('claude-haiku') ? 200_000 : 1_000_000;
-      expect(m.contextWindow, m.id).toBe(expected);
-    }
-  });
-});
-
 // ─── Session controls ───
+
+/** Models as the SDK describes them (modelsFromSdk), for the controls. */
+const learnedModel = (id: string, caps: Partial<LearnedModel>): LearnedModel => ({
+  id, label: id, effortLevels: [], adaptiveThinking: false, fastMode: false, autoMode: false, ...caps,
+});
+const OPUS_5_5 = learnedModel('claude-opus-5-5', { effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], adaptiveThinking: true, fastMode: true, autoMode: true });
+const OPUS_4_6 = learnedModel('claude-opus-4-6', { effortLevels: ['low', 'medium', 'high', 'max'], adaptiveThinking: true, autoMode: true });
+const HAIKU = learnedModel('claude-haiku-4-5-20251001', {});
+const OPUS_5 = learnedModel('claude-opus-5', { effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], adaptiveThinking: true, autoMode: true });
+const adaptive = (id: string) => learnedModel(id, { effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], adaptiveThinking: true });
 
 describe('getControls()', () => {
   const adapter = new ClaudeCodeAdapter();
@@ -68,102 +55,128 @@ describe('getControls()', () => {
   });
 
   it('offers every Grove permission mode in the status-bar order', () => {
-    const mode = adapter.getControls('claude-opus-5').find((d) => d.id === 'permissionMode')!;
+    const mode = claudeControlsFor('claude-opus-5', OPUS_5).find((d) => d.id === 'permissionMode')!;
     expect(mode.options.map((o) => o.value)).toEqual(['default', 'plan', 'acceptEdits', 'auto', 'readSafe']);
     expect(mode.default).toBe('default');
     // Grove's own mode is grouped so the UI divides it from Claude's modes.
     expect(mode.options.map((o) => o.group)).toEqual([undefined, undefined, undefined, undefined, 'Grove Bench']);
   });
 
-  it('drops native auto mode on models the provider does not support it on', () => {
-    const haiku = adapter.getControls('claude-haiku-4-5-20251001').find((d) => d.id === 'permissionMode')!;
+  it('drops native auto mode where the SDK says the model lacks it', () => {
+    const haiku = claudeControlsFor('claude-haiku-4-5-20251001', HAIKU).find((d) => d.id === 'permissionMode')!;
     expect(haiku.options.map((o) => o.value)).toEqual(['default', 'plan', 'acceptEdits', 'readSafe']);
     expect(haiku.options.at(-1)?.group).toBe('Grove Bench');
-    expect(supportsAutoMode('claude-haiku-4-5-20251001')).toBe(false);
-    expect(supportsAutoMode('claude-sonnet-4-6')).toBe(true);
+    expect(supportsAutoMode('claude-haiku-4-5-20251001', HAIKU)).toBe(false);
+    expect(supportsAutoMode('claude-opus-4-6', OPUS_4_6)).toBe(true);
+    // With no model picked it is offered; a model the SDK hasn't described
+    // doesn't get it.
     expect(supportsAutoMode(null)).toBe(true);
+    expect(supportsAutoMode('claude-haiku-4-5-20251001')).toBe(false);
   });
 
-  it('offers Thinking as On/Off on adaptive models and fixed budgets only on Haiku', () => {
-    const opus = adapter.getControls('claude-opus-5').find((d) => d.id === 'thinking')!;
+  it('offers Thinking as On/Off on adaptive models and fixed budgets where the SDK says there is no adaptive thinking', () => {
+    const opus = claudeControlsFor('claude-opus-5', OPUS_5).find((d) => d.id === 'thinking')!;
     expect(opus.options.map((o) => o.value)).toEqual(['off', 'adaptive']);
     expect(opus.default).toBe('adaptive');
 
-    const haiku = adapter.getControls('claude-haiku-4-5-20251001').find((d) => d.id === 'thinking')!;
+    const haiku = claudeControlsFor('claude-haiku-4-5-20251001', HAIKU).find((d) => d.id === 'thinking')!;
     expect(haiku.options.map((o) => o.value)).toEqual(['off', 'low', 'medium', 'high']);
     expect(haiku.default).toBe('high');
-    expect(supportsAdaptiveThinking('claude-haiku-4-5-20251001')).toBe(false);
-    expect(supportsAdaptiveThinking('claude-sonnet-4-6')).toBe(true);
   });
 
   it('has no Thinking control on models that reject disabled thinking', () => {
-    for (const model of ['claude-opus-5-5', 'claude-fable-5']) {
-      expect(ids(model), model).not.toContain('thinking');
-      expect(claudeModelCaps(model).thinkingOff, model).toBe(false);
+    for (const model of ['claude-opus-5-5', 'claude-fable-5', 'claude-fable-5-2', 'claude-sonnet-5-5']) {
+      expect(claudeControlsFor(model, adaptive(model)).map((d) => d.id), model).not.toContain('thinking');
+      expect(claudeModelCaps(model, adaptive(model)).thinkingOff, model).toBe(false);
     }
   });
 
-  it('offers effort levels per model with the model default', () => {
-    const effort = (model: string) => adapter.getControls(model).find((d) => d.id === 'effort');
-    expect(effort('claude-opus-5-5')).toMatchObject({ default: 'medium' });
-    expect(effort('claude-opus-5-5')!.options.map((o) => o.value)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
-    expect(effort('claude-opus-5')).toMatchObject({ default: 'high' });
-    expect(effort('claude-opus-4-7')).toMatchObject({ default: 'xhigh' });
-    expect(effort('claude-opus-4-6')!.options.map((o) => o.value)).toEqual(['low', 'medium', 'high', 'max']);
-    expect(effort('claude-sonnet-4-6')!.options.map((o) => o.value)).not.toContain('xhigh');
-    expect(effort('claude-haiku-4-5-20251001')).toBeUndefined();
+  it("offers nothing for a model the SDK hasn't described, and sends nothing for it", () => {
+    // A thread on a Haiku the SDK no longer lists: no adaptive thinking,
+    // effort, fast or auto mode guessed for it.
+    expect(ids('claude-haiku-4-5-20251001')).toEqual(['permissionMode']);
+    expect(adapter.getControls('claude-haiku-4-5-20251001')[0].options.map((o) => o.value)).not.toContain('auto');
+    expect(reasoningOptionsFor('claude-haiku-4-5-20251001', { thinking: 'low', effort: 'high' }))
+      .toEqual({ thinking: null, effort: undefined });
+  });
+
+  it('offers Default, then the effort levels the SDK reports, or every level before it has', () => {
+    const effort = (model: string, learned?: LearnedModel) => claudeControlsFor(model, learned).find((d) => d.id === 'effort');
+    expect(effort('claude-opus-5-5', OPUS_5_5)).toMatchObject({ default: DEFAULT_EFFORT });
+    expect(effort('claude-opus-5-5', OPUS_5_5)!.options.map((o) => o.value)).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high', 'xhigh', 'max']);
+    // No model picked: every level.
+    expect(claudeControlsFor(null).find((d) => d.id === 'effort')!.options.map((o) => o.value)).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(effort('claude-opus-4-6', OPUS_4_6)!.options.map((o) => o.value)).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high', 'max']);
+    expect(effort('claude-haiku-4-5-20251001', HAIKU)).toBeUndefined();
   });
 
   it('matches dated ids by longest prefix so Opus 5.5 never reads as Opus 5', () => {
-    // Opus 5.5 and Opus 5 differ in default effort and whether thinking can be turned off.
-    expect(claudeModelCaps('claude-opus-5-5-20260901')).toMatchObject({ defaultEffort: 'medium', thinkingOff: false });
-    expect(claudeModelCaps('claude-opus-5-20260801')).toMatchObject({ defaultEffort: 'high', thinkingOff: true });
-    expect(claudeModelCaps('claude-haiku-4-5-20251001')).toMatchObject({ effortLevels: [], defaultEffort: null });
+    expect(claudeModelCaps('claude-opus-5-5-20260901', OPUS_5_5).thinkingOff).toBe(false);
+    expect(claudeModelCaps('claude-opus-5-20260801', OPUS_5).thinkingOff).toBe(true);
+    expect(claudeModelCaps(null).thinkingOff).toBe(true);
+    // Through the adapter's own lookup, with models that differ, so a lookup
+    // that picked the wrong row (or none) fails.
+    const opus5 = learnedModel('claude-opus-5', { effortLevels: ['low', 'medium', 'high'], adaptiveThinking: true });
+    const listed = new ClaudeCodeAdapter({ load: () => [opus5, OPUS_5_5, HAIKU], save: () => {} });
+    const controls = (model: string) => listed.getControls(model);
+    const levels = (model: string) => controls(model).find((d) => d.id === 'effort')?.options.map((o) => o.value);
+    expect(levels('claude-opus-5-5-20260901')).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(levels('claude-opus-5-20260801')).toEqual([DEFAULT_EFFORT, 'low', 'medium', 'high']);
+    // Haiku's row: fixed thinking budgets, where an unmatched id gets none.
+    expect(controls('claude-haiku-4-5-20251001').find((d) => d.id === 'thinking')?.options.map((o) => o.value))
+      .toEqual(['off', 'low', 'medium', 'high']);
   });
 
   it('builds query-start thinking and effort from recorded controls', () => {
-    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'off', effort: 'low' }))
+    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'off', effort: 'low' }, OPUS_5))
       .toEqual({ thinking: { type: 'disabled' }, effort: 'low' });
     // Opus 5.5 can't turn thinking off: a carried-over 'off' is not sent, but
     // adaptive is, so the thinking display can be set.
-    expect(reasoningOptionsFor('claude-opus-5-5', { thinking: 'off', effort: 'medium' }))
+    expect(reasoningOptionsFor('claude-opus-5-5', { thinking: 'off', effort: 'medium' }, OPUS_5_5))
       .toEqual({ thinking: { type: 'adaptive', display: 'summarized' }, effort: 'medium' });
-    expect(reasoningOptionsFor('claude-fable-5', undefined))
+    expect(reasoningOptionsFor('claude-fable-5', undefined, adaptive('claude-fable-5')))
       .toEqual({ thinking: { type: 'adaptive', display: 'summarized' }, effort: undefined });
-    expect(reasoningOptionsFor('claude-haiku-4-5-20251001', { thinking: 'low', effort: 'high' }))
+    expect(reasoningOptionsFor('claude-haiku-4-5-20251001', { thinking: 'low', effort: 'high' }, HAIKU))
       .toEqual({ thinking: { type: 'enabled', budgetTokens: THINKING_LEVEL_TOKENS.low, display: 'summarized' }, effort: undefined });
-    expect(reasoningOptionsFor('claude-opus-5', undefined)).toEqual({ thinking: null, effort: undefined });
+    expect(reasoningOptionsFor('claude-opus-5', undefined, OPUS_5)).toEqual({ thinking: null, effort: undefined });
+    expect(reasoningOptionsFor('claude-opus-5', { effort: DEFAULT_EFFORT }, OPUS_5)).toEqual({ thinking: null, effort: undefined });
   });
 
   it('asks for no thinking text when summaries are turned off', () => {
-    expect(reasoningOptionsFor('claude-opus-5-5', {}, undefined, 'omitted').thinking)
+    expect(reasoningOptionsFor('claude-opus-5-5', {}, OPUS_5_5, 'omitted').thinking)
       .toEqual({ type: 'adaptive', display: 'omitted' });
-    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'adaptive' }, undefined, 'omitted').thinking)
+    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'adaptive' }, OPUS_5, 'omitted').thinking)
       .toEqual({ type: 'adaptive', display: 'omitted' });
-    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'off' }, undefined, 'omitted').thinking)
+    expect(reasoningOptionsFor('claude-opus-5', { thinking: 'off' }, OPUS_5, 'omitted').thinking)
       .toEqual({ type: 'disabled' });
   });
 
-  it('only sends effort levels the model accepts', () => {
-    expect(effortFor('claude-opus-5-5', 'max')).toBe('max');
-    expect(effortFor('claude-opus-4-6', 'xhigh')).toBeUndefined();
-    expect(effortFor('claude-haiku-4-5-20251001', 'high')).toBeUndefined();
-    expect(effortFor('claude-opus-5', undefined)).toBeUndefined();
+  it('only sends effort levels the model accepts, and none for Default', () => {
+    expect(effortFor('claude-opus-5-5', 'max', OPUS_5_5)).toBe('max');
+    expect(effortFor(null, 'max')).toBe('max');
+    expect(effortFor('claude-opus-5-5', 'max')).toBeUndefined();
+    expect(effortFor('claude-opus-4-6', 'xhigh', OPUS_4_6)).toBeUndefined();
+    expect(effortFor('claude-haiku-4-5-20251001', 'high', HAIKU)).toBeUndefined();
+    expect(effortFor('claude-opus-5', undefined, OPUS_5)).toBeUndefined();
+    expect(effortFor('claude-opus-5', DEFAULT_EFFORT, OPUS_5)).toBeUndefined();
   });
 
-  it('offers fast mode only where the provider supports it', () => {
-    expect(ids('claude-opus-5-5')).toContain('speed');
-    expect(ids('claude-opus-5')).toContain('speed');
-    expect(ids('claude-opus-4-8')).not.toContain('speed');
-    expect(ids('claude-opus-4-6')).not.toContain('speed');
-    expect(ids('claude-sonnet-4-6')).not.toContain('speed');
-    expect(ids('claude-haiku-4-5-20251001')).not.toContain('speed');
-    expect(supportsFastMode('claude-fable-5')).toBe(false);
+  it('offers fast mode where the SDK says the model has it, and with no model picked', () => {
+    expect(claudeControlsFor('claude-opus-5-5', OPUS_5_5).map((d) => d.id)).toContain('speed');
+    expect(claudeControlsFor('claude-opus-4-6', OPUS_4_6).map((d) => d.id)).not.toContain('speed');
+    expect(supportsFastMode('claude-opus-5-5', OPUS_5_5)).toBe(true);
+    expect(supportsFastMode('claude-haiku-4-5-20251001', HAIKU)).toBe(false);
+    expect(supportsFastMode(null)).toBe(true);
+    expect(supportsFastMode('claude-opus-5-5')).toBe(false);
   });
 
   it('gives every option a badge label and a tone, and every default is a real option', () => {
-    for (const model of [null, ...adapter.getModels().map((m) => m.id)]) {
-      for (const d of adapter.getControls(model)) {
+    const cases: Array<[string | null, LearnedModel | undefined]> = [
+      [null, undefined], ['claude-opus-5-5', undefined], ['claude-opus-5', OPUS_5],
+      ['claude-opus-5-5', OPUS_5_5], ['claude-opus-4-6', OPUS_4_6], ['claude-haiku-4-5-20251001', HAIKU],
+    ];
+    for (const [model, learned] of cases) {
+      for (const d of claudeControlsFor(model, learned)) {
         expect(d.options.length, `${model}/${d.id}`).toBeGreaterThan(1);
         expect(d.options.map((o) => o.value), `${model}/${d.id}`).toContain(d.default);
         for (const o of d.options) {
@@ -628,9 +641,8 @@ describe('MCP support', () => {
 
 describe('supportsLargeContext()', () => {
   it('opts every non-Haiku model into the 1M-context beta', () => {
-    for (const m of new ClaudeCodeAdapter().getModels()) {
-      const expected = !m.id.startsWith('claude-haiku');
-      expect(supportsLargeContext(m.id), m.id).toBe(expected);
+    for (const id of ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-opus-4-6']) {
+      expect(supportsLargeContext(id), id).toBe(true);
     }
   });
 
@@ -1338,6 +1350,121 @@ describe('watchStart()', () => {
     for await (const _ of watchStart(none(), { onStarted, onModel })) { /* nothing */ }
     expect(onStarted).not.toHaveBeenCalled();
     expect(onModel).not.toHaveBeenCalled();
+  });
+});
+
+describe('textCallUsageOf()', () => {
+  it('adds up every model the request used, with its cost and time', () => {
+    const result = sdk({
+      type: 'result', subtype: 'success', total_cost_usd: 0.012, duration_ms: 2_300,
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      modelUsage: {
+        'claude-haiku-4-5-20251001': { inputTokens: 300, outputTokens: 40, cacheReadInputTokens: 100, cacheCreationInputTokens: 9_000, canonicalModel: 'claude-haiku-4-5' },
+        'other': { inputTokens: 5, outputTokens: 2 },
+      },
+    }) as Extract<SDKMessage, { type: 'result' }>;
+    expect(textCallUsageOf(result)).toEqual({
+      models: ['claude-haiku-4-5', 'other'], input: 305, cacheRead: 100, cacheWrite: 9_000, output: 42, costUsd: 0.012, durationMs: 2_300,
+    });
+  });
+
+  it('takes the main loop\'s usage when there is no per-model count', () => {
+    const result = sdk({
+      type: 'result', subtype: 'success',
+      usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: null, cache_creation_input_tokens: 20 },
+    }) as Extract<SDKMessage, { type: 'result' }>;
+    expect(textCallUsageOf(result)).toEqual({ models: [], input: 7, cacheRead: 0, cacheWrite: 20, output: 3 });
+  });
+});
+
+describe('logTextUsage()', () => {
+  let spy: { mockRestore(): void } | undefined;
+  afterEach(() => { spy?.mockRestore(); spy = undefined; });
+
+  async function spyInfo() {
+    const { logger } = await import('../logger.js');
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    spy = info;
+    return info;
+  }
+
+  it('logs what the request used when its result passes, and passes every message on', async () => {
+    const info = await spyInfo();
+    async function* messages() {
+      yield sdk({ type: 'assistant', message: { content: [] } });
+      yield sdk({ type: 'result', subtype: 'success', modelUsage: { m: { inputTokens: 10, outputTokens: 2 } } });
+    }
+    const seen: string[] = [];
+    for await (const m of logTextUsage(messages(), 'branch name', 80)) seen.push(m.type);
+    expect(seen).toEqual(['assistant', 'result']);
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/^\[token-usage\] background branch name on m: 10 input tokens .* 2 output\. Grove's prompt: 80 characters/));
+  });
+
+  it('logs the last reply\'s counts when the request fails before its result', async () => {
+    const info = await spyInfo();
+    async function* messages(): AsyncGenerator<SDKMessage> {
+      yield sdk({ type: 'assistant', message: { model: 'm', content: [], usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 100 } } });
+      throw new Error('API error');
+    }
+    await expect((async () => { for await (const _ of logTextUsage(messages(), 'thread goal', 40)) { /* read on */ } })()).rejects.toThrow('API error');
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/^\[token-usage\] background thread goal on m: 107 input tokens .* 3 output \(ended before its result/));
+  });
+
+  it('logs a line with no counts when the reader stops before any reply', async () => {
+    const info = await spyInfo();
+    async function* messages(): AsyncGenerator<SDKMessage> {
+      yield sdk({ type: 'system', subtype: 'init' });
+      yield sdk({ type: 'assistant', message: { content: [] } });
+    }
+    for await (const _ of logTextUsage(messages(), 'commit message', 40)) break;
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/^\[token-usage\] background commit message: no token counts \(ended before any reply\)/));
+  });
+});
+
+describe('contextBreakdownOf()', () => {
+  it('keeps the parts that take room or are held back, the instruction files, and each server\'s tools', () => {
+    const usage = {
+      model: 'claude-opus-5-5', totalTokens: 30_000, maxTokens: 1_000_000, rawMaxTokens: 1_000_000, percentage: 3, gridRows: [], agents: [],
+      categories: [
+        { name: 'System prompt', tokens: 3_000, color: '', kind: 'used' },
+        { name: 'MCP tools (deferred)', tokens: 9_000, color: '', kind: 'deferred' },
+        { name: 'Free space', tokens: 900_000, color: '', kind: 'free' },
+        { name: 'Autocompact buffer', tokens: 40_000, color: '', kind: 'buffer' },
+      ],
+      memoryFiles: [{ path: 'C:/repo/CLAUDE.md', type: 'Project', tokens: 3_300 }],
+      mcpTools: [
+        { name: 'mcp__grove-preview__preview_open', serverName: 'grove-preview', tokens: 500, isLoaded: true },
+        { name: 'mcp__grove-preview__preview_eval', serverName: 'grove-preview', tokens: 700, isLoaded: false },
+      ],
+    } as unknown as import('@anthropic-ai/claude-agent-sdk').SDKControlGetContextUsageResponse;
+    expect(contextBreakdownOf(usage, ['grove-preview'])).toEqual({
+      model: 'claude-opus-5-5', totalTokens: 30_000, maxTokens: 1_000_000,
+      categories: [
+        { name: 'System prompt', tokens: 3_000, deferred: false },
+        { name: 'MCP tools (deferred)', tokens: 9_000, deferred: true },
+      ],
+      memoryFiles: [{ path: 'C:/repo/CLAUDE.md', type: 'Project', tokens: 3_300 }],
+      mcpServers: [{ serverName: 'grove-preview', tokens: 500, deferredTokens: 700 }],
+    });
+  });
+
+  it('reads an older CLI\'s rows, which have no kind', () => {
+    const usage = {
+      model: 'm', totalTokens: 1, maxTokens: 2,
+      categories: [
+        { name: 'Messages', tokens: 1, color: '' },
+        { name: 'MCP tools', tokens: 5, color: '', isDeferred: true },
+        { name: 'Free space', tokens: 1, color: '' },
+      ],
+      memoryFiles: [], mcpTools: [],
+    } as unknown as import('@anthropic-ai/claude-agent-sdk').SDKControlGetContextUsageResponse;
+    expect(contextBreakdownOf(usage, []).categories).toEqual([
+      { name: 'Messages', tokens: 1, deferred: false },
+      { name: 'MCP tools', tokens: 5, deferred: true },
+    ]);
   });
 });
 

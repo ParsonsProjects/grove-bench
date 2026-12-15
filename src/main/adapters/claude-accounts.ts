@@ -106,8 +106,11 @@ function sameFolder(a: string, b: string): boolean {
 function toAccount(s: ClaudeAccountSetting, home: string, env: Readonly<Record<string, string | undefined>>): ClaudeAccount | null {
   const name = s.name?.trim();
   if (!name) return null;
+  // The hash only names a folder; SHA-256 rather than SHA-1 so code scanning
+  // doesn't read it as weak crypto. An account added in Settings saves the
+  // id it got, so a new hash only reaches an entry saved without one.
   const slug = slugify(s.id) || slugify(name)
-    || `account-${crypto.createHash('sha1').update(name).digest('hex').slice(0, 8)}`;
+    || `account-${crypto.createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
   const dir = s.configDir?.trim();
   let configDir = path.join(home, `.claude-${slug}`);
   if (dir) {

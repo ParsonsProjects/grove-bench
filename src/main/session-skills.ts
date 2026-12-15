@@ -126,7 +126,7 @@ export class SessionSkills {
       eventsDir: getEventsDir(),
       existingSkills,
       generateText: generateText
-        ? (system, user, options) => generateText(system, user, { ...options, model: backgroundModelFor(adapter) })
+        ? (system, user, options) => generateText(system, user, { ...options, purpose: 'skill suggestions', model: backgroundModelFor(adapter) })
         : null,
     });
   }

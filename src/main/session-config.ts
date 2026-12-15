@@ -124,19 +124,35 @@ export function normalizeModelId(raw: string | undefined, adapter: Pick<AgentAda
   return prefixed?.id ?? null;
 }
 
-/**
- * The text Grove appends to the agent's system prompt: path rules, project
- * memory, follow-ups, caveman mode and the user's own addition, in that
- * order. Null when there is nothing to add.
- */
-export function appendedSystemPrompt(opts: {
+/** What Grove's addition to the system prompt is built from. */
+export interface AppendedPromptOptions {
   cwd: string;
   repoPath: string;
   userAppend: string | null;
   cavemanMode: Parameters<typeof getCavemanPrompt>[0];
   /** The thread's linked projects (docs/linked-projects-plan.md). */
   linked?: readonly LinkedProjectNote[];
-}): string | null {
+}
+
+/** One named part of Grove's addition to the system prompt. */
+export interface AppendedPromptPart {
+  name: string;
+  text: string;
+}
+
+/** The text Grove appends to the agent's system prompt, from its parts
+ *  (appendedSystemPromptParts). Null when there is nothing to add. */
+export function joinAppendedPrompt(parts: readonly AppendedPromptPart[]): string | null {
+  return parts.map((p) => p.text).join('\n\n') || null;
+}
+
+/**
+ * The parts of the text Grove appends to the agent's system prompt: path
+ * rules, linked projects, project memory, follow-ups, caveman mode and the
+ * user's own addition, in that order, leaving out empty ones. Each is named
+ * for the token log (token-usage-log.ts).
+ */
+export function appendedSystemPromptParts(opts: AppendedPromptOptions): AppendedPromptPart[] {
   const others = (opts.linked?.length ?? 0) > 0;
   const builtInPrompt = [
     'IMPORTANT PATH RULES — you are already in your project directory. Follow these strictly:',
@@ -153,7 +169,15 @@ export function appendedSystemPrompt(opts: {
   const memoryPrompt = memory.getMemoryForSystemPrompt(opts.repoPath);
   const followUpsPrompt = followUps.followUpsForSystemPrompt(opts.repoPath);
   const cavemanPrompt = getCavemanPrompt(opts.cavemanMode);
-  return [builtInPrompt, linkedPrompt, memoryPrompt, followUpsPrompt, cavemanPrompt, opts.userAppend].filter(Boolean).join('\n\n') || null;
+  const parts: Array<{ name: string; text: string | null }> = [
+    { name: 'path rules', text: builtInPrompt },
+    { name: 'linked projects', text: linkedPrompt },
+    { name: 'project memory', text: memoryPrompt },
+    { name: 'follow-ups', text: followUpsPrompt },
+    { name: 'caveman mode', text: cavemanPrompt },
+    { name: 'your own addition', text: opts.userAppend },
+  ];
+  return parts.filter((p): p is AppendedPromptPart => !!p.text);
 }
 
 /** A linked project as the agent is told about it. */

@@ -4,11 +4,12 @@
  */
 import type { BrowserWindow } from 'electron';
 import type { TurnFiles } from './turn-files.js';
-import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, SessionStatus } from '../shared/types.js';
+import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, SessionStatus, ThreadContextUsage } from '../shared/types.js';
 import type { AgentAdapter, AgentQueryHandle, PermissionResponse, UserMessage } from './adapters/types.js';
 import type { Checkpoints } from './no-git-checkpoints.js';
 import type { SessionLimits } from './session-limits.js';
 import type { StreamDeltas } from './session-stream.js';
+import type { PromptPartSize } from './token-usage-log.js';
 
 export type Emit = (event: AgentEvent) => void;
 
@@ -90,6 +91,8 @@ export interface ManagedSession {
   permissionMode: PermissionMode;
   /** Extra system prompt appended to the adapter's default prompt. */
   appendSystemPrompt: string | null;
+  /** The size of each part of appendSystemPrompt, for the token log. */
+  appendPromptSizes?: PromptPartSize[];
   /** The user's own part of it (the thread's, or the setting's), kept so
    *  the prompt can be built again when the linked projects change. */
   userAppendPrompt: string | null;
@@ -225,6 +228,12 @@ export interface ManagedSession {
    *  message sent. A turn that ends with it set has no newer size, so one is
    *  asked for then (`asked`: already, so it isn't asked twice). */
   compacted?: { postTokens?: number; asked?: boolean } | null;
+  /** How full the context is, from the agent's latest usage event and the
+   *  window its latest result named (session-context-usage.ts). Saved with
+   *  the thread at each turn's end and after a compaction's count. */
+  contextUsage?: ThreadContextUsage | null;
+  /** The figures last saved, so an unchanged turn doesn't write them again. */
+  savedContextUsage?: ThreadContextUsage | null;
   /** Why idle sleep last refused, so the log says it once, not on every ask. */
   sleepRefusal?: string | null;
 }
