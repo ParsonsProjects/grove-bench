@@ -20,6 +20,15 @@ export function backgroundModelFor(adapter: AgentAdapter): string | undefined {
   return getSettings().backgroundModels?.[adapter.id] || adapter.backgroundModel || undefined;
 }
 
+/** The adapter's own background model, to name in the UI: only when it is
+ *  one of the models the adapter lists. Before Claude's list is read it is
+ *  the bare alias "haiku", which Claude Code resolves but isn't a name to
+ *  show, so the UI says "Default" alone. */
+export function namedBackgroundModel(adapter: AgentAdapter): string | undefined {
+  const own = adapter.backgroundModel;
+  return own && adapter.getModels().some((m) => m.id === own) ? own : undefined;
+}
+
 /** The agent for background work on a conversation recorded as running on
  *  `adapterType`: that agent, or the default one for a conversation that
  *  recorded none. Null when that agent is gone (a custom agent taken out of

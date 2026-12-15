@@ -29,7 +29,7 @@ vi.mock('./preview-mcp-server.js', () => ({ createPreviewMcpServer: servers.crea
 const toSdkMcpServer = vi.hoisted(() => vi.fn((server: { name: string }) => Promise.resolve({ server: server.name })));
 vi.mock('./sdk-mcp.js', () => ({ toSdkMcpServer }));
 
-import { ClaudeCodeAdapter, CONTEXT_1M_BETA, LIMIT_STOP_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests } from './claude-code.js';
+import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, LIMIT_STOP_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests, type LearnedModel } from './claude-code.js';
 import { STEER_HOLD_MS } from './claude-steers.js';
 import { ResumeNotFoundError, type AdapterConfig, type AdapterEvent, type AgentQueryHandle, type PermissionResponse } from './types.js';
 import type { ClaudeAccount } from './claude-accounts.js';
@@ -99,6 +99,15 @@ function config(extra: Partial<AdapterConfig> = {}): AdapterConfig {
 
 /** An adapter with no cached model list. */
 const adapter = (account?: ClaudeAccount) => new ClaudeCodeAdapter({ load: () => undefined, save: () => {} }, account);
+
+/** Opus 4.8 as the SDK describes it (modelsFromSdk). */
+const OPUS_4_8: LearnedModel = {
+  id: 'claude-opus-4-8', label: 'Opus 4.8', alias: 'opus', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+  adaptiveThinking: true, fastMode: true, autoMode: true,
+};
+
+/** An adapter whose cached list describes Opus 4.8. */
+const describedAdapter = () => new ClaudeCodeAdapter({ load: () => [OPUS_4_8], save: () => {} });
 
 /** Start a query, and what start() asked the SDK for. */
 async function start(extra: Partial<AdapterConfig> = {}, on = adapter()) {
@@ -204,7 +213,7 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     expect(options.settings).toEqual({ skillOverrides: { deploy: 'off', 'tools:lint': 'off' } });
     expect(options).not.toHaveProperty('skills');
     // With fast mode, both settings go in.
-    const fast = (await start({ model: 'claude-opus-4-8', disabledSkills: ['deploy'], controls: { speed: 'fast' } })).options;
+    const fast = (await start({ model: 'claude-opus-4-8', disabledSkills: ['deploy'], controls: { speed: 'fast' } }, describedAdapter())).options;
     expect(fast.settings).toEqual({ fastMode: true, skillOverrides: { deploy: 'off' } });
     expect((await start({ disabledSkills: [] })).options).not.toHaveProperty('settings');
   });
@@ -233,8 +242,47 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
   });
 
   it('turns the reasoning controls into thinking, effort and fast mode', async () => {
-    const { options } = await start({ model: 'claude-opus-4-8', controls: { thinking: 'adaptive', effort: 'high', speed: 'fast' }, thinkingSummaries: false });
+    const { options, fake } = await start({ model: 'claude-opus-4-8', controls: { thinking: 'adaptive', effort: 'high', speed: 'fast' }, thinkingSummaries: false }, describedAdapter());
     expect(options).toMatchObject({ thinking: { type: 'adaptive', display: 'omitted' }, effort: 'high', settings: { fastMode: true } });
+    // An effort level is sent as it is, with nothing to clear.
+    expect(fake.q.applyFlagSettings).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing for a model the SDK hasn't described", async () => {
+    const { options, fake } = await start({ model: 'claude-opus-4-8', controls: { thinking: 'off', effort: 'high', speed: 'fast' } });
+    expect(options).not.toHaveProperty('thinking');
+    expect(options).not.toHaveProperty('effort');
+    expect(options).not.toHaveProperty('settings');
+    expect(fake.q.applyFlagSettings).not.toHaveBeenCalled();
+  });
+
+  it("starts Default effort on the model's own default, before the first message goes", async () => {
+    let applied!: () => void;
+    const fake = fakeQuery();
+    fake.q.applyFlagSettings.mockImplementationOnce(() => new Promise<void>((resolve) => { applied = resolve; }));
+    query.mockImplementationOnce(() => fake.q);
+    const handle = await describedAdapter().start(config({ model: 'claude-opus-4-8', controls: { effort: DEFAULT_EFFORT } }));
+    const { prompt, options } = query.mock.calls.at(-1)![0];
+    expect(options).not.toHaveProperty('effort');
+    // As picking Default mid-thread does (setControl).
+    expect(fake.q.applyFlagSettings.mock.calls).toEqual([[{ effortLevel: null }]]);
+
+    handle.sendMessage({ text: 'hello' });
+    const first = prompt[Symbol.asyncIterator]().next();
+    const early = await Promise.race([first.then(() => 'sent'), new Promise((r) => setTimeout(() => r('held'), 20))]);
+    expect(early).toBe('held');
+    applied();
+    expect((await first).value).toMatchObject({ type: 'user' });
+  });
+
+  it("lets the first message go when Default effort can't be applied", async () => {
+    const fake = fakeQuery();
+    fake.q.applyFlagSettings.mockRejectedValueOnce(new Error('not in streaming mode'));
+    query.mockImplementationOnce(() => fake.q);
+    const handle = await describedAdapter().start(config({ model: 'claude-opus-4-8' }));
+    const { prompt } = query.mock.calls.at(-1)![0];
+    handle.sendMessage({ text: 'hello' });
+    expect((await prompt[Symbol.asyncIterator]().next()).value).toMatchObject({ type: 'user' });
   });
 
   it("gives the agent Grove's environment, the saved key over a stale one, and the thread's own variables", async () => {
@@ -316,6 +364,19 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     const second = await start({}, on);
     expect(first.fake.q.supportedModels).toHaveBeenCalledOnce();
     expect(second.fake.q.supportedModels).not.toHaveBeenCalled();
+  });
+
+  it('records the context window each listed model reported in a result', async () => {
+    const on = adapter();
+    on.learnModels([{ value: 'opus', resolvedModel: 'claude-opus-4-8', displayName: 'Opus', description: 'Opus 4.8 · Deep' }] as never);
+    const { handle, fake } = await start({ model: 'claude-opus-4-8' }, on);
+    fake.send({
+      type: 'result', subtype: 'success', is_error: false, result: 'done', duration_ms: 1, num_turns: 1, total_cost_usd: 1,
+      modelUsage: { 'claude-opus-4-8': { inputTokens: 10, outputTokens: 1, contextWindow: 1_000_000 } },
+    });
+    fake.end();
+    await drain(handle);
+    expect(on.getModels()).toEqual([{ id: 'claude-opus-4-8', label: 'Opus 4.8', family: 'Claude', contextWindow: 1_000_000 }]);
   });
 });
 
@@ -632,13 +693,18 @@ describe('ClaudeCodeAdapter.start(): the handle', () => {
 
   it('sets thinking, effort and speed through the query, and refuses a control it lacks', async () => {
     const { handle, fake } = await start({ thinkingSummaries: true });
+    // A thread starting on Default effort (none recorded) clears it first.
+    expect(fake.q.applyFlagSettings.mock.calls).toEqual([[{ effortLevel: null }]]);
+    fake.q.applyFlagSettings.mockClear();
     await handle.setControl!('thinking', 'low');
     await handle.setControl!('thinking', 'off');
     await handle.setControl!('effort', 'max');
+    // Default hands effort back to the model's own default.
+    await handle.setControl!('effort', DEFAULT_EFFORT);
     await handle.setControl!('speed', 'fast');
     await handle.setControl!('speed', 'standard');
     expect(fake.q.setMaxThinkingTokens.mock.calls).toEqual([[THINKING_LEVEL_TOKENS.low, 'summarized'], [0, undefined]]);
-    expect(fake.q.applyFlagSettings.mock.calls).toEqual([[{ effortLevel: 'max' }], [{ fastMode: true }], [{ fastMode: false }]]);
+    expect(fake.q.applyFlagSettings.mock.calls).toEqual([[{ effortLevel: 'max' }], [{ effortLevel: null }], [{ fastMode: true }], [{ fastMode: false }]]);
     await expect(handle.setControl!('temperature', 'hot')).rejects.toThrow('Unknown control "temperature" for Claude Code');
   });
 
@@ -743,5 +809,92 @@ describe('editDenyRule', () => {
     expect(editDenyRule('/')).toBeNull();
     expect(editDenyRule('C:\\code\\[old]')).toBeNull();
     expect(editDenyRule('/home/me/b*')).toBeNull();
+  });
+});
+
+describe('refreshModels()', () => {
+  const OPUS_ROW = { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5 · Best' };
+
+  it('reads the model list from a query that sends nothing, then closes it', async () => {
+    const fake = fakeQuery();
+    fake.q.supportedModels.mockResolvedValueOnce([OPUS_ROW] as never);
+    query.mockImplementationOnce(() => fake.q);
+    const on = adapter();
+
+    await on.refreshModels();
+    expect(on.getModels().map((m) => m.id)).toEqual(['claude-opus-5-5']);
+    const { prompt, options } = query.mock.calls[0][0];
+    expect(fake.q.close).toHaveBeenCalledOnce();
+    expect(options.abortController.signal.aborted).toBe(true);
+    // No message went in: the prompt ended when the query was closed.
+    const sent: unknown[] = [];
+    for await (const message of prompt) sent.push(message);
+    expect(sent).toEqual([]);
+  });
+
+  it('reads once a run, so a thread started later does not ask again', async () => {
+    const fake = fakeQuery();
+    fake.q.supportedModels.mockResolvedValueOnce([OPUS_ROW] as never);
+    query.mockImplementationOnce(() => fake.q);
+    const on = adapter();
+    await on.refreshModels();
+    await on.refreshModels();
+    expect(query).toHaveBeenCalledOnce();
+    expect((await start({}, on)).fake.q.supportedModels).not.toHaveBeenCalled();
+  });
+
+  it('tries again when the CLI could not answer', async () => {
+    const failed = fakeQuery();
+    failed.q.supportedModels.mockRejectedValueOnce(new Error('spawn ENOENT'));
+    query.mockImplementationOnce(() => failed.q);
+    const on = adapter();
+    await on.refreshModels();
+    expect(on.getModels()).toEqual([]);
+    expect(failed.q.close).toHaveBeenCalledOnce();
+
+    const again = fakeQuery();
+    again.q.supportedModels.mockResolvedValueOnce([OPUS_ROW] as never);
+    query.mockImplementationOnce(() => again.q);
+    await on.refreshModels();
+    expect(on.getModels().map((m) => m.id)).toEqual(['claude-opus-5-5']);
+  });
+
+  it("has a thread started during the read ask its own query when the read fails", async () => {
+    let fail!: (err: Error) => void;
+    const launch = fakeQuery();
+    launch.q.supportedModels.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }) as never);
+    query.mockImplementationOnce(() => launch.q);
+    const on = adapter();
+    const read = on.refreshModels();
+    await vi.waitFor(() => expect(launch.q.supportedModels).toHaveBeenCalled());
+
+    const thread = fakeQuery();
+    thread.q.supportedModels.mockResolvedValueOnce([OPUS_ROW] as never);
+    query.mockImplementationOnce(() => thread.q);
+    await on.start(config());
+    // The launch read is still going: the thread waits on it.
+    expect(thread.q.supportedModels).not.toHaveBeenCalled();
+
+    fail(new Error('spawn ENOENT'));
+    await read;
+    await vi.waitFor(() => expect(on.getModels().map((m) => m.id)).toEqual(['claude-opus-5-5']));
+    expect(thread.q.supportedModels).toHaveBeenCalledOnce();
+  });
+
+  it('gives up on a CLI that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = fakeQuery();
+      silent.q.supportedModels.mockReturnValueOnce(new Promise(() => {}) as never);
+      query.mockImplementationOnce(() => silent.q);
+      const on = adapter();
+      const done = on.refreshModels();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await done;
+      expect(silent.q.close).toHaveBeenCalledOnce();
+      expect(on.getModels()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
