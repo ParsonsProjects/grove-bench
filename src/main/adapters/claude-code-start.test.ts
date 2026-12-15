@@ -204,7 +204,7 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     expect(options.settings).toEqual({ skillOverrides: { deploy: 'off', 'tools:lint': 'off' } });
     expect(options).not.toHaveProperty('skills');
     // With fast mode, both settings go in.
-    const fast = (await start({ model: 'claude-opus-4-8', disabledSkills: ['deploy'], controls: { speed: 'fast' } })).options;
+    const fast = (await start({ model: 'claude-opus-5', disabledSkills: ['deploy'], controls: { speed: 'fast' } })).options;
     expect(fast.settings).toEqual({ fastMode: true, skillOverrides: { deploy: 'off' } });
     expect((await start({ disabledSkills: [] })).options).not.toHaveProperty('settings');
   });
@@ -233,7 +233,7 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
   });
 
   it('turns the reasoning controls into thinking, effort and fast mode', async () => {
-    const { options } = await start({ model: 'claude-opus-4-8', controls: { thinking: 'adaptive', effort: 'high', speed: 'fast' }, thinkingSummaries: false });
+    const { options } = await start({ model: 'claude-opus-5', controls: { thinking: 'adaptive', effort: 'high', speed: 'fast' }, thinkingSummaries: false });
     expect(options).toMatchObject({ thinking: { type: 'adaptive', display: 'omitted' }, effort: 'high', settings: { fastMode: true } });
   });
 

@@ -154,7 +154,7 @@ describe('getControls()', () => {
   it('offers fast mode only where the provider supports it', () => {
     expect(ids('claude-opus-5-5')).toContain('speed');
     expect(ids('claude-opus-5')).toContain('speed');
-    expect(ids('claude-opus-4-8')).toContain('speed');
+    expect(ids('claude-opus-4-8')).not.toContain('speed');
     expect(ids('claude-opus-4-6')).not.toContain('speed');
     expect(ids('claude-sonnet-4-6')).not.toContain('speed');
     expect(ids('claude-haiku-4-5-20251001')).not.toContain('speed');

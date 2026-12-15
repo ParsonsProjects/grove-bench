@@ -972,13 +972,14 @@ export function supportsAdaptiveThinking(model: string | null | undefined): bool
 }
 
 /**
- * Fast mode (faster output, same model) is an Opus-only feature from 4.8 on.
- * Unset model = SDK default, which currently qualifies.
+ * Fast mode (faster output, same model), when the SDK hasn't said: Opus 5 and
+ * 5.5. Opus 4.8's fast mode ended on 2026-11-30, and asking for it there is
+ * an API error. Unset model = SDK default, which currently qualifies.
  */
 export function supportsFastMode(model: string | null | undefined, learned?: LearnedModel): boolean {
   if (learned) return learned.fastMode;
   if (!model) return true;
-  return /opus-(4-(8|9)|5)/i.test(model);
+  return /opus-5/i.test(model);
 }
 
 const PERMISSION_MODE_OPTIONS: ControlOption[] = [
