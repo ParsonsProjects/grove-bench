@@ -9,10 +9,16 @@
   // Right-click menu for the Activity thread. It offers what's under the
   // pointer (selection, code block, table, link) and then the whole row, next
   // to the hover icons rather than instead of them.
+  /** `oncomment`: start a comment on the selected passage (OutputPanel). */
   let {
     sessionId,
     container,
-  }: { sessionId: string; container: HTMLElement | null | undefined } = $props();
+    oncomment,
+  }: {
+    sessionId: string;
+    container: HTMLElement | null | undefined;
+    oncomment?: (selection: Omit<Extract<ActivityMenuAction, { kind: 'comment' }>, 'kind'>) => void;
+  } = $props();
 
   let menu = $state<{ x: number; y: number; entries: ActivityMenuEntry[] } | null>(null);
 
@@ -51,9 +57,14 @@
         writeRichText(action.text, action.html).catch(() => {});
         break;
       case 'bookmark':
-        bookmarkSelection(sessionId, action.text, action.msgId, action.links).catch(() => {});
+        bookmarkSelection(sessionId, action.text, action.msgId, action.links, action.range).catch(() => {});
         window.getSelection()?.removeAllRanges();
         break;
+      case 'comment': {
+        const { kind: _kind, ...selection } = action;
+        oncomment?.(selection);
+        break;
+      }
       case 'to-prompt':
         messageStore.requestPromptInsert(sessionId, action.text);
         window.getSelection()?.removeAllRanges();

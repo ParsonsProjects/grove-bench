@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { app } from 'electron';
-import type { Bookmark, BookmarkLink } from '../shared/types.js';
+import type { Bookmark, BookmarkLink, TextQuote } from '../shared/types.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
 
@@ -12,6 +12,8 @@ const MAX_TEXT = 2000;
 const MAX_LINKS = 20;
 const MAX_HREF = 2048;
 const MAX_LINK_TEXT = 200;
+/** Most context kept either side of a quoted passage (text-anchor.ts keeps 32). */
+const MAX_QUOTE_CONTEXT = 64;
 
 let cached: Bookmark[] | null = null;
 
@@ -81,15 +83,29 @@ function keptLinks(links: unknown): BookmarkLink[] {
   return kept;
 }
 
+/** The renderer's quote of the passage, if it is one, cut to size. */
+function keptQuote(quote: unknown): TextQuote | null {
+  if (!quote || typeof quote !== 'object') return null;
+  const { exact, prefix, suffix } = quote as Record<string, unknown>;
+  if (typeof exact !== 'string' || !exact || typeof prefix !== 'string' || typeof suffix !== 'string') return null;
+  return {
+    exact: exact.slice(0, MAX_TEXT),
+    prefix: prefix.slice(-MAX_QUOTE_CONTEXT),
+    suffix: suffix.slice(0, MAX_QUOTE_CONTEXT),
+  };
+}
+
 export function addBookmark(input: Omit<Bookmark, 'id' | 'createdAt'>): Bookmark {
   const list = bookmarksForUpdate();
-  const { links, ...rest } = input;
+  const { links, quote: givenQuote, ...rest } = input;
   const kept = keptLinks(links);
+  const quote = keptQuote(givenQuote);
   const bookmark: Bookmark = {
     ...rest,
     selectedText: (input.selectedText ?? '').slice(0, MAX_TEXT),
     // Left out when there are none, as on bookmarks saved before links were.
     ...(kept.length > 0 ? { links: kept } : {}),
+    ...(quote ? { quote } : {}),
     id: randomUUID(),
     createdAt: Date.now(),
   };

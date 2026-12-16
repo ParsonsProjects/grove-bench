@@ -27,6 +27,9 @@
     attachmentPayload,
   } from '$lib/file-attachments.js';
   import AttachmentChips from './AttachmentChips.svelte';
+  import ThreadCommentsBar from './ThreadCommentsBar.svelte';
+  import { threadCommentStore } from '../stores/threadComments.svelte.js';
+  import { commentReply, inThreadOrder } from '../lib/thread-comment-reply.js';
   import { extractAtRefs, buildRefTags, buildOutgoingMessage } from '$lib/prompt-file-refs.js';
   import { withAttachmentLabel } from '../../shared/prompt-text.js';
 
@@ -220,7 +223,11 @@
   // Not over an attachment: Enter would send that, not the suggestion.
   let showSuggestion = $derived(!!suggestion && !value && attachedFiles.length === 0);
   // Attachments alone (an image with nothing typed) are a message too.
-  let canSend = $derived(!!value.trim() || attachedFiles.length > 0);
+  // Comments on the thread's passages go with the next message, so they
+  // can be sent alone. Not into a queued message being edited.
+  let comments = $derived(threadCommentStore.list(sessionId));
+  let sendsComments = $derived(comments.length > 0 && !queuedEdit);
+  let canSend = $derived(!!value.trim() || attachedFiles.length > 0 || sendsComments);
 
   // Size the empty box to the suggestion, which may wrap, and back to one
   // line when it goes. Chromium counts a placeholder in scrollHeight. Keyed
@@ -278,14 +285,18 @@
       return;
     }
 
+    // @ references are read from what was typed, not from the passages
+    // the comments quote.
     const refs = extractAtRefs(text);
+    const sent = sendsComments ? inThreadOrder(comments, messageStore.getMessages(sessionId)) : [];
+    const message = sent.length > 0 ? commentReply(sent, text) : text;
 
     // Text files go in the message text; images and other files alongside it
     const { tags: droppedTags, images, files } = attachmentPayload(attachedFiles);
 
-    const displayText = withAttachmentLabel(attachedFiles.map((f) => f.name), text);
+    const displayText = withAttachmentLabel(attachedFiles.map((f) => f.name), message);
     // Kept on a queued prompt so Edit can restore it as typed.
-    const typed = { text, attachments: $state.snapshot(attachedFiles) };
+    const typed = { text: message, attachments: $state.snapshot(attachedFiles) };
 
     // Sends now if the agent is idle, otherwise parks the prompt in the
     // queue, or steers it into the running turn. A steer is text only: one
@@ -308,12 +319,13 @@
 
     if (refs.length > 0) {
       void buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref)).then((refTags) => {
-        send(buildOutgoingMessage([...droppedTags, ...refTags], text));
+        send(buildOutgoingMessage([...droppedTags, ...refTags], message));
       });
     } else {
-      send(buildOutgoingMessage(droppedTags, text));
+      send(buildOutgoingMessage(droppedTags, message));
     }
 
+    if (sent.length > 0) threadCommentStore.removeMany(sessionId, sent.map((c) => c.id));
     value = '';
     attachedFiles = [];
     messageStore.clearPromptSuggestion(sessionId);
@@ -696,6 +708,11 @@
   <!-- Attached file chips -->
   {#if attachedFiles.length > 0}
     <AttachmentChips files={attachedFiles} onremove={removeAttachedFile} class="px-4 pt-2" />
+  {/if}
+
+  <!-- Comments on the thread's passages, which go with the next message -->
+  {#if comments.length > 0}
+    <ThreadCommentsBar {sessionId} {comments} />
   {/if}
 
   <!-- Queued messages (waiting for the agent to be free) -->

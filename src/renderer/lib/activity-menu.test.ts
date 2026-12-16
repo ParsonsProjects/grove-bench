@@ -3,6 +3,7 @@ import { activityMenuEntries, readActivityTarget } from './activity-menu.js';
 import type { ChatMessage } from '../stores/messages.svelte.js';
 
 const labels = (entries: ReturnType<typeof activityMenuEntries>) => entries.map((e) => e.label);
+const range = document.createRange();
 
 function toolCall(toolName: string, toolInput: unknown, result?: string): ChatMessage {
   return { kind: 'tool_call', id: 't', toolName, toolInput, toolUseId: 'u', uuid: '', pending: false, result };
@@ -16,18 +17,24 @@ describe('activityMenuEntries', () => {
 
   it('lists the selection first, then the element, then the row, with a divider between groups', () => {
     const entries = activityMenuEntries({
-      selection: { text: 'picked', msgId: 'm1', links: [] },
+      selection: { text: 'picked', msgId: 'm1', links: [], range },
       code: 'const a = 1;',
       message: { kind: 'user', id: 'm1', text: 'prompt', uuid: 'uuid-1' },
     });
     expect(labels(entries)).toEqual([
-      'Copy', 'Bookmark selection', 'Copy to prompt',
+      'Copy', 'Bookmark selection', 'Copy to prompt', 'Comment on selection',
       'Copy code',
       'Copy message', 'Rewind to this message',
     ]);
     expect(entries.filter((e) => e.separator).map((e) => e.label)).toEqual(['Copy code', 'Copy message']);
-    expect(entries[1].action).toEqual({ kind: 'bookmark', text: 'picked', msgId: 'm1', links: [] });
-    expect(entries[5].action).toEqual({ kind: 'rewind', uuid: 'uuid-1' });
+    expect(entries[1].action).toEqual({ kind: 'bookmark', text: 'picked', msgId: 'm1', links: [], range });
+    expect(entries[3].action).toEqual({ kind: 'comment', text: 'picked', msgId: 'm1', links: [], range });
+    expect(entries[6].action).toEqual({ kind: 'rewind', uuid: 'uuid-1' });
+  });
+
+  it('offers no comment on a selection outside a message of the thread', () => {
+    const entries = activityMenuEntries({ selection: { text: 'picked', msgId: null, links: [], range } });
+    expect(labels(entries)).toEqual(['Copy', 'Bookmark selection', 'Copy to prompt']);
   });
 
   it("puts a selection's links in what Copy and Copy to prompt give", () => {
@@ -35,7 +42,7 @@ describe('activityMenuEntries', () => {
       { kind: 'web' as const, href: 'https://x.dev/docs', text: 'the docs', shown: 'the docs' },
       { kind: 'file' as const, href: 'src/app.ts', text: 'app', shown: 'app' },
     ];
-    const entries = activityMenuEntries({ selection: { text: 'See the docs and app', msgId: null, links } });
+    const entries = activityMenuEntries({ selection: { text: 'See the docs and app', msgId: null, links, range } });
     expect(entries[0].action).toEqual({
       kind: 'copy-rich',
       text: 'See the docs and app',
@@ -46,7 +53,7 @@ describe('activityMenuEntries', () => {
 
   it('copies a selection with only file links as plain text', () => {
     const links = [{ kind: 'file' as const, href: 'src/app.ts', text: 'app', shown: 'app' }];
-    expect(activityMenuEntries({ selection: { text: 'open app', msgId: null, links } })[0].action)
+    expect(activityMenuEntries({ selection: { text: 'open app', msgId: null, links, range } })[0].action)
       .toEqual({ kind: 'copy', text: 'open app' });
   });
 
@@ -129,13 +136,16 @@ describe('readActivityTarget selection', () => {
     window.getSelection()!.addRange(range);
     try {
       const target = readActivityTarget(container.querySelector('a')!, container, []);
-      expect(target.selection).toEqual({
+      expect(target.selection).toMatchObject({
         text: 'See the docs',
         msgId: 'm1',
         links: [{ kind: 'web', href: 'https://example.com/docs', text: 'the docs', shown: 'the docs' }],
       });
+      // A copy of the selection's range, which changes with the selection.
+      expect(target.selection!.range).not.toBe(range);
+      expect(target.selection!.range.toString()).toBe('See the docs');
       expect(activityMenuEntries(target).find((e) => e.label === 'Bookmark selection')?.action)
-        .toEqual({ kind: 'bookmark', text: 'See the docs', msgId: 'm1', links: target.selection!.links });
+        .toEqual({ kind: 'bookmark', text: 'See the docs', msgId: 'm1', links: target.selection!.links, range: target.selection!.range });
     } finally {
       window.getSelection()!.removeAllRanges();
       container.remove();

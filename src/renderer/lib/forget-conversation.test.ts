@@ -3,6 +3,7 @@ import { forgetConversation } from './forget-conversation.js';
 import { store } from '../stores/sessions.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
 import { reviewStore } from '../stores/review.svelte.js';
+import { threadCommentStore } from '../stores/threadComments.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
 import { todoStore } from '../stores/todo.svelte.js';
@@ -17,6 +18,8 @@ describe('forgetConversation', () => {
     prStore.prsBySession = { ...prStore.prsBySession, [id]: [{ number: 1 } as PrInfo] };
     reviewStore.setViewed(id, 'a.ts', 'hash', true);
     expect(localStorage.getItem(`grove-bench:review:${id}`)).not.toBeNull();
+    threadCommentStore.add(id, { msgId: 'm1', messageUuid: 'u1', quote: { exact: 'x', prefix: '', suffix: '' }, at: 0, passage: 'x', body: 'Yes' });
+    expect(localStorage.getItem(`grove-bench:thread-comments:${id}`)).not.toBeNull();
     goalStore.goals = { ...goalStore.goals, [id]: { text: 'Ship it', source: 'auto', hidden: false } };
     goalStore.errors = { ...goalStore.errors, [id]: 'model busy' };
     todoStore.ready = true;
@@ -30,6 +33,8 @@ describe('forgetConversation', () => {
     expect(prStore.prsBySession).not.toHaveProperty(id);
     expect(reviewStore.isViewed(id, 'a.ts', 'hash')).toBe(false);
     expect(localStorage.getItem(`grove-bench:review:${id}`)).toBeNull();
+    expect(threadCommentStore.list(id)).toEqual([]);
+    expect(localStorage.getItem(`grove-bench:thread-comments:${id}`)).toBeNull();
     expect(goalStore.goals).not.toHaveProperty(id);
     expect(goalStore.errors).not.toHaveProperty(id);
     expect(todoStore.has(id)).toBe(false);

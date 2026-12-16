@@ -8,6 +8,8 @@ import { messageStore } from '../stores/messages.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { store as sessionStore } from '../stores/sessions.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
+import { threadCommentStore } from '../stores/threadComments.svelte.js';
+import type { ChatMessage } from '../stores/messages.svelte.js';
 
 const SID = 'prompt-session';
 const DRAFT = 'first line\nsecond line\nthird line\nfourth line';
@@ -538,5 +540,80 @@ describe('PromptEditor: larger editor', () => {
     expect(within(dialog).getByText('notes.txt')).toBeInTheDocument();
     await fireEvent.click(within(dialog).getByRole('button', { name: /Queue/ }));
     expect(messageStore.getQueue(SID)[0].typed).toEqual({ text: 'see this', attachments: [{ type: 'text', name: 'notes.txt', content: 'hi' }] });
+  });
+});
+
+describe('PromptEditor: comments on the thread', () => {
+  const quote = { exact: 'x', prefix: '', suffix: '' };
+
+  beforeEach(() => {
+    messageStore.destroyAllSessions();
+    messageStore.messagesBySession = {
+      [SID]: [
+        { kind: 'text', id: 'm1', text: 'Use Redis? Which port?', uuid: 'u1' },
+      ] as ChatMessage[],
+    };
+    threadCommentStore.clear(SID);
+    // Made out of order: they go in the order of the thread.
+    threadCommentStore.add(SID, { msgId: 'm1', messageUuid: 'u1', quote, at: 10, passage: 'Which port?', body: '8080' });
+    threadCommentStore.add(SID, { msgId: 'm1', messageUuid: 'u1', quote, at: 0, passage: 'Use Redis?', body: 'No.' });
+  });
+  afterEach(() => {
+    cleanup();
+    threadCommentStore.clear(SID);
+  });
+
+  it('lists them above the box, and sends them with the message', async () => {
+    const submit = vi.spyOn(messageStore, 'submitMessage');
+    onTestFinished(() => submit.mockRestore());
+    const { container } = render(PromptEditor, { sessionId: SID });
+    expect(screen.getByText(/2 comments/)).toBeInTheDocument();
+
+    const box = container.querySelector('textarea')!;
+    await fireEvent.input(box, { target: { value: 'Thanks.' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+
+    const sent = 'Thanks.\n\n> Use Redis?\n\nNo.\n\n> Which port?\n\n8080';
+    expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({ displayText: sent, outgoing: sent }));
+    expect(threadCommentStore.list(SID)).toEqual([]);
+    await waitFor(() => expect(screen.queryByTestId('thread-comments')).not.toBeInTheDocument());
+  });
+
+  it('sends the comments alone, with nothing typed', async () => {
+    const submit = vi.spyOn(messageStore, 'submitMessage');
+    onTestFinished(() => submit.mockRestore());
+    render(PromptEditor, { sessionId: SID });
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toBeEnabled();
+
+    await fireEvent.click(send);
+
+    expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({ outgoing: '> Use Redis?\n\nNo.\n\n> Which port?\n\n8080' }));
+  });
+
+  it('keeps them for the next message when a slash command is sent', async () => {
+    const command = vi.spyOn(messageStore, 'submitCommand');
+    onTestFinished(() => command.mockRestore());
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const box = container.querySelector('textarea')!;
+    await fireEvent.input(box, { target: { value: '/compact' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+
+    expect(command).toHaveBeenCalledWith(SID, '/compact');
+    expect(threadCommentStore.list(SID)).toHaveLength(2);
+  });
+
+  it('puts them in the box as text with To prompt', async () => {
+    const { container } = render(PromptEditor, { sessionId: SID });
+    await fireEvent.click(screen.getByRole('button', { name: 'To prompt' }));
+
+    expect(threadCommentStore.list(SID)).toEqual([]);
+    await waitFor(() => expect(container.querySelector('textarea')!.value).toBe('> Use Redis?\n\nNo.\n\n> Which port?\n\n8080'));
+  });
+
+  it('deletes one from the list', async () => {
+    render(PromptEditor, { sessionId: SID });
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Delete comment' })[0]);
+    expect(threadCommentStore.list(SID).map((c) => c.body)).toEqual(['8080']);
   });
 });

@@ -120,6 +120,23 @@ describe('addBookmark', () => {
     expect(addBookmark({ ...base, links: [] })).not.toHaveProperty('links');
   });
 
+  it('keeps the quote of the passage, cut to size, to highlight it in the thread', () => {
+    const quote = { exact: 'x'.repeat(2500), prefix: 'p'.repeat(100), suffix: 's'.repeat(100) };
+    const saved = addBookmark({ ...base, quote }).quote!;
+    expect(saved.exact).toHaveLength(2000);
+    // The context nearest the passage: the end of the prefix, the start of the suffix.
+    expect(saved.prefix).toBe('p'.repeat(64));
+    expect(saved.suffix).toBe('s'.repeat(64));
+    expect(JSON.parse(disk!)[0].quote).toEqual(saved);
+  });
+
+  it("leaves out a quote that isn't one", () => {
+    expect(addBookmark(base)).not.toHaveProperty('quote');
+    for (const quote of [null, 'text', { exact: '', prefix: '', suffix: '' }, { exact: 'x', prefix: 1, suffix: '' }]) {
+      expect(addBookmark({ ...base, quote: quote as never })).not.toHaveProperty('quote');
+    }
+  });
+
   it("drops links that aren't well formed, an address twice, and any past the cap", () => {
     const links = [
       { kind: 'web', href: 'javascript:alert(1)', text: 'x' },
