@@ -2563,6 +2563,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const runningPid = () =>
       agentProcess?.exitCode === null && agentProcess.signalCode == null ? agentProcess.pid : undefined;
 
+    // Whether the live query's thinking is held back: off, or a fixed budget
+    // (Haiku 4.5's levels). setControl keeps it up to date, and setModel
+    // lifts it for a model with no Thinking control to do so.
+    let thinkingLimited = thinking?.type === 'disabled' || thinking?.type === 'enabled';
+    const learnedFor = (model: string) => this.learnedFor(model);
+
     const handle: AgentQueryHandle = {
       events: eventGenerator(),
 
@@ -2644,6 +2650,19 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
       async setModel(model: string) {
         await q.setModel(model);
+        // A model with no Thinking control (one that always thinks, or one
+        // the SDK hasn't described) leaves the user no way to lift an Off or
+        // a fixed budget kept from the last model, and the models that always
+        // think reject both. Go back to the model's own default, as a query
+        // started on it would. The switch itself has happened either way.
+        if (thinkingLimited && !claudeModelCaps(model, learnedFor(model)).thinkingOff) {
+          try {
+            await q.setMaxThinkingTokens(null, thinkingDisplay);
+            thinkingLimited = false;
+          } catch (e) {
+            logger.warn(`[ClaudeCodeAdapter] Couldn't turn thinking back on after switching to ${model}:`, e);
+          }
+        }
       },
 
       setPermissionMode(mode) {
@@ -2659,10 +2678,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // applies until the next query start passes the full config.
             // A session that started with thinking off has no display set,
             // so turning it on must send it again.
-            await q.setMaxThinkingTokens(
-              THINKING_LEVEL_TOKENS[value as ThinkingLevel] ?? null,
-              value === 'off' ? undefined : thinkingDisplay,
-            );
+            {
+              const tokens = THINKING_LEVEL_TOKENS[value as ThinkingLevel] ?? null;
+              await q.setMaxThinkingTokens(tokens, value === 'off' ? undefined : thinkingDisplay);
+              thinkingLimited = tokens !== null;
+            }
             return;
           case CONTROL_IDS.effort:
             // Session-scoped; 'max' is accepted here though never persisted

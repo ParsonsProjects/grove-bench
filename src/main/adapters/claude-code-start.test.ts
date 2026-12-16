@@ -691,6 +691,54 @@ describe('ClaudeCodeAdapter.start(): the handle', () => {
     expect(fake.q.setPermissionMode.mock.calls).toEqual([['acceptEdits'], ['plan']]);
   });
 
+  describe('switching to a model with no Thinking control', () => {
+    const SONNET_5_5: LearnedModel = {
+      id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', alias: 'sonnet', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      adaptiveThinking: true, fastMode: false, autoMode: true,
+    };
+    const SONNET_4_6: LearnedModel = {
+      id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', effortLevels: ['low', 'medium', 'high', 'max'],
+      adaptiveThinking: true, fastMode: false, autoMode: true,
+    };
+    const threeModels = () => new ClaudeCodeAdapter({ load: () => [OPUS_4_8, SONNET_5_5, SONNET_4_6], save: () => {} });
+
+    it('turns thinking back on when it started off', async () => {
+      const { handle, fake, options } = await start({ model: 'claude-opus-4-8', controls: { thinking: 'off' }, thinkingSummaries: true }, threeModels());
+      expect(options).toMatchObject({ thinking: { type: 'disabled' } });
+      await handle.setModel!('claude-sonnet-5-5');
+      expect(fake.q.setModel).toHaveBeenCalledWith('claude-sonnet-5-5');
+      expect(fake.q.setMaxThinkingTokens.mock.calls).toEqual([[null, 'summarized']]);
+      // Lifted once: a later switch has nothing to undo.
+      await handle.setModel!('claude-sonnet-4-6');
+      expect(fake.q.setMaxThinkingTokens).toHaveBeenCalledTimes(1);
+    });
+
+    it('turns it back on when the Thinking control switched it off mid-thread', async () => {
+      const { handle, fake } = await start({ model: 'claude-sonnet-4-6', thinkingSummaries: true }, threeModels());
+      await handle.setControl!('thinking', 'off');
+      await handle.setModel!('claude-sonnet-5-5');
+      expect(fake.q.setMaxThinkingTokens.mock.calls).toEqual([[0, undefined], [null, 'summarized']]);
+    });
+
+    it('leaves thinking alone when it was on, or when the new model has the control', async () => {
+      const on = await start({ model: 'claude-opus-4-8', controls: { thinking: 'adaptive' } }, threeModels());
+      await on.handle.setModel!('claude-sonnet-5-5');
+      expect(on.fake.q.setMaxThinkingTokens).not.toHaveBeenCalled();
+
+      // Sonnet 4.6 can turn thinking off, so its Off carries over as chosen.
+      const off = await start({ model: 'claude-opus-4-8', controls: { thinking: 'off' } }, threeModels());
+      await off.handle.setModel!('claude-sonnet-4-6');
+      expect(off.fake.q.setMaxThinkingTokens).not.toHaveBeenCalled();
+    });
+
+    it('still counts the switch when turning thinking back on fails', async () => {
+      const { handle, fake } = await start({ model: 'claude-opus-4-8', controls: { thinking: 'off' } }, threeModels());
+      fake.q.setMaxThinkingTokens.mockRejectedValueOnce(new Error('Query closed'));
+      await expect(handle.setModel!('claude-sonnet-5-5')).resolves.toBeUndefined();
+      expect(fake.q.setModel).toHaveBeenCalledWith('claude-sonnet-5-5');
+    });
+  });
+
   it('sets thinking, effort and speed through the query, and refuses a control it lacks', async () => {
     const { handle, fake } = await start({ thinkingSummaries: true });
     // A thread starting on Default effort (none recorded) clears it first.
