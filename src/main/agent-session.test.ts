@@ -88,11 +88,13 @@ vi.mock('./memory.js', () => ({
   getMemoryForSystemPrompt: vi.fn(() => ''),
   ensureRepoMemory: vi.fn(),
   listMemoryFiles: vi.fn(() => []),
+  memoryPathKey: vi.fn((p: string) => p.replace(/\\/g, '/').toLowerCase()),
 }));
 vi.mock('./memory-compact.js', () => ({
   expireSessionNotes: vi.fn(() => []),
 }));
 vi.mock('./memory-autosave.js', () => ({
+  memoryFilesTouched: vi.fn(() => []),
   triggerAutoSave: vi.fn(),
   triggerAutoSaveImmediate: vi.fn().mockResolvedValue(undefined),
   cancelAutoSave: vi.fn(),
@@ -1186,6 +1188,52 @@ describe('AgentSessionManager event processing', () => {
 
       expect(usageSent(win)).toEqual([]);
       await sessionManager.destroySession('test-compact-restart');
+    });
+  });
+
+  describe('plan reminder after compacting', () => {
+    const plans = [
+      { folder: 'sessions', relativePath: 'sessions/my-plan.md' },
+      { folder: 'sessions', relativePath: 'sessions/other-thread-todo.md' },
+      { folder: 'architecture', relativePath: 'architecture/plan.md' },
+    ];
+
+    async function compactWith(id: string, touched: string[]) {
+      const memory = await import('./memory.js');
+      const autosave = await import('./memory-autosave.js');
+      vi.mocked(memory.listMemoryFiles).mockImplementation(() => plans as any);
+      vi.mocked(autosave.memoryFilesTouched).mockImplementation(() => touched);
+      const win = makeMockWindow();
+      await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+      await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+      const session = sessionManager.getSession(id)!;
+      mockAdapter.control!.emitEvent({ type: 'compact_boundary', trigger: 'auto', preTokens: 152_000, postTokens: 9_000 });
+      await new Promise((r) => setTimeout(r, 20));
+      return session;
+    }
+
+    afterEach(async () => {
+      const memory = await import('./memory.js');
+      const autosave = await import('./memory-autosave.js');
+      vi.mocked(memory.listMemoryFiles).mockImplementation(() => []);
+      vi.mocked(autosave.memoryFilesTouched).mockImplementation(() => []);
+    });
+
+    it("lists only the plan files this thread read or wrote, not other threads'", async () => {
+      // Spelled differently from the listing: the match ignores case.
+      const session = await compactWith('test-plan-own', ['sessions/My-Plan.md']);
+      expect(session.queryHandle!.sendMessage).toHaveBeenCalledTimes(1);
+      const { text } = vi.mocked(session.queryHandle!.sendMessage).mock.calls[0][0] as { text: string };
+      expect(text).toContain('sessions/my-plan.md');
+      expect(text).not.toContain('other-thread-todo');
+      expect(text).not.toContain('architecture/plan.md');
+      await sessionManager.destroySession('test-plan-own');
+    });
+
+    it('sends no reminder when this thread used none of the plan files', async () => {
+      const session = await compactWith('test-plan-none', ['conventions/style.md']);
+      expect(session.queryHandle!.sendMessage).not.toHaveBeenCalled();
+      await sessionManager.destroySession('test-plan-none');
     });
   });
 

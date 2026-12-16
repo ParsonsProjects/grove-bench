@@ -897,17 +897,21 @@ export interface ClaudeModelCaps {
   effortLevels: readonly EffortLevel[];
   /** Adaptive thinking (the model decides when and how much to think). */
   adaptiveThinking: boolean;
-  /** Thinking can be switched off. Fable 5/5.1/5.2 and Opus 5.5 reject it, and
-   *  Claude Code keeps thinking on for them regardless of what is sent. */
+  /** Thinking can be switched off. Fable 5/5.1/5.2, Opus 5.5 and Sonnet 5.5
+   *  reject it, and Claude Code keeps thinking on for them regardless of what
+   *  is sent. */
   thinkingOff: boolean;
 }
 
 /**
  * Models that reject turning thinking off, matched by prefix, so
  * 'claude-fable-5' also covers Fable 5.1 and 5.2. The SDK's model rows don't
- * say this, so it is the one model fact Grove still keeps itself.
+ * say this, so it is the one model fact Grove still keeps itself. Sonnet 5.5
+ * answers thinking: disabled with a 400 (its way to turn thinking off,
+ * between_tools, isn't one Grove sends). Haiku 5.5 is not here: it takes
+ * disabled at effort high or below.
  */
-const THINKING_ALWAYS_ON = ['claude-fable-5', 'claude-opus-5-5'];
+const THINKING_ALWAYS_ON = ['claude-fable-5', 'claude-opus-5-5', 'claude-sonnet-5-5'];
 
 /**
  * A model the SDK hasn't described: a thread on a model it no longer lists,
@@ -2559,6 +2563,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const runningPid = () =>
       agentProcess?.exitCode === null && agentProcess.signalCode == null ? agentProcess.pid : undefined;
 
+    // Whether the live query's thinking is held back: off, or a fixed budget
+    // (Haiku 4.5's levels). setControl keeps it up to date, and setModel
+    // lifts it for a model with no Thinking control to do so.
+    let thinkingLimited = thinking?.type === 'disabled' || thinking?.type === 'enabled';
+    const learnedFor = (model: string) => this.learnedFor(model);
+
     const handle: AgentQueryHandle = {
       events: eventGenerator(),
 
@@ -2640,6 +2650,19 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
       async setModel(model: string) {
         await q.setModel(model);
+        // A model with no Thinking control (one that always thinks, or one
+        // the SDK hasn't described) leaves the user no way to lift an Off or
+        // a fixed budget kept from the last model, and the models that always
+        // think reject both. Go back to the model's own default, as a query
+        // started on it would. The switch itself has happened either way.
+        if (thinkingLimited && !claudeModelCaps(model, learnedFor(model)).thinkingOff) {
+          try {
+            await q.setMaxThinkingTokens(null, thinkingDisplay);
+            thinkingLimited = false;
+          } catch (e) {
+            logger.warn(`[ClaudeCodeAdapter] Couldn't turn thinking back on after switching to ${model}:`, e);
+          }
+        }
       },
 
       setPermissionMode(mode) {
@@ -2655,10 +2678,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // applies until the next query start passes the full config.
             // A session that started with thinking off has no display set,
             // so turning it on must send it again.
-            await q.setMaxThinkingTokens(
-              THINKING_LEVEL_TOKENS[value as ThinkingLevel] ?? null,
-              value === 'off' ? undefined : thinkingDisplay,
-            );
+            {
+              const tokens = THINKING_LEVEL_TOKENS[value as ThinkingLevel] ?? null;
+              await q.setMaxThinkingTokens(tokens, value === 'off' ? undefined : thinkingDisplay);
+              thinkingLimited = tokens !== null;
+            }
             return;
           case CONTROL_IDS.effort:
             // Session-scoped; 'max' is accepted here though never persisted

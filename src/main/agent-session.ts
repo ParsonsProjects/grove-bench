@@ -1015,11 +1015,16 @@ class AgentSessionManager {
               emit({ type: 'memory_autosave', status, filesWritten });
             },
           });
-          // After compaction, remind the agent to re-read its plan/todo from memory
+          // After compaction, remind the agent to re-read its plan/todo from memory:
+          // only files this thread read or wrote, not other threads' plans in the project.
           const planFiles = memory.listMemoryFiles(session.repoPath)
             .filter(f => f.folder === 'sessions' && /plan|todo/i.test(f.relativePath));
-          if (planFiles.length > 0) {
-            const fileList = planFiles.map(f => f.relativePath).join(', ');
+          const touched = planFiles.length > 0
+            ? new Set(memoryAutosave.memoryFilesTouched(session.eventHistory).map((p) => memory.memoryPathKey(p)))
+            : null;
+          const ownPlanFiles = planFiles.filter(f => touched?.has(memory.memoryPathKey(f.relativePath)));
+          if (ownPlanFiles.length > 0) {
+            const fileList = ownPlanFiles.map(f => f.relativePath).join(', ');
             void this.sendMessage(session.id,
               `[System] Context was just compacted. You have active plan/todo files in memory: ${fileList}. Use memory_read to restore your progress before continuing.`
             );
