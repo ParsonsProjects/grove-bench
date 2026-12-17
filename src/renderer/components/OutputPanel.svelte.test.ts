@@ -23,6 +23,7 @@ import { settingsStore } from '../stores/settings.svelte.js';
 import { arrivalScene } from '../stores/arrivalScene.svelte.js';
 import { bookmarkStore } from '../stores/bookmarks.svelte.js';
 import { usageStore } from '../stores/usage.svelte.js';
+import { threadCommentStore } from '../stores/threadComments.svelte.js';
 
 const SID = 'panel-session';
 
@@ -1465,10 +1466,37 @@ describe('OutputPanel: right-click menu', () => {
     window.getSelection()!.addRange(range);
 
     await fireEvent.contextMenu(words);
-    expect(menuLabels()).toEqual(['Copy', 'Bookmark selection', 'Copy to prompt', 'Copy message']);
+    expect(menuLabels()).toEqual(['Copy', 'Bookmark selection', 'Copy to prompt', 'Comment on selection', 'Copy message']);
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Copy to prompt' }));
     expect(insertSpy).toHaveBeenCalledWith(SID, 'pick these words');
     insertSpy.mockRestore();
+  });
+
+  it('opens a comment box on the selected text', async () => {
+    // jsdom has no layout.
+    Element.prototype.scrollIntoView = vi.fn();
+    Range.prototype.getClientRects = () => [new DOMRect(0, 0, 50, 16)] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 50, 16);
+    onTestFinished(() => {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      Reflect.deleteProperty(Range.prototype, 'getClientRects');
+      Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+      // The open box is kept in the store, past this test's panel.
+      threadCommentStore.clear(SID);
+    });
+    messageStore.messagesBySession = { [SID]: [{ kind: 'text', id: 't1', text: 'pick these words', uuid: '' }] };
+    render(OutputPanel, { sessionId: SID });
+
+    const words = screen.getByText('pick these words');
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    window.getSelection()!.addRange(range);
+
+    await fireEvent.contextMenu(words);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Comment on selection' }));
+
+    expect(await screen.findByRole('dialog', { name: 'New comment' })).toBeInTheDocument();
+    expect(window.getSelection()!.isCollapsed).toBe(true);
   });
 
   it('leaves right-clicks with nothing to offer alone', async () => {
@@ -2091,5 +2119,193 @@ describe('OutputPanel: width by view', () => {
     expect(scroller).not.toHaveClass('thread-column');
     // Still the scroller the rows sit in, so finding rows by it holds.
     expect(scroller).toHaveClass('overflow-y-auto');
+  });
+});
+
+describe('OutputPanel: comments and bookmarks on passages', () => {
+  const painted = new Map<string, { ranges: Range[] }>();
+
+  beforeEach(() => {
+    store.activeSessionId = SID;
+    messageStore.messagesBySession = { [SID]: [{ kind: 'text', id: 'm1', text: 'Use Redis? Which port?', uuid: 'u1' }] };
+    threadCommentStore.clear(SID);
+    painted.clear();
+    vi.stubGlobal('Highlight', class { priority = 0; ranges: Range[]; constructor(...r: Range[]) { this.ranges = r; } });
+    vi.stubGlobal('CSS', { highlights: painted, escape: (s: string) => s });
+    // jsdom has no layout: every range is a line at the top of the thread.
+    const rect = { left: 10, top: 20, bottom: 36, right: 200, width: 190, height: 16, x: 10, y: 20, toJSON: () => ({}) } as DOMRect;
+    Range.prototype.getBoundingClientRect = () => rect;
+    Range.prototype.getClientRects = () => [rect] as unknown as DOMRectList;
+    Element.prototype.scrollIntoView = vi.fn();
+    Element.prototype.scrollTo = vi.fn() as never;
+  });
+
+  afterEach(() => {
+    threadCommentStore.clear(SID);
+    bookmarkStore.list = [];
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+    Reflect.deleteProperty(Range.prototype, 'getClientRects');
+    Reflect.deleteProperty(document, 'caretRangeFromPoint');
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    Reflect.deleteProperty(Element.prototype, 'scrollTo');
+    window.getSelection()?.removeAllRanges();
+  });
+
+  /** A range over `text` in message m1's row. */
+  function passage(container: HTMLElement, text: string): Range {
+    const row = container.querySelector('[data-msg-id="m1"]')!;
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const at = node.data.indexOf(text);
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + text.length);
+      return range;
+    }
+    throw new Error(`no ${text}`);
+  }
+
+  const paintedText = (name: string) => painted.get(name)?.ranges.map((r) => r.toString()) ?? [];
+
+  it('comments on a selected passage, highlights it, and opens it again on a click', async () => {
+    const { container } = render(OutputPanel, { sessionId: SID });
+    const scroller = container.querySelector<HTMLElement>('.overflow-y-auto')!;
+    await vi.waitFor(() => passage(container, 'Which port?'));
+
+    window.getSelection()!.addRange(passage(container, 'Which port?'));
+    await fireEvent.mouseUp(scroller);
+    await fireEvent.click(await screen.findByText('Comment'));
+
+    const box = await screen.findByRole('dialog', { name: 'New comment' });
+    await vi.waitFor(() => expect(paintedText('grove-comment-open')).toEqual(['Which port?']));
+    await fireEvent.input(within(box).getByRole('textbox'), { target: { value: '8080' } });
+    await fireEvent.click(within(box).getByRole('button', { name: 'Add comment' }));
+
+    expect(threadCommentStore.list(SID)).toEqual([expect.objectContaining({
+      msgId: 'm1', messageUuid: 'u1', passage: 'Which port?', body: '8080',
+      quote: { exact: 'Whichport?', prefix: 'UseRedis?', suffix: '' },
+    })]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await vi.waitFor(() => expect(paintedText('grove-comment')).toEqual(['Which port?']));
+
+    // A click on the passage opens its box, with the comment in it.
+    const inside = passage(container, 'port');
+    document.caretRangeFromPoint = () => inside;
+    await fireEvent.click(scroller.querySelector('[data-msg-id="m1"] p') ?? scroller, { clientX: 50, clientY: 25 });
+    const edit = await screen.findByRole('dialog', { name: 'Edit comment' });
+    expect(within(edit).getByRole('textbox')).toHaveValue('8080');
+
+    await fireEvent.click(within(edit).getByRole('button', { name: 'Delete' }));
+    expect(threadCommentStore.list(SID)).toEqual([]);
+  });
+
+  it('keeps a comment as it was when its box is cancelled', async () => {
+    threadCommentStore.add(SID, {
+      msgId: 'm1', messageUuid: 'u1', quote: { exact: 'UseRedis?', prefix: '', suffix: 'Whichport?' }, at: 0, passage: 'Use Redis?', body: 'No.',
+    });
+    const id = threadCommentStore.list(SID)[0].id;
+    render(OutputPanel, { sessionId: SID });
+
+    threadCommentStore.requestOpen(SID, id);
+    const box = await screen.findByRole('dialog', { name: 'Edit comment' });
+    await fireEvent.input(within(box).getByRole('textbox'), { target: { value: 'Maybe' } });
+    await fireEvent.keyDown(within(box).getByRole('textbox'), { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(threadCommentStore.list(SID)[0].body).toBe('No.');
+    expect(threadCommentStore.openRequest).toBeNull();
+    // Shown: the thread scrolled to the passage.
+    expect(Element.prototype.scrollTo).toHaveBeenCalled();
+  });
+
+  it('opens a new box on the words selected, though the last one was on the same words', async () => {
+    messageStore.messagesBySession = { [SID]: [{ kind: 'text', id: 'm1', text: 'Redis here. Redis there.', uuid: 'u1' }] };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    const scroller = container.querySelector<HTMLElement>('.overflow-y-auto')!;
+    await vi.waitFor(() => passage(container, 'Redis'));
+    const openAt = () => painted.get('grove-comment-open')?.ranges.map((r) => r.startOffset) ?? [];
+
+    const first = passage(container, 'Redis');
+    window.getSelection()!.addRange(first);
+    await fireEvent.mouseUp(scroller);
+    await fireEvent.click(await screen.findByText('Comment'));
+    await screen.findByRole('dialog', { name: 'New comment' });
+    await vi.waitFor(() => expect(openAt()).toEqual([first.startOffset]));
+
+    const second = passage(container, 'Redis there.');
+    second.setEnd(second.startContainer, second.startOffset + 'Redis'.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(second);
+    await fireEvent.mouseUp(scroller);
+    await fireEvent.click(await screen.findByText('Comment'));
+    await vi.waitFor(() => expect(openAt()).toEqual([second.startOffset]));
+    expect(second.startOffset).not.toBe(first.startOffset);
+  });
+
+  it('loads an older message to show a comment made on it', async () => {
+    const made = threadCommentStore.add(SID, {
+      msgId: 'msg-of-an-earlier-run', messageUuid: 'u0', quote: { exact: 'Oldquestion?', prefix: '', suffix: '' }, at: 0, passage: 'Old question?', body: 'Yes',
+    });
+    vi.mocked(window.groveBench.findEventIndexByUuid).mockResolvedValueOnce(0);
+    const load = vi.spyOn(messageStore, 'loadOlderUntil').mockImplementation(async () => {
+      messageStore.messagesBySession = {
+        [SID]: [{ kind: 'text', id: 'm0', text: 'Old question?', uuid: 'u0' }, ...messageStore.getMessages(SID)],
+      };
+    });
+    onTestFinished(() => load.mockRestore());
+    render(OutputPanel, { sessionId: SID });
+
+    threadCommentStore.requestOpen(SID, made.id);
+
+    await screen.findByRole('dialog', { name: 'Edit comment' });
+    expect(load).toHaveBeenCalledWith(SID, 0);
+    await vi.waitFor(() => expect(paintedText('grove-comment-open')).toEqual(['Old question?']));
+  });
+
+  it('says so when a comment\'s passage is not in the thread, and opens no box', async () => {
+    const made = threadCommentStore.add(SID, {
+      msgId: null, messageUuid: 'u-gone', quote: { exact: 'Gonetext', prefix: '', suffix: '' }, at: 0, passage: 'Gone text', body: 'x',
+    });
+    render(OutputPanel, { sessionId: SID });
+
+    threadCommentStore.requestOpen(SID, made.id);
+
+    const notice = await screen.findByTestId('missing-comment');
+    expect(within(notice).getByText('Gone text')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(threadCommentStore.draft(SID)).toBeNull();
+    await fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('missing-comment')).toBeNull();
+  });
+
+  it("highlights the thread's bookmarked passages, an old one by its text", async () => {
+    bookmarkStore.list = [
+      { id: 'b1', sessionId: SID, repoPath: '/r', sessionLabel: 'x', messageUuid: 'u1', eventIndex: null,
+        selectedText: 'Which port?', quote: { exact: 'Whichport?', prefix: 'UseRedis?', suffix: '' }, createdAt: 0 },
+      { id: 'b2', sessionId: SID, repoPath: '/r', sessionLabel: 'x', messageUuid: 'u1', eventIndex: null,
+        selectedText: 'Use Redis?', createdAt: 0 },
+      // Another thread's, and one from the diff view (no message): not here.
+      { id: 'b3', sessionId: 'other', repoPath: '/r', sessionLabel: 'x', messageUuid: 'u1', eventIndex: null, selectedText: 'Use', createdAt: 0 },
+      { id: 'b4', sessionId: SID, repoPath: '/r', sessionLabel: 'x', messageUuid: null, eventIndex: null, selectedText: 'Redis', createdAt: 0 },
+    ];
+    render(OutputPanel, { sessionId: SID });
+
+    await vi.waitFor(() => expect(paintedText('grove-bookmark').sort()).toEqual(['Use Redis?', 'Which port?']));
+
+    // Taken away with the bookmark.
+    bookmarkStore.list = bookmarkStore.list.filter((b) => b.id !== 'b1');
+    await vi.waitFor(() => expect(paintedText('grove-bookmark')).toEqual(['Use Redis?']));
+  });
+
+  it('paints nothing while another thread is open', async () => {
+    bookmarkStore.list = [{ id: 'b1', sessionId: SID, repoPath: '/r', sessionLabel: 'x', messageUuid: 'u1', eventIndex: null, selectedText: 'Use Redis?', createdAt: 0 }];
+    render(OutputPanel, { sessionId: SID });
+    await vi.waitFor(() => expect(paintedText('grove-bookmark')).toEqual(['Use Redis?']));
+
+    store.activeSessionId = 'another';
+    await vi.waitFor(() => expect(painted.has('grove-bookmark')).toBe(false));
   });
 });

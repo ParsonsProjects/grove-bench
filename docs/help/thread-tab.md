@@ -100,13 +100,21 @@ Every turn starts open. To fold a finished turn to one line, click the fold butt
 
 Hover a code block or a table to reveal its copy icon. A table copies as cells: spreadsheets and documents paste a real table, and places that take plain text get the columns separated by tabs. For the Markdown source, Shift+click the copy icon, or right-click the table and choose **Copy table as Markdown**.
 
-Select text to get **Bookmark** and **To prompt**. Your bookmarks open with `Ctrl+B` or the bookmark button at the foot of the sidebar, docked on the right like the Focus panel. A bookmark keeps the links in the text you selected, listed under it: web links, addresses written as plain text, and links to files in the thread's worktree. Click one to open it as you would in the thread. A local page, or a file that opens in Grove Bench, opens in the bookmark's own thread, so a file link needs that thread to still be open. A bookmark's copy icon copies its text with its links written in as Markdown.
+Select text to get **Bookmark** and **To prompt**, and **Comment** when the text is in a message. Your bookmarks open with `Ctrl+B` or the bookmark button at the foot of the sidebar, docked on the right like the Focus panel. Bookmarked text stays highlighted in blue in the thread, so you can see what you've already saved. A bookmark keeps the links in the text you selected, listed under it: web links, addresses written as plain text, and links to files in the thread's worktree. Click one to open it as you would in the thread. A local page, or a file that opens in Grove Bench, opens in the bookmark's own thread, so a file link needs that thread to still be open. A bookmark's copy icon copies its text with its links written in as Markdown.
+
+### Commenting on Parts of a Reply
+
+When the agent asks several things in one long reply, answer each where it is. Select the text you're answering, choose **Comment**, and type your reply in the box under it. `Ctrl+Enter` or **Add comment** saves it; `Esc` or **Cancel** drops it. The text stays highlighted in amber with an underline. Click it to open the comment again, to change or delete it.
+
+Your comments are listed above the message box, under "sent with your next message". They go with the next message you send (from any tab), even if you type nothing: what you typed comes first, then each passage you commented on as a quote with your comment under it, in the order the passages come in the thread. A comment box still open when you send goes too, as typed. Click a comment in the list to go to its passage, loading older history if it has to; if the text is no longer in the thread, a notice says so and shows the text that will be quoted. **To prompt** puts them in the message box as text instead, to edit before sending, and **×** deletes one. A slash command or a `!` shell command leaves them for the next message, and so does saving a queued message you're editing.
+
+Comments are kept per thread, so they're still there after you switch threads or restart Grove Bench. A comment whose message is no longer in the thread's history is still sent, quoting the text you selected; it just has nothing to highlight.
 
 **To prompt** and **Copy to prompt** also write the selection's links in as Markdown, so the agent gets the addresses and not just the words. **Copy** puts them in as links for apps that paste formatted text, such as documents and chat apps.
 
 Right-click anything in the thread for a menu of what you can do there. It lists the most specific things first:
 
-- **Selected text**: **Copy**, **Bookmark selection**, **Copy to prompt**
+- **Selected text**: **Copy**, **Bookmark selection**, **Copy to prompt**, and **Comment on selection** for text in a message
 - **A code block, table or link**: **Copy code**, **Copy table**, **Copy table as Markdown**, **Copy link**
 - **The message itself**: **Copy message**. Your messages also get **Rewind to this message**, and document-like responses get **Read in the Focus panel**. Tool calls offer **Copy command**, **Copy path**, **Copy pattern** or **Copy input**, and **Copy output**.
 

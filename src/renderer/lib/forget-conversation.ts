@@ -13,6 +13,7 @@ import { bookmarkStore } from '../stores/bookmarks.svelte.js';
 import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
 import { reviewStore } from '../stores/review.svelte.js';
+import { threadCommentStore } from '../stores/threadComments.svelte.js';
 import { groupStore } from '../stores/groups.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
 import { todoStore } from '../stores/todo.svelte.js';
@@ -29,6 +30,7 @@ export function forgetConversation(id: string): void {
   sessionPreviewStore.invalidate(id);
   prStore.clear(id);
   reviewStore.clear(id); // also drops its localStorage entry
+  threadCommentStore.clear(id); // so does this
   groupStore.remove(id); // a group it leaves empty goes too
   goalStore.forget(id);
   todoStore.forget(id);

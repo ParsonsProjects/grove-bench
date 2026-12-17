@@ -17,6 +17,11 @@
   import { provideThreadImages } from '$lib/thread-images.svelte.js';
   import GroveWalk from './GroveWalk.svelte';
   import { bookmarkStore } from '../stores/bookmarks.svelte.js';
+  import { threadCommentStore, type ThreadComment } from '../stores/threadComments.svelte.js';
+  import ThreadCommentBox from './ThreadCommentBox.svelte';
+  import { ThreadMarks, type MarkAnchor } from '$lib/thread-marks.js';
+  import { MAX_QUOTE, quoteOf, stripSpace } from '$lib/text-anchor.js';
+  import { markdownWithLinks, type FoundLink } from '$lib/selection-links.js';
   import { arrivalScene } from '../stores/arrivalScene.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { filterVisibleMessages, foldNarration, hasAgentReply, narrationIds, threadMessages, type MessageViewMode, type ThreadRow } from '$lib/message-view.js';
@@ -560,10 +565,31 @@
    *  can re-resolve a stale index or fall back). */
   async function jumpToEventIndex(eventIndex: number): Promise<boolean> {
     await messageStore.loadOlderUntil(sessionId, eventIndex);
-    let id = await messageStore.findMessageForEvent(sessionId, eventIndex);
+    const found = await messageStore.findMessageForEvent(sessionId, eventIndex);
     // Switched away meanwhile: this chat stands still, so the target may not
     // be in it yet. A bookmark's jump waits until it's open again.
-    if (!id || !threadOpen) return false;
+    if (!found || !threadOpen) return false;
+    const id = await revealMessage(found);
+    currentMatchId = id;
+    // Stop following new output, or the next streamed chunk snaps back to the
+    // bottom before the smooth scroll has moved far enough to say so itself.
+    shouldAutoScroll = false;
+    jumpScrolling = true;
+    requestAnimationFrame(() => {
+      const el = scrollContainer?.querySelector(`[data-msg-id="${id}"]`);
+      // A folded note: unfold it, or there is nothing to scroll to.
+      const fold = el?.closest<HTMLDetailsElement>('details[data-notes]');
+      if (fold) fold.open = true;
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    return true;
+  }
+
+  /** Draw a message of the thread, whatever the view leaves out of it (rows
+   *  older than the ones drawn, a folded turn, a view that hides it).
+   *  Returns the id of the row the message shows in. */
+  async function revealMessage(target: string): Promise<string> {
+    let id = target;
     // The target must be drawn to scroll to it, even mid-way through a load.
     drawAll();
 
@@ -590,19 +616,7 @@
       revealInTurn(id);
       await tick();
     }
-    currentMatchId = id;
-    // Stop following new output, or the next streamed chunk snaps back to the
-    // bottom before the smooth scroll has moved far enough to say so itself.
-    shouldAutoScroll = false;
-    jumpScrolling = true;
-    requestAnimationFrame(() => {
-      const el = scrollContainer?.querySelector(`[data-msg-id="${id}"]`);
-      // A folded note: unfold it, or there is nothing to scroll to.
-      const fold = el?.closest<HTMLDetailsElement>('details[data-notes]');
-      if (fold) fold.open = true;
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
-    return true;
+    return id;
   }
 
   // ─── Bookmark jump (cross-session, driven by messageStore.pendingJumpBySession) ───
@@ -702,6 +716,191 @@
   // Text-selection actions (Bookmark / To prompt) are handled by the reusable
   // SelectionMenu component, mounted below with this pane's scroll container.
 
+  // ─── Marks: bookmarked passages and comments, highlighted ───
+  // ThreadMarks finds each passage in the row of its message whenever the
+  // rows change, and paints it (lib/thread-marks.ts). Comments wait in
+  // threadCommentStore and go with the next message (PromptEditor).
+  let comments = $derived(threadCommentStore.list(sessionId));
+  let threadBookmarks = $derived(bookmarkStore.list.filter((b) => b.sessionId === sessionId && b.messageUuid));
+
+  /** The comment box open in the thread. Kept in threadCommentStore, so a
+   *  message sent meanwhile takes what's typed in it. */
+  let composer = $derived(threadCommentStore.draft(sessionId));
+  /** Counts the boxes opened, so each opens afresh (focused, placed). */
+  let composerOpened = $state(0);
+  /** The open box's passage as the marks know it: its comment's, or one of
+   *  its own for a new comment. ThreadMarks keeps a passage's range by its
+   *  key, so a new box mustn't take the last one's. */
+  let composerKey = $derived(composer ? (composer.id === null ? `new:${composerOpened}` : `c:${composer.id}`) : null);
+  let marks = $state.raw<ThreadMarks | null>(null);
+  /** Counts the marks' looks, so the comment box is placed again after each. */
+  let marksLayout = $state(0);
+  /** A comment the bar's Show couldn't find in the thread, while it waits. */
+  let missingCommentId = $state<string | null>(null);
+  let missingComment = $derived(comments.find((c) => c.id === missingCommentId) ?? null);
+
+  /** The rows a passage may be in: the one it was made on, this run, then
+   *  every message with its uuid (one answer can be several rows, and ids
+   *  are new after a restart). */
+  let rowsOf = $derived.by(() => {
+    const ids = new Set<string>();
+    const byUuid = new Map<string, string[]>();
+    for (const m of thread) {
+      ids.add(m.id);
+      const uuid = 'uuid' in m ? m.uuid : undefined;
+      if (uuid) byUuid.set(uuid, [...(byUuid.get(uuid) ?? []), m.id]);
+    }
+    return (msgId: string | null, uuid: string | null): string[] => [
+      ...(msgId && ids.has(msgId) ? [msgId] : []),
+      ...(uuid ? (byUuid.get(uuid) ?? []).filter((id) => id !== msgId) : []),
+    ];
+  });
+
+  let anchors = $derived.by(() => {
+    const list: MarkAnchor[] = [];
+    for (const b of threadBookmarks) {
+      // One saved before quotes were is found by its text alone.
+      const quote = b.quote ?? { exact: stripSpace(b.selectedText).slice(0, MAX_QUOTE), prefix: '', suffix: '' };
+      if (quote.exact) list.push({ key: `b:${b.id}`, kind: 'bookmark', rows: rowsOf(null, b.messageUuid), quote });
+    }
+    for (const c of comments) {
+      const open = composer?.id === c.id;
+      list.push({ key: `c:${c.id}`, kind: open ? 'comment-open' : 'comment', rows: rowsOf(c.msgId, c.messageUuid), quote: c.quote });
+    }
+    if (composer && composer.id === null && composerKey) {
+      list.push({ key: composerKey, kind: 'comment-open', rows: rowsOf(composer.msgId, composer.messageUuid), quote: composer.quote });
+    }
+    return list;
+  });
+
+  // Only the pane on screen keeps marks; hidden, it paints none.
+  $effect(() => {
+    const el = scrollContainer;
+    if (!el || !paneShown) return;
+    const tracker = new ThreadMarks(sessionId, el, () => { marksLayout++; });
+    marks = tracker;
+    return () => {
+      tracker.destroy();
+      marks = null;
+    };
+  });
+  $effect(() => {
+    marks?.setAnchors(anchors);
+  });
+
+  /** The passage the open comment box is about, once it's found. */
+  let composerRange = $derived.by(() => {
+    void marksLayout;
+    return composerKey && marks ? marks.rangeOf(composerKey) : undefined;
+  });
+
+  /** Comment on a passage selected in the thread (SelectionMenu, the
+   *  right-click menu). */
+  function startComment(selection: { text: string; msgId: string; links: FoundLink[]; range: Range }) {
+    const row = scrollContainer?.querySelector(`[data-msg-id="${selection.msgId}"]`);
+    const found = row ? quoteOf(row, selection.range) : null;
+    if (!found) return;
+    const msg = thread.find((m) => m.id === selection.msgId);
+    composerOpened++;
+    threadCommentStore.openDraft(sessionId, {
+      id: null,
+      msgId: selection.msgId,
+      messageUuid: (msg && 'uuid' in msg && msg.uuid) || null,
+      quote: found.quote,
+      at: found.at,
+      passage: markdownWithLinks(selection.text, selection.links),
+      body: '',
+    });
+    window.getSelection()?.removeAllRanges();
+  }
+
+  function deleteComposer() {
+    const id = composer?.id;
+    threadCommentStore.closeDraft(sessionId);
+    if (id) threadCommentStore.remove(sessionId, id);
+  }
+
+  function openComment(id: string) {
+    const c = comments.find((x) => x.id === id);
+    if (!c || composer?.id === id) return;
+    composerOpened++;
+    threadCommentStore.openDraft(sessionId, {
+      id: c.id,
+      msgId: c.msgId,
+      messageUuid: c.messageUuid,
+      quote: $state.snapshot(c.quote),
+      at: c.at,
+      passage: c.passage,
+      body: c.body,
+    });
+  }
+
+  /** A click on a comment's passage opens its box. Not a click that ends a
+   *  selection, or one on a link or control. */
+  function openCommentAt(e: MouseEvent) {
+    if (e.button !== 0 || !marks) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    if (e.target instanceof Element && e.target.closest('a, button, input, textarea, summary, [data-comment-box]')) return;
+    // A new comment's box is open already; the others' keys are `c:` and the id.
+    const key = marks.markAt(e.clientX, e.clientY, ['comment', 'comment-open']);
+    if (key?.startsWith('c:')) openComment(key.slice(2));
+  }
+
+  // The comments bar's Show: bring the passage into view and open its box.
+  $effect(() => {
+    const req = threadCommentStore.openRequest;
+    if (!req || req.sessionId !== sessionId || !paneShown || !marks) return;
+    untrack(() => {
+      threadCommentStore.clearOpenRequest();
+      void showComment(req.id);
+    });
+  });
+
+  async function showComment(id: string) {
+    const c = comments.find((x) => x.id === id);
+    if (!c) return;
+    const key = `c:${id}`;
+    marks?.resolve();
+    const range = marks?.rangeOf(key) ?? await drawComment(c, key);
+    const el = scrollContainer;
+    if (!range || !el) {
+      // Say so, rather than do nothing. Not if the thread was left meanwhile.
+      if (paneShown && marks) missingCommentId = id;
+      return;
+    }
+    missingCommentId = null;
+    openComment(id);
+    // A folded note: unfold it, or there is nothing to scroll to.
+    const fold = (range.startContainer.parentElement ?? null)?.closest<HTMLDetailsElement>('details:not([open])');
+    if (fold) {
+      fold.open = true;
+      await tick();
+    }
+    shouldAutoScroll = false;
+    jumpScrolling = true;
+    const top = range.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    el.scrollTo({ top: el.scrollTop + top - el.clientHeight / 3, behavior: 'smooth' });
+  }
+
+  /** Draw the message a comment is on, as a jump to a bookmark does, and
+   *  look for its passage again. One older than the history loaded is
+   *  loaded first, found by its uuid. */
+  async function drawComment(c: ThreadComment, key: string): Promise<Range | undefined> {
+    if (rowsOf(c.msgId, c.messageUuid).length === 0 && c.messageUuid) {
+      const index = await window.groveBench.findEventIndexByUuid(sessionId, c.messageUuid);
+      if (index == null) return undefined;
+      await messageStore.loadOlderUntil(sessionId, index);
+      await tick();
+    }
+    const row = rowsOf(c.msgId, c.messageUuid)[0];
+    if (!row) return undefined;
+    await revealMessage(row);
+    await tick();
+    marks?.resolve();
+    return marks?.rangeOf(key);
+  }
+
   function closeSearch() {
     searchOpen = false;
     currentMatchId = null;
@@ -720,6 +919,7 @@
     }
     if (e.key === 'Escape') {
       fallbackBookmark = null;
+      missingCommentId = null;
       clearHighlightOnInteraction = false;
       currentMatchId = null;
     }
@@ -874,6 +1074,7 @@
   onloadcapture={followImageLoad}
   onerrorcapture={followImageLoad}
   onmousedown={readerMoved}
+  onclick={openCommentAt}
   onwheel={readerMoved}
   onkeydown={endJumpScroll}
   ontouchstart={endJumpScroll}
@@ -1110,6 +1311,22 @@
   {/snippet}
 
   <div class="h-1"></div>
+
+  {#if composer && scrollContainer}
+    <!-- Keyed, so another comment's box starts afresh. -->
+    {#key composerOpened}
+      <ThreadCommentBox
+        container={scrollContainer}
+        range={composerRange}
+        layout={marksLayout}
+        bind:body={composer.body}
+        isNew={composer.id === null}
+        onsave={() => threadCommentStore.saveDraft(sessionId)}
+        oncancel={() => threadCommentStore.closeDraft(sessionId)}
+        ondelete={composer.id === null ? undefined : deleteComposer}
+      />
+    {/key}
+  {/if}
 </div>
 
 {#if !shouldAutoScroll}
@@ -1125,6 +1342,23 @@
 {/if}
 
 <!-- Bookmark text fallback: shown when a jump can't locate the source message -->
+{#if missingComment}
+  <div class="absolute top-2 left-3 right-16 z-30 bg-popover border border-border shadow-xl" data-testid="missing-comment">
+    <Notice tone="warning" title="Commented text not found in the thread">
+      {#snippet actions()}
+        <Button
+          variant="quiet"
+          size="icon-2xs"
+          onclick={() => missingCommentId = null}
+          title="Dismiss"
+          aria-label="Dismiss"
+        ><XIcon /></Button>
+      {/snippet}
+      <p class="mb-1">It still goes with your next message, quoting:</p>
+      <pre class="whitespace-pre-wrap break-words max-h-40 overflow-y-auto">{missingComment.passage}</pre>
+    </Notice>
+  </div>
+{/if}
 {#if fallbackBookmark}
   <div class="absolute top-2 left-3 right-16 z-30 bg-popover border border-border shadow-xl">
     <Notice tone="warning" title="Bookmarked text — source no longer in history">
@@ -1144,8 +1378,8 @@
 {/if}
 </div>
 
-<SelectionMenu {sessionId} container={scrollContainer} />
-<ActivityContextMenu {sessionId} container={scrollContainer} />
+<SelectionMenu {sessionId} container={scrollContainer} oncomment={startComment} />
+<ActivityContextMenu {sessionId} container={scrollContainer} oncomment={startComment} />
 <LazyImageLightbox images={threadImages} />
 
 <style>

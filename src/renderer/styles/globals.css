@@ -105,6 +105,13 @@
   --highlight: oklch(85.2% 0.199 91.936 / 0.8);
   --highlight-foreground: oklch(14.5% 0 0);
 
+  /* Passages marked in the thread (lib/thread-marks.ts): bookmarked ones
+     in sky, ones with a comment waiting to be sent in sun. Built from
+     --link and --status-attention, so light follows by itself. */
+  --mark-bookmark: color-mix(in oklab, var(--link) 22%, transparent);
+  --mark-comment: color-mix(in oklab, var(--status-attention) 22%, transparent);
+  --mark-comment-open: color-mix(in oklab, var(--status-attention) 40%, transparent);
+
   /* Rendered markdown and tool output (MarkdownBlock, BashBlock) */
   --code-inline: #2b2825;              /* NIGHT.muted */
   --code-block: #201e1b;               /* NIGHT.card */
@@ -426,6 +433,19 @@
 .thread-column-inset {
   --thread-column: 50rem;
   padding-inline: max(0px, calc((100% - var(--thread-column)) / 2 - 1rem));
+}
+
+/* Marked passages: painted over the text, which stays as rendered. */
+::highlight(grove-bookmark) {
+  background-color: var(--mark-bookmark);
+}
+::highlight(grove-comment) {
+  background-color: var(--mark-comment);
+  text-decoration: underline 2px var(--status-attention);
+}
+::highlight(grove-comment-open) {
+  background-color: var(--mark-comment-open);
+  text-decoration: underline 2px var(--status-attention);
 }
 
 /* Pixel-textured empty state background */

@@ -26,8 +26,10 @@ export function selectionIn(container: Element): PaneSelection | null {
 
 /** What sits under the pointer when the Activity context menu opens. */
 export interface ActivityMenuTarget {
-  /** `links`: the links in it, which `text` leaves out (selection-links). */
-  selection?: { text: string; msgId: string | null; links: FoundLink[] };
+  /** `links`: the links in it, which `text` leaves out (selection-links).
+   *  `range`: a copy of the selection's range, which bookmarks and
+   *  comments find the passage by (text-anchor.ts). */
+  selection?: { text: string; msgId: string | null; links: FoundLink[]; range: Range };
   /** Source of the code block under the pointer. */
   code?: string;
   /** Table under the pointer: its Markdown source, tab-separated text and
@@ -49,7 +51,7 @@ export function readActivityTarget(
 ): ActivityMenuTarget {
   const target: ActivityMenuTarget = {};
   const sel = selectionIn(container);
-  if (sel) target.selection = { text: sel.text, msgId: sel.msgId, links: selectionLinks(sel.range) };
+  if (sel) target.selection = { text: sel.text, msgId: sel.msgId, links: selectionLinks(sel.range), range: sel.range.cloneRange() };
 
   const codeBtn = el.closest('.code-block-wrapper')?.querySelector(':scope > .code-copy-btn');
   const code = isRenderedCopyButton(codeBtn) ? renderedCode(codeBtn) : null;
@@ -73,7 +75,8 @@ export function readActivityTarget(
 export type ActivityMenuAction =
   | { kind: 'copy'; text: string }
   | { kind: 'copy-rich'; text: string; html: string }
-  | { kind: 'bookmark'; text: string; msgId: string | null; links: FoundLink[] }
+  | { kind: 'bookmark'; text: string; msgId: string | null; links: FoundLink[]; range: Range }
+  | { kind: 'comment'; text: string; msgId: string; links: FoundLink[]; range: Range }
   | { kind: 'to-prompt'; text: string }
   | { kind: 'rewind'; uuid: string }
   | { kind: 'focus'; content: string };
@@ -141,7 +144,7 @@ function messageEntries(msg: ChatMessage): Entry[] {
 export function activityMenuEntries(target: ActivityMenuTarget): ActivityMenuEntry[] {
   const groups: Entry[][] = [];
   if (target.selection) {
-    const { text, msgId, links } = target.selection;
+    const { text, msgId, links, range } = target.selection;
     // The text leaves its links out: Copy puts them in the HTML beside it
     // (as Ctrl+C does), and the prompt gets them written in as Markdown.
     const copySelection: Entry = links.some((l) => l.kind === 'web')
@@ -149,8 +152,10 @@ export function activityMenuEntries(target: ActivityMenuTarget): ActivityMenuEnt
       : copy('Copy', text);
     groups.push([
       copySelection,
-      { label: 'Bookmark selection', action: { kind: 'bookmark', text, msgId, links } },
+      { label: 'Bookmark selection', action: { kind: 'bookmark', text, msgId, links, range } },
       { label: 'Copy to prompt', action: { kind: 'to-prompt', text: markdownWithLinks(text, links) } },
+      // A comment is made on a message of the thread.
+      ...(msgId ? [{ label: 'Comment on selection', action: { kind: 'comment', text, msgId, links, range } } satisfies Entry] : []),
     ]);
   }
   const element: Entry[] = [];

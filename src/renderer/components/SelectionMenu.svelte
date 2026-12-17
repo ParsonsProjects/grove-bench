@@ -9,33 +9,42 @@
   // A floating "Bookmark / To prompt" menu shown when the user selects text
   // inside `container`. Works for any scroll container — the activity thread
   // (where selections can anchor to a message via [data-msg-id]) and the diff
-  // view (where they become text-only bookmarks).
+  // view (where they become text-only bookmarks). With `oncomment` (the
+  // thread), a selection in a message also offers Comment.
   let {
     sessionId,
     container,
-  }: { sessionId: string; container: HTMLElement | null | undefined } = $props();
+    oncomment,
+  }: {
+    sessionId: string;
+    container: HTMLElement | null | undefined;
+    oncomment?: (selection: { text: string; msgId: string; links: FoundLink[]; range: Range }) => void;
+  } = $props();
 
   // selAnchor is the raw selection rect; selMenuPos is the clamped on-screen
   // position computed once the menu has rendered (so it never floats off-screen).
   let selAnchor = $state<{ left: number; top: number; bottom: number } | null>(null);
   let selMenuPos = $state<{ left: number; top: number }>({ left: 0, top: 0 });
   let selMenuEl = $state<HTMLDivElement>();
-  let pendingSelection: { text: string; msgId: string | null; links: FoundLink[] } | null = null;
+  let pendingSelection = $state.raw<{ text: string; msgId: string | null; links: FoundLink[]; range: Range } | null>(null);
 
   function clear() {
     selAnchor = null;
     pendingSelection = null;
   }
 
-  function handleSelectionUp() {
+  function handleSelectionUp(e: MouseEvent) {
     if (store.activeSessionId !== sessionId) return;
+    // Text picked in a box in the thread (a comment being written).
+    if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]')) return;
     // Anchored to the message the selection starts in, when there is one
     // (handles multi-message spans). The diff view has no [data-msg-id] → text-only.
     const sel = container ? selectionIn(container) : null;
     if (!sel) { clear(); return; }
     // Read now, while the nodes are the ones selected (a reply still
     // streaming redraws them): the text leaves the links out.
-    pendingSelection = { text: sel.text, msgId: sel.msgId, links: selectionLinks(sel.range) };
+    // A copy of the range: the selection's own changes with it.
+    pendingSelection = { text: sel.text, msgId: sel.msgId, links: selectionLinks(sel.range), range: sel.range.cloneRange() };
     const rect = sel.range.getBoundingClientRect();
     selAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom };
     // Rough initial position; the clamp effect refines it once measured.
@@ -66,7 +75,7 @@
     if (!el) return;
     // Only a left-button release: a right-click opens the context menu, which
     // has the same actions, so this popup stays out of its way.
-    const onUp = (e: MouseEvent) => { if (e.button === 0) handleSelectionUp(); };
+    const onUp = (e: MouseEvent) => { if (e.button === 0) handleSelectionUp(e); };
     const onScroll = () => { if (selAnchor) clear(); };
     el.addEventListener('mouseup', onUp);
     el.addEventListener('scroll', onScroll, { passive: true });
@@ -98,8 +107,16 @@
 
   async function addBookmark() {
     if (!pendingSelection) return;
-    const { text, msgId, links } = pendingSelection;
-    await bookmarkSelection(sessionId, text, msgId, links);
+    const { text, msgId, links, range } = pendingSelection;
+    await bookmarkSelection(sessionId, text, msgId, links, range);
+    clear();
+    window.getSelection()?.removeAllRanges();
+  }
+
+  function comment() {
+    const sel = pendingSelection;
+    if (!sel?.msgId || !oncomment) return;
+    oncomment({ text: sel.text, msgId: sel.msgId, links: sel.links, range: sel.range });
     clear();
     window.getSelection()?.removeAllRanges();
   }
@@ -143,5 +160,15 @@
       <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg>
       To prompt
     </button>
+    {#if oncomment && pendingSelection?.msgId}
+      <button
+        onclick={comment}
+        class={menuItem()}
+        title="Comment on this passage. Comments go with your next message, each under the passage it is about."
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        Comment
+      </button>
+    {/if}
   </div>
 {/if}

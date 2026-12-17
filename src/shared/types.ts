@@ -2786,8 +2786,22 @@ export interface Bookmark {
   /** Links in the selection, which selectedText (plain text) leaves out.
    *  Missing on bookmarks saved before links were kept. */
   links?: BookmarkLink[];
+  /** Where the passage sits in its message, to highlight it in the thread
+   *  (text-anchor.ts). Missing on bookmarks saved before highlights were,
+   *  which are found by selectedText. */
+  quote?: TextQuote;
   note?: string;              // optional user note
   createdAt: number;
+}
+
+/** A passage of a message, found again by its text: the passage and a little
+ *  of the text either side of it, to tell one copy of it from another (the
+ *  W3C Web Annotation TextQuoteSelector). Whitespace is left out of all
+ *  three, so the rendered text and the selection agree however lines break. */
+export interface TextQuote {
+  exact: string;
+  prefix: string;
+  suffix: string;
 }
 
 /** A link in a bookmarked selection. */
