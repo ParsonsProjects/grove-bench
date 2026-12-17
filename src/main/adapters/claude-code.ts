@@ -1693,16 +1693,50 @@ export async function verifyAnthropicKey(
  * "Reached maximum number of turns (1)". No plan mode either, as its reminder
  * tells the model to explore the code before answering; 'dontAsk' still
  * denies anything that isn't pre-approved.
+ *
+ * User settings only: project and local settings would load the project's
+ * CLAUDE.md (and the files it imports) into every request, and run its
+ * hooks. The token log showed that text as most of a request's input, Grove's
+ * prompt being a few hundred tokens of several thousand. User settings stay,
+ * as they can hold what the CLI needs to reach the API (env, apiKeyHelper).
  */
 export const TEXT_GENERATION_OPTIONS: Pick<
   import('@anthropic-ai/claude-agent-sdk').Options,
-  'tools' | 'strictMcpConfig' | 'permissionMode' | 'maxTurns'
+  'tools' | 'strictMcpConfig' | 'permissionMode' | 'maxTurns' | 'settingSources'
 > = {
   tools: [],
   strictMcpConfig: true,
   permissionMode: 'dontAsk',
   maxTurns: 1,
+  settingSources: ['user'],
 };
+
+/** Set for text requests: Claude Code's own auto memory (its MEMORY.md for
+ *  the project) loads into the context otherwise. */
+export const TEXT_GENERATION_ENV = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } as const;
+
+/**
+ * Thinking and effort for a one-turn text request (a commit message, a
+ * branch name, a thread goal): answers of a few words, which thinking only
+ * makes slower and dearer. Claude Code thinks unless told not to, and the
+ * token log showed about 1,200 output tokens for a 2 to 5 word branch name.
+ *
+ * A model with effort levels gets the lowest, and keeps its thinking: with
+ * thinking off, Opus 4.8 and Opus 5 can write their reasoning into the reply
+ * instead, and Opus 5.5, Sonnet 5.5 and Fable can't turn it off. A model
+ * with no effort parameter (Haiku 4.5) has thinking turned off. A model the
+ * SDK hasn't described gets neither, as in conversations (claudeModelCaps);
+ * with no model, Claude Code downgrades the effort for its default model.
+ */
+export function textReasoningOptions(
+  model: string | null | undefined,
+  learned?: LearnedModel,
+): Pick<import('@anthropic-ai/claude-agent-sdk').Options, 'thinking' | 'effort'> {
+  const caps = claudeModelCaps(model, learned);
+  const effort = caps.effortLevels[0];
+  if (effort) return { effort };
+  return model && learned && caps.thinkingOff ? { thinking: { type: 'disabled' } } : {};
+}
 
 /**
  * The reply text of a one-turn text query (generateText). The CLI reports an
@@ -2934,19 +2968,20 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   /** Query options for a one-turn text request (generateText, prepareText). */
   private textQueryOptions(systemPrompt: string, options: PrepareTextOptions | undefined, abortController: AbortController): import('@anthropic-ai/claude-agent-sdk').Options {
-    const keyEnv = this.savedKeyEnv();
-    // `env` replaces the inherited environment rather than merging, so the
-    // default account passes it only when there is a saved key to add.
-    const env = this.account
-      ? { ...this.agentEnv(process.env), ...keyEnv }
-      : Object.keys(keyEnv).length > 0 ? { ...process.env, ...keyEnv } : undefined;
+    // `env` replaces the inherited environment rather than merging.
+    const env = {
+      ...(this.account ? this.agentEnv(process.env) : process.env),
+      ...this.savedKeyEnv(),
+      ...TEXT_GENERATION_ENV,
+    };
     return {
       cwd: options?.cwd ?? process.cwd(),
       abortController,
       systemPrompt,
       ...TEXT_GENERATION_OPTIONS,
+      ...textReasoningOptions(options?.model, this.learnedFor(options?.model)),
       ...(options?.model ? { model: options.model } : {}),
-      ...(env ? { env } : {}),
+      env,
       spawnClaudeCodeProcess: (o: SpawnOptions) => spawnClaudeCodeProcess(o),
     };
   }
