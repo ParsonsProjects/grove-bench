@@ -61,6 +61,53 @@ describe('followUpToolHandlers', () => {
     expect(textOf(res)).toContain('already listed: a1b2c3');
   });
 
+  it('says when one with that title was already done, and on which branch, so a branch without the work tells the user instead', async () => {
+    const done = followUp({ doneAt: NOW - 3 * HOUR, doneBranch: 'claude/fix' });
+    const res = await followUpToolHandlers(fakeOps({ add: vi.fn(async () => ({ followUp: done, existing: true })) }), () => NOW)
+      .add({ title: 'Add tests' });
+    expect(textOf(res)).toBe('Follow-up a1b2c3 has that title and was done 3 hours ago on branch claude/fix. Nothing was added. '
+      + 'Its work may not be merged into your branch yet, which would leave the problem in your code: tell the user it was done there instead of adding it again. '
+      + 'If that work is already in your branch and the problem is still there, add a follow-up whose title says what is still wrong, and name a1b2c3 in its details.');
+    expect(res.isError).toBeUndefined();
+  });
+
+  it('leaves out the branch of one done without one, and names the project of one in another', async () => {
+    const done = followUp({ repoPath: '/work/api', doneAt: NOW - HOUR });
+    const res = await followUpToolHandlers(fakeOps({ add: vi.fn(async () => ({ followUp: done, existing: true })) }), () => NOW)
+      .add({ title: 'Add tests', project: 'api' });
+    expect(textOf(res)).toContain('was done 1 hour ago in project api. Nothing was added.');
+    expect(textOf(res)).toContain('tell the user it was done instead of adding it again');
+  });
+
+  it('says when one with that title was done on its own branch, so the problem is still there', async () => {
+    const done = followUp({ doneAt: NOW - HOUR, doneBranch: 'claude/fix' });
+    const res = await followUpToolHandlers(fakeOps({ add: vi.fn(async () => ({ followUp: done, existing: true, sameBranch: true })) }), () => NOW)
+      .add({ title: 'Add tests' });
+    expect(textOf(res)).toBe('Follow-up a1b2c3 has that title and was done 1 hour ago on this branch (claude/fix). Nothing was added. '
+      + 'If the problem is still there, add a follow-up whose title says what is still wrong, and name a1b2c3 in its details.');
+  });
+
+  it('says a closed one on another branch may have been fixed only there', async () => {
+    const closed = followUp({ closedAt: NOW - HOUR, closeReason: 'Already fixed', closedBranch: 'claude/a' });
+    const handlers = followUpToolHandlers(fakeOps({ add: vi.fn(async () => ({ followUp: closed, existing: true })) }), () => NOW);
+    expect(textOf(await handlers.add({ title: 'Add tests' }))).toBe(
+      'Follow-up a1b2c3 has that title and was closed without being done 1 hour ago on branch claude/a (Already fixed). Nothing was added. '
+      + 'If it was closed because it was fixed on that branch, the fix may not be merged into yours yet: tell the user. '
+      + "Don't add it again; if the user wants it back, they can reopen it in Grove Bench's Follow-ups drawer.");
+    const own = followUpToolHandlers(fakeOps({ add: vi.fn(async () => ({ followUp: closed, existing: true, sameBranch: true })) }), () => NOW);
+    const text = textOf(await own.add({ title: 'Add tests' }));
+    expect(text).toContain('on this branch (claude/a) (Already fixed). Nothing was added.');
+    expect(text).not.toContain('may not be merged');
+  });
+
+  it('says when one with that title was closed, with why, and that the user can reopen it', async () => {
+    const closed = followUp({ closedAt: NOW - 2 * HOUR, closeReason: 'Not needed' });
+    const res = await followUpToolHandlers(fakeOps({ add: vi.fn(async () => ({ followUp: closed, existing: true })) }), () => NOW)
+      .add({ title: 'Add tests' });
+    expect(textOf(res)).toBe('Follow-up a1b2c3 has that title and was closed without being done 2 hours ago (Not needed). Nothing was added. '
+      + "Don't add it again; if the user wants it back, they can reopen it in Grove Bench's Follow-ups drawer.");
+  });
+
   it('adds one without details, as an empty string', async () => {
     const ops = fakeOps();
     await followUpToolHandlers(ops).add({ title: 'Add tests' });
@@ -70,7 +117,7 @@ describe('followUpToolHandlers', () => {
   it('lists each with its id, age, origin and details', async () => {
     const ops = fakeOps({ list: vi.fn(async () => [
       followUp({ fromLabel: 'Fix login', fromBranch: 'claude/login', startedSessionIds: ['s2'] }),
-      followUp({ id: 'ffffff', title: 'Old', details: '', priority: 'low', createdAt: NOW - 3 * 24 * HOUR, doneAt: NOW - HOUR, doneNote: 'Removed it' }),
+      followUp({ id: 'ffffff', title: 'Old', details: '', priority: 'low', createdAt: NOW - 3 * 24 * HOUR, doneAt: NOW - HOUR, doneNote: 'Removed it', doneBranch: 'claude/old' }),
     ]) });
     const res = await followUpToolHandlers(ops, () => NOW).list({ includeDone: true });
     expect(ops.list).toHaveBeenCalledWith({ includeDone: true });
@@ -83,7 +130,7 @@ describe('followUpToolHandlers', () => {
       '',
       '## ffffff: Old',
       'Low priority. Added 3 days ago.',
-      'Done 1 hour ago: Removed it',
+      'Done 1 hour ago on branch claude/old: Removed it',
     ].join('\n'));
   });
 
@@ -120,7 +167,7 @@ describe('followUpToolHandlers', () => {
   it("lists another project's, naming each one's project, and a closed one with why", async () => {
     const ops = fakeOps({ list: vi.fn(async () => [
       followUp({ repoPath: 'C:\\Code\\api', fromLabel: 'Fix login', fromBranch: 'claude/login', fromRepoPath: 'C:\\Code\\web' }),
-      followUp({ id: 'ffffff', repoPath: 'C:\\Code\\api', title: 'Old', details: '', closedAt: NOW - HOUR, closeReason: 'Not needed' }),
+      followUp({ id: 'ffffff', repoPath: 'C:\\Code\\api', title: 'Old', details: '', closedAt: NOW - HOUR, closeReason: 'Not needed', closedBranch: 'claude/old' }),
     ]) });
     const res = await followUpToolHandlers(ops, () => NOW).list({ project: ' api ', includeDone: true });
     expect(ops.list).toHaveBeenCalledWith({ includeDone: true, project: 'api' });
@@ -132,7 +179,7 @@ describe('followUpToolHandlers', () => {
       '',
       '## ffffff: Old',
       'Normal priority. Project api. Added 2 hours ago.',
-      'Closed without being done 1 hour ago: Not needed',
+      'Closed without being done 1 hour ago on branch claude/old: Not needed',
     ].join('\n'));
   });
 

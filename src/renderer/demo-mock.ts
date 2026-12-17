@@ -64,11 +64,12 @@ const demoFollowUps: FollowUp[] = [
   },
   {
     id: '51ee02', repoPath: REPO_B, title: 'Drop the unused retry helper', details: '',
-    createdAt: now - 2 * 24 * 60 * min, doneAt: now - 26 * 60 * min, doneBySessionId: 's-perf', doneNote: 'Removed retryWithJitter and its test.',
+    createdAt: now - 2 * 24 * 60 * min, doneAt: now - 20 * 60 * min, doneBySessionId: 's-e2e', doneNote: 'Removed retryWithJitter and its test.',
+    doneBranch: 'claude/flaky-e2e-retries',
   },
   {
     id: '9a04bd', repoPath: REPO_B, title: 'Cache the JWKS response between refreshes', details: '',
-    createdAt: now - 3 * 24 * 60 * min, closedAt: now - 30 * 60 * min, closedBySessionId: 's-oauth',
+    createdAt: now - 3 * 24 * 60 * min, closedAt: now - 30 * 60 * min, closedBySessionId: 's-oauth', closedBranch: 'claude/fix-oauth-refresh',
     closeReason: 'The key rotation fix fetches the keys once per process, so there is nothing left to cache.',
   },
 ];
@@ -628,12 +629,14 @@ const api: Record<string, unknown> = {
     delete f.closedAt;
     delete f.closedBySessionId;
     delete f.closeReason;
+    delete f.closedBranch;
     if (done) {
       f.doneAt = Date.now();
     } else {
       delete f.doneAt;
       delete f.doneBySessionId;
       delete f.doneNote;
+      delete f.doneBranch;
     }
     changeFollowUp(f);
   },

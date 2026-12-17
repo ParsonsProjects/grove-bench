@@ -165,8 +165,9 @@ export interface MemoryOperations {
  *  and close any project's. Failures throw with a message for the agent. */
 export interface FollowUpOperations {
   /** `raised`: an open one with that title was there, and asking with a
-   *  higher priority raised its priority. */
-  add(input: { title: string; details: string; priority?: FollowUpPriority; project?: string }): Promise<{ followUp: FollowUp; existing: boolean; raised?: boolean }>;
+   *  higher priority raised its priority. `sameBranch`: a done or closed one
+   *  with that title was there, finished on the thread's own branch. */
+  add(input: { title: string; details: string; priority?: FollowUpPriority; project?: string }): Promise<{ followUp: FollowUp; existing: boolean; raised?: boolean; sameBranch?: boolean }>;
   /** The thread's project's, or `project`'s ("all": every project's). Open
    *  ones, highest priority first and oldest first inside each; with
    *  `includeDone`, done and closed ones after them. */

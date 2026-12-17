@@ -80,6 +80,9 @@ export interface FollowUp {
   doneBySessionId?: string;
   /** What the agent said it did. */
   doneNote?: string;
+  /** The branch that agent's thread had in this project: the work is
+   *  there, and may not be merged into other threads' branches yet. */
+  doneBranch?: string;
   /** Set once it is closed without being done: it isn't needed any more, or
    *  won't be done. By an agent (followup_close) or by you. */
   closedAt?: number;
@@ -87,6 +90,9 @@ export interface FollowUp {
   closedBySessionId?: string;
   /** Why, as the agent that closed it said. */
   closeReason?: string;
+  /** The branch that agent's thread had in this project: one closed as
+   *  already fixed may be fixed only there. */
+  closedBranch?: string;
 }
 
 /** Still to do: neither done nor closed. */
@@ -97,6 +103,12 @@ export function isFollowUpOpen(f: Pick<FollowUp, 'doneAt' | 'closedAt'>): boolea
 /** When it was done or closed, or undefined while it is open. */
 export function followUpEndedAt(f: Pick<FollowUp, 'doneAt' | 'closedAt'>): number | undefined {
   return f.doneAt ?? f.closedAt;
+}
+
+/** The branch it was done or closed on, when an agent did it: undefined
+ *  while it is open, and for one you marked or saved before branches were. */
+export function followUpEndedBranch(f: Pick<FollowUp, 'doneAt' | 'closedAt' | 'doneBranch' | 'closedBranch'>): string | undefined {
+  return (f.doneAt !== undefined ? f.doneBranch : f.closedAt !== undefined ? f.closedBranch : undefined) || undefined;
 }
 
 /** The word an agent gives followup_list for every project's follow-ups. */
