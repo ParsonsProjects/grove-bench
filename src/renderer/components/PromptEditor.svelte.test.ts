@@ -591,6 +591,48 @@ describe('PromptEditor: comments on the thread', () => {
     expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({ outgoing: '> Use Redis?\n\nNo.\n\n> Which port?\n\n8080' }));
   });
 
+  it('sends what is typed in a comment box still open in the thread', async () => {
+    const submit = vi.spyOn(messageStore, 'submitMessage');
+    onTestFinished(() => submit.mockRestore());
+    threadCommentStore.openDraft(SID, { id: null, msgId: 'm1', messageUuid: 'u1', quote, at: 5, passage: 'Redis', body: 'Not yet' });
+    render(PromptEditor, { sessionId: SID });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({
+      outgoing: '> Use Redis?\n\nNo.\n\n> Redis\n\nNot yet\n\n> Which port?\n\n8080',
+    }));
+    expect(threadCommentStore.draft(SID)).toBeNull();
+    expect(threadCommentStore.list(SID)).toEqual([]);
+  });
+
+  it('sends a comment open for editing as it now reads', async () => {
+    const submit = vi.spyOn(messageStore, 'submitMessage');
+    onTestFinished(() => submit.mockRestore());
+    const port = threadCommentStore.list(SID).find((c) => c.body === '8080')!;
+    threadCommentStore.openDraft(SID, { ...port, quote, body: '9000' });
+    render(PromptEditor, { sessionId: SID });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({ outgoing: '> Use Redis?\n\nNo.\n\n> Which port?\n\n9000' }));
+    expect(threadCommentStore.draft(SID)).toBeNull();
+  });
+
+  it('can send what is typed in an open comment box alone', async () => {
+    threadCommentStore.clear(SID);
+    render(PromptEditor, { sessionId: SID });
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+
+    threadCommentStore.openDraft(SID, { id: null, msgId: 'm1', messageUuid: 'u1', quote, at: 0, passage: 'Use Redis?', body: '' });
+    await tick();
+    expect(send).toBeDisabled();
+    threadCommentStore.draft(SID)!.body = 'No.';
+    await tick();
+    expect(send).toBeEnabled();
+  });
+
   it('keeps them for the next message when a slash command is sent', async () => {
     const command = vi.spyOn(messageStore, 'submitCommand');
     onTestFinished(() => command.mockRestore());
@@ -603,12 +645,14 @@ describe('PromptEditor: comments on the thread', () => {
     expect(threadCommentStore.list(SID)).toHaveLength(2);
   });
 
-  it('puts them in the box as text with To prompt', async () => {
+  it('puts them in the box as text with To prompt, with an open box', async () => {
+    threadCommentStore.openDraft(SID, { id: null, msgId: 'm1', messageUuid: 'u1', quote, at: 5, passage: 'Redis', body: 'Not yet' });
     const { container } = render(PromptEditor, { sessionId: SID });
     await fireEvent.click(screen.getByRole('button', { name: 'To prompt' }));
 
     expect(threadCommentStore.list(SID)).toEqual([]);
-    await waitFor(() => expect(container.querySelector('textarea')!.value).toBe('> Use Redis?\n\nNo.\n\n> Which port?\n\n8080'));
+    expect(threadCommentStore.draft(SID)).toBeNull();
+    await waitFor(() => expect(container.querySelector('textarea')!.value).toBe('> Use Redis?\n\nNo.\n\n> Redis\n\nNot yet\n\n> Which port?\n\n8080'));
   });
 
   it('deletes one from the list', async () => {

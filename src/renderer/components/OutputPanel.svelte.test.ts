@@ -2219,6 +2219,66 @@ describe('OutputPanel: comments and bookmarks on passages', () => {
     expect(Element.prototype.scrollTo).toHaveBeenCalled();
   });
 
+  it('opens a new box on the words selected, though the last one was on the same words', async () => {
+    messageStore.messagesBySession = { [SID]: [{ kind: 'text', id: 'm1', text: 'Redis here. Redis there.', uuid: 'u1' }] };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    const scroller = container.querySelector<HTMLElement>('.overflow-y-auto')!;
+    await vi.waitFor(() => passage(container, 'Redis'));
+    const openAt = () => painted.get('grove-comment-open')?.ranges.map((r) => r.startOffset) ?? [];
+
+    const first = passage(container, 'Redis');
+    window.getSelection()!.addRange(first);
+    await fireEvent.mouseUp(scroller);
+    await fireEvent.click(await screen.findByText('Comment'));
+    await screen.findByRole('dialog', { name: 'New comment' });
+    await vi.waitFor(() => expect(openAt()).toEqual([first.startOffset]));
+
+    const second = passage(container, 'Redis there.');
+    second.setEnd(second.startContainer, second.startOffset + 'Redis'.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(second);
+    await fireEvent.mouseUp(scroller);
+    await fireEvent.click(await screen.findByText('Comment'));
+    await vi.waitFor(() => expect(openAt()).toEqual([second.startOffset]));
+    expect(second.startOffset).not.toBe(first.startOffset);
+  });
+
+  it('loads an older message to show a comment made on it', async () => {
+    const made = threadCommentStore.add(SID, {
+      msgId: 'msg-of-an-earlier-run', messageUuid: 'u0', quote: { exact: 'Oldquestion?', prefix: '', suffix: '' }, at: 0, passage: 'Old question?', body: 'Yes',
+    });
+    vi.mocked(window.groveBench.findEventIndexByUuid).mockResolvedValueOnce(0);
+    const load = vi.spyOn(messageStore, 'loadOlderUntil').mockImplementation(async () => {
+      messageStore.messagesBySession = {
+        [SID]: [{ kind: 'text', id: 'm0', text: 'Old question?', uuid: 'u0' }, ...messageStore.getMessages(SID)],
+      };
+    });
+    onTestFinished(() => load.mockRestore());
+    render(OutputPanel, { sessionId: SID });
+
+    threadCommentStore.requestOpen(SID, made.id);
+
+    await screen.findByRole('dialog', { name: 'Edit comment' });
+    expect(load).toHaveBeenCalledWith(SID, 0);
+    await vi.waitFor(() => expect(paintedText('grove-comment-open')).toEqual(['Old question?']));
+  });
+
+  it('says so when a comment\'s passage is not in the thread, and opens no box', async () => {
+    const made = threadCommentStore.add(SID, {
+      msgId: null, messageUuid: 'u-gone', quote: { exact: 'Gonetext', prefix: '', suffix: '' }, at: 0, passage: 'Gone text', body: 'x',
+    });
+    render(OutputPanel, { sessionId: SID });
+
+    threadCommentStore.requestOpen(SID, made.id);
+
+    const notice = await screen.findByTestId('missing-comment');
+    expect(within(notice).getByText('Gone text')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(threadCommentStore.draft(SID)).toBeNull();
+    await fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('missing-comment')).toBeNull();
+  });
+
   it("highlights the thread's bookmarked passages, an old one by its text", async () => {
     bookmarkStore.list = [
       { id: 'b1', sessionId: SID, repoPath: '/r', sessionLabel: 'x', messageUuid: 'u1', eventIndex: null,

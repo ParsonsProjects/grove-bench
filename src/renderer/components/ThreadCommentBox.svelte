@@ -4,9 +4,10 @@
 
   // The box a comment on a passage of the thread is written in, under the
   // passage. OutputPanel draws it inside the thread's scroller, so it
-  // scrolls with the passage; `layout` changes whenever the passage may have
-  // moved (the thread's rows changed), and it is placed again. Hidden while
-  // the passage isn't drawn.
+  // scrolls with the passage. It is placed again when `layout` changes (the
+  // thread's rows changed) and when the scroller or anything in it changes
+  // size (a fold opened, an image loaded). Hidden while the passage isn't
+  // drawn.
   let {
     container,
     range,
@@ -63,7 +64,27 @@
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => placeBox());
     observer.observe(el);
-    return () => observer.disconnect();
+    // The scroller's children too: one above the passage growing or
+    // shrinking moves it, and leaves the scroller's own size as it was.
+    const watched = new Set<Element>();
+    const watchChildren = () => {
+      const now = new Set([...el.children].filter((child) => child !== box));
+      for (const child of watched) {
+        if (!now.has(child)) observer.unobserve(child);
+      }
+      for (const child of now) {
+        if (!watched.has(child)) observer.observe(child);
+      }
+      watched.clear();
+      for (const child of now) watched.add(child);
+    };
+    watchChildren();
+    const children = typeof MutationObserver === 'undefined' ? null : new MutationObserver(watchChildren);
+    children?.observe(el, { childList: true });
+    return () => {
+      children?.disconnect();
+      observer.disconnect();
+    };
   });
 
   // Focus once it's placed, not before (the thread would scroll to where
@@ -79,6 +100,9 @@
   });
 
   function handleKeydown(e: KeyboardEvent) {
+    // Enter or Escape while an IME is composing belongs to the IME (Escape
+    // drops its candidate, not the comment).
+    if (e.isComposing) return;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       if (body.trim()) onsave();

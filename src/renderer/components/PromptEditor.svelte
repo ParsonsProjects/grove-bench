@@ -225,8 +225,10 @@
   // Attachments alone (an image with nothing typed) are a message too.
   // Comments on the thread's passages go with the next message, so they
   // can be sent alone. Not into a queued message being edited.
+  // So is what's typed in a comment box still open in the thread.
   let comments = $derived(threadCommentStore.list(sessionId));
-  let sendsComments = $derived(comments.length > 0 && !queuedEdit);
+  let draftTyped = $derived(!!threadCommentStore.draft(sessionId)?.body.trim());
+  let sendsComments = $derived((comments.length > 0 || draftTyped) && !queuedEdit);
   let canSend = $derived(!!value.trim() || attachedFiles.length > 0 || sendsComments);
 
   // Size the empty box to the suggestion, which may wrap, and back to one
@@ -288,7 +290,10 @@
     // @ references are read from what was typed, not from the passages
     // the comments quote.
     const refs = extractAtRefs(text);
-    const sent = sendsComments ? inThreadOrder(comments, messageStore.getMessages(sessionId)) : [];
+    // A comment box open in the thread is saved first, so what's typed in
+    // it goes too.
+    if (sendsComments) threadCommentStore.saveDraft(sessionId);
+    const sent = sendsComments ? inThreadOrder(threadCommentStore.list(sessionId), messageStore.getMessages(sessionId)) : [];
     const message = sent.length > 0 ? commentReply(sent, text) : text;
 
     // Text files go in the message text; images and other files alongside it

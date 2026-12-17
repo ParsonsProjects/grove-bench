@@ -25,6 +25,20 @@ export interface ThreadComment {
   createdAt: number;
 }
 
+/** The comment box open in a thread (OutputPanel): a new comment (`id`
+ *  null) or one made before, and what's typed in it. Kept here rather than
+ *  in the thread, so a message sent meanwhile takes what's typed
+ *  (PromptEditor). */
+export interface CommentDraft {
+  id: string | null;
+  msgId: string | null;
+  messageUuid: string | null;
+  quote: TextQuote;
+  at: number;
+  passage: string;
+  body: string;
+}
+
 const STORAGE_PREFIX = 'grove-bench:thread-comments:';
 /** Longest passage a comment quotes, as a bookmark keeps (bookmarks.ts). */
 const MAX_PASSAGE = 2000;
@@ -53,6 +67,8 @@ class ThreadCommentStore {
   /** A comment to show in the thread (the comments bar's Go to): its box
    *  opens there. Consumed by the thread's OutputPanel. */
   openRequest = $state<{ sessionId: string; id: string } | null>(null);
+  /** Each thread's open comment box. Not stored: a reload closes it. */
+  drafts = $state<Record<string, CommentDraft>>({});
   /** Threads read from storage but not yet written to. Kept outside the
    *  reactive record so a read from inside a $derived never mutates state. */
   private loaded = new Map<string, ThreadComment[]>();
@@ -90,14 +106,45 @@ class ThreadCommentStore {
   }
 
   remove(sessionId: string, id: string): void {
-    this.set(sessionId, this.list(sessionId).filter((c) => c.id !== id));
+    this.removeMany(sessionId, [id]);
   }
 
   /** Drop these comments (sent with a message, or put in the prompt), and
-   *  keep any added since. */
+   *  keep any added since. A box open on one of them closes. */
   removeMany(sessionId: string, ids: readonly string[]): void {
     const drop = new Set(ids);
     this.set(sessionId, this.list(sessionId).filter((c) => !drop.has(c.id)));
+    const open = this.drafts[sessionId];
+    if (open?.id != null && drop.has(open.id)) this.closeDraft(sessionId);
+  }
+
+  draft(sessionId: string): CommentDraft | null {
+    return this.drafts[sessionId] ?? null;
+  }
+
+  /** Open a comment box, keeping what was typed in the one open before. */
+  openDraft(sessionId: string, draft: CommentDraft): void {
+    this.saveDraft(sessionId);
+    this.drafts[sessionId] = draft;
+  }
+
+  /** Close the open box, dropping what's typed in it. */
+  closeDraft(sessionId: string): void {
+    if (sessionId in this.drafts) delete this.drafts[sessionId];
+  }
+
+  /** Keep what's typed in the open box, and close it (Save, another box
+   *  opening, a message sent). An empty box keeps a comment as it was, and
+   *  makes no new one. */
+  saveDraft(sessionId: string): void {
+    const open = this.drafts[sessionId];
+    if (!open) return;
+    const { id, body, ...rest } = $state.snapshot(open);
+    this.closeDraft(sessionId);
+    const text = body.trim();
+    if (!text) return;
+    if (id !== null) this.update(sessionId, id, text);
+    else this.add(sessionId, { ...rest, body: text });
   }
 
   requestOpen(sessionId: string, id: string): void {
@@ -111,6 +158,7 @@ class ThreadCommentStore {
   /** Forget a deleted thread's comments, its storage too. */
   clear(sessionId: string): void {
     this.loaded.delete(sessionId);
+    this.closeDraft(sessionId);
     const { [sessionId]: _gone, ...rest } = this.bySession;
     this.bySession = rest;
     try {

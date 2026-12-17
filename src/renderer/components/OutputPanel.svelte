@@ -17,7 +17,7 @@
   import { provideThreadImages } from '$lib/thread-images.svelte.js';
   import GroveWalk from './GroveWalk.svelte';
   import { bookmarkStore } from '../stores/bookmarks.svelte.js';
-  import { threadCommentStore } from '../stores/threadComments.svelte.js';
+  import { threadCommentStore, type ThreadComment } from '../stores/threadComments.svelte.js';
   import ThreadCommentBox from './ThreadCommentBox.svelte';
   import { ThreadMarks, type MarkAnchor } from '$lib/thread-marks.js';
   import { MAX_QUOTE, quoteOf, stripSpace } from '$lib/text-anchor.js';
@@ -32,7 +32,7 @@
   import { whileShown } from '$lib/while-shown.js';
   import { sessionRepoColor } from '$lib/session-repo-color.js';
   import { sessionSpriteState } from '$lib/session-sprite-state.js';
-  import type { Bookmark, EventSearchHit, TextQuote } from '../../shared/types.js';
+  import type { Bookmark, EventSearchHit } from '../../shared/types.js';
   import type { ChatMessage } from '../stores/messages.svelte.js';
 
   let { sessionId }: { sessionId: string } = $props();
@@ -723,23 +723,21 @@
   let comments = $derived(threadCommentStore.list(sessionId));
   let threadBookmarks = $derived(bookmarkStore.list.filter((b) => b.sessionId === sessionId && b.messageUuid));
 
-  /** The comment box open in the thread: a new comment (`id` null) or one
-   *  made before, and what's typed in it. */
-  interface Composer {
-    id: string | null;
-    msgId: string | null;
-    messageUuid: string | null;
-    quote: TextQuote;
-    at: number;
-    passage: string;
-    body: string;
-  }
-  let composer = $state<Composer | null>(null);
+  /** The comment box open in the thread. Kept in threadCommentStore, so a
+   *  message sent meanwhile takes what's typed in it. */
+  let composer = $derived(threadCommentStore.draft(sessionId));
   /** Counts the boxes opened, so each opens afresh (focused, placed). */
   let composerOpened = $state(0);
+  /** The open box's passage as the marks know it: its comment's, or one of
+   *  its own for a new comment. ThreadMarks keeps a passage's range by its
+   *  key, so a new box mustn't take the last one's. */
+  let composerKey = $derived(composer ? (composer.id === null ? `new:${composerOpened}` : `c:${composer.id}`) : null);
   let marks = $state.raw<ThreadMarks | null>(null);
   /** Counts the marks' looks, so the comment box is placed again after each. */
   let marksLayout = $state(0);
+  /** A comment the bar's Show couldn't find in the thread, while it waits. */
+  let missingCommentId = $state<string | null>(null);
+  let missingComment = $derived(comments.find((c) => c.id === missingCommentId) ?? null);
 
   /** The rows a passage may be in: the one it was made on, this run, then
    *  every message with its uuid (one answer can be several rows, and ids
@@ -769,8 +767,8 @@
       const open = composer?.id === c.id;
       list.push({ key: `c:${c.id}`, kind: open ? 'comment-open' : 'comment', rows: rowsOf(c.msgId, c.messageUuid), quote: c.quote });
     }
-    if (composer && composer.id === null) {
-      list.push({ key: 'c:new', kind: 'comment-open', rows: rowsOf(composer.msgId, composer.messageUuid), quote: composer.quote });
+    if (composer && composer.id === null && composerKey) {
+      list.push({ key: composerKey, kind: 'comment-open', rows: rowsOf(composer.msgId, composer.messageUuid), quote: composer.quote });
     }
     return list;
   });
@@ -793,8 +791,7 @@
   /** The passage the open comment box is about, once it's found. */
   let composerRange = $derived.by(() => {
     void marksLayout;
-    const c = composer;
-    return c && marks ? marks.rangeOf(c.id === null ? 'c:new' : `c:${c.id}`) : undefined;
+    return composerKey && marks ? marks.rangeOf(composerKey) : undefined;
   });
 
   /** Comment on a passage selected in the thread (SelectionMenu, the
@@ -803,10 +800,9 @@
     const row = scrollContainer?.querySelector(`[data-msg-id="${selection.msgId}"]`);
     const found = row ? quoteOf(row, selection.range) : null;
     if (!found) return;
-    saveComposer();
     const msg = thread.find((m) => m.id === selection.msgId);
     composerOpened++;
-    composer = {
+    threadCommentStore.openDraft(sessionId, {
       id: null,
       msgId: selection.msgId,
       messageUuid: (msg && 'uuid' in msg && msg.uuid) || null,
@@ -814,44 +810,29 @@
       at: found.at,
       passage: markdownWithLinks(selection.text, selection.links),
       body: '',
-    };
+    });
     window.getSelection()?.removeAllRanges();
   }
 
-  /** Keep what's typed in the open box (Save, or another box opening). An
-   *  empty box keeps a comment as it was, and makes no new one. */
-  function saveComposer() {
-    const c = composer;
-    if (!c) return;
-    composer = null;
-    const body = c.body.trim();
-    if (!body) return;
-    if (c.id !== null) {
-      threadCommentStore.update(sessionId, c.id, body);
-      return;
-    }
-    threadCommentStore.add(sessionId, {
-      msgId: c.msgId,
-      messageUuid: c.messageUuid,
-      quote: $state.snapshot(c.quote),
-      at: c.at,
-      passage: c.passage,
-      body,
-    });
-  }
-
   function deleteComposer() {
-    const c = composer;
-    composer = null;
-    if (c?.id) threadCommentStore.remove(sessionId, c.id);
+    const id = composer?.id;
+    threadCommentStore.closeDraft(sessionId);
+    if (id) threadCommentStore.remove(sessionId, id);
   }
 
   function openComment(id: string) {
     const c = comments.find((x) => x.id === id);
     if (!c || composer?.id === id) return;
-    saveComposer();
     composerOpened++;
-    composer = { id: c.id, msgId: c.msgId, messageUuid: c.messageUuid, quote: c.quote, at: c.at, passage: c.passage, body: c.body };
+    threadCommentStore.openDraft(sessionId, {
+      id: c.id,
+      msgId: c.msgId,
+      messageUuid: c.messageUuid,
+      quote: $state.snapshot(c.quote),
+      at: c.at,
+      passage: c.passage,
+      body: c.body,
+    });
   }
 
   /** A click on a comment's passage opens its box. Not a click that ends a
@@ -861,8 +842,9 @@
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
     if (e.target instanceof Element && e.target.closest('a, button, input, textarea, summary, [data-comment-box]')) return;
+    // A new comment's box is open already; the others' keys are `c:` and the id.
     const key = marks.markAt(e.clientX, e.clientY, ['comment', 'comment-open']);
-    if (key && key !== 'c:new') openComment(key.slice(2));
+    if (key?.startsWith('c:')) openComment(key.slice(2));
   }
 
   // The comments bar's Show: bring the passage into view and open its box.
@@ -878,22 +860,17 @@
   async function showComment(id: string) {
     const c = comments.find((x) => x.id === id);
     if (!c) return;
-    openComment(id);
     const key = `c:${id}`;
-    await tick();
     marks?.resolve();
-    let range = marks?.rangeOf(key);
-    if (!range) {
-      // Not drawn: draw its message, as a jump to a bookmark does.
-      const row = rowsOf(c.msgId, c.messageUuid)[0];
-      if (!row) return;
-      await revealMessage(row);
-      await tick();
-      marks?.resolve();
-      range = marks?.rangeOf(key);
-    }
+    const range = marks?.rangeOf(key) ?? await drawComment(c, key);
     const el = scrollContainer;
-    if (!range || !el) return;
+    if (!range || !el) {
+      // Say so, rather than do nothing. Not if the thread was left meanwhile.
+      if (paneShown && marks) missingCommentId = id;
+      return;
+    }
+    missingCommentId = null;
+    openComment(id);
     // A folded note: unfold it, or there is nothing to scroll to.
     const fold = (range.startContainer.parentElement ?? null)?.closest<HTMLDetailsElement>('details:not([open])');
     if (fold) {
@@ -904,6 +881,24 @@
     jumpScrolling = true;
     const top = range.getBoundingClientRect().top - el.getBoundingClientRect().top;
     el.scrollTo({ top: el.scrollTop + top - el.clientHeight / 3, behavior: 'smooth' });
+  }
+
+  /** Draw the message a comment is on, as a jump to a bookmark does, and
+   *  look for its passage again. One older than the history loaded is
+   *  loaded first, found by its uuid. */
+  async function drawComment(c: ThreadComment, key: string): Promise<Range | undefined> {
+    if (rowsOf(c.msgId, c.messageUuid).length === 0 && c.messageUuid) {
+      const index = await window.groveBench.findEventIndexByUuid(sessionId, c.messageUuid);
+      if (index == null) return undefined;
+      await messageStore.loadOlderUntil(sessionId, index);
+      await tick();
+    }
+    const row = rowsOf(c.msgId, c.messageUuid)[0];
+    if (!row) return undefined;
+    await revealMessage(row);
+    await tick();
+    marks?.resolve();
+    return marks?.rangeOf(key);
   }
 
   function closeSearch() {
@@ -924,6 +919,7 @@
     }
     if (e.key === 'Escape') {
       fallbackBookmark = null;
+      missingCommentId = null;
       clearHighlightOnInteraction = false;
       currentMatchId = null;
     }
@@ -1325,8 +1321,8 @@
         layout={marksLayout}
         bind:body={composer.body}
         isNew={composer.id === null}
-        onsave={saveComposer}
-        oncancel={() => { composer = null; }}
+        onsave={() => threadCommentStore.saveDraft(sessionId)}
+        oncancel={() => threadCommentStore.closeDraft(sessionId)}
         ondelete={composer.id === null ? undefined : deleteComposer}
       />
     {/key}
@@ -1346,6 +1342,23 @@
 {/if}
 
 <!-- Bookmark text fallback: shown when a jump can't locate the source message -->
+{#if missingComment}
+  <div class="absolute top-2 left-3 right-16 z-30 bg-popover border border-border shadow-xl" data-testid="missing-comment">
+    <Notice tone="warning" title="Commented text not found in the thread">
+      {#snippet actions()}
+        <Button
+          variant="quiet"
+          size="icon-2xs"
+          onclick={() => missingCommentId = null}
+          title="Dismiss"
+          aria-label="Dismiss"
+        ><XIcon /></Button>
+      {/snippet}
+      <p class="mb-1">It still goes with your next message, quoting:</p>
+      <pre class="whitespace-pre-wrap break-words max-h-40 overflow-y-auto">{missingComment.passage}</pre>
+    </Notice>
+  </div>
+{/if}
 {#if fallbackBookmark}
   <div class="absolute top-2 left-3 right-16 z-30 bg-popover border border-border shadow-xl">
     <Notice tone="warning" title="Bookmarked text — source no longer in history">

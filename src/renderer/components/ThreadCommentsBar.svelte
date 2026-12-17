@@ -21,9 +21,11 @@
     threadCommentStore.requestOpen(sessionId, comment.id);
   }
 
-  /** Into the message box as text, to edit before sending. */
+  /** Into the message box as text, to edit before sending, with what's
+   *  typed in a comment box still open in the thread. */
   function toPrompt() {
-    const list = ordered;
+    threadCommentStore.saveDraft(sessionId);
+    const list = inThreadOrder(threadCommentStore.list(sessionId), messageStore.getMessages(sessionId));
     messageStore.appendToPrompt(sessionId, commentReply(list, ''));
     threadCommentStore.removeMany(sessionId, list.map((c) => c.id));
   }
