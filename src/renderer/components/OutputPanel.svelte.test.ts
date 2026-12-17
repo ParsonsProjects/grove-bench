@@ -1481,6 +1481,8 @@ describe('OutputPanel: right-click menu', () => {
       Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
       Reflect.deleteProperty(Range.prototype, 'getClientRects');
       Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+      // The open box is kept in the store, past this test's panel.
+      threadCommentStore.clear(SID);
     });
     messageStore.messagesBySession = { [SID]: [{ kind: 'text', id: 't1', text: 'pick these words', uuid: '' }] };
     render(OutputPanel, { sessionId: SID });
