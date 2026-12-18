@@ -505,6 +505,14 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.APP_STATE_GET_BOARD_LAYOUT) as Promise<import('../shared/types.js').BoardLayout | null>,
   setBoardLayout: (layout: import('../shared/types.js').BoardLayout) =>
     ipcRenderer.send(IPC.APP_STATE_SET_BOARD_LAYOUT, layout),
+  getSidebarViews: () =>
+    ipcRenderer.invoke(IPC.APP_STATE_GET_SIDEBAR_VIEWS) as Promise<import('../shared/sidebar-views.js').SidebarViewsState>,
+  setSidebarViews: (state: import('../shared/sidebar-views.js').SidebarViewsState) =>
+    ipcRenderer.send(IPC.APP_STATE_SET_SIDEBAR_VIEWS, state),
+  getSidebarViewFolds: () =>
+    ipcRenderer.invoke(IPC.APP_STATE_GET_SIDEBAR_VIEW_FOLDS) as Promise<import('../shared/sidebar-views.js').SidebarViewFolds>,
+  setSidebarViewFolds: (folds: import('../shared/sidebar-views.js').SidebarViewFolds) =>
+    ipcRenderer.send(IPC.APP_STATE_SET_SIDEBAR_VIEW_FOLDS, folds),
   getUnreadSessions: () => ipcRenderer.invoke(IPC.APP_STATE_GET_UNREAD) as Promise<string[]>,
   setUnreadSessions: (ids: string[]) => ipcRenderer.send(IPC.APP_STATE_SET_UNREAD, ids),
   getTodoSessions: () => ipcRenderer.invoke(IPC.APP_STATE_GET_TODO) as Promise<string[] | null>,

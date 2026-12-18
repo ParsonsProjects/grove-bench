@@ -1,6 +1,6 @@
 # Sidebar views: Plan
 
-> **Status: plan.** Nothing built yet. Design A from the prototype (`docs/prototypes/sidebar-views/`), with B's filter chips. Decided with the user: all 12 group-by fields, a second grouping level, and separate views for the Board, later.
+> **Status: phase 1 done** (engine and saving, no UI change yet). Design A from the prototype (`docs/prototypes/sidebar-views/`), with B's filter chips. Decided with the user: all 12 group-by fields, a second grouping level, and separate views for the Board, later.
 
 ## What it is
 
@@ -79,41 +79,13 @@ A heading is more than a label when the field has actions today:
 - There is always at least one view. **Reset starter views** puts the five back without touching your own.
 - A filter value that no longer exists (a removed project, an ended group, a removed agent) stays in the rule, shown as "(removed)", and matches nothing. It is never dropped silently.
 
-## Types (sketch)
+## Types
 
-```ts
-// src/shared/sidebar-views.ts
-export type ViewField =
-  | 'status' | 'project' | 'group' | 'branch' | 'lastActive' | 'created'
-  | 'agent' | 'pr' | 'review' | 'todo' | 'kind' | 'worksIn';
-export type FilterField = Exclude<ViewField, 'branch'>;
-export type ViewOrder = 'lastActive' | 'created' | 'name' | 'status' | 'project';
-export type RowDetail = 'project' | 'group' | 'agent' | 'pr' | 'age' | 'changes' | 'doing';
+In `src/shared/sidebar-views.ts`: `SidebarView`, `ViewFilter`, `SidebarViewsState` (`views`, `activeId`), `SidebarViewFolds`, and `starterViews()`.
 
-export interface ViewFilter { field: FilterField; op: 'is' | 'not'; values: string[] }
+There is no schema version bump. Both keys are optional in `app-state.json`, and until the renderer first saves them, loading builds them from the old keys: the starter views take today's `sessionSort`, and the Projects view's folds take `collapsedRepos`. Nothing is written on load, so going back to an older build loses nothing.
 
-export interface SidebarView {
-  id: string;
-  name: string;
-  icon: string;
-  filters: ViewFilter[];
-  match: 'all' | 'any';
-  groupBy: ViewField | null;
-  thenBy: ViewField | null;
-  order: ViewOrder;
-  dir: 'asc' | 'desc';
-  showEmptyGroups: boolean;
-  rows: Record<RowDetail, boolean>;
-}
-
-export interface SidebarViewsState {
-  version: 1;
-  views: SidebarView[];
-  activeId: string;
-}
-```
-
-The Zod schema in `app-state.ts` uses `.catch()` per field, as the other keys do, so one bad field can't lose every view.
+The Zod schema (`src/main/sidebar-views-schema.ts`) is lenient: a bad rule drops that rule, a bad setting falls back on its own, and only a view without an id is dropped. A save from the renderer with no usable view is ignored.
 
 ## Where the code goes
 

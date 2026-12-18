@@ -2,6 +2,7 @@ import { afterAll, vi } from 'vitest';
 import { configure } from '@testing-library/svelte';
 import type { GroveBenchAPI, OpenWorktreeFileResult, PrActionResult, PrUpdateResult, ThreadTurnState } from '../../shared/types.js';
 import type { ThreadItems } from '../../shared/thread-items.js';
+import { DEFAULT_VIEW_ID, starterViews } from '../../shared/sidebar-views.js';
 
 // Panels and dialogs load their code on first use (lazyComponent), and under
 // test Vite compiles it then: on a busy machine that takes longer than
@@ -196,6 +197,10 @@ const mockGroveBench = {
   setSessionSort: vi.fn(),
   getBoardLayout: vi.fn(() => Promise.resolve(null as import('../../shared/types.js').BoardLayout | null)),
   setBoardLayout: vi.fn(),
+  getSidebarViews: vi.fn(() => Promise.resolve({ views: starterViews(), activeId: DEFAULT_VIEW_ID })),
+  setSidebarViews: vi.fn(),
+  getSidebarViewFolds: vi.fn(() => Promise.resolve({} as import('../../shared/sidebar-views.js').SidebarViewFolds)),
+  setSidebarViewFolds: vi.fn(),
   getSidebarWidth: vi.fn(() => Promise.resolve(null as number | null)),
   setSidebarWidth: vi.fn(),
   getCollapsedPanels: vi.fn(() => Promise.resolve({} as import('../../shared/types.js').CollapsedPanels)),

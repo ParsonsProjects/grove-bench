@@ -47,6 +47,7 @@ vi.mock('./logger.js', () => ({
 }));
 
 import { logger } from './logger.js';
+import { DEFAULT_ROWS, starterViews } from '../shared/sidebar-views.js';
 import {
   loadAppState, saveOpenTabs, saveUnreadSessionIds, loadUnreadSessionIds, saveSessionSort,
   loadOpenTabs, loadCollapsedRepos, loadSessionSort, loadSidebarWidth, loadCollapsedPanels,
@@ -59,6 +60,7 @@ import {
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
   loadBoardLayout, saveBoardLayout,
+  loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds,
   appStateSaved, resetAppStateForTests,
 } from './app-state.js';
 
@@ -887,6 +889,82 @@ describe('Board layout', () => {
       saveBoardLayout(junk);
     }
     expect(loadBoardLayout()).toEqual({ lanes: 'project', sort: 'last-active' });
+  });
+});
+
+describe('sidebar views', () => {
+  const mine = { ...starterViews()[0], id: 'mine', name: 'Mine', filters: [{ field: 'agent', op: 'is', values: ['gemini'] }] };
+
+  it('starts from the starter views, in the old sections\' Name / Age order', () => {
+    useDisk({ schemaVersion: V, sessionSort: { key: 'name', dir: 'asc' } });
+    const state = loadSidebarViews();
+    expect(state.activeId).toBe('open');
+    expect(state.views.map((v) => v.id)).toEqual(['open', 'projects', 'groups', 'needs-me', 'pull-requests']);
+    expect(state.views.map((v) => `${v.order} ${v.dir}`)).toEqual([
+      'name asc', 'name asc', 'name asc', 'lastActive desc', 'lastActive desc',
+    ]);
+    resetAppStateForTests();
+    useDisk({ schemaVersion: V, sessionSort: { key: 'age', dir: 'asc' } });
+    expect(loadSidebarViews().views[0]).toMatchObject({ order: 'lastActive', dir: 'asc' });
+  });
+
+  it('saves views only when asked, with the rest of the state', async () => {
+    const file = useDisk({ schemaVersion: V, openTabIds: ['keep'] });
+    loadSidebarViews();
+    vi.advanceTimersByTime(500);
+    await appStateSaved();
+    expect(file.get()?.sidebarViews).toBeUndefined();
+    saveSidebarViews({ views: [mine], activeId: 'mine' });
+    expect(loadSidebarViews()).toEqual({ views: [mine], activeId: 'mine' });
+    vi.advanceTimersByTime(500);
+    await appStateSaved();
+    expect(file.get()).toMatchObject({ sidebarViews: { views: [mine], activeId: 'mine' }, openTabIds: ['keep'] });
+  });
+
+  it('ignores junk from the renderer, and a list with no usable view, keeping the saved one', () => {
+    useDisk({ schemaVersion: V, sidebarViews: { views: [mine], activeId: 'mine' } });
+    for (const junk of ['junk', null, [], {}, { views: [] }, { views: [{ name: 'no id' }], activeId: 'x' }]) {
+      saveSidebarViews(junk);
+    }
+    expect(loadSidebarViews()).toEqual({ views: [mine], activeId: 'mine' });
+  });
+
+  it('keeps a view whose settings are bad, falling each back on its own', () => {
+    useDisk({ schemaVersion: V, sidebarViews: { activeId: 'gone', views: [
+      { id: 'v', name: '  ', icon: 'unicorn', filters: [
+        { field: 'status', op: 'is', values: ['idle', 'idle'] },
+        { field: 'branch', op: 'is', values: ['main'] },
+        { field: 'agent', op: 'maybe', values: [] },
+        'junk',
+      ], match: 'some', groupBy: 'colour', thenBy: 'status', order: 'size', dir: 'up', showEmptyGroups: 'yes', rows: { agent: true, pr: 'no', extra: true } },
+      { id: 'v', name: 'Duplicate id' },
+      { name: 'No id' },
+    ] } });
+    const { views, activeId } = loadSidebarViews();
+    expect(activeId).toBe('v');
+    expect(views).toEqual([{
+      id: 'v', name: 'Untitled view', icon: 'star',
+      filters: [{ field: 'status', op: 'is', values: ['idle'] }],
+      match: 'all', groupBy: null, thenBy: 'status', order: 'lastActive', dir: 'desc', showEmptyGroups: false,
+      rows: { ...DEFAULT_ROWS, agent: true },
+    }]);
+  });
+
+  it('falls back to the starter views when no saved view is usable', () => {
+    useDisk({ schemaVersion: V, sidebarViews: { views: ['junk'], activeId: 'x' } });
+    expect(loadSidebarViews().views.map((v) => v.id)[0]).toBe('open');
+    expect(validateAppState({ sidebarViews: 'nope' }).sidebarViews).toBeUndefined();
+  });
+
+  it('gives the Projects view the old Projects section\'s folds until folds are saved', async () => {
+    const file = useDisk({ schemaVersion: V, collapsedRepos: { 'C:/a': false, 'C:/b': true } });
+    expect(loadSidebarViewFolds()).toEqual({ projects: { 'C:/a': false, 'C:/b': true } });
+    saveSidebarViewFolds({ open: { idle: true }, projects: { 'C:/a': true, bad: 'yes' }, junk: 'x' });
+    expect(loadSidebarViewFolds()).toEqual({ open: { idle: true }, projects: { 'C:/a': true } });
+    saveSidebarViewFolds('junk');
+    vi.advanceTimersByTime(500);
+    await appStateSaved();
+    expect(file.get()).toMatchObject({ sidebarViewFolds: { open: { idle: true }, projects: { 'C:/a': true } }, collapsedRepos: { 'C:/b': true } });
   });
 });
 

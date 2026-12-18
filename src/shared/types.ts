@@ -6,6 +6,7 @@ import type { ScheduleOutcome, SkillSchedule, SkillScheduleInput } from './skill
 import type { CiLogTail } from './ci-log.js';
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.js';
 import type { PreviewEmulation } from './preview-emulation.js';
+import type { SidebarViewFolds, SidebarViewsState } from './sidebar-views.js';
 
 // ─── Worktree ───
 
@@ -2163,6 +2164,13 @@ export interface GroveBenchAPI {
   /** The board's saved layout, or null before it was first changed. */
   getBoardLayout(): Promise<BoardLayout | null>;
   setBoardLayout(layout: BoardLayout): void;
+  /** The sidebar's saved views, or the starter views before any are saved
+   *  (docs/sidebar-views-plan.md). */
+  getSidebarViews(): Promise<SidebarViewsState>;
+  setSidebarViews(state: SidebarViewsState): void;
+  /** Headings folded in each sidebar view. */
+  getSidebarViewFolds(): Promise<SidebarViewFolds>;
+  setSidebarViewFolds(folds: SidebarViewFolds): void;
   getSidebarWidth(): Promise<number | null>;
   setSidebarWidth(width: number): void;
   getCollapsedPanels(): Promise<CollapsedPanels>;
@@ -3036,6 +3044,10 @@ export const IPC = {
   APP_STATE_SET_SESSION_SORT: 'appState:setSessionSort',
   APP_STATE_GET_BOARD_LAYOUT: 'appState:getBoardLayout',
   APP_STATE_SET_BOARD_LAYOUT: 'appState:setBoardLayout',
+  APP_STATE_GET_SIDEBAR_VIEWS: 'appState:getSidebarViews',
+  APP_STATE_SET_SIDEBAR_VIEWS: 'appState:setSidebarViews',
+  APP_STATE_GET_SIDEBAR_VIEW_FOLDS: 'appState:getSidebarViewFolds',
+  APP_STATE_SET_SIDEBAR_VIEW_FOLDS: 'appState:setSidebarViewFolds',
   APP_STATE_GET_SIDEBAR_WIDTH: 'appState:getSidebarWidth',
   APP_STATE_SET_SIDEBAR_WIDTH: 'appState:setSidebarWidth',
   APP_STATE_GET_COLLAPSED_PANELS: 'appState:getCollapsedPanels',

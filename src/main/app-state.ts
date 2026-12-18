@@ -8,6 +8,8 @@ import { readJsonFile, readJsonFileAsync, writeFileAtomic, writeFileAtomicSync, 
 import { freezeLog } from './freeze-log.js';
 import { logger } from './logger.js';
 import { skillSchedulesSchema } from './skill-schedule-schema.js';
+import { sidebarViewFoldsSchema, sidebarViewsStateSchema } from './sidebar-views-schema.js';
+import { DEFAULT_VIEW_ID, starterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
 import type { SkillSchedule } from '../shared/skill-schedules.js';
 
 export interface PrerequisiteCache {
@@ -44,6 +46,12 @@ export interface AppState {
   sessionSort: SessionSortState;
   /** The board's lanes and sort. Absent until first changed. */
   boardLayout?: BoardLayout;
+  /** The sidebar's saved views and the one in use. Absent until first
+   *  saved: the starter views stand in (loadSidebarViews). */
+  sidebarViews?: SidebarViewsState;
+  /** Headings folded in each sidebar view. Absent until first saved: the
+   *  Projects view then takes collapsedRepos (loadSidebarViewFolds). */
+  sidebarViewFolds?: SidebarViewFolds;
   /** Sidebar width in px (user-resizable). Null/absent = renderer default. */
   sidebarWidth?: number | null;
   /** Sidebars folded down to a rail. Absent = all open. */
@@ -168,6 +176,8 @@ const appStateSchema = z.object({
   collapsedRepos: z.record(z.string(), z.boolean()).catch(DEFAULT_STATE.collapsedRepos),
   sessionSort: z.object({ key: z.enum(['name', 'age']), dir: z.enum(['asc', 'desc']) }).catch(DEFAULT_STATE.sessionSort),
   boardLayout: savedBoardLayoutSchema.optional().catch(undefined),
+  sidebarViews: sidebarViewsStateSchema.transform((v) => v ?? undefined).optional().catch(undefined),
+  sidebarViewFolds: sidebarViewFoldsSchema.optional().catch(undefined),
   sidebarWidth: z.number().finite().nullable().optional().catch(null),
   collapsedPanels: collapsedPanelsSchema.optional().catch(undefined),
   collapsedFollowUpProjects: z.array(z.string()).optional().catch(undefined),
@@ -570,6 +580,38 @@ export function loadBoardLayout(): BoardLayout | null {
 export function saveBoardLayout(layout: unknown): void {
   const parsed = boardLayoutSchema.safeParse(layout);
   if (parsed.success) setSoon('boardLayout', parsed.data);
+}
+
+/** The order today's Name / Age toggle stands for, in a view's terms. */
+function starterOrder(sort: SessionSortState): StarterOrder {
+  return { order: sort.key === 'name' ? 'name' : 'lastActive', dir: sort.dir };
+}
+
+/** The saved views. Before any are saved, the starter views, with the old
+ *  sections' Name / Age order carried over so the sidebar looks as it did. */
+export function loadSidebarViews(): SidebarViewsState {
+  return pick((state) => state.sidebarViews ?? {
+    views: starterViews(starterOrder(state.sessionSort ?? DEFAULT_STATE.sessionSort)),
+    activeId: DEFAULT_VIEW_ID,
+  });
+}
+
+/** Junk from the renderer, or a list with no usable view, is ignored, so it
+ *  can't replace the saved views with nothing. */
+export function saveSidebarViews(views: unknown): void {
+  const parsed = sidebarViewsStateSchema.safeParse(views);
+  if (parsed.success && parsed.data) setSoon('sidebarViews', parsed.data);
+}
+
+/** Folded headings per view. Before any are saved, the Projects view takes
+ *  the projects folded in the old Projects section. */
+export function loadSidebarViewFolds(): SidebarViewFolds {
+  return pick((state) => state.sidebarViewFolds ?? { projects: { ...state.collapsedRepos } });
+}
+
+export function saveSidebarViewFolds(folds: unknown): void {
+  const parsed = sidebarViewFoldsSchema.safeParse(folds);
+  if (parsed.success) setSoon('sidebarViewFolds', parsed.data);
 }
 
 export function loadSidebarWidth(): number | null {
