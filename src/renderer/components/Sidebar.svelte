@@ -1088,8 +1088,12 @@
   /** The threads the view lists, before a status chip narrows them. */
   let inView = $derived(store.sessions.filter((s, i) => matchesView(view, facts[i], viewCtx)));
 
-  /** Counts for the status chips: the threads in the view. */
-  let counts = $derived(triageCounts(inView.map(triageOf)));
+  /** Counts for the status chips: the threads in the view. To do counts
+   *  every flagged thread, as it lists them all (listedView). */
+  let counts = $derived({
+    ...triageCounts(inView.map(triageOf)),
+    todo: store.sessions.filter((s) => todoStore.has(s.id)).length,
+  });
 
   /** Threads that match the active chip right now. Empty for all. */
   let matchingIds = $derived(
@@ -1130,8 +1134,12 @@
   }
 
   /** The view's list, as a status chip leaves it. */
-  let baseLayout = $derived(layoutView(view, facts, viewCtx));
-  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(view, facts.filter((f) => rowVisible(f)), viewCtx));
+  /** The view the list is laid out by. Under To do it drops its filters,
+   *  keeping its headings and order: a flagged thread is listed whatever
+   *  the view leaves out, closed ones too, so none is out of sight. */
+  let listedView = $derived(triageFilter === 'todo' ? { ...view, filters: [] } : view);
+  let baseLayout = $derived(layoutView(listedView, facts, viewCtx));
+  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(listedView, facts.filter((f) => rowVisible(f)), viewCtx));
   /** Every heading's threads before a chip narrows them, for its attention
    *  counts, which stay put while you filter. */
   let headingThreads = $derived(new Map(

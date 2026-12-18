@@ -23,7 +23,7 @@ From the top of the sidebar down:
 2. **View row**: the view's icon, name and count, then **Filter** (with a count of rules) and **Display**. Clicking the name opens the view menu: every view with its count, **New view**, **Rename**, **Delete**, **Reset starter views**, and **Add a project**.
 3. **Changed** line, only when the open view has unsaved changes: **Save**, **Save as new**, **Revert**.
 4. **Filter chips**, only when the view has filters: one chip per rule ("Status is Needs you ×"). Click a chip to open Filter; ✕ drops the rule (an unsaved change, like any other).
-5. **Status chips**, as today: Needs you, Working, Unread, Idle, To do. They stay a quick filter on top of any view, for this run only, and are never saved with it. Their counts are within the view.
+5. **Status chips**, as today: Needs you, Working, Unread, Idle, To do. They stay a quick filter on top of any view, for this run only, and are never saved with it. Their counts are within the view, except To do: it lists every flagged thread, closed ones too, whatever the view's filters (under its headings, in its order), as it did before views.
 6. The list. **New thread** (and the draft row) stays first, above any headings.
 
 ## Fields

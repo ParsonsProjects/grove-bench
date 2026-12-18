@@ -922,10 +922,9 @@ describe('Sidebar follow-up flags', () => {
       { id: 'closed', branch: 'feat-f', repoPath: '/repo-b', status: 'stopped', displayName: 'Closed one' },
     ] as any;
     todoStore.ids = ['working', 'closed'];
-    // A view that lists closed threads: Open leaves them out, chip or not.
-    useView('projects');
     await renderSidebar();
-    expect(screen.getByText('Closed one')).toBeInTheDocument();
+    // Closed, so Open leaves it out until To do is on.
+    expect(screen.queryByText('Closed one')).not.toBeInTheDocument();
 
     await fireEvent.click(screen.getByTitle('To do: 2'));
     expect(screen.getAllByText('Working one').length).toBeGreaterThan(0);
@@ -2652,6 +2651,27 @@ describe('Sidebar views', () => {
     await renderSidebar();
     expect(screen.getByRole('group', { name: 'Filter threads' })).toHaveTextContent('Working 1');
     expect(screen.queryByText('Other working')).toBeNull();
+  });
+
+  it('lists every flagged thread under To do, whatever the view\'s filters, under its headings', async () => {
+    todoStore.ids = ['web1'];
+    todoStore.ready = true;
+    const [open] = starterViews();
+    useView('open', { views: [{ ...open, groupBy: 'project' }] });
+    try {
+      await renderSidebar();
+      expect(screen.queryByText('Old page')).toBeNull();
+
+      await fireEvent.click(screen.getByTitle('To do: 1'));
+      expect(screen.getByText('Old page')).toBeInTheDocument();
+      expect(document.querySelector('[data-view-heading="project"][data-heading-value="/web"]')).toBeInTheDocument();
+      expect(screen.queryByText('Billing endpoint')).toBeNull();
+      // The view itself is as it was.
+      expect(sidebarViewsStore.isChanged('open')).toBe(false);
+    } finally {
+      todoStore.ids = [];
+      todoStore.ready = false;
+    }
   });
 
   it('leaves out what the view\'s rows are set not to show', async () => {

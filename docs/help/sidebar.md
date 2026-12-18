@@ -74,7 +74,7 @@ Above the list, chips let you narrow the view to what matters right now, without
 - **Unread**: the agent finished a turn (or a PR alert arrived) while you were in another thread, or you marked it unread
 - **Idle**: open and quiet, ready or asleep. Closed and red threads come under none of the four
 
-The last, **To do**, lists the threads you flagged to come back to (see below), whatever their state. So a thread can count under **Working** and **To do** at once. **Open** leaves closed threads out, so to see flagged threads you have closed, use **To do** in a view that lists them, such as **Projects**.
+The last, **To do**, lists the threads you flagged to come back to (see below), whatever their state. So a thread can count under **Working** and **To do** at once. While it's on, the list shows every flagged thread, closed ones too, whatever the view's filters, under the view's headings and in its order. So no flagged thread is out of sight.
 
 Click a chip to show only those threads, and click it again to show them all. The chips aren't part of the view: they go back to showing all when Grove Bench restarts. When the sidebar is narrow the chips show just their dot and count; hover one for its name.
 
