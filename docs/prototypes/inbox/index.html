@@ -101,17 +101,35 @@ kbd { border: 1px solid var(--input); padding: 0 4px; font-size: 10px; font-fami
 .titlebar .need { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--attention); }
 .body { flex: 1; display: flex; min-height: 0; }
 
-/* Rail: the app's places, one icon each */
-.rail { width: 48px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 8px 0; gap: 4px; }
-.rail button { width: 36px; height: 36px; border: 0; background: none; color: var(--mfg); position: relative; cursor: pointer; display: grid; place-items: center; }
-.rail button:hover { color: var(--fg); }
-.rail button.on { background: var(--accent); color: var(--fg); }
-.rail button svg { width: 18px; height: 18px; }
-.rail .badge { position: absolute; top: 1px; right: 0; background: var(--attention); color: #1a1200; font-size: 9px; font-weight: 700; padding: 0 3px; min-width: 14px; text-align: center; }
-.rail .spacer { flex: 1; }
+/* Sidebar: today's, unchanged (simplified) */
+.sidebar { width: 280px; flex-shrink: 0; border-right: 1px solid var(--border); background: var(--sidebar); display: flex; flex-direction: column; padding: 10px; gap: 6px; }
+.sidebar .search { border: 1px solid var(--input); padding: 5px 8px; color: var(--mfg); display: flex; justify-content: space-between; }
+.sidebar .switch { display: flex; border: 1px solid var(--input); }
+.sidebar .switch button { flex: 1; text-align: center; padding: 3px; color: var(--mfg); background: none; border: 0; cursor: pointer; font-size: 12px; }
+.sidebar .switch button.on { background: var(--accent); color: var(--fg); }
+.sidebar .new { color: var(--mfg); padding: 4px 2px; }
+.sidebar .label { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--mfg); margin-top: 8px; }
+.sidebar .row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; min-width: 0; cursor: pointer; border: 0; background: none; text-align: left; font-size: 13px; }
+.sidebar .row:hover { background: color-mix(in oklab, var(--accent) 50%, transparent); }
+.sidebar .row.on { background: var(--accent); }
+.sidebar .row i { width: 7px; height: 7px; flex-shrink: 0; }
+.sidebar .row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home { flex: 1; min-width: 0; display: flex; }
+[hidden] { display: none !important; }
+.elsewhere { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.elsewhere .hd { height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 14px; padding: 0 16px; border-bottom: 1px solid var(--border); }
+.elsewhere .hd b { color: var(--bright); font-weight: 600; }
+.elsewhere .hd .tab { color: var(--mfg); }
+.elsewhere .hd .tab.on { color: var(--fg); border-bottom: 2px solid var(--primary); padding-bottom: 7px; margin-bottom: -9px; }
+.elsewhere .bd { flex: 1; display: grid; place-items: center; color: var(--mfg); text-align: center; line-height: 1.8; padding: 24px; }
+.elsewhere .bd .big { color: var(--bright); font-size: 16px; }
+.elsewhere .bd .also { color: var(--attention); }
+.titlebar .home-btn { display: inline-flex; gap: 8px; align-items: center; background: none; border: 0; color: inherit; cursor: pointer; padding: 0; }
+.titlebar .home-btn:hover span { color: var(--fg); }
+.titlebar .need { background: none; border: 0; cursor: pointer; padding: 0; }
 
 /* The list column */
-.list { width: 380px; flex-shrink: 0; border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.list { width: 360px; flex-shrink: 0; border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
 .status { flex-shrink: 0; padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--card); display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--mfg); }
 .status.held { background: color-mix(in oklab, var(--attention) 10%, var(--card)); }
 .status .r1 { display: flex; align-items: center; gap: 8px; }
@@ -215,21 +233,18 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
 <div class="stage">
   <div class="frame-box" id="frame-box">
     <div class="app" id="app">
-      <div class="titlebar"><span class="logo"></span><span>Grove Bench</span><span class="need" id="tb-need"></span></div>
+      <div class="titlebar"><button class="home-btn" data-home title="Back to the inbox (Ctrl+G)"><span class="logo"></span><span>Grove Bench</span></button><button class="need" id="tb-need" data-home></button></div>
       <div class="body">
-        <nav class="rail">
-          <button class="on" title="Inbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6z"/></svg><span class="badge" id="rail-badge"></span></button>
-          <button data-place="Threads" title="Threads (today's List)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
-          <button data-place="Board" title="Board (overview)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="5" height="16"/><rect x="10" y="4" width="5" height="11"/><rect x="17" y="4" width="4" height="7"/></svg></button>
-          <span class="spacer"></span>
-          <button data-place="Settings" title="Settings (Automations live here)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
-        </nav>
+        <aside class="sidebar" id="sidebar"></aside>
+        <div class="home" id="home">
         <div class="list">
           <div class="status" id="status"></div>
           <div class="scroll" id="list"></div>
           <div class="list-foot"><span id="auto-count"></span><button class="link" data-place="Settings › Automations">Manage</button></div>
         </div>
         <section class="detail" id="detail"></section>
+        </div>
+        <div class="elsewhere" id="elsewhere" hidden></div>
       </div>
     </div>
   </div>
@@ -242,6 +257,7 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
       <li><kbd>A</kbd> is always yes (Allow, Merge, Start, Try again). <kbd>D</kbd> is always no (Deny, Skip, Dismiss). <kbd>1</kbd>–<kbd>3</kbd> pick an answer.</li>
       <li>After you act, the next item opens on its own. <kbd>Z</kbd> undoes.</li>
       <li><kbd>R</kbd> writes a reply, <kbd>O</kbd> opens the whole thread, <kbd>J</kbd>/<kbd>K</kbd> move.</li>
+      <li>Click a thread in the sidebar, or Board. The logo, the "need you" count or <kbd>Ctrl G</kbd> brings you back.</li>
       <li>The count in the bar above counts every click and key in the window, not typing.</li>
       <li>Set Plan to <b>Work over its limit</b>, then <b>Simulate: a thread finishes</b>: the free slot goes to Personal's #88, Work's #121 waits.</li>
     </ul>
@@ -253,13 +269,13 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
       <li>Every item ends with its actions in the same place, with the same keys.</li>
       <li>Working, queued and done shrink to folded lines. The queue bar became the status block at the top.</li>
       <li>No Automations tab. A card's ⚡ chip shows its automation and can pause it; setting one up lives in Settings and "Automate…" on a skill.</li>
-      <li>The Board stays, as an overview in the rail, not as the place you work from.</li>
+      <li>The inbox is the landing screen: it takes the place of "Pick a thread". The sidebar, its List | Board switch, the Thread tab and the Board stay as they are today.</li>
     </ul>
   </div>
   <div>
     <h3>Open questions</h3>
     <ul>
-      <li>Should the inbox be the start screen, or one rail icon among the others?</li>
+      <li>The grove map also uses the landing screen when its setting is on. Does the inbox replace it, or does the map move?</li>
       <li>Is "PR ready" something that needs you, or should only failures and questions land here?</li>
       <li>The cap counts only threads automations start; yours don't. A thread you answer goes straight back to work. New work waits. Is that the right split?</li>
       <li>A desktop notice when something lands here while the window is in the tray?</li>
@@ -408,9 +424,50 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
     state = { ...state.undo, tally, undo: null, toast: { text: 'Undone.' } };
     render();
   }
-  function openThread(it) {
-    state.toast = { text: 'Opens the Thread tab for ' + (it ? it.thread : 'this thread') + '. Esc brings you back here.' };
-    render();
+  // Where the window is: the inbox (the landing), a thread, or the Board. Not part of undo.
+  let view = { kind: 'inbox' };
+  function go(v) { view = v; state.pop = false; render(); }
+  function openThread(it) { go({ kind: 'thread', name: it.thread }); }
+
+  function renderSidebar() {
+    const rows = [];
+    for (const n of state.needs) {
+      if (n.kind === 'triage') continue; // no thread yet
+      rows.push({ name: n.thread, project: n.project, colour: n.kind === 'review' ? 'var(--done)' : n.kind === 'failed' ? 'var(--error)' : 'var(--attention)' });
+    }
+    for (const w of state.working) rows.push({ name: w.t, project: w.project || 'grove-bench', colour: 'var(--working)' });
+    const projects = [...new Set(rows.map((r) => r.project))].sort();
+    let h = '<div class="search"><span>Search</span><kbd>Ctrl K</kbd></div>' +
+      '<div class="switch"><button data-v="list" class="' + (view.kind !== 'board' ? 'on' : '') + '">List</button><button data-v="board" class="' + (view.kind === 'board' ? 'on' : '') + '">Board</button></div>' +
+      '<div class="new">+ New thread</div>';
+    for (const pr of projects) {
+      h += '<div class="label">' + esc(pr) + '</div>';
+      for (const r of rows.filter((x) => x.project === pr)) {
+        const on = view.kind === 'thread' && view.name === r.name;
+        h += '<button class="row' + (on ? ' on' : '') + '" data-name="' + esc(r.name) + '"><i style="background:' + r.colour + '"></i><span>' + esc(r.name) + '</span></button>';
+      }
+    }
+    $('sidebar').innerHTML = h;
+    $('sidebar').querySelectorAll('[data-name]').forEach((b) => b.onclick = () => go({ kind: 'thread', name: b.dataset.name }));
+    $('sidebar').querySelectorAll('[data-v]').forEach((b) => b.onclick = () => go(b.dataset.v === 'board' ? { kind: 'board' } : { kind: 'inbox' }));
+  }
+  function renderElsewhere() {
+    const inInbox = view.kind === 'inbox';
+    $('home').hidden = !inInbox;
+    $('home').style.display = inInbox ? '' : 'none';
+    $('elsewhere').hidden = inInbox;
+    if (inInbox) return;
+    const n = state.needs.length;
+    const back = '<div>The logo or <kbd>Ctrl G</kbd> goes back to the inbox' + (n ? ' (' + n + ' need you)' : '') + '.</div>';
+    if (view.kind === 'board') {
+      $('elsewhere').innerHTML = '<div class="hd"><b>Board</b><span class="alpha" style="font-size:10px;border:1px solid var(--amber);color:var(--amber);padding:0 4px">ALPHA</span></div>' +
+        '<div class="bd"><div><div class="big">Today\'s Board, unchanged</div><div>List in the sidebar goes back to the inbox.</div>' + back + '</div></div>';
+      return;
+    }
+    const item = state.needs.find((x) => x.thread === view.name);
+    $('elsewhere').innerHTML = '<div class="hd"><b>' + esc(view.name) + '</b><span class="tab on">Thread</span><span class="tab">Changes</span><span class="tab">Terminal</span><span class="tab">Preview</span></div>' +
+      '<div class="bd"><div><div class="big">Today\'s Thread tab, unchanged</div>' +
+      (item ? '<div class="also">This thread is also in your inbox. Answer here or there: either way it leaves the inbox.</div>' : '') + back + '</div></div>';
   }
 
   /* ── Rendering ── */
@@ -500,7 +557,7 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
       '<div class="d-body"><div class="d-in">' + kindBody(it) + '</div></div>' +
       '<div class="d-actions">' +
         acts.map((a, i) => '<button class="btn' + (a.primary ? ' primary' : '') + '" data-act="' + i + '">' + esc(a.label) + ' <kbd>' + a.key.toUpperCase() + '</kbd></button>').join('') +
-        '<input class="reply" id="reply" placeholder="' + (it.kind === 'question' ? 'Or write your own answer' : it.kind === 'review' ? 'Ask for changes' : 'Reply to the agent') + '  (R, then Enter)" />' +
+        '<input class="reply" id="reply" placeholder="' + (it.kind === 'question' ? 'Your own answer' : it.kind === 'review' ? 'Ask for changes' : 'Reply') + ' (R)" />' +
         '<button class="btn" id="open">Open thread <kbd>O</kbd></button>' +
       '</div>' + toastHtml() + popHtml(it);
     d.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => act(it, acts[+b.dataset.act]));
@@ -543,10 +600,8 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
   function wireToast() { const u = $('toast-undo'); if (u) u.onclick = undo; }
 
   function render() {
-    renderStatus(); renderList(); renderDetail();
+    renderStatus(); renderList(); renderDetail(); renderSidebar(); renderElsewhere();
     const n = state.needs.length;
-    $('rail-badge').textContent = n || '';
-    $('rail-badge').style.display = n ? '' : 'none';
     $('tb-need').textContent = n ? n + ' need you' : '';
     $('tally').innerHTML = '<b>' + state.tally + '</b> clicks/keys · <b>' + state.handled + '</b> handled' +
       (state.handled ? ' · <b>' + (state.tally / state.handled).toFixed(1) + '</b> each' : '');
@@ -558,12 +613,14 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
   $('app').addEventListener('click', (e) => {
     const place = e.target.closest('[data-place]');
     if (place) state.toast = { text: 'Opens ' + place.dataset.place + '. Not drawn in this prototype.' };
+    if (e.target.closest('[data-home]')) view = { kind: 'inbox' };
     if (state.pop && !e.target.closest('.pop')) state.pop = false;
     render();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && k === 'g') { e.preventDefault(); state.tally++; go({ kind: 'inbox' }); return; }
+    if (e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey || e.altKey || view.kind !== 'inbox') return;
     const it = current();
     const move = (d) => { const i = state.needs.indexOf(it); const n = state.needs[i + d]; if (n) { state.sel = n.id; } };
     let used = true;
@@ -613,7 +670,7 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
     if (!state.toast) state.toast = { text: w.t + ' finished and landed in Needs you.' };
     render();
   };
-  $('reset').onclick = () => { state = initial(); setPlan('normal'); };
+  $('reset').onclick = () => { state = initial(); view = { kind: 'inbox' }; setPlan('normal'); };
 
   function fit() {
     const box = $('frame-box'), app = $('app');

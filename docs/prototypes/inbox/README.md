@@ -10,7 +10,7 @@ A simpler take on `../board-automations`, which still needed too many clicks. St
 - Every item has its actions in the same place: `A` is yes, `D` is no, `1`–`3` pick an answer, `R` replies, `Z` undoes. Once you act, the next item opens.
 - Working, queued and done fold into lines under the list. A status block at the top shows plan usage per account, the automation cap and Pause.
 - No Automations tab. An item's ⚡ chip shows the automation it came from and can pause it; setting automations up lives in Settings and in "Automate…" on a skill.
-- The Board and the thread list stay, as icons in the rail.
+- The inbox is the landing screen, in place of "Pick a thread". The sidebar (with its List | Board switch), the Thread tab and the Board stay as they are today. The logo or Ctrl+G brings you back.
 
 ## Rules it assumes
 
