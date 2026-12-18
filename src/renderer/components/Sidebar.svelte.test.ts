@@ -25,6 +25,23 @@ import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { boardStore } from '../stores/board.svelte.js';
+import { sidebarViewsStore } from '../stores/sidebarViews.svelte.js';
+import { DEFAULT_VIEW_ID, starterViews, type SidebarView, type SidebarViewFolds } from '../../shared/sidebar-views.js';
+
+/** Start the sidebar in a view: a starter view by id, or views of your own. */
+function useView(activeId: string, { views = starterViews(), folds = {} }: { views?: SidebarView[]; folds?: SidebarViewFolds } = {}) {
+  mockGroveBench.getSidebarViews.mockResolvedValue({ views, activeId });
+  mockGroveBench.getSidebarViewFolds.mockResolvedValue(folds);
+}
+
+/** Render, and wait for the saved views to be read, so the list is the
+ *  view's and not the one it starts with. */
+async function renderSidebar() {
+  const result = render(Sidebar);
+  await waitFor(() => expect(sidebarViewsStore.ready).toBe(true));
+  await tick();
+  return result;
+}
 
 beforeEach(() => {
   // Call counts start from zero in every test, whatever ran before it.
@@ -44,8 +61,8 @@ afterEach(() => {
   settingsStore.panelOpen = false;
   vi.restoreAllMocks();
   mockGroveBench.getSessionPreviews.mockReset();
-  mockGroveBench.getCollapsedRepos.mockReset();
-  mockGroveBench.getCollapsedRepos.mockResolvedValue({});
+  sidebarViewsStore.resetForTests();
+  useView(DEFAULT_VIEW_ID);
   store.sessions = [];
   store.repos = [];
   store.activeSessionId = null;
@@ -106,7 +123,7 @@ describe('Sidebar session rows', () => {
       s2: { firstPrompt: 'fix the parser bug', lastText: 'parser fixed' },
     });
     // Stopped sessions live in the inactive tree, which is collapsed by default.
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
     render(Sidebar);
     expect(await screen.findByText('parser fixed')).toBeInTheDocument();
     expect(mockGroveBench.getSessionPreviews).toHaveBeenCalledWith(['s2']);
@@ -317,7 +334,7 @@ describe('Sidebar session rows', () => {
     render(Sidebar);
     const close = screen.getByTitle(/^Close thread/);
     expect(close).toHaveAccessibleName('Close thread Sidebar revamp');
-    expect(close).toHaveAccessibleDescription(/^Stops the agent and terminal and takes it off the Threads list/);
+    expect(close).toHaveAccessibleDescription(/^Stops the agent and terminal and takes it out of the Open view/);
   });
 
   it('closes an idle conversation straight away', async () => {
@@ -458,7 +475,7 @@ describe('Sidebar session rows', () => {
     store.sessions = [
       { id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped' },
     ] as any;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
     prStore.prsBySession = { s2: [{ number: 3, url: 'u', state: 'MERGED' }] };
     try {
       render(Sidebar);
@@ -752,7 +769,7 @@ describe('Sidebar attention triage', () => {
       { id: 'closed', branch: 'feat-f', repoPath: '/repo-b', status: 'stopped', displayName: 'Closed one' },
       { id: 'broken', branch: 'feat-g', repoPath: '/repo-b', status: 'error', displayName: 'Broken one' },
     ] as any;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-b': false });
+    useView('projects');
     render(Sidebar);
     // Listed under the project until a chip is picked.
     expect(await screen.findByText('Closed one')).toBeInTheDocument();
@@ -782,7 +799,8 @@ describe('Sidebar attention triage', () => {
   });
 
   it('shows per-repo attention counts in the repo header', async () => {
-    render(Sidebar);
+    useView('projects');
+    await renderSidebar();
 
     expect(screen.getByTitle('1 needs you')).toBeInTheDocument();
     expect(screen.getByTitle('1 working')).toBeInTheDocument();
@@ -806,8 +824,8 @@ describe('Sidebar attention triage', () => {
     // the Threads list with the flag on.
     store.sessions = [...store.sessions, { id: 'closed', branch: 'feat-f', repoPath: '/repo-b', status: 'stopped', displayName: 'Closed one' }] as any;
     store.needsAttention = { finished: true, closed: true };
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-b': false });
-    render(Sidebar);
+    useView('projects');
+    await renderSidebar();
 
     expect(screen.getByRole('group', { name: 'Filter threads' })).toHaveTextContent('Unread 1');
     expect(screen.getByTitle('1 unread')).toBeInTheDocument();
@@ -836,10 +854,9 @@ describe('Sidebar attention triage', () => {
 
   it('offers no Close Conversation for a conversation that is already stopped', async () => {
     store.sessions = store.sessions.map((s) => (s.id === 'quiet' ? { ...s, status: 'stopped' } : s));
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-b': false });
-    render(Sidebar);
+    useView('projects');
+    await renderSidebar();
 
-    expect(screen.getByText('1 closed')).toBeInTheDocument();
     await fireEvent.contextMenu(await screen.findByText('Quiet one'));
 
     expect(screen.getByRole('menu')).toBeInTheDocument();
@@ -905,13 +922,13 @@ describe('Sidebar follow-up flags', () => {
       { id: 'closed', branch: 'feat-f', repoPath: '/repo-b', status: 'stopped', displayName: 'Closed one' },
     ] as any;
     todoStore.ids = ['working', 'closed'];
-    render(Sidebar);
-    // Closed, and its project starts folded: nowhere to be seen yet.
-    expect(screen.queryByText('Closed one')).not.toBeInTheDocument();
+    // A view that lists closed threads: Open leaves them out, chip or not.
+    useView('projects');
+    await renderSidebar();
+    expect(screen.getByText('Closed one')).toBeInTheDocument();
 
     await fireEvent.click(screen.getByTitle('To do: 2'));
     expect(screen.getAllByText('Working one').length).toBeGreaterThan(0);
-    // Under Threads, as the chip is on.
     expect(screen.getByText('Closed one')).toBeInTheDocument();
     expect(screen.queryByText('Quiet one')).not.toBeInTheDocument();
     expect(screen.queryByText('Finished one')).not.toBeInTheDocument();
@@ -933,9 +950,10 @@ describe('Sidebar follow-up flags', () => {
     expect(screen.getByText(/Right-click one and choose Mark as To Do/)).toBeInTheDocument();
   });
 
-  it('shows the To do count on the project header', () => {
+  it('shows the To do count on the project header', async () => {
     todoStore.ids = ['quiet', 'finished'];
-    render(Sidebar);
+    useView('projects');
+    await renderSidebar();
     expect(screen.getByTitle('2 to do')).toBeInTheDocument();
   });
 
@@ -971,7 +989,7 @@ describe('Sidebar follow-up flags', () => {
 
   it('offers no Mark as Unread on a closed thread, which counts as dealt with', async () => {
     store.sessions = [...store.sessions, { id: 'closed', branch: 'feat-f', repoPath: '/repo-b', status: 'stopped', displayName: 'Closed one' }] as any;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-b': false });
+    useView('projects');
     render(Sidebar);
     await fireEvent.contextMenu(await screen.findByText('Closed one'));
     expect(screen.getByText('Mark as To Do')).toBeInTheDocument();
@@ -1092,10 +1110,10 @@ describe('Sidebar Projects heading', () => {
     store.clearError();
   });
 
-  it('adds a project from the + next to the heading', async () => {
+  it('adds a project from the row under the projects, in a view grouped by project', async () => {
     mockGroveBench.addRepo.mockResolvedValueOnce({ path: '/repo-b', kind: 'git' });
-    render(Sidebar);
-    // The only add-project button in the sidebar: none at the bottom.
+    useView('projects');
+    await renderSidebar();
     await fireEvent.click(screen.getByRole('button', { name: 'Add a project' }));
     await waitFor(() => expect(store.repos).toContain('/repo-b'));
   });
@@ -1104,7 +1122,8 @@ describe('Sidebar Projects heading', () => {
     mockGroveBench.addRepo.mockRejectedValueOnce(
       new Error("Error invoking remote method 'repo:select': Error: The project folder C:\\notes wasn't found."),
     );
-    render(Sidebar);
+    useView('projects');
+    await renderSidebar();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add a project' }));
 
@@ -1171,6 +1190,10 @@ describe('Sidebar groups', () => {
     ] as any;
     groupStore.groups = [];
     groupStore.ready = true;
+    // Grouped by group, threads in none included (under "No group"), so a
+    // thread can be put in a group and seen to move.
+    const [, , groups] = starterViews();
+    useView('groups', { views: [{ ...groups, filters: [] }] });
   });
 
   afterEach(() => {
@@ -1179,25 +1202,18 @@ describe('Sidebar groups', () => {
     draftStore.discard();
   });
 
-  const groupEl = (id: string) => document.querySelector(`[data-group="${id}"]`) as HTMLElement;
+  const groupEl = (id: string) => document.querySelector(`[data-view-group="${id}"]`) as HTMLElement;
   const make = (name: string, ids: string[]) => groupStore.create(name, ids)!;
 
-  it('has no Groups section with one project and no groups', () => {
-    store.repos = ['/api'];
-    render(Sidebar);
-    expect(screen.queryByText('Groups')).not.toBeInTheDocument();
-  });
-
-  it('hides groups until the saved ones are read', async () => {
+  it('offers no New Group until the saved groups are read', async () => {
     groupStore.ready = false;
     render(Sidebar);
-    expect(screen.queryByText('Groups')).not.toBeInTheDocument();
     await fireEvent.contextMenu(screen.getByText('Billing endpoint'));
     expect(screen.queryByText('New Group…')).not.toBeInTheDocument();
   });
 
   it('starts a group from a conversation\'s menu, named after it', async () => {
-    render(Sidebar);
+    await renderSidebar();
     await fireEvent.contextMenu(screen.getByText('Billing endpoint'));
     await fireEvent.click(screen.getByText('New Group…'));
     const input = await screen.findByDisplayValue('Billing endpoint');
@@ -1212,7 +1228,7 @@ describe('Sidebar groups', () => {
 
   it('adds a conversation to a group from its menu, and lists each with its project', async () => {
     const group = make('Billing', ['api1']);
-    render(Sidebar);
+    await renderSidebar();
     await fireEvent.contextMenu(screen.getByText('Billing page'));
     await fireEvent.click(screen.getByText('Add to Billing'));
 
@@ -1223,25 +1239,27 @@ describe('Sidebar groups', () => {
     expect(section.getByText('api')).toBeInTheDocument();
   });
 
-  it('tags grouped conversations in the Conversations list', async () => {
+  it('tags grouped threads in a view not grouped by group, and leaves the tag out where the heading says it', async () => {
     make('Billing', ['api1']);
-    render(Sidebar);
-    // Projects start folded, and rows in the Groups section leave the tag
-    // out, so the one tag is on the Conversations list's row.
-    const tags = [...document.querySelectorAll('[data-row-group]')];
-    expect(tags.map((t) => t.textContent)).toEqual(['Billing']);
-    expect(tags[0].closest('[data-group]')).toBeNull();
+    useView(DEFAULT_VIEW_ID);
+    await renderSidebar();
+    expect([...document.querySelectorAll('[data-row-group]')].map((t) => t.textContent)).toEqual(['Billing']);
+
+    sidebarViewsStore.select('groups');
+    await tick();
+    expect(document.querySelectorAll('[data-row-group]')).toHaveLength(0);
   });
 
   it('opens a draft in the group, in a project it has nothing in yet', async () => {
     const group = make('Billing', ['api1', 'web1']);
-    render(Sidebar);
+    await renderSidebar();
     await fireEvent.click(screen.getByRole('button', { name: 'New thread in Billing' }));
     expect(draftStore.draft).toMatchObject({ repoPath: '/infra', groupId: group.id, start: { kind: 'new', branchName: 'feat/billing' } });
   });
 
-  it('a new group from the heading opens a draft and is made only when it starts', async () => {
-    render(Sidebar);
+  it('a new group from the view menu opens a draft and is made only when it starts', async () => {
+    await renderSidebar();
+    await fireEvent.click(screen.getByRole('button', { name: /^View: / }));
     await fireEvent.click(screen.getByRole('button', { name: 'New group' }));
     await fireEvent.input(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Billing' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Create' }));
@@ -1255,9 +1273,12 @@ describe('Sidebar groups', () => {
   it('opening the draft from a project\'s + takes it out of the group', async () => {
     const group = make('Billing', ['api1']);
     store.repos = ['/api', '/web'];
-    render(Sidebar);
+    useView('groups', { views: starterViews() });
+    await renderSidebar();
     await fireEvent.click(screen.getByRole('button', { name: 'New thread in Billing' }));
     expect(draftStore.draft?.groupId).toBe(group.id);
+    sidebarViewsStore.select('projects');
+    await tick();
     await fireEvent.click(screen.getByRole('button', { name: 'New thread in web' }));
     expect(draftStore.draft?.groupId).toBeUndefined();
     expect(draftStore.draft?.start).toMatchObject({ branchName: '' });
@@ -1265,7 +1286,7 @@ describe('Sidebar groups', () => {
 
   it('ungroups, keeping the conversations', async () => {
     const group = make('Billing', ['api1', 'web1']);
-    render(Sidebar);
+    await renderSidebar();
     await fireEvent.click(screen.getByRole('button', { name: 'Ungroup Billing' }));
     expect(groupStore.groups).toEqual([]);
     expect(groupEl(group.id)).toBeNull();
@@ -1274,7 +1295,7 @@ describe('Sidebar groups', () => {
 
   it('closes every open conversation in the group: stops them and keeps them listed', async () => {
     const group = make('Billing', ['api1', 'web1']);
-    render(Sidebar);
+    await renderSidebar();
 
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
     await fireEvent.click(screen.getByText('Close all threads'));
@@ -1293,7 +1314,7 @@ describe('Sidebar groups', () => {
   it('asks once before closing a group with a conversation mid-turn, then closes them all', async () => {
     const group = make('Billing', ['api1', 'web1']);
     messageStore.setIsRunning('api1', true);
-    render(Sidebar);
+    await renderSidebar();
 
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
     await fireEvent.click(screen.getByText('Close all threads'));
@@ -1310,7 +1331,7 @@ describe('Sidebar groups', () => {
     const group = make('Billing', ['api1', 'web1']);
     messageStore.setIsRunning('api1', true);
     backgroundTaskStore.start('web1', { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
-    render(Sidebar);
+    await renderSidebar();
 
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
     await fireEvent.click(screen.getByText('Close all threads'));
@@ -1322,7 +1343,7 @@ describe('Sidebar groups', () => {
   it('counts only the rows the filter shows', async () => {
     const group = make('Billing', ['api1', 'web1']);
     messageStore.setIsRunning('api1', true);
-    render(Sidebar);
+    await renderSidebar();
     const header = () => groupEl(group.id).querySelector('button[aria-expanded]') as HTMLElement;
     expect(header().textContent).toContain('2');
 
@@ -1939,7 +1960,7 @@ describe('Sidebar delete conversation', () => {
   async function openDeleteDialog() {
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped' }] as any;
     store.activeSessionId = null;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
     render(Sidebar);
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     return screen.findByRole('dialog');
@@ -1952,7 +1973,7 @@ describe('Sidebar delete conversation', () => {
     store.repos = ['/repo-a', '/repo-b'];
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
     store.activeSessionId = null;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
     render(Sidebar);
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     expect(await screen.findByTestId('destroy-linked-uncommitted')).toHaveTextContent('Its worktree of repo-b goes too, and 2 files have uncommitted changes there that will be lost.');
@@ -1968,7 +1989,7 @@ describe('Sidebar delete conversation', () => {
     }]);
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
     store.activeSessionId = null;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
     render(Sidebar);
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled());
@@ -1983,7 +2004,7 @@ describe('Sidebar delete conversation', () => {
     mockGroveBench.getLinkedStatus.mockRejectedValueOnce(new Error('git died'));
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
     store.activeSessionId = null;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
     render(Sidebar);
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     expect(await screen.findByTestId('destroy-linked-failed')).toBeInTheDocument();
@@ -1995,7 +2016,7 @@ describe('Sidebar delete conversation', () => {
   it('opens the same confirmation when asked from outside the sidebar (a merged PR)', async () => {
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped' }] as any;
     store.activeSessionId = null;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
     render(Sidebar);
     store.destroyRequest = 's2';
     expect(await screen.findByRole('dialog')).toHaveTextContent('Delete thread?');
@@ -2023,7 +2044,7 @@ describe('Sidebar delete conversation', () => {
   it('says a conversation in a folder without git leaves the files alone', async () => {
     store.sessions = [{ id: 'n1', branch: '', repoPath: '/repo-a', status: 'stopped', direct: true, noGit: true }] as any;
     store.activeSessionId = null;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
     render(Sidebar);
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     const dialog = await screen.findByRole('dialog');
@@ -2102,7 +2123,7 @@ describe('Sidebar delete conversation', () => {
     mockGroveBench.getGitStatus.mockReturnValueOnce(new Promise(() => {}));
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped' }] as any;
     store.activeSessionId = null;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
     render(Sidebar);
     const bin = await screen.findByTitle('Delete thread');
     vi.useFakeTimers();
@@ -2137,17 +2158,17 @@ describe('Sidebar projects tree', () => {
       { id: 'a2', branch: 'shared', repoPath: '/repo-a', status: 'stopped', displayName: 'Second on shared' },
     ] as any;
     store.activeSessionId = null;
-    mockGroveBench.getCollapsedRepos.mockResolvedValue({ '/repo-a': false });
+    useView('projects');
   });
 
-  it('lists open conversations here too, and they open like any other row', async () => {
-    render(Sidebar);
-    // Once under Conversations, once under the project.
-    await waitFor(() => expect(screen.getAllByText('Live one')).toHaveLength(2));
-    const rows = screen.getAllByText('Live one').map((el) => el.closest('button')!);
-    expect(rows[1]).not.toBeDisabled();
+  it('lists every thread once, under its project, and they open like any other row', async () => {
+    await renderSidebar();
+    expect(screen.getAllByText('Live one')).toHaveLength(1);
+    expect(screen.getByText('First on shared')).toBeInTheDocument();
+    const row = screen.getByText('Live one').closest('button')!;
+    expect(row).not.toBeDisabled();
 
-    await fireEvent.click(rows[1]);
+    await fireEvent.click(row);
     expect(store.activeSessionId).toBe('live');
   });
 
@@ -2156,20 +2177,21 @@ describe('Sidebar projects tree', () => {
       ...store.sessions,
       { id: 'zz', branch: 'feat-zz', repoPath: '/repo-a', status: 'sleeping', displayName: 'Asleep one' },
     ] as any;
-    render(Sidebar);
-    const closed = (await screen.findByText('First on shared')).closest('button')!;
-    // The project's row, after the one under Conversations.
-    const asleep = screen.getAllByText('Asleep one')[1].closest('button')!;
-    const live = screen.getAllByText('Live one')[1].closest('button')!;
+    await renderSidebar();
+    const closed = screen.getByText('First on shared').closest('button')!;
+    const asleep = screen.getByText('Asleep one').closest('button')!;
+    const live = screen.getByText('Live one').closest('button')!;
     expect(closed).toHaveClass('opacity-60');
     expect(asleep).toHaveClass('opacity-70');
     expect(live).not.toHaveClass('opacity-60');
     expect(live).not.toHaveClass('opacity-70');
   });
 
-  it('folds and unfolds a branch group from its header', async () => {
-    render(Sidebar);
-    const header = await screen.findByRole('button', { name: /shared \(2\)/ });
+  it('gives a branch a heading only when threads share it, and folds it, saving the fold', async () => {
+    await renderSidebar();
+    expect(document.querySelector('[data-view-heading="branch"][data-heading-value="feat-live"]')).toBeNull();
+    const header = within(document.querySelector('[data-view-heading="branch"][data-heading-value="shared"]') as HTMLElement)
+      .getByRole('button', { name: /shared\s*2/ });
     expect(header).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('First on shared')).toBeInTheDocument();
 
@@ -2177,9 +2199,24 @@ describe('Sidebar projects tree', () => {
     expect(header).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('First on shared')).toBeNull();
     expect(screen.queryByText('Second on shared')).toBeNull();
+    expect(mockGroveBench.setSidebarViewFolds).toHaveBeenLastCalledWith({ projects: { '/repo-a\nshared': true } });
 
     await fireEvent.click(header);
     expect(screen.getByText('Second on shared')).toBeInTheDocument();
+  });
+
+  it('folds a project from its heading', async () => {
+    await renderSidebar();
+    await fireEvent.click(screen.getByRole('button', { name: /^repo-a/ }));
+    expect(screen.queryByText('Live one')).toBeNull();
+    expect(sidebarViewsStore.isFolded('/repo-a')).toBe(true);
+  });
+
+  it('starts with the folds saved last time', async () => {
+    useView('projects', { folds: { projects: { '/repo-a': true } } });
+    await renderSidebar();
+    expect(screen.queryByText('Live one')).toBeNull();
+    expect(screen.getByRole('button', { name: /^repo-a/ })).toHaveAttribute('aria-expanded', 'false');
   });
 });
 
@@ -2207,7 +2244,8 @@ describe('Sidebar remove project', () => {
   });
 
   async function openRemoveDialog() {
-    render(Sidebar);
+    useView('projects');
+    await renderSidebar();
     await fireEvent.click(screen.getByRole('button', { name: 'Remove project repo-a' }));
     return screen.findByRole('dialog');
   }
@@ -2331,7 +2369,8 @@ describe('Sidebar remove project', () => {
 
   it('stops waiting on an answer that never comes', async () => {
     mockGroveBench.getGitStatus.mockImplementation(((id: string) => (id === 'w1' ? new Promise(() => {}) : Promise.resolve({ entries: [] }))) as never);
-    render(Sidebar);
+    useView('projects');
+    await renderSidebar();
     const button = screen.getByRole('button', { name: 'Remove project repo-a' });
     vi.useFakeTimers();
     try {
@@ -2508,106 +2547,164 @@ describe('Sidebar rail', () => {
   });
 });
 
-describe('Sidebar sections', () => {
-  // jsdom has no Web Animations. A section's list slides in and out, so stand
-  // in an animation that finishes on the next tick, or a folded list never leaves.
-  const realAnimate = Element.prototype.animate;
-  function finishingAnimation(): Animation {
-    let onfinish: (() => void) | null = null;
-    return {
-      cancel() {},
-      currentTime: 0,
-      get onfinish() { return onfinish; },
-      set onfinish(fn) { onfinish = fn; setTimeout(() => onfinish?.(), 0); },
-    } as unknown as Animation;
-  }
-
+describe('Sidebar views', () => {
   beforeEach(() => {
-    Element.prototype.animate = finishingAnimation;
-    // Two projects with a conversation, so the Groups section shows.
     store.repos = ['/api', '/web'];
     store.sessions = [
       { id: 'api1', branch: 'feat/billing', repoPath: '/api', status: 'running', displayName: 'Billing endpoint' },
+      { id: 'web1', branch: 'feat/page', repoPath: '/web', status: 'stopped', displayName: 'Old page' },
     ] as any;
+    store.activeSessionId = null;
     groupStore.groups = [];
     groupStore.ready = true;
   });
 
-  afterEach(() => {
-    // Unmount first: that stops a slide still running, which would otherwise
-    // reach for animate after it's gone.
-    cleanup();
-    Element.prototype.animate = realAnimate;
-    panelStore.collapsed = {};
-    groupStore.groups = [];
+  const picker = () => screen.getByRole('button', { name: /^View: / });
+  const openMenu = () => fireEvent.click(picker());
+  /** The view menu's row for a view. */
+  const option = (id: string) => document.querySelector(`[data-view-option="${id}"]`) as HTMLElement;
+
+  it('starts in Open, which leaves closed threads out', async () => {
+    await renderSidebar();
+    expect(picker()).toHaveAccessibleName('View: Open, 1 threads. Choose a view');
+    expect(screen.getByText('Billing endpoint')).toBeInTheDocument();
+    expect(screen.queryByText('Old page')).toBeNull();
   });
 
-  const heading = (panel: string) => document.querySelector(`[data-section="${panel}"]`) as HTMLElement;
-  const toggle = (panel: string) => heading(panel).querySelector('button[aria-expanded]') as HTMLButtonElement;
-  /** The sections the free space docks at the bottom, by their spacer. */
-  const docked = () => [...document.querySelectorAll<HTMLElement>('[data-dock-spacer][data-active="true"]')].map((e) => e.dataset.dockSpacer);
+  it('switches view from the menu, which counts each view, and saves the choice', async () => {
+    await renderSidebar();
+    await openMenu();
+    expect(option('open')).toHaveTextContent('Open 1');
+    expect(option('projects')).toHaveTextContent('Projects 2');
 
-  it('folds Projects down to its heading, and saves it', async () => {
-    render(Sidebar);
-    expect(screen.getByRole('button', { name: 'New thread in api' })).toBeInTheDocument();
-
-    await fireEvent.click(toggle('projectsSection'));
-    expect(toggle('projectsSection')).toHaveAttribute('aria-expanded', 'false');
-    expect(mockGroveBench.setCollapsedPanels).toHaveBeenLastCalledWith({ projectsSection: true });
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'New thread in api' })).toBeNull());
-
-    await fireEvent.click(toggle('projectsSection'));
-    expect(screen.getByRole('button', { name: 'New thread in api' })).toBeInTheDocument();
+    await fireEvent.click(option('projects'));
+    expect(screen.getByText('Old page')).toBeInTheDocument();
+    expect(document.querySelector('[data-view-heading="project"][data-heading-value="/web"]')).toBeInTheDocument();
+    expect(mockGroveBench.setSidebarViews).toHaveBeenLastCalledWith(expect.objectContaining({ activeId: 'projects' }));
   });
 
-  it('starts folded when it was folded last time', () => {
-    groupStore.create('Billing', ['api1']);
-    panelStore.collapsed = { groupsSection: true };
-    render(Sidebar);
-    expect(toggle('groupsSection')).toHaveAttribute('aria-expanded', 'false');
-    expect(document.querySelector('[data-group]')).toBeNull();
-    // The heading and its button stay.
-    expect(screen.getByRole('button', { name: 'New group' })).toBeInTheDocument();
+  it('marks the view Changed after a change, and Save keeps it', async () => {
+    await renderSidebar();
+    sidebarViewsStore.edit((v) => { v.groupBy = 'project'; });
+    await tick();
+    const changed = document.querySelector('[data-view-changed]') as HTMLElement;
+    expect(changed).toHaveTextContent('Changed');
+    expect(mockGroveBench.setSidebarViews).not.toHaveBeenCalled();
+
+    await fireEvent.click(within(changed).getByRole('button', { name: 'Save' }));
+    expect(document.querySelector('[data-view-changed]')).toBeNull();
+    const saved = mockGroveBench.setSidebarViews.mock.lastCall![0];
+    expect(saved.views.find((v: SidebarView) => v.id === 'open').groupBy).toBe('project');
   });
 
-  it('shows a folded section\'s attention counts on its heading', async () => {
+  it('puts the view back as saved on Revert', async () => {
+    await renderSidebar();
+    sidebarViewsStore.edit((v) => { v.filters = []; });
+    await tick();
+    expect(screen.getByText('Old page')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Revert' }));
+    expect(screen.queryByText('Old page')).toBeNull();
+    expect(mockGroveBench.setSidebarViews).not.toHaveBeenCalled();
+  });
+
+  it('saves the changes as a new view under the name given, leaving the old one as it was', async () => {
+    await renderSidebar();
+    sidebarViewsStore.edit((v) => { v.filters = []; });
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Save as new' }));
+    const name = screen.getByRole('textbox', { name: 'New view name' });
+    expect(name).toHaveValue('Open copy');
+    await fireEvent.input(name, { target: { value: 'Everything' } });
+    await fireEvent.keyDown(name, { key: 'Enter' });
+
+    expect(picker()).toHaveAccessibleName('View: Everything, 2 threads. Choose a view');
+    expect(sidebarViewsStore.views.find((v) => v.id === 'open')?.filters).toHaveLength(1);
+  });
+
+  it('shows a chip for each filter, and its × takes the filter off', async () => {
+    await renderSidebar();
+    const chips = screen.getByRole('list', { name: 'Filters' });
+    expect(chips).toHaveTextContent('Status is not Closed');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Status is not Closed' }));
+    expect(screen.queryByRole('list', { name: 'Filters' })).toBeNull();
+    expect(screen.getByText('Old page')).toBeInTheDocument();
+    expect(document.querySelector('[data-view-changed]')).toBeInTheDocument();
+  });
+
+  it('marks a filter value that is no longer there as removed', async () => {
+    const [open] = starterViews();
+    useView('open', { views: [{ ...open, filters: [{ field: 'project', op: 'is', values: ['/gone'] }] }] });
+    await renderSidebar();
+    expect(screen.getByRole('list', { name: 'Filters' })).toHaveTextContent('Project is /gone (removed)');
+  });
+
+  it('counts the status chips over the view\'s threads', async () => {
+    store.sessions = [
+      ...store.sessions,
+      { id: 'web2', branch: 'feat/x', repoPath: '/web', status: 'running', displayName: 'Other working' },
+    ] as any;
     messageStore.setIsRunning('api1', true);
-    render(Sidebar);
-    expect(within(heading('projectsSection')).queryByTitle('1 working')).toBeNull();
-
-    await fireEvent.click(toggle('projectsSection'));
-    expect(within(heading('projectsSection')).getByTitle('1 working')).toBeInTheDocument();
+    messageStore.setIsRunning('web2', true);
+    const [open] = starterViews();
+    useView('open', { views: [{ ...open, filters: [{ field: 'project', op: 'is', values: ['/api'] }] }] });
+    await renderSidebar();
+    expect(screen.getByRole('group', { name: 'Filter threads' })).toHaveTextContent('Working 1');
+    expect(screen.queryByText('Other working')).toBeNull();
   });
 
-  it('docks folded sections at the end of the list at the bottom, and leaves one in the middle in place', async () => {
-    render(Sidebar);
-    expect(docked()).toEqual([]);
-
-    await fireEvent.click(toggle('groupsSection'));
-    expect(docked()).toEqual([]);
-
-    await fireEvent.click(toggle('projectsSection'));
-    expect(docked()).toEqual(['groups']);
-
-    await fireEvent.click(toggle('groupsSection'));
-    expect(docked()).toEqual(['projects']);
+  it('leaves out what the view\'s rows are set not to show', async () => {
+    await renderSidebar();
+    expect(screen.getAllByText('api')).not.toHaveLength(0);
+    sidebarViewsStore.edit((v) => { v.rows.project = false; });
+    await tick();
+    expect(screen.queryByText('api')).toBeNull();
   });
 
-  it('scrolls to a section opened from the bottom, where it was stuck', async () => {
-    panelStore.collapsed = { projectsSection: true };
-    render(Sidebar);
-    const head = heading('projectsSection');
-    const place = head.previousElementSibling as HTMLElement;
-    const list = head.parentElement as HTMLElement;
-    // Stuck at the bottom: drawn above its own place, which is further down.
-    head.getBoundingClientRect = () => ({ top: 500 }) as DOMRect;
-    place.getBoundingClientRect = () => ({ top: 900 }) as DOMRect;
-    list.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
-    list.scrollTo = vi.fn() as never;
+  it('asks before deleting a view, and keeps the last one', async () => {
+    useView('open', { views: starterViews().slice(0, 2) });
+    await renderSidebar();
+    await openMenu();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete view' }));
+    expect(screen.getByText('Delete the view "Open"? Threads stay as they are.')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete view' }));
+    expect(sidebarViewsStore.views.map((v) => v.id)).toEqual(['projects']);
 
-    await fireEvent.click(toggle('projectsSection'));
-    await waitFor(() => expect(list.scrollTo).toHaveBeenCalledWith({ top: 800, behavior: 'smooth' }));
-    expect(screen.getByRole('button', { name: 'New thread in api' })).toBeInTheDocument();
+    await openMenu();
+    expect(screen.queryByRole('button', { name: 'Delete view' })).toBeNull();
+  });
+
+  it('makes a new view under the name given, and uses it', async () => {
+    await renderSidebar();
+    await openMenu();
+    await fireEvent.click(screen.getByRole('button', { name: 'New view' }));
+    const name = screen.getByRole('textbox', { name: 'View name' });
+    await fireEvent.input(name, { target: { value: 'Mine' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(picker()).toHaveAccessibleName(/^View: Mine,/);
+    expect(mockGroveBench.setSidebarViews).toHaveBeenLastCalledWith(expect.objectContaining({ activeId: sidebarViewsStore.activeId }));
+  });
+
+  it('changes the grouping from Display', async () => {
+    await renderSidebar();
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    const groupBy = await screen.findByRole('combobox', { name: 'Group by' });
+    await fireEvent.change(groupBy, { target: { value: 'project' } });
+    expect(document.querySelector('[data-view-heading="project"][data-heading-value="/api"]')).toBeInTheDocument();
+    expect(sidebarViewsStore.isChanged('open')).toBe(true);
+  });
+
+  it('adds a filter rule from Filter, which hides nothing until a value is picked', async () => {
+    await renderSidebar();
+    await fireEvent.click(screen.getByRole('button', { name: 'Filter, 1 on' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Add filter' }));
+    expect(sidebarViewsStore.active.filters).toHaveLength(2);
+    expect(screen.getByText('Billing endpoint')).toBeInTheDocument();
+
+    const values = screen.getAllByRole('group', { name: 'Project values' })[0];
+    await fireEvent.click(within(values).getByRole('button', { name: 'web' }));
+    expect(screen.queryByText('Billing endpoint')).toBeNull();
   });
 });
 

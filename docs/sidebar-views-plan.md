@@ -1,6 +1,6 @@
 # Sidebar views: Plan
 
-> **Status: phase 1 done** (engine and saving, no UI change yet). Design A from the prototype (`docs/prototypes/sidebar-views/`), with B's filter chips. Decided with the user: all 12 group-by fields, a second grouping level, and separate views for the Board, later.
+> **Status: phases 1 and 2 done** (engine, saving, the sidebar UI), and the help pages from phase 3. Left in phase 3: a pass on keyboard focus and narrow widths. Phase 4 (Board views) after that. Design A from the prototype (`docs/prototypes/sidebar-views/`), with B's filter chips. Decided with the user: all 12 group-by fields, a second grouping level, and separate views for the Board, later.
 
 ## What it is
 
@@ -75,7 +75,7 @@ A heading is more than a label when the field has actions today:
 ## Saving
 
 - A view's definition is saved in `app-state.json` (`sidebarViews`). Unsaved changes live for this run only: a restart opens the saved view.
-- **Folds are not part of a view.** Folding a heading doesn't mark the view Changed. Folds are kept per view (`sidebarViewFolds`), as `collapsedRepos` is today. New project headings start folded, as today (`isRepoCollapsed`).
+- **Folds are not part of a view.** Folding a heading doesn't mark the view Changed. Folds are kept per view (`sidebarViewFolds`). Headings start open; a project you had folded or opened before carries over into the Projects view (from `collapsedRepos`). Projects you never touched used to start folded and now start open.
 - There is always at least one view. **Reset starter views** puts the five back without touching your own.
 - A filter value that no longer exists (a removed project, an ended group, a removed agent) stays in the rule, shown as "(removed)", and matches nothing. It is never dropped silently.
 

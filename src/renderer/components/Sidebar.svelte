@@ -15,7 +15,6 @@
   import { groupStore } from '../stores/groups.svelte.js';
   import { todoStore } from '../stores/todo.svelte.js';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
-  import { schedulesStore } from '../stores/schedules.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import WandSparklesIcon from '@lucide/svelte/icons/wand-sparkles';
   import ListTodoIcon from '@lucide/svelte/icons/list-todo';
@@ -30,14 +29,15 @@
   import XIcon from '@lucide/svelte/icons/x';
   import MinusIcon from '@lucide/svelte/icons/minus';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
-  import SidebarGroups from './SidebarGroups.svelte';
-  import SidebarSection from './SidebarSection.svelte';
-  import AttentionCounts from './AttentionCounts.svelte';
+  import SidebarViewBar from './SidebarViewBar.svelte';
+  import SidebarViewHeading from './SidebarViewHeading.svelte';
+  import GroupNameDialog from './GroupNameDialog.svelte';
+  import { sidebarViewsStore, threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
+  import { layoutView, matchesView, type ThreadFacts, type ViewGroup } from '../lib/thread-views.js';
   import TodoMark from './TodoMark.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
-  import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
@@ -49,8 +49,6 @@
   import { memoryStore } from '../stores/memory.svelte.js';
   import ContextMenu from './ContextMenu.svelte';
   import { formatAge } from '../../shared/format-age.js';
-  import { isRepoCollapsed } from '../lib/repo-collapse.js';
-  import { sortSessions, defaultDirFor } from '../lib/session-sort.js';
   import { triageForSprite, triageCounts, matchesTriageFilter, TRIAGE_FILTERS, TRIAGE_FILTER_LABELS, type TriageFilter, type TriageEntry } from '../lib/session-triage.js';
   import type { SessionSubtitle } from '../lib/session-subtitle.js';
   import { threadSubtitle as rowSubtitle, SUBTITLE_TONE_CLASS } from '../lib/thread-subtitle.js';
@@ -68,7 +66,7 @@
   import { mapLimit } from '../lib/map-limit.js';
   import PanelToggle from './PanelToggle.svelte';
   import { panelStore } from '../stores/panels.svelte.js';
-  import type { LinkedProjectStatus, SessionSortState, SessionStatus, PrInfo } from '../../shared/types.js';
+  import type { LinkedProjectStatus, SessionStatus, PrInfo } from '../../shared/types.js';
   import { limitedQueue } from '../lib/limited-queue.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { splitSkillLine } from '../../shared/skill-line.js';
@@ -84,12 +82,6 @@
     if (!trimmed) return 'New thread';
     return (splitSkillLine(trimmed) && deriveSessionName(trimmed)) || trimmed.split('\n')[0];
   }
-
-  // Per-repo accordion collapse state, persisted via app-state. An explicit
-  // entry wins; otherwise repos default to collapsed (see isRepoCollapsed).
-  // Loaded on mount; the empty map renders the correct default immediately, so
-  // there's no flash of expanded content.
-  let collapsedRepos = $state<Record<string, boolean>>({});
 
   // User-resizable sidebar width (px), persisted via app-state.
   const SIDEBAR_MIN = 240;
@@ -107,16 +99,15 @@
   // position and filters are still there when it opens again.
   const RAIL_WIDTH = 48;
   let collapsed = $derived(panelStore.isCollapsed('sidebar'));
-  // The Groups and Projects sections, each folded down to its heading.
-  let groupsCollapsed = $derived(panelStore.isCollapsed('groupsSection'));
-  let projectsCollapsed = $derived(panelStore.isCollapsed('projectsSection'));
 
   onMount(async () => {
     let savedWidth: number | null;
-    // Session ordering (name/age, asc/desc) lives in the store so the landing
-    // shares it; persisted via app-state.
-    [collapsedRepos, store.sessionSort, savedWidth] = await Promise.all([
-      window.groveBench.getCollapsedRepos(),
+    // The views (and which headings are folded) are read here, before the
+    // list has anything to save.
+    void sidebarViewsStore.load();
+    // Session ordering (name/age, asc/desc) lives in the store: the board,
+    // the landing and the rail list threads in it.
+    [store.sessionSort, savedWidth] = await Promise.all([
       window.groveBench.getSessionSort(),
       window.groveBench.getSidebarWidth(),
     ]);
@@ -170,22 +161,6 @@
     if (subtitle) lines.push(subtitle.text);
     if (shellsTooltip) lines.push(shellsTooltip);
     return lines.join('\n');
-  }
-
-  function toggleRepoCollapsed(repo: string) {
-    const current = isRepoCollapsed(collapsedRepos, repo);
-    collapsedRepos = { ...collapsedRepos, [repo]: !current };
-    window.groveBench.setCollapsedRepos($state.snapshot(collapsedRepos));
-  }
-
-  /** Click a sort key: flip its direction if already active, else switch to it
-   *  with that key's natural default direction. */
-  function setSort(key: SessionSortState['key']) {
-    const sort = store.sessionSort;
-    store.sessionSort = key === sort.key
-      ? { key, dir: sort.dir === 'asc' ? 'desc' : 'asc' }
-      : { key, dir: defaultDirFor(key) };
-    window.groveBench.setSessionSort($state.snapshot(store.sessionSort));
   }
 
   let contextMenu = $state<{ x: number; y: number; sessionId: string } | null>(null);
@@ -639,7 +614,7 @@
 
   /** What closing does: the quick ✕'s tooltip, and its description for
    *  screen readers (which already read its name, so it isn't repeated). */
-  const CLOSE_HINT = 'Stops the agent and terminal and takes it off the Threads list. Open it again any time.';
+  const CLOSE_HINT = 'Stops the agent and terminal and takes it out of the Open view. Open it again any time.';
 
   /** Conversations waiting on the close confirmation, as they were when it
    *  was asked: how many were mid-turn, how many more had a background agent
@@ -1088,16 +1063,6 @@
     idle: 'bg-foreground/60',
   };
 
-  /** Branch groups folded in the Projects tree, by project and branch. Kept
-   *  for this run only: groups come and go with their conversations. */
-  let collapsedBranches = $state<Record<string, boolean>>({});
-  const branchKey = (repo: string, branch: string) => `${repo}\n${branch}`;
-
-  function toggleBranchCollapsed(repo: string, branch: string) {
-    const key = branchKey(repo, branch);
-    collapsedBranches = { ...collapsedBranches, [key]: !collapsedBranches[key] };
-  }
-
   /** Which chip a conversation counts under: the one its status colour
    *  matches, and To do as well when it is flagged. */
   function triageOf(session: { id: string; status: SessionStatus }): TriageEntry {
@@ -1107,8 +1072,24 @@
     };
   }
 
-  /** Counts for the filter chips, over active and stopped sessions alike. */
-  let counts = $derived(triageCounts(store.sessions.map(triageOf)));
+  // ── The view: which threads the list shows, and under which headings ──
+
+  /** The time the date headings and filters go by, a minute at a time. */
+  let now = $state(Date.now());
+  onMount(() => {
+    const timer = setInterval(() => { now = Date.now(); }, 60_000);
+    return () => clearInterval(timer);
+  });
+
+  let view = $derived(sidebarViewsStore.active);
+  let viewCtx = $derived(viewContext(now));
+  let facts = $derived(store.sessions.map(threadFacts));
+  let sessionById = $derived(new Map(store.sessions.map((s) => [s.id, s])));
+  /** The threads the view lists, before a status chip narrows them. */
+  let inView = $derived(store.sessions.filter((s, i) => matchesView(view, facts[i], viewCtx)));
+
+  /** Counts for the status chips: the threads in the view. */
+  let counts = $derived(triageCounts(inView.map(triageOf)));
 
   /** Threads that match the active chip right now. Empty for all. */
   let matchingIds = $derived(
@@ -1144,52 +1125,69 @@
     });
   });
 
-  function rowVisible(session: { id: string; status: string }): boolean {
+  function rowVisible(session: { id: string }): boolean {
     return triageFilter === 'all' || matchingIds.has(session.id) || session.id === keptRowId;
   }
 
-  /** Open tabs (live sessions, plus restored tabs waiting to reconnect) that pass the filter, ordered by the
-   *  active sort. This is the always-visible "working set"; the landing's picker shows the same list.
-   *  Under To do it is every flagged thread, closed ones too: otherwise those would only be in the
-   *  Projects tree, where projects start folded. */
-  let activeSessions = $derived(
-    triageFilter === 'todo'
-      ? sortSessions(store.sessions.filter(rowVisible), store.sessionSort)
-      : store.openConversations.filter(rowVisible),
-  );
+  /** The view's list, as a status chip leaves it. */
+  let baseLayout = $derived(layoutView(view, facts, viewCtx));
+  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(view, facts.filter((f) => rowVisible(f)), viewCtx));
+  /** Every heading's threads before a chip narrows them, for its attention
+   *  counts, which stay put while you filter. */
+  let headingThreads = $derived(new Map(
+    baseLayout.kind === 'grouped'
+      ? baseLayout.groups.flatMap((g) => [[g.key, g.threads] as const, ...(g.subgroups ?? []).map((sg) => [sg.key, sg.threads] as const)])
+      : [],
+  ));
 
-  /** Closed conversations: stopped and not an open tab. */
-  let closedCount = $derived(store.sessions.filter((s) => !store.isOpenTab(s)).length);
-
-  /** Attention counts for a header (a project's or a group's conversations,
-   *  any status). */
-  function headerCounts(sessions: typeof store.sessions) {
+  function headingCounts(key: string) {
+    const sessions = (headingThreads.get(key) ?? []).flatMap((t) => sessionById.get(t.id) ?? []);
     return triageCounts(sessions.map(triageOf));
   }
 
-  function repoCounts(repo: string) {
-    return headerCounts(store.sessionsForRepo(repo));
+  /** A field the view's headings already say, so the rows needn't. */
+  function headed(field: 'project' | 'group'): boolean {
+    return view.groupBy === field || view.thenBy === field;
   }
 
-  /** All sessions for a repo that pass the filter, grouped by branch (for the
-   *  Projects tree), with each group's sessions ordered by the active sort.
-   *  Open conversations are listed here too, and work the same as in the
-   *  Conversations list above. */
+  /** What one row shows: the view's Rows show, less what its heading says. */
+  interface RowOpts {
+    /** In place of the thread's name. */
+    label: string | null;
+    project: boolean;
+    group: boolean;
+    agent: boolean;
+    pr: boolean;
+    age: boolean;
+    changes: boolean;
+    doing: boolean;
+  }
+
+  /** What a row shows, from the view's Rows show. */
+  function rowOpts(label: string | null = null): RowOpts {
+    return {
+      label,
+      project: view.rows.project && store.repos.length > 1 && !headed('project'),
+      group: view.rows.group && !headed('group'),
+      agent: view.rows.agent,
+      pr: view.rows.pr,
+      age: view.rows.age,
+      changes: view.rows.changes,
+      doing: view.rows.doing,
+    };
+  }
+
+  /** Rows under a branch heading inside a project go by their own names,
+   *  as the old Projects tree had them: the heading says the branch. */
+  function branchRowLabel(sub: ViewGroup, t: ThreadFacts, i: number): string | null {
+    if (sub.field !== 'branch' || !sub.showHeading || view.groupBy !== 'project') return null;
+    return sessionById.get(t.id)?.displayName || `thread ${i + 1}`;
+  }
+
   /** Open follow-ups in the projects still here: a removed project's can't be started. */
   let openFollowUps = $derived(followUpsStore.openCountIn(store.repos));
   let followUpsLabel = $derived(openFollowUps === 0 ? 'Follow-ups' : `Follow-ups: ${openFollowUps} open`);
 
-  function getBranchGroups(repo: string): [string, typeof store.sessions][] {
-    const groups: Record<string, typeof store.sessions> = {};
-    for (const s of store.sessionsForRepo(repo)) {
-      if (!rowVisible(s)) continue;
-      const key = s.branch || 'main';
-      (groups[key] ??= []).push(s);
-    }
-    return Object.entries(groups).map(
-      ([branch, sessions]): [string, typeof store.sessions] => [branch, sortSessions(sessions, store.sessionSort)],
-    );
-  }
 </script>
 
 <aside
@@ -1280,8 +1278,8 @@
     {/if}
   {/snippet}
 
-  <!-- Reusable session row, shared by the Conversations list, the Groups section and the Projects tree -->
-  {#snippet sessionRow(session: (typeof store.sessions)[number], showProject: boolean, labelOverride: string | null, showGroup: boolean)}
+  <!-- A thread's row, in every view and under every heading -->
+  {#snippet sessionRow(session: (typeof store.sessions)[number], opts: RowOpts)}
     {@const isDestroying = destroying.has(session.id)}
     {@const isStopped = session.status === 'stopped'}
     <!-- Faded a little while its agent is off, matching its character: asleep
@@ -1289,16 +1287,20 @@
     {@const spriteState = sessionSpriteState(session, isDestroying)}
     {@const restFade = spriteState === 'stopped' ? 'opacity-60' : spriteState === 'sleeping' ? 'opacity-70' : ''}
     {@const repoColor = getRepoColor(store.repos, session.repoPath, settingsStore.current.repoColors)}
-    {@const ts = session.lastActiveAt ?? session.createdAt}
-    {@const subtitle = rowSubtitle(session)}
+    {@const ts = opts.age ? session.lastActiveAt ?? session.createdAt : null}
+    {@const fullSubtitle = rowSubtitle(session)}
+    {@const subtitle = opts.doing ? fullSubtitle : null}
+    {@const showProject = opts.project}
+    {@const agentName = opts.agent ? agentsStore.get(session.agentType ?? agentsStore.defaultId)?.displayName ?? null : null}
+    {@const pr = opts.pr ? prStore.getPr(session.id) : null}
     <!-- Shells and monitors its agent left running: their words, worked out once for the badge and the tooltip. -->
     {@const shells = describeShells(backgroundShells(session))}
     <!-- Changed in the worktree: the Changes tab may be listing the whole branch. -->
     {@const gitState = gitStatusStore.getStatus(session.id)}
-    {@const changedCount = isStopped ? 0 : (gitState.uncommitted ?? gitState.entries.length)}
+    {@const changedCount = isStopped || !opts.changes ? 0 : (gitState.uncommitted ?? gitState.entries.length)}
     {@const linkedNames = (session.linkedRepos ?? []).map((r) => store.repoDisplayName(r)).join(', ')}
-    {@const label = labelOverride ?? sessionRowLabel(session)}
-    {@const group = showGroup ? groupStore.groupOf(session.id) : null}
+    {@const label = opts.label ?? sessionRowLabel(session)}
+    {@const group = opts.group ? groupStore.groupOf(session.id) : null}
     {@const ship = rowShip(session)}
     {@const stage = ship?.track.stage ?? PLAIN_BRANCH}
     {@const branchIconLabel = (session.noGit ? 'In the project folder (no git)' : session.direct ? 'Direct (no worktree)' : 'Worktree') + (ship?.summary ? `: ${ship.summary}` : '')}
@@ -1312,7 +1314,7 @@
         onclick={(e) => { if (!isDestroying) toggleSession(session.id, e.detail); }}
         disabled={isDestroying}
         aria-current={store.activeSessionId === session.id ? 'true' : undefined}
-        title={rowTitle(session.id, label, subtitle, shells?.tooltip)}
+        title={rowTitle(session.id, label, fullSubtitle, shells?.tooltip)}
         class="w-full flex flex-col pl-4 pr-2 py-1.5 text-left transition-colors
           {isDestroying ? 'opacity-50 cursor-not-allowed' : store.activeSessionId === session.id ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent/50'}
           {restFade}"
@@ -1355,16 +1357,25 @@
             >{formatAge(ts)}</span>
           {/if}
         </div>
-        {#if group || showProject || subtitle || changedCount > 0 || shells || linkedNames}
+        {#if group || agentName || showProject || subtitle || changedCount > 0 || shells || linkedNames || pr}
           <div class="w-full flex items-center gap-1.5 {markColumn.indent} mt-0.5 min-w-0">
             <span class="text-caption truncate min-w-0">
-              {#if group}<span class="text-foreground/60" title="Group: {group.name}" data-row-group>{group.name}</span>{#if showProject || subtitle}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}
+              {#if group}<span class="text-foreground/60" title="Group: {group.name}" data-row-group>{group.name}</span>{#if agentName || showProject || subtitle}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}
+              {#if agentName}<span class="text-muted-foreground" title="Agent: {agentName}" data-row-agent>{agentName}</span>{#if showProject || subtitle}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}
               {#if showProject}
                 <!-- A grove character carries the project colour on its laptop, so the square is only needed with the plain dot. -->
                 {#if repoColor && !settingsStore.current.groveCharacters}<span class="inline-block w-1.5 h-1.5 align-middle mr-1" style="background-color: {repoColor}"></span>{/if}<span class="text-muted-foreground">{store.repoDisplayName(session.repoPath)}</span>{#if subtitle}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}{#if subtitle}<span class={SUBTITLE_TONE_CLASS[subtitle.tone]}>{subtitle.text}</span>{/if}
             </span>
-            {#if shells || changedCount > 0 || linkedNames}
+            {#if shells || changedCount > 0 || linkedNames || pr}
               <span class="ml-auto shrink-0 flex items-center gap-1.5" data-row-badges>
+                {#if pr}
+                  <Badge
+                    tone="muted"
+                    count
+                    title="Pull request #{pr.number}{pr.title ? `: ${pr.title}` : ''}"
+                    data-row-pr
+                  >#{pr.number}</Badge>
+                {/if}
                 {#if linkedNames}
                   <!-- Other projects the thread works in, through their own worktrees. -->
                   <Badge
@@ -1433,35 +1444,6 @@
         {/if}
       {/if}
     </div>
-  {/snippet}
-
-  <!-- Sort toggle, shared by the Conversations list and the Projects tree -->
-  {#snippet sortButton(key: SessionSortState['key'], label: string)}
-    {@const sort = store.sessionSort}
-    {@const active = sort.key === key}
-    <button
-      type="button"
-      onclick={() => setSort(key)}
-      class={Segmented.segmentedItem({ selected: active })}
-      title="Sort by {label.toLowerCase()}{active ? (sort.dir === 'asc' ? ' (ascending)' : ' (descending)') : ''}"
-    >
-      {label}
-      {#if active}
-        <svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="transition-transform" style={sort.dir === 'asc' ? 'transform: rotate(180deg)' : ''}><path d="m6 9 6 6 6-6"/></svg>
-      {/if}
-    </button>
-  {/snippet}
-
-  <!-- Folded sections at the end of the list sit at the bottom of the sidebar:
-       the free space goes just above the first of them. Its flex-grow eases
-       in and out with the section's slide, so a heading glides to and from
-       the bottom rather than jumping. -->
-  {#snippet dockSpacer(section: string, active: boolean)}
-    <div
-      class="shrink-0 {active ? 'grow' : 'grow-0'} transition-[flex-grow] duration-200 ease-[cubic-bezier(0.33,1,0.68,1)] motion-reduce:transition-none"
-      data-dock-spacer={section}
-      data-active={active}
-    ></div>
   {/snippet}
 
   {#if collapsed}
@@ -1573,14 +1555,18 @@
     </div>
   {/if}
 
-  <!-- No bottom padding: a folded section's heading sits right on the footer. -->
-  <div class="flex-1 overflow-auto px-3 pt-3 flex-col {collapsed ? 'hidden' : 'flex'}">
-    <div class="shrink-0 pb-3">
-      <!-- Triage filter: what needs me, what is working, what finished while I was away,
-           what is open and quiet, and what I flagged to come back to. Click a chip to
-           show only those; click it again to show all. Wraps when the sidebar is too
-           narrow for them all. Hidden, with the sort, until there is a conversation
-           to filter. -->
+  <!-- Which view, its Filter and Display, its changes and its filters -->
+  {#if !collapsed}
+    <SidebarViewBar {facts} ctx={viewCtx} />
+  {/if}
+
+  <div class="flex-1 overflow-auto px-3 pt-2 pb-3 flex-col {collapsed ? 'hidden' : 'flex'}" data-view-list={view.id}>
+    <div class="shrink-0">
+      <!-- Status chips: what needs me, what is working, what finished while I was away,
+           what is open and quiet, and what I flagged to come back to, among the view's
+           threads. Click a chip to show only those; click it again to show all. For
+           this run only: a view's own filters are what it saves. Wraps when the
+           sidebar is too narrow for them all. Hidden until there is a thread. -->
       {#if store.sessions.length > 0}
       <!-- 9px, plus a chip's 1px border and 6px padding, puts the dots in line
            with the rows' status column, like the Threads heading below. -->
@@ -1610,20 +1596,6 @@
         {/each}
       </div>
       {/if}
-
-      <!-- CONVERSATIONS: the live working set, always visible at the top. The sort
-           applies to the Projects tree too. -->
-      <!-- Inset like the rows: the label over their status column, the sort
-           over their times. -->
-      <div class="flex items-center justify-between mb-1 pl-4 pr-2">
-        <SectionLabel as="span">Threads</SectionLabel>
-        {#if store.sessions.length > 0}
-          <div class={Segmented.segmentedRoot} role="group" aria-label="Sort threads">
-            {@render sortButton('name', 'Name')}
-            {@render sortButton('age', 'Age')}
-          </div>
-        {/if}
-      </div>
 
       {#if draftStore.draft}
         {@const draft = draftStore.draft}
@@ -1663,154 +1635,108 @@
           <Kbd keys="Ctrl+N" class="shrink-0" />
         </button>
       {/if}
-      {#each activeSessions as session (session.id)}
-        <!-- The project name only helps when there is more than one. -->
-        {@render sessionRow(session, store.repos.length > 1, null, true)}
-      {/each}
-      <!-- With no filter the draft row is enough; a filter says why the list is short. -->
-      {#if activeSessions.length === 0 && triageFilter === 'todo' && counts.todo === 0}
-        <p class="text-xs text-muted-foreground pl-4 py-1">No threads to do. Right-click one and choose Mark as To Do to come back to it later.</p>
-      {:else if activeSessions.length === 0 && triageFilter !== 'all'}
-        <p class="text-xs text-muted-foreground pl-4 py-1">No threads match "{TRIAGE_FILTER_LABELS[triageFilter]}"</p>
-      {/if}
-    </div>
 
-    <!-- GROUPS: conversations across projects that belong to one piece of work.
-         Its spacer is there even when the section isn't: it is then right above
-         Projects', so it docks Projects just the same. -->
-    {@render dockSpacer('groups', groupsCollapsed && projectsCollapsed)}
-    <SidebarGroups
-      row={sessionRow}
-      {rowVisible}
-      countsFor={headerCounts}
-      stopSessions={requestClose}
-      filterLabel={triageFilter === 'all' ? null : TRIAGE_FILTER_LABELS[triageFilter]}
-    />
-
-    <!-- PROJECTS: every repo with its sessions (stopped ones actionable); hosts repo management -->
-    {@render dockSpacer('projects', projectsCollapsed && !groupsCollapsed)}
-    <SidebarSection panel="projectsSection" label="Projects" count={store.repos.length} {counts}>
-      {#snippet actions()}
-        {#if closedCount}
-          <span class="text-micro text-muted-foreground shrink-0">{closedCount} closed</span>
-        {/if}
-        <Button
-          variant="quiet"
-          size="icon-2xs"
-          onclick={addProject}
-          title="Add a project"
-          aria-label="Add a project"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
-        </Button>
-      {/snippet}
-
-      <div class="pt-1 pb-2">
-        {#each store.repos as repo (repo)}
-          {@const repoColor = getRepoColor(store.repos, repo, settingsStore.current.repoColors)}
-          {@const branchGroups = getBranchGroups(repo)}
-          {@const rowCount = branchGroups.reduce((n, [, s]) => n + s.length, 0)}
-          {@const repoCollapsed = isRepoCollapsed(collapsedRepos, repo)}
-          <div class="mb-3">
-            <!-- Repo header (click to collapse/expand the repo's conversation tree) -->
-            <div class="flex items-center justify-between group px-1 py-1">
-              <button
-                type="button"
-                onclick={() => toggleRepoCollapsed(repo)}
-                aria-expanded={!repoCollapsed}
-                class="flex items-center gap-1.5 min-w-0 flex-1 text-left hover:text-foreground transition-colors"
-                title={repoCollapsed ? 'Expand project' : 'Collapse project'}
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 text-muted-foreground transition-transform" style={repoCollapsed ? 'transform: rotate(-90deg)' : ''}><path d="m6 9 6 6 6-6"/></svg>
-                {#if repoColor}
-                  <span class="w-2 h-2 shrink-0" style="background-color: {repoColor}"></span>
-                {/if}
-                <span class="text-xs font-medium text-muted-foreground truncate" title={repo}>
-                  {store.repoDisplayName(repo)}
-                </span>
-                {#if rowCount}
-                  <span class="text-xs text-muted-foreground shrink-0">{rowCount}</span>
-                {/if}
-                <!-- Per-repo attention counts, same dots as the filter chips -->
-                <AttentionCounts counts={repoCounts(repo)} />
-              </button>
-              <div class="flex items-center gap-0.5">
-                <!-- A bin, like a conversation's delete: removing a project deletes its conversations too (it asks first).
-                     Before the +: it only shows on hover, and on the outside it left a gap at the row's edge. -->
-                <Button
-                  variant="quiet-destructive"
-                  size="icon-2xs"
-                  onclick={() => requestRemoveRepo(repo)}
-                  class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                  title="Remove project"
-                  aria-label="Remove project {store.repoDisplayName(repo)}"
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-                </Button>
-                <!-- Shown when the project has scheduled skills, else on hover like the bin. -->
-                <Button
-                  variant="quiet"
-                  size="icon-2xs"
-                  onclick={() => skillsPanelStore.showScheduled(repo)}
-                  class={schedulesStore.forRepo(repo).length ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}
-                  title="Scheduled skills in {store.repoDisplayName(repo)}"
-                  aria-label="Scheduled skills in {store.repoDisplayName(repo)}"
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
-                </Button>
-                <!-- Always shown: this is the main way to start a conversation in a project. -->
-                <Button
-                  variant="quiet"
-                  size="icon-2xs"
-                  onclick={() => openNewAgent(repo)}
-                  title="New thread in {store.repoDisplayName(repo)}"
-                  aria-label="New thread in {store.repoDisplayName(repo)}"
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
-                </Button>
-              </div>
-            </div>
-
-            <!-- The project's conversations, grouped by branch -->
-            {#if !repoCollapsed}
-              {#each branchGroups as [branch, sessions] (branch)}
-                {#if sessions.length === 1}
-                  {@render sessionRow(sessions[0], false, null, true)}
-                {:else}
-                  {@const branchCollapsed = !!collapsedBranches[branchKey(repo, branch)]}
-                  <div class="pl-3 mt-0.5">
-                    <button
-                      type="button"
-                      onclick={() => toggleBranchCollapsed(repo, branch)}
-                      aria-expanded={!branchCollapsed}
-                      class="w-full flex items-center gap-1.5 px-1 py-0.5 text-left text-xs text-muted-foreground hover:text-foreground transition-colors"
-                    >
-                      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 transition-transform" style={branchCollapsed ? 'transform: rotate(-90deg)' : ''} aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                      <span class="truncate" title={branch}>{branch}</span>
-                      <span>({sessions.length})</span>
-                    </button>
-                    {#if !branchCollapsed}
-                      {#each sessions as session, i (session.id)}
-                        {@render sessionRow(session, false, session.displayName || `thread ${i + 1}`, true)}
-                      {/each}
+      {#if layout.kind === 'flat'}
+        {#each layout.threads as t (t.id)}
+          {@const session = sessionById.get(t.id)}
+          {#if session}{@render sessionRow(session, rowOpts())}{/if}
+        {/each}
+      {:else}
+        {#each layout.groups as g (g.key)}
+          {@const folded = sidebarViewsStore.isFolded(g.key)}
+          <div class="mt-2" data-view-group={g.key}>
+            <SidebarViewHeading
+              field={g.field}
+              value={g.value}
+              label={g.label}
+              count={g.threads.length}
+              counts={headingCounts(g.key)}
+              {folded}
+              ontoggle={() => sidebarViewsStore.toggleFold(g.key)}
+              onremoveproject={requestRemoveRepo}
+              onnewthread={openNewAgent}
+              onclosethreads={requestClose}
+            />
+            {#if !folded}
+              {#if g.subgroups}
+                {#each g.subgroups as sub (sub.key)}
+                  {#if sub.showHeading}
+                    {@const subFolded = sidebarViewsStore.isFolded(sub.key)}
+                    <SidebarViewHeading
+                      field={sub.field}
+                      value={sub.value}
+                      label={sub.label}
+                      count={sub.threads.length}
+                      counts={headingCounts(sub.key)}
+                      folded={subFolded}
+                      level={2}
+                      ontoggle={() => sidebarViewsStore.toggleFold(sub.key)}
+                      onremoveproject={requestRemoveRepo}
+                      onnewthread={openNewAgent}
+                      onclosethreads={requestClose}
+                    />
+                    {#if !subFolded}
+                      <div class="pl-3">
+                        {#each sub.threads as t, i (t.id)}
+                          {@const session = sessionById.get(t.id)}
+                          {#if session}{@render sessionRow(session, rowOpts(branchRowLabel(sub, t, i)))}{/if}
+                        {/each}
+                      </div>
                     {/if}
-                  </div>
-                {/if}
-              {/each}
-
-              {#if branchGroups.length === 0}
-                <p class="text-xs text-muted-foreground pl-4 py-1">{triageFilter === 'all' ? 'No threads in this project' : `No threads match "${TRIAGE_FILTER_LABELS[triageFilter]}"`}</p>
+                  {:else}
+                    {#each sub.threads as t (t.id)}
+                      {@const session = sessionById.get(t.id)}
+                      {#if session}{@render sessionRow(session, rowOpts())}{/if}
+                    {/each}
+                  {/if}
+                {/each}
+              {:else}
+                {#each g.threads as t (t.id)}
+                  {@const session = sessionById.get(t.id)}
+                  {#if session}{@render sessionRow(session, rowOpts())}{/if}
+                {/each}
+              {/if}
+              {#if g.threads.length === 0}
+                <p class="text-xs text-muted-foreground pl-4 py-1">
+                  {triageFilter === 'all' ? `No threads${g.field === 'project' ? ' in this project' : ''}` : `No threads match "${TRIAGE_FILTER_LABELS[triageFilter]}"`}
+                </p>
               {/if}
             {/if}
           </div>
         {/each}
+      {/if}
 
-        {#if store.repos.length === 0}
-          <p class="text-xs text-muted-foreground mt-2">Add a project to get started.</p>
+      <!-- With no chip the draft row is enough; a chip or a filter says why the list is short. -->
+      {#if layout.total === 0}
+        {#if triageFilter === 'todo' && counts.todo === 0}
+          <p class="text-xs text-muted-foreground pl-4 py-1">No threads to do. Right-click one and choose Mark as To Do to come back to it later.</p>
+        {:else if triageFilter !== 'all'}
+          <p class="text-xs text-muted-foreground pl-4 py-1">No threads match "{TRIAGE_FILTER_LABELS[triageFilter]}"</p>
+        {:else if store.sessions.length > 0 && layout.kind === 'flat'}
+          <p class="text-xs text-muted-foreground pl-4 py-1">No threads in this view</p>
         {/if}
-      </div>
-    </SidebarSection>
+      {/if}
+
+      {#if store.repos.length === 0}
+        <p class="text-xs text-muted-foreground pl-4 mt-2">Add a project to get started.</p>
+      {/if}
+      <!-- Grouped by project: adding one goes where the projects are, as it was
+           under the Projects heading. It is in the view menu too. -->
+      {#if view.groupBy === 'project' || store.repos.length === 0}
+        <button
+          type="button"
+          onclick={addProject}
+          class="w-full flex items-center gap-2 pl-4 pr-2 py-1.5 mt-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground hover:bg-sidebar-accent/50"
+          data-add-project
+        >
+          <span class="{markColumn.lead} shrink-0 flex"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></span>
+          Add a project
+        </button>
+      {/if}
+    </div>
   </div>
+
+  <GroupNameDialog />
 
   <!-- Bottom controls -->
   <div class="px-4 py-3 border-t border-sidebar-border {collapsed ? 'hidden' : 'flex'} justify-between">

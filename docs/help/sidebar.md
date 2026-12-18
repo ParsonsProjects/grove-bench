@@ -1,25 +1,38 @@
 # Sidebar & Projects
 
-The sidebar on the left has three sections. **Threads** is the live working set: every thread that is running, working, waiting on you, or sleeping, across all projects. **Groups** lists threads that belong to one piece of work, usually in different projects. **Projects** lists each project (a folder, usually a git repository) with all of its threads, where closed threads can be reopened, deleted, or cleaned up.
+The sidebar on the left lists your threads through a **view**: a saved way of filtering, grouping and ordering them. You start with five views. **Open** is the live working set: every thread that is running, working, waiting on you, or sleeping, across all projects. **Projects** lists each project (a folder, usually a git repository) with all of its threads, where closed threads can be reopened, deleted, or cleaned up. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you or with something new, and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
+
+## Views
+
+The view's name is at the top of the sidebar, with how many threads it lists. Click it to pick another view; each one shows its count. The same menu has **New view**, **Rename view**, **Delete view** (it asks first, and the last view can't be deleted), **Reset starter views** (puts the five starter views back as they came and keeps your own), **Add a project** and **New group**.
+
+The two buttons next to the name change the view:
+
+- **Filter** (funnel icon, with how many filters are on): which threads the view lists. Each filter is a field, **is** or **is not**, and the values to match, for example **Status is not Closed** or **Project is api-service**. A filter with no values picked hides nothing. With two or more, choose whether a thread must match **all** of them or **any**. The fields are Status, Project, Group, Last active, Created, Agent, Pull request, Review, To do, Kind (worktree, direct or plain folder) and Works in (the thread's project and any it also works in). Pull requests are checked for open threads only, so a closed thread can show an old state
+- **Display** (sliders icon): **Group by** puts the threads under headings by one of those fields, or Branch; **Then by** adds a second level of headings under each one. **Order by** sets the order inside each heading (Last active, Created, Name, Status or Project), and the arrow next to it flips it. **Show empty headings** lists a heading even when no thread is under it (the Projects view has it on, so every project's **+** is there). **Rows show** picks what each row's second line and right side show. **Icon** changes the view's icon
+
+Each filter shows as a chip under the view's name; click one to change it, or its **✕** to take it off. A change to a view shows **Changed** under its name, with **Save** (keep it), **Save as new** (keep it as a new view, and put this one back as it was) and **Revert** (put it back). Changes you don't save last until Grove Bench restarts.
+
+Under a heading, a branch gets a heading of its own only when two or more threads share it. Click any heading to fold it; Grove Bench remembers which headings are folded in each view. A project's heading keeps its buttons: the bin removes the project, the clock opens its scheduled skills, and **+** starts a thread in it. A group's heading has **+** to start a thread in the group, the two-box button to ungroup, and its menu on right-click.
 
 ## Projects
 
-Each project you have added appears as a group under **Projects**. Today a project is a single folder: a git repository, or a plain folder used without git (see Getting Started). Its name is shown with a colored accent unique to that project.
+In a view grouped by project (such as **Projects**), each project you have added has a heading. Today a project is a single folder: a git repository, or a plain folder used without git (see Getting Started). Its name is shown with a colored accent unique to that project.
 
-Threads within a project are listed below the project name, including the ones that are also under **Threads**; click either row to open it. If multiple threads share the same branch, they are listed together under that branch name. Click the branch name to fold them.
+Threads within a project are listed below the project name. If multiple threads share the same branch, they are listed together under that branch name. Click the branch name to fold them.
 
-To remove a project, hover its header and click the bin. Grove Bench asks first and says what goes with it: every thread in the project and its copy of the project (worktree). It warns you when any of them is still running (its agent will be stopped) or has uncommitted changes. You can also delete their branches, and it warns you when a branch has commits its base branch doesn't. If it can't check a thread (its copy is broken or gone, or git doesn't answer within 15 seconds), it says how many, and **Remove** waits until you tick **Remove anyway**. If the project has no branch by the base branch's name, it says so: set **Default base branch** in Settings (Git & worktrees) to the one it uses. The project folder itself is never touched. A project that a thread in another project also works in (**Also works in**) can't be removed until that thread is deleted: the dialog names it.
+To remove a project, hover its heading and click the bin. Grove Bench asks first and says what goes with it: every thread in the project and its copy of the project (worktree). It warns you when any of them is still running (its agent will be stopped) or has uncommitted changes. You can also delete their branches, and it warns you when a branch has commits its base branch doesn't. If it can't check a thread (its copy is broken or gone, or git doesn't answer within 15 seconds), it says how many, and **Remove** waits until you tick **Remove anyway**. If the project has no branch by the base branch's name, it says so: set **Default base branch** in Settings (Git & worktrees) to the one it uses. The project folder itself is never touched. A project that a thread in another project also works in (**Also works in**) can't be removed until that thread is deleted: the dialog names it.
 
 ## Groups
 
 A group is a few threads that belong to one piece of work, usually one per project. For example, an API change in one project and the web change that uses it in another. Each thread still runs in its own project with its own agent, branch and project instructions. The group only lists them together, so you can see how the whole piece of work is going.
 
-- **Start a group**: right-click a thread and choose **New Group…**, or click **+** next to the **Groups** heading. The heading shows once you have more than one project. Starting a group from the heading opens a new thread, and the group is made when you send its first message.
-- **Add a thread**: right-click it and choose **Add to** the group, or click **+** on the group's header to start a new one in it. A new one opens in a project the group has nothing in yet, and starts on the same branch name as the others, so the work has one branch name in every project. If the project already has that branch, the thread continues on it, unless something else has it checked out (another thread, or the project folder itself): then Grove Bench says so and you pick another name. You can change the project or branch before you send the first message, or click **✕** next to the group's name at the bottom of the message box to start it outside the group. Starting a new thread from a project's **+** instead also takes it out of the group.
+- **Start a group**: right-click a thread and choose **New Group…**, or choose **New group** in the view menu. Starting a group from the view menu opens a new thread, and the group is made when you send its first message.
+- **Add a thread**: right-click it and choose **Add to** the group, or click **+** on the group's heading to start a new one in it. A new one opens in a project the group has nothing in yet, and starts on the same branch name as the others, so the work has one branch name in every project. If the project already has that branch, the thread continues on it, unless something else has it checked out (another thread, or the project folder itself): then Grove Bench says so and you pick another name. You can change the project or branch before you send the first message, or click **✕** next to the group's name at the bottom of the message box to start it outside the group. Starting a new thread from a project's **+** instead also takes it out of the group.
 - **Leave a group**: right-click the thread and choose **Remove from** the group. A thread is in at most one group, so **Move to** puts it in another.
-- **Finish**: right-click the group's header and choose **Close all threads**, which closes each of its open threads (see Closed threads below). **Rename group** is there too. **Ungroup** (also the two-box button on the header) removes the group and keeps its threads.
+- **Finish**: right-click the group's heading and choose **Close all threads**, which closes each of its open threads (see Closed threads below). **Rename group** is there too. **Ungroup** (also the two-box button on the heading) removes the group and keeps its threads.
 
-Groups are short-lived. A group goes away when its last thread leaves it or is deleted. A grouped thread shows its group's name on its second line under **Threads** and **Projects**. Groups don't share memory, skills or settings: those still belong to each project.
+Groups are short-lived. A group goes away when its last thread leaves it or is deleted. A grouped thread shows its group's name on its second line, except in a view grouped by group, where the heading says it. Groups don't share memory, skills or settings: those still belong to each project.
 
 ## Thread List
 
@@ -27,8 +40,10 @@ Each thread in the sidebar shows:
 
 - **Status dot** — A colored indicator showing the thread's current state (see [Thread States](session-states.md)). With **Show grove characters** on (Settings → General (The grove), on by default), a small pixel agent shows the state instead
 - **Thread name** — Either the branch name or a custom name you've assigned. It has the first line to itself
-- **Second line**: its group, if it is in one. Under **Threads**, which project it belongs to (when you have more than one), then what the agent is doing or last said
+- **Second line**: its group, if it is in one, its agent (off unless you turn it on), which project it belongs to (when you have more than one), then what the agent is doing or last said. On the right: its pull request number, and how many files have changed
 - **Active indicator** — The currently selected thread is highlighted
+
+Each view's **Rows show** (in Display) turns these parts on or off, and a row leaves out what its heading already says.
 
 Click a thread to switch to it. The workspace will show that thread's activity, changes, and terminal. Click the open thread again to deselect it and go back to the landing screen, or to your new thread if you have one being written.
 
@@ -48,28 +63,22 @@ A card shows the thread's status (its grove character or dot), its name, project
 
 ## Collapsing the sidebar
 
-Click the panel button next to the search box to fold the sidebar down to a thin rail. The rail shows one status dot (or grove character) per open thread, and you can click one to switch to it (click the open one again to deselect it) or right-click it for the context menu. Hover a dot to see its name, and its goal when goals are on. Above them, a **+** starts a new thread (once you have one, it shows as a dashed square for the draft). The rail also keeps search, bookmarks, [follow-ups](follow-ups.md), memory, skills, clean-up and settings. To add a project, open the sidebar. Projects and the filters are only in the full sidebar, so the rail always lists every open thread. Click the panel button at the top of the rail to open the sidebar again. Grove Bench remembers whether it was collapsed.
+Click the panel button next to the search box to fold the sidebar down to a thin rail. The rail shows one status dot (or grove character) per open thread, and you can click one to switch to it (click the open one again to deselect it) or right-click it for the context menu. Hover a dot to see its name, and its goal when goals are on. Above them, a **+** starts a new thread (once you have one, it shows as a dashed square for the draft). The rail also keeps search, bookmarks, [follow-ups](follow-ups.md), memory, skills, clean-up and settings. To add a project, open the sidebar. Views and the filters are only in the full sidebar, so the rail always lists every open thread. Click the panel button at the top of the rail to open the sidebar again. Grove Bench remembers whether it was collapsed.
 
-## Folding Groups and Projects
+## Status chips
 
-Click the **Groups** or **Projects** heading to fold that section down to just its heading, and click it again to open it. A folded section at the end of the list moves to the bottom of the sidebar. While folded, its heading shows the same counts as a project header, so you can still see what needs you. Grove Bench remembers which sections are folded.
-
-When a section is further down than you have scrolled, its heading stays pinned to the bottom of the sidebar, so you can always see it's there. If you open a folded section from there, the sidebar scrolls up to it.
-
-## Filters
-
-Above the thread lists, chips let you narrow the sidebar to what matters right now. Each shows a count. The first four are states, and a thread is in at most one of them:
+Above the list, chips let you narrow the view to what matters right now, without changing the view. Each shows how many of the view's threads it has. The first four are states, and a thread is in at most one of them:
 
 - **Needs you**: the agent is waiting on a permission or a question
 - **Working**: a turn is in progress, a background agent (a subagent or workflow) is still running after one, or the thread is starting up
 - **Unread**: the agent finished a turn (or a PR alert arrived) while you were in another thread, or you marked it unread
 - **Idle**: open and quiet, ready or asleep. Closed and red threads come under none of the four
 
-The last, **To do**, lists the threads you flagged to come back to (see below), whatever their state. So a thread can count under **Working** and **To do** at once. While it's on, **Threads** lists every flagged thread, closed ones too, so none hides in a folded project.
+The last, **To do**, lists the threads you flagged to come back to (see below), whatever their state. So a thread can count under **Working** and **To do** at once. **Open** leaves closed threads out, so to see flagged threads you have closed, use **To do** in a view that lists them, such as **Projects**.
 
-Click a chip to show only those threads, and click it again to show them all. When the sidebar is narrow the chips show just their dot and count; hover one for its name. **Name** and **Age** next to the Threads heading set the order of both lists.
+Click a chip to show only those threads, and click it again to show them all. The chips aren't part of the view: they go back to showing all when Grove Bench restarts. When the sidebar is narrow the chips show just their dot and count; hover one for its name.
 
-The same counts (except Idle) appear on each project header, so you can see at a glance which project has agents waiting on you, or threads to come back to.
+The same counts (except Idle) appear on each heading, so you can see at a glance which project or group has agents waiting on you, or threads to come back to.
 
 ## Coming back to a thread
 
@@ -79,7 +88,7 @@ Right-click a thread and choose **Mark as To Do** to keep track of something you
 
 ## Closed threads
 
-To put a thread aside, whether it's done or you'll come back to it later, right-click it and choose **Close Thread**, or hover it and click the **✕**. This shuts down its agent, background commands and terminal, including any dev servers they started, and takes it off the **Threads** list. If it's still working (in the middle of a turn, or a background agent is running), Grove Bench asks first, as closing cuts that work off. Under **Projects** it shows as **Closed**. Its copy of the project and its branch are kept, so you can go back to it: press `Ctrl+R` to find it, or `Ctrl+Shift+T` for the last one you closed. Opening it starts its agent again and puts it back under **Threads**.
+To put a thread aside, whether it's done or you'll come back to it later, right-click it and choose **Close Thread**, or hover it and click the **✕**. This shuts down its agent, background commands and terminal, including any dev servers they started, and takes it out of **Open**. If it's still working (in the middle of a turn, or a background agent is running), Grove Bench asks first, as closing cuts that work off. Views that list closed threads, such as **Projects**, show it faded. Its copy of the project and its branch are kept, so you can go back to it: press `Ctrl+R` to find it, or `Ctrl+Shift+T` for the last one you closed. Opening it starts its agent again and puts it back in **Open**.
 
 ## Context Menu
 
@@ -91,7 +100,7 @@ Right-click a thread to access:
 - **Open Folder** — Open the worktree directory in your file explorer
 - **Work in Another Project…**: have the thread also work in another of your git projects from now on, through a copy (worktree) of it made on the thread's branch name. Offered for a running thread that has its own copy, while there's a project left to link. See [Linked projects](status-bar.md#linked-projects)
 - **Export Thread…**: save the thread to a file. As Markdown it has the messages and a line for each tool call, without tool output, thinking or the contents of attached files; pick JSON in the save dialog for every event the thread saved
-- **Close Thread** — Shut down a live thread's agent and take it off the Threads list, but keep the thread, so you can pick it up again later
+- **Close Thread** — Shut down a live thread's agent and take it out of **Open**, but keep the thread, so you can pick it up again later
 - **New Group…**, **Add to**, **Move to**, **Remove from**: put the thread in a group, or take it out (see Groups above)
 - **Delete Thread**: remove the thread and its copy of the project, and optionally its branch. It warns first when files have uncommitted changes, or, if you also delete the branch, when the branch has commits its base branch doesn't have. A thread that also works in other projects takes its copies of them with it, and it checks those the same way; their branches are deleted too only if the thread made them. If it can't check (the thread's copy is broken or gone, the project has no branch by the base branch's name, or git doesn't answer within 15 seconds), it says so, and **Delete** waits until you tick **Delete anyway**
 
@@ -99,12 +108,12 @@ Hovering a row shows its full name and, when goals are on (see [Thread tab](thre
 
 Closing or deleting the thread you have open takes you back to the landing screen. It doesn't open another thread in its place.
 
-Grove Bench also starts on the landing screen. The threads you had open are listed there and under **Threads**, and none of them starts its agent until you open it.
+Grove Bench also starts on the landing screen. The threads you had open are listed there and in **Open**, and none of them starts its agent until you open it.
 
 ## Starting threads and adding projects
 
-- **New thread**: always the first row under **Threads**. Click it to start a draft in the open thread's project (or press `Ctrl+N`). The draft then takes its place until you send its first message or discard it. Each project row also has its own **+**, which starts a thread in that project
-- **+** next to the **Projects** heading: add a project
+- **New thread**: always the first row of the list. Click it to start a draft in the open thread's project (or press `Ctrl+N`). The draft then takes its place until you send its first message or discard it. Each project heading also has its own **+**, which starts a thread in that project
+- **Add a project**: in the view menu, and as the last row of a view grouped by project
 
 ## Bottom Controls
 
