@@ -161,7 +161,7 @@ describe('SessionPromptSuggestions', () => {
     const emit = vi.fn();
     new SessionPromptSuggestions().afterTurn(makeSession(generateText), result(), emit, () => true);
     await settle();
-    expect(generateText).toHaveBeenCalledWith(SUGGESTION_SYSTEM_PROMPT, expect.stringContaining('Also Excel'), expect.objectContaining({ cwd: '/wt', model: 'small-model' }));
+    expect(generateText).toHaveBeenCalledWith(SUGGESTION_SYSTEM_PROMPT, expect.stringContaining('Also Excel'), expect.objectContaining({ cwd: '/wt', model: 'small-model', brief: true, instructionFiles: false }));
     expect(emit).toHaveBeenCalledWith({ type: 'prompt_suggestion', suggestion: 'Run the tests' });
   });
 

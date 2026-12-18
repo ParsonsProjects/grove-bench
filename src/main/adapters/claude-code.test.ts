@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'node:path';
-import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision, DEFAULT_EFFORT, type LearnedModel } from './claude-code.js';
+import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, textGenerationEnv, textReasoningOptions, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision, DEFAULT_EFFORT, type LearnedModel } from './claude-code.js';
 import type { AgentEvent } from '../../shared/types.js';
 import { RunningCost, RunningModels, RunningTokens } from './running-cost.js';
 import { limitHook, LIMIT_STOP_REASON, titleListOptions, titleFromSessions } from './claude-code.js';
@@ -1323,6 +1323,48 @@ describe('TEXT_GENERATION_OPTIONS', () => {
 
   it('stays out of plan mode, whose reminder sends the model exploring', () => {
     expect(TEXT_GENERATION_OPTIONS.permissionMode).toBe('dontAsk');
+  });
+
+  it('loads every settings source, which can hold what the CLI needs to reach the API', () => {
+    expect(TEXT_GENERATION_OPTIONS).not.toHaveProperty('settingSources');
+  });
+});
+
+describe('textGenerationEnv()', () => {
+  it('leaves auto memory out, and caches for 5 minutes rather than an hour', () => {
+    expect(textGenerationEnv()).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_PROMPT_CACHE_TTL: '5m' });
+  });
+
+  it('does not cache a brief request, which nothing reads again', () => {
+    expect(textGenerationEnv({ brief: true })).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', DISABLE_PROMPT_CACHING: '1' });
+  });
+
+  it('leaves the CLAUDE.md files out only when asked', () => {
+    expect(textGenerationEnv({ brief: true, instructionFiles: false })).toMatchObject({ CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' });
+    expect(textGenerationEnv({ brief: true, instructionFiles: true })).not.toHaveProperty('CLAUDE_CODE_DISABLE_CLAUDE_MDS');
+    expect(textGenerationEnv({ brief: true })).not.toHaveProperty('CLAUDE_CODE_DISABLE_CLAUDE_MDS');
+  });
+});
+
+describe('textReasoningOptions()', () => {
+  const learned = (id: string, effortLevels: LearnedModel['effortLevels'], adaptiveThinking: boolean): LearnedModel =>
+    ({ id, label: id, effortLevels, adaptiveThinking, fastMode: false, autoMode: false });
+
+  it('turns thinking off for a model with no effort parameter', () => {
+    expect(textReasoningOptions('claude-haiku-4-5', learned('claude-haiku-4-5', [], false))).toEqual({ thinking: { type: 'disabled' } });
+  });
+
+  it('lowers effort, and leaves thinking alone, for a model with effort levels', () => {
+    // Opus 4.8 could turn thinking off, but may then reason in its reply.
+    for (const id of ['claude-opus-4-8', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2']) {
+      expect(textReasoningOptions(id, learned(id, ['low', 'medium', 'high', 'xhigh', 'max'], true))).toEqual({ effort: 'low' });
+    }
+  });
+
+  it('sends nothing for a model the SDK has not described, and only effort with no model', () => {
+    expect(textReasoningOptions('haiku')).toEqual({});
+    // Claude Code's own default model may be one that always thinks.
+    expect(textReasoningOptions(undefined)).toEqual({ effort: 'low' });
   });
 });
 

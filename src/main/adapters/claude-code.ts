@@ -1705,6 +1705,55 @@ export const TEXT_GENERATION_OPTIONS: Pick<
 };
 
 /**
+ * Environment for a one-turn text request, added to the inherited one. Every
+ * settings source still loads, as project and local settings can hold what
+ * the CLI needs to reach the API (env, apiKeyHelper).
+ *
+ * - Claude Code's own auto memory (its MEMORY.md for the project) is left
+ *   out: no text request needs it.
+ * - The prompt is cached for 5 minutes, not the hour Claude Code picks on a
+ *   subscription, whose cache writes cost twice the input price. A brief
+ *   request isn't cached at all: the token log showed no later request
+ *   reading one.
+ * - With `instructionFiles: false`, the CLAUDE.md files (the user's and the
+ *   project's, and the files they import) are left out. The token log showed
+ *   them as most of a request's input, Grove's prompt being a few hundred
+ *   tokens of several thousand.
+ */
+export function textGenerationEnv(options?: Pick<PrepareTextOptions, 'brief' | 'instructionFiles'>): Record<string, string> {
+  return {
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    ...(options?.brief ? { DISABLE_PROMPT_CACHING: '1' } : { CLAUDE_CODE_PROMPT_CACHE_TTL: '5m' }),
+    ...(options?.instructionFiles === false ? { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' } : {}),
+  };
+}
+
+/**
+ * Thinking and effort for a brief one-turn text request (a commit message,
+ * a branch name, a thread goal): answers of a few words or lines, which
+ * thinking only makes slower and dearer. Claude Code thinks unless told not
+ * to, and the token log showed about 1,200 output tokens for a 2 to 5 word
+ * branch name. Longer work (memory compaction, memory and skill extraction)
+ * keeps the model's own defaults.
+ *
+ * A model with effort levels gets the lowest, and keeps its thinking: with
+ * thinking off, Opus 4.8 and Opus 5 can write their reasoning into the reply
+ * instead, and Opus 5.5, Sonnet 5.5 and Fable can't turn it off. A model
+ * with no effort parameter (Haiku 4.5) has thinking turned off. A model the
+ * SDK hasn't described gets neither, as in conversations (claudeModelCaps);
+ * with no model, Claude Code downgrades the effort for its default model.
+ */
+export function textReasoningOptions(
+  model: string | null | undefined,
+  learned?: LearnedModel,
+): Pick<import('@anthropic-ai/claude-agent-sdk').Options, 'thinking' | 'effort'> {
+  const caps = claudeModelCaps(model, learned);
+  const effort = caps.effortLevels[0];
+  if (effort) return { effort };
+  return model && learned && caps.thinkingOff ? { thinking: { type: 'disabled' } } : {};
+}
+
+/**
  * The reply text of a one-turn text query (generateText). The CLI reports an
  * API failure (a usage limit, a rejected key, an outage) as an assistant
  * message flagged with `error`, whose text is the notice. That is not the
@@ -2934,19 +2983,20 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   /** Query options for a one-turn text request (generateText, prepareText). */
   private textQueryOptions(systemPrompt: string, options: PrepareTextOptions | undefined, abortController: AbortController): import('@anthropic-ai/claude-agent-sdk').Options {
-    const keyEnv = this.savedKeyEnv();
-    // `env` replaces the inherited environment rather than merging, so the
-    // default account passes it only when there is a saved key to add.
-    const env = this.account
-      ? { ...this.agentEnv(process.env), ...keyEnv }
-      : Object.keys(keyEnv).length > 0 ? { ...process.env, ...keyEnv } : undefined;
+    // `env` replaces the inherited environment rather than merging.
+    const env = {
+      ...(this.account ? this.agentEnv(process.env) : process.env),
+      ...this.savedKeyEnv(),
+      ...textGenerationEnv(options),
+    };
     return {
       cwd: options?.cwd ?? process.cwd(),
       abortController,
       systemPrompt,
       ...TEXT_GENERATION_OPTIONS,
+      ...(options?.brief ? textReasoningOptions(options.model, this.learnedFor(options.model)) : {}),
       ...(options?.model ? { model: options.model } : {}),
-      ...(env ? { env } : {}),
+      env,
       spawnClaudeCodeProcess: (o: SpawnOptions) => spawnClaudeCodeProcess(o),
     };
   }

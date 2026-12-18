@@ -184,7 +184,8 @@ describe('generateGoal', () => {
     expect(generateText).toHaveBeenCalledWith(
       GOAL_SYSTEM_PROMPT,
       expect.stringContaining('Add CSV export'),
-      expect.objectContaining({ cwd: '/wt', model: 'small-model' }),
+      // A goal doesn't follow the project's rules, so its instruction files stay out.
+      expect.objectContaining({ cwd: '/wt', model: 'small-model', brief: true, instructionFiles: false }),
     );
   });
 

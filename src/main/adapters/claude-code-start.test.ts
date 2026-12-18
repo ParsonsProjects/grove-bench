@@ -821,6 +821,48 @@ describe('ClaudeCodeAdapter.prepareText(): an agent started before its message',
     expect(sent).toEqual([expect.objectContaining({ type: 'user', message: { role: 'user', content: 'the files' } })]);
   });
 
+  it('asks a brief request for no thinking or the lowest effort, and no caching, so a short answer stays short', async () => {
+    const HAIKU_4_5: LearnedModel = { id: 'claude-haiku-4-5', label: 'Haiku 4.5', alias: 'haiku', effortLevels: [], adaptiveThinking: false, fastMode: false, autoMode: false };
+    const warm = warmStart();
+    const on = new ClaudeCodeAdapter({ load: () => [OPUS_4_8, HAIKU_4_5], save: () => {} });
+    const prepared = on.prepareText('You sum up threads.', { cwd: '/repo', model: 'claude-haiku-4-5', brief: true, instructionFiles: false });
+    await vi.waitFor(() => expect(warm.startup).toHaveBeenCalledTimes(1));
+    const { options } = warm.startup.mock.calls[0][0];
+    expect(options).toMatchObject({ thinking: { type: 'disabled' } });
+    expect(options.effort).toBeUndefined();
+    // Every settings source loads; only the CLAUDE.md files are left out.
+    expect(options.settingSources).toBeUndefined();
+    // The rest of the environment is still passed on.
+    expect(options.env).toMatchObject({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', DISABLE_PROMPT_CACHING: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', PATH: process.env.PATH });
+    prepared.close();
+    await warm.ready();
+
+    // A model with effort levels gets the lowest, and keeps its thinking.
+    const again = warmStart();
+    const opus = on.prepareText('sys', { model: 'claude-opus-4-8', brief: true });
+    await vi.waitFor(() => expect(again.startup).toHaveBeenCalledTimes(1));
+    expect(again.startup.mock.calls[0][0].options).toMatchObject({ effort: 'low' });
+    expect(again.startup.mock.calls[0][0].options.thinking).toBeUndefined();
+    // Its instruction files load: a branch name follows the project's rules.
+    expect(again.startup.mock.calls[0][0].options.env).not.toHaveProperty('CLAUDE_CODE_DISABLE_CLAUDE_MDS');
+    opus.close();
+    await again.ready();
+  });
+
+  it("leaves a request that isn't brief (memory compaction) on the model's own reasoning", async () => {
+    const warm = warmStart();
+    const on = new ClaudeCodeAdapter({ load: () => [OPUS_4_8], save: () => {} });
+    const prepared = on.prepareText('You merge memory files.', { model: 'claude-opus-4-8' });
+    await vi.waitFor(() => expect(warm.startup).toHaveBeenCalledTimes(1));
+    const { options } = warm.startup.mock.calls[0][0];
+    expect(options.effort).toBeUndefined();
+    expect(options.thinking).toBeUndefined();
+    expect(options.env).toMatchObject({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_PROMPT_CACHE_TTL: '5m' });
+    expect(options.env).not.toHaveProperty('DISABLE_PROMPT_CACHING');
+    prepared.close();
+    await warm.ready();
+  });
+
   it('ends the CLI unused when closed, and refuses a second send', async () => {
     const warm = warmStart();
     const prepared = adapter().prepareText('sys');

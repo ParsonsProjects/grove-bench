@@ -519,6 +519,13 @@ export interface PrepareTextOptions {
   /** The model to ask for. An agent that can't switch to it answers on its
    *  own default: onModel says which. */
   model?: string;
+  /** The reply is a few words or lines (a branch name, a commit message, a
+   *  thread goal): ask for as little reasoning as the model allows. */
+  brief?: boolean;
+  /** false: leave out the instruction files (CLAUDE.md and the like), for a
+   *  reply that doesn't need the project's rules. By default they load, so
+   *  a commit message or branch name follows the rules they give. */
+  instructionFiles?: boolean;
 }
 
 /** Options for sending the message of one text request. */
