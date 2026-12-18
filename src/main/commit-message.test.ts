@@ -154,6 +154,8 @@ describe('generateCommitMessage()', () => {
     await generateCommitMessage('/wt', adapter);
 
     expect(generateText).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.objectContaining({ model: 'cheap-model' }));
+    // With the project's instruction files, which can give its commit rules.
+    expect(generateText).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.not.objectContaining({ instructionFiles: false }));
   });
 
   it('feeds the staged diff to the adapter and cleans the result', async () => {

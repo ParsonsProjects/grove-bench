@@ -1693,33 +1693,48 @@ export async function verifyAnthropicKey(
  * "Reached maximum number of turns (1)". No plan mode either, as its reminder
  * tells the model to explore the code before answering; 'dontAsk' still
  * denies anything that isn't pre-approved.
- *
- * User settings only: project and local settings would load the project's
- * CLAUDE.md (and the files it imports) into every request, and run its
- * hooks. The token log showed that text as most of a request's input, Grove's
- * prompt being a few hundred tokens of several thousand. User settings stay,
- * as they can hold what the CLI needs to reach the API (env, apiKeyHelper).
  */
 export const TEXT_GENERATION_OPTIONS: Pick<
   import('@anthropic-ai/claude-agent-sdk').Options,
-  'tools' | 'strictMcpConfig' | 'permissionMode' | 'maxTurns' | 'settingSources'
+  'tools' | 'strictMcpConfig' | 'permissionMode' | 'maxTurns'
 > = {
   tools: [],
   strictMcpConfig: true,
   permissionMode: 'dontAsk',
   maxTurns: 1,
-  settingSources: ['user'],
 };
 
-/** Set for text requests: Claude Code's own auto memory (its MEMORY.md for
- *  the project) loads into the context otherwise. */
-export const TEXT_GENERATION_ENV = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } as const;
+/**
+ * Environment for a one-turn text request, added to the inherited one. Every
+ * settings source still loads, as project and local settings can hold what
+ * the CLI needs to reach the API (env, apiKeyHelper).
+ *
+ * - Claude Code's own auto memory (its MEMORY.md for the project) is left
+ *   out: no text request needs it.
+ * - The prompt is cached for 5 minutes, not the hour Claude Code picks on a
+ *   subscription, whose cache writes cost twice the input price. A brief
+ *   request isn't cached at all: the token log showed no later request
+ *   reading one.
+ * - With `instructionFiles: false`, the CLAUDE.md files (the user's and the
+ *   project's, and the files they import) are left out. The token log showed
+ *   them as most of a request's input, Grove's prompt being a few hundred
+ *   tokens of several thousand.
+ */
+export function textGenerationEnv(options?: Pick<PrepareTextOptions, 'brief' | 'instructionFiles'>): Record<string, string> {
+  return {
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    ...(options?.brief ? { DISABLE_PROMPT_CACHING: '1' } : { CLAUDE_CODE_PROMPT_CACHE_TTL: '5m' }),
+    ...(options?.instructionFiles === false ? { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' } : {}),
+  };
+}
 
 /**
- * Thinking and effort for a one-turn text request (a commit message, a
- * branch name, a thread goal): answers of a few words, which thinking only
- * makes slower and dearer. Claude Code thinks unless told not to, and the
- * token log showed about 1,200 output tokens for a 2 to 5 word branch name.
+ * Thinking and effort for a brief one-turn text request (a commit message,
+ * a branch name, a thread goal): answers of a few words or lines, which
+ * thinking only makes slower and dearer. Claude Code thinks unless told not
+ * to, and the token log showed about 1,200 output tokens for a 2 to 5 word
+ * branch name. Longer work (memory compaction, memory and skill extraction)
+ * keeps the model's own defaults.
  *
  * A model with effort levels gets the lowest, and keeps its thinking: with
  * thinking off, Opus 4.8 and Opus 5 can write their reasoning into the reply
@@ -2972,14 +2987,14 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const env = {
       ...(this.account ? this.agentEnv(process.env) : process.env),
       ...this.savedKeyEnv(),
-      ...TEXT_GENERATION_ENV,
+      ...textGenerationEnv(options),
     };
     return {
       cwd: options?.cwd ?? process.cwd(),
       abortController,
       systemPrompt,
       ...TEXT_GENERATION_OPTIONS,
-      ...textReasoningOptions(options?.model, this.learnedFor(options?.model)),
+      ...(options?.brief ? textReasoningOptions(options.model, this.learnedFor(options.model)) : {}),
       ...(options?.model ? { model: options.model } : {}),
       env,
       spawnClaudeCodeProcess: (o: SpawnOptions) => spawnClaudeCodeProcess(o),

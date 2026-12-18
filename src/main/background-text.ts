@@ -19,16 +19,18 @@ export function assertTextGeneration(adapter: AgentAdapter): asserts adapter is 
   }
 }
 
-/** Ask the agent for one reply on its background model, giving up after
- *  `timeoutMs` or when `signal` aborts. `purpose` names the request in the
- *  token log (token-usage-log.ts). Throws when the agent can't generate
- *  text. */
+/** Ask the agent for one short reply on its background model, with as little
+ *  reasoning as the model allows (`brief`), giving up after `timeoutMs` or
+ *  when `signal` aborts. `purpose` names the request in the token log
+ *  (token-usage-log.ts). `instructionFiles: false` leaves the project's
+ *  instruction files out, for a reply that doesn't follow its rules. Throws
+ *  when the agent can't generate text. */
 export async function generateBackgroundText(
   adapter: AgentAdapter,
   systemPrompt: string,
   userMessage: string,
   cwd: string,
-  { purpose, timeoutMs = BACKGROUND_TEXT_TIMEOUT_MS, signal }: { purpose: string; timeoutMs?: number; signal?: AbortSignal },
+  { purpose, timeoutMs = BACKGROUND_TEXT_TIMEOUT_MS, signal, instructionFiles }: { purpose: string; timeoutMs?: number; signal?: AbortSignal; instructionFiles?: boolean },
 ): Promise<string> {
   assertTextGeneration(adapter);
   signal?.throwIfAborted();
@@ -42,6 +44,8 @@ export async function generateBackgroundText(
       purpose,
       abortSignal: abortController.signal,
       model: backgroundModelFor(adapter),
+      brief: true,
+      ...(instructionFiles === false ? { instructionFiles } : {}),
     });
   } finally {
     clearTimeout(timeout);

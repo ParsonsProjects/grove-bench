@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'node:path';
-import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, TEXT_GENERATION_ENV, textReasoningOptions, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision, DEFAULT_EFFORT, type LearnedModel } from './claude-code.js';
+import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, textGenerationEnv, textReasoningOptions, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision, DEFAULT_EFFORT, type LearnedModel } from './claude-code.js';
 import type { AgentEvent } from '../../shared/types.js';
 import { RunningCost, RunningModels, RunningTokens } from './running-cost.js';
 import { limitHook, LIMIT_STOP_REASON, titleListOptions, titleFromSessions } from './claude-code.js';
@@ -1325,9 +1325,24 @@ describe('TEXT_GENERATION_OPTIONS', () => {
     expect(TEXT_GENERATION_OPTIONS.permissionMode).toBe('dontAsk');
   });
 
-  it('loads user settings only, and no auto memory: no project instruction files or hooks', () => {
-    expect(TEXT_GENERATION_OPTIONS.settingSources).toEqual(['user']);
-    expect(TEXT_GENERATION_ENV).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+  it('loads every settings source, which can hold what the CLI needs to reach the API', () => {
+    expect(TEXT_GENERATION_OPTIONS).not.toHaveProperty('settingSources');
+  });
+});
+
+describe('textGenerationEnv()', () => {
+  it('leaves auto memory out, and caches for 5 minutes rather than an hour', () => {
+    expect(textGenerationEnv()).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_PROMPT_CACHE_TTL: '5m' });
+  });
+
+  it('does not cache a brief request, which nothing reads again', () => {
+    expect(textGenerationEnv({ brief: true })).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', DISABLE_PROMPT_CACHING: '1' });
+  });
+
+  it('leaves the CLAUDE.md files out only when asked', () => {
+    expect(textGenerationEnv({ brief: true, instructionFiles: false })).toMatchObject({ CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' });
+    expect(textGenerationEnv({ brief: true, instructionFiles: true })).not.toHaveProperty('CLAUDE_CODE_DISABLE_CLAUDE_MDS');
+    expect(textGenerationEnv({ brief: true })).not.toHaveProperty('CLAUDE_CODE_DISABLE_CLAUDE_MDS');
   });
 });
 

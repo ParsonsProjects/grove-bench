@@ -211,7 +211,7 @@ export class SessionPromptSuggestions {
       const goal = goalAllowed ? (await worktreeManager.getGoal(id).catch(() => undefined))?.text?.trim() || null : null;
       const reply = await generateBackgroundText(
         adapter, SUGGESTION_SYSTEM_PROMPT, buildSuggestionPrompt(input, goal), session.worktreePath,
-        { purpose: 'prompt suggestion', timeoutMs: BACKGROUND_TEXT_TIMEOUT_MS, signal: controller.signal },
+        { purpose: 'prompt suggestion', timeoutMs: BACKGROUND_TEXT_TIMEOUT_MS, signal: controller.signal, instructionFiles: false },
       );
       this.failures.delete(id);
       const suggestion = cleanSuggestion(reply);

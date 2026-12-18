@@ -25,6 +25,15 @@ describe('generateBackgroundText', () => {
     const generateText = vi.fn(async () => 'reply');
     expect(await generateBackgroundText(makeAdapter(generateText), 'sys', 'user', '/wt', { purpose: 'commit message' })).toBe('reply');
     expect(generateText).toHaveBeenCalledWith('sys', 'user', expect.objectContaining({ cwd: '/wt', model: 'small-model', purpose: 'commit message' }));
+    // A short reply, with the project's instruction files unless left out.
+    expect(generateText).toHaveBeenCalledWith('sys', 'user', expect.objectContaining({ brief: true }));
+    expect(generateText).toHaveBeenCalledWith('sys', 'user', expect.not.objectContaining({ instructionFiles: false }));
+  });
+
+  it('leaves the instruction files out when the caller says so', async () => {
+    const generateText = vi.fn(async () => 'reply');
+    await generateBackgroundText(makeAdapter(generateText), 'sys', 'user', '/wt', { purpose: 'thread goal', instructionFiles: false });
+    expect(generateText).toHaveBeenCalledWith('sys', 'user', expect.objectContaining({ brief: true, instructionFiles: false }));
   });
 
   it('aborts the request once the time limit passes', async () => {
