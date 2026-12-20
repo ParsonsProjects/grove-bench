@@ -4,7 +4,7 @@ The sidebar on the left lists your threads through a **view**: a saved way of fi
 
 ## Views
 
-The view's name is at the top of the sidebar, with how many threads it lists. Click it to pick another view; each one shows its count. The same menu has **New view**, **Rename view**, **Delete view** (it asks first, and the last view can't be deleted), **Reset starter views** (puts the five starter views back as they came and keeps your own), **Add a project** and **New group**.
+The view's name is at the top of the sidebar, with how many threads it lists. Click it to pick another view; each one shows its count. The same menu has **New view**, **Rename view**, **Delete view** (it asks first, and the last view can't be deleted), **Reset starter views** (puts the five starter views back as they came and keeps your own), **Add a project** and **New group**. From the keyboard, the menu opens on the view in use: **Up** and **Down** move through it, **Enter** picks, and **Esc** closes it.
 
 The two buttons next to the name change the view:
 
@@ -63,7 +63,7 @@ A card shows the thread's status (its grove character or dot), its name, project
 
 ## Collapsing the sidebar
 
-Click the panel button next to the search box to fold the sidebar down to a thin rail. The rail shows one status dot (or grove character) per open thread, and you can click one to switch to it (click the open one again to deselect it) or right-click it for the context menu. Hover a dot to see its name, and its goal when goals are on. Above them, a **+** starts a new thread (once you have one, it shows as a dashed square for the draft). The rail also keeps search, bookmarks, [follow-ups](follow-ups.md), memory, skills, clean-up and settings. To add a project, open the sidebar. Views and the filters are only in the full sidebar, so the rail always lists every open thread. Click the panel button at the top of the rail to open the sidebar again. Grove Bench remembers whether it was collapsed.
+Click the panel button next to the search box to fold the sidebar down to a thin rail. The rail shows one status dot (or grove character) per open thread, and you can click one to switch to it (click the open one again to deselect it) or right-click it for the context menu. Hover a dot to see its name, and its goal when goals are on. Above them, a **+** starts a new thread (once you have one, it shows as a dashed square for the draft). The rail also keeps search, bookmarks, [follow-ups](follow-ups.md), memory, skills, clean-up and settings. To add a project, open the sidebar. Views and the filters are only in the full sidebar, so the rail always lists every open thread. It lists them in the order of the view you last used, when that view is ordered by **Name** or **Last active**; the landing screen does too. Click the panel button at the top of the rail to open the sidebar again. Grove Bench remembers whether it was collapsed.
 
 ## Status chips
 

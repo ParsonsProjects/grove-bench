@@ -42,6 +42,8 @@ export interface SkillSuggestionCache {
 
 export interface AppState {
   openTabIds: string[];
+  /** Projects folded in the old sidebar. No longer written: only read once,
+   *  to carry the folds over into the Projects view (loadSidebarViewFolds). */
   collapsedRepos: Record<string, boolean>;
   sessionSort: SessionSortState;
   /** The board's lanes and sort. Absent until first changed. */
@@ -553,14 +555,6 @@ export function loadOpenTabs(): string[] {
 
 export function saveOpenTabs(ids: string[]): void {
   setSoon('openTabIds', ids);
-}
-
-export function loadCollapsedRepos(): Record<string, boolean> {
-  return pick((state) => state.collapsedRepos ?? {});
-}
-
-export function saveCollapsedRepos(map: Record<string, boolean>): void {
-  setSoon('collapsedRepos', map);
 }
 
 export function loadSessionSort(): SessionSortState {

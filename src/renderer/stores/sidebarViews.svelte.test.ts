@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { starterViews } from '../../shared/sidebar-views.js';
-import { sidebarViewsStore as views, threadFacts, viewContext, viewStatus } from './sidebarViews.svelte.js';
+import { sidebarViewsStore as views, sessionSortFor, threadFacts, viewContext, viewStatus } from './sidebarViews.svelte.js';
 import { store } from './sessions.svelte.js';
 import { prStore } from './pr.svelte.js';
 import { todoStore } from './todo.svelte.js';
@@ -184,5 +184,15 @@ describe('thread facts', () => {
   it('lists projects in the sidebar\'s order with their names', () => {
     store.repos = ['C:/dev/b', 'C:/dev/a'];
     expect(viewContext(1).projects.map((p) => p.value)).toEqual(['C:/dev/b', 'C:/dev/a']);
+  });
+});
+
+describe('the rail order a view stands for', () => {
+  it('is the view\'s own where the rail has it, and none otherwise', () => {
+    expect(sessionSortFor({ order: 'name', dir: 'desc' })).toEqual({ key: 'name', dir: 'desc' });
+    expect(sessionSortFor({ order: 'lastActive', dir: 'asc' })).toEqual({ key: 'age', dir: 'asc' });
+    expect(sessionSortFor({ order: 'created', dir: 'desc' })).toBeNull();
+    expect(sessionSortFor({ order: 'status', dir: 'desc' })).toBeNull();
+    expect(sessionSortFor({ order: 'project', dir: 'asc' })).toBeNull();
   });
 });

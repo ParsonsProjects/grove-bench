@@ -50,7 +50,7 @@ import { logger } from './logger.js';
 import { DEFAULT_ROWS, starterViews } from '../shared/sidebar-views.js';
 import {
   loadAppState, saveOpenTabs, saveUnreadSessionIds, loadUnreadSessionIds, saveSessionSort,
-  loadOpenTabs, loadCollapsedRepos, loadSessionSort, loadSidebarWidth, loadCollapsedPanels,
+  loadOpenTabs, loadSessionSort, loadSidebarWidth, loadCollapsedPanels,
   saveCollapsedPanels, flushPendingSaves, validateAppState, upgradeAppState, APP_STATE_SCHEMA_VERSION,
   loadPrerequisiteCache, loadModelCatalog, saveModelCatalog, loadUsageSnapshot, saveUsageSnapshot,
   loadSkillSuggestionCache, saveSkillSuggestionCache,
@@ -207,11 +207,10 @@ describe('field loads', () => {
     const cloned = vi.spyOn(globalThis, 'structuredClone');
     const tabs = loadOpenTabs();
     expect(tabs).toEqual(['a']);
-    expect(loadCollapsedRepos()).toEqual({ '/r': true });
     expect(loadSessionSort()).toEqual({ key: 'age', dir: 'desc' });
     expect(loadSidebarWidth()).toBe(300);
     expect(loadCollapsedPanels()).toEqual({ sidebar: true });
-    expect(cloned.mock.calls.map(([value]) => value)).toEqual([['a'], { '/r': true }, { key: 'age', dir: 'desc' }, 300, { sidebar: true }]);
+    expect(cloned.mock.calls.map(([value]) => value)).toEqual([['a'], { key: 'age', dir: 'desc' }, 300, { sidebar: true }]);
     cloned.mockRestore();
 
     tabs.push('b');
@@ -222,7 +221,6 @@ describe('field loads', () => {
     useDisk({ schemaVersion: V, openTabIds: ['a'], collapsedRepos: { '/r': true }, sidebarWidth: 300, collapsedPanels: { sidebar: true } });
     lockReads();
     expect(loadOpenTabs()).toEqual([]);
-    expect(loadCollapsedRepos()).toEqual({});
     expect(loadSessionSort()).toEqual({ key: 'name', dir: 'asc' });
     expect(loadSidebarWidth()).toBeNull();
     expect(loadCollapsedPanels()).toEqual({});

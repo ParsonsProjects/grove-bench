@@ -32,6 +32,8 @@
 
   const loadFilter = lazyComponent(() => import('./SidebarViewFilter.svelte'));
   const loadDisplay = lazyComponent(() => import('./SidebarViewDisplay.svelte'));
+  // Both start loading when the pointer or focus reaches their button, so
+  // they are there by the click. A failed load is said in the popover.
 
   let view = $derived(sidebarViewsStore.active);
   let changed = $derived(sidebarViewsStore.isChanged(view.id));
@@ -51,9 +53,52 @@
   let saveAsName = $state('');
   let saveAsInput = $state<HTMLInputElement | null>(null);
 
+  let pickerButton = $state<HTMLButtonElement | null>(null);
+  let filterButton = $state<HTMLElement | null>(null);
+  let menuList = $state<HTMLDivElement | null>(null);
+  let deleteBox = $state<HTMLDivElement | null>(null);
+
   $effect(() => {
     if (!menuOpen) mode = 'list';
   });
+
+  // Opened, focus goes to the view in use, so the arrow keys start there.
+  $effect(() => {
+    if (!menuOpen || mode !== 'list' || !menuList) return;
+    menuList.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  });
+
+  // Asked before deleting: focus goes to Cancel, the safe answer.
+  $effect(() => {
+    if (mode === 'delete') deleteBox?.querySelector<HTMLElement>('button')?.focus();
+  });
+
+  /** The menu's rows, top to bottom: views, then actions. */
+  function menuRows(): HTMLElement[] {
+    return [...(menuList?.querySelectorAll<HTMLElement>('[data-menu-row]') ?? [])];
+  }
+
+  /** Up and Down move through the menu's rows, Home and End to its ends. */
+  function menuKeydown(e: KeyboardEvent) {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const rows = menuRows();
+    if (rows.length === 0) return;
+    e.preventDefault();
+    const at = rows.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === 'Home' ? 0
+      : e.key === 'End' ? rows.length - 1
+      : e.key === 'ArrowDown' ? (at + 1) % rows.length
+      : (at <= 0 ? rows.length : at) - 1;
+    rows[next].focus();
+  }
+
+  /** Close the menu and put focus back on the view's name, where it was
+   *  opened from, rather than lose it with the row that was pressed. */
+  async function closeMenu() {
+    menuOpen = false;
+    await tick();
+    pickerButton?.focus();
+  }
 
   async function askName(next: 'new' | 'rename') {
     mode = next;
@@ -66,17 +111,16 @@
   function confirmName() {
     if (mode === 'new') sidebarViewsStore.create(nameValue);
     else if (mode === 'rename') sidebarViewsStore.rename(view.id, nameValue);
-    menuOpen = false;
+    void closeMenu();
   }
 
   function nameKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter') { e.preventDefault(); confirmName(); }
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); mode = 'list'; }
   }
 
   function pick(id: string) {
     sidebarViewsStore.select(id);
-    menuOpen = false;
+    void closeMenu();
   }
 
   async function startSaveAs() {
@@ -115,8 +159,16 @@
     setTimeout(() => { filterOpen = true; });
   }
 
-  function removeRule(index: number) {
+  /** Take a filter off from its chip. The chip goes, so focus moves to the
+   *  next chip's ✕, or to Filter when it was the last. */
+  async function removeRule(index: number) {
+    const chips = [...document.querySelectorAll<HTMLElement>('[data-filter-chip-remove]')];
+    const at = chips.findIndex((c) => c === document.activeElement);
     sidebarViewsStore.edit((v) => { v.filters.splice(index, 1); });
+    if (at < 0) return;
+    await tick();
+    const left = [...document.querySelectorAll<HTMLElement>('[data-filter-chip-remove]')];
+    (left[Math.min(at, left.length - 1)] ?? filterButton)?.focus();
   }
 
   const inputClass = 'w-full text-xs bg-card border border-border px-2 py-1 text-foreground focus:outline-none focus:border-primary';
@@ -128,6 +180,7 @@
       {#snippet trigger()}
         <button
           type="button"
+          bind:this={pickerButton}
           onclick={() => { menuOpen = !menuOpen; }}
           aria-expanded={menuOpen}
           aria-haspopup="dialog"
@@ -162,28 +215,32 @@
           </div>
         </div>
       {:else if mode === 'delete'}
-        <div class="px-2 py-1.5">
+        <div class="px-2 py-1.5" bind:this={deleteBox}>
           <Confirm
             message={`Delete the view "${view.name}"? Threads stay as they are.`}
             confirm="Delete view"
             stretch
-            onconfirm={() => { sidebarViewsStore.remove(view.id); menuOpen = false; }}
+            onconfirm={() => { sidebarViewsStore.remove(view.id); void closeMenu(); }}
             oncancel={() => { mode = 'list'; }}
           />
         </div>
       {:else}
-        <div class={menuLabel}>Views</div>
-        <div role="listbox" aria-label="Views">
+        <div class={menuLabel} id="sidebar-views-label">Views</div>
+        <!-- Rows are buttons, so Tab goes through them too; Up and Down move
+             between them, as in a menu. -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div bind:this={menuList} onkeydown={menuKeydown} class="contents" data-menu-keys>
+        <div role="group" aria-labelledby="sidebar-views-label">
           {#each sidebarViewsStore.views as v (v.id)}
             {@const shown = sidebarViewsStore.current(v.id) ?? v}
             {@const selected = v.id === view.id}
             <button
               type="button"
-              role="option"
-              aria-selected={selected}
+              aria-current={selected ? 'true' : undefined}
               onclick={() => pick(v.id)}
               class={menuItem({ selected })}
               data-view-option={v.id}
+              data-menu-row
             >
               <SidebarViewIcon icon={shown.icon} class="size-3.5 text-muted-foreground" />
               <span class="truncate min-w-0 flex-1">{shown.name}</span>
@@ -193,28 +250,32 @@
           {/each}
         </div>
         <div class={menuSeparator}></div>
-        <button type="button" class={menuItem()} onclick={() => askName('new')}><PlusIcon />New view</button>
-        <button type="button" class={menuItem()} onclick={() => askName('rename')}><PencilIcon />Rename view</button>
+        <button type="button" class={menuItem()} onclick={() => askName('new')} data-menu-row><PlusIcon />New view</button>
+        <button type="button" class={menuItem()} onclick={() => askName('rename')} data-menu-row><PencilIcon />Rename view</button>
         {#if sidebarViewsStore.views.length > 1}
-          <button type="button" class={menuItem({ tone: 'destructive' })} onclick={() => { mode = 'delete'; }}><Trash2Icon />Delete view</button>
+          <button type="button" class={menuItem({ tone: 'destructive' })} onclick={() => { mode = 'delete'; }} data-menu-row><Trash2Icon />Delete view</button>
         {/if}
-        <button type="button" class={menuItem()} onclick={() => { sidebarViewsStore.resetStarters(); menuOpen = false; }} title="Put Open, Projects, Groups, Needs me and Pull requests back as they came. Your own views stay">
+        <button type="button" class={menuItem()} onclick={() => { sidebarViewsStore.resetStarters(); void closeMenu(); }} data-menu-row title="Put Open, Projects, Groups, Needs me and Pull requests back as they came. Your own views stay">
           <RotateCcwIcon />Reset starter views
         </button>
         <div class={menuSeparator}></div>
-        <button type="button" class={menuItem()} onclick={() => { menuOpen = false; void addProject(); }}><FolderPlusIcon />Add a project</button>
-        <button type="button" class={menuItem()} onclick={() => { menuOpen = false; groupStore.nameRequest = { kind: 'new' }; }} title="Threads in different projects that belong to one piece of work">
+        <button type="button" class={menuItem()} onclick={() => { menuOpen = false; void addProject(); }} data-menu-row><FolderPlusIcon />Add a project</button>
+        <button type="button" class={menuItem()} onclick={() => { menuOpen = false; groupStore.nameRequest = { kind: 'new' }; }} title="Threads in different projects that belong to one piece of work" data-menu-row>
           <LayersIcon />New group
         </button>
+        </div>
       {/if}
     </StatusBarPopover>
 
     <StatusBarPopover bind:open={filterOpen} side="below" align="right" panelClass="w-72 max-h-[70vh] overflow-auto" label="Filter" testid="view-filter">
       {#snippet trigger()}
         <Button
+          bind:ref={filterButton}
           variant="quiet"
           size="icon-2xs"
           onclick={() => { filterOpen = !filterOpen; displayOpen = false; }}
+          onpointerenter={() => void loadFilter().catch(() => {})}
+          onfocus={() => void loadFilter().catch(() => {})}
           aria-expanded={filterOpen}
           aria-label={ruleCount ? `Filter, ${ruleCount} on` : 'Filter'}
           title="Filter"
@@ -225,7 +286,9 @@
           {#if ruleCount}<span class="absolute -top-0.5 -right-0.5 text-micro leading-none text-foreground">{ruleCount}</span>{/if}
         </Button>
       {/snippet}
-      {#await loadFilter() then Filter}
+      {#await loadFilter()}
+        <p class="text-xs text-muted-foreground">Loading…</p>
+      {:then Filter}
         <Filter {facts} {ctx} />
       {:catch}
         <p class="text-xs text-destructive">The filter could not load. Restart Grove Bench to try again.</p>
@@ -238,6 +301,8 @@
           variant="quiet"
           size="icon-2xs"
           onclick={() => { displayOpen = !displayOpen; filterOpen = false; }}
+          onpointerenter={() => void loadDisplay().catch(() => {})}
+          onfocus={() => void loadDisplay().catch(() => {})}
           aria-expanded={displayOpen}
           aria-label="Display"
           title="Display: headings, order and what rows show"
@@ -246,7 +311,9 @@
           <SlidersHorizontalIcon />
         </Button>
       {/snippet}
-      {#await loadDisplay() then Display}
+      {#await loadDisplay()}
+        <p class="text-xs text-muted-foreground">Loading…</p>
+      {:then Display}
         <Display />
       {:catch}
         <p class="text-xs text-destructive">Display could not load. Restart Grove Bench to try again.</p>
@@ -255,7 +322,7 @@
   </div>
 
   {#if changed}
-    <div class="flex items-center gap-1 pl-2 text-caption text-muted-foreground" data-view-changed>
+    <div class="flex flex-wrap items-center gap-1 pl-2 text-caption text-muted-foreground" data-view-changed>
       {#if savingAs}
         <input
           bind:this={saveAsInput}
@@ -284,7 +351,7 @@
             <button type="button" class="truncate min-w-0 px-1.5 py-0.5 hover:text-foreground" onclick={openFilter} title={chipText(rule)}>
               {chipText(rule)}
             </button>
-            <button type="button" class="px-1 py-0.5 hover:text-destructive" onclick={() => removeRule(i)} aria-label="Remove filter: {chipText(rule)}">
+            <button type="button" class="px-1 py-0.5 hover:text-destructive" onclick={() => removeRule(i)} data-filter-chip-remove aria-label="Remove filter: {chipText(rule)}">
               <XIcon class="size-3" />
             </button>
           </span>

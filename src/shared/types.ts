@@ -2157,8 +2157,6 @@ export interface GroveBenchAPI {
   // App state persistence
   getOpenTabs(): Promise<string[]>;
   setOpenTabs(ids: string[]): void;
-  getCollapsedRepos(): Promise<Record<string, boolean>>;
-  setCollapsedRepos(map: Record<string, boolean>): void;
   getSessionSort(): Promise<SessionSortState>;
   setSessionSort(sort: SessionSortState): void;
   /** The board's saved layout, or null before it was first changed. */
@@ -3038,8 +3036,6 @@ export const IPC = {
   SETTINGS_SAVE: 'settings:save',
   APP_STATE_GET_OPEN_TABS: 'appState:getOpenTabs',
   APP_STATE_SET_OPEN_TABS: 'appState:setOpenTabs',
-  APP_STATE_GET_COLLAPSED_REPOS: 'appState:getCollapsedRepos',
-  APP_STATE_SET_COLLAPSED_REPOS: 'appState:setCollapsedRepos',
   APP_STATE_GET_SESSION_SORT: 'appState:getSessionSort',
   APP_STATE_SET_SESSION_SORT: 'appState:setSessionSort',
   APP_STATE_GET_BOARD_LAYOUT: 'appState:getBoardLayout',

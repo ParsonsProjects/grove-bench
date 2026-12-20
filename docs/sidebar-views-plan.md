@@ -1,6 +1,6 @@
 # Sidebar views: Plan
 
-> **Status: phases 1 and 2 done** (engine, saving, the sidebar UI), and the help pages from phase 3. Left in phase 3: a pass on keyboard focus and narrow widths. Phase 4 (Board views) after that. Design A from the prototype (`docs/prototypes/sidebar-views/`), with B's filter chips. Decided with the user: all 12 group-by fields, a second grouping level, and separate views for the Board, later.
+> **Status: phases 1 to 3 done** (engine, saving, the sidebar UI, keyboard and narrow-width pass, help pages). Phase 4 (Board views) is next. Not yet tried in the packaged Windows app. Design A from the prototype (`docs/prototypes/sidebar-views/`), with B's filter chips. Decided with the user: all 12 group-by fields, a second grouping level, and separate views for the Board, later.
 
 ## What it is
 

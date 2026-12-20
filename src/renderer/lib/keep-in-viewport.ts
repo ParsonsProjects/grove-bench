@@ -11,13 +11,22 @@ export function viewportShiftX(rect: { left: number; right: number }, viewportWi
 
 /** Svelte action for a popover anchored to something in a bar: nudges it
  *  sideways (via margin-left) when it would run past the window edge, and
- *  again when the window is resized while it is open. */
+ *  again when the window is resized while it is open. A popover pinned by
+ *  its right edge (right-0, a right-aligned one) doesn't move for
+ *  margin-left, so it gets margin-right instead. */
 export function keepInViewport(node: HTMLElement, margin = 8) {
   const place = () => {
     // Measure from where the layout puts it, not from the last nudge.
     node.style.marginLeft = '';
-    const shift = viewportShiftX(node.getBoundingClientRect(), window.innerWidth, margin);
-    if (shift !== 0) node.style.marginLeft = `${shift}px`;
+    node.style.marginRight = '';
+    const before = node.getBoundingClientRect();
+    const shift = viewportShiftX(before, window.innerWidth, margin);
+    if (shift === 0) return;
+    node.style.marginLeft = `${shift}px`;
+    if (node.getBoundingClientRect().left === before.left) {
+      node.style.marginLeft = '';
+      node.style.marginRight = `${-shift}px`;
+    }
   };
   place();
   window.addEventListener('resize', place);

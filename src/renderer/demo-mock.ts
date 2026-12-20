@@ -660,7 +660,6 @@ const api: Record<string, unknown> = {
     changeFollowUp(f);
   },
   getOpenTabs: async () => [],
-  getCollapsedRepos: async () => ({ [REPO_A]: false, [REPO_B]: false }),
   getSessionSort: async () => ({ key: 'age', dir: 'desc' }),
   getBoardLayout: async () => null,
   setBoardLayout: () => {},

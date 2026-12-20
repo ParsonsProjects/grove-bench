@@ -2,7 +2,7 @@ import {
   DEFAULT_VIEW_ID, starterViews,
   type SidebarView, type SidebarViewFolds,
 } from '../../shared/sidebar-views.js';
-import type { PrInfo, SessionStatus } from '../../shared/types.js';
+import type { PrInfo, SessionSortState, SessionStatus } from '../../shared/types.js';
 import { triageForSprite } from '../lib/session-triage.js';
 import { sessionSpriteState } from '../lib/session-sprite-state.js';
 import { threadLabel } from '../lib/thread-label.js';
@@ -250,4 +250,14 @@ export function viewContext(now: number): ViewContext {
     groups: groupStore.groups.map((g) => ({ value: g.id, label: g.name })),
     agents: agentsStore.list.map((a) => ({ value: a.id, label: a.displayName })),
   };
+}
+
+/** The order the rail and the landing list open threads in (store.sessionSort),
+ *  for a view: its own, where that order has one there (Name, Last active).
+ *  Null for the orders it has none for (Created, Status, Project), which
+ *  leave it as it was. */
+export function sessionSortFor(view: Pick<SidebarView, 'order' | 'dir'>): SessionSortState | null {
+  if (view.order === 'name') return { key: 'name', dir: view.dir };
+  if (view.order === 'lastActive') return { key: 'age', dir: view.dir };
+  return null;
 }

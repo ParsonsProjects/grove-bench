@@ -2695,6 +2695,65 @@ describe('Sidebar views', () => {
     expect(screen.queryByRole('button', { name: 'Delete view' })).toBeNull();
   });
 
+  it('works from the keyboard: focus starts on the view in use, arrows move, and focus comes back after picking', async () => {
+    await renderSidebar();
+    picker().focus();
+    await openMenu();
+    expect(document.activeElement).toBe(option('open'));
+
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(option('projects'));
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
+    expect(document.activeElement).toHaveTextContent('New group');
+    await fireEvent.keyDown(document.activeElement!, { key: 'Home' });
+    expect(document.activeElement).toBe(option('open'));
+
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    await fireEvent.click(document.activeElement!);
+    expect(sidebarViewsStore.activeId).toBe('projects');
+    await waitFor(() => expect(document.activeElement).toBe(picker()));
+  });
+
+  it('puts focus on Cancel when asking before deleting a view', async () => {
+    await renderSidebar();
+    await openMenu();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete view' }));
+    expect(document.activeElement).toHaveTextContent('Cancel');
+    await fireEvent.click(document.activeElement!);
+    await waitFor(() => expect(document.activeElement).toBe(option('open')));
+  });
+
+  it('moves focus to Filter when the last filter chip is taken off', async () => {
+    await renderSidebar();
+    const remove = screen.getByRole('button', { name: 'Remove filter: Status is not Closed' });
+    remove.focus();
+    await fireEvent.click(remove);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Filter' })));
+  });
+
+  it('lists open threads on the rail in the view\'s order, where it has one, and saves it', async () => {
+    const views = starterViews();
+    views[0] = { ...views[0], order: 'name', dir: 'asc' };
+    views[1] = { ...views[1], order: 'created', dir: 'desc' };
+    views[2] = { ...views[2], order: 'lastActive', dir: 'desc' };
+    store.sessionSort = { key: 'age', dir: 'asc' };
+    useView('open', { views });
+    await renderSidebar();
+    expect(store.sessionSort).toEqual({ key: 'name', dir: 'asc' });
+    expect(mockGroveBench.setSessionSort).toHaveBeenLastCalledWith({ key: 'name', dir: 'asc' });
+
+    // Created has no rail order: it stays as it was.
+    sidebarViewsStore.select('projects');
+    await tick();
+    expect(store.sessionSort).toEqual({ key: 'name', dir: 'asc' });
+
+    sidebarViewsStore.select('groups');
+    await tick();
+    expect(store.sessionSort).toEqual({ key: 'age', dir: 'desc' });
+    expect(mockGroveBench.setSessionSort).toHaveBeenCalledTimes(2);
+  });
+
   it('makes a new view under the name given, and uses it', async () => {
     await renderSidebar();
     await openMenu();

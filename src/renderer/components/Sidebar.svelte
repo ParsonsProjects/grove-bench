@@ -32,7 +32,7 @@
   import SidebarViewBar from './SidebarViewBar.svelte';
   import SidebarViewHeading from './SidebarViewHeading.svelte';
   import GroupNameDialog from './GroupNameDialog.svelte';
-  import { sidebarViewsStore, threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
+  import { sidebarViewsStore, sessionSortFor, threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
   import { layoutView, matchesView, type ThreadFacts, type ViewGroup } from '../lib/thread-views.js';
   import TodoMark from './TodoMark.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -100,17 +100,22 @@
   const RAIL_WIDTH = 48;
   let collapsed = $derived(panelStore.isCollapsed('sidebar'));
 
+  /** The saved order has been read, so following the view can't be
+   *  written over by the read. */
+  let sortLoaded = $state(false);
+
   onMount(async () => {
     let savedWidth: number | null;
     // The views (and which headings are folded) are read here, before the
     // list has anything to save.
     void sidebarViewsStore.load();
-    // Session ordering (name/age, asc/desc) lives in the store: the board,
-    // the landing and the rail list threads in it.
+    // Session ordering (name/age, asc/desc) lives in the store: the rail and
+    // the landing list open threads in it. It follows the view in use.
     [store.sessionSort, savedWidth] = await Promise.all([
       window.groveBench.getSessionSort(),
       window.groveBench.getSidebarWidth(),
     ]);
+    sortLoaded = true;
     if (savedWidth != null) {
       sidebarWidth = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, savedWidth));
     }
@@ -1082,6 +1087,20 @@
   });
 
   let view = $derived(sidebarViewsStore.active);
+
+  // The rail and the landing list open threads in the order the view in use
+  // has, where they have it (sessionSortFor), and keep it for next time.
+  $effect(() => {
+    if (!sortLoaded || !sidebarViewsStore.ready) return;
+    const sort = sessionSortFor(view);
+    if (!sort) return;
+    untrack(() => {
+      const current = store.sessionSort;
+      if (current.key === sort.key && current.dir === sort.dir) return;
+      store.sessionSort = sort;
+      window.groveBench.setSessionSort(sort);
+    });
+  });
   let viewCtx = $derived(viewContext(now));
   let facts = $derived(store.sessions.map(threadFacts));
   let sessionById = $derived(new Map(store.sessions.map((s) => [s.id, s])));
