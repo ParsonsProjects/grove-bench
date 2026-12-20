@@ -1,4 +1,4 @@
-<script lang="ts">
+<script lang="ts" generics="V extends BaseView">
   /**
    * The Filter popover's rules for the view in use (docs/sidebar-views-plan.md):
    * each rule is a field, is or is not, and the values to match. Changes go
@@ -8,40 +8,51 @@
   import PlusIcon from '@lucide/svelte/icons/plus';
   import { FILTER_FIELDS, type FilterField } from '../../shared/sidebar-views.js';
   import { FIELD_LABELS, fieldChoices, type ThreadFacts, type ViewContext } from '../lib/thread-views.js';
-  import { sidebarViewsStore } from '../stores/sidebarViews.svelte.js';
+  import type { BaseView, ViewsStore } from '../stores/views.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
 
-  let { facts, ctx }: { facts: ThreadFacts[]; ctx: ViewContext } = $props();
+  let { store, facts, ctx, hiddenValues = {}, everything }: {
+    store: ViewsStore<V>;
+    facts: ThreadFacts[];
+    ctx: ViewContext;
+    /** Values not offered (the Board's Closed status: it shows open threads). */
+    hiddenValues?: Partial<Record<FilterField, readonly string[]>>;
+    /** What it says with no filter yet. */
+    everything: string;
+  } = $props();
 
-  let view = $derived(sidebarViewsStore.active);
+  let view = $derived(store.active);
+
+  const offered = (field: FilterField) =>
+    fieldChoices(field, facts, ctx).filter((c) => !hiddenValues[field]?.includes(c.value));
 
   const selectClass = 'min-w-0 bg-card border border-border px-1.5 py-0.5 text-xs text-foreground focus:outline-none focus:border-primary';
 
   function addRule() {
     const used = new Set(view.filters.map((r) => r.field));
     const field = FILTER_FIELDS.find((f) => !used.has(f)) ?? 'status';
-    sidebarViewsStore.edit((v) => { v.filters.push({ field, op: 'is', values: [] }); });
+    store.edit((v) => { v.filters.push({ field, op: 'is', values: [] }); });
   }
 
   function setField(i: number, field: FilterField) {
     // Values belong to the field they were picked for.
-    sidebarViewsStore.edit((v) => { v.filters[i] = { field, op: v.filters[i].op, values: [] }; });
+    store.edit((v) => { v.filters[i] = { field, op: v.filters[i].op, values: [] }; });
   }
 
   function setOp(i: number, op: 'is' | 'not') {
-    sidebarViewsStore.edit((v) => { v.filters[i].op = op; });
+    store.edit((v) => { v.filters[i].op = op; });
   }
 
   function toggleValue(i: number, value: string) {
-    sidebarViewsStore.edit((v) => {
+    store.edit((v) => {
       const values = v.filters[i].values;
       v.filters[i].values = values.includes(value) ? values.filter((x) => x !== value) : [...values, value];
     });
   }
 
   function removeRule(i: number) {
-    sidebarViewsStore.edit((v) => { v.filters.splice(i, 1); });
+    store.edit((v) => { v.filters.splice(i, 1); });
   }
 </script>
 
@@ -51,7 +62,7 @@
       <span>Show threads that match</span>
       <Segmented.Root
         value={view.match}
-        onValueChange={(m) => sidebarViewsStore.edit((v) => { v.match = m === 'any' ? 'any' : 'all'; })}
+        onValueChange={(m) => store.edit((v) => { v.match = m === 'any' ? 'any' : 'all'; })}
         aria-label="Match"
       >
         <Segmented.Item value="all">all</Segmented.Item>
@@ -61,7 +72,7 @@
   {/if}
 
   {#each view.filters as rule, i (i)}
-    {@const choices = fieldChoices(rule.field, facts, ctx)}
+    {@const choices = offered(rule.field)}
     <div class="flex flex-col gap-1.5 border border-border p-2" data-filter-rule={rule.field}>
       <div class="flex items-center gap-1.5">
         <select
@@ -121,7 +132,7 @@
   {/each}
 
   {#if view.filters.length === 0}
-    <p class="text-xs text-muted-foreground">This view lists every thread. Add a filter to narrow it.</p>
+    <p class="text-xs text-muted-foreground">{everything}</p>
   {/if}
 
   <Button variant="subtle" size="xs" class="self-start" onclick={addRule} disabled={view.filters.length >= 20}>

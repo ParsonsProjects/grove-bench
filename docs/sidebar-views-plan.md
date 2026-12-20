@@ -1,6 +1,6 @@
 # Sidebar views: Plan
 
-> **Status: phases 1 to 3 done** (engine, saving, the sidebar UI, keyboard and narrow-width pass, help pages). Phase 4 (Board views) is next. Not yet tried in the packaged Windows app. Design A from the prototype (`docs/prototypes/sidebar-views/`), with B's filter chips. Decided with the user: all 12 group-by fields, a second grouping level, and separate views for the Board, later.
+> **Status: phases 1 to 4 done** (engine, saving, the sidebar UI, keyboard and narrow-width pass, help pages, Board views). Not yet tried in the packaged Windows app. Design A from the prototype (`docs/prototypes/sidebar-views/`), with B's filter chips. Decided with the user: all 12 group-by fields, a second grouping level, and separate views for the Board, later.
 
 ## What it is
 
@@ -95,8 +95,8 @@ The Zod schema (`src/main/sidebar-views-schema.ts`) is lenient: a bad rule drops
 | Engine: fields, match, bucket, order. Pure, no stores | `src/renderer/lib/thread-views.ts` (new), with tests |
 | Saved state, migration, IPC | `src/main/app-state.ts`, `src/shared/types.ts` (channels, `GroveBenchApi`), `src/main/preload.ts`, `src/main/ipc.ts` |
 | Views store: active view, unsaved changes, save, revert, folds | `src/renderer/stores/sidebarViews.svelte.ts` (new) |
-| View row and menu | `src/renderer/components/SidebarViewPicker.svelte` (new) |
-| Filter popover and chips | `SidebarViewFilter.svelte`, `SidebarViewChips.svelte` (new) |
+| View row and menu, Changed line and chips | `src/renderer/components/ViewBar.svelte` (shared with the Board) |
+| Filter popover | `ViewFilters.svelte` (shared with the Board) |
 | Display popover | `SidebarViewDisplay.svelte` (new) |
 | One list with headings | `Sidebar.svelte`: the three sections become one list. `SidebarGroups.svelte`'s header actions move into a group heading. `SidebarSection.svelte` may go |
 | Mocks | `src/renderer/__mocks__/setup.ts`, `src/renderer/demo-mock.ts` |
@@ -104,7 +104,7 @@ The Zod schema (`src/main/sidebar-views-schema.ts`) is lenient: a bad rule drops
 
 UI from the kit (`Button` 2xs/xs, `Badge`, `Segmented`, `SectionLabel`), popovers built like `StatusBarPopover` (the kit's `menuPanel` style and `lib/keep-in-viewport.ts`), but opening down from the view row, status colours from the `status-*` tokens. The popovers load on first use (`lazyComponent`).
 
-`store.openConversations` and `sessionSort` are also used by the Board, the grove map and the landing's picker. They keep today's sort for now. `sessionSort` stays in `app-state.json` until the Board has views, then goes.
+`store.openConversations` and `sessionSort` are also used by the Board, the grove map and the landing's picker. They keep today's sort for now. The Board orders its own cards (its view's sort), but the rail and the landing's picker still follow `sessionSort`, so it stays in `app-state.json`: the sidebar view in use sets it where its order has a match (Name, Last active).
 
 ## Phases
 
@@ -112,6 +112,8 @@ UI from the kit (`Button` 2xs/xs, `Badge`, `Segmented`, `SectionLabel`), popover
 2. **The sidebar.** One list from the active view, the view row and menu, Filter, Display, chips, Changed / Save / Save as new / Revert, headings with their actions. Starter views. Update `Sidebar.svelte.test.ts` and the demo.
 3. **Polish.** The collapsed rail (unchanged: still every open thread), narrow width (chips as dot and count, as today), keyboard focus through headings and rows, help pages.
 4. **Board views.** The Board gets its own list of saved views on the same engine: filters, and group by as lanes. Its current lanes (none, project, group) and sort become its starter views. Separate from the sidebar's views.
+
+   Done as: `src/shared/board-views.ts` (`BoardView`: filters, match, `lanes` by any field but Status, `sort`, icon; starters All, By project, By group), saved as `boardViews` in `app-state.json` (`loadBoardViews` starts from the old `boardLayout`: its sort on every starter, its lanes picking the view in use). The views store, the view bar and the Filter popover are shared (`stores/views.svelte.ts`, `ViewBar.svelte`, `ViewFilters.svelte`); the Board has its own Display (`BoardViewDisplay.svelte`). Decided with the user: the Board shows open threads only (no Closed in its Status filter), and follow-ups, which only have a project, show under no filter or Project filters only, else the column says they are hidden.
 
 Each phase passes `npm run typecheck`, `npm run lint`, `npm run knip` and `npm test`.
 

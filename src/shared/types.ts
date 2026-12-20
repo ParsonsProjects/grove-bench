@@ -7,6 +7,7 @@ import type { CiLogTail } from './ci-log.js';
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.js';
 import type { PreviewEmulation } from './preview-emulation.js';
 import type { SidebarViewFolds, SidebarViewsState } from './sidebar-views.js';
+import type { BoardViewsState } from './board-views.js';
 
 // ─── Worktree ───
 
@@ -1616,7 +1617,8 @@ export type BoardLanes = (typeof BOARD_LANES)[number];
 export const BOARD_SORTS = ['unread-first', 'last-active'] as const;
 export type BoardSort = (typeof BOARD_SORTS)[number];
 
-/** How the board was laid out, saved in app state so it opens that way again. */
+/** How the board was laid out before Board views. Main still reads it once,
+ *  to open the Board on the matching starter view. */
 export interface BoardLayout {
   lanes: BoardLanes;
   sort: BoardSort;
@@ -2159,9 +2161,10 @@ export interface GroveBenchAPI {
   setOpenTabs(ids: string[]): void;
   getSessionSort(): Promise<SessionSortState>;
   setSessionSort(sort: SessionSortState): void;
-  /** The board's saved layout, or null before it was first changed. */
-  getBoardLayout(): Promise<BoardLayout | null>;
-  setBoardLayout(layout: BoardLayout): void;
+  /** The Board's saved views, or the starter Board views before any are
+   *  saved (docs/sidebar-views-plan.md, phase 4). */
+  getBoardViews(): Promise<BoardViewsState>;
+  setBoardViews(state: BoardViewsState): void;
   /** The sidebar's saved views, or the starter views before any are saved
    *  (docs/sidebar-views-plan.md). */
   getSidebarViews(): Promise<SidebarViewsState>;
@@ -3038,8 +3041,8 @@ export const IPC = {
   APP_STATE_SET_OPEN_TABS: 'appState:setOpenTabs',
   APP_STATE_GET_SESSION_SORT: 'appState:getSessionSort',
   APP_STATE_SET_SESSION_SORT: 'appState:setSessionSort',
-  APP_STATE_GET_BOARD_LAYOUT: 'appState:getBoardLayout',
-  APP_STATE_SET_BOARD_LAYOUT: 'appState:setBoardLayout',
+  APP_STATE_GET_BOARD_VIEWS: 'appState:getBoardViews',
+  APP_STATE_SET_BOARD_VIEWS: 'appState:setBoardViews',
   APP_STATE_GET_SIDEBAR_VIEWS: 'appState:getSidebarViews',
   APP_STATE_SET_SIDEBAR_VIEWS: 'appState:setSidebarViews',
   APP_STATE_GET_SIDEBAR_VIEW_FOLDS: 'appState:getSidebarViewFolds',

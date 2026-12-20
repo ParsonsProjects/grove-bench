@@ -7,7 +7,8 @@ import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
 import { groupStore } from '../stores/groups.svelte.js';
-import { boardStore } from '../stores/board.svelte.js';
+import { boardStore, boardViewsStore } from '../stores/board.svelte.js';
+import { starterBoardViews, type BoardView } from '../../shared/board-views.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { followUpsStore } from '../stores/followUps.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
@@ -16,6 +17,23 @@ import type { FollowUp } from '../../shared/follow-ups.js';
 
 // bits-ui scrolls the highlighted option into view; jsdom has no layout.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+
+/** Puts the Board on one view: All, with these changes. */
+function useBoardView(patch: Partial<BoardView> = {}): void {
+  const view = { ...starterBoardViews()[0], ...patch };
+  boardViewsStore.views = [view, ...starterBoardViews().slice(1)];
+  boardViewsStore.activeId = view.id;
+}
+
+/** Opens the Display popover and waits for it to load. */
+async function openDisplay(): Promise<HTMLElement> {
+  await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+  const popover = await screen.findByTestId('view-display');
+  await within(popover).findByRole('combobox', { name: 'Lanes' });
+  return popover;
+}
+
+const laneKeys = () => [...document.querySelectorAll('[data-board-lane]')].map((l) => l.getAttribute('data-board-lane'));
 
 /** The cards in a column, by their thread's id, in order. */
 function column(stage: string, lane?: string): string[] {
@@ -45,7 +63,7 @@ beforeEach(() => {
   groupStore.groups = [];
   followUpsStore.list = [];
   followUpsStore.ready = true;
-  boardStore.lanes = 'none';
+  boardViewsStore.resetForTests();
   boardStore.query = '';
   boardStore.show();
 });
@@ -53,8 +71,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   boardStore.close();
-  boardStore.lanes = 'none';
-  boardStore.sort = 'unread-first';
+  boardViewsStore.resetForTests();
   boardStore.query = '';
   store.needsAttention = {};
   store.sessions = [];
@@ -107,22 +124,65 @@ describe('BoardPane', () => {
     expect(screen.getByText('No agent is working.')).toBeInTheDocument();
   });
 
-  it('splits the board into a lane per project', async () => {
+  it('splits the board into a lane per project, from Display, as a change to the view', async () => {
     render(BoardPane);
-    await fireEvent.click(screen.getByRole('radio', { name: 'Project' }));
-    expect(boardStore.lanes).toBe('project');
-    expect([...document.querySelectorAll('[data-board-lane]')].map((l) => l.getAttribute('data-board-lane'))).toEqual(['/web', '/api']);
+    const display = await openDisplay();
+    await fireEvent.change(within(display).getByRole('combobox', { name: 'Lanes' }), { target: { value: 'project' } });
+    expect(boardViewsStore.active.lanes).toBe('project');
+    expect(boardViewsStore.isChanged('board-all')).toBe(true);
+    expect(laneKeys()).toEqual(['/web', '/api']);
     expect(column('review', 'api')).toEqual(['quiet']);
     expect(column('working', 'web')).toEqual(['work']);
   });
 
   it('splits it into a lane per group, ending with the threads in none', () => {
     groupStore.groups = [{ id: 'g1', name: 'Electron upgrade', sessionIds: ['wait', 'done'] }];
-    boardStore.lanes = 'group';
+    useBoardView({ lanes: 'group' });
     render(BoardPane);
     expect(screen.getByRole('heading', { name: 'Electron upgrade' })).toBeInTheDocument();
     expect(column('needs-you', 'Electron upgrade')).toEqual(['wait']);
-    expect(column('working', 'Not in a group')).toEqual(['work']);
+    expect(column('working', 'No group')).toEqual(['work']);
+  });
+
+  it('splits it by any field but Status, such as the agent', async () => {
+    store.sessions = store.sessions.map((s) => (s.id === 'quiet' ? { ...s, agentType: 'gemini' } : s));
+    useBoardView({ lanes: 'agent' });
+    render(BoardPane);
+    expect(laneKeys()).toHaveLength(2);
+    expect(column('review', 'gemini')).toEqual(['quiet']);
+    const display = await openDisplay();
+    const options = [...within(display).getByRole('combobox', { name: 'Lanes' }).querySelectorAll('option')].map((o) => o.textContent);
+    expect(options).toContain('Agent');
+    expect(options).not.toContain('Status');
+  });
+
+  it("shows only the threads the view's filters match, and says how many of all", () => {
+    useBoardView({ filters: [{ field: 'project', op: 'is', values: ['/api'] }] });
+    render(BoardPane);
+    expect(document.querySelectorAll('[data-board-card]')).toHaveLength(2);
+    expect(column('review')).toEqual(['quiet']);
+    expect(screen.getByText(/2 of 4\s+open threads/)).toBeInTheDocument();
+    // Its chip is in the header, and takes the filter off.
+    const chip = within(document.querySelector<HTMLElement>('[data-board-views]')!).getByRole('listitem');
+    expect(chip).toHaveTextContent('Project is api');
+  });
+
+  it("says so when the view's filters hide every open thread, and keeps the board", () => {
+    useBoardView({ filters: [{ field: 'agent', op: 'is', values: ['nobody'] }] });
+    render(BoardPane);
+    expect(screen.getByText("No open thread matches this view's filters.")).toBeInTheDocument();
+    expect(screen.queryByText('No open threads')).toBeNull();
+    expect(screen.queryByText('No agent is working.')).toBeNull();
+  });
+
+  it('does not offer Closed in the Status filter: the board shows open threads only', async () => {
+    render(BoardPane);
+    await fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    const filter = await screen.findByTestId('view-filter');
+    await fireEvent.click(await within(filter).findByRole('button', { name: 'Add filter' }));
+    const values = within(filter).getByRole('group', { name: 'Status values' });
+    expect(within(values).queryByRole('button', { name: 'Closed' })).toBeNull();
+    expect(within(values).getByRole('button', { name: 'Working' })).toBeInTheDocument();
   });
 
   it('filters the cards by name, branch, project or PR number', async () => {
@@ -172,6 +232,25 @@ describe('BoardPane follow-ups', () => {
     expect(cards).toEqual(['f1']);
     expect(screen.getByText('Cover the expired token path.')).toBeInTheDocument();
     expect(screen.getByText('4 open threads, 1 follow-up')).toBeInTheDocument();
+  });
+
+  it("keeps the follow-ups in the projects a view's Project filter picks", () => {
+    followUpsStore.list = [fu('f1'), fu('f2', { repoPath: '/api' })];
+    useBoardView({ filters: [{ field: 'project', op: 'not', values: ['/web'] }] });
+    render(BoardPane);
+    const cards = [...document.querySelectorAll('[data-board-follow-up]')].map((c) => c.getAttribute('data-board-follow-up'));
+    expect(cards).toEqual(['f2']);
+    expect(document.querySelector('[data-follow-ups-hidden]')).toBeNull();
+  });
+
+  it('hides them all under any other filter, and the column says why', () => {
+    followUpsStore.list = [fu('f1')];
+    useBoardView({ filters: [{ field: 'agent', op: 'not', values: ['nobody'] }] });
+    render(BoardPane);
+    expect(document.querySelectorAll('[data-board-follow-up]')).toHaveLength(0);
+    expect(document.querySelector('[data-follow-ups-hidden]')).toHaveTextContent("Hidden by this view's filters");
+    expect(screen.getByText(/Hidden by this view: follow-ups only have a project/)).toBeInTheDocument();
+    expect(screen.getByText(/follow-ups hidden/)).toBeInTheDocument();
   });
 
   it('brings back one whose thread was closed unfinished, to start again', () => {
@@ -231,9 +310,9 @@ describe('BoardPane follow-ups', () => {
   it('gives a project with only follow-ups its own lane, and filters them by title', async () => {
     store.sessions = store.sessions.filter((s) => s.repoPath === '/web');
     followUpsStore.list = [fu('f1', { repoPath: '/api', title: 'Expire old refresh tokens' })];
-    boardStore.lanes = 'project';
+    useBoardView({ lanes: 'project' });
     render(BoardPane);
-    expect([...document.querySelectorAll('[data-board-lane]')].map((l) => l.getAttribute('data-board-lane'))).toEqual(['/web', '/api']);
+    expect(laneKeys()).toEqual(['/web', '/api']);
     await fireEvent.input(screen.getByRole('searchbox', { name: 'Filter cards' }), { target: { value: 'refresh tokens' } });
     expect(document.querySelectorAll('[data-board-card]')).toHaveLength(0);
     expect(document.querySelectorAll('[data-board-follow-up]')).toHaveLength(1);
@@ -357,7 +436,7 @@ describe('BoardPane: what needs a look, and the order', () => {
     messageStore.messagesBySession = {};
     prStore.prsBySession = { pr: [{ number: 5, url: 'https://example.test/5', state: 'OPEN', reviewDecision: 'CHANGES_REQUESTED' }] };
     store.needsAttention = { new: true };
-    mockGroveBench.setBoardLayout.mockClear();
+    mockGroveBench.setBoardViews.mockClear();
   });
 
   const card = (id: string) => document.querySelector<HTMLElement>(`[data-board-card="${id}"]`)!;
@@ -378,36 +457,31 @@ describe('BoardPane: what needs a look, and the order', () => {
     expect(within(card('read')).queryByText('New')).toBeNull();
   });
 
-  it('puts unread first, then a pull request that needs you, then the rest; Last active goes by that alone, and is saved', async () => {
+  it('puts unread first, then a pull request that needs you, then the rest; Last active goes by that alone, and Save keeps it', async () => {
+    boardViewsStore.ready = true;
     render(BoardPane);
-    expect(screen.getByRole('radio', { name: 'Unread first' })).toBeChecked();
+    const display = await openDisplay();
+    expect(within(display).getByRole('radio', { name: 'Unread first' })).toBeChecked();
     expect(column('review')).toEqual(['new', 'pr', 'read']);
 
-    await fireEvent.click(screen.getByRole('radio', { name: 'Last active' }));
+    await fireEvent.click(within(display).getByRole('radio', { name: 'Last active' }));
     expect(column('review')).toEqual(['read', 'pr', 'new']);
-    expect(mockGroveBench.setBoardLayout).toHaveBeenLastCalledWith({ lanes: 'none', sort: 'last-active' });
+    expect(mockGroveBench.setBoardViews).not.toHaveBeenCalled();
+
+    await fireEvent.click(within(document.querySelector<HTMLElement>('[data-view-changed]')!).getByRole('button', { name: 'Save' }));
+    const saved = mockGroveBench.setBoardViews.mock.lastCall?.[0];
+    expect(saved?.activeId).toBe('board-all');
+    expect(saved?.views.find((v: BoardView) => v.id === 'board-all')?.sort).toBe('last-active');
   });
 
-  it('saves the lanes too', async () => {
-    render(BoardPane);
-    await fireEvent.click(screen.getByRole('radio', { name: 'Group' }));
-    expect(mockGroveBench.setBoardLayout).toHaveBeenLastCalledWith({ lanes: 'group', sort: 'unread-first' });
-  });
-
-  it('opens laid out as it was saved, unless you changed it while that loaded', async () => {
-    mockGroveBench.getBoardLayout.mockResolvedValueOnce({ lanes: 'project', sort: 'last-active' });
+  it('opens on the saved view in use', async () => {
+    const mine = { ...starterBoardViews()[0], id: 'mine', name: 'Mine', lanes: 'project' as const, sort: 'last-active' as const };
+    mockGroveBench.getBoardViews.mockResolvedValueOnce({ views: [mine], activeId: 'mine' });
     await boardStore.load();
-    expect(boardStore.lanes).toBe('project');
-    expect(boardStore.sort).toBe('last-active');
-
-    let answer: (layout: { lanes: 'group'; sort: 'last-active' }) => void = () => {};
-    mockGroveBench.getBoardLayout.mockReturnValueOnce(new Promise((r) => { answer = r; }));
-    const loading = boardStore.load();
-    boardStore.setSort('unread-first');
-    answer({ lanes: 'group', sort: 'last-active' });
-    await loading;
-    expect(boardStore.lanes).toBe('project');
-    expect(boardStore.sort).toBe('unread-first');
+    render(BoardPane);
+    expect(screen.getByRole('button', { name: /^View: Mine, 3 threads/ })).toBeInTheDocument();
+    expect(laneKeys()).toEqual(['/web']);
+    expect(column('review')).toEqual(['read', 'pr', 'new']);
   });
 });
 

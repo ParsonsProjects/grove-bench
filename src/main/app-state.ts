@@ -8,7 +8,8 @@ import { readJsonFile, readJsonFileAsync, writeFileAtomic, writeFileAtomicSync, 
 import { freezeLog } from './freeze-log.js';
 import { logger } from './logger.js';
 import { skillSchedulesSchema } from './skill-schedule-schema.js';
-import { sidebarViewFoldsSchema, sidebarViewsStateSchema } from './sidebar-views-schema.js';
+import { boardViewsStateSchema, sidebarViewFoldsSchema, sidebarViewsStateSchema } from './sidebar-views-schema.js';
+import { starterBoardViewId, starterBoardViews, type BoardViewsState } from '../shared/board-views.js';
 import { DEFAULT_VIEW_ID, starterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
 import type { SkillSchedule } from '../shared/skill-schedules.js';
 
@@ -46,8 +47,12 @@ export interface AppState {
    *  to carry the folds over into the Projects view (loadSidebarViewFolds). */
   collapsedRepos: Record<string, boolean>;
   sessionSort: SessionSortState;
-  /** The board's lanes and sort. Absent until first changed. */
+  /** The board's lanes and sort from before Board views. No longer
+   *  written: only read once, to pick the starter Board view (loadBoardViews). */
   boardLayout?: BoardLayout;
+  /** The Board's saved views and the one in use. Absent until first saved:
+   *  the starter Board views stand in (loadBoardViews). */
+  boardViews?: BoardViewsState;
   /** The sidebar's saved views and the one in use. Absent until first
    *  saved: the starter views stand in (loadSidebarViews). */
   sidebarViews?: SidebarViewsState;
@@ -162,9 +167,6 @@ const groupsSchema = z.array(z.unknown()).transform((raw): ConversationGroup[] =
   });
 });
 
-/** A layout from the renderer, saved only when both halves are known. */
-const boardLayoutSchema = z.object({ lanes: z.enum(BOARD_LANES), sort: z.enum(BOARD_SORTS) });
-
 /** The saved layout as read back: each half falls back on its own, so a bad
  *  sort keeps the lanes. */
 const savedBoardLayoutSchema = z.object({
@@ -178,6 +180,7 @@ const appStateSchema = z.object({
   collapsedRepos: z.record(z.string(), z.boolean()).catch(DEFAULT_STATE.collapsedRepos),
   sessionSort: z.object({ key: z.enum(['name', 'age']), dir: z.enum(['asc', 'desc']) }).catch(DEFAULT_STATE.sessionSort),
   boardLayout: savedBoardLayoutSchema.optional().catch(undefined),
+  boardViews: boardViewsStateSchema.transform((v) => v ?? undefined).optional().catch(undefined),
   sidebarViews: sidebarViewsStateSchema.transform((v) => v ?? undefined).optional().catch(undefined),
   sidebarViewFolds: sidebarViewFoldsSchema.optional().catch(undefined),
   sidebarWidth: z.number().finite().nullable().optional().catch(null),
@@ -565,15 +568,21 @@ export function saveSessionSort(sort: SessionSortState): void {
   setSoon('sessionSort', sort);
 }
 
-export function loadBoardLayout(): BoardLayout | null {
-  return pick((state) => state.boardLayout ?? null);
+/** The Board's saved views. Before any are saved, the starter Board views
+ *  with the old layout's sort, opened on the one for its old lanes, so the
+ *  Board looks as it did. */
+export function loadBoardViews(): BoardViewsState {
+  return pick((state) => state.boardViews ?? {
+    views: starterBoardViews(state.boardLayout?.sort),
+    activeId: starterBoardViewId(state.boardLayout?.lanes ?? 'none'),
+  });
 }
 
-/** Junk from the renderer is ignored, a layout with one unknown half
- *  included, so it can't replace a good saved one with the defaults. */
-export function saveBoardLayout(layout: unknown): void {
-  const parsed = boardLayoutSchema.safeParse(layout);
-  if (parsed.success) setSoon('boardLayout', parsed.data);
+/** Junk from the renderer, or a list with no usable view, is ignored, so it
+ *  can't replace the saved views with nothing. */
+export function saveBoardViews(views: unknown): void {
+  const parsed = boardViewsStateSchema.safeParse(views);
+  if (parsed.success && parsed.data) setSoon('boardViews', parsed.data);
 }
 
 /** The order today's Name / Age toggle stands for, in a view's terms. */

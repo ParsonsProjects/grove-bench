@@ -1,11 +1,24 @@
 import { store } from './sessions.svelte.js';
-import { isBoardLanes, isBoardSort, type BoardLanes, type BoardSort } from '../lib/board.js';
+import { ViewsStore } from './views.svelte.js';
+import { DEFAULT_BOARD_VIEW_ID, starterBoardViews, type BoardView } from '../../shared/board-views.js';
+
+/** The Board's own saved views (docs/sidebar-views-plan.md, phase 4): which
+ *  open threads it shows, and the lanes and card order. Apart from the
+ *  sidebar's views. */
+export const boardViewsStore = new ViewsStore<BoardView>({
+  label: 'board views',
+  starters: () => starterBoardViews(),
+  defaultId: DEFAULT_BOARD_VIEW_ID,
+  blank: () => ({ ...starterBoardViews()[0], icon: 'star' }),
+  read: () => window.groveBench.getBoardViews(),
+  write: (state) => window.groveBench.setBoardViews(state),
+});
 
 /**
  * The board (alpha, the `boardView` setting): whether the main pane shows it,
- * and how it is laid out. Its lanes and sort are saved in app state, so it
- * opens laid out as you left it; the filter isn't, and the board starts
- * closed each time the app starts.
+ * and the quick text filter. How it is laid out is the view in use
+ * (boardViewsStore), saved in app state; the text filter isn't, and the
+ * board starts closed each time the app starts.
  *
  * The board takes the main pane the way the landing does: no thread is open
  * while it shows. Opening a thread from anywhere (a card, the sidebar, the
@@ -14,41 +27,11 @@ import { isBoardLanes, isBoardSort, type BoardLanes, type BoardSort } from '../l
 class BoardStore {
   /** The main pane shows the board. */
   open = $state(false);
-  lanes = $state<BoardLanes>('none');
-  /** Order of the thread cards in each column (lib/board.ts: sortBoardThreads). */
-  sort = $state<BoardSort>('unread-first');
   /** The filter box's text. */
   query = $state('');
 
-  /** Counts lanes and sort choices, so a choice made while the saved layout
-   *  loads isn't undone when it arrives. Plain: nothing draws it. */
-  private changes = 0;
-
-  async load(): Promise<void> {
-    const before = this.changes;
-    try {
-      const saved = await window.groveBench.getBoardLayout();
-      if (!saved || this.changes !== before) return;
-      if (isBoardLanes(saved.lanes)) this.lanes = saved.lanes;
-      if (isBoardSort(saved.sort)) this.sort = saved.sort;
-    } catch (e) {
-      console.error('Failed to load the board layout:', e);
-    }
-  }
-
-  setLanes(lanes: BoardLanes): void {
-    this.lanes = lanes;
-    this.save();
-  }
-
-  setSort(sort: BoardSort): void {
-    this.sort = sort;
-    this.save();
-  }
-
-  private save(): void {
-    this.changes++;
-    window.groveBench.setBoardLayout({ lanes: this.lanes, sort: this.sort });
+  load(): Promise<void> {
+    return boardViewsStore.load();
   }
 
   /** The thread that was open when the board opened, to go back to from

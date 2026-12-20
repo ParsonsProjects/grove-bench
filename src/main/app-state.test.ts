@@ -48,6 +48,7 @@ vi.mock('./logger.js', () => ({
 
 import { logger } from './logger.js';
 import { DEFAULT_ROWS, starterViews } from '../shared/sidebar-views.js';
+import { DEFAULT_BOARD_VIEW_ID, starterBoardViews } from '../shared/board-views.js';
 import {
   loadAppState, saveOpenTabs, saveUnreadSessionIds, loadUnreadSessionIds, saveSessionSort,
   loadOpenTabs, loadSessionSort, loadSidebarWidth, loadCollapsedPanels,
@@ -59,7 +60,7 @@ import {
   loadTodoSessionIds, saveTodoSessionIds,
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
-  loadBoardLayout, saveBoardLayout,
+  loadBoardViews, saveBoardViews,
   loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds,
   appStateSaved, resetAppStateForTests,
 } from './app-state.js';
@@ -864,29 +865,58 @@ describe('skill schedules', () => {
   });
 });
 
-describe('Board layout', () => {
-  it('has none until the first change, then saves it with the rest', async () => {
-    const file = useDisk({ schemaVersion: V, openTabIds: ['keep'] });
-    expect(loadBoardLayout()).toBeNull();
-    saveBoardLayout({ lanes: 'project', sort: 'last-active' });
-    expect(loadBoardLayout()).toEqual({ lanes: 'project', sort: 'last-active' });
+describe('Board views', () => {
+  const mine = { ...starterBoardViews()[0], id: 'mine', name: 'Mine', lanes: 'agent', filters: [{ field: 'agent', op: 'is', values: ['gemini'] }] };
+
+  it('starts from the starter views, on the All view', () => {
+    useDisk({ schemaVersion: V });
+    const state = loadBoardViews();
+    expect(state.views.map((v) => v.id)).toEqual(['board-all', 'board-projects', 'board-groups']);
+    expect(state.activeId).toBe(DEFAULT_BOARD_VIEW_ID);
+    expect(state.views.every((v) => v.sort === 'unread-first')).toBe(true);
+  });
+
+  it('carries an old layout over: its lanes pick the view, its sort goes on every starter', () => {
+    useDisk({ schemaVersion: V, boardLayout: { lanes: 'group', sort: 'last-active' } });
+    const state = loadBoardViews();
+    expect(state.activeId).toBe('board-groups');
+    expect(state.views.map((v) => v.sort)).toEqual(['last-active', 'last-active', 'last-active']);
+    expect(state.views.find((v) => v.id === 'board-groups')?.lanes).toBe('group');
+  });
+
+  it('saves views with the rest, and the old layout no longer matters', async () => {
+    const file = useDisk({ schemaVersion: V, openTabIds: ['keep'], boardLayout: { lanes: 'project', sort: 'last-active' } });
+    saveBoardViews({ views: [mine], activeId: 'mine' });
+    expect(loadBoardViews()).toEqual({ views: [mine], activeId: 'mine' });
     vi.advanceTimersByTime(500);
     await appStateSaved();
-    expect(file.get()).toMatchObject({ boardLayout: { lanes: 'project', sort: 'last-active' }, openTabIds: ['keep'] });
+    expect(file.get()).toMatchObject({ boardViews: { views: [mine], activeId: 'mine' }, openTabIds: ['keep'] });
   });
 
-  it('resets only the half of a saved one that is bad', () => {
-    useDisk({ schemaVersion: V, boardLayout: { lanes: 'group', sort: 'sideways' } });
-    expect(loadBoardLayout()).toEqual({ lanes: 'group', sort: 'unread-first' });
-    expect(validateAppState({ boardLayout: 'nope' }).boardLayout).toBeUndefined();
-  });
-
-  it('ignores junk from the renderer, a layout with one unknown half included, keeping the saved one', () => {
-    useDisk({ schemaVersion: V, boardLayout: { lanes: 'project', sort: 'last-active' } });
-    for (const junk of ['junk', null, [], {}, { lanes: 'group' }, { lanes: 'group', sort: 'newest' }, { lanes: 'rows', sort: 'unread-first' }]) {
-      saveBoardLayout(junk);
+  it('ignores junk from the renderer, keeping the saved views', () => {
+    useDisk({ schemaVersion: V, boardViews: { views: [mine], activeId: 'mine' } });
+    for (const junk of ['junk', null, [], {}, { views: [], activeId: 'x' }, { views: ['junk'] }]) {
+      saveBoardViews(junk);
     }
-    expect(loadBoardLayout()).toEqual({ lanes: 'project', sort: 'last-active' });
+    expect(loadBoardViews()).toEqual({ views: [mine], activeId: 'mine' });
+  });
+
+  it('fixes bad settings one by one, refuses Status lanes, and keeps the view', () => {
+    useDisk({ schemaVersion: V, boardViews: { activeId: 'gone', views: [
+      { id: 'a', name: '', icon: 'nope', filters: [{ field: 'branch', op: 'is', values: ['x'] }, 'junk'], match: 'some', lanes: 'status', sort: 'newest' },
+      { id: 'a', name: 'Duplicate' },
+    ] } });
+    expect(loadBoardViews()).toEqual({ activeId: 'a', views: [
+      { id: 'a', name: 'Untitled view', icon: 'star', filters: [], match: 'all', lanes: null, sort: 'unread-first' },
+    ] });
+    expect(validateAppState({ boardViews: 'nope' }).boardViews).toBeUndefined();
+  });
+
+  it('resets only the half of an old layout that is bad', () => {
+    useDisk({ schemaVersion: V, boardLayout: { lanes: 'project', sort: 'sideways' } });
+    const state = loadBoardViews();
+    expect(state.activeId).toBe('board-projects');
+    expect(state.views[0].sort).toBe('unread-first');
   });
 });
 

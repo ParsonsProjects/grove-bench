@@ -19,6 +19,9 @@
   import WandSparklesIcon from '@lucide/svelte/icons/wand-sparkles';
   import ListTodoIcon from '@lucide/svelte/icons/list-todo';
   import FolderIcon from '@lucide/svelte/icons/folder';
+  import FolderPlusIcon from '@lucide/svelte/icons/folder-plus';
+  import LayersIcon from '@lucide/svelte/icons/layers';
+  import { menuItem } from '$lib/components/ui/menu/index.js';
   import TerminalIcon from '@lucide/svelte/icons/terminal';
   import Link2Icon from '@lucide/svelte/icons/link-2';
   import { linkedStore } from '../stores/linked.svelte.js';
@@ -29,7 +32,7 @@
   import XIcon from '@lucide/svelte/icons/x';
   import MinusIcon from '@lucide/svelte/icons/minus';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
-  import SidebarViewBar from './SidebarViewBar.svelte';
+  import ViewBar from './ViewBar.svelte';
   import SidebarViewHeading from './SidebarViewHeading.svelte';
   import GroupNameDialog from './GroupNameDialog.svelte';
   import { sidebarViewsStore, sessionSortFor, threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
@@ -262,6 +265,7 @@
   // Settings and Memory load when first opened, then stay mounted.
   const loadSettingsPanel = lazyComponent(() => import('./SettingsPanel.svelte'));
   const loadMemoryPanel = lazyComponent(() => import('./MemoryPanel.svelte'));
+  const loadViewDisplay = lazyComponent(() => import('./SidebarViewDisplay.svelte'));
   let settingsOpened = $state(false);
   let memoryOpened = $state(false);
   $effect(() => { if (settingsStore.panelOpen) settingsOpened = true; });
@@ -1584,7 +1588,14 @@
 
   <!-- Which view, its Filter and Display, its changes and its filters -->
   {#if !collapsed}
-    <SidebarViewBar {facts} ctx={viewCtx} />
+    <ViewBar store={sidebarViewsStore} {facts} ctx={viewCtx} loadDisplay={loadViewDisplay} displayTitle="Display: headings, order and what rows show">
+      {#snippet menuExtra(close: () => void)}
+        <button type="button" class={menuItem()} onclick={() => { close(); void addProject(); }} data-menu-row><FolderPlusIcon />Add a project</button>
+        <button type="button" class={menuItem()} onclick={() => { close(); groupStore.nameRequest = { kind: 'new' }; }} title="Threads in different projects that belong to one piece of work" data-menu-row>
+          <LayersIcon />New group
+        </button>
+      {/snippet}
+    </ViewBar>
   {/if}
 
   <div class="flex-1 overflow-auto px-3 pt-2 pb-3 flex-col {collapsed ? 'hidden' : 'flex'}" data-view-list={view.id}>

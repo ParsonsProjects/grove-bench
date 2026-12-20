@@ -497,10 +497,10 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.APP_STATE_GET_SESSION_SORT) as Promise<import('../shared/types.js').SessionSortState>,
   setSessionSort: (sort: import('../shared/types.js').SessionSortState) =>
     ipcRenderer.send(IPC.APP_STATE_SET_SESSION_SORT, sort),
-  getBoardLayout: () =>
-    ipcRenderer.invoke(IPC.APP_STATE_GET_BOARD_LAYOUT) as Promise<import('../shared/types.js').BoardLayout | null>,
-  setBoardLayout: (layout: import('../shared/types.js').BoardLayout) =>
-    ipcRenderer.send(IPC.APP_STATE_SET_BOARD_LAYOUT, layout),
+  getBoardViews: () =>
+    ipcRenderer.invoke(IPC.APP_STATE_GET_BOARD_VIEWS) as Promise<import('../shared/board-views.js').BoardViewsState>,
+  setBoardViews: (state: import('../shared/board-views.js').BoardViewsState) =>
+    ipcRenderer.send(IPC.APP_STATE_SET_BOARD_VIEWS, state),
   getSidebarViews: () =>
     ipcRenderer.invoke(IPC.APP_STATE_GET_SIDEBAR_VIEWS) as Promise<import('../shared/sidebar-views.js').SidebarViewsState>,
   setSidebarViews: (state: import('../shared/sidebar-views.js').SidebarViewsState) =>

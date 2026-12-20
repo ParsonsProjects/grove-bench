@@ -8,6 +8,7 @@ import type { ThreadItems } from '../shared/thread-items.js';
 import type { SkillSchedule, SkillScheduleInput } from '../shared/skill-schedules.js';
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from '../shared/follow-ups.js';
 import { DEFAULT_VIEW_ID, starterViews } from '../shared/sidebar-views.js';
+import { DEFAULT_BOARD_VIEW_ID, starterBoardViews } from '../shared/board-views.js';
 
 // Capture uncaught errors (a template error can kill Svelte's effect loop).
 const errs: string[] = [];
@@ -661,8 +662,8 @@ const api: Record<string, unknown> = {
   },
   getOpenTabs: async () => [],
   getSessionSort: async () => ({ key: 'age', dir: 'desc' }),
-  getBoardLayout: async () => null,
-  setBoardLayout: () => {},
+  getBoardViews: async () => ({ views: starterBoardViews(), activeId: DEFAULT_BOARD_VIEW_ID }),
+  setBoardViews: () => {},
   getSidebarViews: async () => ({ views: starterViews({ order: 'lastActive', dir: 'desc' }), activeId: DEFAULT_VIEW_ID }),
   setSidebarViews: () => {},
   getSidebarViewFolds: async () => ({ projects: { [REPO_A]: false, [REPO_B]: false } }),

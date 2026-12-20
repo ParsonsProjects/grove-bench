@@ -7,14 +7,14 @@
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
   import {
-    ROW_DETAILS, VIEW_FIELDS, VIEW_ICONS, VIEW_ORDERS,
-    type RowDetail, type ViewField, type ViewOrder,
+    ROW_DETAILS, VIEW_FIELDS, VIEW_ORDERS,
+    type RowDetail, type ViewField, type ViewIcon, type ViewOrder,
   } from '../../shared/sidebar-views.js';
   import { FIELD_LABELS } from '../lib/thread-views.js';
   import { sidebarViewsStore } from '../stores/sidebarViews.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-  import SidebarViewIcon from './SidebarViewIcon.svelte';
+  import ViewIconPicker from './ViewIconPicker.svelte';
 
   let view = $derived(sidebarViewsStore.active);
 
@@ -122,19 +122,5 @@
     </div>
   </div>
 
-  <div class="flex flex-col gap-1 pt-1 border-t border-border">
-    <span class="text-caption text-muted-foreground">Icon</span>
-    <div class="flex flex-wrap gap-1" role="group" aria-label="View icon">
-      {#each VIEW_ICONS as icon (icon)}
-        <button
-          type="button"
-          aria-pressed={view.icon === icon}
-          aria-label={icon}
-          onclick={() => sidebarViewsStore.edit((v) => { v.icon = icon; })}
-          class="p-1 border transition-colors
-            {view.icon === icon ? 'border-primary bg-accent text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-accent/50'}"
-        ><SidebarViewIcon {icon} /></button>
-      {/each}
-    </div>
-  </div>
+  <ViewIconPicker icon={view.icon} onpick={(icon: ViewIcon) => sidebarViewsStore.edit((v) => { v.icon = icon; })} />
 </div>
