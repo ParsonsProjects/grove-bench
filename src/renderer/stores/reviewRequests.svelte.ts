@@ -11,7 +11,7 @@
  * PR status polling and the agents' own gh. Paused like the PR status
  * polling while the window is hidden (checksPaused).
  */
-import type { OpenPrSummary } from '../../shared/types.js';
+import type { ReviewRequest } from '../../shared/types.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { checksPaused } from './pr.svelte.js';
 
@@ -32,7 +32,7 @@ function loadFolded(): boolean {
 class ReviewRequestsStore {
   /** Each project's review requests, as last listed. A project gh couldn't
    *  list this time keeps what it had. */
-  byRepo = $state<Record<string, OpenPrSummary[]>>({});
+  byRepo = $state<Record<string, ReviewRequest[]>>({});
   /** The section is folded to its heading. Kept for next time. */
   folded = $state(loadFolded());
 
@@ -90,7 +90,7 @@ class ReviewRequestsStore {
         this.lastSweep = Date.now();
         // Folder projects have no git, so no GitHub remote to ask.
         const repos = this.getRepos().filter((r) => !sessionStore.isFolderProject(r));
-        const next: Record<string, OpenPrSummary[]> = {};
+        const next: Record<string, ReviewRequest[]> = {};
         for (const repo of repos) {
           try {
             next[repo] = await window.groveBench.listReviewRequests(repo);

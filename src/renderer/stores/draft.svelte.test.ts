@@ -1140,7 +1140,7 @@ describe('draftStore.openReview', () => {
       repoPath: '/repo/two',
       start: { kind: 'existing', branch: 'fix/login', pr: { number: 7, title: 'Fix login' } },
     });
-    expect(draftStore.draft?.text).toMatch(/^Review pull request #7: Fix login \(by sam\)/);
+    expect(draftStore.draft?.text).toMatch(/^Review pull request #7, titled "Fix login", by sam/);
     expect(draftStore.visible).toBe(true);
     // Nothing is sent until the user sends it.
     expect(createSessionMock()).not.toHaveBeenCalled();

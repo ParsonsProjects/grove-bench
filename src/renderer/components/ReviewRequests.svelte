@@ -3,23 +3,29 @@
    * Waiting for my review, under the sidebar's views: open PRs that ask you
    * (or a team you're on) for a review and have no thread yet
    * (stores/reviewRequests.svelte.ts). Review opens the New thread draft on
-   * the PR's branch with a review prompt to look over and send. Hidden
-   * while there are none.
+   * the PR's branch with a review prompt to look over and send. A PR whose
+   * branch a closed thread holds offers that thread instead, and one checked
+   * out elsewhere says where (lib/review-requests.ts). Hidden while there
+   * are none.
    */
   import { store } from '../stores/sessions.svelte.js';
   import { draftStore } from '../stores/draft.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { reviewRequestsStore } from '../stores/reviewRequests.svelte.js';
-  import { reviewRequestGroups } from '../lib/review-requests.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import RefreshIcon from '@lucide/svelte/icons/refresh-cw';
   import type { OpenPrSummary } from '../../shared/types.js';
+  import { reviewRequestGroups, type ReviewHold } from '../lib/review-requests.js';
 
-  let groups = $derived(reviewRequestGroups(reviewRequestsStore.byRepo, store.repos, store.sessions));
-  let count = $derived(groups.reduce((n, g) => n + g.prs.length, 0));
+  let groups = $derived(reviewRequestGroups(
+    reviewRequestsStore.byRepo,
+    store.repos,
+    store.sessions.map((s) => ({ id: s.id, repoPath: s.repoPath, branch: s.branch, open: store.isOpenTab(s) })),
+  ));
+  let count = $derived(groups.reduce((n, g) => n + g.rows.length, 0));
   let forks = $derived(groups.reduce((n, g) => n + g.forks, 0));
   let folded = $derived(reviewRequestsStore.folded);
   /** Why the last Review didn't open a draft. */
@@ -29,6 +35,18 @@
     notice = draftStore.openReview(repoPath, pr)
       ? ''
       : "You're already writing a new thread. Send or discard it, then start this review.";
+  }
+
+  /** A closed thread on the PR's branch: opening it resumes it, as
+   *  clicking it in the list does. */
+  function openThread(sessionId: string) {
+    notice = '';
+    store.activeSessionId = sessionId;
+    store.clearNeedsAttention(sessionId);
+  }
+
+  function holdText(hold: Exclude<ReviewHold, { kind: 'thread' }>): string {
+    return hold.projectFolder ? 'checked out in the project folder' : `checked out at ${hold.at}`;
   }
 
   function openOnGitHub(pr: OpenPrSummary) {
@@ -64,14 +82,14 @@
     </div>
     {#if !folded}
       {#each groups as g (g.repoPath)}
-        {#if store.repos.length > 1 && g.prs.length > 0}
+        {#if store.repos.length > 1 && g.rows.length > 0}
           {@const color = getRepoColor(store.repos, g.repoPath, settingsStore.current.repoColors)}
           <div class="flex items-center gap-1.5 pl-4 pr-1 pt-1 text-caption text-muted-foreground min-w-0" data-review-project={g.repoPath}>
             <span class="w-2 h-2 shrink-0" style="background-color: {color}"></span>
             <span class="truncate" title={g.repoPath}>{store.repoDisplayName(g.repoPath)}</span>
           </div>
         {/if}
-        {#each g.prs as pr (pr.number)}
+        {#each g.rows as { pr, hold } (pr.number)}
           <div class="flex items-center gap-2 pl-4 pr-1 py-1 hover:bg-sidebar-accent/50" data-review-request={pr.number}>
             <div class="min-w-0 flex-1">
               <span class="block text-sm truncate" title="#{pr.number} {pr.title}">
@@ -82,16 +100,29 @@
                 {/if}
                 {pr.title}
               </span>
-              <span class="block text-caption text-muted-foreground truncate">{pr.author || 'unknown author'}{pr.isDraft ? ' · draft' : ''}</span>
+              <span class="block text-caption text-muted-foreground truncate" title={hold?.kind === 'checkedOut' ? hold.at : undefined}>
+                {pr.author || 'unknown author'}{pr.isDraft ? ' · draft' : ''}{#if hold?.kind === 'checkedOut'} · {holdText(hold)}{/if}
+              </span>
             </div>
-            <Button
-              variant="subtle"
-              size="2xs"
-              class="shrink-0"
-              onclick={() => review(g.repoPath, pr)}
-              title="Start a thread on {pr.headRefName} to review it. You can edit the first message before sending."
-              aria-label="Review #{pr.number}"
-            >Review</Button>
+            {#if hold?.kind === 'thread'}
+              <Button
+                variant="subtle"
+                size="2xs"
+                class="shrink-0"
+                onclick={() => openThread(hold.sessionId)}
+                title="A closed thread is on {pr.headRefName}. Open it to carry on there."
+                aria-label="Open the thread for #{pr.number}"
+              >Open thread</Button>
+            {:else if !hold}
+              <Button
+                variant="subtle"
+                size="2xs"
+                class="shrink-0"
+                onclick={() => review(g.repoPath, pr)}
+                title="Start a thread on {pr.headRefName} to review it. You can edit the first message before sending."
+                aria-label="Review #{pr.number}"
+              >Review</Button>
+            {/if}
           </div>
         {/each}
       {/each}
