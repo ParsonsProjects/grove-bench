@@ -64,6 +64,8 @@ beforeEach(() => {
   followUpsStore.list = [];
   followUpsStore.ready = true;
   boardViewsStore.resetForTests();
+  // As if the saved views were read: changes can be made.
+  boardViewsStore.ready = true;
   boardStore.query = '';
   boardStore.show();
 });
@@ -458,7 +460,6 @@ describe('BoardPane: what needs a look, and the order', () => {
   });
 
   it('puts unread first, then a pull request that needs you, then the rest; Last active goes by that alone, and Save keeps it', async () => {
-    boardViewsStore.ready = true;
     render(BoardPane);
     const display = await openDisplay();
     expect(within(display).getByRole('radio', { name: 'Unread first' })).toBeChecked();

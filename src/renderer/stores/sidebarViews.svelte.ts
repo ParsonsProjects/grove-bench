@@ -21,6 +21,9 @@ import { ViewsStore } from './views.svelte.js';
  */
 class SidebarViewsStore extends ViewsStore<SidebarView> {
   folds = $state<SidebarViewFolds>({});
+  /** Reading the folded headings failed: they aren't saved this run, so
+   *  the saved ones aren't written over. */
+  private foldsReadFailed = false;
 
   constructor() {
     super({
@@ -38,7 +41,12 @@ class SidebarViewsStore extends ViewsStore<SidebarView> {
   }
 
   protected override async loadMore(): Promise<void> {
-    this.folds = (await window.groveBench.getSidebarViewFolds()) ?? {};
+    try {
+      this.folds = (await window.groveBench.getSidebarViewFolds()) ?? {};
+    } catch (e) {
+      this.foldsReadFailed = true;
+      console.warn('[sidebar views] could not load the folded headings; they won\'t be saved until Grove Bench restarts:', e);
+    }
   }
 
   protected override forget(id: string): void {
@@ -53,19 +61,21 @@ class SidebarViewsStore extends ViewsStore<SidebarView> {
   }
 
   toggleFold(key: string): void {
+    if (!this.ready) return;
     const id = this.activeId;
     this.folds = { ...this.folds, [id]: { ...this.folds[id], [key]: !this.isFolded(key) } };
     this.persistFolds();
   }
 
   private persistFolds(): void {
-    if (!this.ready) return;
+    if (!this.ready || this.foldsReadFailed) return;
     window.groveBench.setSidebarViewFolds($state.snapshot(this.folds));
   }
 
   override resetForTests(): void {
     super.resetForTests();
     this.folds = {};
+    this.foldsReadFailed = false;
   }
 }
 

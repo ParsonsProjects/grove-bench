@@ -202,6 +202,15 @@ describe('layoutView', () => {
     expect(l.total).toBe(2);
   });
 
+  it('lists the thread it is told to keep, whatever the filters say', () => {
+    const open = thread({ id: 'open', status: 'idle' });
+    const ts = [thread({ status: 'needs-you' }), open, thread({ status: 'idle' })];
+    const v = view({ groupBy: 'status', filters: [{ field: 'status', op: 'is', values: ['needs-you'] }] });
+    expect(headings(grouped(v, ts))).toEqual(['Needs you 1']);
+    const kept = layoutView(v, ts, ctx, 'open');
+    expect(kept.kind === 'grouped' && kept.groups.map((g) => [g.label, g.threads.map((t) => t.id)])).toEqual([['Needs you', [ts[0].id]], ['Idle', ['open']]]);
+  });
+
   it('puts status headings in urgency order and skips empty ones', () => {
     const ts = [thread({ status: 'idle' }), thread({ status: 'needs-you' }), thread({ status: 'idle' })];
     expect(headings(grouped(view({ groupBy: 'status' }), ts))).toEqual(['Needs you 1', 'Idle 2']);

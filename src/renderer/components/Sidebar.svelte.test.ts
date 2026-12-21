@@ -681,6 +681,43 @@ describe('Sidebar attention triage', () => {
     expect(screen.getByRole('button', { name: 'Unread 1' })).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it("keeps the thread you open in a view whose filters it stops matching, until you open another", async () => {
+    store.activeSessionId = null;
+    useView('needs-me');
+    await renderSidebar();
+    expect(screen.queryByText('Quiet one')).not.toBeInTheDocument();
+
+    await fireEvent.click(screen.getByText('Finished one'));
+    expect(store.needsAttention['finished']).toBeUndefined();
+    expect(screen.getByText('Finished one')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByText('Blocked one'));
+    expect(screen.queryByText('Finished one')).not.toBeInTheDocument();
+  });
+
+  it('keeps it after you close it, until you pick another view', async () => {
+    store.activeSessionId = null;
+    useView('needs-me');
+    await renderSidebar();
+    await fireEvent.click(screen.getByText('Finished one'));
+    store.activeSessionId = null;
+    await tick();
+    expect(screen.getByText('Finished one')).toBeInTheDocument();
+
+    sidebarViewsStore.select('open');
+    await tick();
+    sidebarViewsStore.select('needs-me');
+    await tick();
+    expect(screen.queryByText('Finished one')).not.toBeInTheDocument();
+  });
+
+  it('lists the open thread in any view, such as one just started with no pull request', async () => {
+    useView('pull-requests');
+    await renderSidebar();
+    expect(screen.getByText('Quiet one')).toBeInTheDocument();
+    expect(screen.queryByText('Working one')).not.toBeInTheDocument();
+  });
+
   it('keeps an unread thread listed after opening it, until another thread is focused', async () => {
     render(Sidebar);
     await fireEvent.click(screen.getByTitle('Unread: 1'));

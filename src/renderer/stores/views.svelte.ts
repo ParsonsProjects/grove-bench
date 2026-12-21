@@ -41,9 +41,13 @@ export class ViewsStore<V extends BaseView> {
   activeId = $state('');
   /** Unsaved changes, by view id. */
   drafts = $state<Record<string, V>>({});
-  /** The saved views have been read. Until then nothing is saved, so a load
-   *  that hasn't finished can't be written over. */
+  /** The saved views have been read, or reading them failed. Until then
+   *  nothing can be changed, so a choice made while they load can't be lost
+   *  under them, or saved over them. */
   ready = $state(false);
+  /** Reading the saved views failed: they may still be on disk, so nothing
+   *  is saved this run, or the starter views would be written over them. */
+  readFailed = $state(false);
 
   protected readonly opts: ViewsStoreOptions<V>;
 
@@ -73,22 +77,26 @@ export class ViewsStore<V extends BaseView> {
   }
 
   async load(): Promise<void> {
-    try {
-      const [state] = await Promise.all([this.opts.read(), this.loadMore()]);
+    const [read] = await Promise.allSettled([this.opts.read(), this.loadMore()]);
+    if (read.status === 'fulfilled') {
+      const state = read.value;
       if (state?.views.length) {
         this.views = state.views;
         this.activeId = state.views.some((v) => v.id === state.activeId) ? state.activeId : state.views[0].id;
       }
-    } catch (e) {
-      console.warn(`[${this.opts.label}] could not load the saved views:`, e);
+    } else {
+      this.readFailed = true;
+      console.warn(`[${this.opts.label}] could not load the saved views; changes won't be saved until Grove Bench restarts:`, read.reason);
     }
     this.ready = true;
   }
 
-  /** Anything else to read with the views. */
+  /** Anything else to read with the views. Its own failure is its own:
+   *  the views still load. */
   protected async loadMore(): Promise<void> {}
 
   select(id: string): void {
+    if (!this.ready) return;
     if (!this.views.some((v) => v.id === id) || id === this.activeId) return;
     this.activeId = id;
     this.persist();
@@ -97,6 +105,7 @@ export class ViewsStore<V extends BaseView> {
   /** Change the view in use. A change that puts it back as saved drops the
    *  draft, so "Changed" only shows while something differs. */
   edit(change: (view: V) => void): void {
+    if (!this.ready) return;
     const id = this.active.id;
     const draft = this.clone(this.active);
     change(draft);
@@ -110,6 +119,7 @@ export class ViewsStore<V extends BaseView> {
   }
 
   save(): void {
+    if (!this.ready) return;
     const draft = this.drafts[this.activeId];
     if (!draft) return;
     this.views = this.views.map((v) => (v.id === draft.id ? this.clone(draft) : v));
@@ -124,6 +134,7 @@ export class ViewsStore<V extends BaseView> {
   /** The view in use, changes and all, as a new view (which is then in use);
    *  the one it came from goes back to how it was saved. */
   saveAsNew(name: string): void {
+    if (!this.ready) return;
     const from = this.active;
     const view = { ...this.clone(from), id: newViewId(), name: viewName(name, `${from.name} copy`) };
     this.discardDraft(from.id);
@@ -134,6 +145,7 @@ export class ViewsStore<V extends BaseView> {
 
   /** A new view from the blank one, which is then in use. */
   create(name: string): void {
+    if (!this.ready) return;
     const view = { ...this.opts.blank(), id: newViewId(), name: viewName(name, 'New view') };
     this.views = [...this.views, view];
     this.activeId = view.id;
@@ -141,6 +153,7 @@ export class ViewsStore<V extends BaseView> {
   }
 
   rename(id: string, name: string): void {
+    if (!this.ready) return;
     const trimmed = name.trim();
     if (!trimmed) return;
     this.views = this.views.map((v) => (v.id === id ? { ...v, name: viewName(trimmed, v.name) } : v));
@@ -151,6 +164,7 @@ export class ViewsStore<V extends BaseView> {
 
   /** Delete a view. The last one stays: there is always a view. */
   remove(id: string): void {
+    if (!this.ready) return;
     if (this.views.length <= 1 || !this.views.some((v) => v.id === id)) return;
     const index = this.views.findIndex((v) => v.id === id);
     this.views = this.views.filter((v) => v.id !== id);
@@ -165,6 +179,7 @@ export class ViewsStore<V extends BaseView> {
 
   /** Put the starter views back as they came, first, keeping your own. */
   resetStarters(): void {
+    if (!this.ready) return;
     const starters = this.opts.starters();
     const ids = new Set(starters.map((v) => v.id));
     for (const id of ids) this.discardDraft(id);
@@ -179,7 +194,7 @@ export class ViewsStore<V extends BaseView> {
   }
 
   protected persist(): void {
-    if (!this.ready) return;
+    if (!this.ready || this.readFailed) return;
     this.opts.write({ views: plain(this.views), activeId: this.activeId });
   }
 
@@ -193,6 +208,7 @@ export class ViewsStore<V extends BaseView> {
     this.activeId = this.opts.defaultId;
     this.drafts = {};
     this.ready = false;
+    this.readFailed = false;
   }
 }
 

@@ -13,6 +13,8 @@ The two buttons next to the name change the view:
 
 Each filter shows as a chip under the view's name; click one to change it, or its **✕** to take it off. A change to a view shows **Changed** under its name, with **Save** (keep it), **Save as new** (keep it as a new view, and put this one back as it was) and **Revert** (put it back). Changes you don't save last until Grove Bench restarts.
 
+The thread you have open is always listed, even when the view's filters leave it out: opening an unread thread in **Needs me** marks it read, but its row stays, and a thread you just started shows in any view. It stays listed after you close it, until you open another thread or pick another view.
+
 Under a heading, a branch gets a heading of its own only when two or more threads share it. Click any heading to fold it; Grove Bench remembers which headings are folded in each view. A project's heading keeps its buttons: the bin removes the project, the clock opens its scheduled skills, and **+** starts a thread in it. A group's heading has **+** to start a thread in the group, the two-box button to ungroup, and its menu on right-click.
 
 ## Projects

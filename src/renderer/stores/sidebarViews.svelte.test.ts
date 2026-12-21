@@ -39,14 +39,51 @@ describe('loading', () => {
     expect(views.ready).toBe(true);
   });
 
-  it('keeps the starter views when loading fails, and saves nothing before it ends', async () => {
+  it('takes no change before the saved views are read, so none is lost under them', async () => {
+    const mine = { ...starterViews()[0], id: 'mine', name: 'Mine' };
+    mockGroveBench.getSidebarViews.mockResolvedValue({ views: [starterViews()[0], mine], activeId: 'mine' });
+    views.resetForTests();
+    views.select('projects');
+    views.edit((v) => { v.groupBy = 'agent'; });
+    views.toggleFold('idle');
+    expect(views.activeId).toBe('open');
+    expect(views.isChanged('open')).toBe(false);
+    await views.load();
+    expect(views.active.name).toBe('Mine');
+    expect(views.drafts).toEqual({});
+    expect(mockGroveBench.setSidebarViews).not.toHaveBeenCalled();
+    expect(mockGroveBench.setSidebarViewFolds).not.toHaveBeenCalled();
+  });
+
+  it('keeps the starter views when loading fails, and then saves nothing over the saved ones', async () => {
     views.resetForTests();
     mockGroveBench.getSidebarViews.mockRejectedValue(new Error('locked'));
-    views.select('projects');
-    expect(mockGroveBench.setSidebarViews).not.toHaveBeenCalled();
     await views.load();
     expect(views.views.map((v) => v.id)[0]).toBe('open');
     expect(views.ready).toBe(true);
+    expect(views.readFailed).toBe(true);
+    // Still usable this run, just not saved.
+    views.select('projects');
+    views.create('Mine');
+    expect(views.active.name).toBe('Mine');
+    expect(mockGroveBench.setSidebarViews).not.toHaveBeenCalled();
+    views.toggleFold('idle');
+    expect(mockGroveBench.setSidebarViewFolds).toHaveBeenCalled();
+  });
+
+  it('keeps the saved views when only the folded headings fail to load', async () => {
+    const mine = { ...starterViews()[0], id: 'mine', name: 'Mine' };
+    mockGroveBench.getSidebarViews.mockResolvedValue({ views: [mine], activeId: 'mine' });
+    mockGroveBench.getSidebarViewFolds.mockRejectedValue(new Error('locked'));
+    views.resetForTests();
+    await views.load();
+    expect(views.active.name).toBe('Mine');
+    views.toggleFold('idle');
+    expect(views.isFolded('idle')).toBe(true);
+    expect(mockGroveBench.setSidebarViewFolds).not.toHaveBeenCalled();
+    views.select('mine');
+    views.create('Another');
+    expect(mockGroveBench.setSidebarViews).toHaveBeenCalled();
   });
 });
 

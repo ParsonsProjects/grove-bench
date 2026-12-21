@@ -269,9 +269,10 @@ function bucket(field: ViewField, threads: ThreadFacts[], ctx: ViewContext, show
  * fixed list follow it (statuses by urgency, projects as in the sidebar,
  * dates newest first); branches follow their first thread. Empty headings
  * are listed only with showEmptyGroups, and never on the second level.
+ * `keep` names a thread listed whatever the filters say (the one open).
  */
-export function layoutView(view: SidebarView, threads: readonly ThreadFacts[], ctx: ViewContext): ViewLayout {
-  const listed = orderThreads(view, threads.filter((t) => matchesView(view, t, ctx)), ctx);
+export function layoutView(view: SidebarView, threads: readonly ThreadFacts[], ctx: ViewContext, keep: string | null = null): ViewLayout {
+  const listed = orderThreads(view, threads.filter((t) => t.id === keep || matchesView(view, t, ctx)), ctx);
   if (!view.groupBy) return { kind: 'flat', threads: listed, total: listed.length };
   const groups = bucket(view.groupBy, listed, ctx, view.showEmptyGroups, null, 1);
   const thenBy = view.thenBy && view.thenBy !== view.groupBy ? view.thenBy : null;

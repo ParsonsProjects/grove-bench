@@ -1152,6 +1152,21 @@
     });
   });
 
+  /** The thread you have open, listed in the view whatever its filters
+   *  say, so its row doesn't vanish when opening it marks it read, and a
+   *  thread you just started has one. It stays after you close it until you
+   *  open another or pick another view. */
+  let viewKeptId = $state<string | null>(null);
+  let viewBefore = '';
+  $effect.pre(() => {
+    const id = store.activeSessionId;
+    const viewId = view.id;
+    untrack(() => {
+      viewKeptId = id ?? (viewId === viewBefore ? viewKeptId : null);
+      viewBefore = viewId;
+    });
+  });
+
   function rowVisible(session: { id: string }): boolean {
     return triageFilter === 'all' || matchingIds.has(session.id) || session.id === keptRowId;
   }
@@ -1161,8 +1176,8 @@
    *  keeping its headings and order: a flagged thread is listed whatever
    *  the view leaves out, closed ones too, so none is out of sight. */
   let listedView = $derived(triageFilter === 'todo' ? { ...view, filters: [] } : view);
-  let baseLayout = $derived(layoutView(listedView, facts, viewCtx));
-  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(listedView, facts.filter((f) => rowVisible(f)), viewCtx));
+  let baseLayout = $derived(layoutView(listedView, facts, viewCtx, viewKeptId));
+  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(listedView, facts.filter((f) => rowVisible(f)), viewCtx, viewKeptId));
   /** Every heading's threads before a chip narrows them, for its attention
    *  counts, which stay put while you filter. */
   let headingThreads = $derived(new Map(
