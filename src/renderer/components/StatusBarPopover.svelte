@@ -28,6 +28,7 @@
     trigger,
     children,
     align = 'left',
+    side = 'above',
     anchored = true,
     animate = false,
     surface = 'content',
@@ -44,6 +45,9 @@
     children: Snippet;
     /** Which edge of the anchor the panel lines up with. */
     align?: 'left' | 'right';
+    /** Above the anchor (the status bar's chips), or below it (the
+     *  sidebar's view row, at the top of the window). */
+    side?: 'above' | 'below';
     /** False when a parent stack is the anchor, so popovers that share it
      *  open above the whole stack rather than over each other. */
     anchored?: boolean;
@@ -103,7 +107,7 @@
   onDestroy(() => { open = false; });
 
   let placement = $derived(cn(
-    'absolute bottom-full mb-2 z-50 whitespace-normal',
+    side === 'below' ? 'absolute top-full mt-1 z-50 whitespace-normal' : 'absolute bottom-full mb-2 z-50 whitespace-normal',
     align === 'right' ? 'right-0' : 'left-0',
     surface !== 'none' && menuPanel({ padding: surface }),
     panelClass,
@@ -115,7 +119,7 @@
   <!-- One block, not an {#if animate} inside {#if open}: a transition is
        local, so it only plays when its own block opens or closes. -->
   {#if open && animate}
-    <div transition:fly={{ y: 6, duration: 140 }} use:keepInViewport use:aboveBar class={placement} data-testid={testid} {id} role={label ? 'dialog' : undefined} aria-label={label}>
+    <div transition:fly={{ y: side === 'below' ? -6 : 6, duration: 140 }} use:keepInViewport use:aboveBar class={placement} data-testid={testid} {id} role={label ? 'dialog' : undefined} aria-label={label}>
       {@render children()}
     </div>
   {:else if open}

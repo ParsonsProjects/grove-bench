@@ -44,6 +44,22 @@ describe('keepInViewport', () => {
 
     action.destroy();
   });
+
+  it('moves a popover pinned by its right edge with margin-right', () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1100);
+    // Right-aligned under a button near the left edge: it runs 85px past it,
+    // and margin-left does nothing to it.
+    const node = document.createElement('div');
+    vi.spyOn(node, 'getBoundingClientRect').mockImplementation(() => {
+      const shift = -parseFloat(node.style.marginRight || '0');
+      return { left: -85 + shift, right: 203 + shift } as DOMRect;
+    });
+    const action = keepInViewport(node);
+    expect(node.style.marginLeft).toBe('');
+    expect(node.style.marginRight).toBe('-93px');
+    expect(node.getBoundingClientRect().left).toBe(8);
+    action.destroy();
+  });
 });
 
 describe('marginAboveBar', () => {

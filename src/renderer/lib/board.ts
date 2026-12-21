@@ -1,18 +1,22 @@
 /**
  * The board (alpha, the `boardView` setting): the open threads as cards in
- * columns by stage, optionally split into lanes per project or group.
+ * columns by stage, optionally split into lanes by a field (the Board view
+ * in use: shared/board-views.ts).
  *
  * A thread's live state picks its column first and its pull request second:
  * one that is working, or waiting on you, sits in that column whatever its
  * PR says. A quiet one is in Review until its PR is merged or closed.
  */
 
-import { BOARD_LANES, BOARD_SORTS, type BoardLanes, type BoardSort, type PrInfo } from '../../shared/types.js';
+import { BOARD_SORTS, type BoardSort, type PrInfo } from '../../shared/types.js';
 import { byFollowUpPriority, isFollowUpOpen, type FollowUp } from '../../shared/follow-ups.js';
+import { NO_GROUP } from '../../shared/sidebar-views.js';
+import type { BoardLaneField, BoardView } from '../../shared/board-views.js';
 import type { AgentSpriteState } from './agent-sprite.js';
+import { NO_BRANCH, fieldChoices, fieldValues, type ThreadFacts, type ViewContext } from './thread-views.js';
 
-export { BOARD_LANES, BOARD_SORTS };
-export type { BoardLanes, BoardSort };
+export { BOARD_SORTS };
+export type { BoardSort };
 
 export type BoardStage = 'working' | 'needs-you' | 'review' | 'done';
 
@@ -88,12 +92,6 @@ export function boardStage(state: AgentSpriteState, pr: Pick<PrInfo, 'state'> | 
   }
 }
 
-export const BOARD_LANE_LABELS: Record<BoardLanes, string> = {
-  none: 'None',
-  project: 'Project',
-  group: 'Group',
-};
-
 export const BOARD_SORT_LABELS: Record<BoardSort, string> = {
   'unread-first': 'Unread first',
   'last-active': 'Last active',
@@ -125,56 +123,102 @@ export function isBoardSort(value: unknown): value is BoardSort {
   return typeof value === 'string' && (BOARD_SORTS as readonly string[]).includes(value);
 }
 
-export function isBoardLanes(value: unknown): value is BoardLanes {
-  return typeof value === 'string' && (BOARD_LANES as readonly string[]).includes(value);
-}
-
 export interface BoardLane<T> {
-  /** Stable key: 'all', a project's path, a group's id, or 'no-group'. */
+  /** Stable key: 'all' with lanes off, else the field's value. */
   key: string;
   /** The lane's heading. Null for the single lane with lanes off. */
   label: string | null;
-  /** The projects whose colour squares the heading shows: the project
-   *  itself, or a group's members' projects. */
+  /** The projects whose colour squares the heading shows: a project lane's
+   *  own, or a group's members' projects. */
   repoPaths: string[];
+  /** A lane for no value (no group, no branch) or the follow-ups' own:
+   *  its heading is drawn quieter. */
+  quiet: boolean;
   cards: T[];
 }
 
+/** The lane follow-ups go in when lanes go by a field a follow-up has no
+ *  value for (only its project counts). Last. */
+export const FOLLOW_UPS_LANE = '_follow-ups';
+
+export interface LaneCard {
+  id: string;
+  kind: 'thread' | 'follow-up';
+  repoPath: string;
+}
+
 export interface LaneSource {
-  /** Projects in the sidebar's order. */
-  repos: readonly string[];
-  repoName(path: string): string;
-  /** Thread groups in the sidebar's order. */
-  groups: readonly { id: string; name: string; sessionIds: readonly string[] }[];
+  /** What the views know of each thread on the board, by id. */
+  facts: ReadonlyMap<string, ThreadFacts>;
+  ctx: ViewContext;
+}
+
+/** A follow-up's lane: its project for Project and Works in, No group for
+ *  Group, else the follow-ups' own lane. */
+function followUpLane(field: BoardLaneField, repoPath: string): string {
+  if (field === 'project' || field === 'worksIn') return repoPath;
+  if (field === 'group') return NO_GROUP;
+  return FOLLOW_UPS_LANE;
 }
 
 /** The lanes to draw for these cards, keeping the cards' order inside each.
- *  A lane with no card is left out, so the board doesn't fill with empty
- *  rows. "Not in a group" comes last. */
-export function boardLanes<T extends { id: string; repoPath: string }>(cards: readonly T[], lanes: BoardLanes, src: LaneSource): BoardLane<T>[] {
-  if (lanes === 'none') return [{ key: 'all', label: null, repoPaths: [], cards: [...cards] }];
+ *  Lanes follow the field's order, as the sidebar's headings do (projects
+ *  as listed, dates newest first); a lane with no card is left out, so the
+ *  board doesn't fill with empty rows. A thread with more than one value
+ *  (Works in) is in each of their lanes. */
+export function boardLanes<T extends LaneCard>(cards: readonly T[], field: BoardLaneField | null, src: LaneSource): BoardLane<T>[] {
+  if (!field) return [{ key: 'all', label: null, repoPaths: [], quiet: false, cards: [...cards] }];
 
-  if (lanes === 'project') {
-    // Projects the sidebar doesn't list (shouldn't happen) go after the rest.
-    const order = [...src.repos, ...cards.map((c) => c.repoPath).filter((p) => !src.repos.includes(p))];
-    return [...new Set(order)].flatMap((path) => {
-      const inLane = cards.filter((c) => c.repoPath === path);
-      return inLane.length > 0 ? [{ key: path, label: src.repoName(path), repoPaths: [path], cards: inLane }] : [];
-    });
+  const byLane = new Map<string, T[]>();
+  const threads: ThreadFacts[] = [];
+  for (const card of cards) {
+    const facts = card.kind === 'thread' ? src.facts.get(card.id) : undefined;
+    if (facts) threads.push(facts);
+    const values = card.kind === 'thread'
+      ? (facts ? new Set(fieldValues(field, facts, src.ctx)) : [])
+      : [followUpLane(field, card.repoPath)];
+    for (const value of values) {
+      const lane = byLane.get(value);
+      if (lane) lane.push(card); else byLane.set(value, [card]);
+    }
   }
 
-  const placed = new Set<string>();
-  const out: BoardLane<T>[] = [];
-  for (const group of src.groups) {
-    const members = new Set(group.sessionIds);
-    const inLane = cards.filter((c) => members.has(c.id));
-    if (inLane.length === 0) continue;
-    for (const c of inLane) placed.add(c.id);
-    out.push({ key: group.id, label: group.name, repoPaths: [...new Set(inLane.map((c) => c.repoPath))], cards: inLane });
-  }
-  const rest = cards.filter((c) => !placed.has(c.id));
-  if (rest.length > 0) out.push({ key: 'no-group', label: 'Not in a group', repoPaths: [], cards: rest });
-  return out;
+  const labels = new Map(fieldChoices(field, threads, src.ctx).map((c) => [c.value, c.label]));
+  // The field's order, then values it doesn't list (a follow-up's project
+  // the sidebar no longer has), then the follow-ups' own lane.
+  const order = [...new Set([...labels.keys(), ...byLane.keys()])]
+    .sort((a, b) => Number(a === FOLLOW_UPS_LANE) - Number(b === FOLLOW_UPS_LANE));
+  return order.flatMap((value) => {
+    const inLane = byLane.get(value);
+    if (!inLane) return [];
+    const repoPaths = field === 'project' || field === 'worksIn' ? [value]
+      : field === 'group' && value !== NO_GROUP ? [...new Set(inLane.map((c) => c.repoPath))]
+        : [];
+    return [{
+      key: value,
+      label: value === FOLLOW_UPS_LANE ? 'Follow-ups' : labels.get(value) ?? value,
+      repoPaths,
+      quiet: value === FOLLOW_UPS_LANE || value === NO_GROUP || value === NO_BRANCH,
+      cards: inLane,
+    }];
+  });
+}
+
+/** Whether a Board view shows follow-ups at all. A follow-up has a project
+ *  and nothing else a filter can match, so only a view whose filters are
+ *  all on Project does; any other filter hides them, and the column says
+ *  why. Filters with no values yet hide nothing, as elsewhere. */
+export function viewShowsFollowUps(view: Pick<BoardView, 'filters'>): boolean {
+  return view.filters.every((r) => r.values.length === 0 || r.field === 'project');
+}
+
+/** Whether a follow-up in this project passes a view's Project filters
+ *  (with viewShowsFollowUps, those are the only ones). */
+export function followUpMatchesView(view: Pick<BoardView, 'filters' | 'match'>, repoPath: string): boolean {
+  const rules = view.filters.filter((r) => r.values.length > 0 && r.field === 'project');
+  if (rules.length === 0) return true;
+  const passes = (r: (typeof rules)[number]) => r.values.includes(repoPath) === (r.op === 'is');
+  return view.match === 'any' ? rules.some(passes) : rules.every(passes);
 }
 
 export type PrBadgeTone = 'neutral' | 'muted' | 'info' | 'success' | 'warning' | 'danger' | 'accent';

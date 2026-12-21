@@ -41,7 +41,7 @@ A folder that isn't a git repository (or any folder, when git isn't installed) i
 
 ## Starting a Thread
 
-Click **+** next to a project in the sidebar to start a thread in that project. **New thread**, always first under **Threads** in the sidebar, and `Ctrl+N` do the same in the project of the thread you have open.
+Click **+** next to a project in the sidebar to start a thread in that project. **New thread**, always first in the sidebar's list, and `Ctrl+N` do the same in the project of the thread you have open.
 
 This opens a new thread as a draft: nothing is created until you send the first message. The draft's message box sits in the middle of the screen. Type what the agent should work on and press `Enter` (`Shift+Enter` adds a new line), or click **Start**. For a long message, the expand button next to **Skills** opens it in a larger editor, where `Enter` adds a new line and `Ctrl+Enter` starts the thread. The message is optional: you can also start empty and type in the thread. **Discard** throws the draft away; if it had a message or files, **Undo** at the bottom of the screen brings it back for a few seconds. While a draft exists it takes the place of **New thread** at the top of **Threads** in the sidebar, so you can open another thread and come back to it.
 
@@ -78,7 +78,7 @@ When the agent is done, its work sits on the thread's own branch, in a separate 
    - **Create PR with agent** or **Create PR manually…**, in the status bar's **Branch** popup, pushes the branch and opens a pull request. It shows when the GitHub CLI (`gh`) is installed and signed in.
    - Without it, **& Push** next to **Commit** pushes the branch so you can open a pull request on your git host's website.
    - To merge without a pull request, run `git merge <branch>` in your project folder. The branch name is shown in the status bar.
-4. **Tidy up**: right-click the thread and choose **Close Thread** to stop its agent and take it off the Threads list, or **Delete Thread** to remove its copy of the project.
+4. **Tidy up**: right-click the thread and choose **Close Thread** to stop its agent and take it out of the **Open** view, or **Delete Thread** to remove its copy of the project.
 
 A thread that works in the **Project folder** changes your files in place, so there is nothing to merge. The same goes for every thread in a project used without git.
 
