@@ -198,6 +198,10 @@ Click it for:
 
 What you start or answer yourself is never held, and neither is **Run now** on a schedule.
 
+### Started by an automation
+
+A thread a schedule started shows a lightning mark in the bar, with the skill's name when there's room. Click it to see the schedule that started it, what starts that schedule, and the GitHub issue or follow-up the thread is for (**Issue #12** opens the issue). **Pause** stops the schedule from starting new threads, and this thread keeps going. **Resume** starts it again. **Open in Scheduled** opens the schedule in the Skills drawer.
+
 ## MCP and Skills
 
 On the right, the **MCP · Skills** button counts the thread's MCP servers and skills, for example `MCP 3 · Skills 12`. When some servers aren't connected it shows how many are, for example `MCP 1/2`, and when some skills are turned off, how many are on (`Skills 10/12`). Its dot is the servers' health: green when every connection is healthy, amber when some are down but others are still connected, and red when none are connected. With no MCP servers, the dot is green while any skill is on. In a narrow bar only the dot shows. Click it for a menu with a row for each, which opens its drawer on the right.

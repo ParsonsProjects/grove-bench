@@ -6,14 +6,14 @@
    * listed, so they can still be deleted.
    */
   import { Button } from '$lib/components/ui/button/index.js';
-  import { schedulesStore } from '../stores/schedules.svelte.js';
+  import { scheduleFields, schedulesStore } from '../stores/schedules.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
-  import { describeTrigger, scheduleNextRun, scheduleTrigger, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+  import { describeTrigger, scheduleNextRun, scheduleTrigger, type SkillSchedule } from '../../shared/skill-schedules.js';
   import ScheduleForm from './ScheduleForm.svelte';
   import SkillCard from './SkillCard.svelte';
   import PlusIcon from '@lucide/svelte/icons/plus';
@@ -44,13 +44,8 @@
 
   /** The fields the form edits, as a plain copy: the store's schedules are
    *  state proxies, which can't be cloned or sent to main as they are. */
-  function fieldsOf(schedule: SkillSchedule): SkillScheduleInput {
-    const { scheduledFrom: _f, checkedThrough: _c, lastOutcome: _o, sessionIds: _s, importedIssues: _i, ...fields } = $state.snapshot(schedule);
-    return fields;
-  }
-
   async function togglePaused(schedule: SkillSchedule) {
-    await schedulesStore.save({ ...fieldsOf(schedule), paused: !schedule.paused }).catch((e) => store.setError(message(e)));
+    await schedulesStore.setPaused(schedule, !schedule.paused).catch((e) => store.setError(message(e)));
   }
 
   async function remove(id: string) {
@@ -133,7 +128,7 @@
               >Run now</Button>
               <Button size="2xs" variant="subtle" onclick={() => togglePaused(schedule)}>{schedule.paused ? 'Resume' : 'Pause'}</Button>
               {#if !group.removed}
-                <Button size="2xs" variant="subtle" onclick={() => skillsPanelStore.editSchedule(schedule.repoPath, fieldsOf(schedule))}>Edit</Button>
+                <Button size="2xs" variant="subtle" onclick={() => skillsPanelStore.editSchedule(schedule.repoPath, scheduleFields(schedule))}>Edit</Button>
               {/if}
             {/snippet}
             {#snippet end()}

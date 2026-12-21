@@ -90,6 +90,17 @@ class SchedulesStore {
     return saved;
   }
 
+  /** Pause or resume a schedule, keeping everything else about it. */
+  async setPaused(schedule: SkillSchedule, paused: boolean): Promise<SkillSchedule> {
+    return this.save({ ...scheduleFields(schedule), paused });
+  }
+
+  /** The schedule that started `sessionId`, if one did (among the threads
+   *  each remembers, its last MAX_SCHEDULE_SESSIONS). */
+  startedBy(sessionId: string): SkillSchedule | undefined {
+    return this.list.find((s) => s.sessionIds.includes(sessionId));
+  }
+
   async remove(id: string): Promise<void> {
     await window.groveBench.deleteSkillSchedule(id);
     this.list = this.list.filter((s) => s.id !== id);
@@ -326,6 +337,13 @@ class SchedulesStore {
 /** A reason as the end of a sentence: one full stop, whatever main sent. */
 function sentence(reason: string): string {
   return `${reason.replace(/\.+$/, '')}.`;
+}
+
+/** What the schedule form edits: the schedule without what main keeps
+ *  about its runs. A plain copy, safe to send over IPC. */
+export function scheduleFields(schedule: SkillSchedule): SkillScheduleInput {
+  const { scheduledFrom: _f, checkedThrough: _c, lastOutcome: _o, sessionIds: _s, importedIssues: _i, ...fields } = $state.snapshot(schedule);
+  return fields;
 }
 
 export const schedulesStore = new SchedulesStore();

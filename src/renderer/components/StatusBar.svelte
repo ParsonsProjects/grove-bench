@@ -23,6 +23,7 @@
   import StatusBarLinked from './StatusBarLinked.svelte';
   import StatusBarContext from './StatusBarContext.svelte';
   import StatusBarAutomations from './StatusBarAutomations.svelte';
+  import StatusBarStartedBy from './StatusBarStartedBy.svelte';
 
   let { sessionId }: { sessionId: string } = $props();
 
@@ -99,6 +100,7 @@
   <StatusBarBranch {sessionId} />
   <StatusBarLinked {sessionId} />
   <span class="flex-1"></span>
+  <StatusBarStartedBy {sessionId} />
   <StatusBarAutomations />
   <StatusBarCapabilities {sessionId} />
   <StatusBarContext {sessionId} {contextWindow} />
