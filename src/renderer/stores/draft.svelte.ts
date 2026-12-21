@@ -19,6 +19,8 @@ import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 import { trackEvent } from '../lib/analytics.js';
 import { followUpsStore } from './followUps.svelte.js';
 import { followUpPrompt, type FollowUp } from '../../shared/follow-ups.js';
+import { buildReviewPrPrompt } from '../lib/pr-prompt.js';
+import type { OpenPrSummary } from '../../shared/types.js';
 
 /**
  * A new conversation before its first message. Opening one creates nothing:
@@ -302,6 +304,24 @@ class DraftStore {
     if (!this.draft || this.draft.repoPath !== f.repoPath) return false;
     this.draft.text = followUpPrompt(f);
     this.draft.followUpId = f.id;
+    return true;
+  }
+
+  /** Open the draft on a PR's branch, from Waiting for my review, with a
+   *  review prompt as its first message to look over and send. A draft with
+   *  a message or files of its own is only shown, so nothing typed is lost:
+   *  false. */
+  openReview(repoPath: string, pr: Pick<OpenPrSummary, 'number' | 'title' | 'author' | 'headRefName'>): boolean {
+    if (this.draft && hasMessage(this.draft)) {
+      this.show();
+      return false;
+    }
+    this.open(repoPath);
+    if (!this.draft || this.draft.repoPath !== repoPath) return false;
+    this.setStart({ kind: 'existing', branch: pr.headRefName, pr: { number: pr.number, title: pr.title } });
+    this.draft.text = buildReviewPrPrompt(pr);
+    // An empty draft opened from a follow-up is this review now.
+    delete this.draft.followUpId;
     return true;
   }
 

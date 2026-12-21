@@ -750,6 +750,13 @@ const api: Record<string, unknown> = {
     : [
       { number: 12, title: 'Branch picker in the status bar', headRefName: 'feat/branch-picker', author: 'sam-k', isDraft: true, isCrossRepository: false, url: '' },
     ],
+  // The sidebar's Waiting for my review.
+  listReviewRequests: async (repoPath: string) => repoPath === REPO_B
+    ? [
+      { number: 51, title: 'Checkout v2: split payment step', headRefName: 'feat/checkout-v2', author: 'jo-dev', isDraft: false, isCrossRepository: false, url: '' },
+      { number: 50, title: 'Bump node to 22', headRefName: 'patch-1', author: 'outside-contributor', isDraft: false, isCrossRepository: true, url: '' },
+    ]
+    : [],
   gitLogCommits: async () => [
     { sha: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0', shortSha: 'a1b2c3d', subject: 'Add OAuth callback route' },
     { sha: 'b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1', shortSha: 'b2c3d4e', subject: 'Wire token refresh' },

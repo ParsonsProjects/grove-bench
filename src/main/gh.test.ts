@@ -8,7 +8,7 @@ vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
 import type { ProcessResult } from './process-host-protocol.js';
-import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS, labelledIssues, issueLabelledEvent, canTriage, repoOfIssueUrl } from './gh.js';
+import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS, labelledIssues, issueLabelledEvent, canTriage, repoOfIssueUrl } from './gh.js';
 
 const mockRun = vi.mocked(runInAgentHost);
 /** What runInAgentHost resolves with when gh prints `stdout` and exits 0. */
@@ -812,6 +812,31 @@ describe('openPrs()', () => {
   it('throws when gh fails', async () => {
     mockRun.mockRejectedValue(Object.assign(new Error('gh failed'), { stderr: 'not logged in' }));
     await expect(openPrs('/repo')).rejects.toThrow();
+  });
+});
+
+describe('reviewRequestedPrs()', () => {
+  it("searches open PRs that ask the gh user for a review, with the picker's fields", async () => {
+    mockRun.mockResolvedValue(printed(JSON.stringify([
+      { number: 7, title: 'Fix login', headRefName: 'fix/login', author: { login: 'sam' }, isDraft: false, isCrossRepository: false, url: 'https://github.com/o/r/pull/7' },
+    ])));
+    expect(await reviewRequestedPrs('/repo')).toEqual([
+      { number: 7, title: 'Fix login', headRefName: 'fix/login', author: 'sam', isDraft: false, isCrossRepository: false, url: 'https://github.com/o/r/pull/7' },
+    ]);
+    const [cmd, args, opts] = mockRun.mock.calls[0] as unknown as [string, string[], any];
+    expect(cmd).toBe('gh');
+    expect(args.slice(0, 4)).toEqual(['pr', 'list', '--state', 'open']);
+    expect(args[args.indexOf('--search') + 1]).toBe('review-requested:@me');
+    expect(args[args.indexOf('--json') + 1]).toBe('number,title,headRefName,author,isDraft,isCrossRepository,url');
+    expect(opts).toMatchObject({ cwd: '/repo' });
+  });
+
+  it("doesn't call gh while the offline cooldown holds (it is polled)", async () => {
+    mockRun.mockRejectedValueOnce(Object.assign(new Error('x'), { stderr: 'error connecting to api.github.com' }));
+    await expect(prStatus('/repo', 'b')).rejects.toThrow();
+    mockRun.mockClear();
+    await expect(reviewRequestedPrs('/repo')).rejects.toThrow(GH_OFFLINE_MESSAGE);
+    expect(mockRun).not.toHaveBeenCalled();
   });
 });
 

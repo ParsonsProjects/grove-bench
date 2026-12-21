@@ -776,6 +776,14 @@ export interface PrChecksSummary {
 }
 
 /** An open pull request, as listed for picking one to review. */
+/** A PR asking the gh user for a review (Waiting for my review). */
+export interface ReviewRequest extends OpenPrSummary {
+  /** Where its branch is checked out in the project already, by git (the
+   *  project folder, a thread's worktree or one made outside Grove Bench),
+   *  when it is: git allows a branch in one worktree at a time. */
+  checkedOutAt?: string;
+}
+
 export interface OpenPrSummary {
   number: number;
   title: string;
@@ -2048,6 +2056,10 @@ export interface GroveBenchAPI {
   getPrs(sessionId: string): Promise<PrInfo[]>;
   /** Open PRs in a project, newest first. Throws when gh can't list them. */
   listOpenPrs(repoPath: string): Promise<OpenPrSummary[]>;
+  /** Open PRs in a project that ask the signed-in GitHub user, or one of
+   *  their teams, for a review. Background work: throws while GitHub is
+   *  offline or rate limited, or when gh can't list them. */
+  listReviewRequests(repoPath: string): Promise<ReviewRequest[]>;
   createPr(sessionId: string, opts: PrCreateOpts): Promise<PrInfo>;
   // PR actions from the branch popup (pr-actions.ts). Each throws with
   // GitHub's reason when it refuses.
@@ -2985,6 +2997,7 @@ export const IPC = {
   GIT_GENERATE_COMMIT_MESSAGE: 'git:generateCommitMessage',
   PR_LIST: 'pr:list',
   PR_LIST_OPEN: 'pr:listOpen',
+  PR_REVIEW_REQUESTS: 'pr:reviewRequests',
   PR_CREATE: 'pr:create',
   PR_ACTION_OPTIONS: 'pr:actionOptions',
   PR_MERGE: 'pr:merge',

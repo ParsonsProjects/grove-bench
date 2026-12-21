@@ -70,6 +70,8 @@ A heading is more than a label when the field has actions today:
 | Needs me | Status is Needs you, Unread | Status | Last active ↓ | (new) |
 | Pull requests | Pull request is Draft, Open | Review | Last active ↓ | (new) |
 
+Pull requests that ask you for a review but have no thread aren't threads, so no view lists them. They have their own section under the views, **Waiting for my review** (`stores/reviewRequests.svelte.ts`, `components/ReviewRequests.svelte`), whose **Review** opens the draft on the PR's branch. Once that thread exists, the PR is listed as the thread.
+
 **Open** is the default. On the first launch after the update, today's Name / Age sort (`sessionSort`) becomes the order of Open, Projects and Groups, and today's folded projects (`collapsedRepos`) become the Projects view's folds.
 
 ## Saving

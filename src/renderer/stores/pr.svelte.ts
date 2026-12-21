@@ -151,7 +151,7 @@ export interface BranchShip {
  *  gh calls and comes back to a fresh sweep. Not when the user keeps Grove
  *  Bench running in the tray (close-to-tray.ts): there it stays hidden for
  *  hours, and PR alerts and auto turns have to go on. */
-function checksPaused(): boolean {
+export function checksPaused(): boolean {
   return typeof document !== 'undefined' && document.hidden && settingsStore.current.closeWindow !== 'tray';
 }
 
