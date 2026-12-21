@@ -193,6 +193,7 @@ Click it for:
 
 - **Pause** or **Resume**. Paused, no scheduled run starts, no follow-up or labelled issue starts a thread by itself and no PR auto turn goes out. It stays paused after a restart
 - **Threads from automations**: the ones running now. Click one to open it
+- **Waiting to start**: follow-ups and GitHub issues that schedules will start once there is room, in the order they'll start, each with its schedule's skill and why it waits (its schedule's open-thread limit, Pause, a plan limit, or its schedule is paused). Click one to see it in Follow-ups. The bar adds how many wait when there's room, for example **Auto 1/2 · 3 waiting**
 - Each Claude account's plan windows against the limits you set, for example **5-hour 72% of 60%**. A window at its limit is amber and says until when it holds new work. Figures more than 15 minutes old say so
 - **Limits in Settings**, which opens Settings at Fences (Limits & alerts), where the limits are set (see [Settings](settings.md))
 

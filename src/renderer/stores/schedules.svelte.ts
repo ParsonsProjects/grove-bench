@@ -1,3 +1,4 @@
+import { SvelteSet } from 'svelte/reactivity';
 import { CONTROL_IDS } from '../../shared/types.js';
 import {
   followUpRunPrompt, followUpsToStart, scheduleTrigger, skillRunPrompt,
@@ -36,7 +37,8 @@ class SchedulesStore {
   /** Follow-ups a run was started for this session of the app, or failed to
    *  start for: not tried again until Grove restarts, so a failing start
    *  doesn't repeat every minute. */
-  private takenFollowUps = new Set<string>();
+  // Reactive, so the queue (below) drops one as soon as it is taken.
+  private takenFollowUps = new SvelteSet<string>();
   /** Why a follow-up automation's next follow-up waits, by schedule: kept
    *  here, not saved, as it changes every minute. */
   waiting = $state<Record<string, string>>({});
@@ -93,6 +95,27 @@ class SchedulesStore {
   /** Pause or resume a schedule, keeping everything else about it. */
   async setPaused(schedule: SkillSchedule, paused: boolean): Promise<SkillSchedule> {
     return this.save({ ...scheduleFields(schedule), paused });
+  }
+
+  /**
+   * What automations have waiting to start: each one's follow-ups (left in
+   * Grove, or issues it found on GitHub) in the order it would start them,
+   * with why they wait. The status bar's Automatic work popover lists it.
+   * "starting soon" until the next check has looked at it.
+   */
+  get queue(): QueuedFollowUp[] {
+    const queued: QueuedFollowUp[] = [];
+    for (const schedule of this.list) {
+      if (scheduleTrigger(schedule).kind === 'timing') continue;
+      const reason = schedule.paused ? 'its automation is paused'
+        : !sessionStore.repos.includes(schedule.repoPath) ? 'its project was removed'
+        : this.turnedOff(schedule) ? 'its skill is turned off'
+        : this.waiting[schedule.id] ?? 'starting soon';
+      for (const followUp of followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps)) {
+        queued.push({ schedule, followUp, reason });
+      }
+    }
+    return queued;
   }
 
   /** The schedule that started `sessionId`, if one did (among the threads
@@ -337,6 +360,13 @@ class SchedulesStore {
 /** A reason as the end of a sentence: one full stop, whatever main sent. */
 function sentence(reason: string): string {
   return `${reason.replace(/\.+$/, '')}.`;
+}
+
+/** A follow-up an automation will start once there is room. */
+export interface QueuedFollowUp {
+  schedule: SkillSchedule;
+  followUp: FollowUp;
+  reason: string;
 }
 
 /** What the schedule form edits: the schedule without what main keeps

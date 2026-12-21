@@ -309,6 +309,24 @@ describe('follow-up automations', () => {
     expect(sessionStore.error).toBe('Automation "work-linear-issue" has no labelled issue waiting to start. Grove checks GitHub every 5 minutes.');
   });
 
+  it('lists what waits to start, with why, and drops one once it starts', async () => {
+    sessionStore.repos = ['/repo'];
+    schedulesStore.list = [onFollowUps(), onFollowUps({ id: 'p', paused: true, trigger: { kind: 'followUp', priority: 'high' } })];
+    followUpsStore.list = [followUp('a'), followUp('b', { priority: 'high' })];
+    expect(schedulesStore.queue.map((q) => [q.schedule.id, q.followUp.id, q.reason])).toEqual([
+      ['auto', 'b', 'starting soon'], ['auto', 'a', 'starting soon'], ['p', 'b', 'its automation is paused'],
+    ]);
+    settingsStore.current = { ...settingsStore.current, automationsPaused: true };
+    await schedulesStore.runFollowUps();
+    expect(schedulesStore.queue[0].reason).toBe('automations are paused');
+    settingsStore.current = { ...settingsStore.current, automationsPaused: false };
+    startThreadFor.mockResolvedValueOnce({ error: 'no room on disk' });
+    await schedulesStore.runFollowUps();
+    // b failed to start and a started: neither waits for this automation.
+    expect(schedulesStore.queue.filter((q) => q.schedule.id === 'auto')).toEqual([]);
+    sessionStore.repos = [];
+  });
+
   it('runs the next follow-up on Run now, gate or not, and says so when none waits', async () => {
     settingsStore.current = { ...settingsStore.current, automationsPaused: true };
     const auto = onFollowUps();

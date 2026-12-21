@@ -9,6 +9,7 @@ import { agentsStore } from '../stores/agents.svelte.js';
 import { usageStore } from '../stores/usage.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
+import { followUpsStore } from '../stores/followUps.svelte.js';
 import type { SkillSchedule } from '../../shared/skill-schedules.js';
 
 const schedule = { id: 'sc', repoPath: '/repo', agentId: 'claude-code', skill: 'triage', note: '', start: 'new', permissionMode: '',
@@ -66,5 +67,28 @@ describe('StatusBarAutomations', () => {
     expect(mockGroveBench.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ automationsPaused: true }));
     expect(await screen.findByRole('button', { name: 'Resume' })).toBeInTheDocument();
     expect(screen.getByTestId('automations')).toHaveAccessibleName('Automatic work paused');
+  });
+
+  it('lists what waits to start, with why, and shows one in Follow-ups', async () => {
+    store.repos = ['/repo'];
+    schedulesStore.list = [{ ...schedule, trigger: { kind: 'githubLabel', label: 'agent-ready' }, sessionIds: [] }];
+    followUpsStore.list = [{
+      id: 'f1', repoPath: '/repo', title: 'Crash on save', details: '', createdAt: 5,
+      source: { kind: 'github', key: 'acme/app#12', url: 'u', number: 12, author: 'o', labelledBy: 'm', automationId: 'sc' },
+    }];
+    schedulesStore.waiting = { sc: '1 thread from it is still open' };
+    render(StatusBarAutomations);
+    const item = screen.getByTestId('automations');
+    expect(item).toHaveAccessibleName('Automatic work: 0 of 2 threads running, 1 waiting to start');
+    await fireEvent.click(item);
+    expect(screen.getByText('Waiting to start')).toBeInTheDocument();
+    expect(screen.getByText(/1 thread from it is still open/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '#12 Crash on save' }));
+    expect(followUpsStore.drawerOpen).toBe(true);
+    expect(followUpsStore.revealId).toBe('f1');
+    followUpsStore.toggleDrawer(false);
+    followUpsStore.list = [];
+    schedulesStore.waiting = {};
+    store.repos = [];
   });
 });

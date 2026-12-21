@@ -3,8 +3,9 @@
    * The automation gate in the status bar (docs/inbox-plan.md): whether
    * automatic work runs or is paused, how many threads automations run
    * against the cap, and each plan account's usage against the limits set
-   * in Settings. Shown only while there is automatic work to hold: a
-   * schedule that isn't paused, PR auto mode on a thread, or Pause pressed.
+   * in Settings, and what automations have waiting to start, with why.
+   * Shown only while there is automatic work to hold: a schedule that isn't
+   * paused, PR auto mode on a thread, something waiting, or Pause pressed.
    */
   import StatusBarPopover from './StatusBarPopover.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -14,6 +15,7 @@
   import { threadLabel } from '../lib/thread-label.js';
   import { automationGate } from '../stores/automationGate.svelte.js';
   import { schedulesStore } from '../stores/schedules.svelte.js';
+  import { followUpsStore } from '../stores/followUps.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { usageStore } from '../stores/usage.svelte.js';
@@ -29,7 +31,10 @@
   let threadIds = $derived(schedulesStore.threadIds);
   let running = $derived(automationGate.running(threadIds));
   let anyPrAuto = $derived(store.sessions.some((s) => { const a = prStore.getAuto(s.id); return a.fixCi || a.addressReviews; }));
-  let shown = $derived(gate.paused || anyPrAuto || schedulesStore.list.some((s) => !s.paused));
+  let queue = $derived(schedulesStore.queue);
+  let shown = $derived(gate.paused || anyPrAuto || queue.length > 0 || schedulesStore.list.some((s) => !s.paused));
+  /** Rows of the queue shown before "and n more". */
+  const QUEUE_ROWS = 5;
 
   /** The agents that report plan usage: one per Claude account. */
   let accounts = $derived(agentsStore.list.filter((a) => agentsStore.declares(a.id, 'usage')));
@@ -49,10 +54,16 @@
   }
 
   let label = $derived(
-    gate.paused
+    (gate.paused
       ? 'Automatic work paused'
-      : `Automatic work: ${running.length}${gate.maxThreads > 0 ? ` of ${gate.maxThreads}` : ''} threads running`,
+      : `Automatic work: ${running.length}${gate.maxThreads > 0 ? ` of ${gate.maxThreads}` : ''} threads running`)
+    + (queue.length > 0 ? `, ${queue.length} waiting to start` : ''),
   );
+
+  function openFollowUp(id: string) {
+    open = false;
+    followUpsStore.reveal(id);
+  }
 
   function toggleOpen() {
     open = !open;
@@ -98,6 +109,7 @@
         <span class="size-1.5 shrink-0 {gate.paused ? 'bg-muted-foreground/40' : running.length > 0 ? 'bg-status-working' : 'bg-green-500'}"></span>
         <span class="hidden @2xl:inline">{gate.paused ? 'Paused' : 'Auto'}</span>
         {#if !gate.paused}<span>{running.length}{#if gate.maxThreads > 0}/{gate.maxThreads}{/if}</span>{/if}
+        {#if queue.length > 0}<span class="hidden @3xl:inline">· {queue.length} waiting</span>{/if}
       </button>
     {/snippet}
 
@@ -121,6 +133,23 @@
           {/if}
         {/each}
       </div>
+
+      {#if queue.length > 0}
+        <div class="flex flex-col gap-1.5">
+          <SectionLabel>Waiting to start</SectionLabel>
+          {#each queue.slice(0, QUEUE_ROWS) as item (item.followUp.id)}
+            <div class="flex flex-col min-w-0">
+              <button class="text-left truncate text-foreground hover:underline" title="Show it in Follow-ups" onclick={() => openFollowUp(item.followUp.id)}>
+                {#if item.followUp.source}#{item.followUp.source.number}{' '}{/if}{item.followUp.title}
+              </button>
+              <span class="truncate text-muted-foreground"><span class="font-mono">{item.schedule.skill}</span> · {item.reason}</span>
+            </div>
+          {/each}
+          {#if queue.length > QUEUE_ROWS}
+            <span class="text-muted-foreground">and {queue.length - QUEUE_ROWS} more</span>
+          {/if}
+        </div>
+      {/if}
 
       {#each accounts as account (account.id)}
         {@const now = Date.now()}
