@@ -141,6 +141,20 @@ describe('follow-up triggers', () => {
     expect(followUpsToStart(schedule(), list, new Set())).toEqual([]);
   });
 
+  it("leave issues a GitHub label automation found to that automation", () => {
+    const source = (automationId: string) => ({ kind: 'github' as const, key: `acme/app#${automationId}`, url: 'u', number: 1, author: 'a', labelledBy: 'm', automationId });
+    const onLabel = schedule({ id: 'gh', trigger: { kind: 'githubLabel', label: 'agent-ready' }, scheduledFrom: 100 });
+    const list = [
+      followUp({ id: 'plain' }),
+      followUp({ id: 'mine', source: source('gh') }),
+      followUp({ id: 'theirs', source: source('other') }),
+    ];
+    expect(followUpsToStart(onFollowUps('low'), list, new Set()).map((f) => f.id)).toEqual(['plain']);
+    expect(followUpsToStart(onLabel, list, new Set()).map((f) => f.id)).toEqual(['mine']);
+    expect(describeTrigger(onLabel)).toBe('When an issue gets the label "agent-ready"');
+    expect(scheduleNextRun(onLabel)).toBeNull();
+  });
+
   it('send the skill, the note, then the follow-up', () => {
     const text = followUpRunPrompt({ skill: 'fix-it', note: 'Keep it small.' }, followUp());
     expect(text.startsWith(`${skillRunPrompt({ skill: 'fix-it', note: 'Keep it small.' })}\n\nAdd the missing test\n\nIn parser.ts.`)).toBe(true);

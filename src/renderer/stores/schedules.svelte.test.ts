@@ -293,6 +293,22 @@ describe('follow-up automations', () => {
     expect(startThreadFor).not.toHaveBeenCalled();
   });
 
+  it('starts the issues a GitHub label automation found, and leaves them to it', async () => {
+    const onLabel = onFollowUps({ id: 'gh', trigger: { kind: 'githubLabel', label: 'agent-ready' } });
+    schedulesStore.list = [onLabel, onFollowUps({ id: 'any', trigger: { kind: 'followUp', priority: 'low' } })];
+    const source = { kind: 'github' as const, key: 'acme/app#12', url: 'https://github.com/acme/app/issues/12', number: 12, author: 'o', labelledBy: 'm', automationId: 'gh' };
+    followUpsStore.list = [followUp('issue', { source })];
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+    expect(startThreadFor.mock.calls[0][0]).toMatchObject({ followUpId: 'issue' });
+    expect(startThreadFor.mock.calls[0][0].text).toContain('This is GitHub issue #12');
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('gh', { sessionId: 't1' });
+
+    // Run now with nothing found says how often GitHub is checked.
+    expect(await schedulesStore.run(onLabel)).toBe(false);
+    expect(sessionStore.error).toBe('Automation "work-linear-issue" has no labelled issue waiting to start. Grove checks GitHub every 5 minutes.');
+  });
+
   it('runs the next follow-up on Run now, gate or not, and says so when none waits', async () => {
     settingsStore.current = { ...settingsStore.current, automationsPaused: true };
     const auto = onFollowUps();

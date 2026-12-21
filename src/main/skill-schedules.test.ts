@@ -34,7 +34,7 @@ function unlock(schedules: SkillSchedule[]): void {
 
 import {
   deleteSchedule, listSchedules, recordScheduleRun, resetSkillSchedulerForTests, saveSchedule,
-  startSkillScheduler, stopSkillScheduler, takeDue,
+  startSkillScheduler, stopSkillScheduler, takeDue, applyLabelPoll,
 } from './skill-schedules.js';
 import { IPC } from '../shared/types.js';
 
@@ -103,6 +103,16 @@ describe('saveSchedule', () => {
 
     saved.list = [{ ...onFollowUps, scheduledFrom: 0, checkedThrough: 0 }];
     expect(takeDue(saved.list, 100 * HOUR).run).toEqual([]);
+  });
+
+  it('keeps a GitHub label trigger, one label without commas, and the issues it added through any edit', () => {
+    const first = saveSchedule(input({ trigger: { kind: 'githubLabel', label: '  agent-ready ' } }), 1000);
+    expect(first.trigger).toEqual({ kind: 'githubLabel', label: 'agent-ready' });
+    saved.list = [{ ...first, importedIssues: ['acme/app#1'] }];
+    const relabelled = saveSchedule({ ...input({ trigger: { kind: 'githubLabel', label: 'ready' } }), id: first.id }, 5000);
+    expect(relabelled).toMatchObject({ scheduledFrom: 5000, importedIssues: ['acme/app#1'] });
+    expect(() => saveSchedule(input({ trigger: { kind: 'githubLabel', label: 'a,b' } }))).toThrow('Enter one label, without commas');
+    expect(() => saveSchedule(input({ trigger: { kind: 'githubLabel', label: ' ' } }))).toThrow('Enter the label to watch for');
   });
 
   it("won't save over schedules it couldn't read", () => {
@@ -271,5 +281,20 @@ describe('startSkillScheduler', () => {
     recordScheduleRun(schedule.id, { sessionId: 's1' }, HOUR + 1);
     vi.advanceTimersByTime(10 * 60_000);
     expect(saved.list![0].lastOutcome).toEqual({ at: HOUR + 1, sessionId: 's1' });
+  });
+});
+
+describe('applyLabelPoll', () => {
+  const base = (over: Partial<SkillSchedule> = {}): SkillSchedule => ({
+    ...input({ trigger: { kind: 'githubLabel', label: 'x' } }), id: 'a1', scheduledFrom: 0, checkedThrough: 0, sessionIds: [], ...over,
+  });
+
+  it('adds the issues found, notes an outcome, or takes an old one away', () => {
+    const [added] = applyLabelPoll([base({ importedIssues: ['r#1'] })], [{ id: 'a1', imported: ['r#2'], outcome: { skipped: 'why' } }], 50);
+    expect(added).toMatchObject({ importedIssues: ['r#1', 'r#2'], lastOutcome: { at: 50, skipped: 'why' } });
+    const [cleared] = applyLabelPoll([base({ lastOutcome: { at: 1, error: 'old' } })], [{ id: 'a1', imported: [], outcome: null }], 60);
+    expect(cleared.lastOutcome).toBeUndefined();
+    const other = base({ id: 'b' });
+    expect(applyLabelPoll([other], [{ id: 'a1', imported: ['r#3'] }], 70)).toEqual([other]);
   });
 });

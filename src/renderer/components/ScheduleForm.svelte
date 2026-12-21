@@ -21,7 +21,7 @@
   import { agentsStore } from '../stores/agents.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
-  import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+  import { MAX_LABEL_LENGTH, MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type SkillScheduleInput } from '../../shared/skill-schedules.js';
   import { CONTROL_IDS, type ControlOption, type PermissionMode, type SkillInfo } from '../../shared/types.js';
   import type { FollowUpPriority } from '../../shared/follow-ups.js';
 
@@ -76,8 +76,13 @@
       // The picker says why the list is empty.
       return offered.length === 0 ? 'No skill to schedule' : 'Pick a skill above';
     }
-    const { timing } = editing;
-    if (editing.trigger?.kind === 'followUp') {
+    const { timing, trigger } = editing;
+    if (trigger?.kind === 'githubLabel') {
+      const label = trigger.label.trim();
+      if (!label) return 'Enter the label to watch for';
+      if (label.includes(',')) return 'Enter one label, without commas';
+      if (label.length > MAX_LABEL_LENGTH) return `Keep the label under ${MAX_LABEL_LENGTH} characters`;
+    } else if (trigger?.kind === 'followUp') {
       // The timing isn't used.
     } else if (timing.kind === 'every' && !(Number.isInteger(timing.hours) && timing.hours >= 1 && timing.hours <= 24 * 7)) {
       return 'Enter how many hours apart, from 1 to 168';
@@ -135,13 +140,20 @@
     editing.skill = '';
   }
 
-  /** Every and Daily set the timing; Follow-up sets the trigger, keeping
-   *  the timing for if you switch back. */
-  const whenKind = $derived(editing.trigger?.kind === 'followUp' ? 'followUp' : editing.timing.kind);
+  /** Every and Daily set the timing; Follow-up and Issue labelled set the
+   *  trigger, keeping the timing for if you switch back. */
+  const whenKind = $derived(editing.trigger && editing.trigger.kind !== 'timing' ? editing.trigger.kind : editing.timing.kind);
+  /** Started by follow-ups (left in Grove, or issues found on GitHub). */
+  const takesFollowUps = $derived(whenKind === 'followUp' || whenKind === 'githubLabel');
 
   function setWhenKind(kind: string) {
+    if (kind === whenKind) return;
     if (kind === 'followUp') {
       editing.trigger = { kind: 'followUp', priority: 'normal' };
+      return;
+    }
+    if (kind === 'githubLabel') {
+      editing.trigger = { kind: 'githubLabel', label: '' };
       return;
     }
     delete editing.trigger;
@@ -260,8 +272,11 @@
         <Segmented.Item value="every">Every</Segmented.Item>
         <Segmented.Item value="daily">Daily</Segmented.Item>
         <Segmented.Item value="followUp" title="Once for each follow-up left in this project from now on, with the follow-up as its task">Follow-up left</Segmented.Item>
+        <Segmented.Item value="githubLabel" title="Once for each issue in this project's GitHub repository that gets a label from now on, with the issue as its task">Issue labelled</Segmented.Item>
       </Segmented.Root>
-      {#if editing.trigger?.kind === 'followUp'}
+      {#if editing.trigger?.kind === 'githubLabel'}
+        <Input class="w-44 font-mono" aria-label="Label" placeholder="agent-ready" bind:value={editing.trigger.label} />
+      {:else if editing.trigger?.kind === 'followUp'}
         {@const trigger = editing.trigger}
         <Select.Root type="single" value={trigger.priority} onValueChange={(v: string) => { if (v === 'high' || v === 'normal' || v === 'low') trigger.priority = v; }}>
           <Select.Trigger class="w-40" aria-label="Which follow-ups">{PRIORITIES.find((p) => p.value === trigger.priority)?.label}</Select.Trigger>
@@ -285,13 +300,17 @@
       {/if}
     </div>
     <div class="flex items-center gap-1.5">
-      <span class="text-xs text-muted-foreground">{whenKind === 'followUp' ? 'Wait while' : 'Skip a run while'}</span>
+      <span class="text-xs text-muted-foreground">{takesFollowUps ? 'Wait while' : 'Skip a run while'}</span>
       <Input type="number" min="1" max={MAX_OPEN_LIMIT} class="w-16" aria-label="Open threads before a run is skipped" bind:value={editing.maxOpen} />
       <span class="text-xs text-muted-foreground">of its threads are still open</span>
     </div>
     {#if whenKind === 'followUp'}
       <p class="text-caption text-muted-foreground">
         Each follow-up left from now on starts one thread, with the follow-up as its task, as room allows: this limit, and Automatic work in Settings › Limits.
+      </p>
+    {:else if whenKind === 'githubLabel'}
+      <p class="text-caption text-muted-foreground">
+        Grove checks GitHub every 5 minutes, with your gh sign-in. Each open issue given this label from now on, by someone who can triage the repository, becomes a follow-up and starts one thread as room allows: this limit, and Automatic work in Settings › Limits. Issues labelled before are left alone.
       </p>
     {/if}
   </div>

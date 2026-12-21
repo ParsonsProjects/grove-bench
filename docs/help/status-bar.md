@@ -191,7 +191,7 @@ When Grove has work to start by itself (a scheduled skill that isn't paused, or 
 
 Click it for:
 
-- **Pause** or **Resume**. Paused, no scheduled run starts, no follow-up starts a thread by itself and no PR auto turn goes out. It stays paused after a restart
+- **Pause** or **Resume**. Paused, no scheduled run starts, no follow-up or labelled issue starts a thread by itself and no PR auto turn goes out. It stays paused after a restart
 - **Threads from automations**: the ones running now. Click one to open it
 - Each Claude account's plan windows against the limits you set, for example **5-hour 72% of 60%**. A window at its limit is amber and says until when it holds new work. Figures more than 15 minutes old say so
 - **Limits in Settings**, which opens Settings at Fences (Limits & alerts), where the limits are set (see [Settings](settings.md))
@@ -231,7 +231,7 @@ Each server in the drawer shows a status dot:
 
 The **Skills** row says how many skills the thread's agent can use and how many are on. Click it to open the Skills drawer on the right. **This thread** lists them, each with **Run** (a new thread that uses it now) and **Schedule**, and the rest in its **⋯** menu (or right-click the skill): **Edit SKILL.md**, **Open folder** (shows the skill's `SKILL.md` in Explorer), **Who can use it…** (below) and, for Claude Agent, **Disable**. A turned-off skill keeps **Enable** in view. **Scheduled** lists every project's schedules. The clock on a project's header in the sidebar opens Scheduled too, and **Skills** at the foot of the sidebar opens it too. The drawer keeps the keyboard inside it until you close it with `Esc` or **×**. To start a thread with a skill and your own instructions, type `/` in a new thread's message box or use **Skills** at its foot (see [Starting a Thread](getting-started.md#starting-a-thread)).
 
-A schedule runs its skill in a new thread every few hours, each day at a time you pick, or for each follow-up left in its project (**Follow-up left**, see [Starting them by themselves](follow-ups.md#starting-them-by-themselves)). Its row in **Scheduled** says when it runs next, or for a follow-up schedule, why its next follow-up waits. **Run now** runs it at once; for a follow-up schedule it starts the next waiting follow-up.
+A schedule runs its skill in a new thread every few hours, each day at a time you pick, for each follow-up left in its project (**Follow-up left**), or for each GitHub issue given a label (**Issue labelled**); see [Starting them by themselves](follow-ups.md#starting-them-by-themselves). Its row in **Scheduled** says when it runs next, or for the other two, why the next one waits. **Run now** runs it at once; for the other two it starts the next one waiting.
 
 **This thread** puts skills in sections by where they live: **Project** (in the project, for anyone working on it), **Personal** (in your user folder, for all your projects) and **Plugin and built-in** (reported by the running agent, with no file to edit). Click a section's heading to fold it. The search box above them finds skills by name or description in every section, folded or not; `Esc` clears it before closing the drawer.
 

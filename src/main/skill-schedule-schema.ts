@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { PERMISSION_MODES } from '../shared/types.js';
 import { FOLLOW_UP_PRIORITIES } from '../shared/follow-ups.js';
-import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
+import { MAX_IMPORTED_ISSUES, MAX_LABEL_LENGTH, MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
 
 /**
  * Checks for skill schedules, both as saved in app-state.json and as the
@@ -24,6 +24,13 @@ const timingSchema = z.discriminatedUnion('kind', [
 const triggerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('timing') }),
   z.object({ kind: z.literal('followUp'), priority: z.enum(FOLLOW_UP_PRIORITIES) }),
+  z.object({
+    kind: z.literal('githubLabel'),
+    // GitHub takes several labels as a comma-separated list, so one label
+    // can't hold a comma.
+    label: z.string().trim().min(1, 'Enter the label to watch for').max(MAX_LABEL_LENGTH, `Keep the label under ${MAX_LABEL_LENGTH} characters`)
+      .refine((l) => !l.includes(','), 'Enter one label, without commas'),
+  }),
 ]);
 
 const fields = {
@@ -55,6 +62,7 @@ const scheduleSchema = z.object({
   scheduledFrom: z.number(),
   checkedThrough: z.number(),
   lastOutcome: outcomeSchema.optional(),
+  importedIssues: z.array(z.string()).max(MAX_IMPORTED_ISSUES).optional().catch(undefined),
   sessionIds: z.array(z.string()).max(MAX_SCHEDULE_SESSIONS),
 });
 

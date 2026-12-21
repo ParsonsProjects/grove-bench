@@ -169,7 +169,7 @@ class SchedulesStore {
    *  while its open-thread cap and the gate leave room. */
   async runFollowUps(): Promise<void> {
     if (!this.restored || !followUpsStore.ready) return;
-    const automations = this.list.filter((s) => !s.paused && scheduleTrigger(s).kind === 'followUp');
+    const automations = this.list.filter((s) => !s.paused && scheduleTrigger(s).kind !== 'timing');
     if (automations.length === 0) return;
     await agentsStore.load();
     const waiting: Record<string, string> = {};
@@ -201,7 +201,8 @@ class SchedulesStore {
     try {
       const result = await this.startRun({ ...schedule, followUpId: f.id }, false, followUpRunPrompt(schedule, f));
       if ('error' in result) {
-        sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for the follow-up "${f.title}": ${sentence(result.error)}`);
+        const what = f.source ? `issue #${f.source.number}` : `the follow-up "${f.title}"`;
+        sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for ${what}: ${sentence(result.error)}`);
         await this.record(schedule.id, { error: result.error });
         return;
       }
@@ -276,12 +277,16 @@ class SchedulesStore {
         return false;
       }
     }
-    // Run now on a follow-up automation: its next follow-up, gate or not.
-    const followUp = scheduleTrigger(schedule).kind === 'followUp'
+    // Run now on an automation that takes follow-ups (left in Grove, or
+    // issues it found on GitHub): its next one, gate or not.
+    const kind = scheduleTrigger(schedule).kind;
+    const followUp = kind !== 'timing'
       ? followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps)[0]
       : undefined;
-    if (scheduleTrigger(schedule).kind === 'followUp' && !followUp) {
-      sessionStore.setError(`Automation "${schedule.skill}" has no follow-up waiting to start.`);
+    if (kind !== 'timing' && !followUp) {
+      sessionStore.setError(kind === 'githubLabel'
+        ? `Automation "${schedule.skill}" has no labelled issue waiting to start. Grove checks GitHub every 5 minutes.`
+        : `Automation "${schedule.skill}" has no follow-up waiting to start.`);
       return false;
     }
     if (followUp) this.takenFollowUps.add(followUp.id);

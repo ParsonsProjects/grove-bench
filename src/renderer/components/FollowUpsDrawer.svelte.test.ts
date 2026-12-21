@@ -89,6 +89,15 @@ describe('FollowUpsDrawer', () => {
     expect(followUpsStore.drawerOpen).toBe(false);
   });
 
+  it('links one from a GitHub issue to the issue', async () => {
+    followUpsStore.list = [fu({ source: { kind: 'github', key: 'acme/app#12', url: 'https://github.com/acme/app/issues/12', number: 12, author: 'outsider', labelledBy: 'm', automationId: 'a1' } })];
+    render(FollowUpsDrawer);
+    const card = screen.getByRole('article', { name: 'Add tests for refresh' });
+    expect(within(card).getByText(/by @outsider/)).toBeInTheDocument();
+    await fireEvent.click(within(card).getByRole('button', { name: 'issue #12' }));
+    expect(mockGroveBench.openExternal).toHaveBeenCalledWith('https://github.com/acme/app/issues/12');
+  });
+
   it("names a deleted thread it came from without a link", () => {
     followUpsStore.list = [fu({ fromSessionId: 'gone', fromLabel: 'Old thread' })];
     render(FollowUpsDrawer);

@@ -1,0 +1,136 @@
+/**
+ * The GitHub label trigger (docs/inbox-plan.md): every GITHUB_POLL_MS, each
+ * automation that waits for a label asks GitHub for open issues in its
+ * project's repository that have it, and adds each new one as a follow-up
+ * of that automation. The renderer starts it from there, as it starts any
+ * follow-up an automation takes (stores/schedules.svelte.ts), within the
+ * automation's open-thread limit and the gate.
+ *
+ * An issue counts only when it got the label after the trigger was set (one
+ * labelled before is left alone), and only when whoever gave the label can
+ * triage the repository: the label is their OK, whoever wrote the issue.
+ * GitHub is polled, not told to call: a desktop app has no address for it.
+ */
+import { FOLLOW_UP_LIMITS } from '../shared/follow-ups.js';
+import { GITHUB_POLL_MS, scheduleTrigger, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
+import { canTriage, ghOffline, ghRateLimited, ghReason, issueLabelledEvent, labelledIssues } from './gh.js';
+import { addFollowUp } from './follow-ups.js';
+import { logger } from './logger.js';
+
+/** The start of an outcome this module notes, so a later poll that works
+ *  can take it away again. */
+export const GITHUB_READ_ERROR = "Couldn't read the project's issues on GitHub";
+
+/** What a poll found for one automation, for skill-schedules.ts to save. */
+export interface LabelPollUpdate {
+  id: string;
+  /** Issues (owner/repo#number) added as follow-ups. */
+  imported: string[];
+  /** A new outcome to note, or null to take away an earlier GitHub error. */
+  outcome?: Omit<ScheduleOutcome, 'at'> | null;
+}
+
+/** When each automation last asked GitHub. In memory: a restart asks at once. */
+const lastPolled = new Map<string, number>();
+/** Issues looked at and not added (labelled before the trigger, or by someone
+ *  who can't triage), by automation and issue, with the issue's updated_at
+ *  then. Looked at again only once the issue changes: given the label
+ *  again, say. */
+const passedOver = new Map<string, string>();
+
+function waitsForLabel(schedule: SkillSchedule): schedule is SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } } {
+  return !schedule.paused && scheduleTrigger(schedule).kind === 'githubLabel';
+}
+
+/** The automations whose turn it is to ask GitHub. */
+export function dueForPoll(schedules: readonly SkillSchedule[], now: number): SkillSchedule[] {
+  return schedules.filter((s) => waitsForLabel(s) && now - (lastPolled.get(s.id) ?? -Infinity) >= GITHUB_POLL_MS);
+}
+
+function details(body: string): string {
+  const text = body.trim();
+  return text ? text.slice(0, FOLLOW_UP_LIMITS.details) : '(The issue has no description.)';
+}
+
+/** Ask GitHub for one automation's newly labelled issues and add them. */
+async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }): Promise<LabelPollUpdate> {
+  const { label } = schedule.trigger;
+  const update: LabelPollUpdate = { id: schedule.id, imported: [] };
+  const done = new Set(schedule.importedIssues ?? []);
+  const triagers = new Map<string, boolean>();
+  const skipped: string[] = [];
+  try {
+    const issues = await labelledIssues(schedule.repoPath, label, schedule.scheduledFrom);
+    for (const issue of issues) {
+      const key = `${issue.repo}#${issue.number}`;
+      const seen = `${schedule.id}|${key}`;
+      if (done.has(key) || passedOver.get(seen) === issue.updatedAt) continue;
+      const event = await issueLabelledEvent(schedule.repoPath, issue.number, label);
+      if (!event || event.at < schedule.scheduledFrom) {
+        passedOver.set(seen, issue.updatedAt);
+        continue;
+      }
+      let ok = triagers.get(event.actor);
+      if (ok === undefined) {
+        ok = await canTriage(schedule.repoPath, event.actor);
+        triagers.set(event.actor, ok);
+      }
+      if (!ok) {
+        passedOver.set(seen, issue.updatedAt);
+        skipped.push(`#${issue.number} (labelled by @${event.actor})`);
+        continue;
+      }
+      try {
+        addFollowUp({
+          repoPath: schedule.repoPath,
+          title: issue.title,
+          details: details(issue.body),
+          priority: 'normal',
+          source: { kind: 'github', key, url: issue.url, number: issue.number, author: issue.author, labelledBy: event.actor, automationId: schedule.id },
+        });
+      } catch (e) {
+        // The project's follow-ups are full, or can't be saved: the rest
+        // wait for the next poll.
+        update.outcome = { error: `Issue #${issue.number} wasn't added as a follow-up: ${e instanceof Error ? e.message : String(e)}` };
+        return update;
+      }
+      update.imported.push(key);
+      logger.info(`[schedules] ${schedule.id} added ${key} as a follow-up`);
+    }
+  } catch (e) {
+    const reason = ghReason(e);
+    logger.warn(`[schedules] ${schedule.id} couldn't read issues labelled "${label}": ${reason}`);
+    const error = `${GITHUB_READ_ERROR}: ${reason}`;
+    if (schedule.lastOutcome?.error !== error) update.outcome = { error };
+    return update;
+  }
+  if (skipped.length > 0) {
+    update.outcome = { skipped: `issue ${skipped.join(', ')} got the label from someone who can't triage the repository, so it wasn't added` };
+  } else if (schedule.lastOutcome?.error?.startsWith(GITHUB_READ_ERROR)) {
+    update.outcome = null;
+  }
+  return update;
+}
+
+/**
+ * Ask GitHub for the issues of every automation due for a poll, one at a
+ * time. Skipped while GitHub is known to be down or rate-limiting (gh.ts),
+ * and tried again next minute. The updates to save; automations with
+ * nothing to save are left out.
+ */
+export async function pollGithubLabels(schedules: readonly SkillSchedule[], now: number): Promise<LabelPollUpdate[]> {
+  const updates: LabelPollUpdate[] = [];
+  for (const schedule of dueForPoll(schedules, now)) {
+    if (ghOffline() || ghRateLimited()) break;
+    lastPolled.set(schedule.id, now);
+    if (!waitsForLabel(schedule)) continue;
+    const update = await pollOne(schedule);
+    if (update.imported.length > 0 || update.outcome !== undefined) updates.push(update);
+  }
+  return updates;
+}
+
+export function resetGithubLabelTriggerForTests(): void {
+  lastPolled.clear();
+  passedOver.clear();
+}
