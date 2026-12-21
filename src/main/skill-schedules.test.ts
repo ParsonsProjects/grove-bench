@@ -92,6 +92,19 @@ describe('saveSchedule', () => {
     expect(saved.list).toEqual([]);
   });
 
+  it('keeps a follow-up trigger, counting it from when it was set, and never runs it by the clock', () => {
+    const first = saveSchedule(input(), 1000);
+    const onFollowUps = saveSchedule({ ...input({ trigger: { kind: 'followUp', priority: 'high' } }), id: first.id }, 5000);
+    expect(onFollowUps).toMatchObject({ trigger: { kind: 'followUp', priority: 'high' }, scheduledFrom: 5000 });
+    // A trigger saved as the timing counts as none.
+    expect(saveSchedule({ ...input({ trigger: { kind: 'timing' } }), id: first.id }, 9000).scheduledFrom).toBe(9000);
+    expect(saveSchedule({ ...input({ trigger: { kind: 'timing' } }), id: first.id }, 12_000).scheduledFrom).toBe(9000);
+    expect(() => saveSchedule({ ...input(), trigger: { kind: 'followUp', priority: 'urgent' } })).toThrow();
+
+    saved.list = [{ ...onFollowUps, scheduledFrom: 0, checkedThrough: 0 }];
+    expect(takeDue(saved.list, 100 * HOUR).run).toEqual([]);
+  });
+
   it("won't save over schedules it couldn't read", () => {
     saved.list = null;
     expect(() => saveSchedule(input())).toThrow("can't be read");

@@ -60,6 +60,16 @@ describe('ScheduledSkills', () => {
     await waitFor(() => expect(mockGroveBench.deleteSkillSchedule).toHaveBeenCalledWith('s3'));
   });
 
+  it('says when a follow-up automation runs, and why its next follow-up waits', () => {
+    schedulesStore.list = [schedule({ trigger: { kind: 'followUp', priority: 'high' } })];
+    schedulesStore.waiting = { s1: 'automations are paused' };
+    render(ScheduledSkills);
+    expect(screen.getByText('When a follow-up is left (high priority)')).toBeInTheDocument();
+    expect(screen.getByText('Next follow-up waits: automations are paused')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run now' })).toHaveAttribute('title', 'Start its next waiting follow-up now, in a new thread');
+    schedulesStore.waiting = {};
+  });
+
   it('opens the form to edit a schedule, with a plain copy of its fields', async () => {
     render(ScheduledSkills);
     await fireEvent.click(within(screen.getAllByRole('region')[0]).getByRole('button', { name: 'Edit' }));

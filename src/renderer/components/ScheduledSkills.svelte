@@ -13,7 +13,7 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
-  import { describeTiming, scheduleNextRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+  import { describeTrigger, scheduleNextRun, scheduleTrigger, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
   import ScheduleForm from './ScheduleForm.svelte';
   import SkillCard from './SkillCard.svelte';
   import PlusIcon from '@lucide/svelte/icons/plus';
@@ -87,7 +87,7 @@
   {/key}
 {:else}
   <p class="text-xs text-muted-foreground mb-3">
-    Run a skill in a new thread every few hours or each day. Schedules run only while Grove Bench is open.
+    Run a skill in a new thread every few hours, each day, or for each follow-up left in the project. Schedules run only while Grove Bench is open.
   </p>
   {#each groups as group (group.repoPath)}
     {@const color = getRepoColor(store.repos, group.repoPath, settingsStore.current.repoColors)}
@@ -112,8 +112,11 @@
               <div class="text-foreground/90 line-clamp-2" title={schedule.note}>{schedule.note}</div>
             {/if}
             <div class="mt-0.5">
-              {describeTiming(schedule.timing)}{schedule.paused ? ' · paused' : next ? ` · next ${when(next)}` : ''}
+              {describeTrigger(schedule)}{schedule.paused ? ' · paused' : next ? ` · next ${when(next)}` : ''}
             </div>
+            {#if !schedule.paused && schedulesStore.waiting[schedule.id]}
+              <div>Next follow-up waits: {schedulesStore.waiting[schedule.id]}</div>
+            {/if}
             <div>{outcomeText(schedule)}{openCount ? ` · ${openCount} open` : ''}</div>
             {#if schedulesStore.turnedOff(schedule)}
               <div class="text-amber-400">The skill is turned off, so its runs are skipped. Turn it back on in This thread to run it.</div>
@@ -123,7 +126,8 @@
                 size="2xs"
                 variant="subtle-primary"
                 disabled={group.removed || !!schedulesStore.starting[schedule.id] || schedulesStore.turnedOff(schedule)}
-                title={group.removed ? 'Its project was removed' : schedulesStore.turnedOff(schedule) ? 'The skill is turned off' : 'Run it now in a new thread'}
+                title={group.removed ? 'Its project was removed' : schedulesStore.turnedOff(schedule) ? 'The skill is turned off'
+                  : scheduleTrigger(schedule).kind === 'followUp' ? 'Start its next waiting follow-up now, in a new thread' : 'Run it now in a new thread'}
                 onclick={() => runNow(schedule)}
               >Run now</Button>
               <Button size="2xs" variant="subtle" onclick={() => togglePaused(schedule)}>{schedule.paused ? 'Resume' : 'Pause'}</Button>

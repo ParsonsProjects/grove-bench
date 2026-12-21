@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import { MAX_SCHEDULE_SESSIONS, MISSED_AFTER_MS, scheduleDueAt, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
+import { MAX_SCHEDULE_SESSIONS, MISSED_AFTER_MS, scheduleDueAt, scheduleTrigger, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
 import { loadSkillSchedules, saveSkillSchedules, updateSkillSchedules } from './app-state.js';
 import { outcomeInputSchema, scheduleInputSchema } from './skill-schedule-schema.js';
 import { logger } from './logger.js';
@@ -45,7 +45,10 @@ export function saveSchedule(raw: unknown, now = Date.now()): SkillSchedule {
   const schedules = readAll();
   const old = input.id ? schedules.find((s) => s.id === input.id) : undefined;
   if (input.id && !old) throw new Error('That schedule was deleted');
-  const keep = old && old.paused === input.paused && JSON.stringify(old.timing) === JSON.stringify(input.timing);
+  // A new trigger counts from now too: setting one to follow-ups doesn't
+  // start every follow-up left before.
+  const keep = old && old.paused === input.paused && JSON.stringify(old.timing) === JSON.stringify(input.timing)
+    && JSON.stringify(scheduleTrigger(old)) === JSON.stringify(scheduleTrigger(input));
   const schedule: SkillSchedule = {
     ...input,
     id: old?.id ?? randomUUID(),

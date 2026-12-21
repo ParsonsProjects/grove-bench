@@ -151,6 +151,35 @@ describe('ScheduleForm', () => {
     expect(screen.queryByText(/Allow from/)).toBeNull();
   });
 
+  it('runs on follow-ups left, and keeps the timing for if you switch back', async () => {
+    const onclose = vi.fn();
+    render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose });
+    await fireEvent.click(screen.getByRole('radio', { name: 'Follow-up left' }));
+    expect(screen.getByLabelText('Which follow-ups')).toHaveTextContent('Normal or high');
+    expect(screen.getByText('Wait while')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('radio', { name: 'Every' }));
+    expect(screen.queryByLabelText('Which follow-ups')).toBeNull();
+    await fireEvent.click(screen.getByRole('radio', { name: 'Follow-up left' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onclose).toHaveBeenCalled());
+    expect(structuredClone(mockGroveBench.saveSkillSchedule.mock.calls[0][0])).toEqual({
+      ...existing, trigger: { kind: 'followUp', priority: 'normal' },
+    });
+    cleanup();
+
+    // Back to a timing: the trigger goes, so main reads it as timed.
+    mockGroveBench.saveSkillSchedule.mockClear();
+    const followUp = { ...existing, trigger: { kind: 'followUp' as const, priority: 'high' as const } };
+    render(ScheduleForm, { repoPath: '/repo', initial: followUp, onclose });
+    expect(screen.getByLabelText('Which follow-ups')).toHaveTextContent('High priority');
+    await fireEvent.click(screen.getByRole('radio', { name: 'Daily' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mockGroveBench.saveSkillSchedule).toHaveBeenCalled());
+    const sent = structuredClone(mockGroveBench.saveSkillSchedule.mock.calls[0][0]);
+    expect(sent.trigger).toBeUndefined();
+    expect(sent.timing).toEqual({ kind: 'daily', time: '09:00', weekdaysOnly: true });
+  });
+
   it('loads the agents for its picker, as nothing else may have yet', async () => {
     agentsStore.loaded = false;
     mockGroveBench.listAdapters.mockResolvedValue([{ id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {} }]);

@@ -40,6 +40,12 @@ If you are already writing a new thread, Grove Bench shows that one instead and 
 
 Once the thread starts, the follow-up says **Started in** with a link to it, and the button becomes **Start another**. If that thread is closed before the work is done, the follow-up says **Started before** instead, as it does on the board.
 
+## Starting them by themselves
+
+A scheduled skill can start a thread for each new follow-up in its project. In the Skills drawer's **Scheduled** tab, add or edit a schedule and pick **Follow-up left** under **When**, then which follow-ups: **High priority**, **Normal or high**, or **Any priority**. From then on, each follow-up left in that project starts one thread with the skill, with the follow-up as its task, in the background. Follow-ups that were already listed when you picked it are left for you.
+
+A follow-up waits, and starts later, while the schedule has as many open threads as its limit, while automatic work is paused, or while your plan is near the limits in Settings (see [Automatic work](status-bar.md#automatic-work)). The schedule says why its next follow-up waits. **Run now** starts the next waiting one at once, whatever holds it.
+
 ## Marking one done
 
 When the thread's agent finishes the work, it marks the follow-up done and says what it did, and Grove Bench notes the branch it did it on. You can also click **Done** yourself. Done follow-ups fold under **Show done** in each project, with the note the agent left, the branch and the thread that did the work. **Reopen** puts one back on the list.

@@ -1,5 +1,10 @@
 import { CONTROL_IDS } from '../../shared/types.js';
-import { skillRunPrompt, type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+import {
+  followUpRunPrompt, followUpsToStart, scheduleTrigger, skillRunPrompt,
+  type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput,
+} from '../../shared/skill-schedules.js';
+import type { FollowUp } from '../../shared/follow-ups.js';
+import { followUpsStore } from './followUps.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { draftStore, type ThreadStart } from './draft.svelte.js';
 import { agentsStore } from './agents.svelte.js';
@@ -10,6 +15,9 @@ import { automationGate, gateReason } from './automationGate.svelte.js';
  *  read (a passing lock, usually an antivirus scan). */
 const LOAD_RETRY_MS = 1000;
 const LOAD_ATTEMPTS = 5;
+/** How often waiting follow-ups are looked at again, for room that opened
+ *  (a thread finished, a window reset, Resume). New ones start at once. */
+const FOLLOW_UP_CHECK_MS = 60_000;
 
 /**
  * Skills run in a new thread: once, by hand (Run in the Skills popover), or
@@ -25,6 +33,15 @@ class SchedulesStore {
   private started = false;
   /** Scheduled runs, one after another (init). */
   private dueChain: Promise<void> = Promise.resolve();
+  /** Follow-ups a run was started for this session of the app, or failed to
+   *  start for: not tried again until Grove restarts, so a failing start
+   *  doesn't repeat every minute. */
+  private takenFollowUps = new Set<string>();
+  /** Why a follow-up automation's next follow-up waits, by schedule: kept
+   *  here, not saved, as it changes every minute. */
+  waiting = $state<Record<string, string>>({});
+  private followUpTimer: ReturnType<typeof setInterval> | null = null;
+  private followUpCheckQueued = false;
   /** The window has its threads back, so the open-thread cap can count them
    *  (markRestored). */
   restored = false;
@@ -40,6 +57,10 @@ class SchedulesStore {
         console.error(`[schedules] ${id} failed to run:`, err);
       });
     });
+    // Follow-up triggers: when one is left (after the drawer's store has
+    // applied the change), and every minute for room that opened.
+    window.groveBench.onFollowUpsChanged(() => this.checkFollowUps());
+    this.followUpTimer = setInterval(() => this.checkFollowUps(), FOLLOW_UP_CHECK_MS);
     void this.load();
   }
 
@@ -99,11 +120,12 @@ class SchedulesStore {
   /** Start a thread that runs the skill, on its own agent only. A refusal
    *  comes back with its reason rather than as a toast, and so does a start
    *  that threw. */
-  private async startRun(run: SkillRun & { model?: string }, focus: boolean): Promise<ThreadStart> {
+  private async startRun(run: SkillRun & { model?: string; followUpId?: string }, focus: boolean, text = skillRunPrompt(run)): Promise<ThreadStart> {
     try {
       return await draftStore.startThreadFor({
         repoPath: run.repoPath,
-        text: skillRunPrompt(run),
+        text,
+        ...(run.followUpId ? { followUpId: run.followUpId } : {}),
         agentId: run.agentId,
         ...(run.model ? { model: run.model } : {}),
         start: run.start === 'folder' ? { kind: 'folder' } : { kind: 'new', branchName: '', baseBranch: '' },
@@ -127,6 +149,75 @@ class SchedulesStore {
   /** Called once the window has restored its threads (App.svelte). */
   markRestored(): void {
     this.restored = true;
+    this.checkFollowUps();
+  }
+
+  /** Start what follow-up triggers have waiting, soon and once however
+   *  often it's asked, after any scheduled run still starting. */
+  checkFollowUps(): void {
+    if (this.followUpCheckQueued) return;
+    this.followUpCheckQueued = true;
+    setTimeout(() => {
+      this.followUpCheckQueued = false;
+      this.dueChain = this.dueChain.then(() => this.runFollowUps()).catch((err: unknown) => {
+        console.error('[schedules] follow-up triggers failed:', err);
+      });
+    }, 0);
+  }
+
+  /** For each follow-up automation, start its waiting follow-ups one by one
+   *  while its open-thread cap and the gate leave room. */
+  async runFollowUps(): Promise<void> {
+    if (!this.restored || !followUpsStore.ready) return;
+    const automations = this.list.filter((s) => !s.paused && scheduleTrigger(s).kind === 'followUp');
+    if (automations.length === 0) return;
+    await agentsStore.load();
+    const waiting: Record<string, string> = {};
+    for (const schedule of automations) {
+      if (!sessionStore.repos.includes(schedule.repoPath) || this.turnedOff(schedule)) continue;
+      for (const f of followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps)) {
+        const reason = await this.roomFor(this.list.find((s) => s.id === schedule.id) ?? schedule);
+        if (reason) {
+          waiting[schedule.id] = reason;
+          break;
+        }
+        this.takenFollowUps.add(f.id);
+        await this.startFollowUp(schedule, f);
+      }
+    }
+    this.waiting = waiting;
+  }
+
+  /** Why the schedule can't start another thread now, or null. */
+  private async roomFor(schedule: SkillSchedule): Promise<string | null> {
+    const open = this.openThreads(schedule);
+    if (open >= schedule.maxOpen) return open === 1 ? '1 thread from it is still open' : `${open} threads from it are still open`;
+    const gate = await automationGate.checkThread(schedule.agentId, this.threadIds);
+    return gate.open ? null : gateReason(gate);
+  }
+
+  private async startFollowUp(schedule: SkillSchedule, f: FollowUp): Promise<void> {
+    this.starting = { ...this.starting, [schedule.id]: 'schedule' };
+    try {
+      const result = await this.startRun({ ...schedule, followUpId: f.id }, false, followUpRunPrompt(schedule, f));
+      if ('error' in result) {
+        sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for the follow-up "${f.title}": ${sentence(result.error)}`);
+        await this.record(schedule.id, { error: result.error });
+        return;
+      }
+      await this.record(schedule.id, { sessionId: result.id });
+    } finally {
+      const { [schedule.id]: _, ...rest } = this.starting;
+      this.starting = rest;
+    }
+  }
+
+  /** Stop the follow-up timer (tests). */
+  stopForTests(): void {
+    if (this.followUpTimer) clearInterval(this.followUpTimer);
+    this.followUpTimer = null;
+    this.takenFollowUps.clear();
+    this.waiting = {};
   }
 
   /** A run main says is due. Skipped until the window has its threads back;
@@ -185,9 +276,20 @@ class SchedulesStore {
         return false;
       }
     }
+    // Run now on a follow-up automation: its next follow-up, gate or not.
+    const followUp = scheduleTrigger(schedule).kind === 'followUp'
+      ? followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps)[0]
+      : undefined;
+    if (scheduleTrigger(schedule).kind === 'followUp' && !followUp) {
+      sessionStore.setError(`Automation "${schedule.skill}" has no follow-up waiting to start.`);
+      return false;
+    }
+    if (followUp) this.takenFollowUps.add(followUp.id);
     this.starting = { ...this.starting, [schedule.id]: scheduled ? 'schedule' : 'hand' };
     try {
-      const result = await this.startRun(schedule, !scheduled);
+      const result = followUp
+        ? await this.startRun({ ...schedule, followUpId: followUp.id }, !scheduled, followUpRunPrompt(schedule, followUp))
+        : await this.startRun(schedule, !scheduled);
       if ('error' in result) {
         sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
         await this.record(schedule.id, { error: result.error });

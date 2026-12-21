@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { describeTiming, nextRunAt, parseTime, scheduleDueAt, scheduleNextRun, skillRunPrompt, type SkillSchedule } from './skill-schedules.js';
+import {
+  describeTiming, describeTrigger, followUpRunPrompt, followUpsToStart, nextRunAt, parseTime, scheduleDueAt, scheduleNextRun, skillRunPrompt,
+  type SkillSchedule,
+} from './skill-schedules.js';
+import type { FollowUp } from './follow-ups.js';
 
 const HOUR = 3_600_000;
 /** Local time, so the daily cases hold in any time zone. */
@@ -99,5 +103,47 @@ describe('skillRunPrompt', () => {
 
   it('sends the skill alone without a note', () => {
     expect(skillRunPrompt({ skill: 'triage', note: '  ' })).toBe('Use the `triage` skill.');
+  });
+});
+
+describe('follow-up triggers', () => {
+  const onFollowUps = (priority: 'high' | 'normal' | 'low' = 'normal') =>
+    schedule({ trigger: { kind: 'followUp', priority }, scheduledFrom: 100 });
+  const followUp = (over: Partial<FollowUp> = {}): FollowUp => ({
+    id: 'f1', repoPath: '/repo', title: 'Add the missing test', details: 'In parser.ts.', createdAt: 200, ...over,
+  });
+
+  it('never come due by the clock', () => {
+    expect(scheduleNextRun(onFollowUps())).toBeNull();
+    expect(scheduleDueAt(onFollowUps(), Date.now() + 10 * 86_400_000)).toBeNull();
+  });
+
+  it('read as what starts them', () => {
+    expect(describeTrigger(onFollowUps('high'))).toBe('When a follow-up is left (high priority)');
+    expect(describeTrigger(onFollowUps('low'))).toBe('When a follow-up is left (any priority)');
+    expect(describeTrigger(schedule())).toBe(describeTiming(schedule().timing));
+  });
+
+  it('start open follow-ups of the project, left since, of the priority or higher, highest first', () => {
+    const list = [
+      followUp({ id: 'old', createdAt: 50 }),
+      followUp({ id: 'other', repoPath: '/elsewhere' }),
+      followUp({ id: 'low', priority: 'low' }),
+      followUp({ id: 'normal' }),
+      followUp({ id: 'high', priority: 'high', createdAt: 300 }),
+      followUp({ id: 'started', startedSessionIds: ['t'] }),
+      followUp({ id: 'done', doneAt: 400 }),
+      followUp({ id: 'closed', closedAt: 400 }),
+      followUp({ id: 'taken' }),
+    ];
+    expect(followUpsToStart(onFollowUps(), list, new Set(['taken'])).map((f) => f.id)).toEqual(['high', 'normal']);
+    expect(followUpsToStart(onFollowUps('low'), list, new Set()).map((f) => f.id)).toEqual(['high', 'normal', 'taken', 'low']);
+    expect(followUpsToStart(schedule(), list, new Set())).toEqual([]);
+  });
+
+  it('send the skill, the note, then the follow-up', () => {
+    const text = followUpRunPrompt({ skill: 'fix-it', note: 'Keep it small.' }, followUp());
+    expect(text.startsWith(`${skillRunPrompt({ skill: 'fix-it', note: 'Keep it small.' })}\n\nAdd the missing test\n\nIn parser.ts.`)).toBe(true);
+    expect(text).toContain('This is follow-up f1.');
   });
 });

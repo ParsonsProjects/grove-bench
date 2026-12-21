@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import type { SkillSchedule } from '../../shared/skill-schedules.js';
+import type { FollowUp } from '../../shared/follow-ups.js';
 
 const startThreadFor = vi.hoisted(() => vi.fn());
 vi.mock('./draft.svelte.js', () => ({ draftStore: { startThreadFor } }));
@@ -11,6 +12,7 @@ import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { usageStore } from './usage.svelte.js';
 import { messageStore } from './messages.svelte.js';
+import { followUpsStore } from './followUps.svelte.js';
 
 const schedule = (over: Partial<SkillSchedule> = {}): SkillSchedule => ({
   id: 's1',
@@ -210,6 +212,97 @@ describe('the automation gate', () => {
     mockGroveBench.getCachedUsage.mockResolvedValueOnce(onPlan(0.9));
     expect(await schedulesStore.run(schedule({ agentId: 'claude-code' }), { scheduled: true })).toBe(false);
     expect(mockGroveBench.getCachedUsage).toHaveBeenCalledWith('claude-code');
+  });
+});
+
+describe('follow-up automations', () => {
+  const onFollowUps = (over: Partial<SkillSchedule> = {}) =>
+    schedule({ id: 'auto', trigger: { kind: 'followUp', priority: 'normal' }, scheduledFrom: 100, maxOpen: 2, ...over });
+  const followUp = (id: string, over: Partial<FollowUp> = {}): FollowUp =>
+    ({ id, repoPath: '/repo', title: `Fix ${id}`, details: '', createdAt: 200, ...over });
+
+  beforeEach(() => {
+    agentsStore.list = [{ id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {} }] as typeof agentsStore.list;
+    agentsStore.loaded = true;
+    settingsStore.current = { ...settingsStore.current, automationsPaused: false, maxAutomationThreads: 0 };
+    schedulesStore.stopForTests();
+    schedulesStore.restored = true;
+    followUpsStore.ready = true;
+    let n = 0;
+    startThreadFor.mockImplementation(async () => ({ id: `t${++n}` }));
+    mockGroveBench.recordSkillScheduleRun.mockImplementation(async (id: string, outcome: { sessionId?: string }) => {
+      const s = schedulesStore.list.find((x) => x.id === id)!;
+      return { ...s, sessionIds: outcome.sessionId ? [...s.sessionIds, outcome.sessionId] : s.sessionIds };
+    });
+  });
+
+  afterEach(() => {
+    followUpsStore.list = [];
+    sessionStore.sessions = [];
+    settingsStore.current = { ...settingsStore.current, automationsPaused: false, maxAutomationThreads: 2 };
+    schedulesStore.stopForTests();
+  });
+
+  it('starts each waiting follow-up as its own run, with the follow-up as the task, up to its open-thread cap', async () => {
+    schedulesStore.list = [onFollowUps()];
+    followUpsStore.list = [followUp('a'), followUp('b', { priority: 'high' }), followUp('c')];
+    // The threads it starts are open, so they count against maxOpen.
+    startThreadFor.mockImplementation(async () => {
+      const id = `t${sessionStore.sessions.length + 1}`;
+      sessionStore.sessions = [...sessionStore.sessions, thread(id, 'running')];
+      return { id };
+    });
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor).toHaveBeenCalledTimes(2);
+    expect(startThreadFor.mock.calls[0][0]).toMatchObject({ followUpId: 'b', focus: false, agentId: 'gemini-cli' });
+    expect(startThreadFor.mock.calls[0][0].text).toContain('Fix b');
+    expect(startThreadFor.mock.calls[1][0]).toMatchObject({ followUpId: 'a' });
+    expect(schedulesStore.waiting).toEqual({ auto: '2 threads from it are still open' });
+  });
+
+  it("doesn't start one twice, or one a failed start was for", async () => {
+    schedulesStore.list = [onFollowUps()];
+    followUpsStore.list = [followUp('a')];
+    startThreadFor.mockResolvedValueOnce({ error: 'its project was removed' });
+    await schedulesStore.runFollowUps();
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('auto', { error: 'its project was removed' });
+  });
+
+  it('waits while the gate is closed, saying why, and starts once it opens', async () => {
+    schedulesStore.list = [onFollowUps()];
+    followUpsStore.list = [followUp('a')];
+    settingsStore.current = { ...settingsStore.current, automationsPaused: true };
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor).not.toHaveBeenCalled();
+    expect(schedulesStore.waiting).toEqual({ auto: 'automations are paused' });
+    // Not noted in the schedule each minute.
+    expect(mockGroveBench.recordSkillScheduleRun).not.toHaveBeenCalled();
+
+    settingsStore.current = { ...settingsStore.current, automationsPaused: false };
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+    expect(schedulesStore.waiting).toEqual({});
+  });
+
+  it('leaves paused automations, timed ones and follow-ups left before the trigger alone', async () => {
+    schedulesStore.list = [onFollowUps({ id: 'p', paused: true }), schedule({ id: 'timed' }), onFollowUps({ id: 'late', scheduledFrom: 500 })];
+    followUpsStore.list = [followUp('a')];
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor).not.toHaveBeenCalled();
+  });
+
+  it('runs the next follow-up on Run now, gate or not, and says so when none waits', async () => {
+    settingsStore.current = { ...settingsStore.current, automationsPaused: true };
+    const auto = onFollowUps();
+    schedulesStore.list = [auto];
+    expect(await schedulesStore.run(auto)).toBe(false);
+    expect(sessionStore.error).toBe('Automation "work-linear-issue" has no follow-up waiting to start.');
+
+    followUpsStore.list = [followUp('a')];
+    expect(await schedulesStore.run(auto)).toBe(true);
+    expect(startThreadFor.mock.calls[0][0]).toMatchObject({ followUpId: 'a', focus: true });
   });
 });
 

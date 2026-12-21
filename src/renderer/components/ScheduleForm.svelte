@@ -23,6 +23,7 @@
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type SkillScheduleInput } from '../../shared/skill-schedules.js';
   import { CONTROL_IDS, type ControlOption, type PermissionMode, type SkillInfo } from '../../shared/types.js';
+  import type { FollowUpPriority } from '../../shared/follow-ups.js';
 
   let { repoPath, initial = null, onclose }: {
     repoPath: string;
@@ -76,10 +77,12 @@
       return offered.length === 0 ? 'No skill to schedule' : 'Pick a skill above';
     }
     const { timing } = editing;
-    if (timing.kind === 'every' && !(Number.isInteger(timing.hours) && timing.hours >= 1 && timing.hours <= 24 * 7)) {
+    if (editing.trigger?.kind === 'followUp') {
+      // The timing isn't used.
+    } else if (timing.kind === 'every' && !(Number.isInteger(timing.hours) && timing.hours >= 1 && timing.hours <= 24 * 7)) {
       return 'Enter how many hours apart, from 1 to 168';
     }
-    if (timing.kind === 'daily' && parseTime(timing.time) === null) return 'Use a 24-hour time such as 09:00';
+    else if (timing.kind === 'daily' && parseTime(timing.time) === null) return 'Use a 24-hour time such as 09:00';
     if (!(Number.isInteger(editing.maxOpen) && editing.maxOpen >= 1 && editing.maxOpen <= MAX_OPEN_LIMIT)) {
       return `Allow from 1 to ${MAX_OPEN_LIMIT} open threads`;
     }
@@ -132,10 +135,25 @@
     editing.skill = '';
   }
 
-  function setTimingKind(kind: string) {
-    if (kind === 'every') editing.timing = { kind: 'every', hours: 4 };
-    else if (kind === 'daily') editing.timing = { kind: 'daily', time: '09:00', weekdaysOnly: true };
+  /** Every and Daily set the timing; Follow-up sets the trigger, keeping
+   *  the timing for if you switch back. */
+  const whenKind = $derived(editing.trigger?.kind === 'followUp' ? 'followUp' : editing.timing.kind);
+
+  function setWhenKind(kind: string) {
+    if (kind === 'followUp') {
+      editing.trigger = { kind: 'followUp', priority: 'normal' };
+      return;
+    }
+    delete editing.trigger;
+    if (kind === 'every' && editing.timing.kind !== 'every') editing.timing = { kind: 'every', hours: 4 };
+    else if (kind === 'daily' && editing.timing.kind !== 'daily') editing.timing = { kind: 'daily', time: '09:00', weekdaysOnly: true };
   }
+
+  const PRIORITIES: { value: FollowUpPriority; label: string }[] = [
+    { value: 'high', label: 'High priority' },
+    { value: 'normal', label: 'Normal or high' },
+    { value: 'low', label: 'Any priority' },
+  ];
 
   async function save() {
     if (saving) return;
@@ -238,11 +256,22 @@
   <div class="flex flex-col gap-2">
     <Label>When</Label>
     <div class="flex flex-wrap items-center gap-3">
-      <Segmented.Root value={editing.timing.kind} onValueChange={(v) => { if (v) setTimingKind(v); }} aria-label="When" class="h-9">
+      <Segmented.Root value={whenKind} onValueChange={(v) => { if (v) setWhenKind(v); }} aria-label="When" class="h-9">
         <Segmented.Item value="every">Every</Segmented.Item>
         <Segmented.Item value="daily">Daily</Segmented.Item>
+        <Segmented.Item value="followUp" title="Once for each follow-up left in this project from now on, with the follow-up as its task">Follow-up left</Segmented.Item>
       </Segmented.Root>
-      {#if editing.timing.kind === 'every'}
+      {#if editing.trigger?.kind === 'followUp'}
+        {@const trigger = editing.trigger}
+        <Select.Root type="single" value={trigger.priority} onValueChange={(v: string) => { if (v === 'high' || v === 'normal' || v === 'low') trigger.priority = v; }}>
+          <Select.Trigger class="w-40" aria-label="Which follow-ups">{PRIORITIES.find((p) => p.value === trigger.priority)?.label}</Select.Trigger>
+          <Select.Content>
+            {#each PRIORITIES as p (p.value)}
+              <Select.Item value={p.value} label={p.label} />
+            {/each}
+          </Select.Content>
+        </Select.Root>
+      {:else if editing.timing.kind === 'every'}
         <div class="flex items-center gap-1.5">
           <Input type="number" min="1" max="168" class="w-20" aria-label="Hours between runs" bind:value={editing.timing.hours} />
           <span class="text-xs text-muted-foreground">hours</span>
@@ -256,10 +285,15 @@
       {/if}
     </div>
     <div class="flex items-center gap-1.5">
-      <span class="text-xs text-muted-foreground">Skip a run while</span>
+      <span class="text-xs text-muted-foreground">{whenKind === 'followUp' ? 'Wait while' : 'Skip a run while'}</span>
       <Input type="number" min="1" max={MAX_OPEN_LIMIT} class="w-16" aria-label="Open threads before a run is skipped" bind:value={editing.maxOpen} />
       <span class="text-xs text-muted-foreground">of its threads are still open</span>
     </div>
+    {#if whenKind === 'followUp'}
+      <p class="text-caption text-muted-foreground">
+        Each follow-up left from now on starts one thread, with the follow-up as its task, as room allows: this limit, and Automatic work in Settings › Limits.
+      </p>
+    {/if}
   </div>
 
   {#if formError}
