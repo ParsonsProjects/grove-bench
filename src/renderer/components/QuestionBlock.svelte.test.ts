@@ -1,9 +1,11 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, screen } from '@testing-library/svelte';
+import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 
 import QuestionBlock from './QuestionBlock.svelte';
 import { settingsStore } from '../stores/settings.svelte.js';
+import { messageStore } from '../stores/messages.svelte.js';
+import { store } from '../stores/sessions.svelte.js';
 
 const questions = [
   {
@@ -45,5 +47,45 @@ describe('QuestionBlock timeout', () => {
     render(QuestionBlock, { ...props, resolved: true, timedOut: true });
     expect(screen.getByText('no answer after 30 minutes, so the question was closed')).toBeInTheDocument();
     expect(screen.queryByText(/^answered/)).toBeNull();
+  });
+});
+
+describe('QuestionBlock number keys', () => {
+  const one = [questions[0]];
+
+  afterEach(() => {
+    store.activeSessionId = null;
+    messageStore.messagesBySession = {};
+    vi.restoreAllMocks();
+  });
+
+  function openThread() {
+    store.activeSessionId = 's1';
+    messageStore.messagesBySession = {
+      s1: [{ kind: 'question', id: 'q', requestId: 'r1', toolUseId: 't', questions: one, resolved: false }] as never,
+    };
+  }
+
+  it('pick an option and send it, and show their numbers', async () => {
+    const answer = vi.spyOn(messageStore, 'resolveQuestion').mockImplementation(() => {});
+    openThread();
+    render(QuestionBlock, { ...props, questions: one, resolved: false });
+    expect(screen.getByRole('button', { name: /Postgres/ })).toHaveAttribute('aria-keyshortcuts', '2');
+    await fireEvent.keyDown(window, { key: '2' });
+    expect(answer).toHaveBeenCalledWith('s1', 'r1', 'Postgres', ['Postgres']);
+  });
+
+  it('take no number past the options, or on a prompt with more than one choice to make', async () => {
+    const answer = vi.spyOn(messageStore, 'resolveQuestion').mockImplementation(() => {});
+    openThread();
+    render(QuestionBlock, { ...props, questions: one, resolved: false });
+    await fireEvent.keyDown(window, { key: '3' });
+    expect(answer).not.toHaveBeenCalled();
+
+    cleanup();
+    render(QuestionBlock, { ...props, resolved: false });
+    await fireEvent.keyDown(window, { key: '1' });
+    expect(answer).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /SQLite/ })).not.toHaveAttribute('aria-keyshortcuts');
   });
 });

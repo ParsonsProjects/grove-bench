@@ -949,6 +949,25 @@ describe('sidebar views', () => {
     expect(file.get()).toMatchObject({ sidebarViews: { views: [mine], activeId: 'mine' }, openTabIds: ['keep'] });
   });
 
+  it('adds Error to a saved Needs me view still as it shipped, and leaves one you changed', () => {
+    const [, , , needsMe] = starterViews();
+    const asShipped = { ...needsMe, filters: [{ field: 'status', op: 'is', values: ['unread', 'needs-you'] }] };
+    useDisk({ schemaVersion: V, sidebarViews: { views: [asShipped, mine], activeId: 'needs-me' } });
+    expect(loadSidebarViews().views).toEqual([
+      { ...asShipped, filters: [{ field: 'status', op: 'is', values: ['unread', 'needs-you', 'error'] }] },
+      mine,
+    ]);
+    for (const filters of [
+      [{ field: 'status', op: 'is', values: ['needs-you'] }],
+      [{ field: 'status', op: 'not', values: ['needs-you', 'unread'] }],
+      [{ field: 'status', op: 'is', values: ['needs-you', 'unread'] }, { field: 'agent', op: 'is', values: ['gemini'] }],
+    ]) {
+      resetAppStateForTests();
+      useDisk({ schemaVersion: V, sidebarViews: { views: [{ ...needsMe, filters }], activeId: 'needs-me' } });
+      expect(loadSidebarViews().views[0].filters).toEqual(filters);
+    }
+  });
+
   it('ignores junk from the renderer, and a list with no usable view, keeping the saved one', () => {
     useDisk({ schemaVersion: V, sidebarViews: { views: [mine], activeId: 'mine' } });
     for (const junk of ['junk', null, [], {}, { views: [] }, { views: [{ name: 'no id' }], activeId: 'x' }]) {

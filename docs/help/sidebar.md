@@ -1,6 +1,6 @@
 # Sidebar & Projects
 
-The sidebar on the left lists your threads through a **view**: a saved way of filtering, grouping and ordering them. You start with five views. **Open** is the live working set: every thread that is running, working, waiting on you, or sleeping, across all projects. **Projects** lists each project (a folder, usually a git repository) with all of its threads, where closed threads can be reopened, deleted, or cleaned up. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you or with something new, and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
+The sidebar on the left lists your threads through a **view**: a saved way of filtering, grouping and ordering them. You start with five views. **Open** is the live working set: every thread that is running, working, waiting on you, or sleeping, across all projects. **Projects** lists each project (a folder, usually a git repository) with all of its threads, where closed threads can be reopened, deleted, or cleaned up. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you, with something new, or stopped with an error (see [Working through Needs me](#working-through-needs-me)), and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
 
 ## Views
 
@@ -14,6 +14,16 @@ The two buttons next to the name change the view:
 Each filter shows as a chip under the view's name; click one to change it, or its **✕** to take it off. A change to a view shows **Changed** under its name, with **Save** (keep it), **Save as new** (keep it as a new view, and put this one back as it was) and **Revert** (put it back). Changes you don't save last until Grove Bench restarts.
 
 The thread you have open is always listed, even when the view's filters leave it out: opening an unread thread in **Needs me** marks it read, but its row stays, and a thread you just started shows in any view. It stays listed after you close it, until you open another thread or pick another view.
+
+### Working through Needs me
+
+With the sidebar on **Needs me**, threads come to you one after another:
+
+- A thread you open from it shows the Thread tab in **Focus**, so you see what it is waiting for and not every tool call. If you picked a view for that thread since Grove Bench started, it keeps that one. **Detailed** and **Summary** are one click away, next to the tab's name
+- Answer its prompt (**Allow**, **Deny**, a question's option), with a click or a key (see [Answering from the keyboard](thread-tab.md#answering-from-the-keyboard)), and the next thread in the list opens. With nothing else in the list, you stay on the thread. A thread with a second prompt waiting stays open until you answer that one too. **Keep planning** on a plan, with nothing typed, also leaves you on the thread, so you can say what to change
+- `Ctrl+G`, or the tree logo in the title bar, opens the first thread in the list (the next one if that is the thread open). With nothing in it, you go back to **Pick a thread** as usual
+
+An answer can't be taken back once the agent has it, so the answered thread's row leaves the list as it starts working, and the one now open is highlighted. On any other view, answering leaves you on the thread and `Ctrl+G` goes to **Pick a thread**. Grove Bench adds **Error** to a saved **Needs me** view that still has the filter it first came with; one you changed stays as you left it.
 
 Under a heading, a branch gets a heading of its own only when two or more threads share it. Click any heading to fold it; Grove Bench remembers which headings are folded in each view. A project's heading keeps its buttons: the bin removes the project, the clock opens its scheduled skills, and **+** starts a thread in it. A group's heading has **+** to start a thread in the group, the two-box button to ungroup, and its menu on right-click.
 

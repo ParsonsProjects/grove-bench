@@ -22,7 +22,7 @@
 |----------|--------|
 | `Ctrl+F` | Search in Thread tab |
 | `Ctrl+R` | Open thread finder (quick-switch between threads) |
-| `Ctrl+G` | Back to **Pick a thread** (or the [grove map](settings.md#the-grove-general)), with no thread open. Clicking the tree logo at the left of the title bar does the same |
+| `Ctrl+G` | Back to **Pick a thread** (or the [grove map](settings.md#the-grove-general)), with no thread open. With the sidebar on **Needs me**, opens its first thread instead (see [Working through Needs me](sidebar.md#working-through-needs-me)). Clicking the tree logo at the left of the title bar does the same |
 | `Ctrl+N` | New thread draft (in the open thread's project) |
 | `Ctrl+Shift+T` | Reopen the last thread you closed |
 | `Ctrl+B` | Open or close bookmarks |
@@ -30,6 +30,17 @@
 | `Ctrl+L` | Go to the address bar (Preview tab) |
 
 Inside a Preview page, browser keys work as usual (`F5`, `F12`, `Alt+Left`). See [Preview tab](preview-tab.md#keys-inside-the-page).
+
+## Prompts
+
+These answer the open thread's first unanswered prompt, while the Thread tab shows and the cursor isn't in a text box, the message box or the terminal. The buttons show their key while it works. See [Answering from the keyboard](thread-tab.md#answering-from-the-keyboard).
+
+| Shortcut | Action |
+|----------|--------|
+| `A` | Allow a permission, or approve a plan |
+| `S` | The third button: **Allow all commands**, **Always allow** and the like |
+| `D` | Deny a permission, or keep planning |
+| `1` to `9` | Pick that option of a question and send it (a single question with one option to pick) |
 
 ## Agent Controls
 

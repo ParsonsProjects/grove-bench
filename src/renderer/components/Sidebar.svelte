@@ -74,6 +74,7 @@
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { splitSkillLine } from '../../shared/skill-line.js';
   import { deriveSessionName } from '../../shared/session-name.js';
+  import { onNeedsMe, openFromNeedsMe } from '../lib/needs-me.js';
   import { onMount, untrack } from 'svelte';
   import { errorMessage } from '../../shared/error-message.js';
 
@@ -595,6 +596,11 @@
   function toggleSession(id: string, clicks: number) {
     if (store.activeSessionId === id) {
       if (clicks < 2) store.activeSessionId = null;
+      return;
+    }
+    // Needs me opens a thread on what it is waiting for (docs/inbox-plan.md).
+    if (onNeedsMe()) {
+      openFromNeedsMe(id);
       return;
     }
     store.activeSessionId = id;

@@ -1,6 +1,9 @@
 <script lang="ts">
   import { messageStore, type QuestionItem } from '../stores/messages.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Kbd } from '$lib/components/ui/kbd/index.js';
+  import { promptKey, promptKeysLive } from '../lib/prompt-keys.js';
+  import { openNextAfterAnswer, orderBeforeAnswer } from '../lib/needs-me.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import { settingsStore } from '../stores/settings.svelte.js';
   import AgentSprite from './AgentSprite.svelte';
@@ -84,7 +87,28 @@
         }
       }
     }
+    const before = orderBeforeAnswer();
     messageStore.resolveQuestion(sessionId, requestId, text, labels.length > 0 ? labels : undefined);
+    // On the Needs me view, on to the next thread (docs/inbox-plan.md).
+    openNextAfterAnswer(sessionId, requestId, before);
+  }
+
+  /** 1 to 9 pick an option and send it, on a prompt with one choice to make
+   *  (one question, one option to pick), while it is the open thread's first
+   *  prompt. The options show their number meanwhile. */
+  let numberKeys = $derived(
+    !resolved && questions.length === 1 && !questions[0].multiSelect && questions[0].options.length > 0
+      && promptKeysLive(sessionId, requestId),
+  );
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (!numberKeys) return;
+    const key = promptKey(e);
+    const n = key && /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
+    if (n < 0 || n >= questions[0].options.length) return;
+    e.preventDefault();
+    selections = { 0: new Set([n]) };
+    submit();
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -94,6 +118,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="py-1 my-1 border-l-4 {resolved ? 'border-border' : 'border-status-attention'} pl-3">
   {#each questions as q, qIdx (qIdx)}
@@ -125,11 +151,13 @@
               <!-- Unresolved: clickable options -->
               <button
                 onclick={() => toggleOption(qIdx, optIdx, q.multiSelect)}
+                aria-keyshortcuts={numberKeys && optIdx < 9 ? String(optIdx + 1) : undefined}
                 class="text-left text-xs px-3 py-1.5 border transition-colors cursor-pointer
                   {isSelected(qIdx, optIdx)
                     ? 'border-primary bg-primary/10 text-foreground'
                     : 'border-border text-muted-foreground hover:border-muted-foreground hover:text-foreground'}"
               >
+                {#if numberKeys && optIdx < 9}<Kbd variant="key" class="mr-1.5" aria-hidden="true">{optIdx + 1}</Kbd>{/if}
                 <span class="font-medium">{opt.label}</span>
                 {#if opt.description}
                   <span class="ml-1 text-muted-foreground">— {opt.description}</span>

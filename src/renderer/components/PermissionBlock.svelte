@@ -2,6 +2,9 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Confirm } from '$lib/components/ui/confirm/index.js';
+  import { Kbd } from '$lib/components/ui/kbd/index.js';
+  import { promptKey, promptKeysLive } from '../lib/prompt-keys.js';
+  import { openNextAfterAnswer, orderBeforeAnswer } from '../lib/needs-me.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import DiffView from './DiffView.svelte';
   import { fullEditDiff, quickEditDiff } from '../lib/edit-diff.js';
@@ -86,31 +89,27 @@
   /** "Approve and start fresh…" clears the conversation, so it asks first. */
   let confirmFresh = $state(false);
 
-  async function approve() {
+  /** Answer the prompt. Then, on the Needs me view, the next thread opens
+   *  (docs/inbox-plan.md), unless `next` is false. */
+  async function decide(kind: 'allow' | 'allowAlways' | 'deny', message?: string, next = true) {
     if (submitting) return;
     submitting = true;
-    pendingDecision = 'allow';
+    pendingDecision = kind === 'deny' ? 'deny' : 'allow';
+    const before = next ? orderBeforeAnswer() : [];
     try {
-      await messageStore.resolvePermission(sessionId, requestId, 'allow');
+      const answered = kind === 'deny'
+        ? await messageStore.resolvePermission(sessionId, requestId, kind, { message })
+        : await messageStore.resolvePermission(sessionId, requestId, kind);
+      if (answered && next) openNextAfterAnswer(sessionId, requestId, before);
     } catch (e) {
-      console.error('[PermissionBlock] approve failed:', e);
+      console.error(`[PermissionBlock] ${kind} failed:`, e);
       submitting = false;
       pendingDecision = null;
     }
   }
 
-  async function approveAlways() {
-    if (submitting) return;
-    submitting = true;
-    pendingDecision = 'allow';
-    try {
-      await messageStore.resolvePermission(sessionId, requestId, 'allowAlways');
-    } catch (e) {
-      console.error('[PermissionBlock] approveAlways failed:', e);
-      submitting = false;
-      pendingDecision = null;
-    }
-  }
+  const approve = () => decide('allow');
+  const approveAlways = () => decide('allowAlways');
 
   /** Clear the conversation and re-send the plan as a fresh prompt */
   async function clearAndExecute() {
@@ -128,18 +127,9 @@
     }
   }
 
-  async function deny(message?: string) {
-    if (submitting) return;
-    submitting = true;
-    pendingDecision = 'deny';
-    try {
-      await messageStore.resolvePermission(sessionId, requestId, 'deny', { message });
-    } catch (e) {
-      console.error('[PermissionBlock] deny failed:', e);
-      submitting = false;
-      pendingDecision = null;
-    }
-  }
+  /** Keep planning with nothing said stays on the thread: the agent waits
+   *  to be told what to change. */
+  const deny = (message?: string) => decide('deny', message, !isExitPlanMode || !!message);
 
   async function sendReply() {
     const text = replyText.trim();
@@ -215,12 +205,33 @@
     isResolved ? (effectiveDecision === 'allow' ? 'allowed' : 'denied') : 'permission'
   );
 
+  /** A, S and D answer while this is the open thread's first prompt (A and
+   *  D on a plan). Its buttons show the keys meanwhile. */
+  let keysLive = $derived(!isResolved && !submitting && !confirmFresh && promptKeysLive(sessionId, requestId));
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (!keysLive) return;
+    const key = promptKey(e);
+    if (key === 'a') {
+      e.preventDefault();
+      void approve();
+    } else if (key === 's' && !isExitPlanMode) {
+      e.preventDefault();
+      void approveAlways();
+    } else if (key === 'd') {
+      e.preventDefault();
+      void deny();
+    }
+  }
+
   let labelColor = $derived(
     isResolved
       ? (effectiveDecision === 'allow' ? 'text-green-400' : 'text-destructive')
       : 'text-status-attention'
   );
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="py-1 my-1 border-l-4 {borderColor} pl-3">
   <div class="flex items-center gap-2 text-xs">
@@ -347,16 +358,16 @@
           />
         {:else}
           <!-- Approving always switches to Edit mode (messageStore.resolvePermission). -->
-          <Button variant="outline-success" size="sm" onclick={approve} disabled={submitting} title="Approve the plan. The thread switches to Edit mode so the plan's file edits don't each ask; commands still ask.">
-            Approve
+          <Button variant="outline-success" size="sm" onclick={approve} disabled={submitting} aria-keyshortcuts={keysLive ? 'A' : undefined} title="Approve the plan. The thread switches to Edit mode so the plan's file edits don't each ask; commands still ask.">
+            Approve{#if keysLive}<Kbd keys="A" aria-hidden="true" />{/if}
           </Button>
           {#if planText}
             <Button variant="subtle" size="sm" onclick={() => confirmFresh = true} disabled={submitting} title="Clear this thread's messages and send the plan as a new first message, so the agent starts with a clean context. Asks first.">
               Approve and start fresh…
             </Button>
           {/if}
-          <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting} title="Don't start yet. Type below to say what to change in the plan.">
-            Keep planning
+          <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting} aria-keyshortcuts={keysLive ? 'D' : undefined} title="Don't start yet. Type below to say what to change in the plan.">
+            Keep planning{#if keysLive}<Kbd keys="D" aria-hidden="true" />{/if}
           </Button>
         {/if}
       </div>
@@ -381,14 +392,14 @@
       </div>
     {:else}
       <div class="flex gap-2 mt-2">
-        <Button variant="outline-success" size="sm" onclick={approve} disabled={submitting}>
-          Allow
+        <Button variant="outline-success" size="sm" onclick={approve} disabled={submitting} aria-keyshortcuts={keysLive ? 'A' : undefined}>
+          Allow{#if keysLive}<Kbd keys="A" aria-hidden="true" />{/if}
         </Button>
-        <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title}>
-          {alwaysAllow.label}
+        <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title} aria-keyshortcuts={keysLive ? 'S' : undefined}>
+          {alwaysAllow.label}{#if keysLive}<Kbd keys="S" aria-hidden="true" />{/if}
         </Button>
-        <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting}>
-          Deny
+        <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting} aria-keyshortcuts={keysLive ? 'D' : undefined}>
+          Deny{#if keysLive}<Kbd keys="D" aria-hidden="true" />{/if}
         </Button>
       </div>
     {/if}

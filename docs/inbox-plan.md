@@ -1,6 +1,6 @@
 # Needs me and Automations: Plan
 
-> **Status: phase 1 in progress.** Grove should feel less like clicking around: threads that need you come to you one after another, and work can start from triggers without using up the Claude subscription. Most of the pieces already exist (the sidebar's views, the Thread tab's Focus view, follow-ups, scheduled skills, PR auto mode, plan usage). This plan joins them up. Prototype: `docs/prototypes/inbox/` (Needs me). Earlier rounds, kept for the record: `docs/prototypes/inbox-board/`, `docs/prototypes/automations/`, `docs/prototypes/board-automations/`.
+> **Status: phase 1 built; phases 2 to 4 not started.** Grove should feel less like clicking around: threads that need you come to you one after another, and work can start from triggers without using up the Claude subscription. Most of the pieces already exist (the sidebar's views, the Thread tab's Focus view, follow-ups, scheduled skills, PR auto mode, plan usage). This plan joins them up. Prototype: `docs/prototypes/inbox/` (Needs me). Earlier rounds, kept for the record: `docs/prototypes/inbox-board/`, `docs/prototypes/automations/`, `docs/prototypes/board-automations/`.
 
 Assumed use, from the person asking: a Claude subscription (not an API key), always supervised, or at least with the laptop on.
 
@@ -88,7 +88,7 @@ What a trigger finds becomes a follow-up first, with a key so the same issue nev
 
 ## Phases
 
-1. **Needs me flow.** Error in Needs me (with the upgrade of a saved starter), Focus when opened from Needs me, keys on prompts, next thread after answering, Ctrl+G on Needs me. Help pages. *In progress.*
+1. **Needs me flow.** Error in Needs me (with the upgrade of a saved starter), Focus when opened from Needs me, keys on prompts, next thread after answering, Ctrl+G on Needs me. Help pages. *Built*: `lib/needs-me.ts`, `lib/prompt-keys.ts`, `upgradeStarterViews` in `shared/sidebar-views.ts`. Opening from Needs me also switches to the Thread tab, and **Keep planning** with nothing typed stays on the thread, so you can say what to change.
 2. **The gate.** `automation-gate.ts` with tests; scheduled skills and PR auto mode ask it; settings in Limits (thresholds per window, the cap); the status bar item and its popover with Pause.
 3. **Automations.** Triggers on scheduled skills (follow-ups, GitHub label), follow-ups as the queue, Waiting to start in Needs me, the chip on a thread, Settings › Automations and Automate… on a skill.
 4. **More triggers**, once 3 shows they pay off: CI failed and review comments as automations rather than per-thread auto mode.
