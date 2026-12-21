@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-  boardStage, boardLanes, boardFollowUps, matchesBoardQuery, prSummary, prNeedsYou, sortBoardThreads, BOARD_STAGES, type LaneSource,
+  boardStage, boardLanes, boardFollowUps, followUpMatchesView, matchesBoardQuery, prSummary, prNeedsYou, sortBoardThreads,
+  viewShowsFollowUps, BOARD_STAGES, type LaneSource,
 } from './board.js';
+import type { ThreadFacts } from './thread-views.js';
+import type { BoardView } from '../../shared/board-views.js';
 import type { FollowUp } from '../../shared/follow-ups.js';
 import { AGENT_SPRITES, type AgentSpriteState } from './agent-sprite.js';
 
@@ -41,23 +44,32 @@ describe('boardStage', () => {
 });
 
 describe('boardLanes', () => {
-  const cards = [
-    { id: 'a', repoPath: '/web' },
-    { id: 'b', repoPath: '/api' },
-    { id: 'c', repoPath: '/web' },
-    { id: 'd', repoPath: '/api' },
+  const now = new Date(2026, 5, 10, 12).getTime();
+  const fact = (id: string, repoPath: string, more: Partial<ThreadFacts> = {}): ThreadFacts => ({
+    id, name: id, branch: `b-${id}`, repoPath, linkedRepos: [], status: 'idle', groupId: null,
+    lastActiveAt: now, createdAt: now, agent: 'claude', pr: null, todo: false, kind: 'worktree', ...more,
+  });
+  const facts = [
+    fact('a', '/web', { groupId: 'g2' }),
+    fact('b', '/api', { agent: 'gemini' }),
+    fact('c', '/web', { linkedRepos: ['/api'] }),
+    fact('d', '/api', { groupId: 'g2' }),
   ];
+  const thread = (f: ThreadFacts) => ({ id: f.id, kind: 'thread' as const, repoPath: f.repoPath });
+  const cards = facts.map(thread);
+  const followUp = { id: 'follow-up:1', kind: 'follow-up' as const, repoPath: '/infra' };
   const src: LaneSource = {
-    repos: ['/api', '/web', '/infra'],
-    repoName: (p) => p.slice(1),
-    groups: [
-      { id: 'g2', name: 'Billing', sessionIds: ['d', 'a'] },
-      { id: 'g1', name: 'Empty here', sessionIds: ['zzz'] },
-    ],
+    facts: new Map(facts.map((f) => [f.id, f])),
+    ctx: {
+      now,
+      projects: [{ value: '/api', label: 'api' }, { value: '/web', label: 'web' }, { value: '/infra', label: 'infra' }],
+      groups: [{ value: 'g1', label: 'Empty here' }, { value: 'g2', label: 'Billing' }],
+      agents: [{ value: 'claude', label: 'Claude Code' }, { value: 'gemini', label: 'Gemini CLI' }],
+    },
   };
 
   it('keeps every card in one unnamed lane with lanes off', () => {
-    expect(boardLanes(cards, 'none', src)).toEqual([{ key: 'all', label: null, repoPaths: [], cards }]);
+    expect(boardLanes(cards, null, src)).toEqual([{ key: 'all', label: null, repoPaths: [], quiet: false, cards }]);
   });
 
   it('makes a lane per project in the sidebar order, leaving out projects with no card', () => {
@@ -67,22 +79,54 @@ describe('boardLanes', () => {
     expect(lanes[1].repoPaths).toEqual(['/web']);
   });
 
-  it('puts a project the sidebar does not list after the rest', () => {
-    const lanes = boardLanes([...cards, { id: 'e', repoPath: '/new' }], 'project', src);
-    expect(lanes.map((l) => l.key)).toEqual(['/api', '/web', '/new']);
+  it('puts a follow-up in its project\'s lane, and a project the sidebar does not list after the rest', () => {
+    const lanes = boardLanes([...cards, followUp, { id: 'follow-up:2', kind: 'follow-up', repoPath: '/new' }], 'project', src);
+    expect(lanes.map((l) => l.key)).toEqual(['/api', '/web', '/infra', '/new']);
+    expect(lanes[3].label).toBe('/new');
   });
 
-  it('makes a lane per group, in the cards\' order, and ends with the threads in no group', () => {
-    const lanes = boardLanes(cards, 'group', src);
-    expect(lanes.map((l) => l.label)).toEqual(['Billing', 'Not in a group']);
+  it('makes a lane per group in the groups\' order, then No group, with follow-ups there', () => {
+    const lanes = boardLanes([...cards, followUp], 'group', src);
+    expect(lanes.map((l) => l.label)).toEqual(['Billing', 'No group']);
     expect(lanes[0].cards.map((c) => c.id)).toEqual(['a', 'd']);
     expect(lanes[0].repoPaths).toEqual(['/web', '/api']);
-    expect(lanes[1].cards.map((c) => c.id)).toEqual(['b', 'c']);
+    expect(lanes[1].cards.map((c) => c.id)).toEqual(['b', 'c', 'follow-up:1']);
+    expect(lanes[1]).toMatchObject({ quiet: true, repoPaths: [] });
   });
 
-  it('leaves out "Not in a group" when every card is in one', () => {
-    const lanes = boardLanes(cards.filter((c) => c.id === 'a'), 'group', src);
-    expect(lanes.map((l) => l.key)).toEqual(['g2']);
+  it('goes by any other field, with follow-ups in their own lane at the end', () => {
+    const lanes = boardLanes([followUp, ...cards], 'agent', src);
+    expect(lanes.map((l) => [l.label, l.cards.map((c) => c.id)])).toEqual([
+      ['Claude Code', ['a', 'c', 'd']],
+      ['Gemini CLI', ['b']],
+      ['Follow-ups', ['follow-up:1']],
+    ]);
+    expect(lanes[2].quiet).toBe(true);
+  });
+
+  it('puts a thread that works in two projects in both their lanes', () => {
+    const lanes = boardLanes(cards, 'worksIn', src);
+    expect(lanes.map((l) => [l.key, l.cards.map((c) => c.id)])).toEqual([['/api', ['b', 'c', 'd']], ['/web', ['a', 'c']]]);
+  });
+});
+
+describe('Board views and follow-ups', () => {
+  const view = (filters: BoardView['filters'], match: BoardView['match'] = 'all') => ({ filters, match });
+
+  it('shows follow-ups with no filters, or only Project ones, or rules with no values yet', () => {
+    expect(viewShowsFollowUps(view([]))).toBe(true);
+    expect(viewShowsFollowUps(view([{ field: 'project', op: 'is', values: ['/api'] }, { field: 'agent', op: 'is', values: [] }]))).toBe(true);
+    expect(viewShowsFollowUps(view([{ field: 'agent', op: 'is', values: ['gemini'] }]))).toBe(false);
+  });
+
+  it('applies Project rules to a follow-up\'s project, all or any', () => {
+    const is = { field: 'project' as const, op: 'is' as const, values: ['/api', '/web'] };
+    const not = { field: 'project' as const, op: 'not' as const, values: ['/web'] };
+    expect(followUpMatchesView(view([is]), '/api')).toBe(true);
+    expect(followUpMatchesView(view([is]), '/infra')).toBe(false);
+    expect(followUpMatchesView(view([is, not]), '/web')).toBe(false);
+    expect(followUpMatchesView(view([is, not], 'any'), '/web')).toBe(true);
+    expect(followUpMatchesView(view([]), '/anything')).toBe(true);
   });
 });
 

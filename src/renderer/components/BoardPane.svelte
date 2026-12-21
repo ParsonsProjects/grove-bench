@@ -1,6 +1,5 @@
 <script lang="ts">
   import { PanelHeader } from '$lib/components/ui/panel-header/index.js';
-  import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -11,8 +10,11 @@
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
-  import { groupStore } from '../stores/groups.svelte.js';
-  import { boardStore } from '../stores/board.svelte.js';
+  import { boardStore, boardViewsStore } from '../stores/board.svelte.js';
+  import { threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
+  import { matchesView } from '../lib/thread-views.js';
+  import { lazyComponent } from '../lib/lazy-component.js';
+  import ViewBar from './ViewBar.svelte';
   import { followUpsStore } from '../stores/followUps.svelte.js';
   import { draftStore } from '../stores/draft.svelte.js';
   import { sessionSpriteState } from '../lib/session-sprite-state.js';
@@ -24,19 +26,14 @@
     BOARD_COLUMNS,
     BOARD_COLUMN_LABELS,
     BOARD_COLUMN_HINTS,
-    BOARD_LANES,
-    BOARD_LANE_LABELS,
-    BOARD_SORTS,
-    BOARD_SORT_LABELS,
-    BOARD_SORT_HINTS,
     boardStage,
     boardFollowUps,
     boardLanes,
-    isBoardLanes,
-    isBoardSort,
+    followUpMatchesView,
     matchesBoardQuery,
     prNeedsYou,
     sortBoardThreads,
+    viewShowsFollowUps,
     type BoardColumn,
   } from '../lib/board.js';
   import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
@@ -44,12 +41,14 @@
 
   /**
    * The board (alpha): work for later as follow-ups, then every open thread
-   * as a card, in a column by stage. Lanes split it into a row per project
-   * or per group. A thread's card opens it; a follow-up's Start thread opens
-   * the new thread with it as the first message. Either closes the board.
-   * Shown in the main pane in place of a thread (App.svelte), from the
-   * sidebar's List / Board switch. Thread cards in each column follow the
-   * Sort choice; follow-ups go highest priority first.
+   * as a card, in a column by stage. The Board view in use (its own saved
+   * views, picked in the header) says which open threads it shows, what
+   * lanes split it into rows by (a project, a group, an agent...) and the
+   * order of the thread cards; follow-ups go highest priority first. A
+   * thread's card opens it; a follow-up's Start thread opens the new thread
+   * with it as the first message. Either closes the board. Shown in the main
+   * pane in place of a thread (App.svelte), from the sidebar's List / Board
+   * switch.
    */
 
   /** What a column says when it has no card (with lanes off). */
@@ -100,7 +99,23 @@
   };
   type Item = ThreadItem | FollowUpItem;
 
-  const threads = $derived(sortBoardThreads(store.openConversations.flatMap((session): ThreadItem[] => {
+  const loadDisplay = lazyComponent(() => import('./BoardViewDisplay.svelte'));
+
+  const view = $derived(boardViewsStore.active);
+
+  // Date lanes and filters move on as the day does.
+  let now = $state(Date.now());
+  $effect(() => {
+    const timer = setInterval(() => { now = Date.now(); }, 60_000);
+    return () => clearInterval(timer);
+  });
+  const viewCtx = $derived(viewContext(now));
+  /** What the views know of each open thread: the Board shows no other. */
+  const facts = $derived(store.openConversations.map(threadFacts));
+  const factsById = $derived(new Map(facts.map((f) => [f.id, f])));
+
+  /** Every open thread with a stage, before the view's filters. */
+  const allThreads = $derived(sortBoardThreads(store.openConversations.flatMap((session): ThreadItem[] => {
     const pr = prStore.getPr(session.id);
     const state = sessionSpriteState(session);
     const stage = boardStage(state, pr);
@@ -121,11 +136,21 @@
       prNeedsYou: prNeedsYou(pr),
       lastActiveAt: session.lastActiveAt ?? session.createdAt ?? 0,
     }];
-  }), boardStore.sort));
+  }), view.sort));
+
+  /** The ones the view shows. */
+  const threads = $derived(allThreads.filter((t) => {
+    const f = factsById.get(t.id);
+    return !!f && matchesView(view, f, viewCtx);
+  }));
+
+  /** Follow-ups only have a project, so a view filtering on anything else
+   *  hides them all (the column says so). */
+  const followUpsHidden = $derived(!viewShowsFollowUps(view));
 
   const openThreadIds = $derived(new Set(store.openConversations.map((s) => s.id)));
 
-  const followUps = $derived(boardFollowUps(followUpsStore.list, store.repos, (id) => openThreadIds.has(id)).map(
+  const allFollowUps = $derived(boardFollowUps(followUpsStore.list, store.repos, (id) => openThreadIds.has(id)).map(
     ({ followUp, startedBefore }): FollowUpItem => ({
       kind: 'follow-up',
       id: `follow-up:${followUp.id}`,
@@ -137,6 +162,8 @@
     }),
   ));
 
+  const followUps = $derived(followUpsHidden ? [] : allFollowUps.filter((f) => followUpMatchesView(view, f.repoPath)));
+
   // With no filter, no card's line is worked out here: only the cards do that.
   const shown = $derived.by((): Item[] => {
     const all = [...followUps, ...threads];
@@ -147,25 +174,26 @@
       : [item.followUp.title, item.followUp.details, item.projectName]));
   });
 
-  const lanes = $derived(boardLanes(shown, boardStore.lanes, {
-    repos: store.repos,
-    repoName: (path) => store.repoDisplayName(path),
-    groups: groupStore.groups,
-  }));
+  const lanes = $derived(boardLanes(shown, view.lanes, { facts: factsById, ctx: viewCtx }));
 
   const counts = $derived(Object.fromEntries(BOARD_COLUMNS.map((c) => [c, shown.filter((i) => i.column === c).length])) as Record<BoardColumn, number>);
 
   const repoColor = (path: string) => getRepoColor(store.repos, path, settingsStore.current.repoColors);
-  const showProject = $derived(boardStore.lanes !== 'project' && store.repos.length > 1);
+  const showProject = $derived(view.lanes !== 'project' && store.repos.length > 1);
   /** Nothing to draw: no open thread, and no follow-up once they are read
-   *  (until then the column says it is loading, or that it couldn't read them). */
-  const empty = $derived(threads.length === 0 && followUps.length === 0 && followUpsStore.ready);
+   *  (until then the column says it is loading, or that it couldn't read them).
+   *  Before the view's filters: a view that hides everything still shows the
+   *  board, so it can be changed. */
+  const empty = $derived(allThreads.length === 0 && allFollowUps.length === 0 && followUpsStore.ready);
+  /** The view's filters hide something. */
+  const filtered = $derived(threads.length < allThreads.length || followUps.length < allFollowUps.length);
   /** A follow-up belongs to a project, so there has to be one to add it to. */
   const canAddFollowUp = $derived(store.repos.length > 0);
 
   /** What the Follow-ups column says with no card in it. */
   const followUpsEmpty = $derived(
-    followUpsStore.ready ? EMPTY['follow-ups']
+    followUpsHidden ? 'Hidden by this view: follow-ups only have a project, and it filters on more than that.'
+    : followUpsStore.ready ? EMPTY['follow-ups']
       : followUpsStore.loadFailed ? "Couldn't read your follow-ups."
         : 'Loading follow-ups…',
   );
@@ -199,40 +227,18 @@
 </script>
 
 <div class="flex flex-col h-full min-h-0 bg-background" data-board>
-  <!-- wrap: Lanes, Sort and the filter go to a row of their own when the
-       pane is too narrow for them beside the title. -->
+  <!-- wrap: the text filter goes to a row of its own when the pane is too
+       narrow for it beside the title. -->
   <PanelHeader wrap>
     <!-- Not PanelHeader's title, which gives way first: the count does here. -->
     <span class="shrink-0 font-medium text-foreground">Board</span>
     <AlphaBadge />
-    <span class="text-caption text-muted-foreground truncate">
-      {threads.length} open {threads.length === 1 ? 'thread' : 'threads'}, {followUps.length} {followUps.length === 1 ? 'follow-up' : 'follow-ups'}
+    <span class="text-caption text-muted-foreground truncate" data-board-count>
+      {#if threads.length < allThreads.length}{threads.length} of {allThreads.length}{:else}{threads.length}{/if}
+      open {allThreads.length === 1 ? 'thread' : 'threads'},
+      {#if followUpsHidden}follow-ups hidden{:else}{followUps.length} {followUps.length === 1 ? 'follow-up' : 'follow-ups'}{/if}
     </span>
     {#snippet actions()}
-      <span class="flex items-center gap-1.5">
-        <span id="board-lanes-label" class="text-caption text-muted-foreground">Lanes</span>
-        <Segmented.Root
-          value={boardStore.lanes}
-          onValueChange={(v) => { if (isBoardLanes(v)) boardStore.setLanes(v); }}
-          aria-labelledby="board-lanes-label"
-        >
-          {#each BOARD_LANES as lane (lane)}
-            <Segmented.Item value={lane}>{BOARD_LANE_LABELS[lane]}</Segmented.Item>
-          {/each}
-        </Segmented.Root>
-      </span>
-      <span class="flex items-center gap-1.5">
-        <span id="board-sort-label" class="text-caption text-muted-foreground">Sort</span>
-        <Segmented.Root
-          value={boardStore.sort}
-          onValueChange={(v) => { if (isBoardSort(v)) boardStore.setSort(v); }}
-          aria-labelledby="board-sort-label"
-        >
-          {#each BOARD_SORTS as sort (sort)}
-            <Segmented.Item value={sort} title={BOARD_SORT_HINTS[sort]}>{BOARD_SORT_LABELS[sort]}</Segmented.Item>
-          {/each}
-        </Segmented.Root>
-      </span>
       <input
         type="search"
         bind:value={boardStore.query}
@@ -243,6 +249,20 @@
       />
     {/snippet}
   </PanelHeader>
+  <!-- The Board view in use, its filters and changes: part of the header. -->
+  <div class="px-3 py-1.5 border-b border-border" data-board-views>
+    <ViewBar
+      store={boardViewsStore}
+      {facts}
+      ctx={viewCtx}
+      {loadDisplay}
+      displayTitle="Display: lanes and card order"
+      displayWidth="w-80"
+      hiddenValues={{ status: ['closed'] }}
+      everything="This view shows every open thread. Add a filter to narrow it."
+      layout="inline"
+    />
+  </div>
 
   {#if empty}
     <div class="flex-1 flex flex-col items-center justify-center gap-2 p-6 text-center">
@@ -276,10 +296,12 @@
       {/if}
       {#if shown.length === 0 && boardStore.query.trim()}
         <p class="pt-3 text-xs text-muted-foreground" role="status">No cards match "{boardStore.query.trim()}".</p>
+      {:else if threads.length === 0 && allThreads.length > 0}
+        <p class="pt-3 text-xs text-muted-foreground" role="status">No open thread matches this view's filters.</p>
       {/if}
       <div
         class="grid grid-cols-[repeat(5,minmax(13rem,1fr))] gap-1.5 min-w-[67rem]
-          {boardStore.lanes === 'none' ? 'grid-rows-[auto_1fr] min-h-full' : ''}"
+          {view.lanes === null ? 'grid-rows-[auto_1fr] min-h-full' : ''}"
       >
         <!-- Column headings, kept in view while the lanes scroll. -->
         {#each BOARD_COLUMNS as column (column)}
@@ -302,7 +324,11 @@
                 ><PlusIcon /></Button>
               {/if}
             </span>
-            <span class="text-caption text-muted-foreground truncate">{BOARD_COLUMN_HINTS[column]}</span>
+            {#if column === 'follow-ups' && followUpsHidden}
+              <span class="text-caption text-status-attention truncate" title={followUpsEmpty} data-follow-ups-hidden>Hidden by this view's filters</span>
+            {:else}
+              <span class="text-caption text-muted-foreground truncate">{BOARD_COLUMN_HINTS[column]}</span>
+            {/if}
           </div>
         {/each}
 
@@ -313,7 +339,7 @@
                 {@const color = repoColor(path)}
                 {#if color}<span class="w-2 h-2 shrink-0" style="background-color: {color}" aria-hidden="true"></span>{/if}
               {/each}
-              <h3 class="text-xs font-medium truncate {lane.key === 'no-group' ? 'text-muted-foreground' : 'text-foreground'}">{lane.label}</h3>
+              <h3 class="text-xs font-medium truncate {lane.quiet ? 'text-muted-foreground' : 'text-foreground'}">{lane.label}</h3>
               <span class="text-caption text-muted-foreground shrink-0">{lane.cards.length} {lane.cards.length === 1 ? 'card' : 'cards'}</span>
               <span class="flex-1 h-px bg-border" aria-hidden="true"></span>
             </div>
@@ -358,7 +384,7 @@
                   />
                 {/if}
               {:else}
-                {#if boardStore.lanes === 'none' && !boardStore.query.trim()}
+                {#if view.lanes === null && !boardStore.query.trim() && (column === 'follow-ups' || !filtered)}
                   <p class="px-1 py-2 text-caption text-muted-foreground">{column === 'follow-ups' ? followUpsEmpty : EMPTY[column]}</p>
                 {/if}
               {/each}

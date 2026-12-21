@@ -39,7 +39,7 @@ const m = vi.hoisted(() => {
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects'),
     appState: fns(
       'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
-      'loadOpenTabs', 'saveOpenTabs', 'loadCollapsedRepos', 'saveCollapsedRepos', 'loadSessionSort', 'saveSessionSort',
+      'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
       'loadSidebarWidth', 'saveSidebarWidth', 'loadCollapsedPanels', 'saveUnreadSessionIds',
       'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache',
     ),
@@ -2257,12 +2257,10 @@ describe('renderer input checks', () => {
 
   it('app state: each getter reads only its own field', () => {
     m.appState.loadOpenTabs.mockReturnValue(['t']);
-    m.appState.loadCollapsedRepos.mockReturnValue({ '/r': true });
     m.appState.loadSessionSort.mockReturnValue({ key: 'age', dir: 'desc' });
     m.appState.loadSidebarWidth.mockReturnValue(240);
     m.appState.loadCollapsedPanels.mockReturnValue({ sidebar: true });
     expect(invoke(IPC.APP_STATE_GET_OPEN_TABS)).toEqual(['t']);
-    expect(invoke(IPC.APP_STATE_GET_COLLAPSED_REPOS)).toEqual({ '/r': true });
     expect(invoke(IPC.APP_STATE_GET_SESSION_SORT)).toEqual({ key: 'age', dir: 'desc' });
     expect(invoke(IPC.APP_STATE_GET_SIDEBAR_WIDTH)).toBe(240);
     expect(invoke(IPC.APP_STATE_GET_COLLAPSED_PANELS)).toEqual({ sidebar: true });
