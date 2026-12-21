@@ -1,0 +1,156 @@
+<script lang="ts">
+  /**
+   * The automation gate in the status bar (docs/inbox-plan.md): whether
+   * automatic work runs or is paused, how many threads automations run
+   * against the cap, and each plan account's usage against the limits set
+   * in Settings. Shown only while there is automatic work to hold: a
+   * schedule that isn't paused, PR auto mode on a thread, or Pause pressed.
+   */
+  import StatusBarPopover from './StatusBarPopover.svelte';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { SectionLabel } from '$lib/components/ui/section-label/index.js';
+  import { lozenge } from '../lib/lozenge.js';
+  import { formatResetTime } from '../lib/reset-time.js';
+  import { threadLabel } from '../lib/thread-label.js';
+  import { automationGate } from '../stores/automationGate.svelte.js';
+  import { schedulesStore } from '../stores/schedules.svelte.js';
+  import { prStore } from '../stores/pr.svelte.js';
+  import { agentsStore } from '../stores/agents.svelte.js';
+  import { usageStore } from '../stores/usage.svelte.js';
+  import { settingsStore } from '../stores/settings.svelte.js';
+  import { store } from '../stores/sessions.svelte.js';
+  import { STALE_USAGE_MS } from '../../shared/automation-gate.js';
+  import { usageUpdatedAt, windowHasReset } from '../../shared/usage.js';
+
+  let open = $state(false);
+  let saving = $state(false);
+
+  let gate = $derived(automationGate.settings);
+  let threadIds = $derived(schedulesStore.threadIds);
+  let running = $derived(automationGate.running(threadIds));
+  let anyPrAuto = $derived(store.sessions.some((s) => { const a = prStore.getAuto(s.id); return a.fixCi || a.addressReviews; }));
+  let shown = $derived(gate.paused || anyPrAuto || schedulesStore.list.some((s) => !s.paused));
+
+  /** The agents that report plan usage: one per Claude account. */
+  let accounts = $derived(agentsStore.list.filter((a) => agentsStore.declares(a.id, 'usage')));
+
+  /** An account's plan windows that have a limit set, as percent used. */
+  function windowsOf(accountId: string, now: number) {
+    const usage = usageStore.get(accountId);
+    if (!usage?.available) return { usage, rows: [] };
+    const rows = usage.windows
+      .map((w) => {
+        const limit = w.id === 'five_hour' ? gate.fiveHourPercent : w.id.startsWith('seven_day') ? gate.weeklyPercent : 0;
+        const percent = windowHasReset(w, now) ? 0 : Math.round(w.utilization * 100);
+        return { id: w.id, label: w.label, percent, limit, resetsAt: w.resetsAt, held: limit > 0 && percent >= limit };
+      })
+      .filter((r) => r.limit > 0);
+    return { usage, rows };
+  }
+
+  let label = $derived(
+    gate.paused
+      ? 'Automatic work paused'
+      : `Automatic work: ${running.length}${gate.maxThreads > 0 ? ` of ${gate.maxThreads}` : ''} threads running`,
+  );
+
+  function toggleOpen() {
+    open = !open;
+    // Seed accounts no thread has fetched for yet with their saved figures.
+    if (open) for (const a of accounts) void usageStore.loadCached(a.id);
+  }
+
+  async function setPaused(paused: boolean) {
+    saving = true;
+    try {
+      await automationGate.setPaused(paused);
+    } catch (e) {
+      console.error('[automations] could not save the pause:', e);
+    } finally {
+      saving = false;
+    }
+  }
+
+  function openThread(id: string) {
+    open = false;
+    store.activeSessionId = id;
+    store.clearNeedsAttention(id);
+  }
+
+  function openSettings() {
+    open = false;
+    settingsStore.openAt('limits');
+  }
+</script>
+
+{#if shown}
+  <StatusBarPopover bind:open panelClass="w-72" label="Automatic work">
+    {#snippet trigger()}
+      <button
+        onclick={toggleOpen}
+        class={lozenge({ open })}
+        title="{label}. Click for the limits and Pause"
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        data-testid="automations"
+      >
+        <span class="size-1.5 shrink-0 {gate.paused ? 'bg-muted-foreground/40' : running.length > 0 ? 'bg-status-working' : 'bg-green-500'}"></span>
+        <span class="hidden @2xl:inline">{gate.paused ? 'Paused' : 'Auto'}</span>
+        {#if !gate.paused}<span>{running.length}{#if gate.maxThreads > 0}/{gate.maxThreads}{/if}</span>{/if}
+      </button>
+    {/snippet}
+
+    <div class="flex flex-col gap-3 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-foreground">{gate.paused ? 'Automatic work is paused' : 'Automatic work runs'}</span>
+        <Button size="xs" variant={gate.paused ? 'subtle-primary' : 'subtle'} disabled={saving} onclick={() => setPaused(!gate.paused)}>
+          {gate.paused ? 'Resume' : 'Pause'}
+        </Button>
+      </div>
+
+      <div class="flex flex-col gap-1">
+        <SectionLabel>Threads from automations</SectionLabel>
+        <span class="text-muted-foreground">
+          {running.length} running{#if gate.maxThreads > 0}, at most {gate.maxThreads} at once{/if}
+        </span>
+        {#each running as id (id)}
+          {@const session = store.sessions.find((s) => s.id === id)}
+          {#if session}
+            <button class="text-left truncate text-foreground hover:underline" onclick={() => openThread(id)}>{threadLabel(session)}</button>
+          {/if}
+        {/each}
+      </div>
+
+      {#each accounts as account (account.id)}
+        {@const now = Date.now()}
+        {@const { usage, rows } = windowsOf(account.id, now)}
+        <div class="flex flex-col gap-1">
+          <SectionLabel>{account.displayName}</SectionLabel>
+          {#if !usage}
+            <span class="text-muted-foreground">No plan figures yet. A thread's first turn brings them.</span>
+          {:else if !usage.available}
+            <span class="text-muted-foreground">No plan limits (signed in with an API key)</span>
+          {:else}
+            {#each rows as row (row.id)}
+              <div class="flex items-center justify-between gap-2">
+                <span class={row.held ? 'text-status-attention' : 'text-muted-foreground'}>{row.label}</span>
+                <span class={row.held ? 'text-status-attention' : 'text-foreground'}>
+                  {row.percent}% <span class="text-muted-foreground">of {row.limit}%</span>
+                </span>
+              </div>
+              {#if row.held}
+                <span class="text-muted-foreground">Holding new work{#if row.resetsAt}, until it resets {formatResetTime(row.resetsAt, now)}{/if}</span>
+              {/if}
+            {/each}
+            {#if now - usageUpdatedAt(usage) > STALE_USAGE_MS}
+              <span class="text-muted-foreground">Figures from over 15 minutes ago</span>
+            {/if}
+          {/if}
+        </div>
+      {/each}
+
+      <Button size="xs" variant="link" class="self-start px-0" onclick={openSettings}>Limits in Settings</Button>
+    </div>
+  </StatusBarPopover>
+{/if}

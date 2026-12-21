@@ -912,6 +912,25 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     }
   });
 
+  it('holds a queued fix while automations are paused, and sends it on resume', async () => {
+    settingsStore.current = { ...settingsStore.current, automationsPaused: true };
+    try {
+      prStore.setAuto(SID, { fixCi: true });
+      await refreshWith(running('sha-2'));
+      await refreshWith(failing('sha-2'));
+      await settle();
+      expect(turns()).toHaveLength(0);
+      expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'ci_failed' }]);
+
+      settingsStore.current = { ...settingsStore.current, automationsPaused: false };
+      await refreshWith(failing('sha-2'));
+      await settle();
+      expect(turns()).toHaveLength(1);
+    } finally {
+      settingsStore.current = { ...settingsStore.current, automationsPaused: false };
+    }
+  });
+
   it('addresses new comments that came in mid-turn once the thread is free', async () => {
     mockGroveBench.getPrReviewComments.mockResolvedValue([
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },

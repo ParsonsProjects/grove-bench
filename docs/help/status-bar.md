@@ -2,7 +2,7 @@
 
 The status bar sits at the bottom of the workspace, just above the prompt, and shows live information about the open thread.
 
-It is one row of small buttons, each a word or two and a coloured dot, with the details in a popup you open by clicking it. From the left: **Agent settings**, **Activity** and **Branch**, then on the right **MCP · Skills** and **Context**. `Esc` or clicking outside closes a popup and puts the focus back on its button.
+It is one row of small buttons, each a word or two and a coloured dot, with the details in a popup you open by clicking it. From the left: **Agent settings**, **Activity** and **Branch**, then on the right **Automatic work** (when there is any), **MCP · Skills** and **Context**. `Esc` or clicking outside closes a popup and puts the focus back on its button.
 
 In a narrow window the buttons shrink rather than disappear. The model name and the branch name are cut shorter (hover for them in full), **MCP · Skills** keeps only its dot, and **Context** keeps only its percentage. The list of keyboard shortcuts is under Keyboard Shortcuts in Help (`F1`).
 
@@ -131,7 +131,7 @@ Under it, a row per step, each with a dot and what it stands at:
   - **log** shows the end of the job's log in the Focus panel, scrolled to the last error. It works as soon as that job has finished, even while the rest of the run goes on.
   - **rerun** asks GitHub to run the workflow's failed jobs again, and the jobs that need them. It waits until every job in the run has finished, as GitHub only reruns a finished run, then reads **rerun requested** until the checks show it going.
   - Failing checks from other CI services are listed by name. Their logs are with the service that ran them: ↗ at the top gets you to the PR.
-  - **Fix automatically when checks fail** sends the fix turn by itself. Ticked while checks are already failing, it sends one straight away. If the agent is busy (or at a usage limit) when they fail, the turn waits and goes out once the thread has been free for a few seconds, as long as CI is still failing on the same commit. Pressing **Stop** drops a waiting turn. After 2 tries without CI going green, it asks for you: untick and tick it again for 2 more.
+  - **Fix automatically when checks fail** sends the fix turn by itself. Ticked while checks are already failing, it sends one straight away. If the agent is busy (or at a usage limit, or [automatic work](#automatic-work) is paused or held) when they fail, the turn waits and goes out once the thread has been free for a few seconds, as long as CI is still failing on the same commit. Pressing **Stop** drops a waiting turn. After 2 tries without CI going green, it asks for you: untick and tick it again for 2 more.
 - **Review**: approved, changes requested, or still to come, who reviewed and how, whom a review is asked of, and a **2 new** chip for comments since you last looked. **Address new comments automatically** sends the turn by itself when repository collaborators leave feedback after you tick it. If the agent is busy then, the turn waits until the thread is free, unless you press **Stop**.
 - **Merge**: what GitHub says about merging: nothing stops it, conflicts with the base branch, behind it, blocked by a required review, check or rule, or auto-merge on.
 
@@ -184,6 +184,19 @@ On most models a **Thinking** control switches extended thinking **On** (the mod
 - Haiku 4.5 has no Effort setting, so its Thinking control keeps fixed levels: **Off**, **Low**, **Medium**, and **High**.
 
 While the agent reasons, the status bar shows **Thinking** in purple next to the blue working square.
+
+## Automatic work
+
+When Grove has work to start by itself (a scheduled skill that isn't paused, or PR auto mode on a thread), the bar shows **Auto 1/2**: how many threads from automations are running, and the most at once. A thread counts while it works or waits on you. Its dot is blue while one runs and green while none does. After **Pause** it reads **Paused**, with a grey dot. In a narrow bar the word goes and the numbers stay.
+
+Click it for:
+
+- **Pause** or **Resume**. Paused, no scheduled run starts and no PR auto turn goes out. It stays paused after a restart
+- **Threads from automations**: the ones running now. Click one to open it
+- Each Claude account's plan windows against the limits you set, for example **5-hour 72% of 60%**. A window at its limit is amber and says until when it holds new work. Figures more than 15 minutes old say so
+- **Limits in Settings**, which opens Settings at Fences (Limits & alerts), where the limits are set (see [Settings](settings.md))
+
+What you start or answer yourself is never held, and neither is **Run now** on a schedule.
 
 ## MCP and Skills
 

@@ -4,6 +4,7 @@ import { store as sessionStore } from './sessions.svelte.js';
 import { draftStore, type ThreadStart } from './draft.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { automationGate, gateReason } from './automationGate.svelte.js';
 
 /** How often, and how many times, to ask again while app-state.json can't be
  *  read (a passing lock, usually an antivirus scan). */
@@ -22,6 +23,8 @@ class SchedulesStore {
    *  schedule. Run now can't start two at once. */
   starting = $state<Record<string, 'hand' | 'schedule'>>({});
   private started = false;
+  /** Scheduled runs, one after another (init). */
+  private dueChain: Promise<void> = Promise.resolve();
   /** The window has its threads back, so the open-thread cap can count them
    *  (markRestored). */
   restored = false;
@@ -30,7 +33,13 @@ class SchedulesStore {
     if (this.started) return;
     this.started = true;
     window.groveBench.onSkillSchedulesChanged((list) => { this.list = list; });
-    window.groveBench.onSkillScheduleDue((id) => void this.runDue(id));
+    window.groveBench.onSkillScheduleDue((id) => {
+      // One at a time: a run counts against the gate's cap once its thread
+      // is listed, so two due in the same minute can't both find room.
+      this.dueChain = this.dueChain.then(() => this.runDue(id)).catch((err: unknown) => {
+        console.error(`[schedules] ${id} failed to run:`, err);
+      });
+    });
     void this.load();
   }
 
@@ -70,6 +79,12 @@ class SchedulesStore {
   openThreads(schedule: SkillSchedule): number {
     const ids = new Set(schedule.sessionIds);
     return sessionStore.sessions.filter((s) => ids.has(s.id) && sessionStore.isOpenTab(s)).length;
+  }
+
+  /** Every thread a schedule started: the automation threads the gate
+   *  counts against its cap (automationGate). */
+  get threadIds(): Set<string> {
+    return new Set(this.list.flatMap((s) => s.sessionIds));
   }
 
   /** Whether the schedule's skill is one Grove turned off for its agent
@@ -160,6 +175,13 @@ class SchedulesStore {
       if (open >= schedule.maxOpen) {
         // The cap working as set: noted, no toast.
         await this.record(schedule.id, { skipped: open === 1 ? '1 thread from it is still open' : `${open} threads from it are still open` });
+        return false;
+      }
+      // Paused, the plan close to its limit, or enough automation threads
+      // running (docs/inbox-plan.md): noted, no toast. Run now isn't held.
+      const gate = await automationGate.checkThread(schedule.agentId, this.threadIds);
+      if (!gate.open) {
+        await this.record(schedule.id, { skipped: gateReason(gate) });
         return false;
       }
     }

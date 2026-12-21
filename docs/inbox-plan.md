@@ -1,6 +1,6 @@
 # Needs me and Automations: Plan
 
-> **Status: phase 1 built; phases 2 to 4 not started.** Grove should feel less like clicking around: threads that need you come to you one after another, and work can start from triggers without using up the Claude subscription. Most of the pieces already exist (the sidebar's views, the Thread tab's Focus view, follow-ups, scheduled skills, PR auto mode, plan usage). This plan joins them up. Prototype: `docs/prototypes/inbox/` (Needs me). Earlier rounds, kept for the record: `docs/prototypes/inbox-board/`, `docs/prototypes/automations/`, `docs/prototypes/board-automations/`.
+> **Status: phases 1 and 2 built; phases 3 and 4 not started.** Grove should feel less like clicking around: threads that need you come to you one after another, and work can start from triggers without using up the Claude subscription. Most of the pieces already exist (the sidebar's views, the Thread tab's Focus view, follow-ups, scheduled skills, PR auto mode, plan usage). This plan joins them up. Prototype: `docs/prototypes/inbox/` (Needs me). Earlier rounds, kept for the record: `docs/prototypes/inbox-board/`, `docs/prototypes/automations/`, `docs/prototypes/board-automations/`.
 
 Assumed use, from the person asking: a Claude subscription (not an API key), always supervised, or at least with the laptop on.
 
@@ -53,7 +53,7 @@ Closed when:
 
 A thread you answer goes straight back to work: an answer is never gated. New work (an automation's start, Try again) is.
 
-**Stale usage.** Grove reads plan usage through a connected thread (`agent-session.ts:1870`), else the snapshot saved last (`usageSnapshots`). If an account's snapshot is older than 15 minutes and none of its threads is connected, start at most one item on it; its first turn brings fresh figures. If the figures can't be read at all, the gate fails closed for new work.
+**Stale usage.** Grove reads plan usage through a connected thread (`agent-session.ts:1870`), else the snapshot saved last (`usageSnapshots`). If an account's snapshot is older than 15 minutes and none of its threads is connected, start at most one item on it; its first turn brings fresh figures. With no figures yet, the account counts as stale, so one thread may start.
 
 **Where it shows:** the status bar's left end: running or paused, automations running against the cap, the queue, and each account's plan usage. Click for the queue (with why each item waits), Pause, and a link to Settings › Automations.
 
@@ -89,7 +89,7 @@ What a trigger finds becomes a follow-up first, with a key so the same issue nev
 ## Phases
 
 1. **Needs me flow.** Error in Needs me (with the upgrade of a saved starter), Focus when opened from Needs me, keys on prompts, next thread after answering, Ctrl+G on Needs me. Help pages. *Built*: `lib/needs-me.ts`, `lib/prompt-keys.ts`, `upgradeStarterViews` in `shared/sidebar-views.ts`. Opening from Needs me also switches to the Thread tab, and **Keep planning** with nothing typed stays on the thread, so you can say what to change.
-2. **The gate.** `automation-gate.ts` with tests; scheduled skills and PR auto mode ask it; settings in Limits (thresholds per window, the cap); the status bar item and its popover with Pause.
+2. **The gate.** `automation-gate.ts` with tests; scheduled skills and PR auto mode ask it; settings in Limits (thresholds per window, the cap); the status bar item and its popover with Pause. *Built*: `shared/automation-gate.ts`, `stores/automationGate.svelte.ts`, `StatusBarAutomations.svelte`. As built: a thread counts against the cap while it works or waits on you, not once its turn is done (a schedule's `maxOpen` still counts open threads). A held scheduled run is skipped and noted, as `maxOpen` does; nothing is queued until phase 3. Due runs start one at a time, so two in the same minute can't both find room. Unknown figures are treated as stale (one thread may start) rather than closing the gate, so a new install isn't stuck. The status bar is per thread, so the item doesn't show on the landing screen: phase 3 may move it somewhere app-wide.
 3. **Automations.** Triggers on scheduled skills (follow-ups, GitHub label), follow-ups as the queue, Waiting to start in Needs me, the chip on a thread, Settings › Automations and Automate… on a skill.
 4. **More triggers**, once 3 shows they pay off: CI failed and review comments as automations rather than per-thread auto mode.
 
@@ -107,4 +107,4 @@ Each phase passes `npm run typecheck`, `npm run lint`, `npm run knip` and `npm t
 - **Single-letter keys.** They must never fire while typing. They only act when the cursor isn't in a text box, an editor or the terminal, and only on the open thread's first unanswered prompt.
 - **The jump to the next thread** can feel abrupt. It only happens on the Needs me view, and only after you answer a prompt there.
 - **It runs only while Grove is open**, in the window or the tray (`close-to-tray.ts`). A sleeping laptop stops it; missed polls run on wake, and the gate still applies.
-- **Plan figures come from an experimental SDK call** (`/usage`, per the comment on `ClaudeUsageResponse`). If it changes, the gate fails closed for new work.
+- **Plan figures come from an experimental SDK call** (`/usage`, per the comment on `ClaudeUsageResponse`). If it changes and figures stop coming, each account counts as stale: one automation thread at a time, not none. Rate-limit events from each turn still update the windows.

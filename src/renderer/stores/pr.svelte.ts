@@ -12,6 +12,7 @@ import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { automationGate } from './automationGate.svelte.js';
 import { threadWorking } from '../lib/thread-working.js';
 
 const POLL_MS = 60_000;
@@ -928,7 +929,7 @@ class PrStore {
       });
       return 'gave_up';
     }
-    if (messageStore.isRateLimited(sessionId) || !this.fixCiWithAgent(sessionId)) return 'wait';
+    if (this.mustWait(sessionId) || !this.fixCiWithAgent(sessionId)) return 'wait';
     this.autoFixAttempts.set(sessionId, { prNumber, attempts: attempts + 1 });
     return 'sent';
   }
@@ -940,7 +941,7 @@ class PrStore {
    *  nothing went out now: waiting, none from a collaborator, or the fetch
    *  failed. */
   private autoAddressReviews(sessionId: string, prNumber: number, notSent?: () => void): void {
-    if (messageStore.isRateLimited(sessionId) || this.reviewFetches.has(sessionId)) {
+    if (this.mustWait(sessionId) || this.reviewFetches.has(sessionId)) {
       this.queueAuto(sessionId, prNumber, { comments: true });
       notSent?.();
       return;
@@ -960,6 +961,13 @@ class PrStore {
       this.dropPending(sessionId, 'comments');
       notSent?.();
     });
+  }
+
+  /** An automatic turn waits: the thread is at a usage limit, or the
+   *  automation gate is closed (paused, or the plan near the limit set in
+   *  Settings). It goes out once neither holds (runPendingAuto). */
+  private mustWait(sessionId: string): boolean {
+    return messageStore.isRateLimited(sessionId) || !automationGate.checkTurn(sessionId).open;
   }
 
   // ── Auto turns waiting for the thread to be free ──
@@ -1005,7 +1013,7 @@ class PrStore {
 
     const left = this.pendingAuto.get(sessionId);
     if (!left || this.reviewFetches.has(sessionId)) return;
-    if (!this.sessionIdle(sessionId) || messageStore.isRateLimited(sessionId)) {
+    if (!this.sessionIdle(sessionId) || this.mustWait(sessionId)) {
       left.free = undefined;
       this.clearSettleTimer(sessionId);
       return;

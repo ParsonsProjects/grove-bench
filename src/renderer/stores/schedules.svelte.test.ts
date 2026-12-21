@@ -9,6 +9,8 @@ import { schedulesStore } from './schedules.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { usageStore } from './usage.svelte.js';
+import { messageStore } from './messages.svelte.js';
 
 const schedule = (over: Partial<SkillSchedule> = {}): SkillSchedule => ({
   id: 's1',
@@ -156,6 +158,58 @@ describe('schedulesStore.run', () => {
     finish({ id: 'new1' });
     await running;
     expect(schedulesStore.starting).toEqual({});
+  });
+});
+
+describe('the automation gate', () => {
+  const onPlan = (utilization: number) => ({
+    available: true, fetchedAt: Date.now(), windows: [{ id: 'five_hour', label: '5-hour', utilization, resetsAt: Math.floor(Date.now() / 1000) + 3600 }],
+  });
+
+  beforeEach(() => {
+    agentsStore.list = [
+      { id: 'claude-code', displayName: 'Claude Code', capabilities: { usage: true }, isDefault: true },
+      { id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {} },
+    ] as typeof agentsStore.list;
+    agentsStore.loaded = true;
+    usageStore.reset();
+    settingsStore.current = { ...settingsStore.current, automationsPaused: false, maxAutomationThreads: 2, automationFiveHourPercent: 60 };
+  });
+
+  it('holds a scheduled run while paused, noting why, but not Run now', async () => {
+    settingsStore.current = { ...settingsStore.current, automationsPaused: true };
+    expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(false);
+    expect(startThreadFor).not.toHaveBeenCalled();
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('s1', { skipped: 'automations are paused' });
+    expect(sessionStore.error).toBeNull();
+    expect(await schedulesStore.run(schedule())).toBe(true);
+  });
+
+  it("counts every schedule's running threads against the cap, not finished or closed ones", async () => {
+    sessionStore.sessions = [thread('a', 'running'), thread('b', 'running'), thread('c', 'stopped')];
+    messageStore.isRunning = { a: true, b: true };
+    schedulesStore.list = [schedule({ id: 'x', sessionIds: ['a'] }), schedule({ id: 'y', sessionIds: ['b', 'c'] })];
+    expect(await schedulesStore.run(schedule({ id: 'z', maxOpen: 5 }), { scheduled: true })).toBe(false);
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('z', { skipped: '2 automation threads are running, the most at once' });
+
+    messageStore.isRunning = { a: true };
+    expect(await schedulesStore.run(schedule({ id: 'z', maxOpen: 5 }), { scheduled: true })).toBe(true);
+    messageStore.isRunning = {};
+  });
+
+  it("holds a run on an account near its plan limit, and only that account's", async () => {
+    usageStore.byProvider = { 'claude-code': onPlan(0.65) };
+    expect(await schedulesStore.run(schedule({ agentId: 'claude-code' }), { scheduled: true })).toBe(false);
+    const skipped = (mockGroveBench.recordSkillScheduleRun.mock.calls[0][1] as { skipped: string }).skipped;
+    expect(skipped).toMatch(/^the 5-hour plan window is at 65%, and automatic work stops at 60% \(it resets /);
+    // Gemini reports no plan: nothing to hold it for.
+    expect(await schedulesStore.run(schedule({ agentId: 'gemini-cli' }), { scheduled: true })).toBe(true);
+  });
+
+  it('reads the saved figures when none are here yet', async () => {
+    mockGroveBench.getCachedUsage.mockResolvedValueOnce(onPlan(0.9));
+    expect(await schedulesStore.run(schedule({ agentId: 'claude-code' }), { scheduled: true })).toBe(false);
+    expect(mockGroveBench.getCachedUsage).toHaveBeenCalledWith('claude-code');
   });
 });
 
