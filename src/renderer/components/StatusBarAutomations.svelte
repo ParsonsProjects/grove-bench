@@ -33,8 +33,19 @@
   let anyPrAuto = $derived(store.sessions.some((s) => { const a = prStore.getAuto(s.id); return a.fixCi || a.addressReviews; }));
   let queue = $derived(schedulesStore.queue);
   let shown = $derived(gate.paused || anyPrAuto || queue.length > 0 || schedulesStore.list.some((s) => !s.paused));
-  /** Rows of the queue shown before "and n more". */
+  /** Follow-ups shown before "and n more". */
   const QUEUE_ROWS = 5;
+  /** The queue by automation, in its order, each with why it waits once:
+   *  its follow-ups all wait for the same reason. Cut at QUEUE_ROWS. */
+  let queueGroups = $derived.by(() => {
+    const groups: { id: string; skill: string; reason: string; items: typeof queue }[] = [];
+    for (const item of queue.slice(0, QUEUE_ROWS)) {
+      const last = groups.at(-1);
+      if (last?.id === item.schedule.id) last.items.push(item);
+      else groups.push({ id: item.schedule.id, skill: item.schedule.skill, reason: item.reason, items: [item] });
+    }
+    return groups;
+  });
 
   /** The agents that report plan usage: one per Claude account. */
   let accounts = $derived(agentsStore.list.filter((a) => agentsStore.declares(a.id, 'usage')));
@@ -137,12 +148,14 @@
       {#if queue.length > 0}
         <div class="flex flex-col gap-1.5">
           <SectionLabel>Waiting to start</SectionLabel>
-          {#each queue.slice(0, QUEUE_ROWS) as item (item.followUp.id)}
+          {#each queueGroups as group (group.id)}
             <div class="flex flex-col min-w-0">
-              <button class="text-left truncate text-foreground hover:underline" title="Show it in Follow-ups" onclick={() => openFollowUp(item.followUp.id)}>
-                {#if item.followUp.source}#{item.followUp.source.number}{' '}{/if}{item.followUp.title}
-              </button>
-              <span class="truncate text-muted-foreground"><span class="font-mono">{item.schedule.skill}</span> · {item.reason}</span>
+              <span class="text-muted-foreground"><span class="font-mono text-foreground/80">{group.skill}</span>: {group.reason}</span>
+              {#each group.items as item (item.followUp.id)}
+                <button class="text-left truncate text-foreground hover:underline pl-2" title="Show it in Follow-ups" onclick={() => openFollowUp(item.followUp.id)}>
+                  {#if item.followUp.source}#{item.followUp.source.number}{' '}{/if}{item.followUp.title}
+                </button>
+              {/each}
             </div>
           {/each}
           {#if queue.length > QUEUE_ROWS}

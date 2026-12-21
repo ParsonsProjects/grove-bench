@@ -64,6 +64,15 @@ const demoFollowUps: FollowUp[] = [
     createdAt: now - 27 * 60 * min, fromSessionId: 's-perf', fromLabel: 'claude/perf-audit', fromBranch: 'claude/perf-audit',
     startedSessionIds: ['s-e2e'],
   },
+  // Issues the work-issue automation found with the agent-ready label: one
+  // started (the sign-in banner thread), two waiting for room.
+  ...[41, 44, 47].map((n, i): FollowUp => ({
+    id: `gh${n}`, repoPath: REPO_A,
+    title: ['Retry banner flickers on slow networks', 'Settings search misses aliases', 'Board cards lose focus after drag'][i],
+    details: 'Steps to reproduce are in the issue.', createdAt: now - (30 - i * 10) * min, priority: 'normal',
+    ...(i === 0 ? { startedSessionIds: ['s-oauth-ui'] } : {}),
+    source: { kind: 'github', key: `acme/grove-bench#${n}`, url: `https://github.com/acme/grove-bench/issues/${n}`, number: n, author: 'outside-dev', labelledBy: 'maintainer', automationId: 'sch-issues' },
+  })),
   {
     id: '51ee02', repoPath: REPO_B, title: 'Drop the unused retry helper', details: '',
     createdAt: now - 2 * 24 * 60 * min, doneAt: now - 20 * 60 * min, doneBySessionId: 's-e2e', doneNote: 'Removed retryWithJitter and its test.',
@@ -98,8 +107,16 @@ const CHECKED_OUT: Record<string, Record<string, string>> = {
   },
 };
 
-/** Scheduled skills, kept in memory: one that ran, one paused. */
+/** Scheduled skills, kept in memory: one that ran, one paused, and one
+ *  started by a GitHub label. */
 let demoSchedules: SkillSchedule[] = [
+  {
+    id: 'sch-issues', repoPath: REPO_A, agentId: 'claude-code', skill: 'work-issue', start: 'new', note: '',
+    permissionMode: 'acceptEdits', trigger: { kind: 'githubLabel', label: 'agent-ready' }, timing: { kind: 'every', hours: 4 },
+    maxOpen: 1, paused: false, scheduledFrom: now - 2 * 24 * 60 * min, checkedThrough: now - 2 * 24 * 60 * min,
+    lastOutcome: { at: now - 30 * min, sessionId: 's-oauth-ui' }, sessionIds: ['s-oauth-ui'],
+    importedIssues: ['acme/grove-bench#41', 'acme/grove-bench#44', 'acme/grove-bench#47'],
+  },
   {
     id: 'sch-review', repoPath: REPO_A, agentId: 'claude-code', skill: 'code-review', start: 'new',
     note: 'Review the open PRs labelled agent-made and leave your findings as comments.',

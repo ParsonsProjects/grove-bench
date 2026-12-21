@@ -82,7 +82,7 @@ describe('StatusBarAutomations', () => {
     expect(item).toHaveAccessibleName('Automatic work: 0 of 2 threads running, 1 waiting to start');
     await fireEvent.click(item);
     expect(screen.getByText('Waiting to start')).toBeInTheDocument();
-    expect(screen.getByText(/1 thread from it is still open/)).toBeInTheDocument();
+    expect(screen.getByText(/: 1 thread from it is still open/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: '#12 Crash on save' }));
     expect(followUpsStore.drawerOpen).toBe(true);
     expect(followUpsStore.revealId).toBe('f1');

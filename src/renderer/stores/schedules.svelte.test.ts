@@ -309,6 +309,16 @@ describe('follow-up automations', () => {
     expect(sessionStore.error).toBe('Automation "work-linear-issue" has no labelled issue waiting to start. Grove checks GitHub every 5 minutes.');
   });
 
+  it('looks for follow-ups to start once its schedules are in, whichever arrives last', async () => {
+    // Restored and the follow-ups in, but the schedules not yet: a check now finds nothing.
+    schedulesStore.list = [];
+    followUpsStore.list = [followUp('a')];
+    mockGroveBench.listSkillSchedules.mockResolvedValueOnce([onFollowUps()]);
+    await schedulesStore.load();
+    await vi.waitFor(() => expect(startThreadFor).toHaveBeenCalledTimes(1));
+    expect(startThreadFor.mock.calls[0][0]).toMatchObject({ followUpId: 'a' });
+  });
+
   it('lists what waits to start, with why, and drops one once it starts', async () => {
     sessionStore.repos = ['/repo'];
     schedulesStore.list = [onFollowUps(), onFollowUps({ id: 'p', paused: true, trigger: { kind: 'followUp', priority: 'high' } })];

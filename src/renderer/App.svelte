@@ -486,7 +486,9 @@
     void bookmarkStore.load();
     void groupStore.load();
     void todoStore.load();
-    void followUpsStore.load();
+    // Automations that start follow-ups look again once the list is in:
+    // the check at the end of the restore can come before it.
+    void followUpsStore.load().then(() => schedulesStore.checkFollowUps());
     // Listens before the restore ends: main's scheduler starts after it.
     schedulesStore.init();
     void panelStore.load();

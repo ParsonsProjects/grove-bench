@@ -51,7 +51,10 @@ class SchedulesStore {
   init(): void {
     if (this.started) return;
     this.started = true;
-    window.groveBench.onSkillSchedulesChanged((list) => { this.list = list; });
+    window.groveBench.onSkillSchedulesChanged((list) => {
+      this.list = list;
+      this.checkFollowUps();
+    });
     window.groveBench.onSkillScheduleDue((id) => {
       // One at a time: a run counts against the gate's cap once its thread
       // is listed, so two due in the same minute can't both find room.
@@ -72,6 +75,8 @@ class SchedulesStore {
         const list = await window.groveBench.listSkillSchedules();
         if (list) {
           this.list = list;
+          // A check before the list was in found no automations.
+          this.checkFollowUps();
           return;
         }
       } catch (err) {
@@ -180,7 +185,9 @@ class SchedulesStore {
     return 'id' in result;
   }
 
-  /** Called once the window has restored its threads (App.svelte). */
+  /** Called once the window has restored its threads (App.svelte). The
+   *  follow-up check needs that, the follow-ups and the schedules, which
+   *  arrive in any order, so each asks for one when it is in. */
   markRestored(): void {
     this.restored = true;
     this.checkFollowUps();
