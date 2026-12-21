@@ -1,16 +1,17 @@
-# Inbox prototype
+# Needs me prototype
 
-A simpler take on `../board-automations`, which still needed too many clicks. Static HTML only: no app code changes.
+The inbox, rebuilt on main's sidebar views (#348, `docs/sidebar-views-plan.md`). It follows two earlier versions in this folder's history: an inbox with its own list column, then the same as the landing screen. Static HTML only: no app code changes.
 
 **Open it:** `index.html` in any browser. The bar at the top sets the plan state (both accounts under their limits, Work over its limit, paused) and Night or Paper. It also counts every click and key, so you can see how many each item takes.
 
 ## The idea
 
-- One list of what needs you, with the top item already open.
-- Every item has its actions in the same place: `A` is yes, `D` is no, `1`–`3` pick an answer, `R` replies, `Z` undoes. Once you act, the next item opens.
-- Working, queued and done fold into lines under the list. A status block at the top shows plan usage per account, the automation cap and Pause.
-- No Automations tab. An item's ⚡ chip shows the automation it came from and can pause it; setting automations up lives in Settings and in "Automate…" on a skill.
-- The inbox is the landing screen, in place of "Pick a thread". The sidebar (with its List | Board switch), the Thread tab and the Board stay as they are today. The logo or Ctrl+G brings you back.
+- The sidebar's **Needs me** view is the list. Its filter gains **Error**, so a thread that gave up is listed.
+- The open thread has a **Compact** mode: the question or prompt and its actions, without the transcript. `O` switches to the whole thread.
+- `A` is yes, `D` is no, `1`–`3` pick an answer, `R` replies, `Z` undoes. In Needs me, the next thread opens after each answer. In any other view you stay on the thread, as today.
+- An issue waiting for your OK isn't a thread yet, so it's a follow-up, listed under **Waiting to start**. Views list threads only today, so that heading is new.
+- The gate lives in the status bar: plan usage per account, threads automations are running against the cap, the queue, and Pause.
+- The logo or Ctrl+G goes back to Needs me.
 
 ## Rules it assumes
 
