@@ -120,6 +120,7 @@ const mockGroveBench = {
   getCheckoutSharers: vi.fn((sessionId: string) => Promise.resolve([sessionId])),
   getPrs: vi.fn((_sessionId: string) => Promise.resolve([] as import('../../shared/types.js').PrInfo[])),
   listOpenPrs: vi.fn((_repoPath: string) => Promise.resolve([] as import('../../shared/types.js').OpenPrSummary[])),
+  listReviewRequests: vi.fn((_repoPath: string) => Promise.resolve([] as import('../../shared/types.js').ReviewRequest[])),
   createPr: vi.fn(() => Promise.resolve({ number: 1, url: 'https://example.com/pull/1' } as import('../../shared/types.js').PrInfo)),
   getPrActionOptions: vi.fn(async () => ({ methods: ['squash', 'merge', 'rebase'], deleteBranchOnMerge: false, autoMergeAllowed: true, mergeQueue: false, canMergeAsAdmin: false, canEnableAutoMerge: true, canDisableAutoMerge: true, canUpdateBranch: false, canDeleteBranch: true, stackedPrs: 0 })),
   mergePr: vi.fn(async (): Promise<PrActionResult> => ({ merged: true })),

@@ -2,7 +2,7 @@ import { app, ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import { isSkipped, runProcess } from './process-host.js';
 import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode } from '../shared/types.js';
-import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
+import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { linkChangeNote } from './session-config.js';
@@ -25,7 +25,7 @@ import { agentForProject, namedBackgroundModel, recordedAgent } from './backgrou
 import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, commit, push, syncStatus, branchCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
-import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, isNetworkError, isRateLimitError, openPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
+import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
@@ -2225,6 +2225,25 @@ export function registerHandlers() {
       rethrowGhFailure(e);
     }
   });
+
+  // Polled to keep what's shown current: background work (background-work.ts).
+  ipcMain.handle(IPC.PR_REVIEW_REQUESTS, (_event, repoPath: string) => inBackground(async (): Promise<ReviewRequest[]> => {
+    if (typeof repoPath !== 'string' || !(await worktreeManager.validateRepo(repoPath))) return [];
+    let prs: OpenPrSummary[];
+    try {
+      prs = await reviewRequestedPrs(repoPath);
+    } catch (e) {
+      rethrowGhFailure(e);
+    }
+    // Where each branch is checked out already, so the sidebar doesn't offer
+    // a thread git would refuse. Only asked when there is a branch to check.
+    if (!prs.some((p) => !p.isCrossRepository)) return prs;
+    const held = await worktreeBranches(repoPath).catch(() => null);
+    return prs.map((p) => {
+      const at = p.isCrossRepository ? undefined : held?.get(p.headRefName);
+      return at ? { ...p, checkedOutAt: at } : p;
+    });
+  }));
 
   ipcMain.handle(IPC.PR_REVIEW_COMMENTS, async (_event, sessionId: string, prNumber: number) => {
     const worktree = worktreeManager.getWorktree(sessionId);

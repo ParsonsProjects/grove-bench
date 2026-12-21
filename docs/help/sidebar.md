@@ -1,6 +1,6 @@
 # Sidebar & Projects
 
-The sidebar on the left lists your threads through a **view**: a saved way of filtering, grouping and ordering them. You start with five views. **Open** is the live working set: every thread that is running, working, waiting on you, or sleeping, across all projects. **Projects** lists each project (a folder, usually a git repository) with all of its threads, where closed threads can be reopened, deleted, or cleaned up. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you or with something new, and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
+The sidebar on the left lists your threads through a **view**: a saved way of filtering, grouping and ordering them. You start with five views. **Open** is the live working set: every thread that is running, working, waiting on you, or sleeping, across all projects. **Projects** lists each project (a folder, usually a git repository) with all of its threads, where closed threads can be reopened, deleted, or cleaned up. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you or with something new, and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own. Pull requests that ask you for a review, and have no thread yet, are listed apart under the views, in [Waiting for my review](#waiting-for-my-review).
 
 ## Views
 
@@ -48,6 +48,17 @@ Each thread in the sidebar shows:
 Each view's **Rows show** (in Display) turns these parts on or off, and a row leaves out what its heading already says.
 
 Click a thread to switch to it. The workspace will show that thread's activity, changes, and terminal. Click the open thread again to deselect it and go back to the landing screen, or to your new thread if you have one being written.
+
+## Waiting for my review
+
+Under the list, **Waiting for my review** lists the open pull requests in your projects that ask you, or a team you're on, for a review, newest first, with each one's author and whether it is a draft. It needs the GitHub CLI (`gh`), signed in. With more than one project, each pull request sits under its project's name. The section is hidden while there are none.
+
+- **Review** opens a new thread on the pull request's branch, with a first message asking the agent to review it and not to change, push or post anything. Nothing is sent until you send it, so you can change the message first. It runs like any thread on that branch, so the agent can still push to it if you ask it to. If you're already writing a new thread, Send or discard it first
+- Click a pull request's number to open it on GitHub
+- Once a thread is on its branch, the pull request leaves this list and shows as that thread, in the **Pull requests** view among others
+- Pull requests from forks aren't listed yet, as their branch isn't in your project: the section says how many there are
+
+Grove Bench looks every five minutes, one project at a time, and not while its window is hidden (unless it runs in the tray). The refresh button on the heading looks again now. Click the heading to fold the section; it stays folded after a restart.
 
 ## Board (alpha)
 

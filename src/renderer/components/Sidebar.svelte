@@ -35,6 +35,7 @@
   import ViewBar from './ViewBar.svelte';
   import SidebarViewHeading from './SidebarViewHeading.svelte';
   import GroupNameDialog from './GroupNameDialog.svelte';
+  import ReviewRequests from './ReviewRequests.svelte';
   import { sidebarViewsStore, sessionSortFor, threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
   import { layoutView, matchesView, type ThreadFacts, type ViewGroup } from '../lib/thread-views.js';
   import TodoMark from './TodoMark.svelte';
@@ -1786,6 +1787,10 @@
           Add a project
         </button>
       {/if}
+
+      <!-- PRs asking you for a review that have no thread yet: not threads,
+           so not part of any view. -->
+      <ReviewRequests />
     </div>
   </div>
 

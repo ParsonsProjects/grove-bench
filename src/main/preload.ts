@@ -315,6 +315,7 @@ const api: GroveBenchAPI = {
   // PR info
   getPrs: (sessionId: string) => ipcRenderer.invoke(IPC.PR_LIST, sessionId),
   listOpenPrs: (repoPath: string) => ipcRenderer.invoke(IPC.PR_LIST_OPEN, repoPath),
+  listReviewRequests: (repoPath: string) => ipcRenderer.invoke(IPC.PR_REVIEW_REQUESTS, repoPath),
   createPr: (sessionId: string, opts: import('../shared/types.js').PrCreateOpts) =>
     ipcRenderer.invoke(IPC.PR_CREATE, sessionId, opts),
   getPrActionOptions: (sessionId: string, pr: import('../shared/types.js').PrRef, head: string) =>

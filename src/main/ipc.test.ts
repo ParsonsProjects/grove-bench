@@ -109,7 +109,7 @@ vi.mock('./git.js', async (importOriginal) => {
 });
 vi.mock('./gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./gh.js')>()),
-  prsForBranches: vi.fn(), prCreate: vi.fn(), prReviewComments: vi.fn(), ghLogin: vi.fn(), openPrs: vi.fn(),
+  prsForBranches: vi.fn(), prCreate: vi.fn(), prReviewComments: vi.fn(), ghLogin: vi.fn(), openPrs: vi.fn(), reviewRequestedPrs: vi.fn(),
   prJobLog: vi.fn(), prRerunFailed: vi.fn(),
 }));
 // Its input checks are real; what it does on GitHub is a stand-in.
@@ -144,6 +144,7 @@ import { applyAttentionBadge } from './attention-badge.js';
 import { namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { generateCommitMessage } from './commit-message.js';
 import { registerHandlers, IDLE_LOG_MAX_CHARS } from './ipc.js';
+import { isBackground } from './background-work.js';
 
 // ─── Harness ───
 
@@ -2101,6 +2102,50 @@ describe('pull requests', () => {
     m.worktreeManager.validateRepo.mockResolvedValue(false);
     expect(await invoke(IPC.PR_LIST_OPEN, '/nowhere')).toEqual([]);
     expect(gh.openPrs).not.toHaveBeenCalled();
+  });
+
+  it('PR_REVIEW_REQUESTS lists a project\'s review requests as background work', async () => {
+    m.worktreeManager.validateRepo.mockResolvedValue(true);
+    const pr = { number: 7, title: 'Fix login', headRefName: 'fix/login', author: 'sam', isDraft: false, isCrossRepository: false, url: '' };
+    let background = false;
+    vi.mocked(gh.reviewRequestedPrs).mockImplementation(async () => { background = isBackground(); return [pr]; });
+    vi.mocked(git.worktreeBranches).mockResolvedValue(new Map());
+    expect(await invoke(IPC.PR_REVIEW_REQUESTS, '/repo')).toEqual([pr]);
+    expect(gh.reviewRequestedPrs).toHaveBeenCalledWith('/repo');
+    expect(background).toBe(true);
+  });
+
+  it('PR_REVIEW_REQUESTS says where a branch is checked out already, forks aside', async () => {
+    m.worktreeManager.validateRepo.mockResolvedValue(true);
+    const base = { title: 't', author: 'sam', isDraft: false, url: '' };
+    vi.mocked(gh.reviewRequestedPrs).mockResolvedValue([
+      { ...base, number: 1, headRefName: 'held', isCrossRepository: false },
+      { ...base, number: 2, headRefName: 'free', isCrossRepository: false },
+      { ...base, number: 3, headRefName: 'held', isCrossRepository: true },
+    ]);
+    vi.mocked(git.worktreeBranches).mockResolvedValue(new Map([['held', '/repo']]));
+    const result = await invoke(IPC.PR_REVIEW_REQUESTS, '/repo');
+    expect(result.map((p: { number: number; checkedOutAt?: string }) => [p.number, p.checkedOutAt])).toEqual([[1, '/repo'], [2, undefined], [3, undefined]]);
+  });
+
+  it('PR_REVIEW_REQUESTS lists the requests even when git worktree list fails', async () => {
+    m.worktreeManager.validateRepo.mockResolvedValue(true);
+    const one = { number: 1, title: 't', headRefName: 'b', author: '', isDraft: false, isCrossRepository: false, url: '' };
+    vi.mocked(gh.reviewRequestedPrs).mockResolvedValue([one]);
+    vi.mocked(git.worktreeBranches).mockRejectedValue(new Error('git failed'));
+    expect(await invoke(IPC.PR_REVIEW_REQUESTS, '/repo')).toEqual([one]);
+  });
+
+  it('PR_REVIEW_REQUESTS returns nothing for a path that is not a repository', async () => {
+    m.worktreeManager.validateRepo.mockResolvedValue(false);
+    expect(await invoke(IPC.PR_REVIEW_REQUESTS, '/nowhere')).toEqual([]);
+    expect(gh.reviewRequestedPrs).not.toHaveBeenCalled();
+  });
+
+  it('PR_REVIEW_REQUESTS turns GitHub being unreachable into the short offline error', async () => {
+    m.worktreeManager.validateRepo.mockResolvedValue(true);
+    vi.mocked(gh.reviewRequestedPrs).mockRejectedValue(Object.assign(new Error('gh failed'), { stderr: 'error connecting to api.github.com' }));
+    await expect(invoke(IPC.PR_REVIEW_REQUESTS, '/repo')).rejects.toThrow(gh.GH_OFFLINE_MESSAGE);
   });
 });
 
