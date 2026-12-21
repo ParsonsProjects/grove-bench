@@ -1,4 +1,4 @@
-import type { FailingRun, PrInfo, PrReviewComment } from '../../shared/types.js';
+import type { FailingRun, OpenPrSummary, PrInfo, PrReviewComment } from '../../shared/types.js';
 import { ghRepoArg, parsePrUrl } from '../../shared/github-links.js';
 import { isTrustedAssociation } from './pr-watch.js';
 
@@ -10,6 +10,20 @@ export function buildCreatePrPrompt(branch: string, baseBranch: string): string 
     '- Push the branch to origin with upstream tracking.',
     "- Create the PR with `gh pr create`, writing a concise title and a description that summarizes all of the branch's changes.",
     '- If a PR already exists for this branch, just push and share its URL.',
+  ].join('\n');
+}
+
+/** The first message of a thread started from Waiting for my review, put
+ *  in the draft to look over before it is sent. It asks for a review and
+ *  nothing more: the thread runs on someone else's PR branch, and an agent
+ *  told to fix what it finds could push to it. */
+export function buildReviewPrPrompt(pr: Pick<OpenPrSummary, 'number' | 'title' | 'author'>): string {
+  return [
+    `Review pull request #${pr.number}: ${pr.title}${pr.author ? ` (by ${pr.author})` : ''}. This worktree is on its branch.`,
+    `- Read its description and comments with \`gh pr view ${pr.number} --comments\`, and its changes with \`gh pr diff ${pr.number}\`.`,
+    '- Look for bugs, missing tests, and changes the description does not explain.',
+    '- List what you find, most serious first, with the file and line for each.',
+    "- Don't change files, commit, push or post anything on GitHub unless I ask.",
   ].join('\n');
 }
 

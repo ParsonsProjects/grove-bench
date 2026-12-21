@@ -5,6 +5,7 @@
   import { messageStore } from './stores/messages.svelte.js';
   import { settingsStore } from './stores/settings.svelte.js';
   import { prStore } from './stores/pr.svelte.js';
+  import { reviewRequestsStore } from './stores/reviewRequests.svelte.js';
   import { setAnalyticsEnabled, setCrashReportsEnabled, trackEvent, reportCrash } from './lib/analytics.js';
   import { installRendererErrorHandlers, reportFromError, shortMessage, ErrorDeduper } from './lib/error-handling.js';
   import { installFreezeWatch } from './lib/freeze-watch.js';
@@ -504,6 +505,8 @@
     // and a pile of old worktrees shouldn't each spawn a gh poll per sweep.
     prStore.startGlobalPolling(() =>
       store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id));
+    // PRs asking you for a review, for the sidebar's Waiting for my review.
+    reviewRequestsStore.start(() => store.repos);
 
     const unsub = window.groveBench.onSessionStatus((sessionId, status) => {
       // Before the status update, which re-runs the auto-resume effect.
@@ -590,6 +593,7 @@
       uninstallFreezeWatch();
       stopFocusRefresh();
       stopIdleManager();
+      reviewRequestsStore.stop();
       window.removeEventListener('keydown', handleGlobalKeydown);
       window.removeEventListener('keydown', skipWakeScene, true);
     };

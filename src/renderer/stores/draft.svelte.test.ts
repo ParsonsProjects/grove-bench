@@ -1130,3 +1130,35 @@ describe('draftStore.openFollowUp', () => {
     expect(mockGroveBench.followUpStarted).not.toHaveBeenCalled();
   });
 });
+
+describe('draftStore.openReview', () => {
+  const pr = { number: 7, title: 'Fix login', author: 'sam', headRefName: 'fix/login' };
+
+  it("opens the draft on the PR's branch with a review prompt to look over", () => {
+    expect(draftStore.openReview('/repo/two', pr)).toBe(true);
+    expect(draftStore.draft).toMatchObject({
+      repoPath: '/repo/two',
+      start: { kind: 'existing', branch: 'fix/login', pr: { number: 7, title: 'Fix login' } },
+    });
+    expect(draftStore.draft?.text).toMatch(/^Review pull request #7: Fix login \(by sam\)/);
+    expect(draftStore.visible).toBe(true);
+    // Nothing is sent until the user sends it.
+    expect(createSessionMock()).not.toHaveBeenCalled();
+  });
+
+  it('starts the thread on that branch once sent', async () => {
+    draftStore.openReview('/repo/two', pr);
+    await settle();
+    expect(await draftStore.start()).toBe(true);
+    expect(createSessionMock()).toHaveBeenCalledWith(expect.objectContaining({ repoPath: '/repo/two', branchName: 'fix/login', useExisting: true }));
+  });
+
+  it('leaves a draft with a message of its own as it is, and shows it', () => {
+    draftStore.open('/repo/one');
+    draftStore.setText('my own words');
+    store.activeSessionId = 's1';
+    expect(draftStore.openReview('/repo/two', pr)).toBe(false);
+    expect(draftStore.draft).toMatchObject({ repoPath: '/repo/one', text: 'my own words', start: { kind: 'new' } });
+    expect(store.activeSessionId).toBeNull();
+  });
+});

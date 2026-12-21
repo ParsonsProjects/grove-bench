@@ -573,6 +573,18 @@ export async function openPrs(repoPath: string): Promise<OpenPrSummary[]> {
   return parseOpenPrs(stdout);
 }
 
+/** Open PRs in the repo that ask the gh user for a review, directly or
+ *  through a team they're on (GitHub's `review-requested:@me`), newest
+ *  first. Polled in the background, so it keeps the offline and rate-limit
+ *  cooldowns. */
+export async function reviewRequestedPrs(repoPath: string): Promise<OpenPrSummary[]> {
+  const stdout = await ghOnline(
+    ['pr', 'list', '--state', 'open', '--search', 'review-requested:@me', '--limit', String(OPEN_PR_LIMIT), '--json', OPEN_PR_FIELDS],
+    repoPath,
+  );
+  return parseOpenPrs(stdout);
+}
+
 /** Order PRs primary-first: open before merged/closed, newest (highest
  *  number) first within each group. Mirrors how gh itself picks a PR for a
  *  branch, so the first entry is what `gh pr view <branch>` would show. */
