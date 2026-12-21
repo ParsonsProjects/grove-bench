@@ -7,7 +7,7 @@ The inbox, rebuilt on main's sidebar views (#348, `docs/sidebar-views-plan.md`).
 ## The idea
 
 - The sidebar's **Needs me** view is the list. Its filter gains **Error**, so a thread that gave up is listed.
-- The open thread has a **Compact** mode: the question or prompt and its actions, without the transcript. `O` switches to the whole thread.
+- No new thread mode. A thread opened from Needs me uses today's **Focus** view (your prompts, the agent's text, questions and unanswered prompts), scrolled to what it's waiting for. Detailed and Summary stay beside the Thread tab.
 - `A` is yes, `D` is no, `1`–`3` pick an answer, `R` replies, `Z` undoes. In Needs me, the next thread opens after each answer. In any other view you stay on the thread, as today.
 - An issue waiting for your OK isn't a thread yet, so it's a follow-up, listed under **Waiting to start**. Views list threads only today, so that heading is new.
 - The gate lives in the status bar: plan usage per account, threads automations are running against the cap, the queue, and Pause.

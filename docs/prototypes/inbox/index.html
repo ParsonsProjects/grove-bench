@@ -180,6 +180,8 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
 .transcript .tool { border: 1px solid var(--border); padding: 4px 10px; }
 .transcript .msg { color: var(--fg); line-height: 1.6; padding: 4px 0; }
 .transcript .you { color: var(--fg); background: var(--card); padding: 6px 10px; border-left: 2px solid var(--primary); }
+.waiting { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--attention); border-top: 1px solid var(--border); padding-top: 10px; }
+.ws-tabs .seg2 { margin-left: -6px; }
 .transcript .gap { text-align: center; padding: 4px; border: 1px dashed var(--border); }
 .d-actions { flex-shrink: 0; border-top: 1px solid var(--border); padding: 10px 28px; display: flex; gap: 8px; align-items: center; background: var(--card); }
 .btn { border: 1px solid var(--input); background: none; padding: 5px 12px; cursor: pointer; display: inline-flex; gap: 8px; align-items: center; font-size: 12px; white-space: nowrap; }
@@ -263,7 +265,7 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
     <h3>Try it</h3>
     <ul>
       <li><kbd>A</kbd> is yes, <kbd>D</kbd> is no, <kbd>1</kbd>–<kbd>3</kbd> pick an answer, <kbd>R</kbd> replies, <kbd>Z</kbd> undoes. In Needs me, the next thread opens after each answer.</li>
-      <li><kbd>O</kbd> switches the open thread between Compact and Whole thread, to compare the two.</li>
+      <li>A thread opened from Needs me opens in <b>Focus</b>, scrolled to what it's waiting for. Detailed and Summary sit beside the Thread tab, as today.</li>
       <li>Click the view's name to switch to Open: answering there keeps you on the thread, as today.</li>
       <li>The status bar's left end is the gate: click it for plan usage, the queue and Pause.</li>
       <li>Set Plan to <b>Work over its limit</b>, then <b>Simulate: a thread finishes</b>: Personal's #88 starts, Work's #121 waits.</li>
@@ -276,13 +278,13 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
       <li>Needs me gains <b>Error</b> in its filter, so a thread that gave up is listed. Today it only has Needs you and Unread.</li>
       <li>An issue waiting for your OK isn't a thread yet, so it's a follow-up, listed under <b>Waiting to start</b>. That heading is new: views list threads only today.</li>
       <li>The plan meters, the cap, the queue and Pause move to the status bar.</li>
-      <li>The open thread has a <b>Compact</b> mode: just the question and its actions, with the whole thread one key away.</li>
+      <li>No new thread mode: a thread opened from Needs me uses today's <b>Focus</b> view, scrolled to the bottom, with the keys and the next-thread jump on its prompt.</li>
     </ul>
   </div>
   <div>
     <h3>Open questions</h3>
     <ul>
-      <li>Is Compact needed, or is the Thread tab with the prompt at its foot quick enough? Try <kbd>O</kbd> on a few.</li>
+      <li>Should a thread opened from Needs me switch to Focus, or keep the view you last picked for it?</li>
       <li>Should jumping to the next thread happen in Needs me only, or in any view?</li>
       <li>Does Grove open on Needs me, or on the view you last used?</li>
       <li>Waiting to start: a heading in Needs me, or only the Board's Follow-ups column?</li>
@@ -350,7 +352,7 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
         { id: 'f2', name: 'Issue #88: Theme flickers on start', project: 'grove-bench', acct: 'Personal', auto: 'Fix labelled issues' },
         { id: 'f3', name: 'Issue #121: Board drag loses order', project: 'grove-bench', acct: 'Work', auto: 'Investigate labelled issues' },
       ],
-      sel: 't1', view: 'needs-me', whole: false, menu: false, gate: false, pop: false,
+      sel: 't1', view: 'needs-me', mode: 'focus', menu: false, gate: false, pop: false,
       pausedAutos: {}, undo: null, toast: null, tally: 0, handled: 0, nextPr: 434, nextId: 20,
     };
   }
@@ -449,6 +451,7 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
     const i = beforeList.findIndex((x) => x.id === target.id);
     const now = needsMe();
     const next = beforeList.slice(i + 1).find((x) => now.includes(x)) || now[0] || null;
+    state.mode = 'focus';
     state.sel = next ? next.id : null;
   }
   function act(t, a) {
@@ -471,7 +474,7 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
     render();
   }
   function goHome() {
-    state.view = 'needs-me'; state.menu = false; state.gate = false; state.pop = false;
+    state.view = 'needs-me'; state.mode = 'focus'; state.menu = false; state.gate = false; state.pop = false;
     const n = needsMe();
     state.sel = n.length ? n[0].id : null;
     render();
@@ -514,7 +517,11 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
         '<hr><button data-stub="New view"><span>New view</span></button><button data-stub="Rename"><span>Rename</span></button></div>';
     }
     $('sidebar').innerHTML = h;
-    $('sidebar').querySelectorAll('[data-id]').forEach((el) => el.onclick = () => { state.sel = el.dataset.id; state.pop = false; render(); });
+    $('sidebar').querySelectorAll('[data-id]').forEach((el) => el.onclick = () => {
+      state.sel = el.dataset.id; state.pop = false;
+      if (state.view === 'needs-me') state.mode = 'focus';
+      render();
+    });
     $('vname').onclick = (e) => { e.stopPropagation(); state.menu = !state.menu; render(); };
     $('sidebar').querySelectorAll('[data-view]').forEach((b) => b.onclick = (e) => {
       e.stopPropagation(); state.view = b.dataset.view; state.menu = false; render();
@@ -538,16 +545,26 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
       '<div class="hint">Try again counts as new work, so it waits if the plan limit or the cap is reached.</div>';
     return '';
   }
-  // A stand-in for the rest of the transcript, to show where the prompt sits in the whole thread.
+  // A stand-in for the thread so far, drawn the way each of today's three views would.
+  // Focus keeps your prompts, the agent's text, questions and unanswered prompts; Summary adds
+  // the calls that change things; Detailed shows every step.
+  const STEPS = [
+    ['you', null], ['msg', "I'll start by finding where this happens."],
+    ['read', 'Read src/main/index.ts'], ['read', 'Grep "settings" in src/main (14 matches)'], ['read', 'Read src/main/settings.ts'],
+    ['msg', 'Found it. The fix needs a test first.'],
+    ['edit', 'Edit src/main/settings.test.ts (+23 −2)'], ['edit', 'Bash npm test -- settings (1 failed)'],
+    ['gap', null],
+    ['edit', 'Edit src/main/settings.ts (+52 −18)'], ['edit', 'Bash npm test (passed)'],
+  ];
   function transcript(t) {
-    return '<div class="transcript">' +
-      '<div class="you">' + esc(t.name) + '</div>' +
-      '<div class="msg">I\'ll start by finding where this happens.</div>' +
-      '<div class="tool">▸ Read src/main/index.ts</div><div class="tool">▸ Grep "settings" in src/main (14 matches)</div><div class="tool">▸ Read src/main/settings.ts</div>' +
-      '<div class="msg">Found it. The fix needs a test first.</div>' +
-      '<div class="tool">▸ Edit src/main/settings.test.ts (+23 −2)</div><div class="tool">▸ Bash npm test -- settings (1 failed)</div>' +
-      '<div class="gap">38 more steps</div>' +
-      '<div class="tool">▸ Edit src/main/settings.ts (+52 −18)</div><div class="tool">▸ Bash npm test (passed)</div></div>';
+    const mode = state.mode;
+    const keep = (k) => k === 'you' || k === 'msg' || (k === 'edit' && mode !== 'focus') || (k === 'read' && mode === 'detailed') || (k === 'gap' && mode !== 'focus');
+    return '<div class="transcript">' + STEPS.filter(([k]) => keep(k)).map(([k, text]) => {
+      if (k === 'you') return '<div class="you">' + esc(t.name) + '</div>';
+      if (k === 'msg') return '<div class="msg">' + esc(text) + '</div>';
+      if (k === 'gap') return '<div class="gap">' + (mode === 'detailed' ? '38' : '12') + ' more steps</div>';
+      return '<div class="tool">▸ ' + esc(text) + '</div>';
+    }).join('') + '</div>';
   }
   function renderMain() {
     const t = current();
@@ -563,33 +580,33 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
       ? '<button class="chip' + (state.pausedAutos[t.auto] ? ' paused' : '') + '" id="auto-chip">⚡ ' + esc(t.auto) + '</button>'
       : '<span>Started by you</span>';
     const tabs = isFollowUp ? '' :
-      '<div class="ws-tabs"><span class="tab on">Thread</span><span class="tab">Changes</span><span class="tab">Terminal</span><span class="tab">Preview</span>' +
-      (it ? '<span class="mode"><span class="seg2"><button data-mode="compact" class="' + (state.whole ? '' : 'on') + '">Compact</button><button data-mode="whole" class="' + (state.whole ? 'on' : '') + '">Whole thread</button></span> <kbd>O</kbd></span>' : '') + '</div>';
+      '<div class="ws-tabs"><span class="tab on">Thread</span><span class="seg2">' +
+        ['detailed', 'summary', 'focus'].map((v) => '<button data-vm="' + v + '" class="' + (state.mode === v ? 'on' : '') + '">' + v[0].toUpperCase() + v.slice(1) + '</button>').join('') + '</span>' +
+      '<span class="tab">Changes</span><span class="tab">Terminal</span><span class="tab">Preview</span>' +
+      '<span class="mode"></span></div>';
     const head = '<div class="d-head"><div class="crumbs"><span style="color:' + (isFollowUp ? 'var(--cyan)' : STATUS[t.status].colour) + '">● ' + (it ? KIND[it.kind] : STATUS[t.status].label) + '</span><span>·</span>' +
       '<span>' + esc(t.project) + (t.branch ? ' / ' + esc(t.branch) : '') + '</span><span class="chip">' + t.acct + '</span>' + auto + (t.age ? '<span>' + t.age + ' ago</span>' : '') + '</div>' +
       '<h1>' + esc(t.name) + '</h1></div>';
     if (!it) {
       m.innerHTML = tabs + head + '<div class="placeholder"><div><div class="big">Today\'s Thread tab, unchanged</div>' + esc(t.note || '') + '</div></div>' + toastHtml() + popHtml(t);
-      wirePop(t); wireToast(); return;
+      wireModes(m); wirePop(t); wireToast(); return;
     }
     const acts = ACTIONS[it.kind];
     const list = needsMe();
     const i = list.indexOf(t);
     const next = state.view === 'needs-me' && i >= 0
       ? '<span class="next">' + (i + 1) + ' of ' + list.length + (list[i + 1] ? ' · next: ' + esc(list[i + 1].name) : '') + '</span>' : '';
-    const body = state.whole && !isFollowUp
-      ? '<div class="d-body"><div class="d-in">' + transcript(t) + kindBody(it) + '</div></div>'
-      : '<div class="d-body"><div class="d-in">' + kindBody(it) + '</div></div>';
+    const body = '<div class="d-body"><div class="d-in">' + (isFollowUp ? '' : transcript(t) + '<div class="waiting">Waiting for you</div>') + kindBody(it) + '</div></div>';
     m.innerHTML = tabs + head + body +
       '<div class="d-actions">' +
         acts.map((a, k) => '<button class="btn' + (a.primary ? ' primary' : '') + '" data-act="' + k + '">' + esc(a.label) + ' <kbd>' + a.key.toUpperCase() + '</kbd></button>').join('') +
         (isFollowUp ? '' : '<input class="reply" id="reply" placeholder="' + (it.kind === 'question' ? 'Your own answer' : it.kind === 'review' ? 'Ask for changes' : 'Reply') + ' (R)" />') +
         next +
       '</div>' + toastHtml() + popHtml(t);
-    if (state.whole) { const b = m.querySelector('.d-body'); b.scrollTop = b.scrollHeight; }
+    { const b = m.querySelector('.d-body'); b.scrollTop = b.scrollHeight; }
     m.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => act(t, acts[+b.dataset.act]));
     m.querySelectorAll('[data-opt]').forEach((b) => b.onclick = () => answer(t, it.options[+b.dataset.opt]));
-    m.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => { state.whole = b.dataset.mode === 'whole'; render(); });
+    wireModes(m);
     const r = $('reply');
     if (r) r.onkeydown = (e) => {
       if (e.key === 'Enter' && e.target.value.trim()) { e.preventDefault(); answer(t, e.target.value.trim()); }
@@ -597,6 +614,9 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
       e.stopPropagation();
     };
     wirePop(t); wireToast();
+  }
+  function wireModes(m) {
+    m.querySelectorAll('[data-vm]').forEach((b) => b.onclick = () => { state.mode = b.dataset.vm; render(); });
   }
   function wirePop(t) {
     const chip = $('auto-chip');
@@ -690,7 +710,6 @@ pre.log { margin: 0; background: var(--code-block); border: 1px solid var(--code
     else if (k === 'z') { undo(); state.tally++; render(); return; }
     else if (k === 'escape') { state.pop = false; state.menu = false; state.gate = false; }
     else if (!it) used = false;
-    else if (k === 'o') state.whole = !state.whole;
     else if (k === 'r') { const r = $('reply'); if (!r) return; e.preventDefault(); state.tally++; render(); $('reply').focus(); return; }
     else if (/^[1-9]$/.test(k) && it.kind === 'question' && it.options[+k - 1]) { state.tally++; answer(t, it.options[+k - 1]); return; }
     else {
