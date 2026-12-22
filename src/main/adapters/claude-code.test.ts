@@ -85,7 +85,7 @@ describe('getControls()', () => {
   });
 
   it('has no Thinking control on models that reject disabled thinking', () => {
-    for (const model of ['claude-opus-5-5', 'claude-fable-5', 'claude-fable-5-2', 'claude-sonnet-5-5']) {
+    for (const model of ['claude-opus-5-5', 'claude-opus-5-6', 'claude-fable-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-sonnet-5-6']) {
       expect(claudeControlsFor(model, adaptive(model)).map((d) => d.id), model).not.toContain('thinking');
       expect(claudeModelCaps(model, adaptive(model)).thinkingOff, model).toBe(false);
     }

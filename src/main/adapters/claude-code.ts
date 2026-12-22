@@ -906,12 +906,13 @@ export interface ClaudeModelCaps {
 /**
  * Models that reject turning thinking off, matched by prefix, so
  * 'claude-fable-5' also covers Fable 5.1 and 5.2. The SDK's model rows don't
- * say this, so it is the one model fact Grove still keeps itself. Sonnet 5.5
- * answers thinking: disabled with a 400 (its way to turn thinking off,
- * between_tools, isn't one Grove sends). Haiku 5.5 is not here: it takes
- * disabled at effort high or below.
+ * say this, so it is the one model fact Grove still keeps itself. Opus 5.6 and
+ * Sonnet 5.6 have no way to turn thinking off. Sonnet 5.5 answers thinking:
+ * disabled with a 400 (its way to turn thinking off, between_tools, isn't one
+ * Grove sends). Haiku 5.5 is not here: it takes disabled at effort high or
+ * below.
  */
-const THINKING_ALWAYS_ON = ['claude-fable-5', 'claude-opus-5-5', 'claude-sonnet-5-5'];
+const THINKING_ALWAYS_ON = ['claude-fable-5', 'claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-6'];
 
 /**
  * A model the SDK hasn't described: a thread on a model it no longer lists,

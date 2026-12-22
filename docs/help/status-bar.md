@@ -172,7 +172,7 @@ An **Effort** control sets how much the agent reasons before it acts. Higher eff
 | **Extra** | Deeper than High; suits long coding and agentic work |
 | **Max** | Uncapped reasoning; slow and token-hungry, for the hardest tasks |
 
-Each model starts on its own default: **Medium** for Opus 5.5, **Extra** for Opus 4.7, and **High** for the others. Opus 4.6 and Sonnet 4.6 don't offer Extra. Haiku 4.5 has no effort setting.
+Each model starts on its own default: **Medium** for Opus 5.6, Opus 5.5, Sonnet 5.6 and Haiku 5.5, **Extra** for Opus 4.7, and **High** for the others. Opus 4.6 and Sonnet 4.6 don't offer Extra. Haiku 4.5 has no effort setting.
 
 Other agents list their own levels, which can depend on the model (OpenCode offers Low, High and Max on DeepSeek V4.1 Flash). `Alt+E` cycles those too.
 
@@ -180,7 +180,7 @@ Other agents list their own levels, which can depend on the model (OpenCode offe
 
 On most models a **Thinking** control switches extended thinking **On** (the model decides when and how much to think, and Effort sets how much) or **Off**. Pick it in the Agent settings popup, or press `Alt+T` to toggle it.
 
-- Opus 5.5 and Fable 5 always think, so they show no Thinking control. Use a lower Effort to make them faster.
+- Opus 5.5 and 5.6, Sonnet 5.5 and 5.6, and Fable 5 always think, so they show no Thinking control. Use a lower Effort to make them faster.
 - Haiku 4.5 has no Effort setting, so its Thinking control keeps fixed levels: **Off**, **Low**, **Medium**, and **High**.
 
 While the agent reasons, the status bar shows **Thinking** in purple next to the blue working square.
