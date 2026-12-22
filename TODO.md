@@ -179,7 +179,7 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [ ] Docker-based sandboxing of agent sessions
 - [ ] Shared CLAUDE.md / agent instructions per worktree
 - [ ] Per-repo agent instructions field in Settings (writes to `CLAUDE.md` or a memory `conventions/` note); today only the global system-prompt append exists
-- [ ] Agent-to-agent communication (one agent's output feeds another). A concrete first step: Grove tools that let an agent start a thread on any agent and model (in its own worktree if asked), wait for it, check on it or cancel it. Today Grove's tools cover memory, follow-ups and Preview only (`adapters/grove-tools.ts`)
+- [ ] Agent-to-agent communication (one agent's output feeds another). A concrete first step: Grove tools that let an agent start a thread on any agent and model (in its own worktree if asked), wait for it, check on it or cancel it. Today Grove's tools cover memory, follow-ups and Preview only (`adapters/grove-tools.ts`). Plan: `docs/orchestration-plan.md`
 - [ ] Orchestration engine (goal decomposition → parallel tasks → integration merge agent) — prototyped and removed; see user stories 20–28 in `docs/user-stories.md`
 - [ ] Worktree dependency optimizations: copying `node_modules` from another worktree when the lockfile matches, `node_modules` symlinking from main checkout (DESIGN.md §6.1)
 

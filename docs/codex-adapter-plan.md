@@ -179,11 +179,14 @@ and Pause hold back automations that run on Codex.
   found, rewind, a process that dies mid-turn.
 - `json-rpc.ts`: ACP still rejects a message without `jsonrpc`.
 
+## Decided
+
+- **Sandbox: `workspace-write`.** It means a second prompt on each commit.
+  `danger-full-access` would ask once, but a command the user's own Codex rules
+  allow would then run with no prompt and no sandbox.
+
 ## Open questions
 
-1. **Sandbox:** `workspace-write` means a second prompt on each commit.
-   `danger-full-access` asks once, but a command the user's own Codex rules allow
-   then runs with no prompt and no sandbox. Suggested: `workspace-write`.
-2. **Plan mode:** leave it out at first, as for ACP agents? Codex has a
-   `collaborationMode` for turns, but it isn't in the stable types. Suggested:
-   leave it out.
+- **Plan mode:** leave it out at first, as for ACP agents? Codex has a
+  `collaborationMode` for turns, but it isn't in the stable types. Suggested:
+  leave it out.
