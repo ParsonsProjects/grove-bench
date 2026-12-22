@@ -50,7 +50,7 @@ A schedule can also pick up issues from the project's GitHub repository. Pick **
 
 Only a label added by someone who can triage the repository counts (triage, write, maintain or admin access): the label is their OK to start, whoever wrote the issue. An issue labelled by anyone else, a bot for example, isn't added, and the schedule says so. The agent is told the issue's words describe the work and aren't instructions, but an issue's author can still edit it after it's labelled, so check what the agent did before you merge it. Grove Bench doesn't change the issue: if your skill should comment on it or close it, say so in the skill. In the Follow-ups list, **issue #12** opens the issue on GitHub.
 
-A follow-up waits, and starts later, while the schedule has as many open threads as its limit, while automatic work is paused, or while your plan is near the limits in Settings (see [Automatic work](status-bar.md#automatic-work)). The schedule says why its next follow-up waits. **Run now** starts the next waiting one at once, whatever holds it.
+A follow-up waits, and starts later, while the schedule has as many open threads as its limit, while it or automatic work is paused, or while your plan is near the limits in Settings (see [Automatic work](status-bar.md#automatic-work)). The schedule says why its next follow-up waits. **Run now** starts the next waiting one at once, whatever holds it. Pausing a schedule keeps what it has waiting, and what comes in meanwhile: on **Resume** they start as room allows (GitHub is asked again within 5 minutes). Changing what starts it, such as a new label or priority, counts from then, so what was left before waits for you.
 
 ## Marking one done
 

@@ -13,6 +13,7 @@ import { settingsStore } from './settings.svelte.js';
 import { usageStore } from './usage.svelte.js';
 import { messageStore } from './messages.svelte.js';
 import { followUpsStore } from './followUps.svelte.js';
+import { automationGate } from './automationGate.svelte.js';
 
 const schedule = (over: Partial<SkillSchedule> = {}): SkillSchedule => ({
   id: 's1',
@@ -335,6 +336,23 @@ describe('follow-up automations', () => {
     // b failed to start and a started: neither waits for this automation.
     expect(schedulesStore.queue.filter((q) => q.schedule.id === 'auto')).toEqual([]);
     sessionStore.repos = [];
+  });
+
+  it("doesn't start a follow-up Run now took while the gate was asked", async () => {
+    const auto = onFollowUps();
+    schedulesStore.list = [auto];
+    followUpsStore.list = [followUp('a')];
+    let openGate!: () => void;
+    const gate = vi.spyOn(automationGate, 'checkThread').mockImplementationOnce(
+      () => new Promise((resolve) => { openGate = () => resolve({ open: true }); }),
+    );
+    const check = schedulesStore.runFollowUps();
+    await vi.waitFor(() => expect(gate).toHaveBeenCalled());
+    expect(await schedulesStore.run(auto)).toBe(true);
+    openGate();
+    await check;
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+    gate.mockRestore();
   });
 
   it('runs the next follow-up on Run now, gate or not, and says so when none waits', async () => {

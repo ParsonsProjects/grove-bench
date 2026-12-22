@@ -39,7 +39,9 @@ export function listSchedules(): SkillSchedule[] | null {
 }
 
 /** Save a new or edited schedule from the renderer. A new, changed or
- *  resumed timing counts from `now`, so no time before it runs. */
+ *  resumed timing counts from `now`, so no time before it runs. So does a
+ *  new or changed trigger, but not a resumed one: what an automation has
+ *  waiting (follow-ups, issues) still starts once it is resumed. */
 export function saveSchedule(raw: unknown, now = Date.now()): SkillSchedule {
   const parsed = scheduleInputSchema.safeParse(raw);
   if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "That schedule can't be saved");
@@ -48,9 +50,12 @@ export function saveSchedule(raw: unknown, now = Date.now()): SkillSchedule {
   const old = input.id ? schedules.find((s) => s.id === input.id) : undefined;
   if (input.id && !old) throw new Error('That schedule was deleted');
   // A new trigger counts from now too: setting one to follow-ups doesn't
-  // start every follow-up left before.
-  const keep = old && old.paused === input.paused && JSON.stringify(old.timing) === JSON.stringify(input.timing)
-    && JSON.stringify(scheduleTrigger(old)) === JSON.stringify(scheduleTrigger(input));
+  // start every follow-up left before. A trigger other than the timing keeps
+  // its start through Pause and Resume, and the timing it doesn't use.
+  const sameTrigger = !!old && JSON.stringify(scheduleTrigger(old)) === JSON.stringify(scheduleTrigger(input));
+  const takesFollowUps = scheduleTrigger(input).kind !== 'timing';
+  const keep = old && sameTrigger
+    && (takesFollowUps || (old.paused === input.paused && JSON.stringify(old.timing) === JSON.stringify(input.timing)));
   const schedule: SkillSchedule = {
     ...input,
     id: old?.id ?? randomUUID(),

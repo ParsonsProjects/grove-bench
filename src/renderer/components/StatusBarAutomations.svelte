@@ -21,7 +21,7 @@
   import { usageStore } from '../stores/usage.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
-  import { STALE_USAGE_MS } from '../../shared/automation-gate.js';
+  import { STALE_USAGE_MS, windowLimit } from '../../shared/automation-gate.js';
   import { usageUpdatedAt, windowHasReset } from '../../shared/usage.js';
 
   let open = $state(false);
@@ -56,7 +56,7 @@
     if (!usage?.available) return { usage, rows: [] };
     const rows = usage.windows
       .map((w) => {
-        const limit = w.id === 'five_hour' ? gate.fiveHourPercent : w.id.startsWith('seven_day') ? gate.weeklyPercent : 0;
+        const limit = windowLimit(w.id, gate);
         const percent = windowHasReset(w, now) ? 0 : Math.round(w.utilization * 100);
         return { id: w.id, label: w.label, percent, limit, resetsAt: w.resetsAt, held: limit > 0 && percent >= limit };
       })

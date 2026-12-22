@@ -47,6 +47,9 @@ describe('the gate', () => {
     });
     expect(gate({ account: { usage: usage({ seven_day: 0.7 }) } })).toMatchObject({ reason: 'plan', window: 'Weekly', limit: 70 });
     expect(gate({ account: { usage: usage({ seven_day_opus: 0.95 }) } })).toMatchObject({ reason: 'plan', limit: 70 });
+    // Claude's per-model weekly windows (mapClaudeUsage names them model:<name>).
+    expect(gate({ account: { usage: usage({ 'model:Fable': 0.95 }) } })).toMatchObject({ reason: 'plan', percent: 95, limit: 70 });
+    expect(gate({ account: { usage: usage({ 'model:Fable': 0.5 }) } })).toEqual({ open: true });
     expect(gate({ work: 'turn', account: { usage: usage({ five_hour: 0.9 }) } })).toMatchObject({ reason: 'plan' });
   });
 

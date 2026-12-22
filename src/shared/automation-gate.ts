@@ -56,10 +56,13 @@ export type GateResult = { open: true } | GateClosed;
 
 const OPEN: GateResult = { open: true };
 
-/** The limit, in percent, that applies to a plan window, or 0 for none. */
-function windowLimit(id: string, settings: GateSettings): number {
+/** The limit, in percent, that applies to a plan window, or 0 for none.
+ *  Weekly windows are `seven_day` (all models), `seven_day_opus` and the
+ *  like, and the per-model ones Claude names `model:<name>`
+ *  (mapClaudeUsage). Extra usage has no limit here. */
+export function windowLimit(id: string, settings: Pick<GateSettings, 'fiveHourPercent' | 'weeklyPercent'>): number {
   if (id === 'five_hour') return settings.fiveHourPercent;
-  if (id.startsWith('seven_day')) return settings.weeklyPercent;
+  if (id.startsWith('seven_day') || id.startsWith('model:')) return settings.weeklyPercent;
   return 0;
 }
 

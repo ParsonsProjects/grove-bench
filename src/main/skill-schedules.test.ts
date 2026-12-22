@@ -105,6 +105,16 @@ describe('saveSchedule', () => {
     expect(takeDue(saved.list, 100 * HOUR).run).toEqual([]);
   });
 
+  it('keeps when a trigger counts from through Pause and Resume, so what waits still starts', () => {
+    const trigger = { kind: 'githubLabel', label: 'agent-ready' } as const;
+    const first = saveSchedule(input({ trigger }), 1000);
+    const paused = saveSchedule({ ...input({ trigger, paused: true }), id: first.id }, 5000);
+    expect(paused.scheduledFrom).toBe(1000);
+    expect(saveSchedule({ ...input({ trigger, paused: false }), id: first.id }, 9000).scheduledFrom).toBe(1000);
+    // A new label still counts from now.
+    expect(saveSchedule({ ...input({ trigger: { kind: 'githubLabel', label: 'ready' } }), id: first.id }, 12_000).scheduledFrom).toBe(12_000);
+  });
+
   it('keeps a GitHub label trigger, one label without commas, and the issues it added through any edit', () => {
     const first = saveSchedule(input({ trigger: { kind: 'githubLabel', label: '  agent-ready ' } }), 1000);
     expect(first.trigger).toEqual({ kind: 'githubLabel', label: 'agent-ready' });

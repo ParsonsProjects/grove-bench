@@ -222,6 +222,10 @@ class SchedulesStore {
           waiting[schedule.id] = reason;
           break;
         }
+        // Run now may have started a run while the gate was asked: it took
+        // this follow-up, or its run is still starting (one at a time).
+        if (this.starting[schedule.id]) break;
+        if (this.takenFollowUps.has(f.id)) continue;
         this.takenFollowUps.add(f.id);
         await this.startFollowUp(schedule, f);
       }
