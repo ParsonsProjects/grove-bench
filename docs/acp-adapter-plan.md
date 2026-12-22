@@ -23,7 +23,7 @@ One ACP client reaches many agents:
 The trade-off: ACP is the common ground, so Claude-only features (plan usage,
 MCP server management, truncating rewind, per-model effort and thinking) stay
 with the native Claude adapter. A native Codex adapter on the app-server
-protocol is still in `TODO.md`.
+protocol is planned in `docs/codex-adapter-plan.md`.
 
 ## Audit and what changed
 
