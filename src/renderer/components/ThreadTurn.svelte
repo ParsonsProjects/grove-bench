@@ -8,7 +8,8 @@
    * summary says what the agent is doing now, or what it waits on, a timer
    * counts from the prompt, and the newest text it wrote shows in one slot
    * at the bottom, replaced in place, rather than each note showing and then
-   * folding away when the next step starts. A command that failed and then
+   * folding away when the next step starts. While the turn waits on you, that
+   * text is back where it came, above the request it explains. A command that failed and then
    * passed when run again links to that run, and back.
    *
    * OutputPanel draws each message through `row`, so search, bookmarks and
@@ -111,6 +112,11 @@
     const last = turn.msgs.findLast((m) => m.kind === 'text');
     return last && isStep(last) ? last : undefined;
   });
+  /** latestText, drawn where it came instead: while the turn waits on you, a
+   *  long one at the bottom would push the buttons off the screen. */
+  let placedText = $derived(status === 'attention' ? latestText : undefined);
+  /** Steps, less the text drawn in place. */
+  const isFolded = (msg: ChatMessage) => isStep(msg) && msg !== placedText;
   /** The slot draws the reply being written instead of latestText. */
   let writing = $derived(streaming && !!live);
 
@@ -122,7 +128,7 @@
     const out: Segment[] = [];
     let skip = earlierSteps;
     for (const msg of shown) {
-      const step = isStep(msg);
+      const step = isFolded(msg);
       if (step && skip > 0) {
         if (skip === earlierSteps) out.push({ kind: 'earlier', count: earlierSteps });
         skip--;
@@ -317,7 +323,7 @@
       {:else}
         <div class="px-3 py-1">
           {#each seg.msgs as msg (msg.id)}
-            {#if isStep(msg)}
+            {#if isFolded(msg)}
               <!-- A folded step with images: just them, as Focus shows a tool's. -->
               {#snippet images()}
                 {@const written = writtenImage(msg)}
@@ -340,7 +346,7 @@
            last thing written, replaced as the next comes. -->
       {#if writing && live}
         <div class="px-3">{@render live()}</div>
-      {:else if latestText}
+      {:else if latestText && !placedText}
         <div class="px-3 py-1">{@render row(latestText, 'detailed', undefined)}</div>
       {/if}
     {:else if live}
