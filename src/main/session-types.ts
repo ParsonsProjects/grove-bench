@@ -4,7 +4,7 @@
  */
 import type { BrowserWindow } from 'electron';
 import type { TurnFiles } from './turn-files.js';
-import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, SessionStatus, ThreadContextUsage } from '../shared/types.js';
+import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, SessionStatus, ThreadContextUsage, ToolCategory } from '../shared/types.js';
 import type { AgentAdapter, AgentQueryHandle, PermissionResponse, UserMessage } from './adapters/types.js';
 import type { Checkpoints } from './no-git-checkpoints.js';
 import type { SessionLimits } from './session-limits.js';
@@ -18,6 +18,7 @@ export interface PendingPermission {
   toolName: string;
   toolUseId: string;
   toolInput: Record<string, unknown>;
+  toolCategory?: ToolCategory;
   resolve: (result: PermissionResponse) => void;
 }
 
@@ -54,12 +55,9 @@ export interface ManagedSession {
   abortController: AbortController;
   pendingPermissions: Map<string, PendingPermission>;
   pendingElicitations: Map<string, PendingElicitation>;
-  /** Tools the user has chosen to always allow for this session */
+  /** Tools the user has chosen to always allow for this session. Never one
+   *  that edits files: "Allow all edits" is Edit mode (respondToPermission). */
   alwaysAllowedTools: Set<string>;
-  /** Names of the tools this session's agent asked to run as file edits
-   *  (category 'edit'), so leaving an edit-accepting mode can take them back
-   *  out of alwaysAllowedTools whatever the agent calls them. */
-  editToolNames?: Set<string>;
   /** The query that was sent the transcript after an agent switch, so a
    *  second message before the agent replies doesn't carry it again
    *  (agent-handoff.ts). A new query (a failed start) gets it again. */

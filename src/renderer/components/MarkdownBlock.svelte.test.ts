@@ -75,6 +75,19 @@ describe('MarkdownBlock links', () => {
     expect(container.querySelector('form')).toBeNull();
   });
 
+  it('drops HTML that could restyle the app or cover it, such as a permission prompt', () => {
+    const content = [
+      '<style>pre { font-size: 0 }</style>', '<svg><style>pre { display: none }</style></svg>', '<p style="position:fixed;inset:0">over</p>',
+      '<dialog open>npm test</dialog>', '<button popovertarget="p">x</button><div popover id="p">npm test</div>',
+    ].join('\n\n');
+    for (const streaming of [false, true]) {
+      const { container } = render(MarkdownBlock, { content, streaming });
+      expect(container.querySelector('style, dialog, .markdown-content [style], [popover], [popovertarget]')).toBeNull();
+      expect(container.textContent).toContain('over');
+      cleanup();
+    }
+  });
+
   it("opens a link to a file in the thread's worktree from there", async () => {
     const open = vi.mocked(window.groveBench.openWorktreeFile);
     open.mockClear();

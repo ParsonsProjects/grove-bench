@@ -80,6 +80,10 @@
   let shownDiff = $derived(!quickDiff || editHeldBack ? null : fullEditDiff(view, filePath, editCompared ? null : quickDiff.diff));
   let diffLines = $derived(shownDiff?.lines ?? []);
   let alwaysAllow = $derived(alwaysAllowLabel(toolName, toolCategory));
+  /** "Allow all edits" switches to Edit mode. A thread whose mode accepts
+   *  edits already only asks about ones that mode doesn't cover (outside the
+   *  worktree), so there the button would change nothing, or the mode. */
+  let offersAlways = $derived(toolCategory !== 'edit' || !['acceptEdits', 'readSafe', 'auto'].includes(messageStore.getMode(sessionId)));
   /** What a call other than an edit or command is about, from the view, so
    *  any agent's reads, searches and fetches name their target. */
   let viewTarget = $derived(toolViewSummary(view));
@@ -384,9 +388,11 @@
         <Button variant="outline-success" size="sm" onclick={approve} disabled={submitting}>
           Allow
         </Button>
-        <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title}>
-          {alwaysAllow.label}
-        </Button>
+        {#if offersAlways}
+          <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title}>
+            {alwaysAllow.label}
+          </Button>
+        {/if}
         <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting}>
           Deny
         </Button>

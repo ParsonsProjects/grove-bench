@@ -1,4 +1,6 @@
-import { shell, type WebContents } from 'electron';
+import { fileURLToPath } from 'node:url';
+import { shell, type Session, type WebContents } from 'electron';
+import { isPathInside } from './agent-utils.js';
 import { logger } from './logger.js';
 
 /** Whether `target` is the page already loaded at `current` (a reload),
@@ -37,5 +39,31 @@ export function lockToAppPage(wc: WebContents): void {
   wc.setWindowOpenHandler(({ url }) => {
     sendOutside(url);
     return { action: 'deny' };
+  });
+}
+
+/** Whether the app window may load `url`: anything but a file outside the
+ *  app's own page (`appDir`). */
+export function mayLoad(url: string, appDir: string): boolean {
+  if (!/^file:/i.test(url)) return true;
+  try {
+    return isPathInside(appDir, fileURLToPath(url));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Keep the app window from loading files other than its own. The page is a
+ * file:// one, so its content policy ('self', scripts/vite-csp.mjs) lets it
+ * load any file, and an image in an agent's reply can name one on a network
+ * share (`//host/share/x.png`): Windows would connect to that host and offer
+ * it the user's sign-in. Files the thread shows come over grove-attachment:.
+ */
+export function loadOnlyAppFiles(session: Session, appDir: string): void {
+  session.webRequest.onBeforeRequest((details, callback) => {
+    const cancel = !mayLoad(details.url, appDir);
+    if (cancel) logger.warn(`Blocked the app window from loading ${details.url}`);
+    callback({ cancel });
   });
 }

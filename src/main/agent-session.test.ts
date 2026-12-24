@@ -1967,9 +1967,10 @@ describe('AgentSessionManager.respondToPermission()', () => {
 
     void mockAdapter.control!.permissionHandler!({
       requestId: 'a1',
-      toolName: 'Edit',
+      toolName: 'Bash',
       toolUseId: 'tu_2',
       toolInput: {},
+      toolCategory: 'bash',
     });
     await new Promise((r) => setTimeout(r, 50));
 
@@ -1981,9 +1982,46 @@ describe('AgentSessionManager.respondToPermission()', () => {
       behavior: 'allowAlways',
     });
 
-    expect(session!.alwaysAllowedTools.has('Edit')).toBe(true);
+    expect(session!.alwaysAllowedTools.has('Bash')).toBe(true);
 
     await sessionManager.destroySession('test-always');
+  });
+
+  it('keeps "Allow all edits" to what Edit mode covers', async () => {
+    const win = makeMockWindow();
+    await sessionManager.createSession({
+      id: 'test-always-edit',
+      branch: 'main',
+      cwd: '/repo',
+      repoPath: '/repo',
+      window: win,
+      adapterType: 'mock',
+    });
+
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+
+    const answer = mockAdapter.control!.permissionHandler!({
+      requestId: 'a1',
+      toolName: 'Edit',
+      toolUseId: 'tu_2',
+      toolInput: {},
+      toolCategory: 'edit',
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    const session = sessionManager.getSession('test-always-edit');
+    const requestId = [...session!.pendingPermissions.keys()][0];
+
+    sessionManager.respondToPermission('test-always-edit', {
+      requestId,
+      behavior: 'allowAlways',
+    });
+
+    // This edit runs; the window switches the thread to Edit mode for the rest.
+    await expect(answer).resolves.toMatchObject({ behavior: 'allow' });
+    expect(session!.alwaysAllowedTools.size).toBe(0);
+
+    await sessionManager.destroySession('test-always-edit');
   });
 
   it('returns false for already-resolved permission', async () => {
