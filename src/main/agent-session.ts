@@ -1457,10 +1457,21 @@ class AgentSessionManager {
     session.emit?.({ type: 'steer_returned', steers: back, ...(stopped ? { stopped: true as const } : {}) });
   }
 
+  /** Prompts on their way to an agent, per thread: waiting on its setup, its
+   *  agent or the checkpoint. A Stop marks them, and they aren't sent. Kept
+   *  here, not on the session, which a new thread doesn't have yet. */
+  private sending = new Map<string, Set<{ stopped: boolean }>>();
+
+  /** Stop the thread's prompts that haven't reached the agent yet. */
+  private stopSending(id: string): void {
+    for (const send of this.sending.get(id) ?? []) send.stopped = true;
+  }
+
   /** Send a prompt. True once the agent has it; false when the session is
    *  gone or never connected; 'nothing-to-send' when every attachment was
-   *  left out and nothing was typed. */
-  /** `opts.continued`: Continue on a cut-off turn sent it (cut-off.ts); the
+   *  left out and nothing was typed; 'stopped' when a Stop came before the
+   *  agent had it (it joins the history, as a turn that ended).
+   *  `opts.continued`: Continue on a cut-off turn sent it (cut-off.ts); the
    *  thread marks it so. */
   async sendMessage(
     id: string,
@@ -1468,7 +1479,26 @@ class AgentSessionManager {
     images?: import('../shared/types.js').ImageAttachment[],
     files?: import('../shared/types.js').FileAttachment[],
     opts: { continued?: boolean } = {},
-  ): Promise<boolean | 'nothing-to-send'> {
+  ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
+    const send = { stopped: false };
+    const sending = this.sending.get(id) ?? new Set();
+    this.sending.set(id, sending.add(send));
+    try {
+      return await this.sendPrompt(id, content, images, files, opts, send);
+    } finally {
+      sending.delete(send);
+      if (sending.size === 0) this.sending.delete(id);
+    }
+  }
+
+  private async sendPrompt(
+    id: string,
+    content: string,
+    images: import('../shared/types.js').ImageAttachment[] | undefined,
+    files: import('../shared/types.js').FileAttachment[] | undefined,
+    opts: { continued?: boolean },
+    send: { stopped: boolean },
+  ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
     // When it was sent, for the thread to show. Taken before the waits below
     // (setup, a wake), which can take minutes.
     const sentAt = Date.now();
@@ -1576,9 +1606,16 @@ class AgentSessionManager {
           });
         }
       }
-      // The query may have been torn down while the snapshot ran (stop, model
+      // The query may have been torn down while the snapshot ran (a model
       // switch); if a replacement is starting, hand the prompt to that one.
-      if (!(await this.awaitQueryHandle(session)) || session.destroying) return false;
+      const ready = send.stopped || await this.awaitQueryHandle(session);
+      if (!ready || session.destroying) return false;
+      // Stopped before the agent had it: the thread showed it stop, so the
+      // agent mustn't start on it now. Nothing below waits.
+      if (send.stopped) {
+        logger.debug(`[sendMessage] session=${id} stopped before the agent had the prompt`);
+        return 'stopped';
+      }
       const queryHandle = session.queryHandle!;
 
       const sessionId = session.providerSessionId ?? '';
@@ -1615,6 +1652,7 @@ class AgentSessionManager {
         };
         if (withNote) session.handoffSentTo = queryHandle;
         queryHandle.sendMessage(message);
+        session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
         if (linkNote) session.linkNote = null;
         if (session.promptsBeforeInit?.handle === queryHandle) session.promptsBeforeInit.prompts.push(message);
         logger.debug(`[sendMessage] session=${id} sent successfully`);
@@ -2158,10 +2196,18 @@ class AgentSessionManager {
    * respawn + resume).  Falls back to the heavier stopQuery() teardown when the
    * adapter can't interrupt or there's no live query to interrupt (e.g. a stop
    * that lands mid-startup).
+   *
+   * Prompts that haven't reached the agent are stopped too (see `sending`),
+   * unless `keepUnsent`: switching agents hands them to the new one.
    */
-  async interruptQuery(id: string): Promise<void> {
+  async interruptQuery(id: string, opts: { keepUnsent?: boolean } = {}): Promise<void> {
+    // Before the look-up: a new thread still being set up has no session yet.
+    if (!opts.keepUnsent) this.stopSending(id);
     const session = this.sessions.get(id);
     if (!session) return;
+    // Nor sent again, if the conversation the agent resumed turns out to be
+    // missing (replaceMissingConversation).
+    if (session.promptsBeforeInit) session.promptsBeforeInit.prompts = [];
 
     const handle = session.queryHandle;
 
@@ -2202,15 +2248,28 @@ class AgentSessionManager {
     // Flag the interrupt so the resulting turn's abort/teardown noise (reported
     // via the result's errors or a thrown abort) is treated as a clean stop.
     session.interrupting = true;
+    let unsent: boolean;
     try {
-      await handle.interrupt();
+      unsent = await handle.interrupt() === 'unsent';
     } catch (err) {
       session.interrupting = false;
       logger.warn(`[interruptQuery] session=${id} interrupt failed, falling back to teardown:`, err);
       return this.stopQuery(id);
     }
     // The turn is over even if the agent never reports a result for it.
-    if (session.turnHandle === handle) session.turnHandle = null;
+    if (session.turnHandle === handle) {
+      session.turnHandle = null;
+      // Dropped before the agent started on it, so no result will end the
+      // turn in the history; without one it would read as cut off by a crash
+      // (cut-off.ts).
+      if (unsent) {
+        emit({ type: 'process_exit' });
+        // The next prompt carries what this one would have told the agent.
+        session.handoffSentTo = undefined;
+        if (session.turnLinkNote) session.linkNote = `${session.turnLinkNote}${session.linkNote ?? ''}`;
+        session.turnLinkNote = null;
+      }
+    }
     // Its files too, unless its result (handled in runQuery) listed them already.
     await this.endTurnFiles(session, emit);
     this.runHeldMcpReconnects(session);
@@ -2849,7 +2908,7 @@ class AgentSessionManager {
     }
 
     // The old agent mustn't keep editing while the new one starts.
-    if (this.isMidTurn(id)) await this.interruptQuery(id);
+    if (this.isMidTurn(id)) await this.interruptQuery(id, { keepUnsent: true });
     memoryAutosave.cancelAutoSave(id);
 
     const previous = session.adapter;

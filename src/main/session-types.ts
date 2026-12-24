@@ -99,6 +99,9 @@ export interface ManagedSession {
   /** Said ahead of the next message, once: a project linked or unlinked
    *  since the last one (linkChangeNote). */
   linkNote?: string | null;
+  /** The linkNote the last prompt carried, to say again if a Stop drops that
+   *  prompt before the agent has it. */
+  turnLinkNote?: string | null;
   /** The linked projects changed while a turn ran (linked during it):
    *  the agent restarts to take them once the turn ends. */
   restartAfterTurn?: boolean;

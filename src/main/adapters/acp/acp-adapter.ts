@@ -1157,7 +1157,11 @@ class AcpQuery {
     }
   }
 
-  private async interrupt(): Promise<void> {
+  private async interrupt(): Promise<void | 'unsent'> {
+    // Prompts waiting for the agent to connect are part of what is stopped.
+    const dropped = this.queue.length > 0;
+    this.queue = [];
+    if (dropped && !this.promptInFlight) return 'unsent';
     if (!this.sessionId || !this.rpc) return;
     // The protocol asks clients to answer waiting permission requests first.
     for (const answer of this.pendingPermissions) answer({ outcome: { outcome: 'cancelled' } });

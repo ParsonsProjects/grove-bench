@@ -354,8 +354,11 @@ export interface AgentQueryHandle {
   /** Interrupt the current turn *without* killing the process, so the session
    *  stays alive and the next message can be sent immediately (no cold respawn
    *  or resume). Optional — adapters that can't interrupt in place are stopped
-   *  via close()/abort() and a fresh query instead. */
-  interrupt?(): Promise<void>;
+   *  via close()/abort() and a fresh query instead.
+   *  Drops prompts that sendMessage() took but the agent hasn't been given
+   *  yet (it is still starting). 'unsent' when that was the whole turn, so no
+   *  result will follow for it. */
+  interrupt?(): Promise<void | 'unsent'>;
   /** Stop a single running background task by id. The adapter emits a
    *  task_notification with taskStatus 'stopped' once it is gone. Optional. */
   stopTask?(taskId: string): Promise<void>;

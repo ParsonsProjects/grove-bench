@@ -587,6 +587,20 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it('drops a message stopped before the agent connected, and runs the next', async () => {
+    const adapter = new AcpAdapter(def());
+    const handle = await adapter.start(config());
+    handle.sendMessage({ text: 'ask' });
+    expect(await handle.interrupt!()).toBe('unsent');
+    handle.sendMessage({ text: 'echo' });
+    const events = await until(handle, 'result');
+    // One turn, the second message's: 'ask' would have asked a permission.
+    expect(events.filter((e) => e.type === 'result')).toHaveLength(1);
+    expect(events.some((e) => e.type === 'assistant_text' && e.text.includes('echo'))).toBe(true);
+    expect(events.at(-1)).toMatchObject({ isError: false, numTurns: 1 });
+    handle.close();
+  });
+
   it("runs Grove's memory tools and reads of attached files without asking, as for Claude Code", async () => {
     const attachmentsDir = path.join(cwd, '..', 'attachments-s1');
     const adapter = new AcpAdapter(def());
