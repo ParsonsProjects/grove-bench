@@ -102,6 +102,20 @@ describe('BranchPicker', () => {
     expect(store.sessions[0].branch).toBe('feat-a');
   });
 
+  it("moves the thread but stays open when the project's post-checkout hook failed", async () => {
+    const onclose = vi.fn();
+    mockGroveBench.switchBranch.mockResolvedValue({ success: true, branch: 'feat-b', sessionIds: ['s1'], hookError: 'git-lfs was not found' });
+    renderPicker({ onclose });
+    await flush();
+
+    await fireEvent.click(screen.getByText('feat-b'));
+    await flush();
+
+    expect(screen.getByText("Switched to feat-b, but the project's post-checkout hook failed: git-lfs was not found")).toBeInTheDocument();
+    expect(onclose).not.toHaveBeenCalled();
+    expect(store.sessions[0].branch).toBe('feat-b');
+  });
+
   it('warns that a direct conversation switches the project folder', async () => {
     renderPicker({ direct: true });
     await flush();

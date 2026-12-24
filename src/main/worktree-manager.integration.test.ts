@@ -184,6 +184,89 @@ describe('WorktreeManager.remove, with real git', () => {
   });
 });
 
+// Git runs the hook once the checkout is done, and exits with its status.
+describe("a project whose post-checkout hook fails, with real git", () => {
+  const addHook = (dir: string, script: string) => {
+    fs.mkdirSync(path.join(dir, '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  };
+
+  it.each([
+    ['on a new branch', false],
+    ['on an existing branch', true],
+  ])('keeps the worktree it made %s, and says what the hook printed', async (_name, useExisting) => {
+    if (useExisting) git(repo, 'branch', 'n1');
+    addHook(repo, 'echo "git-lfs was not found" >&2; exit 2');
+    const manager = new WorktreeManager();
+
+    const info = await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1', useExisting });
+
+    expect(info.hookError).toBe('git-lfs was not found');
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(readManifest().b1).toMatchObject({ branch: 'n1' });
+    // Only told once, not saved with the thread.
+    expect(readManifest().b1).not.toHaveProperty('hookError');
+    // The sweep knows it, and deleting the thread takes all of it.
+    expect(await manager.cleanupOrphans(repo)).toBe(0);
+    await manager.remove('b1', true);
+    await manager.backgroundRemovalsDone();
+    expect(git(repo, 'worktree', 'list')).not.toContain('b1');
+    expect(git(repo, 'branch', '--list', 'n1')).toBe('');
+  });
+
+  it('keeps one made in the worktree folder from Settings, still locked', async () => {
+    addHook(repo, 'exit 1');
+    const folder = path.join(tmp, 'dev-drive');
+    fs.mkdirSync(folder);
+
+    const info = await new WorktreeManager(() => folder).create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+
+    expect(info.hookError).toBe('It printed nothing.');
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toMatch(/b1\n.*\n.*refs\/heads\/n1\nlocked/);
+  });
+
+  it("keeps a linked project's worktree, listed with the thread", async () => {
+    const other = path.join(tmp, 'other');
+    git(tmp, 'clone', '-q', repo, other);
+    addHook(repo, 'exit 1');
+    addHook(other, 'echo no >&2; exit 1');
+    const manager = new WorktreeManager();
+    const info = await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+
+    const { hookError, ...link } = await manager.createLink('b1', { repoPath: other, branchName: 'n1' });
+
+    expect(hookError).toBe('no');
+    expect(info.linked).toEqual([link]);
+    expect(readManifest().b1.linked).toEqual([expect.objectContaining(link)]);
+  });
+
+  it("switches the thread's branch, and says what the hook printed", async () => {
+    const manager = new WorktreeManager();
+    const info = await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+    addHook(repo, 'echo no >&2; exit 1');
+
+    expect(await manager.switchBranch('b1', 'n2', { create: true })).toEqual({ success: true, branch: 'n2', sessionIds: ['b1'], hookError: 'no' });
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n2');
+    expect(readManifest().b1).toMatchObject({ branch: 'n2' });
+  });
+
+  it('still fails when git itself does: a checkout that breaks off, or a branch in use', async () => {
+    fs.writeFileSync(path.join(repo, '.gitattributes'), '*.txt filter=broken\n');
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'filtered');
+    git(repo, 'config', 'filter.broken.smudge', 'false');
+    git(repo, 'config', 'filter.broken.required', 'true');
+    const manager = new WorktreeManager();
+
+    await expect(manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' })).rejects.toThrow('smudge filter broken failed');
+    await expect(manager.create({ repoPath: repo, branchName: 'feat-a', id: 'b2', useExisting: true })).rejects.toThrow();
+    // The folder is another thread's, on the very branch asked for.
+    await expect(manager.create({ repoPath: repo, branchName: 'feat-a', id: ID, useExisting: true })).rejects.toThrow();
+    expect(Object.keys(readManifest())).toEqual([ID]);
+  });
+});
+
 // `git worktree add -b n1 <path> dev`, with dev only on a remote, ignores -b:
 // it makes a local dev and checks that out.
 describe('a base branch that only a remote has, with real git', () => {

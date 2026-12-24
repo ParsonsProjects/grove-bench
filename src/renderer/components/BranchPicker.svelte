@@ -75,6 +75,10 @@
         store.updateBranch(id, result.branch);
         void prStore.refresh(id, true);
       }
+      if (result.hookError) {
+        error = `Switched to ${result.branch}, but the project's post-checkout hook failed: ${result.hookError}`;
+        return;
+      }
       onclose();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
