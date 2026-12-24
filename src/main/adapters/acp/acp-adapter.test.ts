@@ -277,6 +277,22 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it("fails the interrupt of a turn that won't stop, so its agent is ended", async () => {
+    const handle = await new AcpAdapter(def()).start(config());
+    await until(handle, 'system_init');
+    handle.sendMessage({ text: 'stuck' });
+    await until(handle, 'assistant_tool_use');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stopped = expect(handle.interrupt!()).rejects.toThrow('Stopping the turn timed out after 10s');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await stopped;
+    } finally {
+      vi.useRealTimers();
+      handle.close();
+    }
+  });
+
   it('charges the first turn after a resume only for its own rise in the running cost', async () => {
     // 'null-answer': the agent answers the load with nothing.
     for (const resumeSessionId of ['old-session', 'null-answer']) {

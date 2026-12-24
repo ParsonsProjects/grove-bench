@@ -5595,6 +5595,230 @@ describe('AgentSessionManager stop/restart race', () => {
   });
 });
 
+describe('AgentSessionManager ending an agent to stop or restart it', () => {
+  const init: AdapterEvent = { type: 'system_init', sessionId: 'provider-1', model: 'mock-model', tools: [] };
+
+  async function startSession(id: string) {
+    const win = makeMockWindow();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    mockAdapter.control!.emitEvent(init);
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.status).toBe('running'));
+    return { win, session: sessionManager.getSession(id)! };
+  }
+  /** Hold the next process tree kill until the returned call. */
+  function holdKill(): () => void {
+    let killed!: () => void;
+    agentTree.kill.mockImplementationOnce(() => new Promise<void>((r) => { killed = r; }));
+    return () => killed();
+  }
+  /** A turn whose agent won't stop: `giveUp` fails the interrupt. */
+  async function stuckTurn(id: string) {
+    mockAdapter.pid = 5151;
+    const started = await startSession(id);
+    await sessionManager.sendMessage(id, 'go');
+    let giveUp!: () => void;
+    const handle = started.session.queryHandle!;
+    vi.mocked(handle.interrupt!).mockImplementationOnce(() => new Promise((_, reject) => {
+      giveUp = () => reject(new Error('Stopping the turn timed out after 10s'));
+    }));
+    return { ...started, handle, control: mockAdapter.control!, giveUp: () => giveUp() };
+  }
+  const textsTo = (handle: AgentQueryHandle) => vi.mocked(handle.sendMessage).mock.calls.map(([m]) => m.text);
+  const unclosed = () => mockAdapter.handles.filter((h) => vi.mocked(h.close).mock.calls.length === 0);
+
+  it("kills an agent that won't stop, ends its turn cleanly and starts another", async () => {
+    const { session, handle, control, giveUp } = await stuckTurn('test-stuck');
+    const release = holdKill();
+
+    const stop = sessionManager.interruptQuery('test-stuck');
+    giveUp();
+    await vi.waitFor(() => expect(agentTree.kill).toHaveBeenCalledWith(5151));
+    // Dying, it reports its own exit, as ACP agents do.
+    control.emitEvent({ type: 'error', message: 'Mock Agent exited with code 1' });
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    await stop;
+
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+    expect(session.queryHandle).not.toBe(handle);
+    expect(unclosed()).toEqual([session.queryHandle]);
+    expect(sessionManager.turnState('test-stuck').midTurn).toBe(false);
+    expect(session.eventHistory.filter((e) => e.type === 'error')).toEqual([]);
+    // The user stopped it: the next start doesn't offer to continue it.
+    expect(openCutOff(session.eventHistory, true)).toBeNull();
+    await sessionManager.destroySession('test-stuck');
+  });
+
+  it("shows no error for a turn that fails because its agent was killed", async () => {
+    const { session, control, giveUp } = await stuckTurn('test-stuck-result');
+    const release = holdKill();
+
+    const stop = sessionManager.interruptQuery('test-stuck-result');
+    giveUp();
+    await vi.waitFor(() => expect(agentTree.kill).toHaveBeenCalled());
+    control.emitEvent({ type: 'result', subtype: 'error_during_execution', isError: true, errors: ['Mock Agent exited'] });
+    await vi.waitFor(() => expect(session.eventHistory.at(-1)?.type).toBe('result'));
+    release();
+    await stop;
+
+    expect(session.eventHistory.filter((e) => e.type === 'result')).toEqual([expect.objectContaining({ isError: false, errors: undefined })]);
+    await sessionManager.destroySession('test-stuck-result');
+  });
+
+  it("gives a prompt sent while an agent won't stop to the one started in its place", async () => {
+    const { session, handle, giveUp } = await stuckTurn('test-stuck-send');
+
+    const stop = sessionManager.interruptQuery('test-stuck-send');
+    const sent = sessionManager.sendMessage('test-stuck-send', 'do this instead');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(textsTo(handle)).toEqual(['go']);
+    giveUp();
+    await stop;
+
+    expect(await sent).toBe(true);
+    expect(textsTo(handle)).toEqual(['go']);
+    expect(textsTo(session.queryHandle!)).toEqual(['do this instead']);
+    expect(sessionManager.turnState('test-stuck-send').midTurn).toBe(true);
+    await sessionManager.destroySession('test-stuck-send');
+  });
+
+  it('starts one agent when Stop is pressed again before the first gives up', async () => {
+    const { session, handle, giveUp } = await stuckTurn('test-stuck-twice');
+    let giveUpAgain!: () => void;
+    const first = sessionManager.interruptQuery('test-stuck-twice');
+    vi.mocked(handle.interrupt!).mockImplementationOnce(() => new Promise((_, reject) => { giveUpAgain = () => reject(new Error('timed out')); }));
+    const second = sessionManager.interruptQuery('test-stuck-twice');
+
+    giveUp();
+    await first;
+    giveUpAgain();
+    await second;
+
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+    expect(mockAdapter.startCallCount).toBe(2);
+    await sessionManager.destroySession('test-stuck-twice');
+  });
+
+  /** Stopped with an unread steer, the agent is killed: held there. */
+  async function killing(id: string) {
+    (mockAdapter.capabilities as Record<string, boolean>).steering = true;
+    mockAdapter.pid = 6161;
+    const started = await startSession(id);
+    await sessionManager.sendMessage(id, 'go');
+    expect(sessionManager.steerMessage(id, 'also this', crypto.randomUUID())).toBe('steered');
+    const release = holdKill();
+    const stop = sessionManager.interruptQuery(id);
+    await vi.waitFor(() => expect(agentTree.kill).toHaveBeenCalled());
+    return { ...started, stop, release };
+  }
+
+  it('holds a prompt sent while the stopped agent is being killed for the next one', async () => {
+    const { session, stop, release } = await killing('test-kill-send');
+    const sent = sessionManager.sendMessage('test-kill-send', 'do this instead');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockAdapter.startCallCount).toBe(1);
+    release();
+    await stop;
+
+    expect(await sent).toBe(true);
+    expect(mockAdapter.startCallCount).toBe(2);
+    expect(textsTo(session.queryHandle!)).toEqual(['do this instead']);
+    await sessionManager.destroySession('test-kill-send');
+  });
+
+  it('leaves one agent running after another restart during that kill', async () => {
+    const { session, stop, release } = await killing('test-kill-restart');
+    // A rewind, a linked project, another agent.
+    const again = sessionManager.stopQuery('test-kill-restart');
+    await new Promise((r) => setTimeout(r, 20));
+    // Nothing starts beside the agent that is going.
+    expect(mockAdapter.startCallCount).toBe(1);
+    release();
+    await Promise.all([stop, again]);
+
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+    expect(unclosed()).toEqual([session.queryHandle]);
+    await sessionManager.destroySession('test-kill-restart');
+  });
+
+  it('leaves one agent running after a stop while an ended one is being cleared up', async () => {
+    mockAdapter.pid = 7171;
+    const { session } = await startSession('test-ended-stop');
+    mockAdapter.control!.finish();
+    await vi.waitFor(() => expect(session.status).toBe('stopped'));
+    const release = holdKill();
+    const sent = sessionManager.sendMessage('test-ended-stop', 'hello');
+    await vi.waitFor(() => expect(agentTree.kill).toHaveBeenCalled());
+
+    const stop = sessionManager.stopQuery('test-ended-stop');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockAdapter.startCallCount).toBe(1);
+    release();
+    await stop;
+
+    expect(await sent).toBe(true);
+    expect(unclosed()).toEqual([session.queryHandle]);
+    await sessionManager.destroySession('test-ended-stop');
+  });
+
+  it('leaves one agent running when one finishes starting while a stop is part way through', async () => {
+    let started!: () => void;
+    mockAdapter.startGate = new Promise<void>((r) => { started = r; });
+    mockAdapter.pid = 8181;
+    await sessionManager.createSession({ id: 'test-start-mid-stop', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(1));
+    const session = sessionManager.getSession('test-start-mid-stop')!;
+
+    // Switching agents, or removing a linked project's worktree.
+    let removed!: () => void;
+    const stop = sessionManager.stopQuery('test-start-mid-stop', () => new Promise<void>((r) => { removed = r; }));
+    const sent = sessionManager.sendMessage('test-start-mid-stop', 'hello');
+    started();
+    await vi.waitFor(() => expect(mockAdapter.handles[0]?.close).toHaveBeenCalled());
+    expect(mockAdapter.startCallCount).toBe(1);
+    removed();
+    await stop;
+
+    expect(await sent).toBe(true);
+    expect(textsTo(mockAdapter.handles[0])).toEqual([]);
+    expect(unclosed()).toEqual([session.queryHandle]);
+    expect(textsTo(session.queryHandle!)).toEqual(['hello']);
+    await sessionManager.destroySession('test-start-mid-stop');
+  });
+
+  it('says so when an agent started in place of an ended one ends too', async () => {
+    const { win, session } = await startSession('test-ends-again');
+    mockAdapter.control!.finish();
+    await vi.waitFor(() => expect(session.status).toBe('stopped'));
+    // A rewind or a switch: there is no run left to stop.
+    await sessionManager.stopQuery('test-ends-again');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    mockAdapter.control!.emitEvent(init);
+    await vi.waitFor(() => expect(session.status).toBe('running'));
+    win._send.mockClear();
+
+    mockAdapter.control!.error(new Error('agent crashed'));
+
+    await vi.waitFor(() => expect(session.status).toBe('stopped'));
+    expect(win._send.mock.calls.some(([, e]: [string, AgentEvent]) => e?.type === 'process_exit')).toBe(true);
+    await sessionManager.destroySession('test-ends-again');
+  });
+
+  it("shows the thread failed when the agent can't start again after a stop", async () => {
+    const { win, session } = await startSession('test-restart-fails');
+    vi.spyOn(mockAdapter, 'start').mockRejectedValueOnce(new Error('cannot start'));
+
+    await sessionManager.stopQuery('test-restart-fails');
+
+    await vi.waitFor(() => expect(session.status).toBe('error'));
+    expect(win._send).toHaveBeenCalledWith(IPC.SESSION_STATUS, 'test-restart-fails', 'error');
+    // The next prompt tries again.
+    expect(await sessionManager.sendMessage('test-restart-fails', 'hello')).toBe(true);
+    await sessionManager.destroySession('test-restart-fails');
+  });
+});
+
 describe('AgentSessionManager wake-from-sleep', () => {
   async function makeRunningSession(id: string) {
     const win = makeMockWindow();

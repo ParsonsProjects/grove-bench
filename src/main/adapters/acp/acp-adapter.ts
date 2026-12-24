@@ -98,6 +98,8 @@ export interface AcpAgentDefinition {
 
 /** How long the agent gets to answer `initialize` and set up a session. */
 const STARTUP_TIMEOUT_MS = 60_000;
+/** How long a turn gets to end after a cancel. */
+const INTERRUPT_TIMEOUT_MS = 10_000;
 /** How long to wait for the agent's slash commands, which agents send just
  *  after the session starts, before telling Grove the session is ready. */
 const COMMANDS_WAIT_MS = 300;
@@ -1168,7 +1170,9 @@ class AcpQuery {
     this.pendingPermissions.clear();
     this.rpc.notify('session/cancel', { sessionId: this.sessionId });
     const inFlight = this.promptInFlight;
-    if (inFlight) await withTimeout(inFlight, 10_000, 'Stopping the turn').catch(() => { /* turn result reports it */ });
+    // An agent that ignores the cancel fails this, and the session manager ends
+    // it: the turn would otherwise run on, with every later prompt behind it.
+    if (inFlight) await withTimeout(inFlight, INTERRUPT_TIMEOUT_MS, 'Stopping the turn');
   }
 
   // ─── Model and controls ───

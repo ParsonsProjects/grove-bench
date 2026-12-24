@@ -80,6 +80,11 @@ async function prompt(params) {
     await new Promise((resolve) => { cancelRequested = resolve; });
     return { stopReason: 'cancelled' };
   }
+  // A turn that takes no notice of session/cancel.
+  if (text === 'stuck' || text.endsWith('\n\nstuck')) {
+    update(sid, { sessionUpdate: 'tool_call', toolCallId: 'slow', kind: 'execute', title: 'Sleep', status: 'in_progress', rawInput: { command: 'sleep 100' } });
+    return new Promise(() => {});
+  }
   if (text === 'roots' || text.endsWith('\n\nroots')) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(lastRoots) } });
     return { stopReason: 'end_turn' };
