@@ -184,42 +184,6 @@ describe('WorktreeManager.remove, with real git', () => {
   });
 });
 
-describe('a base branch that shares its name with a tag, with real git', () => {
-  beforeEach(() => {
-    git(repo, 'tag', 'dev');
-    git(repo, 'checkout', '-q', '-b', 'dev');
-    git(repo, 'commit', '-q', '--allow-empty', '-m', 'on dev');
-  });
-
-  it("starts from the branch, not the tag's older commit", async () => {
-    const info = await new WorktreeManager().create({ repoPath: repo, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
-
-    expect(git(info.path, 'log', '-1', '--format=%s')).toBe('on dev');
-    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
-  });
-
-  it("pulls the remote's branch first", async () => {
-    const clone = path.join(tmp, 'clone');
-    git(tmp, 'clone', '-q', repo, clone);
-    git(repo, 'commit', '-q', '--allow-empty', '-m', 'pushed since the clone');
-    const latest = git(repo, 'rev-parse', 'HEAD');
-
-    const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
-
-    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(latest);
-    expect(git(clone, 'rev-parse', 'refs/heads/dev')).toBe(latest);
-  });
-
-  it("corrects a thread recorded as heads/<name> once it's checked", async () => {
-    git(repo, 'tag', 'feat-a');
-    const manager = new WorktreeManager();
-    manager.register({ id: ID, path: wtPath, branch: 'heads/feat-a', repoPath: repo, createdAt: 1 });
-
-    expect(await manager.syncBranch(ID)).toEqual({ branch: 'feat-a', sessionIds: [ID] });
-    expect(readManifest()[ID].branch).toBe('feat-a');
-  });
-});
-
 // `git worktree add -b n1 <path> dev`, with dev only on a remote, ignores -b:
 // it makes a local dev and checks that out.
 describe('a base branch that only a remote has, with real git', () => {
@@ -275,5 +239,41 @@ describe('a base branch that only a remote has, with real git', () => {
 
     expect(git(link.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
     expect(git(link.path, 'rev-parse', 'HEAD')).toBe(devSha);
+  });
+});
+
+describe('a base branch that shares its name with a tag, with real git', () => {
+  beforeEach(() => {
+    git(repo, 'tag', 'dev');
+    git(repo, 'checkout', '-q', '-b', 'dev');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'on dev');
+  });
+
+  it("starts from the branch, not the tag's older commit", async () => {
+    const info = await new WorktreeManager().create({ repoPath: repo, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'log', '-1', '--format=%s')).toBe('on dev');
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+  });
+
+  it("pulls the remote's branch first", async () => {
+    const clone = path.join(tmp, 'clone');
+    git(tmp, 'clone', '-q', repo, clone);
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'pushed since the clone');
+    const latest = git(repo, 'rev-parse', 'HEAD');
+
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(latest);
+    expect(git(clone, 'rev-parse', 'refs/heads/dev')).toBe(latest);
+  });
+
+  it("corrects a thread recorded as heads/<name> once it's checked", async () => {
+    git(repo, 'tag', 'feat-a');
+    const manager = new WorktreeManager();
+    manager.register({ id: ID, path: wtPath, branch: 'heads/feat-a', repoPath: repo, createdAt: 1 });
+
+    expect(await manager.syncBranch(ID)).toEqual({ branch: 'feat-a', sessionIds: [ID] });
+    expect(readManifest()[ID].branch).toBe('feat-a');
   });
 });
