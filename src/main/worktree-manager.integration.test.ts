@@ -282,9 +282,12 @@ describe("a project whose post-checkout hook fails, with real git", () => {
     expect(readManifest().b1).not.toHaveProperty('hookError');
     // The sweep knows it, and deleting the thread takes all of it.
     expect(await manager.cleanupOrphans(repo)).toBe(0);
+    // By its path: a commit id in the list can hold "b1" too.
+    const listed = () => /\/b1$/m.test(git(repo, 'worktree', 'list', '--porcelain'));
+    expect(listed()).toBe(true);
     await manager.remove('b1', true);
     await manager.backgroundRemovalsDone();
-    expect(git(repo, 'worktree', 'list')).not.toContain('b1');
+    expect(listed()).toBe(false);
     expect(git(repo, 'branch', '--list', 'n1')).toBe('');
   });
 
