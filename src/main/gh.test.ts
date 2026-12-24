@@ -8,7 +8,7 @@ vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
 import type { ProcessResult } from './process-host-protocol.js';
-import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS, labelledIssues, issueLabelledEvent, canTriage, repoOfIssueUrl } from './gh.js';
+import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS, labelledIssues, issueLabelledEvent, issueText, canTriage, repoOfIssueUrl } from './gh.js';
 
 const mockRun = vi.mocked(runInAgentHost);
 /** What runInAgentHost resolves with when gh prints `stdout` and exits 0. */
@@ -1008,6 +1008,36 @@ describe('the GitHub label trigger\'s reads', () => {
     mockRun.mockRejectedValueOnce(exited(1, 'gh: Not Found (HTTP 404)'));
     expect(await canTriage('/repo', 'bot[bot]')).toBe(false);
     expect(mockRun.mock.calls[3][1][1]).toBe('repos/{owner}/{repo}/collaborators/bot%5Bbot%5D/permission');
+  });
+
+  it("doesn't take a failed answer for a no", async () => {
+    mockRun.mockRejectedValueOnce(exited(1, 'gh: Server Error (HTTP 502)'));
+    await expect(canTriage('/repo', 'owner')).rejects.toThrow('HTTP 502');
+    mockRun.mockRejectedValueOnce(exited(1, 'gh: Must have push access to view collaborator permission. (HTTP 403)'));
+    await expect(canTriage('/repo', 'owner')).rejects.toThrow('Must have push access');
+  });
+
+  it('says when an issue was last renamed', async () => {
+    const event = (e: string, created_at: string) => ({ event: e, actor: { login: 'm' }, created_at, ...(e === 'labeled' ? { label: { name: 'go' } } : {}) });
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify([
+      event('renamed', '2026-12-01T00:00:00Z'), event('labeled', '2026-12-02T00:00:00Z'), event('renamed', '2026-12-03T00:00:00Z'),
+    ])));
+    expect(await issueLabelledEvent('/repo', 7, 'go')).toEqual({
+      actor: 'm', at: Date.parse('2026-12-02T00:00:00Z'), renamedAt: Date.parse('2026-12-03T00:00:00Z'),
+    });
+  });
+
+  it("reads an issue's text with when it was last edited, and guesses nothing", async () => {
+    const answer = (found: unknown) => printed(JSON.stringify({ data: { repository: { issue: found } } }));
+    mockRun.mockResolvedValueOnce(answer({ title: 'T', body: 'B', lastEditedAt: null }));
+    expect(await issueText('/repo', 'acme/app', 7)).toEqual({ title: 'T', body: 'B', editedAt: null });
+    expect(mockRun.mock.calls[0][1]).toEqual(expect.arrayContaining(['graphql', 'owner=acme', 'repo=app', 'number=7']));
+    mockRun.mockResolvedValueOnce(answer({ title: 'T', body: '', lastEditedAt: '2026-12-03T00:00:00Z' }));
+    expect((await issueText('/repo', 'acme/app', 7)).editedAt).toBe(Date.parse('2026-12-03T00:00:00Z'));
+    for (const odd of [null, { title: 'T', body: 'B' }, { title: 'T', body: 'B', lastEditedAt: 'soon' }]) {
+      mockRun.mockResolvedValueOnce(answer(odd));
+      await expect(issueText('/repo', 'acme/app', 7)).rejects.toThrow("didn't say whether issue #7 was edited");
+    }
   });
 
   it('reads owner/repo from an issue link', () => {

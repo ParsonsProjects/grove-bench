@@ -33,12 +33,12 @@ Inside a Preview page, browser keys work as usual (`F5`, `F12`, `Alt+Left`). See
 
 ## Prompts
 
-These answer the open thread's first unanswered prompt, while the Thread tab shows and the cursor isn't in a text box, the message box or the terminal. The buttons show their key while it works. See [Answering from the keyboard](thread-tab.md#answering-from-the-keyboard).
+These answer the open thread's first unanswered prompt, while the Thread tab shows and the cursor isn't in a text box, the message box or the terminal. The buttons show their key while it works, and a new prompt takes keys after half a second. See [Answering from the keyboard](thread-tab.md#answering-from-the-keyboard).
 
 | Shortcut | Action |
 |----------|--------|
 | `A` | Allow a permission, or approve a plan |
-| `S` | The third button: **Allow all commands**, **Always allow** and the like |
+| `Shift+A` | The third button: **Allow all commands**, **Always allow** and the like |
 | `D` | Deny a permission, or keep planning |
 | `1` to `9` | Pick that option of a question and send it (a single question with one option to pick) |
 

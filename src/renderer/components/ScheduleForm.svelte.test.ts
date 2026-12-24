@@ -96,6 +96,18 @@ describe('ScheduleForm', () => {
     await waitFor(() => expect(mockGroveBench.saveSkillSchedule).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: '' })));
   });
 
+  it("doesn't keep Auto mode for a schedule started by labelled issues", async () => {
+    mockGroveBench.getAdapterControls.mockResolvedValue([{ ...acpModes, options: [...acpModes.options, { value: 'auto', label: 'Auto' }] }]);
+    render(ScheduleForm, { repoPath: '/repo', initial: { ...existing, permissionMode: 'auto' }, onclose: () => {} });
+    expect(await screen.findByText('Auto')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('radio', { name: 'Issue labelled' }));
+    expect(screen.queryByText('Auto')).toBeNull();
+    expect(screen.getByText(/never start in Auto mode/)).toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText('Label'), { target: { value: 'go' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mockGroveBench.saveSkillSchedule).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: '' })));
+  });
+
   it('says so only once the list is in: no skills, or a failed read', async () => {
     let finish!: (list: typeof skills) => void;
     mockGroveBench.listAgentSkills.mockReturnValue(new Promise((r) => { finish = r; }));

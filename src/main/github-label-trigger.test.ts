@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('./gh.js', () => ({
   labelledIssues: vi.fn(),
   issueLabelledEvent: vi.fn(),
+  issueText: vi.fn(),
   canTriage: vi.fn(),
   ghOffline: vi.fn(() => false),
   ghRateLimited: vi.fn(() => false),
@@ -11,9 +12,10 @@ vi.mock('./gh.js', () => ({
 vi.mock('./follow-ups.js', () => ({ addFollowUp: vi.fn() }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn() } }));
 
-import { canTriage, ghOffline, issueLabelledEvent, labelledIssues, type LabelledIssue } from './gh.js';
+import { canTriage, ghOffline, issueLabelledEvent, issueText, labelledIssues, type LabelledIssue } from './gh.js';
 import { addFollowUp } from './follow-ups.js';
 import { GITHUB_READ_ERROR, pollGithubLabels, resetGithubLabelTriggerForTests } from './github-label-trigger.js';
+import { FOLLOW_UP_LIMITS } from '../shared/follow-ups.js';
 import { GITHUB_POLL_MS, type SkillSchedule } from '../shared/skill-schedules.js';
 
 const SET_AT = Date.parse('2026-12-10T00:00:00Z');
@@ -37,6 +39,8 @@ beforeEach(() => {
   resetGithubLabelTriggerForTests();
   vi.mocked(ghOffline).mockReturnValue(false);
   vi.mocked(canTriage).mockImplementation(async (_repo, login) => login === 'maintainer');
+  // As the list had it, never edited.
+  vi.mocked(issueText).mockImplementation(async (_path, _repo, n) => ({ title: `Issue ${n}`, body: `Body ${n}`, editedAt: null }));
 });
 
 describe('pollGithubLabels', () => {
@@ -74,7 +78,7 @@ describe('pollGithubLabels', () => {
     expect(canTriage).toHaveBeenCalledTimes(1);
     expect(updates).toEqual([{
       id: 'a1', imported: [],
-      outcome: { skipped: "issue #4 (labelled by @bot[bot]), #5 (labelled by @bot[bot]) got the label from someone who can't triage the repository, so it wasn't added" },
+      outcome: { skipped: "issues #4 (labelled by @bot[bot]), #5 (labelled by @bot[bot]) got the label from someone who can't triage the repository, so not added" },
     }]);
   });
 
@@ -131,9 +135,85 @@ describe('pollGithubLabels', () => {
   });
 
   it('gives an empty issue a line saying so', async () => {
-    vi.mocked(labelledIssues).mockResolvedValue([issue(9, { body: '  ' })]);
+    vi.mocked(labelledIssues).mockResolvedValue([issue(9)]);
+    vi.mocked(issueText).mockResolvedValue({ title: 'Issue 9', body: '  ', editedAt: null });
     vi.mocked(issueLabelledEvent).mockResolvedValue(labelled('maintainer', SET_AT + 1));
     await pollGithubLabels([automation()], NOW);
     expect(vi.mocked(addFollowUp).mock.calls[0][0].details).toBe('(The issue has no description.)');
+  });
+
+  it("says where the rest of a long issue is when it cuts it", async () => {
+    vi.mocked(labelledIssues).mockResolvedValue([issue(9)]);
+    vi.mocked(issueLabelledEvent).mockResolvedValue(labelled('maintainer', SET_AT + 1));
+    vi.mocked(issueText).mockResolvedValue({ title: 'Issue 9', body: 'x'.repeat(4001), editedAt: null });
+    await pollGithubLabels([automation()], NOW);
+    const { details } = vi.mocked(addFollowUp).mock.calls[0][0];
+    expect(details.length).toBeLessThanOrEqual(FOLLOW_UP_LIMITS.details);
+    expect(details).toContain('it has 4001 characters. The rest is at https://github.com/acme/app/issues/9');
+
+    // One that just fits is left as it is.
+    vi.mocked(labelledIssues).mockResolvedValue([issue(10)]);
+    vi.mocked(issueText).mockResolvedValue({ title: 'Issue 10', body: 'x'.repeat(4000), editedAt: null });
+    await pollGithubLabels([automation()], NOW + GITHUB_POLL_MS);
+    expect(vi.mocked(addFollowUp).mock.lastCall![0].details).toBe('x'.repeat(4000));
+  });
+
+  describe('an issue changed after it got the label', () => {
+    const LABELLED = SET_AT + 60_000;
+    beforeEach(() => {
+      vi.mocked(labelledIssues).mockResolvedValue([issue(6)]);
+      vi.mocked(issueLabelledEvent).mockResolvedValue(labelled('maintainer', LABELLED));
+    });
+    const text = (over: Partial<Awaited<ReturnType<typeof issueText>>> = {}) => ({ title: 'Issue 6', body: 'Body 6', editedAt: null, ...over });
+
+    it('is left out, saying so, until it gets the label again', async () => {
+      vi.mocked(issueText).mockResolvedValue(text({ body: 'Something else', editedAt: LABELLED + 1000 }));
+      const updates = await pollGithubLabels([automation()], NOW);
+      expect(addFollowUp).not.toHaveBeenCalled();
+      expect(updates).toEqual([{
+        id: 'a1', imported: [],
+        outcome: { skipped: 'issue #6 changed after getting the label, so not added: read what changed, then take the label off and put it back' },
+      }]);
+
+      vi.mocked(labelledIssues).mockResolvedValue([issue(6, { updatedAt: '2026-12-20T11:00:00Z' })]);
+      vi.mocked(issueLabelledEvent).mockResolvedValue(labelled('maintainer', LABELLED + 5000));
+      await pollGithubLabels([automation()], NOW + GITHUB_POLL_MS);
+      expect(vi.mocked(addFollowUp).mock.calls.map(([f]) => f.details)).toEqual(['Something else']);
+    });
+
+    it('counts a new title, and a change in the same second', async () => {
+      vi.mocked(issueLabelledEvent).mockResolvedValue({ ...labelled('maintainer', LABELLED), renamedAt: LABELLED + 1000 });
+      await pollGithubLabels([automation()], NOW);
+      resetGithubLabelTriggerForTests();
+      vi.mocked(issueLabelledEvent).mockResolvedValue(labelled('maintainer', LABELLED));
+      vi.mocked(issueText).mockResolvedValue(text({ editedAt: LABELLED }));
+      await pollGithubLabels([automation()], NOW);
+      expect(addFollowUp).not.toHaveBeenCalled();
+    });
+
+    it('is added when the changes came before the label', async () => {
+      vi.mocked(issueLabelledEvent).mockResolvedValue({ ...labelled('maintainer', LABELLED), renamedAt: LABELLED - 2000 });
+      vi.mocked(issueText).mockResolvedValue(text({ editedAt: LABELLED - 1000 }));
+      await pollGithubLabels([automation()], NOW);
+      expect(addFollowUp).toHaveBeenCalledTimes(1);
+    });
+
+    it('is looked at again next time when it was renamed while Grove read it', async () => {
+      vi.mocked(issueText).mockResolvedValueOnce(text({ title: 'New title' }));
+      expect(await pollGithubLabels([automation()], NOW)).toEqual([]);
+      await pollGithubLabels([automation()], NOW + GITHUB_POLL_MS);
+      expect(addFollowUp).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("tries again when GitHub couldn't say who can triage, or whether the issue changed", async () => {
+    vi.mocked(labelledIssues).mockResolvedValue([issue(8)]);
+    vi.mocked(issueLabelledEvent).mockResolvedValue(labelled('maintainer', SET_AT + 1));
+    vi.mocked(canTriage).mockRejectedValueOnce(new Error('HTTP 502'));
+    vi.mocked(issueText).mockRejectedValueOnce(new Error('HTTP 503'));
+    const errors = [];
+    for (const n of [0, 1, 2]) errors.push(...await pollGithubLabels([automation()], NOW + n * GITHUB_POLL_MS));
+    expect(errors.map((u) => u.outcome)).toEqual([{ error: `${GITHUB_READ_ERROR}: HTTP 502` }, { error: `${GITHUB_READ_ERROR}: HTTP 503` }, undefined]);
+    expect(addFollowUp).toHaveBeenCalledTimes(1);
   });
 });

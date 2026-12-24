@@ -227,6 +227,18 @@ describe('addFollowUp from a GitHub issue', () => {
     expect(addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1, 'a2') }).existing).toBe(false);
   });
 
+  it('marks what an agent leaves while working on an issue, and what comes of that', () => {
+    const issue = { url: source(1).url, number: 1, author: source(1).author };
+    const { followUp: found } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
+    markFollowUpStarted(found.id, 'on-issue');
+    // In any project: an agent can add one to another.
+    const child = addFollowUp({ repoPath: '/other', title: 'Child', details: '', fromSessionId: 'on-issue' }).followUp;
+    expect(child.fromIssue).toEqual(issue);
+    markFollowUpStarted(child.id, 'on-child');
+    expect(addFollowUp({ repoPath: '/repo', title: 'Grandchild', details: '', fromSessionId: 'on-child' }).followUp.fromIssue).toEqual(issue);
+    expect(addFollowUp({ repoPath: '/repo', title: 'Unrelated', details: '', fromSessionId: 'mine' }).followUp.fromIssue).toBeUndefined();
+  });
+
   it('drops a damaged source from the file, keeping the follow-up', () => {
     disk = JSON.stringify([{ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1, source: { kind: 'github', key: 3 } }]);
     resetFollowUpsForTest();

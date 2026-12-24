@@ -98,6 +98,14 @@ describe('FollowUpsDrawer', () => {
     expect(mockGroveBench.openExternal).toHaveBeenCalledWith('https://github.com/acme/app/issues/12');
   });
 
+  it('says which GitHub issue the agent that left it was working on', async () => {
+    followUpsStore.list = [fu({ fromIssue: { url: 'https://github.com/acme/app/issues/12', number: 12, author: 'outsider' } })];
+    render(FollowUpsDrawer);
+    const card = screen.getByRole('article', { name: 'Add tests for refresh' });
+    await fireEvent.click(within(card).getByRole('button', { name: 'issue #12' }));
+    expect(mockGroveBench.openExternal).toHaveBeenCalledWith('https://github.com/acme/app/issues/12');
+  });
+
   it("names a deleted thread it came from without a link", () => {
     followUpsStore.list = [fu({ fromSessionId: 'gone', fromLabel: 'Old thread' })];
     render(FollowUpsDrawer);

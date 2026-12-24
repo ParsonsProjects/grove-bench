@@ -35,8 +35,18 @@ const schedule = (over: Partial<SkillSchedule> = {}): SkillSchedule => ({
 const thread = (id: string, status: 'running' | 'stopped') =>
   ({ id, branch: 'b', repoPath: '/repo', status, createdAt: 0 }) as (typeof sessionStore.sessions)[number];
 
+/** Settings as they load, for each test to start from: CI shuffles them. */
+const settings = settingsStore.current;
+
 beforeEach(() => {
   vi.clearAllMocks();
+  // Also drops an answer an earlier test queued and never used.
+  startThreadFor.mockReset();
+  settingsStore.current = settings;
+  agentsStore.list = [];
+  agentsStore.loaded = false;
+  followUpsStore.list = [];
+  schedulesStore.stopForTests();
   sessionStore.repos = ['/repo'];
   sessionStore.sessions = [];
   sessionStore.deferredResume = {};
@@ -269,6 +279,99 @@ describe('follow-up automations', () => {
     await schedulesStore.runFollowUps();
     expect(startThreadFor).toHaveBeenCalledTimes(1);
     expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('auto', { error: 'its project was removed' });
+  });
+
+  describe('while it works through what waits', () => {
+    beforeEach(() => {
+      schedulesStore.list = [onFollowUps({ maxOpen: 10 })];
+      followUpsStore.list = [followUp('a'), followUp('b'), followUp('c')];
+    });
+    const startedFor = () => startThreadFor.mock.calls.map(([setup]) => (setup as { followUpId: string }).followUpId);
+    /** Do this while the first thread starts. */
+    const meanwhile = (act: () => void) => startThreadFor.mockImplementationOnce(async () => { act(); return { id: 'first' }; });
+
+    it('stops once the automation is paused', async () => {
+      meanwhile(() => { schedulesStore.list = schedulesStore.list.map((s) => ({ ...s, paused: true })); });
+      await schedulesStore.runFollowUps();
+      expect(startedFor()).toEqual(['a']);
+    });
+
+    it('stops once the automation is deleted', async () => {
+      mockGroveBench.recordSkillScheduleRun.mockResolvedValue(null);
+      meanwhile(() => { schedulesStore.list = []; });
+      await schedulesStore.runFollowUps();
+      expect(startedFor()).toEqual(['a']);
+    });
+
+    it('leaves one you closed or started meanwhile, and starts the rest', async () => {
+      meanwhile(() => {
+        followUpsStore.list = [followUp('a'), followUp('b', { closedAt: 300 }), followUp('c', { startedSessionIds: ['mine'] }), followUp('d')];
+      });
+      await schedulesStore.runFollowUps();
+      expect(startedFor()).toEqual(['a', 'd']);
+    });
+
+    it('uses the automation as it is now', async () => {
+      meanwhile(() => { schedulesStore.list = schedulesStore.list.map((s) => ({ ...s, skill: 'other-skill' })); });
+      await schedulesStore.runFollowUps();
+      expect(startThreadFor.mock.calls.map(([setup]) => (setup as { text: string }).text.includes('other-skill'))).toEqual([false, true, true]);
+    });
+
+    it("doesn't start one you closed while the gate was asked", async () => {
+      const gate = vi.spyOn(automationGate, 'checkThread').mockImplementationOnce(async () => {
+        followUpsStore.list = followUpsStore.list.filter((f) => f.id !== 'a');
+        return { open: true };
+      });
+      await schedulesStore.runFollowUps();
+      expect(startedFor()).toEqual(['b', 'c']);
+      gate.mockRestore();
+    });
+
+    it('counts a thread whose run main could not save against both limits', async () => {
+      mockGroveBench.recordSkillScheduleRun.mockResolvedValue(null);
+      startThreadFor.mockImplementation(async () => {
+        const id = `t${sessionStore.sessions.length + 1}`;
+        sessionStore.sessions = [...sessionStore.sessions, thread(id, 'running')];
+        return { id };
+      });
+      schedulesStore.list = [onFollowUps({ maxOpen: 1 })];
+      await schedulesStore.runFollowUps();
+      expect(startedFor()).toEqual(['a']);
+      expect(schedulesStore.waiting).toEqual({ auto: '1 thread from it is still open' });
+      expect(schedulesStore.threadIds).toEqual(new Set(['t1']));
+      expect(schedulesStore.startedBy('t1')?.id).toBe('auto');
+    });
+  });
+
+  it('leaves you a follow-up an agent left while working on a GitHub issue', async () => {
+    schedulesStore.list = [onFollowUps({ trigger: { kind: 'followUp', priority: 'low' } })];
+    followUpsStore.list = [followUp('child', { fromIssue: { url: 'https://github.com/acme/app/issues/12', number: 12, author: 'o' } })];
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor).not.toHaveBeenCalled();
+    expect(schedulesStore.queue).toEqual([]);
+  });
+
+  it("never starts an issue's thread in Auto mode, picked or the agent's default", async () => {
+    const source = (n: number) => ({ kind: 'github' as const, key: `acme/app#${n}`, url: `https://github.com/acme/app/issues/${n}`, number: n, author: 'o', labelledBy: 'm', automationId: 'gh' });
+    const run = async (permissionMode: SkillSchedule['permissionMode'], id: string) => {
+      schedulesStore.list = [onFollowUps({ id: 'gh', trigger: { kind: 'githubLabel', label: 'go' }, permissionMode })];
+      followUpsStore.list = [followUp(id, { source: source(1) })];
+      await schedulesStore.runFollowUps();
+      return (startThreadFor.mock.lastCall![0] as { controls?: Record<string, string> }).controls;
+    };
+    const before = settingsStore.current;
+    settingsStore.current = { ...before, adapterDefaults: { 'gemini-cli': { permissionMode: 'auto' } } };
+    expect(await run('auto', 'a')).toEqual({ permissionMode: 'default' });
+    expect(await run('', 'b')).toEqual({ permissionMode: 'default' });
+    expect(await run('plan', 'c')).toEqual({ permissionMode: 'plan' });
+    settingsStore.current = { ...settingsStore.current, adapterDefaults: {} };
+    expect(await run('', 'd')).toBeUndefined();
+    // Other automations keep the mode you picked.
+    schedulesStore.list = [onFollowUps({ permissionMode: 'auto' })];
+    followUpsStore.list = [followUp('e')];
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor.mock.lastCall![0]).toMatchObject({ controls: { permissionMode: 'auto' } });
+    settingsStore.current = before;
   });
 
   it('waits while the gate is closed, saying why, and starts once it opens', async () => {

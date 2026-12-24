@@ -21,7 +21,7 @@
   import { agentsStore } from '../stores/agents.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
-  import { MAX_LABEL_LENGTH, MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+  import { allowsAutoMode, MAX_LABEL_LENGTH, MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type SkillScheduleInput } from '../../shared/skill-schedules.js';
   import { CONTROL_IDS, type ControlOption, type PermissionMode, type SkillInfo } from '../../shared/types.js';
   import type { FollowUpPriority } from '../../shared/follow-ups.js';
 
@@ -96,7 +96,7 @@
 
   /** The Select's value for "the default": an empty value reads as nothing picked. */
   const DEFAULT = '_default';
-  const modes = $derived([{ value: DEFAULT, label: "Agent's default" }, ...modeOptions.map((o) => ({ value: o.value, label: o.label }))]);
+  const modes = $derived([{ value: DEFAULT, label: "Agent's default" }, ...modeOptions.filter((o) => o.value !== 'auto' || allowsAutoMode(editing)).map((o) => ({ value: o.value, label: o.label }))]);
 
   /** The fields as the form opened with them, once the agent is filled in:
    *  leaving with others asks first (skillsPanelStore.unlessUnsaved). */
@@ -154,6 +154,7 @@
     }
     if (kind === 'githubLabel') {
       editing.trigger = { kind: 'githubLabel', label: '' };
+      if (editing.permissionMode === 'auto') editing.permissionMode = '';
       return;
     }
     delete editing.trigger;
@@ -310,7 +311,7 @@
       </p>
     {:else if whenKind === 'githubLabel'}
       <p class="text-caption text-muted-foreground">
-        Grove checks GitHub every 5 minutes, with your gh sign-in. Each open issue given this label from now on, by someone who can triage the repository, becomes a follow-up and starts one thread as room allows: this limit, and Automatic work in Settings › Limits. Issues labelled before are left alone.
+        Grove checks GitHub every 5 minutes, with your gh sign-in. Each open issue given this label from now on, by someone who can triage the repository, becomes a follow-up and starts one thread as room allows: this limit, and Automatic work in Settings › Limits. Issues labelled before are left alone, and so is one that changed after it got the label. Its threads never start in Auto mode: they start in Ask instead.
       </p>
     {/if}
   </div>

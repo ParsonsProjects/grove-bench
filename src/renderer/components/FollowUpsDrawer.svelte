@@ -155,6 +155,9 @@
     {:else if f.fromRepoPath}
       · from project {store.repoDisplayName(f.fromRepoPath)}
     {/if}
+    {#if f.fromIssue}
+      · working on <Button variant="external" size="inline" class="text-caption" onclick={() => window.groveBench.openExternal(f.fromIssue!.url)} title="Open the issue on GitHub. Schedules leave this one for you to start, as the issue's words may be in it">issue #{f.fromIssue.number}</Button>
+    {/if}
   </div>
 {/snippet}
 

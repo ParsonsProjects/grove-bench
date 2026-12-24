@@ -1,8 +1,9 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 
 import QuestionBlock from './QuestionBlock.svelte';
+import { PROMPT_KEY_GUARD_MS } from '../lib/prompt-keys.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
@@ -59,6 +60,12 @@ describe('QuestionBlock number keys', () => {
     vi.restoreAllMocks();
   });
 
+  /** The clock the keys' guard reads. */
+  let now = 0;
+  /** The prompt has been on screen long enough to take keys. */
+  const settle = () => { now += PROMPT_KEY_GUARD_MS; };
+  beforeEach(() => { vi.spyOn(performance, 'now').mockImplementation(() => now); });
+
   function openThread() {
     store.activeSessionId = 's1';
     messageStore.messagesBySession = {
@@ -71,6 +78,10 @@ describe('QuestionBlock number keys', () => {
     openThread();
     render(QuestionBlock, { ...props, questions: one, resolved: false });
     expect(screen.getByRole('button', { name: /Postgres/ })).toHaveAttribute('aria-keyshortcuts', '2');
+    // Too soon to have read it.
+    await fireEvent.keyDown(window, { key: '1' });
+    expect(answer).not.toHaveBeenCalled();
+    settle();
     await fireEvent.keyDown(window, { key: '2' });
     expect(answer).toHaveBeenCalledWith('s1', 'r1', 'Postgres', ['Postgres']);
   });
@@ -79,11 +90,13 @@ describe('QuestionBlock number keys', () => {
     const answer = vi.spyOn(messageStore, 'resolveQuestion').mockImplementation(() => {});
     openThread();
     render(QuestionBlock, { ...props, questions: one, resolved: false });
+    settle();
     await fireEvent.keyDown(window, { key: '3' });
     expect(answer).not.toHaveBeenCalled();
 
     cleanup();
     render(QuestionBlock, { ...props, resolved: false });
+    settle();
     await fireEvent.keyDown(window, { key: '1' });
     expect(answer).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /SQLite/ })).not.toHaveAttribute('aria-keyshortcuts');

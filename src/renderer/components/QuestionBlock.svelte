@@ -2,7 +2,7 @@
   import { messageStore, type QuestionItem } from '../stores/messages.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
-  import { promptKey, promptKeysLive } from '../lib/prompt-keys.js';
+  import { PromptKeyGuard, promptKey, promptKeysLive } from '../lib/prompt-keys.js';
   import { openNextAfterAnswer, orderBeforeAnswer } from '../lib/needs-me.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import { settingsStore } from '../stores/settings.svelte.js';
@@ -101,12 +101,16 @@
       && promptKeysLive(sessionId, requestId),
   );
 
+  const keyGuard = new PromptKeyGuard();
+  $effect(() => keyGuard.setLive(numberKeys));
+
   function handleWindowKeydown(e: KeyboardEvent) {
     if (!numberKeys) return;
     const key = promptKey(e);
     const n = key && /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
     if (n < 0 || n >= questions[0].options.length) return;
     e.preventDefault();
+    if (!keyGuard.accept()) return;
     selections = { 0: new Set([n]) };
     submit();
   }
