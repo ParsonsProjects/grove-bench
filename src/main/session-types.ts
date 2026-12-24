@@ -41,6 +41,9 @@ export interface ManagedSession {
   createdAt: number;
   adapter: AgentAdapter;
   queryHandle: AgentQueryHandle | null;
+  /** The run of queryHandle ended by itself (the agent exited or crashed). It
+   *  still takes a prompt, but nobody reads it (see restartEnded). */
+  agentEnded?: boolean;
   /** What the agent has, as main last learned it (see AgentSystemInfo):
    *  its last report, from the history at first, then what it lists as it
    *  starts and its live MCP status. Null until it has said anything. */

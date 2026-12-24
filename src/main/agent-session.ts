@@ -830,6 +830,7 @@ class AgentSessionManager {
     // system_init, only comes with the first prompt, so it isn't waited for.)
     perfSteps.finish(id, 'agent start');
     session.queryHandle = handle;
+    session.agentEnded = false;
     session.isStartingQuery = false;
     if (freshConversation) this.freshRuns.add(handle);
     // A new agent process: the previous one's background tasks went with it,
@@ -1109,6 +1110,7 @@ class AgentSessionManager {
     }
 
     // Query finished
+    session.agentEnded = true;
     session.status = 'stopped';
     emit({ type: 'process_exit' });
     this.sendStatus(session, 'stopped');
@@ -1353,13 +1355,18 @@ class AgentSessionManager {
   /**
    * Resolve once the session has a live query handle. If none is installed
    * but a new query is being initialized (e.g. right after stop), waits for it
-   * to become ready. Returns false when there is nothing to send to.
+   * to become ready. An agent that is asleep, has ended or didn't start is
+   * started again first. Returns false when there is nothing to send to.
    */
   private async awaitQueryHandle(session: ManagedSession): Promise<boolean> {
     const id = session.id;
     // A message for a sleeping conversation wakes it; the send then waits for
     // the restarted agent like a send right after a stop does.
     if (session.status === 'sleeping') this.wake(session);
+    // Its agent ended by itself, or none started and none is starting. Not
+    // read from the status: one restarted by a rewind says 'stopped' until its
+    // first prompt.
+    else if (!session.destroying && (session.queryHandle ? session.agentEnded : !session.resolveQueryReady)) this.restartEnded(session);
     if (!session.queryHandle && session.queryReady) {
       logger.debug(`[sendMessage] session=${id} waiting for queryHandle after stop`);
       const QUERY_READY_TIMEOUT_MS = 30_000;
@@ -2531,18 +2538,47 @@ class AgentSessionManager {
   /** Restart a sleeping session's agent on the same provider transcript.
    *  Messages sent meanwhile wait on queryReady (see awaitQueryHandle). */
   private wake(session: ManagedSession): void {
-    const { id } = session;
-    session.status = session.statusBeforeSleep ?? 'running';
+    const status = session.statusBeforeSleep ?? 'running';
     session.statusBeforeSleep = null;
+    this.startAgain(session, status, session.sleepSettled);
+  }
+
+  /** Start a new agent, on the same provider transcript, for a session whose
+   *  agent ended by itself or failed to start. */
+  private restartEnded(session: ManagedSession): void {
+    const { id, queryHandle: ended, abortController } = session;
+    logger.info(`[sendMessage] session=${id} has no agent (${session.status}), starting it again`);
+    session.queryHandle = null;
+    session.abortController = new AbortController();
+    // About the run that ended: it would keep this one's own end quiet.
+    session.stoppedByUser = false;
+    // Nobody waits for these answers any more.
+    denyPendingPermissions(session, 'The agent ended', session.emit ?? this.createEmitter(session));
+    cancelElicitations(session);
+    cancelLimit(session.limits);
+    turnStopped(session.limits);
+    this.startAgain(session, 'running', (async () => {
+      if (!ended) return;
+      // What it left running, as a sleep does.
+      await killAgentTree(ended, id);
+      try { ended.close(); } catch { /* may already be closed */ }
+      abortController.abort();
+    })());
+  }
+
+  /** Start the agent of a session that has none, once `settled` (its old one
+   *  is gone). */
+  private startAgain(session: ManagedSession, status: SessionStatus, settled: Promise<void> | null): void {
+    const { id } = session;
+    session.status = status;
     session.queryReady = new Promise<void>((resolve) => {
       session.resolveQueryReady = resolve;
     });
     this.sendStatus(session, 'running');
     const emit = session.emit ?? this.createEmitter(session);
-    const asleep = session.sleepSettled;
     perfSteps.begin(id, 'wake');
     (async () => {
-      await asleep;
+      await settled;
       perfSteps.step(id, 'finish sleeping');
       // Closed or deleted while the sleep was still finishing.
       if (session.destroying) { perfSteps.fail(id, 'closed'); return; }
