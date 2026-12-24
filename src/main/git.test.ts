@@ -923,15 +923,19 @@ describe('revertFile()', () => {
 });
 
 describe('branch operations', () => {
-  const clean = () => mockExeca.mockResolvedValueOnce(printed('')); // status --porcelain
+  /** Nothing under way in /repo, then what `status --porcelain` prints. */
+  const tree = (status: string) => mockExeca
+    .mockResolvedValueOnce(printed('.git')) // rev-parse --git-dir
+    .mockResolvedValueOnce(printed(status));
+  const clean = () => tree('');
 
   describe('rebaseOnto()', () => {
     it('refuses on a dirty tree without running rebase', async () => {
-      mockExeca.mockResolvedValueOnce(printed(' M src/a.ts'));
+      tree(' M src/a.ts');
       const r = await rebaseOnto('/repo', 'main');
       expect(r.success).toBe(false);
       expect(r.error).toMatch(/uncommitted/);
-      expect(mockExeca).toHaveBeenCalledTimes(1);
+      expect(mockExeca).toHaveBeenCalledTimes(2);
     });
 
     it('rebases a clean tree', async () => {
