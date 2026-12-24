@@ -263,9 +263,13 @@ export async function isWorkingTreeClean(cwd: string, opts: { ignoreUntracked?: 
 
 const DIRTY_TREE_ERROR = 'The working tree has uncommitted changes. Commit or stash them first.';
 
-/** Shared guard for history-rewriting operations. */
-async function requireCleanTree(cwd: string): Promise<GitOpResult | null> {
+/** Shared guard for history-rewriting operations. One already under way is
+ *  refused too: between a rebase's steps the tree is clean, and the abort
+ *  that unwinds a failed operation (failedOp) would unwind that one. */
+async function requireReadyTree(cwd: string): Promise<GitOpResult | null> {
   try {
+    const op = await gitOperation(cwd);
+    if (op) return { success: false, error: `A ${op.kind} is already in progress. Finish or abort it in the Changes tab first.` };
     if (!(await isWorkingTreeClean(cwd))) return { success: false, error: DIRTY_TREE_ERROR };
   } catch (e) {
     const err = e as GitError | null;
@@ -290,8 +294,8 @@ async function failedOp(cwd: string, opErr: unknown, abortArgs: string[]): Promi
 
 /** Rebase the current branch onto `onto`. Conflicts abort the rebase. */
 export async function rebaseOnto(cwd: string, onto: string): Promise<GitOpResult> {
-  const dirty = await requireCleanTree(cwd);
-  if (dirty) return dirty;
+  const notReady = await requireReadyTree(cwd);
+  if (notReady) return notReady;
   try {
     await git(['rebase', onto], cwd);
     return { success: true };
@@ -303,8 +307,8 @@ export async function rebaseOnto(cwd: string, onto: string): Promise<GitOpResult
 /** Apply one commit from anywhere in the repo onto the current branch. */
 export async function cherryPick(cwd: string, sha: string): Promise<GitOpResult> {
   if (!/^[0-9a-f]{4,40}$/i.test(sha)) return { success: false, error: `Not a commit id: ${sha}` };
-  const dirty = await requireCleanTree(cwd);
-  if (dirty) return dirty;
+  const notReady = await requireReadyTree(cwd);
+  if (notReady) return notReady;
   try {
     await git(['cherry-pick', sha], cwd);
     return { success: true };
@@ -320,8 +324,8 @@ export async function cherryPick(cwd: string, sha: string): Promise<GitOpResult>
  */
 export async function squashSince(cwd: string, base: string, message: string): Promise<GitOpResult> {
   if (!message.trim()) return { success: false, error: 'A commit message is required.' };
-  const dirty = await requireCleanTree(cwd);
-  if (dirty) return dirty;
+  const notReady = await requireReadyTree(cwd);
+  if (notReady) return notReady;
   const resolved = await resolveMergeBase(cwd, base);
   if (!resolved) return { success: false, error: `Cannot find a merge base with ${base}.` };
   const { mergeBase } = resolved;
