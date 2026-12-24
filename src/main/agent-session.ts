@@ -851,11 +851,6 @@ class AgentSessionManager {
         logger.warn(`[runQuery] session=${id} failed to resend a prompt:`, e);
       }
     }
-    // The truncated resume (if any) has been consumed by this start — later
-    // restarts must resume the forked conversation normally.
-    if (resumeAtUuid && session.pendingResumeAt === resumeAtUuid) {
-      session.pendingResumeAt = null;
-    }
     // Signal any pending sendMessage() that the queryHandle is ready
     settleQueryReady(session);
     logger.debug(`[runQuery] session=${id} query created, entering event loop`);
@@ -951,6 +946,11 @@ class AgentSessionManager {
         if (event.type === 'system_init') {
           session.status = 'running';
           session.providerSessionId = handle.getSessionId();
+          // A rewind's truncated resume has forked, and that is the fork's id:
+          // later restarts resume it as it is. Not before: until the first
+          // prompt the id is still the whole conversation's, and a restart (a
+          // sleep, a project linked) has to cut it at the same place again.
+          if (resumeAtUuid && session.pendingResumeAt === resumeAtUuid) session.pendingResumeAt = null;
           this.setSystemInfo(session, systemInfoOf(event));
           session.systemInfoReportedBy = handle;
           if (session.promptsBeforeInit?.handle === handle) session.promptsBeforeInit = null;

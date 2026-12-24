@@ -5028,8 +5028,8 @@ describe('AgentSessionManager.rewindFiles()', () => {
     expect(session?.providerSessionId).toBe('mock-session-id');
     expect(mockAdapter.lastConfig?.resumeSessionId).toBe('mock-session-id');
     expect(mockAdapter.lastConfig?.resumeAtUuid).toBe('sdk-uuid-1');
-    // Consumed by the successful start
-    expect(session?.pendingResumeAt).toBeNull();
+    // Started, but not forked yet: that comes with the first prompt.
+    expect(session?.pendingResumeAt).toBe('sdk-uuid-1');
 
     // The persisted id is blanked so a crash before the forked session's
     // system_init degrades to a fresh conversation, never the old one.
@@ -5109,6 +5109,65 @@ describe('AgentSessionManager.rewindFiles()', () => {
     ).rejects.toThrow(/no longer part of the thread/);
 
     await sessionManager.destroySession('test-rewind-stale');
+  });
+});
+
+describe('a restart after a rewind, before the next prompt', () => {
+  const TRUNCATED = { resumeSessionId: 'mock-session-id', resumeAtUuid: 'asst-1' };
+
+  /** A thread of two turns, rewound to before the second. */
+  async function rewound(id: string): Promise<ManagedSession> {
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 'mock-session-id', model: 'm', tools: [] });
+    for (const n of [1, 2]) {
+      await sessionManager.sendMessage(id, `prompt ${n}`);
+      mockAdapter.control!.emitEvent({ type: 'assistant_text', text: `reply ${n}`, uuid: `asst-${n}` });
+      mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+      await vi.waitFor(() => expect(session.eventHistory.filter((e) => e.type === 'result')).toHaveLength(n));
+    }
+    const second = session.eventHistory.findLast((e) => e.type === 'user_message') as { uuid: string };
+    await sessionManager.rewindFiles(id, second.uuid);
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    await vi.waitFor(() => expect(session.queryHandle).toBe(mockAdapter.lastHandle));
+    expect(mockAdapter.lastConfig).toMatchObject(TRUNCATED);
+    return session;
+  }
+
+  it('leaves the rewound turns out when the thread slept', async () => {
+    await rewound('test-rewound-sleep');
+    expect(await sessionManager.sleepSession('test-rewound-sleep')).toBe(true);
+
+    await sessionManager.sendMessage('test-rewound-sleep', 'prompt 2, reworded');
+
+    expect(mockAdapter.startCallCount).toBe(3);
+    expect(mockAdapter.lastConfig).toMatchObject(TRUNCATED);
+    await sessionManager.destroySession('test-rewound-sleep');
+  });
+
+  it('leaves them out when a project is linked, and again after that', async () => {
+    await rewound('test-rewound-link');
+    for (const starts of [3, 4]) {
+      await sessionManager.setLinked('test-rewound-link', [], 'Note: b is gone.\n');
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts));
+      expect(mockAdapter.lastConfig).toMatchObject(TRUNCATED);
+    }
+    await sessionManager.destroySession('test-rewound-link');
+  });
+
+  it('resumes the fork as it is once the agent has made it', async () => {
+    const session = await rewound('test-rewound-forked');
+    mockAdapter.lastHandle!.getSessionId = () => 'forked-id';
+    await sessionManager.sendMessage('test-rewound-forked', 'prompt 2, reworded');
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 'forked-id', model: 'm', tools: [] });
+    await vi.waitFor(() => expect(session.providerSessionId).toBe('forked-id'));
+
+    await sessionManager.stopQuery('test-rewound-forked');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(3));
+
+    expect(mockAdapter.lastConfig).toMatchObject({ resumeSessionId: 'forked-id', resumeAtUuid: null });
+    await sessionManager.destroySession('test-rewound-forked');
   });
 });
 
