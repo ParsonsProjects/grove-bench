@@ -39,6 +39,8 @@ vi.mock('./git.js', () => ({
   isWorkingTreeClean: vi.fn(),
   worktreeBranches: vi.fn(),
   checkoutBranch: vi.fn(),
+  localRef: (branch: string) => `refs/heads/${branch}`,
+  branchRef: async (_cwd: string, name: string) => `refs/heads/${name}`,
 }));
 
 vi.mock('./adapters/index.js', () => ({
@@ -915,7 +917,7 @@ describe('create — pulling the base branch', () => {
     vi.mocked(remoteTrackingRef).mockResolvedValueOnce('origin/main');
     scriptGit({ 'rev-parse --verify origin/main^{commit}': () => 'abcdef1234567890\n' });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
-    expect(calledWith('fetch', 'origin', 'main')).toBe(true);
+    expect(calledWith('fetch', 'origin', 'refs/heads/main')).toBe(true);
     expect(calledWith('branch', '-f')).toBe(false);
     expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'abcdef1234567890']);
   });
@@ -925,44 +927,44 @@ describe('create — pulling the base branch', () => {
     scriptGit({});
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
     expect(calledWith('fetch')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('fetches origin with a timeout and falls back to the local branch when offline', async () => {
-    scriptGit({ 'fetch origin main': () => { throw new Error('network down'); } });
+    scriptGit({ 'fetch origin refs/heads/main': () => { throw new Error('network down'); } });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
-    expect(mockGit).toHaveBeenCalledWith(['fetch', 'origin', 'main'], '/repo', { timeout: expect.any(Number) });
+    expect(mockGit).toHaveBeenCalledWith(['fetch', 'origin', 'refs/heads/main'], '/repo', { timeout: expect.any(Number) });
     expect(calledWith('merge')).toBe(false);
     expect(calledWith('branch', '-f')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('leaves the local branch alone when it already contains origin', async () => {
     // origin/main is an ancestor of main → up to date (or ahead)
-    scriptGit({ 'merge-base --is-ancestor origin/main main': () => '' });
+    scriptGit({ 'merge-base --is-ancestor origin/main refs/heads/main': () => '' });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
     expect(calledWith('merge', '--ff-only')).toBe(false);
     expect(calledWith('branch', '-f')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('fast-forwards the checked-out base branch in the main repo when it is behind', async () => {
     scriptGit({
-      'merge-base --is-ancestor origin/main main': () => { throw new Error('exit 1'); },
-      'merge-base --is-ancestor main origin/main': () => '',
-      'symbolic-ref --short -q HEAD': () => 'main\n',
+      'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
+      'merge-base --is-ancestor refs/heads/main origin/main': () => '',
+      'symbolic-ref -q HEAD': () => 'refs/heads/main\n',
     });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
     expect(mockGit).toHaveBeenCalledWith(['merge', '--ff-only', 'origin/main'], '/repo');
     expect(calledWith('branch', '-f')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('branches from the fetched origin commit when the checked-out base cannot be fast-forwarded', async () => {
     scriptGit({
-      'merge-base --is-ancestor origin/main main': () => { throw new Error('exit 1'); },
-      'merge-base --is-ancestor main origin/main': () => '',
-      'symbolic-ref --short -q HEAD': () => 'main\n',
+      'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
+      'merge-base --is-ancestor refs/heads/main origin/main': () => '',
+      'symbolic-ref -q HEAD': () => 'refs/heads/main\n',
       'merge --ff-only origin/main': () => { throw new Error('local changes would be overwritten'); },
       'rev-parse --verify origin/main^{commit}': () => 'abcdef1234567890\n',
     });
@@ -972,22 +974,22 @@ describe('create — pulling the base branch', () => {
 
   it('moves a base branch that is not checked out anywhere with branch -f', async () => {
     scriptGit({
-      'merge-base --is-ancestor origin/main main': () => { throw new Error('exit 1'); },
-      'merge-base --is-ancestor main origin/main': () => '',
-      'symbolic-ref --short -q HEAD': () => 'other\n',
+      'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
+      'merge-base --is-ancestor refs/heads/main origin/main': () => '',
+      'symbolic-ref -q HEAD': () => 'refs/heads/other\n',
       'worktree list --porcelain': () => 'worktree /repo\nHEAD 111\nbranch refs/heads/other\n',
     });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
     expect(mockGit).toHaveBeenCalledWith(['branch', '-f', 'main', 'origin/main'], '/repo');
     expect(calledWith('merge', '--ff-only')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('does not touch a base branch checked out in another worktree; branches from origin instead', async () => {
     scriptGit({
-      'merge-base --is-ancestor origin/main main': () => { throw new Error('exit 1'); },
-      'merge-base --is-ancestor main origin/main': () => '',
-      'symbolic-ref --short -q HEAD': () => 'other\n',
+      'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
+      'merge-base --is-ancestor refs/heads/main origin/main': () => '',
+      'symbolic-ref -q HEAD': () => 'refs/heads/other\n',
       'worktree list --porcelain': () =>
         'worktree /repo\nHEAD 111\nbranch refs/heads/other\n\nworktree /wt/x\nHEAD 222\nbranch refs/heads/main\n',
       'rev-parse --verify origin/main^{commit}': () => 'fedcba0987654321\n',
@@ -1006,7 +1008,7 @@ describe('create — pulling the base branch', () => {
     expect(calledWith('merge', '--ff-only')).toBe(false);
     expect(calledWith('branch', '-f')).toBe(false);
     expect(calledWith('rev-parse')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('does not pull anything when reusing an existing branch', async () => {

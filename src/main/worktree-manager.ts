@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch } from './git.js';
+import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef } from './git.js';
 import { logger } from './logger.js';
 import { removeDirectory, removeDirectoryWithRetry, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
@@ -723,15 +723,16 @@ export class WorktreeManager {
    * and makes and checks out a local branch of that name instead.
    */
   private async pullBaseBranch(repoPath: string, base: string): Promise<string> {
-    if (!(await branchHasRemote(repoPath, base))) return base;
+    if (!(await branchHasRemote(repoPath, base))) return branchRef(repoPath, base);
 
     const remote = `origin/${base}`;
+    const local = localRef(base);
     const hasLocal = await localBranchExists(repoPath, base);
     try {
-      await git(['fetch', 'origin', base], repoPath, { timeout: FETCH_TIMEOUT_MS });
+      await git(['fetch', 'origin', local], repoPath, { timeout: FETCH_TIMEOUT_MS });
     } catch (e) {
       logger.warn(`Could not fetch ${remote}; starting from ${hasLocal ? `local ${base}` : 'the last commit fetched'}`, e);
-      if (hasLocal) return base;
+      if (hasLocal) return local;
     }
 
     if (!hasLocal) {
@@ -740,21 +741,21 @@ export class WorktreeManager {
     }
 
     // Local already has everything upstream has (equal or ahead) — nothing to do
-    if (await this.isAncestor(repoPath, remote, base)) return base;
+    if (await this.isAncestor(repoPath, remote, local)) return local;
 
     // Local has commits origin doesn't: can't fast-forward, and branching from
     // origin would silently drop them — keep the user's ref and say so.
-    if (!(await this.isAncestor(repoPath, base, remote))) {
+    if (!(await this.isAncestor(repoPath, local, remote))) {
       logger.warn(`${base} has diverged from ${remote}; starting from local ${base}`);
-      return base;
+      return local;
     }
 
     // Local is strictly behind. Fast-forward it if we safely can.
-    const headBranch = await git(['symbolic-ref', '--short', '-q', 'HEAD'], repoPath)
+    const headBranch = await git(['symbolic-ref', '-q', 'HEAD'], repoPath)
       .then((s) => s.trim())
       .catch(() => '');
     let updated = false;
-    if (headBranch === base) {
+    if (headBranch === local) {
       try {
         await git(['merge', '--ff-only', remote], repoPath);
         updated = true;
@@ -773,7 +774,7 @@ export class WorktreeManager {
     }
     if (updated) {
       logger.info(`Fast-forwarded ${base} to ${remote}`);
-      return base;
+      return local;
     }
 
     // Couldn't move the local ref: branch from the remote commit directly.
