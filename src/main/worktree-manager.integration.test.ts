@@ -67,59 +67,6 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
-describe('WorktreeManager.remove, with real git', () => {
-  it('moves the folder aside, frees the branch, then deletes the files and the entry', async () => {
-    const manager = new WorktreeManager();
-
-    await manager.remove(ID, true);
-
-    // Gone from where it was, and from git's list, at once.
-    expect(fs.existsSync(wtPath)).toBe(false);
-    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(ID);
-    // The branch Grove made went, unmerged work and all (as asked).
-    expect(git(repo, 'branch', '--list', 'feat-a')).toBe('');
-    expect(readManifest()[ID]).toMatchObject({ pendingRemoval: true, removingPath: expect.stringContaining(`${ID}~`) });
-
-    await manager.backgroundRemovalsDone();
-
-    expect(readManifest()).toEqual({});
-    // Nothing left behind: not the moved folder, .removing, or the project's folder.
-    expect(fs.readdirSync(root).sort()).toEqual(['manifest.json']);
-  });
-
-  it('keeps the branch when not asked to delete it, with its commits', async () => {
-    const manager = new WorktreeManager();
-
-    await manager.remove(ID, false);
-    await manager.backgroundRemovalsDone();
-
-    expect(git(repo, 'branch', '--list', 'feat-a')).toContain('feat-a');
-    expect(git(repo, 'log', '-1', '--format=%s', 'feat-a')).toBe('work not on main');
-    // git no longer counts it checked out anywhere, so it can be checked out again.
-    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(ID);
-    expect(readManifest()).toEqual({});
-  });
-
-  it('the sweep finishes a delete a quit cut short', async () => {
-    const manager = new WorktreeManager();
-    await manager.remove(ID, false);
-    await manager.backgroundRemovalsDone();
-
-    // As if the app had quit after the move, before the files were deleted:
-    // the folder is back in .removing, and the entry still names it.
-    const moved = path.join(root, '.removing', `${ID}~${Date.now().toString(36)}`);
-    fs.mkdirSync(path.join(moved, 'node_modules'), { recursive: true });
-    fs.writeFileSync(manifestPath(), JSON.stringify({
-      [ID]: { repoPath: repo, branch: 'feat-a', createdAt: 1, pendingRemoval: true, removingPath: moved },
-    }));
-
-    const next = new WorktreeManager();
-    expect(await next.processPendingRemovals()).toBe(1);
-    expect(fs.existsSync(moved)).toBe(false);
-    expect(readManifest()).toEqual({});
-  });
-});
-
 // Git records a worktree under its real path, and Grove by the way it got
 // there: a moved AppData, say, with a junction where it was.
 describe('an app data folder reached through a junction, with real git', () => {
@@ -181,5 +128,58 @@ describe('an app data folder reached through a junction, with real git', () => {
 
     await expect(manager.create({ repoPath: repo, branchName: 'feat-b', id: 'b1b2c3d4' }))
       .rejects.toThrow("it is inside the app's data folder");
+  });
+});
+
+describe('WorktreeManager.remove, with real git', () => {
+  it('moves the folder aside, frees the branch, then deletes the files and the entry', async () => {
+    const manager = new WorktreeManager();
+
+    await manager.remove(ID, true);
+
+    // Gone from where it was, and from git's list, at once.
+    expect(fs.existsSync(wtPath)).toBe(false);
+    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(ID);
+    // The branch Grove made went, unmerged work and all (as asked).
+    expect(git(repo, 'branch', '--list', 'feat-a')).toBe('');
+    expect(readManifest()[ID]).toMatchObject({ pendingRemoval: true, removingPath: expect.stringContaining(`${ID}~`) });
+
+    await manager.backgroundRemovalsDone();
+
+    expect(readManifest()).toEqual({});
+    // Nothing left behind: not the moved folder, .removing, or the project's folder.
+    expect(fs.readdirSync(root).sort()).toEqual(['manifest.json']);
+  });
+
+  it('keeps the branch when not asked to delete it, with its commits', async () => {
+    const manager = new WorktreeManager();
+
+    await manager.remove(ID, false);
+    await manager.backgroundRemovalsDone();
+
+    expect(git(repo, 'branch', '--list', 'feat-a')).toContain('feat-a');
+    expect(git(repo, 'log', '-1', '--format=%s', 'feat-a')).toBe('work not on main');
+    // git no longer counts it checked out anywhere, so it can be checked out again.
+    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(ID);
+    expect(readManifest()).toEqual({});
+  });
+
+  it('the sweep finishes a delete a quit cut short', async () => {
+    const manager = new WorktreeManager();
+    await manager.remove(ID, false);
+    await manager.backgroundRemovalsDone();
+
+    // As if the app had quit after the move, before the files were deleted:
+    // the folder is back in .removing, and the entry still names it.
+    const moved = path.join(root, '.removing', `${ID}~${Date.now().toString(36)}`);
+    fs.mkdirSync(path.join(moved, 'node_modules'), { recursive: true });
+    fs.writeFileSync(manifestPath(), JSON.stringify({
+      [ID]: { repoPath: repo, branch: 'feat-a', createdAt: 1, pendingRemoval: true, removingPath: moved },
+    }));
+
+    const next = new WorktreeManager();
+    expect(await next.processPendingRemovals()).toBe(1);
+    expect(fs.existsSync(moved)).toBe(false);
+    expect(readManifest()).toEqual({});
   });
 });
