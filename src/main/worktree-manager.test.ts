@@ -893,6 +893,17 @@ describe('create — pulling the base branch', () => {
     mockFsUtils.pathExists.mockResolvedValue(false);
     vi.mocked(branchExists).mockResolvedValue(false);
     vi.mocked(branchHasRemote).mockResolvedValue(true);
+    vi.mocked(localBranchExists).mockResolvedValue(true);
+  });
+
+  it("branches from the remote's commit, not the name, when there is no local branch", async () => {
+    vi.mocked(localBranchExists).mockResolvedValue(false);
+    vi.mocked(remoteTrackingRef).mockResolvedValueOnce('origin/main');
+    scriptGit({ 'rev-parse --verify origin/main^{commit}': () => 'abcdef1234567890\n' });
+    await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
+    expect(calledWith('fetch', 'origin', 'main')).toBe(true);
+    expect(calledWith('branch', '-f')).toBe(false);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'abcdef1234567890']);
   });
 
   it('skips the network entirely when the base branch has no remote', async () => {

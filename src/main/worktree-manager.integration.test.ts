@@ -119,3 +119,61 @@ describe('WorktreeManager.remove, with real git', () => {
     expect(readManifest()).toEqual({});
   });
 });
+
+// `git worktree add -b n1 <path> dev`, with dev only on a remote, ignores -b:
+// it makes a local dev and checks that out.
+describe('a base branch that only a remote has, with real git', () => {
+  let clone: string;
+  let devSha: string;
+
+  beforeEach(() => {
+    git(repo, 'checkout', '-q', '-b', 'dev');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'on dev');
+    devSha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-q', 'main');
+    clone = path.join(tmp, 'clone');
+    git(tmp, 'clone', '-q', repo, clone);
+  });
+
+  it("puts the thread on its own new branch, from the remote's latest commit", async () => {
+    git(repo, 'checkout', '-q', 'dev');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'pushed since the clone');
+    const latest = git(repo, 'rev-parse', 'HEAD');
+
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(latest);
+    expect(git(clone, 'branch', '--list', 'dev')).toBe('');
+    // Nothing for a push to take as n1's branch on the remote.
+    expect(git(clone, 'for-each-ref', '--format=%(upstream)', 'refs/heads/n1')).toBe('');
+  });
+
+  it('starts from the last fetched commit when the remote cannot be reached', async () => {
+    git(clone, 'remote', 'set-url', 'origin', path.join(tmp, 'gone'));
+
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(devSha);
+  });
+
+  it('works for a remote not called origin', async () => {
+    git(clone, 'remote', 'rename', 'origin', 'upstream');
+
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(devSha);
+  });
+
+  it("puts a linked project's worktree on the thread's branch too", async () => {
+    const manager = new WorktreeManager();
+    await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+
+    const link = await manager.createLink('b1', { repoPath: clone, branchName: 'n1', baseBranch: 'dev' });
+
+    expect(git(link.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(git(link.path, 'rev-parse', 'HEAD')).toBe(devSha);
+  });
+});

@@ -122,6 +122,60 @@ async function removeTemp(file: string): Promise<void> {
   try { await fs.promises.rm(file, { force: true }); } catch { /* ignore */ }
 }
 
+/** The paths `git <args>` lists with -z. */
+async function gitPaths(args: string[], cwd: string): Promise<string[]> {
+  return (await git(args, cwd)).split('\0').filter(Boolean);
+}
+
+/** The files `to` has and `from` doesn't, from `cwd` down and relative to it. */
+function addedFiles(cwd: string, from: string, to: string): Promise<string[]> {
+  return gitPaths(['diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', '--relative', from, to], cwd);
+}
+
+/** Those of `files` that git ignores (untracked ones only). */
+async function ignoredFiles(cwd: string, files: string[]): Promise<string[]> {
+  if (files.length === 0) return [];
+  try {
+    return (await git(['check-ignore', '-z', '--stdin'], cwd, { input: files.map((rel) => `${rel}\0`).join('') })).split('\0').filter(Boolean);
+  } catch (err) {
+    // 1: none of them.
+    if ((err as { exitCode?: number } | null)?.exitCode === 1) return [];
+    throw err;
+  }
+}
+
+/** What is on disk where git would write `rel`: `rel` itself, or a file or
+ *  link that is where one of its folders goes. Null when nothing is. */
+async function inTheWay(cwd: string, rel: string): Promise<{ path: string; folder: boolean } | null> {
+  const parts = rel.split('/');
+  for (let i = 1; i <= parts.length; i++) {
+    const at = parts.slice(0, i).join('/');
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.lstat(path.join(cwd, at));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+    if (!stat.isDirectory()) return { path: at, folder: false };
+  }
+  return { path: rel, folder: true };
+}
+
+/** Delete `files` (relative to `cwd`), and the folders that leaves empty. */
+async function deleteFiles(cwd: string, files: string[]): Promise<void> {
+  const folders = new Set<string>();
+  for (const rel of files) {
+    await fs.promises.rm(path.join(cwd, rel), { force: true });
+    for (let dir = path.posix.dirname(rel); dir !== '.'; dir = path.posix.dirname(dir)) folders.add(dir);
+  }
+  // The longest path first, so a folder goes before the one it is in. One
+  // that still holds something can't be removed, and stays.
+  for (const dir of [...folders].sort((a, b) => b.length - a.length)) {
+    await fs.promises.rmdir(path.join(cwd, dir)).catch(() => {});
+  }
+}
+
 interface CheckpointRef {
   ref: string;
   turn: number;
@@ -463,17 +517,23 @@ export class CheckpointManager {
   /** Copy the files as they are now (the only copy there would be), then
    *  set the working tree to `oid`: tracked files restored, files it doesn't
    *  have removed, ignored files left alone, nothing staged. Returns the copy;
-   *  a restore that fails partway throws with it (`copy`) as the way back. */
+   *  a restore that fails partway throws with it (`copy`) as the way back.
+   *
+   *  Only files the copy has are removed. `git clean` would go by the
+   *  .gitignore just restored, and delete files that only a newer one
+   *  ignores, which the copy leaves out. Files the restored one ignores stay
+   *  too, or bringing the files back would delete those same files. */
   private async keepThenRestore(sessionId: string, cwd: string, oid: string): Promise<string> {
     let copy: string;
     try {
-      copy = await this.keepFiles(sessionId, cwd);
+      copy = await this.keepFiles(sessionId, cwd, oid);
     } catch (err) {
       throw new Error(`Couldn't keep a copy of the files as they are, so none were restored: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
     try {
       await git(['restore', '--source', oid, '--worktree', '--staged', '--', '.'], cwd);
-      await git(['clean', '-fd', '--', '.'], cwd);
+      const untracked = new Set(await gitPaths(['ls-files', '-z', '--others', '--exclude-standard', '--', '.'], cwd));
+      await deleteFiles(cwd, (await addedFiles(cwd, oid, copy)).filter((rel) => untracked.has(rel)));
       await git(['reset', '--quiet', '--', '.'], cwd);
     } catch (err) {
       throw Object.assign(
@@ -484,11 +544,12 @@ export class CheckpointManager {
     return copy;
   }
 
-  /** Write the working tree as a commit at keptRef and return it. Its parent
+  /** Write the working tree, with the ignored files that restoring `oid`
+   *  would write over, as a commit at keptRef and return it. Its parent
    *  is the copy before, so every copy stays reachable, and can be brought
    *  back, for as long as the thread has its refs. */
-  private async keepFiles(sessionId: string, cwd: string): Promise<string> {
-    const treeOid = await this.snapshotTree(sessionId, cwd);
+  private async keepFiles(sessionId: string, cwd: string, oid: string): Promise<string> {
+    const treeOid = await this.withOverwritten(sessionId, cwd, await this.snapshotTree(sessionId, cwd), oid);
     const before = (await git(['for-each-ref', '--format=%(objectname)', keptRef(sessionId)], cwd)).trim();
     // No uuid= in the message: the checkpoint list, history and resume
     // read only commits that have one.
@@ -497,6 +558,42 @@ export class CheckpointManager {
     )).trim();
     await git(['update-ref', keptRef(sessionId), commitOid], cwd);
     return commitOid;
+  }
+
+  /**
+   * `tree` (a snapshot, which leaves ignored files out) plus the ignored
+   * files on disk where `oid` has a file: ones ignored only since then, which
+   * restoring `oid` would write over. Throws when `oid` has a file where
+   * there is a folder of ignored files, which may be of any size.
+   */
+  private async withOverwritten(sessionId: string, cwd: string, tree: string, oid: string): Promise<string> {
+    const there = new Set<string>();
+    for (const rel of await addedFiles(cwd, tree, oid)) {
+      const found = await inTheWay(cwd, rel);
+      if (!found) continue;
+      if (!found.folder) {
+        there.add(found.path);
+        continue;
+      }
+      const ignored = await gitPaths(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', `:(literal)${rel}`], cwd);
+      if (ignored.length > 0) throw new Error(`${rel} is now a folder with files git ignores, which restoring would delete. Move it, then try again.`);
+    }
+    // The rest are in `tree`: a new file where a folder was or, on Windows,
+    // one renamed only in case, which would go in under both names.
+    const files = await ignoredFiles(cwd, [...there]);
+    if (files.length === 0) return tree;
+
+    const index = path.join(os.tmpdir(), `grove-idx-${sessionId}-kept-${Date.now()}`);
+    const env = { GIT_INDEX_FILE: index };
+    try {
+      await gitEnv(['read-tree', tree], cwd, env);
+      // update-index, unlike add, takes ignored files without being forced,
+      // and takes the paths on its input, however many there are.
+      await gitEnv(['update-index', '--add', '-z', '--stdin'], cwd, env, files.map((rel) => `${rel}\0`).join(''));
+      return (await gitEnv(['write-tree'], cwd, env)).trim();
+    } finally {
+      await removeTemp(index);
+    }
   }
 
   /**
