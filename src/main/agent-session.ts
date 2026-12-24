@@ -260,6 +260,9 @@ class AgentSessionManager {
    *  holds the whole earlier conversation, which says nothing about the
    *  fixed cost. */
   private freshRuns = new WeakSet<AgentQueryHandle>();
+  /** Runs stopQuery ended: their agent going is neither an error nor the end
+   *  of the thread. Kept per run, so it says nothing about the next one. */
+  private stoppedRuns = new WeakSet<AgentQueryHandle>();
 
   /** Write what the thread's context holds, part by part, to the app log
    *  (token-usage-log.ts), so where its fixed cost goes can be seen. One
@@ -494,7 +497,6 @@ class AgentSessionManager {
       eventLogPath: eventLogPath(id),
       displayName: null,
       controls: initialControls(adapter, initialModel, appSettings.adapterDefaults?.[adapter.id], opts.controls),
-      stoppedByUser: false,
       interrupting: false,
       autoSaveInProgress: false,
       emit: null,
@@ -506,7 +508,7 @@ class AgentSessionManager {
       checkpoints: gitBacked ? new CheckpointManager() : noGitCheckpoints,
       gitBacked,
       statusBeforeSleep: null,
-      sleepSettled: null,
+      agentEnding: null,
       abandonedStart: null,
       turnHandle: null,
       promptsBeforeInit: null,
@@ -579,18 +581,24 @@ class AgentSessionManager {
   private relaunchQuery(session: ManagedSession, resend: UserMessage[] = []): void {
     session.isStartingQuery = false;
     session.restartRequested = false;
-    // The stop that triggered this relaunch is now being consumed by starting a
-    // fresh run, so clear the flag — otherwise it would suppress process_exit on
-    // the next natural completion of the new run.
-    session.stoppedByUser = false;
     const emit = session.emit ?? this.createEmitter(session);
-    this.runQuery(session, emit, resend).catch((err) => {
-      perfSteps.fail(session.id, 'agent failed to start');
-      console.error(`[runQuery] session=${session.id} FAILED on restart:`, err);
-      emit(failureEvent(session.adapter, errorMessage(err)));
-      session.status = 'error';
-      this.sendStatus(session, 'error');
-    });
+    this.runQuery(session, emit, resend).catch((err) => this.startFailed(session, emit, 'on restart', err));
+  }
+
+  /** A start that a stop overtook has ended: start again if the stop has asked
+   *  for it. If it hasn't got that far, it starts the next run itself. */
+  private relaunchStopped(session: ManagedSession): void {
+    session.isStartingQuery = false;
+    if (session.restartRequested) this.relaunchQuery(session);
+  }
+
+  /** An agent that was to start again didn't: the thread says so. */
+  private startFailed(session: ManagedSession, emit: Emit, when: string, err: unknown): void {
+    perfSteps.fail(session.id, 'agent failed to start');
+    console.error(`[runQuery] session=${session.id} FAILED ${when}:`, err);
+    emit(failureEvent(session.adapter, errorMessage(err)));
+    session.status = 'error';
+    this.sendStatus(session, 'error');
   }
 
   /** `resend`: prompts to send the new query before any other, carried over
@@ -780,8 +788,8 @@ class AgentSessionManager {
       // A stop arrived mid-startup (which can be what made start() fail). Honour
       // the restart instead of surfacing the error or resolving queryReady with
       // no handle — stopQuery has already prepared a fresh abortController/queryReady.
-      if (session.restartRequested) {
-        this.relaunchQuery(session);
+      if (session.restartRequested || abortController.signal.aborted) {
+        this.relaunchStopped(session);
         return;
       }
       // A truncated (rewind) resume failed to start — fall back to a fresh
@@ -818,11 +826,13 @@ class AgentSessionManager {
     // handle and relaunch cleanly rather than installing a handle on an already
     // aborted run (which would leave the session wedged and queryReady resolved
     // against a dead query). Killed first: on Windows close() alone leaves the
-    // agent running for seconds beside the new one.
-    if (session.restartRequested) {
+    // agent running for seconds beside the new one. Aborted with no restart
+    // asked for yet: the stop is still busy between the two (switching the
+    // agent, removing a linked project).
+    if (session.restartRequested || abortController.signal.aborted) {
       await killAgentTree(handle, id);
       try { handle.close(); } catch { /* may already be closed */ }
-      this.relaunchQuery(session);
+      this.relaunchStopped(session);
       return;
     }
 
@@ -830,6 +840,7 @@ class AgentSessionManager {
     // system_init, only comes with the first prompt, so it isn't waited for.)
     perfSteps.finish(id, 'agent start');
     session.queryHandle = handle;
+    session.agentEnded = false;
     session.isStartingQuery = false;
     if (freshConversation) this.freshRuns.add(handle);
     // A new agent process: the previous one's background tasks went with it,
@@ -850,11 +861,6 @@ class AgentSessionManager {
       } catch (e) {
         logger.warn(`[runQuery] session=${id} failed to resend a prompt:`, e);
       }
-    }
-    // The truncated resume (if any) has been consumed by this start — later
-    // restarts must resume the forked conversation normally.
-    if (resumeAtUuid && session.pendingResumeAt === resumeAtUuid) {
-      session.pendingResumeAt = null;
     }
     // Signal any pending sendMessage() that the queryHandle is ready
     settleQueryReady(session);
@@ -894,9 +900,10 @@ class AgentSessionManager {
         // Stopped or closed while they were saved: dropped like anything it
         // sends after, so nothing lands after a close's process_exit.
         if (abortController.signal.aborted) break;
-        // A close or delete kills the agent before closing its query, and an
-        // agent can report its own death as an error (ACP agents do).
-        if (event.type === 'error' && session.destroying) continue;
+        // A close, a delete or a stop can kill the agent before closing its
+        // query, and an agent can report its own death as an error (ACP
+        // agents do).
+        if (event.type === 'error' && (session.destroying || this.stoppedRuns.has(handle))) continue;
 
         // Skip adapter user_message events — we emit our own with UUIDs in sendMessage
         if (event.type === 'user_message') continue;
@@ -951,6 +958,11 @@ class AgentSessionManager {
         if (event.type === 'system_init') {
           session.status = 'running';
           session.providerSessionId = handle.getSessionId();
+          // A rewind's truncated resume has forked, and that is the fork's id:
+          // later restarts resume it as it is. Not before: until the first
+          // prompt the id is still the whole conversation's, and a restart (a
+          // sleep, a project linked) has to cut it at the same place again.
+          if (resumeAtUuid && session.pendingResumeAt === resumeAtUuid) session.pendingResumeAt = null;
           this.setSystemInfo(session, systemInfoOf(event));
           session.systemInfoReportedBy = handle;
           if (session.promptsBeforeInit?.handle === handle) session.promptsBeforeInit = null;
@@ -1076,7 +1088,7 @@ class AgentSessionManager {
     // return below with no status, which would send it.
     this.flushStream(session);
     // This run's agent has gone, and with it any steer it hadn't read.
-    this.returnUnreadSteers(session, session.stoppedByUser, handle);
+    this.returnUnreadSteers(session, this.stoppedRuns.has(handle), handle);
     // A close or delete decides itself, once the agent is dead, whether the
     // turn ended (see shutDown).
     if (session.turnHandle === handle && !session.destroying) session.turnHandle = null;
@@ -1086,10 +1098,7 @@ class AgentSessionManager {
 
     // If the user clicked Stop, don't mark the session as stopped or fire
     // process_exit — stopQuery will restart the query loop.
-    if (session.stoppedByUser) {
-      session.stoppedByUser = false;
-      return;
-    }
+    if (this.stoppedRuns.has(handle)) return;
 
     // destroySession closed the query: the session is being torn down and its
     // worktree removed. Don't flip status, fire callbacks, or start a memory
@@ -1109,6 +1118,7 @@ class AgentSessionManager {
     }
 
     // Query finished
+    session.agentEnded = true;
     session.status = 'stopped';
     emit({ type: 'process_exit' });
     this.sendStatus(session, 'stopped');
@@ -1201,7 +1211,7 @@ class AgentSessionManager {
       // A turn ended by a user interrupt reports abort/teardown errors
       // (e.g. "Request was aborted", in-flight tool failures). The user
       // asked to stop, so present a clean result instead of dumping them.
-      if (session.interrupting) {
+      if (session.interrupting || this.stoppedRuns.has(handle)) {
         session.interrupting = false;
         emit({ ...event, isError: false, errors: undefined });
       } else {
@@ -1353,16 +1363,24 @@ class AgentSessionManager {
   /**
    * Resolve once the session has a live query handle. If none is installed
    * but a new query is being initialized (e.g. right after stop), waits for it
-   * to become ready. Returns false when there is nothing to send to.
+   * to become ready. An agent that is asleep, has ended or didn't start is
+   * started again first. Returns false when there is nothing to send to.
    */
   private async awaitQueryHandle(session: ManagedSession): Promise<boolean> {
     const id = session.id;
+    const QUERY_READY_TIMEOUT_MS = 30_000;
+    // A Stop is under way. If the agent doesn't stop it is ended, and would
+    // take this prompt with it.
+    if (session.interruptSettled) await within(session.interruptSettled, QUERY_READY_TIMEOUT_MS);
     // A message for a sleeping conversation wakes it; the send then waits for
     // the restarted agent like a send right after a stop does.
     if (session.status === 'sleeping') this.wake(session);
+    // Its agent ended by itself, or none started and none is starting. Not
+    // read from the status: one restarted by a rewind says 'stopped' until its
+    // first prompt.
+    else if (!session.destroying && (session.queryHandle ? session.agentEnded : !session.resolveQueryReady)) this.restartEnded(session);
     if (!session.queryHandle && session.queryReady) {
       logger.debug(`[sendMessage] session=${id} waiting for queryHandle after stop`);
-      const QUERY_READY_TIMEOUT_MS = 30_000;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<'timeout'>((resolve) => {
         timer = setTimeout(() => resolve('timeout'), QUERY_READY_TIMEOUT_MS);
@@ -1457,10 +1475,21 @@ class AgentSessionManager {
     session.emit?.({ type: 'steer_returned', steers: back, ...(stopped ? { stopped: true as const } : {}) });
   }
 
+  /** Prompts on their way to an agent, per thread: waiting on its setup, its
+   *  agent or the checkpoint. A Stop marks them, and they aren't sent. Kept
+   *  here, not on the session, which a new thread doesn't have yet. */
+  private sending = new Map<string, Set<{ stopped: boolean }>>();
+
+  /** Stop the thread's prompts that haven't reached the agent yet. */
+  private stopSending(id: string): void {
+    for (const send of this.sending.get(id) ?? []) send.stopped = true;
+  }
+
   /** Send a prompt. True once the agent has it; false when the session is
    *  gone or never connected; 'nothing-to-send' when every attachment was
-   *  left out and nothing was typed. */
-  /** `opts.continued`: Continue on a cut-off turn sent it (cut-off.ts); the
+   *  left out and nothing was typed; 'stopped' when a Stop came before the
+   *  agent had it (it joins the history, as a turn that ended).
+   *  `opts.continued`: Continue on a cut-off turn sent it (cut-off.ts); the
    *  thread marks it so. */
   async sendMessage(
     id: string,
@@ -1468,7 +1497,26 @@ class AgentSessionManager {
     images?: import('../shared/types.js').ImageAttachment[],
     files?: import('../shared/types.js').FileAttachment[],
     opts: { continued?: boolean } = {},
-  ): Promise<boolean | 'nothing-to-send'> {
+  ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
+    const send = { stopped: false };
+    const sending = this.sending.get(id) ?? new Set();
+    this.sending.set(id, sending.add(send));
+    try {
+      return await this.sendPrompt(id, content, images, files, opts, send);
+    } finally {
+      sending.delete(send);
+      if (sending.size === 0) this.sending.delete(id);
+    }
+  }
+
+  private async sendPrompt(
+    id: string,
+    content: string,
+    images: import('../shared/types.js').ImageAttachment[] | undefined,
+    files: import('../shared/types.js').FileAttachment[] | undefined,
+    opts: { continued?: boolean },
+    send: { stopped: boolean },
+  ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
     // When it was sent, for the thread to show. Taken before the waits below
     // (setup, a wake), which can take minutes.
     const sentAt = Date.now();
@@ -1576,9 +1624,16 @@ class AgentSessionManager {
           });
         }
       }
-      // The query may have been torn down while the snapshot ran (stop, model
+      // The query may have been torn down while the snapshot ran (a model
       // switch); if a replacement is starting, hand the prompt to that one.
-      if (!(await this.awaitQueryHandle(session)) || session.destroying) return false;
+      const ready = send.stopped || await this.awaitQueryHandle(session);
+      if (!ready || session.destroying) return false;
+      // Stopped before the agent had it: the thread showed it stop, so the
+      // agent mustn't start on it now. Nothing below waits.
+      if (send.stopped) {
+        logger.debug(`[sendMessage] session=${id} stopped before the agent had the prompt`);
+        return 'stopped';
+      }
       const queryHandle = session.queryHandle!;
 
       const sessionId = session.providerSessionId ?? '';
@@ -1615,6 +1670,7 @@ class AgentSessionManager {
         };
         if (withNote) session.handoffSentTo = queryHandle;
         queryHandle.sendMessage(message);
+        session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
         if (linkNote) session.linkNote = null;
         if (session.promptsBeforeInit?.handle === queryHandle) session.promptsBeforeInit.prompts.push(message);
         logger.debug(`[sendMessage] session=${id} sent successfully`);
@@ -2158,10 +2214,18 @@ class AgentSessionManager {
    * respawn + resume).  Falls back to the heavier stopQuery() teardown when the
    * adapter can't interrupt or there's no live query to interrupt (e.g. a stop
    * that lands mid-startup).
+   *
+   * Prompts that haven't reached the agent are stopped too (see `sending`),
+   * unless `keepUnsent`: switching agents hands them to the new one.
    */
-  async interruptQuery(id: string): Promise<void> {
+  async interruptQuery(id: string, opts: { keepUnsent?: boolean } = {}): Promise<void> {
+    // Before the look-up: a new thread still being set up has no session yet.
+    if (!opts.keepUnsent) this.stopSending(id);
     const session = this.sessions.get(id);
     if (!session) return;
+    // Nor sent again, if the conversation the agent resumed turns out to be
+    // missing (replaceMissingConversation).
+    if (session.promptsBeforeInit) session.promptsBeforeInit.prompts = [];
 
     const handle = session.queryHandle;
 
@@ -2170,7 +2234,7 @@ class AgentSessionManager {
     // path, which already handles the startup race via restartRequested.
     if (!handle || typeof handle.interrupt !== 'function') {
       this.returnUnreadSteers(session, true);
-      return this.stopQuery(id);
+      return this.stopQuery(id, () => this.endStoppedTurn(session));
     }
 
     // An unread steer is in Claude Code's own queue, and a plain interrupt
@@ -2181,7 +2245,7 @@ class AgentSessionManager {
     if (session.pendingSteers?.size) {
       logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers.size} unread steer(s): stopping the process instead`);
       this.returnUnreadSteers(session, true);
-      return this.stopQuery(id, undefined, { killTree: true });
+      return this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
     }
 
     const emit = session.emit ?? this.createEmitter(session);
@@ -2202,15 +2266,41 @@ class AgentSessionManager {
     // Flag the interrupt so the resulting turn's abort/teardown noise (reported
     // via the result's errors or a thrown abort) is treated as a clean stop.
     session.interrupting = true;
+    let settle!: () => void;
+    const settled = session.interruptSettled = new Promise<void>((r) => { settle = r; });
+    let unsent: boolean;
     try {
-      await handle.interrupt();
+      unsent = await handle.interrupt() === 'unsent';
     } catch (err) {
       session.interrupting = false;
       logger.warn(`[interruptQuery] session=${id} interrupt failed, falling back to teardown:`, err);
-      return this.stopQuery(id);
+      // Ended since, by another Stop: the next agent has nothing to stop.
+      if (session.queryHandle !== handle) {
+        await session.agentEnding;
+        return;
+      }
+      // It may still be working on the turn, so its process tree goes first.
+      const stopped = this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
+      settle();
+      return await stopped;
+    } finally {
+      settle();
+      if (session.interruptSettled === settled) session.interruptSettled = undefined;
     }
     // The turn is over even if the agent never reports a result for it.
-    if (session.turnHandle === handle) session.turnHandle = null;
+    if (session.turnHandle === handle) {
+      session.turnHandle = null;
+      // Dropped before the agent started on it, so no result will end the
+      // turn in the history; without one it would read as cut off by a crash
+      // (cut-off.ts).
+      if (unsent) {
+        emit({ type: 'process_exit' });
+        // The next prompt carries what this one would have told the agent.
+        session.handoffSentTo = undefined;
+        if (session.turnLinkNote) session.linkNote = `${session.turnLinkNote}${session.linkNote ?? ''}`;
+        session.turnLinkNote = null;
+      }
+    }
     // Its files too, unless its result (handled in runQuery) listed them already.
     await this.endTurnFiles(session, emit);
     this.runHeldMcpReconnects(session);
@@ -2219,6 +2309,15 @@ class AgentSessionManager {
     // stopQuery) — this also clears the renderer's stoppingSession guard so
     // permission requests from the continuing query aren't suppressed.
     emit({ type: 'mode_sync', mode: session.permissionMode, source: 'session' });
+  }
+
+  /** The user stopped a turn by ending its agent, which reports no result for
+   *  it. Without an end in the history, it would read as cut off by a crash
+   *  (cut-off.ts). Not with another prompt on its way: that one takes over. */
+  private async endStoppedTurn(session: ManagedSession): Promise<void> {
+    await session.resultLogging;
+    if ([...this.sending.get(session.id) ?? []].some((send) => !send.stopped)) return;
+    if (openCutOff(session.eventHistory, true)?.inferred) session.emit?.({ type: 'process_exit' });
   }
 
   /**
@@ -2329,36 +2428,57 @@ class AgentSessionManager {
     const session = this.sessions.get(id);
     // Being deleted (still listed until it's gone): shutDown() stops it.
     if (!session || session.destroying) return;
-    // Asleep: there is no query to stop. A rewind's fork point (set before
-    // this is called) is picked up when the session wakes.
-    if (session.status === 'sleeping') {
-      await beforeRestart?.();
-      return;
-    }
-    // Waking while the sleep is still killing the old agent: starting a run
-    // now would put a second agent on the transcript beside it, and the
-    // wake would then start a third. Wait for the wake's run to begin; this
-    // stop then restarts it through restartRequested like any stop during
-    // startup.
-    if (session.sleepSettled) {
-      await session.sleepSettled;
-      // Re-read after the wait (TypeScript keeps the check above's narrowing)
-      if (session.destroying || !this.sessions.has(id)) return;
-      if ((session.status as SessionStatus) === 'sleeping') {
+    for (;;) {
+      // Asleep: there is no query to stop. A rewind's fork point (set before
+      // this is called) is picked up when the session wakes.
+      if (session.status === 'sleeping') {
         await beforeRestart?.();
         return;
       }
+      // The old agent is still being killed (by a wake from sleep, or another
+      // stop): starting a run now would put a second agent on the transcript
+      // beside it, and the other would then start a third. Wait for its run to
+      // begin; this stop then restarts that one through restartRequested, like
+      // any stop during startup.
+      if (!session.agentEnding) break;
+      await session.agentEnding;
+      if (session.destroying || !this.sessions.has(id)) return;
     }
 
-    // Tell runQuery not to emit process_exit / SESSION_STATUS 'stopped'
-    session.stoppedByUser = true;
+    const restart = this.endAndRestart(session, beforeRestart, opts);
+    const ending = session.agentEnding = restart.then(() => {}, () => {});
+    try {
+      await restart;
+    } finally {
+      if (session.agentEnding === ending) session.agentEnding = null;
+    }
+  }
 
-    // `killTree` (Stop with an unread steer): end the agent's process tree
-    // first. A closed query's process can run on for seconds on Windows, and
-    // this one could still read the steer, which Claude Code keeps in its
-    // own queue, beside the resumed process. Detached first, as a sleep
-    // does, so runQuery takes its exit for a retired run, not an error.
+  /** stopQuery's work, once no other stop or sleep is under way. */
+  private async endAndRestart(session: ManagedSession, beforeRestart?: () => Promise<void>, opts: { killTree?: boolean } = {}): Promise<void> {
+    const { id } = session;
+    // A project linked mid-turn waited for the turn to end: the new run has it.
+    session.restartAfterTurn = false;
+
+    // Sends wait for the new queryHandle on this, from before the old agent is
+    // killed, which can take seconds. Keep one that's still pending (e.g. a
+    // wake's): messages already waiting on it would otherwise never be
+    // delivered.
+    if (!session.resolveQueryReady) {
+      session.queryReady = new Promise<void>((resolve) => {
+        session.resolveQueryReady = resolve;
+      });
+    }
+
+    // `killTree` (Stop with an unread steer, or on an agent that ignores it):
+    // end the agent's process tree first. A closed query's process can run on
+    // for seconds on Windows, and this one could still read the steer, which
+    // Claude Code keeps in its own queue, or carry on with the turn, beside
+    // the resumed process. Detached first, as a sleep does, so runQuery takes
+    // its exit for a retired run, not an error.
     const stopping = session.queryHandle;
+    // Tell runQuery not to emit process_exit / SESSION_STATUS 'stopped'
+    if (stopping) this.stoppedRuns.add(stopping);
     if (opts.killTree && stopping) {
       session.queryHandle = null;
       await killAgentTree(stopping, id);
@@ -2394,15 +2514,6 @@ class AgentSessionManager {
     // Nothing is listed: a rewind may be about to put the files back.
     void this.endTurnFiles(session);
 
-    // Create a deferred promise so sendMessage() can wait for the new
-    // queryHandle. Keep one that's still pending (e.g. a wake's): messages
-    // already waiting on it would otherwise never be delivered.
-    if (!session.resolveQueryReady) {
-      session.queryReady = new Promise<void>((resolve) => {
-        session.resolveQueryReady = resolve;
-      });
-    }
-
     await beforeRestart?.();
 
     // Re-sync the renderer with the current permission mode so the status bar
@@ -2410,10 +2521,7 @@ class AgentSessionManager {
     emit({ type: 'mode_sync', mode: session.permissionMode, source: 'session' });
 
     // Start a new query loop — the session stays in the map so sendMessage works
-    this.runQuery(session, emit).catch((err) => {
-      console.error(`[runQuery] session=${id} FAILED after stop:`, err);
-      emit(failureEvent(session.adapter, errorMessage(err)));
-    });
+    this.runQuery(session, emit).catch((err) => this.startFailed(session, emit, 'after stop', err));
   }
 
   /**
@@ -2457,9 +2565,9 @@ class AgentSessionManager {
       try { handle.close(); } catch { /* may already be closed */ }
       abortController.abort();
     })();
-    session.sleepSettled = settled;
+    session.agentEnding = settled;
     await settled;
-    if (session.sleepSettled === settled) session.sleepSettled = null;
+    if (session.agentEnding === settled) session.agentEnding = null;
     return true;
   }
 
@@ -2472,29 +2580,54 @@ class AgentSessionManager {
   /** Restart a sleeping session's agent on the same provider transcript.
    *  Messages sent meanwhile wait on queryReady (see awaitQueryHandle). */
   private wake(session: ManagedSession): void {
-    const { id } = session;
-    session.status = session.statusBeforeSleep ?? 'running';
+    const status = session.statusBeforeSleep ?? 'running';
     session.statusBeforeSleep = null;
+    this.startAgain(session, status, session.agentEnding);
+  }
+
+  /** Start a new agent, on the same provider transcript, for a session whose
+   *  agent ended by itself or failed to start. */
+  private restartEnded(session: ManagedSession): void {
+    const { id, queryHandle: ended, abortController } = session;
+    logger.info(`[sendMessage] session=${id} has no agent (${session.status}), starting it again`);
+    session.queryHandle = null;
+    session.abortController = new AbortController();
+    // Nobody waits for these answers any more.
+    denyPendingPermissions(session, 'The agent ended', session.emit ?? this.createEmitter(session));
+    cancelElicitations(session);
+    cancelLimit(session.limits);
+    turnStopped(session.limits);
+    const gone = (async () => {
+      if (!ended) return;
+      // What it left running, as a sleep does.
+      await killAgentTree(ended, id);
+      try { ended.close(); } catch { /* may already be closed */ }
+      abortController.abort();
+    })();
+    this.startAgain(session, 'running', gone);
+    // A stop meanwhile waits for the new run to begin, as after a sleep.
+    session.agentEnding = gone;
+    void gone.then(() => { if (session.agentEnding === gone) session.agentEnding = null; });
+  }
+
+  /** Start the agent of a session that has none, once `settled` (its old one
+   *  is gone). */
+  private startAgain(session: ManagedSession, status: SessionStatus, settled: Promise<void> | null): void {
+    const { id } = session;
+    session.status = status;
     session.queryReady = new Promise<void>((resolve) => {
       session.resolveQueryReady = resolve;
     });
     this.sendStatus(session, 'running');
     const emit = session.emit ?? this.createEmitter(session);
-    const asleep = session.sleepSettled;
     perfSteps.begin(id, 'wake');
     (async () => {
-      await asleep;
+      await settled;
       perfSteps.step(id, 'finish sleeping');
       // Closed or deleted while the sleep was still finishing.
       if (session.destroying) { perfSteps.fail(id, 'closed'); return; }
       await this.runQuery(session, emit);
-    })().catch((err) => {
-      perfSteps.fail(id, 'agent failed to start');
-      console.error(`[runQuery] session=${id} FAILED on wake:`, err);
-      emit(failureEvent(session.adapter, errorMessage(err)));
-      session.status = 'error';
-      this.sendStatus(session, 'error');
-    });
+    })().catch((err) => this.startFailed(session, emit, 'on wake', err));
   }
 
   /**
@@ -2603,9 +2736,9 @@ class AgentSessionManager {
     // Nothing may start in a folder that may be about to go.
     this.promptSuggestions.forget(id);
 
-    // A sleep still killing the agent: let it finish, so a reopen right after
+    // A sleep or a stop still killing the agent: let it finish, so a reopen right after
     // the close can't start a second agent on the same transcript.
-    await session.sleepSettled;
+    await session.agentEnding;
     // An agent still starting: runQuery kills it once start() returns (see
     // there). Wait for that, so it isn't running when the worktree goes.
     if (session.isStartingQuery && session.queryReady && !(await within(session.queryReady, this.agentStartWaitMs))) {
@@ -2849,7 +2982,7 @@ class AgentSessionManager {
     }
 
     // The old agent mustn't keep editing while the new one starts.
-    if (this.isMidTurn(id)) await this.interruptQuery(id);
+    if (this.isMidTurn(id)) await this.interruptQuery(id, { keepUnsent: true });
     memoryAutosave.cancelAutoSave(id);
 
     const previous = session.adapter;

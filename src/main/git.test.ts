@@ -229,7 +229,7 @@ describe('listBranches()', () => {
     mockExeca
       .mockResolvedValueOnce(printed('')) // fetch --prune (via git())
       .mockResolvedValueOnce(printed('origin')) // remote (via git())
-      .mockResolvedValueOnce(printed('main\nfeat/foo\norigin/main\norigin/feat/bar\norigin/HEAD')); // branch -a (via git())
+      .mockResolvedValueOnce(printed('refs/heads/main\nrefs/heads/feat/foo\nrefs/remotes/origin/main\nrefs/remotes/origin/feat/bar\nrefs/remotes/origin/HEAD')); // branch -a (via git())
   });
 
   it('deduplicates local and remote branches', async () => {
@@ -260,7 +260,7 @@ describe('listBranches()', () => {
     mockExeca.mockReset();
     mockExeca
       .mockResolvedValueOnce(printed('origin')) // remote
-      .mockResolvedValueOnce(printed('main\norigin/dev')); // branch -a
+      .mockResolvedValueOnce(printed('refs/heads/main\nrefs/remotes/origin/dev')); // branch -a
     const branches = await listBranches('/repo', { fetch: false });
     expect(branches).toEqual(['main', 'dev']);
     expect(mockExeca).not.toHaveBeenCalledWith('git', ['fetch', '--prune'], expect.anything());
@@ -271,7 +271,7 @@ describe('listBranches()', () => {
     mockExeca
       .mockRejectedValueOnce(new Error('offline')) // fetch fails
       .mockResolvedValueOnce(printed('')) // remote
-      .mockResolvedValueOnce(printed('main\ndev')); // branch -a
+      .mockResolvedValueOnce(printed('refs/heads/main\nrefs/heads/dev')); // branch -a
     const branches = await listBranches('/repo');
     expect(branches).toContain('main');
     expect(branches).toContain('dev');
@@ -628,7 +628,7 @@ describe('push()', () => {
   it('pushes with --set-upstream to origin', async () => {
     mockExeca.mockResolvedValue(printed(''));
     await push('/repo', 'feat/x');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['push', '--set-upstream', 'origin', 'feat/x'], { cwd: '/repo' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['push', '--set-upstream', 'origin', 'refs/heads/feat/x'], { cwd: '/repo' });
   });
 
   it('surfaces stderr on failure', async () => {
@@ -688,13 +688,13 @@ describe('branchCommits()', () => {
   it('logs commits between the base branch and HEAD', async () => {
     mockExeca.mockResolvedValue(printed('subject\x1fbody\x1e'));
     const result = await branchCommits('/repo', 'main');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--format=%s%x1f%b%x1e', 'main..HEAD'], { cwd: '/repo' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--format=%s%x1f%b%x1e', 'refs/heads/main..HEAD'], { cwd: '/repo' });
     expect(result).toEqual([{ subject: 'subject', body: 'body' }]);
   });
 
   it('falls back to origin/<base> when the local base ref is missing', async () => {
     scriptGit({
-      'merge-base main HEAD': new Error('unknown revision'),
+      'merge-base refs/heads/main HEAD': new Error('unknown revision'),
       'merge-base origin/main HEAD': 'mb',
       'log': 'subject\x1f\x1e',
     });
@@ -705,7 +705,7 @@ describe('branchCommits()', () => {
 
   it('uses origin/<base> when the local base is behind it', async () => {
     scriptGit({
-      'merge-base main HEAD': 'old',
+      'merge-base refs/heads/main HEAD': 'old',
       'merge-base origin/main HEAD': 'new',
       'merge-base --is-ancestor old new': '',
       'log': '',
@@ -736,15 +736,15 @@ describe('branchCommits()', () => {
   });
 
   it('gives each git command the timeout it is asked for', async () => {
-    scriptGit({ 'merge-base main HEAD': 'mb', 'merge-base origin/main HEAD': new Error('unknown revision'), 'log': '' });
+    scriptGit({ 'merge-base refs/heads/main HEAD': 'mb', 'merge-base origin/main HEAD': new Error('unknown revision'), 'log': '' });
     await branchCommits('/repo', 'main', { timeout: 15_000 });
-    expect(mockExeca).toHaveBeenCalledWith('git', ['merge-base', 'main', 'HEAD'], { cwd: '/repo', timeout: 15_000 });
-    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--format=%s%x1f%b%x1e', 'main..HEAD'], { cwd: '/repo', timeout: 15_000 });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['merge-base', 'refs/heads/main', 'HEAD'], { cwd: '/repo', timeout: 15_000 });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--format=%s%x1f%b%x1e', 'refs/heads/main..HEAD'], { cwd: '/repo', timeout: 15_000 });
   });
 
   it('throws when git log fails', async () => {
     scriptGit({
-      'merge-base main HEAD': 'mb',
+      'merge-base refs/heads/main HEAD': 'mb',
       'merge-base origin/main HEAD': new Error('unknown revision'),
       'log': new Error('fatal: bad object'),
     });
@@ -761,11 +761,11 @@ describe('branchCommits()', () => {
 describe('resolveMergeBase()', () => {
   it('keeps the local base when origin/<base> is behind or has diverged', async () => {
     scriptGit({
-      'merge-base main HEAD': 'local',
+      'merge-base refs/heads/main HEAD': 'local',
       'merge-base origin/main HEAD': 'remote',
       'merge-base --is-ancestor local remote': new Error('not an ancestor'),
     });
-    expect(await resolveMergeBase('/repo', 'main')).toEqual({ ref: 'main', mergeBase: 'local' });
+    expect(await resolveMergeBase('/repo', 'main')).toEqual({ ref: 'refs/heads/main', mergeBase: 'local' });
   });
 
   it('never passes a base that git would read as an option', async () => {
@@ -923,27 +923,33 @@ describe('revertFile()', () => {
 });
 
 describe('branch operations', () => {
-  const clean = () => mockExeca.mockResolvedValueOnce(printed('')); // status --porcelain
+  /** Nothing under way in /repo, then what `status --porcelain` prints. */
+  const tree = (status: string) => mockExeca
+    .mockResolvedValueOnce(printed('.git')) // rev-parse --git-dir
+    .mockResolvedValueOnce(printed(status));
+  const clean = () => tree('');
 
   describe('rebaseOnto()', () => {
     it('refuses on a dirty tree without running rebase', async () => {
-      mockExeca.mockResolvedValueOnce(printed(' M src/a.ts'));
+      tree(' M src/a.ts');
       const r = await rebaseOnto('/repo', 'main');
       expect(r.success).toBe(false);
       expect(r.error).toMatch(/uncommitted/);
-      expect(mockExeca).toHaveBeenCalledTimes(1);
+      expect(mockExeca).toHaveBeenCalledTimes(2);
     });
 
     it('rebases a clean tree', async () => {
       clean();
+      mockExeca.mockResolvedValueOnce(printed('')); // show-ref: a local branch
       mockExeca.mockResolvedValueOnce(printed('Successfully rebased'));
       const r = await rebaseOnto('/repo', 'main');
       expect(r).toEqual({ success: true });
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rebase', 'main'], { cwd: '/repo' });
+      expect(mockExeca).toHaveBeenCalledWith('git', ['rebase', 'refs/heads/main'], { cwd: '/repo' });
     });
 
     it('aborts and reports conflicting files', async () => {
       clean();
+      mockExeca.mockResolvedValueOnce(printed('')); // show-ref: a local branch
       mockExeca.mockRejectedValueOnce(Object.assign(new Error('rebase failed'), { stderr: 'CONFLICT (content): Merge conflict in src/a.ts' }));
       mockExeca.mockResolvedValueOnce(printed('UU src/a.ts\0UU src/b.ts\0')); // status
       mockExeca.mockResolvedValueOnce(printed('')); // rebase --abort
@@ -954,6 +960,7 @@ describe('branch operations', () => {
 
     it('reports a non-conflict failure as an error and still unwinds', async () => {
       clean();
+      mockExeca.mockRejectedValueOnce(new Error('exit 1')); // show-ref: not a local branch
       mockExeca.mockRejectedValueOnce(Object.assign(new Error('x'), { stderr: 'fatal: invalid upstream nope' }));
       mockExeca.mockRejectedValueOnce(new Error('no rebase in progress')); // abort
       const r = await rebaseOnto('/repo', 'nope');
@@ -998,19 +1005,19 @@ describe('branch operations', () => {
 
     it('soft-resets to the merge base and commits', async () => {
       scriptGit({
-        'merge-base main HEAD': 'base123\n',
+        'merge-base refs/heads/main HEAD': 'base123\n',
         'merge-base origin/main HEAD': new Error('no remote'),
         'rev-list --count': '3\n',
       });
       const r = await squashSince('/repo', 'main', 'One commit');
       expect(r).toEqual({ success: true });
-      expect(mockExeca).toHaveBeenCalledWith('git', ['merge-base', 'main', 'HEAD'], { cwd: '/repo' });
+      expect(mockExeca).toHaveBeenCalledWith('git', ['merge-base', 'refs/heads/main', 'HEAD'], { cwd: '/repo' });
       expect(mockExeca).toHaveBeenCalledWith('git', ['reset', '--soft', 'base123'], { cwd: '/repo' });
       expect(mockExeca).toHaveBeenCalledWith('git', ['commit', '-m', 'One commit'], { cwd: '/repo' });
     });
 
     it('refuses with fewer than two commits', async () => {
-      scriptGit({ 'merge-base main HEAD': 'base123', 'merge-base origin/main HEAD': new Error('no remote'), 'rev-list --count': '1' });
+      scriptGit({ 'merge-base refs/heads/main HEAD': 'base123', 'merge-base origin/main HEAD': new Error('no remote'), 'rev-list --count': '1' });
       const r = await squashSince('/repo', 'main', 'msg');
       expect(r.success).toBe(false);
       expect(r.error).toMatch(/Only one commit/);
@@ -1019,7 +1026,7 @@ describe('branch operations', () => {
 
     it('squashes only since origin/<base> when the local base is behind it', async () => {
       scriptGit({
-        'merge-base main HEAD': 'stale',
+        'merge-base refs/heads/main HEAD': 'stale',
         'merge-base origin/main HEAD': 'fresh',
         'merge-base --is-ancestor stale fresh': '',
         'rev-list --count fresh..HEAD': '2',
@@ -1047,20 +1054,22 @@ describe('branch operations', () => {
     });
 
     it('falls back to origin/<base> when the local base is missing', async () => {
+      mockExeca.mockRejectedValueOnce(new Error('exit 1')); // show-ref main
+      mockExeca.mockResolvedValueOnce(printed('')); // show-ref feat/x
       mockExeca.mockRejectedValueOnce(new Error('unknown revision'));
       mockExeca.mockResolvedValueOnce(printed('cccc\x1fc1\x1fThird\x1e'));
       const r = await logCommits('/repo', 'feat/x', 'main');
       expect(r).toEqual([{ sha: 'cccc', shortSha: 'c1', subject: 'Third' }]);
-      expect(mockExeca).toHaveBeenLastCalledWith('git', ['log', '--format=%H%x1f%h%x1f%s%x1e', 'origin/main..feat/x'], { cwd: '/repo' });
+      expect(mockExeca).toHaveBeenLastCalledWith('git', ['log', '--format=%H%x1f%h%x1f%s%x1e', 'origin/main..refs/heads/feat/x'], { cwd: '/repo' });
     });
   });
 });
 
 describe('currentBranch()', () => {
   it('returns the checked-out branch name', async () => {
-    mockExeca.mockResolvedValue(printed('feat/x\n'));
+    mockExeca.mockResolvedValue(printed('refs/heads/feat/x\n'));
     expect(await currentBranch('/wt')).toBe('feat/x');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: '/wt' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', '--symbolic-full-name', 'HEAD'], { cwd: '/wt' });
   });
 
   it('returns null when HEAD is detached or git fails', async () => {

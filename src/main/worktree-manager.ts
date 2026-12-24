@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch } from './git.js';
+import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef } from './git.js';
 import { logger } from './logger.js';
 import { removeDirectory, removeDirectoryWithRetry, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
@@ -159,7 +159,7 @@ interface ManifestLink extends LinkedCheckout {
   createdBranch?: boolean;
   /** Removing the thread couldn't delete this worktree yet (a file held
    *  open): the sweep retries, as git keeps its branch checked out until the
-   *  worktree is pruned. */
+   *  worktree is forgotten. */
   pendingRemoval?: boolean;
   /** Whether that retry also deletes the branch. */
   pendingBranchDelete?: boolean;
@@ -190,6 +190,123 @@ function pathKey(p: string): string {
 
 function samePath(a: string, b: string): boolean {
   return pathKey(a) === pathKey(b);
+}
+
+/** The worktrees `git worktree list --porcelain` printed: each one's block of
+ *  lines, by its path as pathKey gives it. */
+function parseWorktreeList(output: string): Map<string, string> {
+  const listed = new Map<string, string>();
+  for (const block of output.split('\n\n')) {
+    const line = block.split('\n').find((l) => l.startsWith('worktree '));
+    if (line) listed.set(pathKey(line.slice('worktree '.length)), block);
+  }
+  return listed;
+}
+
+/** The path git gives the worktree of a parseWorktreeList block. */
+function listedPath(block: string): string {
+  const line = block.split('\n').find((l) => l.startsWith('worktree ')) ?? '';
+  return line.slice('worktree '.length);
+}
+
+/** The real path of `p`, or of where it was when it is gone. */
+async function realPathOf(p: string): Promise<string> {
+  try {
+    return await fs.realpath(p);
+  } catch (e) {
+    const parent = path.dirname(p);
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    return parent === p ? p : path.join(await realPathOf(parent), path.basename(p));
+  }
+}
+
+/**
+ * What `listed` has for the worktree at `wtPath`: undefined when git doesn't
+ * list it. Git records a worktree under its real path, and Grove by the way
+ * it got there (an app data folder that is a junction), so when the paths
+ * differ, their real ones are compared. Throws when the folder's real path
+ * can't be read, which says nothing about whether git lists it.
+ */
+async function findListed(listed: ReadonlyMap<string, string>, wtPath: string): Promise<string | undefined> {
+  const block = listed.get(pathKey(wtPath));
+  if (block !== undefined) return block;
+  const real = pathKey(await realPathOf(wtPath));
+  if (listed.has(real)) return listed.get(real);
+  // The path git recorded can lead elsewhere since, too.
+  for (const [recorded, other] of listed) {
+    const now = await realPathOf(recorded).catch(() => null);
+    if (now !== null && pathKey(now) === real) return other;
+  }
+  return undefined;
+}
+
+/** What a failed git command printed, without its progress lines. */
+function gitOutput(e: unknown): string {
+  const err = e as { stderr?: string; message?: string } | null;
+  const lines = (err?.stderr || err?.message || String(e)).split(/\r?\n/);
+  return lines.filter((l) => !/^(Preparing worktree|HEAD is now at|Switched to) /.test(l)).join('\n').trim().slice(0, 500);
+}
+
+/** Whether the checkout at `cwd` is on `branch`. */
+async function isOnBranch(cwd: string, branch: string): Promise<boolean> {
+  return git(['symbolic-ref', '--quiet', 'HEAD'], cwd).then((ref) => ref.trim() === `refs/heads/${branch}`, () => false);
+}
+
+/**
+ * The end of `git worktree add` that checks out `branch`, which exists, at
+ * `wtPath`. One only a remote has gets a local branch that tracks it, as git
+ * does itself, but not when a tag has the name: it checks the tag out then,
+ * on no branch. A name that is only a tag's is refused.
+ */
+async function existingBranchArgs(repoPath: string, wtPath: string, branch: string, isLocal: boolean): Promise<string[]> {
+  if (isLocal) return [wtPath, branch];
+  const remote = await remoteTrackingRef(repoPath, branch);
+  if (!remote) throw new Error(`Branch "${branch}" does not exist`);
+  return ['--track', '-b', branch, wtPath, `refs/remotes/${remote}`];
+}
+
+/**
+ * `git worktree add`, putting a worktree on `branch` at `wtPath`: a branch
+ * that exists (`useExisting`), or a new one from `startPoint` (default HEAD).
+ *
+ * Git runs the project's post-checkout hook last, once the worktree is made,
+ * and exits with the hook's status. So a hook that fails (Git LFS's, say,
+ * with LFS not installed) looks like a failed `worktree add`, but the
+ * worktree is there and complete: what the hook printed is returned, for the
+ * thread to show, or undefined when nothing failed. When git itself fails it
+ * deletes the worktree but not the branch it made for it, so that goes here,
+ * and this throws.
+ */
+async function addWorktree(
+  repoPath: string, wtPath: string, branch: string,
+  opts: { useExisting?: boolean; startPoint?: string; lock: string[] },
+): Promise<string | undefined> {
+  // A folder already there makes git refuse, and isn't one it made now.
+  const [wasThere, hadBranch] = await Promise.all([pathExists(wtPath), localBranchExists(repoPath, branch)]);
+  const args = [...opts.lock, ...(opts.useExisting
+    ? await existingBranchArgs(repoPath, wtPath, branch, hadBranch)
+    : ['-b', branch, wtPath, ...(opts.startPoint ? [opts.startPoint] : [])])];
+  try {
+    await git(['worktree', 'add', ...args], repoPath);
+    return undefined;
+  } catch (e) {
+    // No exit code: git was killed, or never ran.
+    if (wasThere || typeof (e as { exitCode?: unknown } | null)?.exitCode !== 'number') throw e;
+    // Its own .git file, so a project folder around it isn't what answers.
+    // Git writes the index last: a checkout cut short doesn't match HEAD.
+    const complete = (await pathExists(path.join(wtPath, '.git')))
+      && (await isOnBranch(wtPath, branch))
+      && (await git(['diff', '--cached', '--quiet'], wtPath).then(() => true, () => false));
+    if (!complete) {
+      // Git won't delete one a worktree is on, such as another thread's made
+      // since the check above.
+      if (!hadBranch) await git(['branch', '-D', branch], repoPath).catch(() => { /* not made */ });
+      throw e;
+    }
+    const output = gitOutput(e);
+    logger.warn(`The post-checkout hook of ${repoPath} failed for ${wtPath}: ${output}`);
+    return output || 'It printed nothing.';
+  }
 }
 
 /** The folder a worktree is in: `<root>/<hash>/<id>`. */
@@ -361,9 +478,10 @@ export class WorktreeManager {
     const error = worktreeFolderError(folder, process.platform === 'win32');
     if (error) throw refuse(error);
     const dataRoot = this.getWorktreeRoot();
+    const realDataRoot = await fs.realpath(dataRoot).catch(() => dataRoot);
     const check = (root: string) => {
       // The data folder's own scan would take its project folders for leftovers.
-      if (isPathInside(dataRoot, root)) throw refuse(`it is inside the app's data folder, ${dataRoot}.`);
+      if (isPathInside(dataRoot, root) || isPathInside(realDataRoot, root)) throw refuse(`it is inside the app's data folder, ${dataRoot}.`);
       // Its worktrees would show in the project's git status, searches and builds.
       if (isPathInside(repoPath, root)) throw refuse(`it is inside the project, ${repoPath}.`);
     };
@@ -380,12 +498,39 @@ export class WorktreeManager {
   }
 
   /** Unlock a worktree made outside the data folder (create locks those), so
-   *  git can remove it and prune its record. */
+   *  git can remove it and forget it. */
   private async unlockWorktree(repoPath: string, wtPath: string): Promise<void> {
     if (isPathInside(this.getWorktreeRoot(), wtPath)) return;
     try {
       await git(['worktree', 'unlock', wtPath], repoPath);
     } catch { /* not locked, or git no longer knows it */ }
+  }
+
+  /**
+   * Make git forget the worktree at `wtPath`, whose folder is gone, which
+   * frees its branch. Not with `git worktree prune`: that forgets every
+   * worktree whose folder isn't there, the user's own on a drive that is
+   * unplugged among them, and those then come back broken. Records in the
+   * data folder with no folder left go too (a crash can leave them, and
+   * their branches count as checked out), but not locked ones.
+   */
+  private async forgetWorktree(repoPath: string, wtPath: string): Promise<void> {
+    const listed = parseWorktreeList(await git(['worktree', 'list', '--porcelain'], repoPath));
+    const own = await findListed(listed, wtPath);
+    if (own !== undefined) {
+      const recorded = listedPath(own);
+      // `remove` would delete it.
+      if (await pathExists(recorded)) throw new Error(`${recorded} is still there`);
+      // Forced twice: even if it is locked.
+      await git(['worktree', 'remove', '--force', '--force', recorded], repoPath);
+    }
+    const dataRoot = await realPathOf(this.getWorktreeRoot());
+    for (const block of listed.values()) {
+      const recorded = listedPath(block);
+      if (block === own || !isPathInside(dataRoot, recorded) || await pathExists(recorded)) continue;
+      await git(['worktree', 'remove', '--force', recorded], repoPath)
+        .catch((e: unknown) => logger.info(`Kept git's record of ${recorded}: ${String(e)}`));
+    }
   }
 
   /** Delete a project's folder of worktrees once none are left in it. What
@@ -467,7 +612,9 @@ export class WorktreeManager {
     return { root, inDataFolder: root === dataRoot };
   }
 
-  async create(config: WorktreeConfig): Promise<WorktreeInfo> {
+  /** Make a thread's worktree. `hookError` is what the project's
+   *  post-checkout hook printed when it failed (addWorktree). */
+  async create(config: WorktreeConfig): Promise<WorktreeInfo & { hookError?: string }> {
     const { repoPath, branchName, baseBranch, useExisting } = config;
 
     const id = config.id ?? crypto.randomUUID().slice(0, 8);
@@ -475,7 +622,7 @@ export class WorktreeManager {
     const { root, inDataFolder } = await this.newWorktreeRoot(repoPath);
     const wtPath = path.join(root, hash, id);
     // Locked outside the data folder: that folder may be on a drive that
-    // isn't always connected, and a prune (Grove's, or git gc's) would drop
+    // isn't always connected, and a prune (the user's, or git gc's) would drop
     // git's record of a worktree it can't see. remove() unlocks it.
     const lock = inDataFolder ? [] : ['--lock'];
 
@@ -487,23 +634,25 @@ export class WorktreeManager {
       // Create worktree: existing branch or new branch. A new branch whose
       // name is taken fails here: git refuses, and nothing is deleted to make
       // room (the name may belong to another conversation's worktree).
+      let hookError: string | undefined;
       if (useExisting) {
-        await git(['worktree', 'add', ...lock, wtPath, branchName], repoPath);
+        hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, lock });
       } else {
         // Pull the latest base branch so the new agent starts from what's on origin
         const startPoint = baseBranch ? await this.pullBaseBranch(repoPath, baseBranch) : undefined;
-        await git(['worktree', 'add', ...lock, '-b', branchName, wtPath, ...(startPoint ? [startPoint] : [])], repoPath);
+        hookError = await addWorktree(repoPath, wtPath, branchName, { startPoint, lock });
       }
 
       // Generate agent-specific settings (e.g. .claude/settings.local.json)
       await this.generateAdapterSettings(wtPath, repoPath, config.adapterType);
 
-      const info: WorktreeInfo = {
+      const info: WorktreeInfo & { hookError?: string } = {
         id,
         path: wtPath,
         branch: branchName,
         repoPath,
         createdAt: Date.now(),
+        ...(hookError === undefined ? {} : { hookError }),
       };
 
       this.setWorktree(info);
@@ -535,13 +684,13 @@ export class WorktreeManager {
    * folder named after a thread it knows. `useExisting` checks out
    * `branchName`, which must exist and not be checked out elsewhere;
    * otherwise a new branch is made from `baseBranch`, brought up to date
-   * first.
+   * first. `hookError` is as create()'s.
    */
-  async createLink(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout> {
+  async createLink(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout & { hookError?: string }> {
     return this.withThreadLock(id, () => this.createLinkLocked(id, config));
   }
 
-  private async createLinkLocked(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout> {
+  private async createLinkLocked(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout & { hookError?: string }> {
     const { repoPath, branchName, baseBranch, useExisting } = config;
     const info = this.worktrees.get(id);
     if (!info) throw new Error(`Thread ${id} not found`);
@@ -558,11 +707,12 @@ export class WorktreeManager {
     // while its drive is away.
     const lock = inDataFolder ? [] : ['--lock'];
     await fs.mkdir(path.dirname(wtPath), { recursive: true });
+    let hookError: string | undefined;
     if (useExisting) {
-      await git(['worktree', 'add', ...lock, wtPath, branchName], repoPath);
+      hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, lock });
     } else {
       const startPoint = baseBranch ? await this.pullBaseBranch(repoPath, baseBranch) : undefined;
-      await git(['worktree', 'add', ...lock, '-b', branchName, wtPath, ...(startPoint ? [startPoint] : [])], repoPath);
+      hookError = await addWorktree(repoPath, wtPath, branchName, { startPoint, lock });
     }
     const link: LinkedCheckout = { repoPath, path: wtPath, branch: branchName };
     const recorded = await this.withManifest((manifest) => {
@@ -579,7 +729,7 @@ export class WorktreeManager {
     }
     const live = this.worktrees.get(id);
     if (live) live.linked = [...(live.linked ?? []), link];
-    return link;
+    return hookError === undefined ? link : { ...link, hookError };
   }
 
   /**
@@ -593,34 +743,45 @@ export class WorktreeManager {
    * remote commit is returned instead, so the agent still gets the latest
    * changes. Offline, missing remote, or a diverged local branch fall back to
    * the local ref — this never blocks session creation.
+   *
+   * With no local branch, the remote's commit is returned, by its SHA: given
+   * a name that only a remote has, `git worktree add -b <new>` ignores -b,
+   * and makes and checks out a local branch of that name instead.
    */
   private async pullBaseBranch(repoPath: string, base: string): Promise<string> {
-    if (!(await branchHasRemote(repoPath, base))) return base;
+    if (!(await branchHasRemote(repoPath, base))) return branchRef(repoPath, base);
 
     const remote = `origin/${base}`;
+    const local = localRef(base);
+    const hasLocal = await localBranchExists(repoPath, base);
     try {
-      await git(['fetch', 'origin', base], repoPath, { timeout: FETCH_TIMEOUT_MS });
+      await git(['fetch', 'origin', local], repoPath, { timeout: FETCH_TIMEOUT_MS });
     } catch (e) {
-      logger.warn(`Could not fetch ${remote}; starting from local ${base}`, e);
-      return base;
+      logger.warn(`Could not fetch ${remote}; starting from ${hasLocal ? `local ${base}` : 'the last commit fetched'}`, e);
+      if (hasLocal) return local;
+    }
+
+    if (!hasLocal) {
+      const ref = await remoteTrackingRef(repoPath, base);
+      return ref ? (await git(['rev-parse', '--verify', `${ref}^{commit}`], repoPath)).trim() : base;
     }
 
     // Local already has everything upstream has (equal or ahead) — nothing to do
-    if (await this.isAncestor(repoPath, remote, base)) return base;
+    if (await this.isAncestor(repoPath, remote, local)) return local;
 
     // Local has commits origin doesn't: can't fast-forward, and branching from
     // origin would silently drop them — keep the user's ref and say so.
-    if (!(await this.isAncestor(repoPath, base, remote))) {
+    if (!(await this.isAncestor(repoPath, local, remote))) {
       logger.warn(`${base} has diverged from ${remote}; starting from local ${base}`);
-      return base;
+      return local;
     }
 
     // Local is strictly behind. Fast-forward it if we safely can.
-    const headBranch = await git(['symbolic-ref', '--short', '-q', 'HEAD'], repoPath)
+    const headBranch = await git(['symbolic-ref', '-q', 'HEAD'], repoPath)
       .then((s) => s.trim())
       .catch(() => '');
     let updated = false;
-    if (headBranch === base) {
+    if (headBranch === local) {
       try {
         await git(['merge', '--ff-only', remote], repoPath);
         updated = true;
@@ -639,7 +800,7 @@ export class WorktreeManager {
     }
     if (updated) {
       logger.info(`Fast-forwarded ${base} to ${remote}`);
-      return base;
+      return local;
     }
 
     // Couldn't move the local ref: branch from the remote commit directly.
@@ -969,18 +1130,17 @@ export class WorktreeManager {
         // in the background. Only Grove's own layout (<root>/<hash>/<id>).
         const moved = path.basename(wtPath) === id ? await this.moveAside(wtPath) : null;
         if (moved) {
-          // The folder is gone from where git expects it, so prune drops
-          // the worktree and frees its branch. If it fails, the branch is
-          // still checked out there: the sweep prunes and deletes it later.
-          let pruned = true;
+          // Forgetting the worktree frees its branch. If that fails, the
+          // branch is still checked out there: the sweep does both later.
+          let forgotten = true;
           try {
-            await git(['worktree', 'prune'], repoPath);
+            await this.forgetWorktree(repoPath, wtPath);
           } catch (e) {
-            pruned = false;
-            logger.warn(`git worktree prune failed after moving ${id} aside; the sweep will retry: ${e}`);
+            forgotten = false;
+            logger.warn(`Could not make git forget worktree ${id} after moving it aside; the sweep will retry: ${e}`);
           }
           this.worktrees.delete(id);
-          if (deleteBranch && pruned) {
+          if (deleteBranch && forgotten) {
             await this.deleteConversationBranches(repoPath, wtPath, branch, createdBranches);
           }
           // Kept (hidden) until the files are deleted, so a quit before then
@@ -990,7 +1150,7 @@ export class WorktreeManager {
             if (!entry) return;
             entry.pendingRemoval = true;
             entry.removingPath = moved;
-            if (deleteBranch && !pruned) entry.pendingBranchDelete = true;
+            if (deleteBranch && !forgotten) entry.pendingBranchDelete = true;
             else delete entry.pendingBranchDelete;
           });
           void this.finishRemoval(id, moved, path.dirname(wtPath));
@@ -1007,7 +1167,7 @@ export class WorktreeManager {
               // A PTY shell or agent process may still be releasing its cwd;
               // back off briefly before giving up.
               await removeDirectoryWithRetry(wtPath);
-              await git(['worktree', 'prune'], repoPath);
+              await this.forgetWorktree(repoPath, wtPath);
             } catch (e) {
               dirRemoved = false;
               logger.warn(`Worktree ${id} is still locked; deferring removal to the background sweep: ${e}`);
@@ -1058,11 +1218,11 @@ export class WorktreeManager {
 
   /**
    * Remove thread `id`'s linked worktrees, each as remove() does the
-   * thread's own: moved aside and deleted in the background, pruned from
+   * thread's own: moved aside and deleted in the background, dropped from
    * its project, and its branch deleted when asked (force-deleted only when
    * Grove made it). One that can't be removed yet stays in the entry,
    * marked pendingRemoval, for the sweep: git keeps a worktree's branch
-   * checked out until the worktree is pruned. Returns how many are left.
+   * checked out until the worktree is forgotten. Returns how many are left.
    */
   private async removeLinks(id: string, deleteBranch: boolean): Promise<number> {
     const links = (await this.loadManifest())[id]?.linked ?? [];
@@ -1150,7 +1310,7 @@ export class WorktreeManager {
           }
         }
       }
-      await git(['worktree', 'prune'], link.repoPath);
+      await this.forgetWorktree(link.repoPath, link.path);
       if (deleteBranch) {
         await this.deleteConversationBranches(link.repoPath, link.path, current, link.createdBranch ? [link.branch] : []);
       }
@@ -1243,7 +1403,9 @@ export class WorktreeManager {
             await removeTree(folder);
           }
           if (!entry.direct) await this.unlockWorktree(entry.repoPath, wtPath);
-          try { await git(['worktree', 'prune'], entry.repoPath); } catch { /* repo may be gone */ }
+          if (!entry.direct) {
+            try { await this.forgetWorktree(entry.repoPath, wtPath); } catch { /* repo may be gone */ }
+          }
           if (entry.pendingBranchDelete && !entry.direct) {
             await this.deleteConversationBranches(entry.repoPath, wtPath, entry.branch, entry.createdBranches);
           }
@@ -1277,18 +1439,7 @@ export class WorktreeManager {
       // A folder project isn't a git repository: only its direct
       // conversations are listed, and they need no git.
       const output = await git(['worktree', 'list', '--porcelain'], repoPath).catch(() => '');
-      const blocks = output.split('\n\n').filter(Boolean);
-
-      // Collect all worktree paths git knows about (normalized for cross-platform comparison)
-      const gitWorktrees = new Map<string, string>(); // normalized path → raw block
-      for (const block of blocks) {
-        const lines = block.split('\n');
-        const wtPathLine = lines.find((l) => l.startsWith('worktree '));
-        if (wtPathLine) {
-          const raw = wtPathLine.replace('worktree ', '');
-          gitWorktrees.set(pathKey(raw), block);
-        }
-      }
+      const gitWorktrees = parseWorktreeList(output);
 
       const entries: WorktreeInfo[] = [];
 
@@ -1318,7 +1469,7 @@ export class WorktreeManager {
         }
 
         const wtPath = this.checkoutPath(id, entry);
-        const block = gitWorktrees.get(pathKey(wtPath));
+        const block = await findListed(gitWorktrees, wtPath).catch(() => undefined);
         if (!block) continue;
 
         // Get branch from git porcelain output for accuracy
@@ -1522,6 +1673,7 @@ export class WorktreeManager {
         return { success: false, error: 'An agent is working in this checkout. Wait for it to finish, then switch.' };
       }
 
+      let hookError: string | undefined;
       try {
         // Already there (e.g. the agent switched in its own shell): nothing to
         // check out, just bring the recorded branch in line.
@@ -1550,7 +1702,15 @@ export class WorktreeManager {
             }
           }
 
-          await checkoutBranch(cwd, name, { create, track });
+          try {
+            await checkoutBranch(cwd, name, { create, track });
+          } catch (e) {
+            // As in addWorktree(): git moves HEAD once the files are in
+            // place, then exits with the post-checkout hook's status.
+            if (!(await isOnBranch(cwd, name))) throw e;
+            hookError = gitOutput(e) || 'It printed nothing.';
+            logger.warn(`The post-checkout hook failed in ${cwd}, now on ${name}: ${hookError}`);
+          }
         }
       } catch (e) {
         const err = e as { stderr?: string; message?: string } | null;
@@ -1558,7 +1718,7 @@ export class WorktreeManager {
       }
 
       await this.recordBranch(sharers, name, { created: create });
-      return { success: true, branch: name, sessionIds: sharers };
+      return { success: true, branch: name, sessionIds: sharers, ...(hookError === undefined ? {} : { hookError }) };
     });
   }
 
@@ -1803,7 +1963,7 @@ export class WorktreeManager {
       await this.withManifest((manifest) => {
         const entry = manifest[id];
         if (entry?.removingPath !== movedPath) return;
-        // Its branch still waits on a prune that failed, or a linked
+        // Its branch still waits on git forgetting it, or a linked
         // worktree on its removal: the sweep does the rest.
         if (entry.pendingBranchDelete || entry.linked?.length) delete entry.removingPath;
         else delete manifest[id];
@@ -1908,7 +2068,7 @@ export class WorktreeManager {
     await this.withRepoLock(link.repoPath, async () => {
       if (await pathExists(link.path)) await this.moveToTrash(link.path);
       await this.unlockWorktree(link.repoPath, link.path);
-      try { await git(['worktree', 'prune'], link.repoPath); } catch { /* the project may be gone */ }
+      try { await this.forgetWorktree(link.repoPath, link.path); } catch { /* the project may be gone */ }
     });
   }
 
@@ -1920,13 +2080,11 @@ export class WorktreeManager {
    */
   async cleanupOrphanLinks(): Promise<number> {
     const manifest = await this.loadManifest();
-    const listed = new Map<string, Set<string> | null>();
-    const gitPathsOf = async (repoPath: string): Promise<Set<string> | null> => {
+    const listed = new Map<string, Map<string, string> | null>();
+    const listedIn = async (repoPath: string): Promise<Map<string, string> | null> => {
       if (!listed.has(repoPath)) {
         const output = await git(['worktree', 'list', '--porcelain'], repoPath).catch(() => null);
-        listed.set(repoPath, output === null ? null : new Set(output.split('\n')
-          .filter((l) => l.startsWith('worktree '))
-          .map((l) => pathKey(l.slice('worktree '.length)))));
+        listed.set(repoPath, output === null ? null : parseWorktreeList(output));
       }
       return listed.get(repoPath) ?? null;
     };
@@ -1935,10 +2093,17 @@ export class WorktreeManager {
       if (entry.pendingRemoval) continue;
       for (const link of entry.linked ?? []) {
         if (link.pendingRemoval) continue;
-        const gitPaths = await gitPathsOf(link.repoPath);
-        if (!gitPaths) continue;
+        const gitWorktrees = await listedIn(link.repoPath);
+        if (!gitWorktrees) continue;
         const there = await pathExists(link.path);
-        if (there && gitPaths.has(pathKey(link.path))) continue;
+        if (there) {
+          try {
+            if (await findListed(gitWorktrees, link.path)) continue;
+          } catch (e) {
+            logger.warn(`Could not check whether git lists ${link.path}; leaving it: ${String(e)}`);
+            continue;
+          }
+        }
         // On a drive that isn't connected: not gone, only away. As
         // cleanupOrphans leaves a thread's own worktree there.
         if (!there && await this.linkOutOfReach(link)) continue;
@@ -1981,18 +2146,9 @@ export class WorktreeManager {
    */
   async cleanupOrphans(repoPath: string): Promise<number> {
     // Get list of known worktrees from git
-    let gitPaths: Set<string>;
+    let gitWorktrees: Map<string, string>;
     try {
-      const output = await git(['worktree', 'list', '--porcelain'], repoPath);
-      const blocks = output.split('\n\n').filter(Boolean);
-      gitPaths = new Set<string>();
-      for (const block of blocks) {
-        const lines = block.split('\n');
-        const wtPathLine = lines.find((l) => l.startsWith('worktree '));
-        if (wtPathLine) {
-          gitPaths.add(pathKey(wtPathLine.replace('worktree ', '')));
-        }
-      }
+      gitWorktrees = parseWorktreeList(await git(['worktree', 'list', '--porcelain'], repoPath));
     } catch {
       return 0;
     }
@@ -2000,7 +2156,7 @@ export class WorktreeManager {
     // The folders are checked first and the orphans dropped together after,
     // so no other change to the manifest waits on this I/O.
     const orphans: string[] = [];
-    const hashDirs = new Set<string>();
+    const gone: string[] = [];
     for (const [id, entry] of Object.entries(await this.loadManifest())) {
       if (entry.repoPath !== repoPath) continue;
       if (entry.direct) continue; // Direct sessions have no worktree to clean up
@@ -2016,12 +2172,18 @@ export class WorktreeManager {
         // permissions) says nothing about it: leave the entry for next time.
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') continue;
         // Nor does a worktree folder that isn't there (a drive not
-        // connected yet). Its worktrees are locked, so prune leaves them.
+        // connected yet).
         if (entry.path && !(await pathExists(rootOf(wtPath)))) continue;
         dirExists = false;
       }
 
-      const gitKnows = gitPaths.has(pathKey(wtPath));
+      let gitKnows: boolean;
+      try {
+        gitKnows = (await findListed(gitWorktrees, wtPath)) !== undefined;
+      } catch (e) {
+        logger.warn(`Could not check whether git lists ${wtPath}; leaving it: ${String(e)}`);
+        continue;
+      }
 
       if (!dirExists || !gitKnows) {
         logger.warn(`Found orphan worktree: ${id} (dir=${dirExists}, git=${gitKnows})`);
@@ -2051,10 +2213,10 @@ export class WorktreeManager {
             continue; // keep the entry; retry next sweep
           }
         }
-        // Deleted while its folder is there: unlocked, so prune clears it.
+        // Deleted while its folder is there: unlocked, so git can forget it.
         if (!dirExists) await this.unlockWorktree(repoPath, wtPath);
         orphans.push(id);
-        hashDirs.add(path.dirname(wtPath));
+        gone.push(wtPath);
       }
     }
 
@@ -2071,12 +2233,13 @@ export class WorktreeManager {
     }, (count) => count > 0);
 
     if (cleaned > 0) {
-      try {
-        await git(['worktree', 'prune'], repoPath);
-      } catch { /* ignore */ }
+      for (const wtPath of gone) {
+        await this.forgetWorktree(repoPath, wtPath)
+          .catch((e: unknown) => logger.warn(`Could not make git forget ${wtPath}: ${String(e)}`));
+      }
 
       // Clean up empty repoHash directories
-      for (const hashDir of hashDirs) await this.removeEmptyHashDir(hashDir);
+      for (const hashDir of new Set(gone.map((p) => path.dirname(p)))) await this.removeEmptyHashDir(hashDir);
     }
 
     return cleaned;

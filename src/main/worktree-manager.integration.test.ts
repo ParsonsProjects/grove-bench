@@ -67,6 +67,144 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
+// Git records a worktree under its real path, and Grove by the way it got
+// there: a moved AppData, say, with a junction where it was.
+describe('an app data folder reached through a junction, with real git', () => {
+  let link: string;
+  const trash = () => path.join(root, '.trash');
+
+  beforeEach(() => {
+    link = path.join(tmp, 'link');
+    fs.symlinkSync(path.join(tmp, 'userData'), link, 'junction');
+    vi.mocked(app.getPath).mockImplementation((name: string) => (name === 'userData' ? link : path.join(tmp, name)));
+    fs.writeFileSync(path.join(wtPath, 'work.txt'), 'uncommitted');
+  });
+
+  it('keeps a live worktree in the sweep, and lists its thread', async () => {
+    const manager = new WorktreeManager();
+
+    expect(await manager.sweepStaleWorktrees()).toBe(0);
+
+    expect(fs.readFileSync(path.join(wtPath, 'work.txt'), 'utf8')).toBe('uncommitted');
+    expect(readManifest()).toHaveProperty(ID);
+    expect(fs.existsSync(trash())).toBe(false);
+    expect((await manager.list(repo)).map((w) => [w.id, w.branch])).toEqual([[ID, 'feat-a']]);
+  });
+
+  it('keeps one it made itself', async () => {
+    const info = await new WorktreeManager().create({ repoPath: repo, branchName: 'feat-b', id: 'b1b2c3d4' });
+    fs.writeFileSync(path.join(info.path, 'work.txt'), 'uncommitted');
+
+    const restarted = new WorktreeManager();
+    expect(await restarted.sweepStaleWorktrees()).toBe(0);
+
+    expect(fs.existsSync(path.join(info.path, 'work.txt'))).toBe(true);
+    expect((await restarted.list(repo)).map((w) => w.id).sort()).toEqual([ID, 'b1b2c3d4'].sort());
+  });
+
+  it('keeps one whose real folder has moved since, with a junction left there too', async () => {
+    fs.renameSync(path.join(tmp, 'userData'), path.join(tmp, 'moved'));
+    fs.symlinkSync(path.join(tmp, 'moved'), path.join(tmp, 'userData'), 'junction');
+
+    expect(await new WorktreeManager().sweepStaleWorktrees()).toBe(0);
+
+    expect(fs.readFileSync(path.join(wtPath, 'work.txt'), 'utf8')).toBe('uncommitted');
+  });
+
+  it("still puts a folder git doesn't list in the trash", async () => {
+    fs.rmSync(path.join(repo, '.git', 'worktrees', ID), { recursive: true });
+
+    expect(await new WorktreeManager().sweepStaleWorktrees()).toBe(1);
+
+    expect(fs.existsSync(wtPath)).toBe(false);
+    const [name] = fs.readdirSync(trash());
+    expect(fs.readFileSync(path.join(trash(), name, 'work.txt'), 'utf8')).toBe('uncommitted');
+    expect(readManifest()).not.toHaveProperty(ID);
+  });
+
+  // The sweep's scan of the data folder would take its folders for leftovers.
+  it('refuses a worktree folder inside the real data folder', async () => {
+    const manager = new WorktreeManager(() => path.join(root, 'mine'));
+
+    await expect(manager.create({ repoPath: repo, branchName: 'feat-b', id: 'b1b2c3d4' }))
+      .rejects.toThrow("it is inside the app's data folder");
+  });
+});
+
+// `git worktree prune` forgets every worktree whose folder isn't there, and
+// one on a drive that is unplugged looks just like one that was deleted.
+describe("the user's own worktrees whose folders are away, with real git", () => {
+  const mine = () => path.join(tmp, 'usb', 'mine');
+  const listed = () => git(repo, 'worktree', 'list', '--porcelain');
+  const unplug = () => fs.renameSync(path.join(tmp, 'usb'), path.join(tmp, 'unplugged'));
+  const plugIn = () => fs.renameSync(path.join(tmp, 'unplugged'), path.join(tmp, 'usb'));
+
+  beforeEach(() => {
+    git(repo, 'worktree', 'add', '-q', '-b', 'mine', mine());
+    unplug();
+  });
+
+  afterEach(() => {
+    plugIn();
+    // Still a worktree git knows, on its branch.
+    expect(git(mine(), 'symbolic-ref', '--short', 'HEAD')).toBe('mine');
+    expect(git(mine(), 'status', '--porcelain')).toBe('');
+  });
+
+  it('stay when a thread is removed', async () => {
+    const manager = new WorktreeManager();
+    await manager.remove(ID, true);
+    await manager.backgroundRemovalsDone();
+
+    expect(listed()).not.toContain(ID);
+    expect(git(repo, 'branch', '--list', 'feat-a')).toBe('');
+  });
+
+  it('stay when the sweep drops a thread whose folder was deleted', async () => {
+    fs.rmSync(wtPath, { recursive: true });
+
+    expect(await new WorktreeManager().sweepStaleWorktrees()).toBe(1);
+
+    expect(readManifest()).toEqual({});
+    expect(listed()).not.toContain(ID);
+  });
+
+  it('stay when the sweep finishes a removal, whose project folder is gone too', async () => {
+    fs.rmSync(path.dirname(wtPath), { recursive: true });
+    const manifest = readManifest();
+    fs.writeFileSync(manifestPath(), JSON.stringify({ [ID]: { ...manifest[ID], pendingRemoval: true, pendingBranchDelete: true } }));
+
+    expect(await new WorktreeManager().processPendingRemovals()).toBe(1);
+
+    expect(listed()).not.toContain(ID);
+    expect(git(repo, 'branch', '--list', 'feat-a')).toBe('');
+  });
+
+  it("stay when a thread's own worktree is reached through a junction and its folder is gone", async () => {
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync(path.join(tmp, 'userData'), link, 'junction');
+    vi.mocked(app.getPath).mockImplementation((name: string) => (name === 'userData' ? link : path.join(tmp, name)));
+    fs.rmSync(path.dirname(wtPath), { recursive: true });
+
+    expect(await new WorktreeManager().sweepStaleWorktrees()).toBe(1);
+
+    expect(listed()).not.toContain(ID);
+  });
+
+  // As a crash can leave them: no thread to remove, and the branch still
+  // counts as checked out there.
+  it("stay when Grove's other records with no folder are cleared", async () => {
+    const lost = path.join(path.dirname(wtPath), 'deadbeef');
+    git(repo, 'worktree', 'add', '-q', '-b', 'lost', lost);
+    fs.rmSync(lost, { recursive: true });
+
+    await new WorktreeManager().remove(ID, false);
+
+    expect(listed()).not.toContain('deadbeef');
+    git(repo, 'checkout', '-q', 'lost');
+  });
+});
+
 describe('WorktreeManager.remove, with real git', () => {
   it('moves the folder aside, frees the branch, then deletes the files and the entry', async () => {
     const manager = new WorktreeManager();
@@ -117,5 +255,244 @@ describe('WorktreeManager.remove, with real git', () => {
     expect(await next.processPendingRemovals()).toBe(1);
     expect(fs.existsSync(moved)).toBe(false);
     expect(readManifest()).toEqual({});
+  });
+});
+
+// Git runs the hook once the checkout is done, and exits with its status.
+describe("a project whose post-checkout hook fails, with real git", () => {
+  const addHook = (dir: string, script: string) => {
+    fs.mkdirSync(path.join(dir, '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  };
+
+  it.each([
+    ['on a new branch', false],
+    ['on an existing branch', true],
+  ])('keeps the worktree it made %s, and says what the hook printed', async (_name, useExisting) => {
+    if (useExisting) git(repo, 'branch', 'n1');
+    addHook(repo, 'echo "git-lfs was not found" >&2; exit 2');
+    const manager = new WorktreeManager();
+
+    const info = await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1', useExisting });
+
+    expect(info.hookError).toBe('git-lfs was not found');
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(readManifest().b1).toMatchObject({ branch: 'n1' });
+    // Only told once, not saved with the thread.
+    expect(readManifest().b1).not.toHaveProperty('hookError');
+    // The sweep knows it, and deleting the thread takes all of it.
+    expect(await manager.cleanupOrphans(repo)).toBe(0);
+    // By its path: a commit id in the list can hold "b1" too.
+    const listed = () => /\/b1$/m.test(git(repo, 'worktree', 'list', '--porcelain'));
+    expect(listed()).toBe(true);
+    await manager.remove('b1', true);
+    await manager.backgroundRemovalsDone();
+    expect(listed()).toBe(false);
+    expect(git(repo, 'branch', '--list', 'n1')).toBe('');
+  });
+
+  it('keeps one made in the worktree folder from Settings, still locked', async () => {
+    addHook(repo, 'exit 1');
+    const folder = path.join(tmp, 'dev-drive');
+    fs.mkdirSync(folder);
+
+    const info = await new WorktreeManager(() => folder).create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+
+    expect(info.hookError).toBe('It printed nothing.');
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toMatch(/b1\n.*\n.*refs\/heads\/n1\nlocked/);
+  });
+
+  it("keeps a linked project's worktree, listed with the thread", async () => {
+    const other = path.join(tmp, 'other');
+    git(tmp, 'clone', '-q', repo, other);
+    addHook(repo, 'exit 1');
+    addHook(other, 'echo no >&2; exit 1');
+    const manager = new WorktreeManager();
+    const info = await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+
+    const { hookError, ...link } = await manager.createLink('b1', { repoPath: other, branchName: 'n1' });
+
+    expect(hookError).toBe('no');
+    expect(info.linked).toEqual([link]);
+    expect(readManifest().b1.linked).toEqual([expect.objectContaining(link)]);
+  });
+
+  it("switches the thread's branch, and says what the hook printed", async () => {
+    const manager = new WorktreeManager();
+    const info = await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+    addHook(repo, 'echo no >&2; exit 1');
+
+    expect(await manager.switchBranch('b1', 'n2', { create: true })).toEqual({ success: true, branch: 'n2', sessionIds: ['b1'], hookError: 'no' });
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n2');
+    expect(readManifest().b1).toMatchObject({ branch: 'n2' });
+  });
+
+  it('still fails when git itself does: a checkout that breaks off, or a branch in use', async () => {
+    fs.writeFileSync(path.join(repo, '.gitattributes'), '*.txt filter=broken\n');
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'filtered');
+    git(repo, 'config', 'filter.broken.smudge', 'false');
+    git(repo, 'config', 'filter.broken.required', 'true');
+    const manager = new WorktreeManager();
+
+    await expect(manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' })).rejects.toThrow('smudge filter broken failed');
+    // The branch git made for it goes too, so the name can be used again.
+    expect(git(repo, 'branch', '--list', 'n1')).toBe('');
+    git(repo, 'config', 'filter.broken.smudge', 'cat');
+    await expect(manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' })).resolves.toMatchObject({ branch: 'n1' });
+    await manager.remove('b1', true);
+    await manager.backgroundRemovalsDone();
+    git(repo, 'config', 'filter.broken.smudge', 'false');
+
+    // One that was there before stays: picked, or in the way of a new one.
+    git(repo, 'branch', 'mine');
+    await expect(manager.create({ repoPath: repo, branchName: 'mine', id: 'b3', useExisting: true })).rejects.toThrow('smudge filter broken failed');
+    await expect(manager.create({ repoPath: repo, branchName: 'mine', id: 'b3' })).rejects.toThrow('already exists');
+    expect(git(repo, 'branch', '--list', 'mine')).toBe('mine');
+    await expect(manager.create({ repoPath: repo, branchName: 'feat-a', id: 'b2', useExisting: true })).rejects.toThrow();
+    // The folder is another thread's, on the very branch asked for.
+    await expect(manager.create({ repoPath: repo, branchName: 'feat-a', id: ID, useExisting: true })).rejects.toThrow();
+    expect(Object.keys(readManifest())).toEqual([ID]);
+  });
+});
+
+// `git worktree add -b n1 <path> dev`, with dev only on a remote, ignores -b:
+// it makes a local dev and checks that out.
+describe('a base branch that only a remote has, with real git', () => {
+  let clone: string;
+  let devSha: string;
+
+  beforeEach(() => {
+    git(repo, 'checkout', '-q', '-b', 'dev');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'on dev');
+    devSha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-q', 'main');
+    clone = path.join(tmp, 'clone');
+    git(tmp, 'clone', '-q', repo, clone);
+  });
+
+  it("puts the thread on its own new branch, from the remote's latest commit", async () => {
+    git(repo, 'checkout', '-q', 'dev');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'pushed since the clone');
+    const latest = git(repo, 'rev-parse', 'HEAD');
+
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(latest);
+    expect(git(clone, 'branch', '--list', 'dev')).toBe('');
+    // Nothing for a push to take as n1's branch on the remote.
+    expect(git(clone, 'for-each-ref', '--format=%(upstream)', 'refs/heads/n1')).toBe('');
+  });
+
+  it('starts from the last fetched commit when the remote cannot be reached', async () => {
+    git(clone, 'remote', 'set-url', 'origin', path.join(tmp, 'gone'));
+
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(devSha);
+  });
+
+  it('works for a remote not called origin', async () => {
+    git(clone, 'remote', 'rename', 'origin', 'upstream');
+
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(devSha);
+  });
+
+  it("puts a linked project's worktree on the thread's branch too", async () => {
+    const manager = new WorktreeManager();
+    await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+
+    const link = await manager.createLink('b1', { repoPath: clone, branchName: 'n1', baseBranch: 'dev' });
+
+    expect(git(link.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+    expect(git(link.path, 'rev-parse', 'HEAD')).toBe(devSha);
+  });
+});
+
+describe('a base branch that shares its name with a tag, with real git', () => {
+  beforeEach(() => {
+    git(repo, 'tag', 'dev');
+    git(repo, 'checkout', '-q', '-b', 'dev');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'on dev');
+  });
+
+  it("starts from the branch, not the tag's older commit", async () => {
+    const info = await new WorktreeManager().create({ repoPath: repo, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'log', '-1', '--format=%s')).toBe('on dev');
+    expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
+  });
+
+  it("pulls the remote's branch first", async () => {
+    const clone = path.join(tmp, 'clone');
+    git(tmp, 'clone', '-q', repo, clone);
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'pushed since the clone');
+    const latest = git(repo, 'rev-parse', 'HEAD');
+
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
+
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(latest);
+    expect(git(clone, 'rev-parse', 'refs/heads/dev')).toBe(latest);
+  });
+
+  it("corrects a thread recorded as heads/<name> once it's checked", async () => {
+    git(repo, 'tag', 'feat-a');
+    const manager = new WorktreeManager();
+    manager.register({ id: ID, path: wtPath, branch: 'heads/feat-a', repoPath: repo, createdAt: 1 });
+
+    expect(await manager.syncBranch(ID)).toEqual({ branch: 'feat-a', sessionIds: [ID] });
+    expect(readManifest()[ID].branch).toBe('feat-a');
+  });
+});
+
+describe('an existing branch that only a remote has, with real git', () => {
+  let clone: string;
+  let sha: string;
+
+  beforeEach(() => {
+    git(repo, 'tag', 'v2');
+    git(repo, 'checkout', '-q', '-b', 'v2');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'on v2');
+    git(repo, 'branch', 'plain', 'HEAD');
+    sha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-q', 'main');
+    clone = path.join(tmp, 'clone');
+    git(tmp, 'clone', '-q', repo, clone);
+  });
+
+  it.each([
+    ['that shares its name with a tag', 'v2'],
+    ['with no tag of its name', 'plain'],
+  ])('checks out one %s, tracking the remote', async (_name, branch) => {
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: branch, id: 'b1', useExisting: true });
+
+    expect(git(info.path, 'symbolic-ref', '--quiet', 'HEAD')).toBe(`refs/heads/${branch}`);
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(sha);
+    expect(git(clone, 'for-each-ref', '--format=%(upstream)', `refs/heads/${branch}`)).toBe(`refs/remotes/origin/${branch}`);
+    // It isn't one the app made up, so removal won't force-delete it.
+    expect(readManifest().b1).not.toHaveProperty('createdBranches');
+  });
+
+  it('checks it out for a linked project too', async () => {
+    const manager = new WorktreeManager();
+    await manager.create({ repoPath: repo, branchName: 'v2', id: 'b1', useExisting: true });
+
+    const link = await manager.createLink('b1', { repoPath: clone, branchName: 'v2', useExisting: true });
+
+    expect(git(link.path, 'symbolic-ref', '--quiet', 'HEAD')).toBe('refs/heads/v2');
+    expect(git(link.path, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it("refuses a name that is only a tag's, rather than work on no branch", async () => {
+    git(clone, 'tag', 'v1');
+    await expect(new WorktreeManager().create({ repoPath: clone, branchName: 'v1', id: 'b1', useExisting: true }))
+      .rejects.toThrow('Branch "v1" does not exist');
+    expect(git(clone, 'worktree', 'list').split('\n')).toHaveLength(1);
   });
 });

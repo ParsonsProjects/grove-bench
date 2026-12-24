@@ -47,6 +47,7 @@ Next to the agent settings, one word says what the agent is doing:
 | **Background** | A background task is still running |
 | **Compacting** | Project memory is being compacted |
 | **Rate limited** (red) | Requests are being throttled |
+| **Error** (red) | The last turn ended with an error. Send a message to carry on |
 
 The button keeps one width whatever the word, so the bar doesn't shift. A rate-limit warning puts a small amber mark on its corner.
 

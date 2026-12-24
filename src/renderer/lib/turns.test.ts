@@ -4,6 +4,7 @@ import {
   formatTurnTime,
   groupTurns,
   isWorkStep,
+  lastTurnFailed,
   lineChanges,
   retryLinks,
   showsImagesFolded,
@@ -65,6 +66,24 @@ describe('groupTurns', () => {
     expect(first.id).toBe('continued:a');
     expect(first.prompt).toBeUndefined();
     expect(first.result?.id).toBe('r1');
+  });
+});
+
+describe('lastTurnFailed', () => {
+  const error = (id: string): ChatMessage => ({ kind: 'error', id, message: 'API Error', text: 'API Error' } as never);
+
+  it("goes by the last turn's result", () => {
+    expect(lastTurnFailed([user('u1'), result('r1', true)])).toBe(true);
+    // A later note doesn't change how it went.
+    expect(lastTurnFailed([user('u1'), result('r1'), error('e1')])).toBe(false);
+    expect(lastTurnFailed([user('u1'), result('r1', true), user('u2'), text('a'), result('r2')])).toBe(false);
+  });
+
+  it('without a result, takes an error as why the turn stopped', () => {
+    expect(lastTurnFailed([user('u1'), error('e1')])).toBe(true);
+    // The turn before it is no longer the last.
+    expect(lastTurnFailed([user('u1'), result('r1', true), user('u2'), text('a')])).toBe(false);
+    expect(lastTurnFailed([])).toBe(false);
   });
 });
 

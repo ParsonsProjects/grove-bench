@@ -42,7 +42,7 @@ describe('FollowUpDialog', () => {
     followUpsStore.openAdd('/repo-b');
     render(FollowUpDialog);
     expect(screen.getByRole('dialog', { name: 'New follow-up' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Project' })).toHaveTextContent('repo-b');
+    expect(screen.getByRole('combobox', { name: 'Project' })).toHaveTextContent('repo-b');
     expect(screen.getByRole('button', { name: 'Add follow-up' })).toBeDisabled();
 
     await fill('Add tests', 'For the refresh path.');
@@ -70,7 +70,7 @@ describe('FollowUpDialog', () => {
     render(FollowUpDialog);
     await fill('Add tests', 'For the refresh path.');
     store.repos = [...store.repos, '/repo-c'];
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Project' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Project' })).toBeInTheDocument());
     expect(screen.getByLabelText('What needs doing')).toHaveValue('Add tests');
     expect(screen.getByLabelText(/^Details/)).toHaveValue('For the refresh path.');
   });
@@ -86,7 +86,7 @@ describe('FollowUpDialog', () => {
   it('starts in the first project when opened for none', () => {
     followUpsStore.openAdd();
     render(FollowUpDialog);
-    expect(screen.getByRole('button', { name: 'Project' })).toHaveTextContent('repo-a');
+    expect(screen.getByRole('combobox', { name: 'Project' })).toHaveTextContent('repo-a');
   });
 
   it('says so when the project already has an open one with that title, and stays open', async () => {

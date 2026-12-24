@@ -56,6 +56,15 @@ describe('StatusBarActivity', () => {
     expect(screen.getByTestId('activity').textContent?.trim()).toBe('Ready');
   });
 
+  it('says Error after a turn that failed, until the next', async () => {
+    const failed = { kind: 'result', id: 'r1', subtype: 'error_during_execution', isError: true };
+    messageStore.messagesBySession = { [ACTIVE]: [{ kind: 'user', id: 'u1', text: 'go' }, failed] } as never;
+    render(StatusBarActivity, { sessionId: ACTIVE });
+    expect(screen.getByTestId('activity').textContent?.trim()).toBe('Error');
+    messageStore.messagesBySession = { [ACTIVE]: [{ kind: 'user', id: 'u1', text: 'go' }, failed, { kind: 'user', id: 'u2', text: 'again' }] } as never;
+    await vi.waitFor(() => expect(screen.getByTestId('activity').textContent?.trim()).toBe('Ready'));
+  });
+
   it('loads the tasks and files of the open thread only', async () => {
     render(StatusBarActivity, { sessionId: ACTIVE });
     render(StatusBarActivity, { sessionId: HIDDEN });

@@ -41,6 +41,9 @@ export interface ManagedSession {
   createdAt: number;
   adapter: AgentAdapter;
   queryHandle: AgentQueryHandle | null;
+  /** The run of queryHandle ended by itself (the agent exited or crashed). It
+   *  still takes a prompt, but nobody reads it (see restartEnded). */
+  agentEnded?: boolean;
   /** What the agent has, as main last learned it (see AgentSystemInfo):
    *  its last report, from the history at first, then what it lists as it
    *  starts and its live MCP status. Null until it has said anything. */
@@ -64,7 +67,9 @@ export interface ManagedSession {
   providerSessionId: string | null;
   /** Set by rewindFiles(): provider chain-entry uuid to fork the conversation
    *  at on the next query start (resume truncated at this point, forkSession).
-   *  Cleared once a query starts successfully with it. */
+   *  Cleared once a query started with it reports in (system_init, which
+   *  Claude Code sends with the first prompt): until then providerSessionId
+   *  is the whole conversation's, and any restart must cut it again. */
   pendingResumeAt: string | null;
   /** Current model for this session — the source of truth across stop/restart,
    *  in-app resume, and app-restart resume (persisted to the worktree manifest).
@@ -99,6 +104,9 @@ export interface ManagedSession {
   /** Said ahead of the next message, once: a project linked or unlinked
    *  since the last one (linkChangeNote). */
   linkNote?: string | null;
+  /** The linkNote the last prompt carried, to say again if a Stop drops that
+   *  prompt before the agent has it. */
+  turnLinkNote?: string | null;
   /** The linked projects changed while a turn ran (linked during it):
    *  the agent restarts to take them once the turn ends. */
   restartAfterTurn?: boolean;
@@ -121,8 +129,6 @@ export interface ManagedSession {
    *  permissionMode lives in its own field because the session manager
    *  layers app-level behaviour (read-safe mode) on top of it. */
   controls: Record<string, string>;
-  /** Set when the user clicks Stop — prevents runQuery (agent-session.ts) from sending SESSION_STATUS 'stopped'. */
-  stoppedByUser: boolean;
   /** Set while a user-initiated in-place interrupt is settling. The resulting
    *  turn reports abort/teardown noise (e.g. "Request was aborted", in-flight
    *  tool failures); this flag lets runQuery treat that as a clean stop instead
@@ -162,9 +168,15 @@ export interface ManagedSession {
   /** Status to go back to when a sleeping session wakes: 'running', or
    *  'starting' when its query had not reported system_init yet. */
   statusBeforeSleep: SessionStatus | null;
-  /** Resolves once sleepSession() has shut the agent process down. A wake,
-   *  close or destroy waits on it so two agents never share a transcript. */
-  sleepSettled: Promise<void> | null;
+  /** Resolves once the agent being ended (a sleep, a stop, one that died) is
+   *  gone, and for a stop once the next one is starting. A wake, another
+   *  stop, a close or a destroy waits on it, so two agents never share a
+   *  transcript. Never rejects. */
+  agentEnding: Promise<void> | null;
+  /** Resolves once an in-place interrupt has worked, or has failed and the
+   *  agent is being ended instead. A prompt sent meanwhile waits on it, or it
+   *  would go with that agent. */
+  interruptSettled?: Promise<void>;
   /** Resolves once runQuery has killed an agent it started for a thread that
    *  was closing or being deleted. shutDown() waits on it. */
   abandonedStart: Promise<void> | null;

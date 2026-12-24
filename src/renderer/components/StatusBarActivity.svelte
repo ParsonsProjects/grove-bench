@@ -16,6 +16,7 @@
   import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
   import { subagentPanelStore } from '../stores/subagentPanel.svelte.js';
   import { isAgentCall } from '../lib/message-view.js';
+  import { lastTurnFailed } from '../lib/turns.js';
   import { rateLimitStore } from '../stores/rateLimit.svelte.js';
   import { memoryStore } from '../stores/memory.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
@@ -85,6 +86,7 @@
   let progress = $derived(taskProgress(tasks));
 
   let lastResult = $derived(messageStore.lastResult(sessionId));
+  let failed = $derived(lastTurnFailed(messageStore.getMessages(sessionId)));
   let hasLastTurn = $derived(lastResult?.durationMs !== undefined || lastResult?.totalCostUsd !== undefined);
 
   type Now = {
@@ -112,6 +114,7 @@
     if (runningBgTasks.length > 0) return { word: 'Background', wordClass: 'text-status-working', dot: 'working', sentence: 'A background task is still running.' };
     if (memoryCompacting) return { word: 'Compacting', wordClass: 'text-status-working', dot: 'working', sentence: 'Project memory is being compacted.' };
     if (rateLimited) return { word: 'Rate limited', wordClass: 'text-red-400', dot: 'error' };
+    if (failed) return { word: 'Error', wordClass: 'text-status-error', dot: 'error', sentence: 'The last turn ended with an error. Send a message to carry on.' };
     return { word: 'Ready', wordClass: '', dot: 'muted', sentence: 'Ready for your next message.' };
   });
   /** The current tool's running time, shown in the popup. */

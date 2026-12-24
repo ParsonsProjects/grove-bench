@@ -49,7 +49,7 @@ function lastSaved(): GroveBenchSettings {
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 
 async function openModeSelect() {
-  const trigger = await screen.findByRole('button', { name: 'Claude Agent default mode' });
+  const trigger = await screen.findByRole('combobox', { name: 'Claude Agent default mode' });
   trigger.focus();
   await fireEvent.keyDown(trigger, { key: 'Enter' });
   await screen.findByRole('option', { name: 'Ask' });
@@ -163,7 +163,7 @@ describe('SettingsPanel default permission mode', () => {
     mockGroveBench.getSettings.mockResolvedValue(settings({ 'claude-code': { permissionMode: 'readSafe' } }));
     await openAgentSection();
 
-    expect(await screen.findByRole('button', { name: 'Claude Agent default mode' })).toHaveTextContent('Read-safe');
+    expect(await screen.findByRole('combobox', { name: 'Claude Agent default mode' })).toHaveTextContent('Read-safe');
   });
 });
 
@@ -466,7 +466,7 @@ describe('SettingsPanel agent loading', () => {
 describe('SettingsPanel agent models', () => {
   it('does not fetch models again when another save replaces the draft', async () => {
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default mode' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default mode' });
     mockGroveBench.getModels.mockClear();
 
     // What a status-bar toggle does.
@@ -560,7 +560,7 @@ describe('SettingsPanel Claude accounts', () => {
   it('offers Add account only on the agent that can add accounts', async () => {
     agentsStore.list = [claude];
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
     expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
   });
 });
@@ -577,13 +577,13 @@ describe('SettingsPanel alpha agents', () => {
     const group = box.closest('section')!;
     expect(group).toHaveTextContent('Alpha');
     expect(group).toHaveTextContent('still being tested');
-    expect(screen.queryByRole('button', { name: 'OpenCode default model' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'OpenCode default model' })).not.toBeInTheDocument();
     // Other agents are not marked.
-    expect(screen.getByRole('button', { name: 'Claude Agent default model' }).closest('section')).not.toHaveTextContent('Alpha');
+    expect(screen.getByRole('combobox', { name: 'Claude Agent default model' }).closest('section')).not.toHaveTextContent('Alpha');
 
     await fireEvent.click(box);
     await waitFor(() => expect(lastSaved().enabledAlphaAgents).toEqual(['opencode']));
-    expect(await screen.findByRole('button', { name: 'OpenCode default model' })).toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: 'OpenCode default model' })).toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Enable OpenCode' }));
     await waitFor(() => expect(lastSaved().enabledAlphaAgents).toEqual([]));
@@ -638,7 +638,7 @@ describe('SettingsPanel Claude sign-in', () => {
     store.prerequisites = signedOut;
     settingsStore.folds.set('agent:claude-code', false);
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
 
     expect(claudeGroup().querySelector('details')).not.toHaveAttribute('open');
     expect(within(claudeGroup()).getByTestId('sign-in-badge')).toHaveTextContent('Not signed in');
@@ -647,7 +647,7 @@ describe('SettingsPanel Claude sign-in', () => {
   it('lays out the two ways in when signed out: the plan first, then a key', async () => {
     store.prerequisites = signedOut;
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
 
     const group = claudeGroup();
     expect(within(group).getByTestId('sign-in-state')).toHaveTextContent('Not signed in.');
@@ -661,7 +661,7 @@ describe('SettingsPanel Claude sign-in', () => {
   it('checks with `claude auth status` (the core check) for Claude, which has no agent-started check', async () => {
     store.prerequisites = signedOut;
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
     await waitFor(() => expect(mockGroveBench.checkPrerequisites).toHaveBeenCalled());
     mockGroveBench.checkPrerequisites.mockClear();
 
@@ -680,7 +680,7 @@ describe('SettingsPanel Claude sign-in', () => {
   it('folds the ways in away once signed in, under one line for switching', async () => {
     store.prerequisites = signedIn;
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
 
     const group = claudeGroup();
     expect(within(group).getByTestId('sign-in-badge')).toHaveTextContent('Signed in');
@@ -695,7 +695,7 @@ describe('SettingsPanel Claude sign-in', () => {
   it('checks again when the section opens and when the window comes back, only while signed out', async () => {
     store.prerequisites = signedOut;
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
     await waitFor(() => expect(mockGroveBench.checkPrerequisites).toHaveBeenCalledTimes(1));
 
     // The shared mock is typed without its callback.
@@ -713,7 +713,7 @@ describe('SettingsPanel Claude sign-in', () => {
   it('drops a failed check\'s message once the state moves on, and doesn\'t bring it back', async () => {
     store.prerequisites = signedOut;
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
 
     await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Check sign-in' }));
     expect(await within(claudeGroup()).findByRole('alert')).toHaveTextContent('Still not signed in.');
@@ -734,7 +734,7 @@ describe('SettingsPanel Claude sign-in', () => {
   it('says when the check itself failed, not that the agent is still signed out', async () => {
     store.prerequisites = signedOut;
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
     await waitFor(() => expect(mockGroveBench.checkPrerequisites).toHaveBeenCalled());
 
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -747,7 +747,7 @@ describe('SettingsPanel Claude sign-in', () => {
   it('opens the folded ways in when search goes to the key while signed in', async () => {
     store.prerequisites = signedIn;
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
     const field = within(claudeGroup()).getByLabelText('Or use your Anthropic API key');
     expect(field).not.toBeVisible();
 
@@ -761,7 +761,7 @@ describe('SettingsPanel Claude sign-in', () => {
   it('shows a saved key in place of the CLI sign-in', async () => {
     store.prerequisites = { git: { available: true }, agents: { 'claude-code': { ...signedOut.agents['claude-code'], apiKey: { ...apiKey, saved: true } } } };
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default model' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
 
     const group = claudeGroup();
     expect(within(group).getByTestId('sign-in-badge')).toHaveTextContent('API key');
@@ -787,7 +787,7 @@ describe('SettingsPanel agent groups', () => {
     mockGroveBench.checkAgentSignIn.mockResolvedValue(signedOut);
     try {
       await openAgentSection();
-      await screen.findByRole('button', { name: 'Gemini CLI default model' });
+      await screen.findByRole('combobox', { name: 'Gemini CLI default model' });
       await fireEvent.click(fold('Gemini CLI').querySelector('summary')!);
       const group = fold('Gemini CLI');
       expect(within(group).getByTestId('sign-in-state')).toHaveTextContent('Not signed in (Gemini CLI said: This client is no longer supported).');
@@ -809,7 +809,7 @@ describe('SettingsPanel agent groups', () => {
   it('fold, with only the default agent open', async () => {
     agentsStore.list = [claude, gemini];
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Gemini CLI default model' });
+    await screen.findByRole('combobox', { name: 'Gemini CLI default model' });
 
     expect(fold('Claude Agent')).toHaveAttribute('open');
     expect(fold('Gemini CLI')).not.toHaveAttribute('open');
@@ -819,7 +819,7 @@ describe('SettingsPanel agent groups', () => {
   it('stay as left when you come back to the section', async () => {
     agentsStore.list = [claude, gemini];
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Gemini CLI default model' });
+    await screen.findByRole('combobox', { name: 'Gemini CLI default model' });
 
     await fireEvent.click(fold('Gemini CLI').querySelector('summary')!);
     await waitFor(() => expect(fold('Gemini CLI')).toHaveAttribute('open'));
@@ -827,14 +827,14 @@ describe('SettingsPanel agent groups', () => {
     await openSection('General');
     await openSection('Agents');
 
-    await screen.findByRole('button', { name: 'Gemini CLI default model' });
+    await screen.findByRole('combobox', { name: 'Gemini CLI default model' });
     expect(fold('Gemini CLI')).toHaveAttribute('open');
   });
 
   it('unfold when search goes to a setting in one', async () => {
     agentsStore.list = [gemini, claude];
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Gemini CLI default model' });
+    await screen.findByRole('combobox', { name: 'Gemini CLI default model' });
     fold('Claude Agent').open = false;
 
     await fireEvent.input(screen.getByRole('searchbox', { name: 'Search settings' }), { target: { value: 'default model' } });
@@ -846,12 +846,12 @@ describe('SettingsPanel agent groups', () => {
   it('go to the open agent when search finds the same setting in each', async () => {
     agentsStore.list = [gemini, claude];
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Gemini CLI default model' });
+    await screen.findByRole('combobox', { name: 'Gemini CLI default model' });
 
     await fireEvent.input(screen.getByRole('searchbox', { name: 'Search settings' }), { target: { value: 'default model' } });
     await fireEvent.click(await screen.findByRole('button', { name: /^Default model/ }));
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Claude Agent default model' })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Claude Agent default model' })).toHaveFocus());
     expect(fold('Gemini CLI')).not.toHaveAttribute('open');
   });
 });
@@ -859,7 +859,7 @@ describe('SettingsPanel agent groups', () => {
 describe('SettingsPanel thinking summaries', () => {
   it('is offered only when an agent can show thinking summaries', async () => {
     await openAgentSection();
-    await screen.findByRole('button', { name: 'Claude Agent default mode' });
+    await screen.findByRole('combobox', { name: 'Claude Agent default mode' });
     expect(screen.queryByText('Show thinking summaries')).not.toBeInTheDocument();
   });
 

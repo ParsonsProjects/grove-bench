@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, branchCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
@@ -389,7 +389,68 @@ describe('a local base ahead of origin', () => {
     run('checkout', '-q', '-b', 'grove/feat');
     commit('m1.txt', 'mine 1');
 
-    expect(await resolveMergeBase(repo, 'main')).toEqual({ ref: 'main', mergeBase: localMain });
+    expect(await resolveMergeBase(repo, 'main')).toEqual({ ref: 'refs/heads/main', mergeBase: localMain });
+  });
+
+  it('still takes a tag or a commit as the base', async () => {
+    const base = run('rev-parse', 'HEAD');
+    run('tag', 'v1');
+    run('checkout', '-q', '-b', 'grove/feat');
+    commit('m1.txt', 'mine 1');
+
+    expect(await resolveMergeBase(repo, 'v1')).toEqual({ ref: 'v1', mergeBase: base });
+    expect((await resolveMergeBase(repo, base))?.mergeBase).toBe(base);
+  });
+});
+
+// Git reads a plain name as the tag's, or refuses it as ambiguous.
+describe('a tag with the same name as a branch', () => {
+  let remote: string;
+  let latest: string;
+
+  beforeEach(() => {
+    // Both main and feat share their name with a tag on an older commit.
+    run('tag', 'main');
+    run('tag', 'feat');
+    latest = commit('later.txt', 'later on main');
+    run('checkout', '-q', '-b', 'feat');
+    commit('m1.txt', 'mine 1');
+    remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-git-remote-'));
+    execFileSync('git', ['init', '-q', '--bare'], { cwd: remote });
+    run('remote', 'add', 'origin', remote);
+  });
+
+  afterEach(() => {
+    fs.rmSync(remote, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  it("gives the branch its own name, not git's heads/feat", async () => {
+    expect(run('rev-parse', '--abbrev-ref', 'HEAD')).toBe('heads/feat');
+    expect(await currentBranch(repo)).toBe('feat');
+    expect(await listBranches(repo, { fetch: false })).toEqual(['feat', 'main']);
+    run('checkout', '-q', '--detach');
+    expect(await currentBranch(repo)).toBeNull();
+    expect(await listBranches(repo, { fetch: false })).toEqual(['feat', 'main']);
+  });
+
+  it('pushes the branch, setting its upstream', async () => {
+    await push(repo, 'feat');
+    expect(run('ls-remote', 'origin')).toBe(`${run('rev-parse', 'HEAD')}\trefs/heads/feat`);
+    expect(run('for-each-ref', '--format=%(upstream)', 'refs/heads/feat')).toBe('refs/remotes/origin/feat');
+  });
+
+  it("compares with the base branch, not the tag's commit", async () => {
+    expect((await resolveMergeBase(repo, 'main'))?.mergeBase).toBe(latest);
+    expect((await branchCommits(repo, 'main')).map((c) => c.subject)).toEqual(['mine 1']);
+    expect((await logCommits(repo, 'feat', 'main')).map((c) => c.subject)).toEqual(['mine 1']);
+  });
+
+  it('rebases onto the branch', async () => {
+    run('checkout', '-q', 'main', '--');
+    const moved = commit('more.txt', 'more on main');
+    run('checkout', '-q', 'feat', '--');
+    expect(await rebaseOnto(repo, 'main')).toEqual({ success: true });
+    expect(run('rev-parse', 'HEAD~1')).toBe(moved);
   });
 });
 
@@ -508,6 +569,71 @@ describe('a merge, rebase, cherry-pick or revert stopped part way', () => {
       expect(await gitOperation(repo)).toBeNull();
     } finally {
       fs.rmSync(wt, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+
+  // Between steps the tree is clean, so that alone doesn't show it. The new
+  // rebase failed, and the clean-up after it aborted the one under way.
+  it('refuses the branch operations between the steps of a rebase, and leaves it as it is', async () => {
+    diverge(2);
+    tryRun('rebase', 'main');
+    write('base.txt', 'resolved by hand\n');
+    run('add', 'base.txt');
+    // Stopped on the next commit, then taken as it is: resolved, and clean.
+    run('-c', 'core.editor=true', 'commit', '-q', '-m', 'feat, resolved');
+    expect(run('status', '--porcelain')).toBe('');
+    const head = run('rev-parse', 'HEAD');
+    const before = await gitOperation(repo);
+    expect(before).toMatchObject({ kind: 'rebase', branch: 'feat' });
+
+    const refused = { success: false, error: 'A rebase is already in progress. Finish or abort it in the Changes tab first.' };
+    expect(await rebaseOnto(repo, 'main')).toEqual(refused);
+    expect(await cherryPick(repo, run('rev-parse', 'main'))).toEqual(refused);
+    expect(await squashSince(repo, 'main~1', 'squashed')).toEqual(refused);
+
+    expect(await gitOperation(repo)).toEqual(before);
+    expect(run('rev-parse', 'HEAD')).toBe(head);
+    expect(fs.readFileSync(path.join(repo, 'base.txt'), 'utf8')).toBe('resolved by hand\n');
+  });
+
+  it('refuses them with conflicts still to resolve, naming the operation', async () => {
+    diverge();
+    tryRun('merge', 'main');
+    write('base.txt', 'half resolved\n');
+
+    expect(await rebaseOnto(repo, 'main')).toEqual({ success: false, error: 'A merge is already in progress. Finish or abort it in the Changes tab first.' });
+
+    expect(await gitOperation(repo)).toMatchObject({ kind: 'merge' });
+    expect(fs.readFileSync(path.join(repo, 'base.txt'), 'utf8')).toBe('half resolved\n');
+  });
+
+  it('still aborts a rebase of its own that hits conflicts', async () => {
+    diverge();
+    const head = run('rev-parse', 'HEAD');
+
+    expect(await rebaseOnto(repo, 'main')).toEqual({ success: false, conflicts: ['base.txt'] });
+
+    expect(await gitOperation(repo)).toBeNull();
+    expect(run('rev-parse', 'feat')).toBe(head);
+    expect(run('status', '--porcelain')).toBe('');
+  });
+
+  // git am isn't one gitOperation reports; git itself refuses these.
+  it('leaves a git am that is under way as it is', async () => {
+    diverge();
+    const patch = path.join(repo, '..', `${path.basename(repo)}.patch`);
+    fs.writeFileSync(patch, `${run('format-patch', '-1', '--stdout', 'main')}\n`);
+    try {
+      tryRun('am', patch);
+      const applying = path.join(repo, '.git', 'rebase-apply', 'applying');
+      expect(fs.existsSync(applying)).toBe(true);
+      expect(run('status', '--porcelain')).toBe('');
+
+      expect((await rebaseOnto(repo, 'main')).success).toBe(false);
+
+      expect(fs.existsSync(applying)).toBe(true);
+    } finally {
+      fs.rmSync(patch, { force: true });
     }
   });
 

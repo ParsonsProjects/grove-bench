@@ -39,6 +39,8 @@ vi.mock('./git.js', () => ({
   isWorkingTreeClean: vi.fn(),
   worktreeBranches: vi.fn(),
   checkoutBranch: vi.fn(),
+  localRef: (branch: string) => `refs/heads/${branch}`,
+  branchRef: async (_cwd: string, name: string) => `refs/heads/${name}`,
 }));
 
 vi.mock('./adapters/index.js', () => ({
@@ -93,6 +95,16 @@ beforeEach(() => {
   mockFs.realpath.mockImplementation(async (p: string) => p);
   vi.mocked(getDefaultBranch).mockResolvedValue('main');
 });
+
+/** What `git worktree list --porcelain` prints for /repo with worktrees at `paths`. */
+const worktreeList = (...paths: string[]) => ['/repo', ...paths].map((p) => `worktree ${p}\nHEAD abc123\n`).join('\n');
+/** Git answers '' to everything but its worktree list, and `fail` throws. */
+const gitListing = (paths: string[], fail?: string) => async (args: string[]) => {
+  if (args.join(' ') === fail) throw new Error(`${fail} failed`);
+  return args.join(' ') === 'worktree list --porcelain' ? worktreeList(...paths) : '';
+};
+/** How the app has git forget one worktree whose folder is gone. */
+const forget = (wtPath: string) => ['worktree', 'remove', '--force', '--force', wtPath];
 
 describe('saveContextUsage / getContextUsage', () => {
   it('records how full a thread\'s context is, reads it back, and forgets it', async () => {
@@ -585,18 +597,20 @@ describe('remove, deleting in place', () => {
   });
 
   it('retries the raw delete when both git removes fail', async () => {
+    const wtPath = path.join('/mock/userData/worktrees', crypto.createHash('sha256').update('/repo').digest('hex').slice(0, 8), 'wt-a');
     mockFs.readFile.mockResolvedValue(JSON.stringify({ ...manifest }));
     mockGit
       .mockRejectedValueOnce(new Error('locked'))   // worktree remove
       .mockRejectedValueOnce(new Error('locked'))   // worktree remove --force
-      .mockResolvedValue('');                        // prune, branch ops
+      .mockImplementation(gitListing([wtPath]));    // forgetting it, branch ops
     mockFsUtils.removeDirectoryWithRetry.mockResolvedValue(undefined);
+    mockFsUtils.pathExists.mockResolvedValue(false);
     mockFs.readdir.mockResolvedValue(['wt-b']);
 
     await manager.remove('wt-a');
 
     expect(mockFsUtils.removeDirectoryWithRetry).toHaveBeenCalledWith(expect.stringContaining('wt-a'));
-    expect(mockGit).toHaveBeenCalledWith(['worktree', 'prune'], '/repo');
+    expect(mockGit).toHaveBeenCalledWith(forget(wtPath), '/repo');
     expect(savedManifest).not.toHaveProperty('wt-a');
   });
 
@@ -634,7 +648,7 @@ describe('remove, moving the folder aside', () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify(manifest));
     mockFs.rename.mockResolvedValue(undefined);
     mockFs.readdir.mockResolvedValue(['wt-b']);
-    mockGit.mockResolvedValue('');
+    mockGit.mockImplementation(gitListing([wtPath, '/elsewhere/mine']));
     // The background delete waits until a test lets it finish.
     mockFsUtils.removeDirectory.mockImplementation(() => new Promise<void>((resolve) => { finishDelete = resolve; }));
   });
@@ -650,7 +664,10 @@ describe('remove, moving the folder aside', () => {
 
     expect(mockFs.rename).toHaveBeenCalledWith(wtPath, expect.stringMatching(/wt-a~[0-9a-z]{8,9}$/));
     expect(path.dirname(movedTo())).toBe(path.join(root, '.removing'));
-    expect(mockGit).toHaveBeenCalledWith(['worktree', 'prune'], '/repo');
+    expect(mockGit).toHaveBeenCalledWith(forget(wtPath), '/repo');
+    // Not a prune, which would forget the user's own whose folder is away.
+    expect(mockGit).not.toHaveBeenCalledWith(['worktree', 'prune'], '/repo');
+    expect(mockGit).not.toHaveBeenCalledWith(expect.arrayContaining(['/elsewhere/mine']), '/repo');
     expect(mockGit).not.toHaveBeenCalledWith(['worktree', 'remove', wtPath], '/repo');
     expect(mockGit).not.toHaveBeenCalledWith(['worktree', 'remove', '--force', wtPath], '/repo');
     // Hidden until its files are deleted, so a quit before then leaves the sweep a known folder.
@@ -667,27 +684,25 @@ describe('remove, moving the folder aside', () => {
     expect(mockFs.rmdir).toHaveBeenCalledWith(path.join(root, '.removing'));
   });
 
-  it('deletes the branch at once, after prune frees it', async () => {
+  it('deletes the branch at once, after git forgets the worktree', async () => {
     await manager.remove('wt-a', true);
 
     const ran = mockGit.mock.calls.map((c) => c[0].join(' '));
+    expect(ran).toContain(forget(wtPath).join(' '));
     expect(ran).toContain('branch -d feat-a');
-    expect(ran.indexOf('worktree prune')).toBeLessThan(ran.indexOf('branch -d feat-a'));
+    expect(ran.indexOf(forget(wtPath).join(' '))).toBeLessThan(ran.indexOf('branch -d feat-a'));
     expect(savedManifest['wt-a']).not.toHaveProperty('pendingBranchDelete');
   });
 
-  it('leaves the branch to the sweep when prune fails, as it is still checked out there', async () => {
-    mockGit.mockImplementation(async (args: string[]) => {
-      if (args.join(' ') === 'worktree prune') throw new Error('prune failed');
-      return '';
-    });
+  it("leaves the branch to the sweep when git can't forget the worktree, as it is still checked out there", async () => {
+    mockGit.mockImplementation(gitListing([wtPath], forget(wtPath).join(' ')));
 
     await manager.remove('wt-a', true);
 
     expect(mockGit).not.toHaveBeenCalledWith(['branch', '-d', 'feat-a'], '/repo');
     expect(savedManifest['wt-a']).toMatchObject({ pendingRemoval: true, pendingBranchDelete: true });
 
-    // The files go, but the entry stays for the sweep to prune and delete the branch.
+    // The files go, but the entry stays for the sweep to do both.
     finishDelete();
     await manager.backgroundRemovalsDone();
     expect(savedManifest['wt-a']).toMatchObject({ pendingRemoval: true, pendingBranchDelete: true });
@@ -748,22 +763,23 @@ describe('pending removals', () => {
     expect(await manager.getWorktreeOrManifest('wt-a')).toBeUndefined();
   });
 
-  it('processPendingRemovals deletes the directory, prunes, drops the branch and the entry', async () => {
+  it('processPendingRemovals deletes the directory, has git forget it, drops the branch and the entry', async () => {
     let liveManifest: Record<string, unknown> = { ...pendingManifest };
     mockFs.readFile.mockImplementation(async () => JSON.stringify(liveManifest));
     mockFs.writeFile.mockImplementation(async (_path: string, data: string) => {
       liveManifest = JSON.parse(data);
       savedManifest = liveManifest;
     });
+    const wtPath = path.join('/mock/userData/worktrees', crypto.createHash('sha256').update('/repo').digest('hex').slice(0, 8), 'wt-a');
     mockFsUtils.pathExists.mockResolvedValue(true);
-    mockFsUtils.removeDirectory.mockResolvedValue(undefined);
-    mockGit.mockResolvedValue('');
+    mockFsUtils.removeDirectory.mockImplementation(async () => { mockFsUtils.pathExists.mockResolvedValue(false); });
+    mockGit.mockImplementation(gitListing([wtPath]));
 
     const cleaned = await manager.processPendingRemovals();
 
     expect(cleaned).toBe(1);
     expect(mockFsUtils.removeDirectory).toHaveBeenCalledWith(expect.stringContaining('wt-a'));
-    expect(mockGit).toHaveBeenCalledWith(['worktree', 'prune'], '/repo');
+    expect(mockGit).toHaveBeenCalledWith(forget(wtPath), '/repo');
     expect(mockGit).toHaveBeenCalledWith(['branch', '-d', 'feat-a'], '/repo');
     expect(savedManifest).not.toHaveProperty('wt-a');
     expect(savedManifest).toHaveProperty('wt-b');
@@ -893,6 +909,17 @@ describe('create — pulling the base branch', () => {
     mockFsUtils.pathExists.mockResolvedValue(false);
     vi.mocked(branchExists).mockResolvedValue(false);
     vi.mocked(branchHasRemote).mockResolvedValue(true);
+    vi.mocked(localBranchExists).mockResolvedValue(true);
+  });
+
+  it("branches from the remote's commit, not the name, when there is no local branch", async () => {
+    vi.mocked(localBranchExists).mockResolvedValue(false);
+    vi.mocked(remoteTrackingRef).mockResolvedValueOnce('origin/main');
+    scriptGit({ 'rev-parse --verify origin/main^{commit}': () => 'abcdef1234567890\n' });
+    await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
+    expect(calledWith('fetch', 'origin', 'refs/heads/main')).toBe(true);
+    expect(calledWith('branch', '-f')).toBe(false);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'abcdef1234567890']);
   });
 
   it('skips the network entirely when the base branch has no remote', async () => {
@@ -900,44 +927,44 @@ describe('create — pulling the base branch', () => {
     scriptGit({});
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
     expect(calledWith('fetch')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('fetches origin with a timeout and falls back to the local branch when offline', async () => {
-    scriptGit({ 'fetch origin main': () => { throw new Error('network down'); } });
+    scriptGit({ 'fetch origin refs/heads/main': () => { throw new Error('network down'); } });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
-    expect(mockGit).toHaveBeenCalledWith(['fetch', 'origin', 'main'], '/repo', { timeout: expect.any(Number) });
+    expect(mockGit).toHaveBeenCalledWith(['fetch', 'origin', 'refs/heads/main'], '/repo', { timeout: expect.any(Number) });
     expect(calledWith('merge')).toBe(false);
     expect(calledWith('branch', '-f')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('leaves the local branch alone when it already contains origin', async () => {
     // origin/main is an ancestor of main → up to date (or ahead)
-    scriptGit({ 'merge-base --is-ancestor origin/main main': () => '' });
+    scriptGit({ 'merge-base --is-ancestor origin/main refs/heads/main': () => '' });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
     expect(calledWith('merge', '--ff-only')).toBe(false);
     expect(calledWith('branch', '-f')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('fast-forwards the checked-out base branch in the main repo when it is behind', async () => {
     scriptGit({
-      'merge-base --is-ancestor origin/main main': () => { throw new Error('exit 1'); },
-      'merge-base --is-ancestor main origin/main': () => '',
-      'symbolic-ref --short -q HEAD': () => 'main\n',
+      'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
+      'merge-base --is-ancestor refs/heads/main origin/main': () => '',
+      'symbolic-ref -q HEAD': () => 'refs/heads/main\n',
     });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
     expect(mockGit).toHaveBeenCalledWith(['merge', '--ff-only', 'origin/main'], '/repo');
     expect(calledWith('branch', '-f')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('branches from the fetched origin commit when the checked-out base cannot be fast-forwarded', async () => {
     scriptGit({
-      'merge-base --is-ancestor origin/main main': () => { throw new Error('exit 1'); },
-      'merge-base --is-ancestor main origin/main': () => '',
-      'symbolic-ref --short -q HEAD': () => 'main\n',
+      'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
+      'merge-base --is-ancestor refs/heads/main origin/main': () => '',
+      'symbolic-ref -q HEAD': () => 'refs/heads/main\n',
       'merge --ff-only origin/main': () => { throw new Error('local changes would be overwritten'); },
       'rev-parse --verify origin/main^{commit}': () => 'abcdef1234567890\n',
     });
@@ -947,22 +974,22 @@ describe('create — pulling the base branch', () => {
 
   it('moves a base branch that is not checked out anywhere with branch -f', async () => {
     scriptGit({
-      'merge-base --is-ancestor origin/main main': () => { throw new Error('exit 1'); },
-      'merge-base --is-ancestor main origin/main': () => '',
-      'symbolic-ref --short -q HEAD': () => 'other\n',
+      'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
+      'merge-base --is-ancestor refs/heads/main origin/main': () => '',
+      'symbolic-ref -q HEAD': () => 'refs/heads/other\n',
       'worktree list --porcelain': () => 'worktree /repo\nHEAD 111\nbranch refs/heads/other\n',
     });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
     expect(mockGit).toHaveBeenCalledWith(['branch', '-f', 'main', 'origin/main'], '/repo');
     expect(calledWith('merge', '--ff-only')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('does not touch a base branch checked out in another worktree; branches from origin instead', async () => {
     scriptGit({
-      'merge-base --is-ancestor origin/main main': () => { throw new Error('exit 1'); },
-      'merge-base --is-ancestor main origin/main': () => '',
-      'symbolic-ref --short -q HEAD': () => 'other\n',
+      'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
+      'merge-base --is-ancestor refs/heads/main origin/main': () => '',
+      'symbolic-ref -q HEAD': () => 'refs/heads/other\n',
       'worktree list --porcelain': () =>
         'worktree /repo\nHEAD 111\nbranch refs/heads/other\n\nworktree /wt/x\nHEAD 222\nbranch refs/heads/main\n',
       'rev-parse --verify origin/main^{commit}': () => 'fedcba0987654321\n',
@@ -981,7 +1008,7 @@ describe('create — pulling the base branch', () => {
     expect(calledWith('merge', '--ff-only')).toBe(false);
     expect(calledWith('branch', '-f')).toBe(false);
     expect(calledWith('rev-parse')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'main']);
+    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
   it('does not pull anything when reusing an existing branch', async () => {
@@ -1017,6 +1044,7 @@ describe('create: git identity', () => {
     ['a new branch', { baseBranch: 'main' }],
     ['an existing branch', { useExisting: true }],
   ])('does not write user.name or user.email when creating a worktree on %s', async (_label, opts) => {
+    vi.mocked(localBranchExists).mockResolvedValue('useExisting' in opts);
     await manager.create({ repoPath: '/repo', branchName: 'feat', id: 'a1', ...opts });
     expect(mockGit).toHaveBeenCalledWith(expect.arrayContaining(['worktree', 'add']), '/repo');
     const identityCalls = mockGit.mock.calls.filter(([args]) =>
@@ -1755,6 +1783,16 @@ describe('worktree trash', () => {
     expect(await manager.getWorktreeOrManifest('wt-1')).toBeDefined();
     expect(mockFs.writeFile).not.toHaveBeenCalled();
   });
+
+  it("leaves a worktree git doesn't list when its real path can't be read", async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'a', createdAt: 1 } }));
+    mockGit.mockResolvedValue('');
+    mockFs.access.mockResolvedValue(undefined);
+    mockFs.realpath.mockRejectedValue(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+
+    expect(await manager.cleanupOrphans('/repo')).toBe(0);
+    expect(mockFs.rename).not.toHaveBeenCalledWith(expect.stringContaining('wt-1'), expect.anything());
+  });
 });
 
 describe('sweepStaleWorktrees: direct entries', () => {
@@ -1836,6 +1874,7 @@ describe("Settings > Git's worktree folder", () => {
   it('uses the real path, as git records it, when the folder is reached through a link or mapped drive', async () => {
     const real = path.resolve('/mnt/share/wt');
     mockFs.realpath.mockImplementation(async (p: string) => (p === folder ? real : p));
+    vi.mocked(localBranchExists).mockResolvedValue(true);
 
     const info = await manager.create({ repoPath: '/repo', branchName: 'feat', id: 'a1', useExisting: true });
 
@@ -1903,43 +1942,48 @@ describe("Settings > Git's worktree folder", () => {
   it('moves a worktree there aside within that folder, so the move stays on its drive', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({ a1: { repoPath: '/repo', branch: 'feat', createdAt: 1, path: inFolder('a1') } }));
     mockFs.readdir.mockResolvedValue([]);
-    mockFs.rename.mockResolvedValue(undefined);
+    mockFs.rename.mockImplementation(async () => { mockFsUtils.pathExists.mockResolvedValue(false); });
     mockFsUtils.removeDirectory.mockResolvedValue(undefined);
+    mockGit.mockImplementation(gitListing([inFolder('a1')]));
 
     await manager.remove('a1');
     await manager.backgroundRemovalsDone();
 
     const ran = mockGit.mock.calls.map((c) => c[0].join(' '));
-    expect(ran.slice(0, 2)).toEqual([`worktree unlock ${inFolder('a1')}`, 'worktree prune']);
+    expect(ran.slice(0, 3)).toEqual([`worktree unlock ${inFolder('a1')}`, 'worktree list --porcelain', forget(inFolder('a1')).join(' ')]);
     expect(path.dirname(mockFs.rename.mock.calls[0][1] as string)).toBe(path.join(folder, '.removing'));
     expect(savedManifest).toEqual({});
     mockFs.rename.mockReset();
     mockFsUtils.removeDirectory.mockReset();
   });
 
-  it("keeps a worktree whose folder isn't there (a drive not connected yet); its lock keeps git's record through prune", async () => {
+  it("keeps a worktree whose folder isn't there (a drive not connected yet); and git's record of it", async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({
       a1: { repoPath: '/repo', branch: 'feat', createdAt: 1, path: inFolder('a1') },
       gone: { repoPath: '/repo', branch: 'old', createdAt: 1 },
     }));
     mockFs.access.mockRejectedValue(errno('ENOENT'));
     mockFsUtils.pathExists.mockResolvedValue(false);
+    const gone = path.join('/mock/userData/worktrees', path.basename(path.dirname(inFolder('a1'))), 'gone');
+    mockGit.mockImplementation(gitListing([inFolder('a1'), gone]));
 
     expect(await manager.cleanupOrphans('/repo')).toBe(1);
     expect(Object.keys(savedManifest)).toEqual(['a1']);
     expect(ranGit('worktree', 'unlock', inFolder('a1'))).toBe(false);
-    expect(ranGit('worktree', 'prune')).toBe(true);
+    expect(ranGit(...forget(gone))).toBe(true);
+    expect(mockGit).not.toHaveBeenCalledWith(expect.arrayContaining(['remove', inFolder('a1')]), '/repo');
   });
 
-  it('drops one deleted while its folder is there, unlocking it so prune clears git\'s record', async () => {
+  it("drops one deleted while its folder is there, and git's record of it", async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({ a1: { repoPath: '/repo', branch: 'feat', createdAt: 1, path: inFolder('a1') } }));
     mockFs.access.mockRejectedValue(errno('ENOENT'));
     mockFs.readdir.mockResolvedValue([]);
+    mockFsUtils.pathExists.mockImplementation(async (p: string) => p !== inFolder('a1'));
+    mockGit.mockImplementation(gitListing([inFolder('a1')]));
 
     expect(await manager.cleanupOrphans('/repo')).toBe(1);
     expect(savedManifest).toEqual({});
-    const ran = mockGit.mock.calls.map((c) => c[0].join(' '));
-    expect(ran.indexOf(`worktree unlock ${inFolder('a1')}`)).toBeLessThan(ran.indexOf('worktree prune'));
+    expect(ranGit(...forget(inFolder('a1')))).toBe(true);
   });
 
   it("leaves a pending removal pending while its folder isn't there", async () => {
@@ -1953,15 +1997,16 @@ describe("Settings > Git's worktree folder", () => {
     expect(mockFs.writeFile).not.toHaveBeenCalled();
   });
 
-  it('finishes a pending removal there once the folder is back, unlocking before the prune', async () => {
+  it('finishes a pending removal there once the folder is back, and has git forget it', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({
       a1: { repoPath: '/repo', branch: 'feat', createdAt: 1, path: inFolder('a1'), pendingRemoval: true },
     }));
-    mockFsUtils.removeDirectory.mockResolvedValue(undefined);
+    mockFsUtils.removeDirectory.mockImplementation(async () => { mockFsUtils.pathExists.mockResolvedValue(false); });
+    mockGit.mockImplementation(gitListing([inFolder('a1')]));
 
     expect(await manager.processPendingRemovals()).toBe(1);
     expect(mockFsUtils.removeDirectory).toHaveBeenCalledWith(inFolder('a1'));
-    expect(mockGit.mock.calls.map((c) => c[0].join(' '))).toEqual([`worktree unlock ${inFolder('a1')}`, 'worktree prune']);
+    expect(mockGit.mock.calls.map((c) => c[0].join(' '))).toEqual([`worktree unlock ${inFolder('a1')}`, 'worktree list --porcelain', forget(inFolder('a1')).join(' ')]);
     expect(savedManifest).toEqual({});
   });
 

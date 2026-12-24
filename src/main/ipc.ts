@@ -384,6 +384,10 @@ export function registerHandlers() {
     }
   }
 
+  /** What a thread is told when a linked project's post-checkout hook failed. */
+  const linkHookFailed = (project: string, output: string) =>
+    `${project}'s post-checkout hook failed, so its worktree may not be fully set up:\n${output}`;
+
   /**
    * The other projects a new thread asks to work in
    * (CreateSessionOpts.linkedRepos), checked as its own branch is: each an
@@ -452,7 +456,7 @@ export function registerHandlers() {
       // Direct mode: run in-place on the repo's current checkout, no worktree created.
       const branch = noGit
         ? ''
-        : opts.branchName || (await git(['rev-parse', '--abbrev-ref', 'HEAD'], opts.repoPath)).trim();
+        : opts.branchName || (await git(['rev-parse', '--symbolic-full-name', 'HEAD'], opts.repoPath)).trim().replace(/^refs\/heads\//, '');
       logger.info(`Creating direct session: branch=${branch || '(no git)'}, repo=${opts.repoPath}`);
 
       deleted.throwIfAborted();
@@ -578,6 +582,9 @@ export function registerHandlers() {
         });
         perfSteps.step(id, 'worktree');
         signal.throwIfAborted();
+        if (worktree.hookError) {
+          emitPrelaunch({ type: 'error', message: `The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\n${worktree.hookError}` });
+        }
 
         // Submodules: git worktree add leaves them as empty folders
         // (worktree-submodules.ts). Before the files are copied, as a copied
@@ -661,8 +668,9 @@ export function registerHandlers() {
           const project = path.basename(plan.repoPath);
           emitPrelaunch({ type: 'status', message: `Making a worktree of ${project}…` });
           try {
-            const link = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
+            const { hookError, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
             perfSteps.step(id, `link ${project}`);
+            if (hookError) emitPrelaunch({ type: 'error', message: linkHookFailed(project, hookError) });
             const submoduleError = await linkSubmodules(link.path, project, signal,
               () => emitPrelaunch({ type: 'status', message: `Setting up ${project}'s submodules…` }));
             if (submoduleError) emitPrelaunch({ type: 'error', message: submoduleError });
@@ -870,11 +878,12 @@ export function registerHandlers() {
     let branch = worktree.branch;
     let plan: Awaited<ReturnType<typeof planLinks>>[number] | undefined;
     let link: LinkedCheckout | undefined;
+    let hookError: string | undefined;
     for (let attempt = 0; !link; attempt++) {
       [plan] = await planLinks(worktree.repoPath, [repoPath], branch);
       if (!plan) throw new Error("A thread can't link its own project.");
       try {
-        link = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
+        ({ hookError, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting }));
       } catch (e) {
         if (!(e instanceof ThreadBranchMovedError) || attempt > 0) throw e;
         branch = e.branch;
@@ -882,7 +891,8 @@ export function registerHandlers() {
     }
     if (!plan) throw new Error("A thread can't link its own project.");
     const project = path.basename(plan.repoPath);
-    let warning = (await linkSubmodules(link.path, project, new AbortController().signal)) ?? undefined;
+    const submoduleError = await linkSubmodules(link.path, project, new AbortController().signal);
+    let warning = [hookError && linkHookFailed(project, hookError), submoduleError].filter(Boolean).join('\n\n') || undefined;
     try {
       const config = await worktreeManager.getRepoConfig(plan.repoPath);
       if (config.copyFiles.length > 0) await worktreeManager.copyProjectFiles(plan.repoPath, link.path, config.copyFiles);

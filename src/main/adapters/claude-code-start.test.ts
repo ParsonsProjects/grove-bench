@@ -275,6 +275,27 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     expect((await first).value).toMatchObject({ type: 'user' });
   });
 
+  it('drops a message stopped before the agent was given it, and sends the next', async () => {
+    let applied!: () => void;
+    const fake = fakeQuery();
+    fake.q.applyFlagSettings.mockImplementationOnce(() => new Promise<void>((resolve) => { applied = resolve; }));
+    query.mockImplementationOnce(() => fake.q);
+    const handle = await describedAdapter().start(config({ model: 'claude-opus-4-8' }));
+    const { prompt } = query.mock.calls.at(-1)![0];
+
+    handle.sendMessage({ text: 'oops' });
+    expect(await handle.interrupt!()).toBe('unsent');
+    expect(fake.q.interrupt).not.toHaveBeenCalled();
+
+    handle.sendMessage({ text: 'what I meant' });
+    applied();
+    const first = await prompt[Symbol.asyncIterator]().next();
+    expect(JSON.stringify(first.value)).toContain('what I meant');
+    // From here a Stop goes to the agent.
+    expect(await handle.interrupt!()).toBeUndefined();
+    expect(fake.q.interrupt).toHaveBeenCalledOnce();
+  });
+
   it("lets the first message go when Default effort can't be applied", async () => {
     const fake = fakeQuery();
     fake.q.applyFlagSettings.mockRejectedValueOnce(new Error('not in streaming mode'));

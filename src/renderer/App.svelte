@@ -227,6 +227,9 @@
     }
   }
 
+  /** How far the other toasts move up while an error shows (ErrorToast). */
+  let errorToastHeight = $state(0);
+
   // Detect a completed turn: running, then idle for a moment, so a turn that
   // carries on straight after a result doesn't flag the conversation unread
   // (its sidebar character would wave mid-turn). The flag lives in the store
@@ -810,10 +813,11 @@
   {/await}
 {/if}
 
-<ErrorToast />
+<ErrorToast bind:height={errorToastHeight} />
 <!-- Toasts share one stack above the status bar, so two at once sit one
-     above the other instead of on top of each other. -->
-<div class="fixed bottom-16 right-4 z-50 flex max-w-md flex-col items-end gap-2 pointer-events-none *:pointer-events-auto">
+     above the other instead of on top of each other. An error is apart, as it
+     sits above dialogs too: the stack makes room for it. -->
+<div style:margin-bottom={store.error ? `${errorToastHeight + 8}px` : null} class="fixed bottom-24 right-4 z-50 flex max-w-md flex-col items-end gap-2 pointer-events-none *:pointer-events-auto">
   <PlanUsageToast />
   <MemoryToast />
   <CleanupToast />

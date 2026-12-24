@@ -277,6 +277,22 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it("fails the interrupt of a turn that won't stop, so its agent is ended", async () => {
+    const handle = await new AcpAdapter(def()).start(config());
+    await until(handle, 'system_init');
+    handle.sendMessage({ text: 'stuck' });
+    await until(handle, 'assistant_tool_use');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stopped = expect(handle.interrupt!()).rejects.toThrow('Stopping the turn timed out after 10s');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await stopped;
+    } finally {
+      vi.useRealTimers();
+      handle.close();
+    }
+  });
+
   it('charges the first turn after a resume only for its own rise in the running cost', async () => {
     // 'null-answer': the agent answers the load with nothing.
     for (const resumeSessionId of ['old-session', 'null-answer']) {
@@ -584,6 +600,20 @@ describe('AcpAdapter', () => {
     const second = await until(handle, 'result');
     expect(first.at(-1)).toMatchObject({ isError: false });
     expect(second.at(-1)).toMatchObject({ isError: false });
+    handle.close();
+  });
+
+  it('drops a message stopped before the agent connected, and runs the next', async () => {
+    const adapter = new AcpAdapter(def());
+    const handle = await adapter.start(config());
+    handle.sendMessage({ text: 'ask' });
+    expect(await handle.interrupt!()).toBe('unsent');
+    handle.sendMessage({ text: 'echo' });
+    const events = await until(handle, 'result');
+    // One turn, the second message's: 'ask' would have asked a permission.
+    expect(events.filter((e) => e.type === 'result')).toHaveLength(1);
+    expect(events.some((e) => e.type === 'assistant_text' && e.text.includes('echo'))).toBe(true);
+    expect(events.at(-1)).toMatchObject({ isError: false, numTurns: 1 });
     handle.close();
   });
 

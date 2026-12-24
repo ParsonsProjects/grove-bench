@@ -40,6 +40,16 @@ describe('Toast', () => {
 });
 
 describe('ErrorToast', () => {
+  it('tells the toasts above it how tall it is', async () => {
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(50);
+    const props = $state({ height: 0 });
+    render(ErrorToast, { get height() { return props.height; }, set height(v) { props.height = v; } });
+    store.setError('Something broke');
+    await screen.findByRole('alert');
+    await vi.waitFor(() => expect(props.height).toBe(50));
+    height.mockRestore();
+  });
+
   it('shows the app error as an alert, and clears it', async () => {
     render(ErrorToast);
     store.setError('Something broke');

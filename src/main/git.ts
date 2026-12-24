@@ -113,6 +113,17 @@ export async function isGitRepo(path: string): Promise<boolean> {
   }
 }
 
+/** The ref a local branch's name is short for. Commands that take any commit
+ *  read a plain name as a tag's before a branch's, or refuse it as ambiguous
+ *  when both exist, so a branch is given to them in full. */
+export const localRef = (branch: string) => `refs/heads/${branch}`;
+
+/** `name` in full when it is a local branch, else as it is (a commit id, or
+ *  a name git can look up itself). */
+export async function branchRef(cwd: string, name: string): Promise<string> {
+  return (await localBranchExists(cwd, name)) ? localRef(name) : name;
+}
+
 export async function branchExists(cwd: string, branch: string): Promise<boolean> {
   try {
     await runProcess('git', ['rev-parse', '--verify', branch], { cwd });
@@ -170,20 +181,22 @@ export async function listBranches(cwd: string, opts: { fetch?: boolean } = {}):
     remotes = remotesOut.split('\n').map(r => r.trim()).filter(Boolean);
   } catch { /* no remotes */ }
 
-  const output = await git(['branch', '-a', '--format=%(refname:short)'], cwd);
+  // In full: the short form of a branch a tag shares its name with is
+  // "heads/<name>".
+  const output = await git(['branch', '-a', '--format=%(refname)'], cwd);
   const seen = new Set<string>();
   const result: string[] = [];
   for (const raw of output.split('\n')) {
-    let name = raw.trim();
-    if (!name) continue;
+    // A detached checkout is listed too, as "(HEAD detached at ...)".
+    const [, kind, full] = /^refs\/(heads|remotes)\/(.+)$/.exec(raw.trim()) ?? [];
+    if (!full) continue;
     // Skip HEAD pointers like "origin/HEAD"
-    if (name.endsWith('/HEAD')) continue;
-    // Strip remote prefix (e.g. "origin/feature/foo" → "feature/foo")
-    for (const remote of remotes) {
-      if (name.startsWith(`${remote}/`)) {
-        name = name.slice(remote.length + 1);
-        break;
-      }
+    if (full.endsWith('/HEAD')) continue;
+    let name = full;
+    if (kind === 'remotes') {
+      // Strip remote prefix (e.g. "origin/feature/foo" → "feature/foo")
+      const remote = remotes.find((r) => full.startsWith(`${r}/`));
+      if (remote) name = full.slice(remote.length + 1);
     }
     if (!seen.has(name)) {
       seen.add(name);
@@ -263,9 +276,13 @@ export async function isWorkingTreeClean(cwd: string, opts: { ignoreUntracked?: 
 
 const DIRTY_TREE_ERROR = 'The working tree has uncommitted changes. Commit or stash them first.';
 
-/** Shared guard for history-rewriting operations. */
-async function requireCleanTree(cwd: string): Promise<GitOpResult | null> {
+/** Shared guard for history-rewriting operations. One already under way is
+ *  refused too: between a rebase's steps the tree is clean, and the abort
+ *  that unwinds a failed operation (failedOp) would unwind that one. */
+async function requireReadyTree(cwd: string): Promise<GitOpResult | null> {
   try {
+    const op = await gitOperation(cwd);
+    if (op) return { success: false, error: `A ${op.kind} is already in progress. Finish or abort it in the Changes tab first.` };
     if (!(await isWorkingTreeClean(cwd))) return { success: false, error: DIRTY_TREE_ERROR };
   } catch (e) {
     const err = e as GitError | null;
@@ -290,10 +307,10 @@ async function failedOp(cwd: string, opErr: unknown, abortArgs: string[]): Promi
 
 /** Rebase the current branch onto `onto`. Conflicts abort the rebase. */
 export async function rebaseOnto(cwd: string, onto: string): Promise<GitOpResult> {
-  const dirty = await requireCleanTree(cwd);
-  if (dirty) return dirty;
+  const notReady = await requireReadyTree(cwd);
+  if (notReady) return notReady;
   try {
-    await git(['rebase', onto], cwd);
+    await git(['rebase', await branchRef(cwd, onto)], cwd);
     return { success: true };
   } catch (e) {
     return failedOp(cwd, e, ['rebase', '--abort']);
@@ -303,8 +320,8 @@ export async function rebaseOnto(cwd: string, onto: string): Promise<GitOpResult
 /** Apply one commit from anywhere in the repo onto the current branch. */
 export async function cherryPick(cwd: string, sha: string): Promise<GitOpResult> {
   if (!/^[0-9a-f]{4,40}$/i.test(sha)) return { success: false, error: `Not a commit id: ${sha}` };
-  const dirty = await requireCleanTree(cwd);
-  if (dirty) return dirty;
+  const notReady = await requireReadyTree(cwd);
+  if (notReady) return notReady;
   try {
     await git(['cherry-pick', sha], cwd);
     return { success: true };
@@ -320,8 +337,8 @@ export async function cherryPick(cwd: string, sha: string): Promise<GitOpResult>
  */
 export async function squashSince(cwd: string, base: string, message: string): Promise<GitOpResult> {
   if (!message.trim()) return { success: false, error: 'A commit message is required.' };
-  const dirty = await requireCleanTree(cwd);
-  if (dirty) return dirty;
+  const notReady = await requireReadyTree(cwd);
+  if (notReady) return notReady;
   const resolved = await resolveMergeBase(cwd, base);
   if (!resolved) return { success: false, error: `Cannot find a merge base with ${base}.` };
   const { mergeBase } = resolved;
@@ -347,9 +364,10 @@ export async function squashSince(cwd: string, base: string, message: string): P
 /** Commits reachable from `ref` but not from `base`, newest first, with ids
  *  (for cherry-pick pickers). Falls back to origin/<base> like branchCommits. */
 export async function logCommits(cwd: string, ref: string, base: string): Promise<CommitEntry[]> {
-  for (const baseRef of [base, `origin/${base}`]) {
+  const [from, to] = await Promise.all([branchRef(cwd, base), branchRef(cwd, ref)]);
+  for (const baseRef of [from, `origin/${base}`]) {
     try {
-      const raw = await git(['log', '--format=%H%x1f%h%x1f%s%x1e', `${baseRef}..${ref}`], cwd);
+      const raw = await git(['log', '--format=%H%x1f%h%x1f%s%x1e', `${baseRef}..${to}`], cwd);
       return parseLogCommits(raw);
     } catch { /* base ref missing — try the remote-tracking name */ }
   }
@@ -492,12 +510,14 @@ export async function fileDiffAgainst(cwd: string, relPath: string, ref: string)
  * origin (a new worktree starts from origin when the local branch can't be
  * fast-forwarded) would otherwise count the upstream commits the branch
  * started from as its own: in the branch diff, and in what a squash folds in.
- * When they have diverged, the local branch wins.
+ * When they have diverged, the local branch wins. A base that is neither (a
+ * tag, a commit) is looked up as it is.
  */
 export async function resolveMergeBase(cwd: string, base: string, opts?: Pick<GitOptions, 'timeout'>): Promise<{ ref: string; mergeBase: string } | null> {
   if (!isRefArg(base)) return null;
   let best: { ref: string; mergeBase: string } | null = null;
-  for (const ref of [base, `origin/${base}`]) {
+  for (const ref of [localRef(base), `origin/${base}`, base]) {
+    if (ref === base && best) break;
     let mergeBase: string;
     try {
       mergeBase = (await git(['merge-base', ref, 'HEAD'], cwd, opts)).trim();
@@ -708,7 +728,7 @@ export async function commit(cwd: string, message: string): Promise<void> {
 /** Push the branch to origin, setting upstream (idempotent when already set). */
 export async function push(cwd: string, branch: string): Promise<void> {
   try {
-    await git(['push', '--set-upstream', 'origin', branch], cwd);
+    await git(['push', '--set-upstream', 'origin', localRef(branch)], cwd);
   } catch (e) {
     const err = e as GitError | null;
     throw new Error(err?.stderr?.trim() || err?.message || 'git push failed', { cause: e });
@@ -859,8 +879,9 @@ export async function abortGitOperation(cwd: string, kind: GitOperation['kind'])
 /** The branch HEAD points at, or null when detached. */
 export async function currentBranch(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string | null> {
   try {
-    const name = (await git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd, opts)).trim();
-    return name && name !== 'HEAD' ? name : null;
+    // In full, as --abbrev-ref gives "heads/<name>" when a tag has the name.
+    const ref = (await git(['rev-parse', '--symbolic-full-name', 'HEAD'], cwd, opts)).trim();
+    return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null;
   } catch (e) {
     if (isSkipped(e)) throw e;
     return null;

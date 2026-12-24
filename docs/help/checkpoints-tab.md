@@ -25,7 +25,7 @@ When you select a checkpoint, the right panel shows a diff with two modes:
 
 When you're ready to rewind, you have two choices. Each asks first, says what it will discard, and switches the diff to **Since here** when files would change:
 
-- **Rewind all** — Restores both the files and the thread to the checkpoint state. Every change made since is replaced, your own edits included, and files created since are deleted; a copy of them is kept (see below). Ignored files are left alone.
+- **Rewind all** — Restores both the files and the thread to the checkpoint state. Every change made since is replaced, your own edits included, and files created since are deleted; a copy of them is kept (see below). Ignored files are left alone, except one that was not yet ignored at the checkpoint: it goes back to what it was, and the copy keeps the newer content.
 - **Thread only** — Resets only the thread to the checkpoint. Files on disk are left as-is.
 
 Either way, this turn and the ones after it leave the thread, and the checkpoints after this one are deleted. That part can't be undone.

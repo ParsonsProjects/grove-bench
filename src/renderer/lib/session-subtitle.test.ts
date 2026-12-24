@@ -23,6 +23,13 @@ describe('sessionSubtitle', () => {
     expect(sessionSubtitle({ ...base, isRunning: false, pendingTool: 'question' })?.text).toBe('Waiting for your answer');
   });
 
+  it('says a turn failed, unless the thread is at work again', () => {
+    const base = { activity: IDLE, pendingTool: null, lastText: 'Running the suite.', firstPrompt: null, failed: true };
+    expect(sessionSubtitle({ ...base, isRunning: false })).toEqual({ text: 'Ended with an error', tone: 'failed' });
+    expect(sessionSubtitle({ ...base, isRunning: true })?.tone).toBe('working');
+    expect(sessionSubtitle({ ...base, isRunning: false, backgroundAgents: ['Review'] })?.tone).toBe('working');
+  });
+
   it('phrases a pending question as waiting for an answer', () => {
     const s = sessionSubtitle({ isRunning: true, activity: IDLE, pendingTool: 'question', lastText: null, firstPrompt: null });
     expect(s).toEqual({ text: 'Waiting for your answer', tone: 'waiting' });

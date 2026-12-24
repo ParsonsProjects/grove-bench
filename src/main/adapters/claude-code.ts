@@ -2419,6 +2419,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const clearEffort = !effort && claudeModelCaps(config.model, learned).effortLevels.length > 0;
     let openInput = () => {};
     const inputOpen = new Promise<void>((resolve) => { openInput = resolve; });
+    // Prompts taken before then: out of the stream, so a Stop can drop them.
+    let held: SDKUserMessage[] | null = [];
+    const releaseHeld = () => {
+      const messages = held ?? [];
+      held = null;
+      try {
+        for (const message of messages) inputController?.enqueue(message);
+      } catch (e) {
+        logger.warn('[ClaudeCodeAdapter] the query ended before it took its prompt:', e);
+      }
+    };
+    void inputOpen.then(releaseHeld);
     const fastMode = config.controls?.[CONTROL_IDS.speed] === 'fast' && supportsFastMode(config.model, learned);
     // Skills turned off in Grove are off for the model and for /, by name.
     // A deny list rather than the `skills` allowlist, so every other skill
@@ -2627,18 +2639,21 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           return;
         }
 
-        inputController.enqueue({
+        const input = {
           type: 'user',
           session_id: sessionId ?? '',
           message: { role: 'user', content: userMessageContent(message) },
           parent_tool_use_id: null,
-        } as SDKUserMessage);
+        } as SDKUserMessage;
+        if (held) held.push(input);
+        else inputController.enqueue(input);
       },
 
       steer(message: UserMessage, uuid: string) {
         // Thrown, so the session manager queues it for the next turn rather
         // than waiting on a read that can't come.
         if (!inputController) throw new Error("the agent's input is closed");
+        releaseHeld(); // it follows the prompt it steers
         // 'next': read once the tool calls in flight finish. 'now' would
         // cancel them and report them refused (claude-steers.ts). Tracked
         // only once it is in the stream.
@@ -2658,6 +2673,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       },
 
       async interrupt() {
+        // Not given to the agent yet, which has nothing else to stop: it is
+        // only starting.
+        if (held?.length) {
+          held = [];
+          return 'unsent';
+        }
         // Cancels the in-flight turn via a control request but leaves the
         // process running, so a follow-up message resumes instantly.
         await q.interrupt();
@@ -2670,6 +2691,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       },
 
       close() {
+        held = null;
         try { inputController?.close(); } catch { /* may already be closed */ }
         try { q.close(); } catch { /* may already be closed */ }
       },
@@ -2691,6 +2713,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
       closeInput() {
         if (!inputController) return;
+        releaseHeld();
         try {
           inputController.close();
           inputController = null;

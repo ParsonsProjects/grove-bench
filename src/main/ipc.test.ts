@@ -340,6 +340,21 @@ describe('SESSION_LINK_PROJECT and SESSION_UNLINK_PROJECT', () => {
     expect(m.sessionManager.setLinked).toHaveBeenCalled();
   });
 
+  it("says a linked project's post-checkout hook failed, along with its other problems", async () => {
+    const linkDir = fs.mkdtempSync(path.join(tmp, 'linked-hook-'));
+    fs.writeFileSync(path.join(linkDir, '.gitmodules'), '[submodule "lib"]\n');
+    m.worktreeManager.createLink.mockResolvedValue({ repoPath: '/b', path: linkDir, branch: 'feat', hookError: 'git-lfs was not found' });
+    m.settings.getSettings.mockReturnValue({ autoInstallDeps: false, submoduleSetup: 'all' });
+    vi.mocked(readSubmoduleConfig).mockResolvedValue({ active: [], sshCommand: false });
+    vi.mocked(initSubmodules).mockRejectedValueOnce(new Error('could not read Username'));
+
+    const result = await invoke(IPC.SESSION_LINK_PROJECT, 's1', '/b');
+
+    expect(result.link).toEqual({ repoPath: '/b', path: linkDir, branch: 'feat' });
+    expect(result.warning).toContain("b's post-checkout hook failed, so its worktree may not be fully set up:\ngit-lfs was not found\n\nNot all of b's submodules");
+    expect(m.sessionManager.setLinked).toHaveBeenCalled();
+  });
+
   it('refuses mid-turn, for a thread not open, in the project folder, or for its own project', async () => {
     m.sessionManager.isMidTurn.mockReturnValueOnce(true);
     await expect(invoke(IPC.SESSION_LINK_PROJECT, 's1', '/b')).rejects.toThrow('once the agent finishes this turn');
@@ -759,6 +774,21 @@ describe('SESSION_CREATE', () => {
     expect(tabEvents(id)).toContainEqual({
       type: 'error',
       message: "Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\nfatal: repository 'https://example.com/lib.git/' not found\n\nOnce that's sorted, run this in the Terminal tab:\ngit -c submodule.active=. submodule update --progress --recursive",
+    });
+    expect(m.sessionManager.createSession).toHaveBeenCalled();
+  });
+
+  it('reports a failed post-checkout hook and still starts the agent', async () => {
+    m.worktreeManager.create.mockImplementation(async (c: { id: string; branchName: string }) => ({
+      id: c.id, path: tmp, branch: c.branchName, repoPath: '/repo', createdAt: 0, hookError: 'git-lfs was not found',
+    }));
+
+    const { id } = await create();
+    await lastSetup().promise;
+
+    expect(tabEvents(id)).toContainEqual({
+      type: 'error',
+      message: "The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\ngit-lfs was not found",
     });
     expect(m.sessionManager.createSession).toHaveBeenCalled();
   });
@@ -1996,9 +2026,16 @@ describe('pull requests', () => {
   it('turns GitHub being unreachable into one short error, logged once per cooldown', async () => {
     const offline = Object.assign(new Error('gh pr list failed'), { stderr: 'error connecting to api.github.com' });
     vi.mocked(gh.prsForBranches).mockRejectedValue(offline);
-
-    await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow(gh.GH_OFFLINE_MESSAGE);
-    await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow(gh.GH_OFFLINE_MESSAGE);
+    // The handlers are registered once for the file, so another test's offline
+    // error may have started the cooldown: begin after it has passed.
+    const now = Date.now() + gh.GH_OFFLINE_COOLDOWN_MS;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow(gh.GH_OFFLINE_MESSAGE);
+      await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow(gh.GH_OFFLINE_MESSAGE);
+    } finally {
+      clock.mockRestore();
+    }
     expect(m.logger.warn.mock.calls.filter(([msg]) => String(msg).includes('unreachable'))).toHaveLength(1);
   });
 

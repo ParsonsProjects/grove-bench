@@ -50,7 +50,7 @@ describe('FollowUpsDrawer', () => {
     const titles = screen.getAllByRole('article').map((a) => a.getAttribute('aria-label'));
     expect(titles).toEqual(['Fix token check', 'Add tests', 'Tidy names']);
 
-    const trigger = screen.getByRole('button', { name: /Priority of Add tests: Normal/ });
+    const trigger = screen.getByRole('combobox', { name: /Priority of Add tests: Normal/ });
     // jsdom has no pointer capture, so pick from the keyboard.
     trigger.focus();
     await fireEvent.keyDown(trigger, { key: 'Enter' });

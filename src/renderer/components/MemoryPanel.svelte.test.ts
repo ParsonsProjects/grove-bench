@@ -32,6 +32,14 @@ afterEach(() => {
 });
 
 describe('MemoryPanel', () => {
+  it("names its project and folder pickers, whose role doesn't take a name from their text", async () => {
+    render(MemoryPanel, { open: true, onclose: vi.fn() });
+    expect(await screen.findByRole('combobox', { name: 'Project' })).toHaveTextContent('repo-a');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'New memory file' }));
+    expect(await screen.findByRole('combobox', { name: 'Folder' })).toBeInTheDocument();
+  });
+
   describe('Archived folder', () => {
     const NOTE = {
       relativePath: '_pruned-sessions/1775001600000-sessions__fix-ipc.md',
