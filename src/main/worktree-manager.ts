@@ -631,16 +631,26 @@ export class WorktreeManager {
    * remote commit is returned instead, so the agent still gets the latest
    * changes. Offline, missing remote, or a diverged local branch fall back to
    * the local ref — this never blocks session creation.
+   *
+   * With no local branch, the remote's commit is returned, by its SHA: given
+   * a name that only a remote has, `git worktree add -b <new>` ignores -b,
+   * and makes and checks out a local branch of that name instead.
    */
   private async pullBaseBranch(repoPath: string, base: string): Promise<string> {
     if (!(await branchHasRemote(repoPath, base))) return base;
 
     const remote = `origin/${base}`;
+    const hasLocal = await localBranchExists(repoPath, base);
     try {
       await git(['fetch', 'origin', base], repoPath, { timeout: FETCH_TIMEOUT_MS });
     } catch (e) {
-      logger.warn(`Could not fetch ${remote}; starting from local ${base}`, e);
-      return base;
+      logger.warn(`Could not fetch ${remote}; starting from ${hasLocal ? `local ${base}` : 'the last commit fetched'}`, e);
+      if (hasLocal) return base;
+    }
+
+    if (!hasLocal) {
+      const ref = await remoteTrackingRef(repoPath, base);
+      return ref ? (await git(['rev-parse', '--verify', `${ref}^{commit}`], repoPath)).trim() : base;
     }
 
     // Local already has everything upstream has (equal or ahead) — nothing to do

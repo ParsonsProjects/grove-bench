@@ -97,6 +97,7 @@ TODO.md                # Gap analysis vs competitors
 - `eslint.config.mjs`: ESLint flat config (typescript-eslint with type-aware rules, eslint-plugin-svelte). `eslint-suppressions.json` lists the errors the code had when it was added; only new ones fail. `scripts/check-lint-suppressions.mjs` fails CI if the list grows or names a file that is gone
 - `knip.jsonc`: knip config: entry points from the Vite configs and HTML pages that knip doesn't find itself, and what it skips (`landing/`, except the file that imports the app's art from `src/`, and the UI kit's exports)
 - `.npmrc`: npm settings. `min-release-age=7` only installs versions published 7+ days ago; `strict-allow-scripts` fails the install when a dependency's install script isn't approved or denied in `allowScripts` (package.json); `allow-git`, `allow-remote`, `allow-file` and `allow-directory` set to `none` only allow registry packages; `engine-strict` makes the `engines.npm` range (>=11.19.0, so every one of those settings works) a hard error. `landing/.npmrc` and `scripts/acp-spike/.npmrc` repeat them, and each package.json has its own `allowScripts`. `scripts/check-release-age.mjs` checks lockfile changes in the Dependency age workflow
+- `overrides` (package.json): `tar` 8 has the fix for a high advisory, but `app-builder-lib` asks for `^7`. `node-gyp` 13 goes with it, as 12 calls `tar` in a way 8 rejects, and sets the `engines.node` range. Drop both once electron-builder asks for them itself
 
 ## Commands
 
