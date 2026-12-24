@@ -159,7 +159,7 @@ interface ManifestLink extends LinkedCheckout {
   createdBranch?: boolean;
   /** Removing the thread couldn't delete this worktree yet (a file held
    *  open): the sweep retries, as git keeps its branch checked out until the
-   *  worktree is pruned. */
+   *  worktree is forgotten. */
   pendingRemoval?: boolean;
   /** Whether that retry also deletes the branch. */
   pendingBranchDelete?: boolean;
@@ -203,6 +203,23 @@ function parseWorktreeList(output: string): Map<string, string> {
   return listed;
 }
 
+/** The path git gives the worktree of a parseWorktreeList block. */
+function listedPath(block: string): string {
+  const line = block.split('\n').find((l) => l.startsWith('worktree ')) ?? '';
+  return line.slice('worktree '.length);
+}
+
+/** The real path of `p`, or of where it was when it is gone. */
+async function realPathOf(p: string): Promise<string> {
+  try {
+    return await fs.realpath(p);
+  } catch (e) {
+    const parent = path.dirname(p);
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    return parent === p ? p : path.join(await realPathOf(parent), path.basename(p));
+  }
+}
+
 /**
  * What `listed` has for the worktree at `wtPath`: undefined when git doesn't
  * list it. Git records a worktree under its real path, and Grove by the way
@@ -213,17 +230,11 @@ function parseWorktreeList(output: string): Map<string, string> {
 async function findListed(listed: ReadonlyMap<string, string>, wtPath: string): Promise<string | undefined> {
   const block = listed.get(pathKey(wtPath));
   if (block !== undefined) return block;
-  let real: string;
-  try {
-    real = pathKey(await fs.realpath(wtPath));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw e;
-  }
+  const real = pathKey(await realPathOf(wtPath));
   if (listed.has(real)) return listed.get(real);
   // The path git recorded can lead elsewhere since, too.
   for (const [recorded, other] of listed) {
-    const now = await fs.realpath(recorded).catch(() => null);
+    const now = await realPathOf(recorded).catch(() => null);
     if (now !== null && pathKey(now) === real) return other;
   }
   return undefined;
@@ -418,12 +429,39 @@ export class WorktreeManager {
   }
 
   /** Unlock a worktree made outside the data folder (create locks those), so
-   *  git can remove it and prune its record. */
+   *  git can remove it and forget it. */
   private async unlockWorktree(repoPath: string, wtPath: string): Promise<void> {
     if (isPathInside(this.getWorktreeRoot(), wtPath)) return;
     try {
       await git(['worktree', 'unlock', wtPath], repoPath);
     } catch { /* not locked, or git no longer knows it */ }
+  }
+
+  /**
+   * Make git forget the worktree at `wtPath`, whose folder is gone, which
+   * frees its branch. Not with `git worktree prune`: that forgets every
+   * worktree whose folder isn't there, the user's own on a drive that is
+   * unplugged among them, and those then come back broken. Records in the
+   * data folder with no folder left go too (a crash can leave them, and
+   * their branches count as checked out), but not locked ones.
+   */
+  private async forgetWorktree(repoPath: string, wtPath: string): Promise<void> {
+    const listed = parseWorktreeList(await git(['worktree', 'list', '--porcelain'], repoPath));
+    const own = await findListed(listed, wtPath);
+    if (own !== undefined) {
+      const recorded = listedPath(own);
+      // `remove` would delete it.
+      if (await pathExists(recorded)) throw new Error(`${recorded} is still there`);
+      // Forced twice: even if it is locked.
+      await git(['worktree', 'remove', '--force', '--force', recorded], repoPath);
+    }
+    const dataRoot = await realPathOf(this.getWorktreeRoot());
+    for (const block of listed.values()) {
+      const recorded = listedPath(block);
+      if (block === own || !isPathInside(dataRoot, recorded) || await pathExists(recorded)) continue;
+      await git(['worktree', 'remove', '--force', recorded], repoPath)
+        .catch((e: unknown) => logger.info(`Kept git's record of ${recorded}: ${String(e)}`));
+    }
   }
 
   /** Delete a project's folder of worktrees once none are left in it. What
@@ -513,7 +551,7 @@ export class WorktreeManager {
     const { root, inDataFolder } = await this.newWorktreeRoot(repoPath);
     const wtPath = path.join(root, hash, id);
     // Locked outside the data folder: that folder may be on a drive that
-    // isn't always connected, and a prune (Grove's, or git gc's) would drop
+    // isn't always connected, and a prune (the user's, or git gc's) would drop
     // git's record of a worktree it can't see. remove() unlocks it.
     const lock = inDataFolder ? [] : ['--lock'];
 
@@ -1017,18 +1055,17 @@ export class WorktreeManager {
         // in the background. Only Grove's own layout (<root>/<hash>/<id>).
         const moved = path.basename(wtPath) === id ? await this.moveAside(wtPath) : null;
         if (moved) {
-          // The folder is gone from where git expects it, so prune drops
-          // the worktree and frees its branch. If it fails, the branch is
-          // still checked out there: the sweep prunes and deletes it later.
-          let pruned = true;
+          // Forgetting the worktree frees its branch. If that fails, the
+          // branch is still checked out there: the sweep does both later.
+          let forgotten = true;
           try {
-            await git(['worktree', 'prune'], repoPath);
+            await this.forgetWorktree(repoPath, wtPath);
           } catch (e) {
-            pruned = false;
-            logger.warn(`git worktree prune failed after moving ${id} aside; the sweep will retry: ${e}`);
+            forgotten = false;
+            logger.warn(`Could not make git forget worktree ${id} after moving it aside; the sweep will retry: ${e}`);
           }
           this.worktrees.delete(id);
-          if (deleteBranch && pruned) {
+          if (deleteBranch && forgotten) {
             await this.deleteConversationBranches(repoPath, wtPath, branch, createdBranches);
           }
           // Kept (hidden) until the files are deleted, so a quit before then
@@ -1038,7 +1075,7 @@ export class WorktreeManager {
             if (!entry) return;
             entry.pendingRemoval = true;
             entry.removingPath = moved;
-            if (deleteBranch && !pruned) entry.pendingBranchDelete = true;
+            if (deleteBranch && !forgotten) entry.pendingBranchDelete = true;
             else delete entry.pendingBranchDelete;
           });
           void this.finishRemoval(id, moved, path.dirname(wtPath));
@@ -1055,7 +1092,7 @@ export class WorktreeManager {
               // A PTY shell or agent process may still be releasing its cwd;
               // back off briefly before giving up.
               await removeDirectoryWithRetry(wtPath);
-              await git(['worktree', 'prune'], repoPath);
+              await this.forgetWorktree(repoPath, wtPath);
             } catch (e) {
               dirRemoved = false;
               logger.warn(`Worktree ${id} is still locked; deferring removal to the background sweep: ${e}`);
@@ -1106,11 +1143,11 @@ export class WorktreeManager {
 
   /**
    * Remove thread `id`'s linked worktrees, each as remove() does the
-   * thread's own: moved aside and deleted in the background, pruned from
+   * thread's own: moved aside and deleted in the background, dropped from
    * its project, and its branch deleted when asked (force-deleted only when
    * Grove made it). One that can't be removed yet stays in the entry,
    * marked pendingRemoval, for the sweep: git keeps a worktree's branch
-   * checked out until the worktree is pruned. Returns how many are left.
+   * checked out until the worktree is forgotten. Returns how many are left.
    */
   private async removeLinks(id: string, deleteBranch: boolean): Promise<number> {
     const links = (await this.loadManifest())[id]?.linked ?? [];
@@ -1198,7 +1235,7 @@ export class WorktreeManager {
           }
         }
       }
-      await git(['worktree', 'prune'], link.repoPath);
+      await this.forgetWorktree(link.repoPath, link.path);
       if (deleteBranch) {
         await this.deleteConversationBranches(link.repoPath, link.path, current, link.createdBranch ? [link.branch] : []);
       }
@@ -1291,7 +1328,9 @@ export class WorktreeManager {
             await removeTree(folder);
           }
           if (!entry.direct) await this.unlockWorktree(entry.repoPath, wtPath);
-          try { await git(['worktree', 'prune'], entry.repoPath); } catch { /* repo may be gone */ }
+          if (!entry.direct) {
+            try { await this.forgetWorktree(entry.repoPath, wtPath); } catch { /* repo may be gone */ }
+          }
           if (entry.pendingBranchDelete && !entry.direct) {
             await this.deleteConversationBranches(entry.repoPath, wtPath, entry.branch, entry.createdBranches);
           }
@@ -1840,7 +1879,7 @@ export class WorktreeManager {
       await this.withManifest((manifest) => {
         const entry = manifest[id];
         if (entry?.removingPath !== movedPath) return;
-        // Its branch still waits on a prune that failed, or a linked
+        // Its branch still waits on git forgetting it, or a linked
         // worktree on its removal: the sweep does the rest.
         if (entry.pendingBranchDelete || entry.linked?.length) delete entry.removingPath;
         else delete manifest[id];
@@ -1945,7 +1984,7 @@ export class WorktreeManager {
     await this.withRepoLock(link.repoPath, async () => {
       if (await pathExists(link.path)) await this.moveToTrash(link.path);
       await this.unlockWorktree(link.repoPath, link.path);
-      try { await git(['worktree', 'prune'], link.repoPath); } catch { /* the project may be gone */ }
+      try { await this.forgetWorktree(link.repoPath, link.path); } catch { /* the project may be gone */ }
     });
   }
 
@@ -2033,7 +2072,7 @@ export class WorktreeManager {
     // The folders are checked first and the orphans dropped together after,
     // so no other change to the manifest waits on this I/O.
     const orphans: string[] = [];
-    const hashDirs = new Set<string>();
+    const gone: string[] = [];
     for (const [id, entry] of Object.entries(await this.loadManifest())) {
       if (entry.repoPath !== repoPath) continue;
       if (entry.direct) continue; // Direct sessions have no worktree to clean up
@@ -2049,7 +2088,7 @@ export class WorktreeManager {
         // permissions) says nothing about it: leave the entry for next time.
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') continue;
         // Nor does a worktree folder that isn't there (a drive not
-        // connected yet). Its worktrees are locked, so prune leaves them.
+        // connected yet).
         if (entry.path && !(await pathExists(rootOf(wtPath)))) continue;
         dirExists = false;
       }
@@ -2090,10 +2129,10 @@ export class WorktreeManager {
             continue; // keep the entry; retry next sweep
           }
         }
-        // Deleted while its folder is there: unlocked, so prune clears it.
+        // Deleted while its folder is there: unlocked, so git can forget it.
         if (!dirExists) await this.unlockWorktree(repoPath, wtPath);
         orphans.push(id);
-        hashDirs.add(path.dirname(wtPath));
+        gone.push(wtPath);
       }
     }
 
@@ -2110,12 +2149,13 @@ export class WorktreeManager {
     }, (count) => count > 0);
 
     if (cleaned > 0) {
-      try {
-        await git(['worktree', 'prune'], repoPath);
-      } catch { /* ignore */ }
+      for (const wtPath of gone) {
+        await this.forgetWorktree(repoPath, wtPath)
+          .catch((e: unknown) => logger.warn(`Could not make git forget ${wtPath}: ${String(e)}`));
+      }
 
       // Clean up empty repoHash directories
-      for (const hashDir of hashDirs) await this.removeEmptyHashDir(hashDir);
+      for (const hashDir of new Set(gone.map((p) => path.dirname(p)))) await this.removeEmptyHashDir(hashDir);
     }
 
     return cleaned;
