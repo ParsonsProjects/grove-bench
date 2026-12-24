@@ -195,6 +195,25 @@ describe('WorktreeManager.unlinkProject', () => {
     await expect(manager.unlinkProject(ID, repoB, false)).rejects.toThrow("doesn't work in b");
   });
 
+  it("keeps the project's other worktrees whose folders are away, as the sweep does", async () => {
+    const mine = path.join(tmp, 'usb', 'mine');
+    git(repoB, 'worktree', 'add', '-q', '-b', 'mine', mine);
+    fs.renameSync(path.join(tmp, 'usb'), path.join(tmp, 'unplugged'));
+    const manager = new WorktreeManager();
+    await linkedThread(manager);
+
+    await manager.unlinkProject(ID, repoB, true);
+    expect(worktreesOf(repoB)).not.toContain(ID);
+
+    const again = await manager.createLink(ID, { repoPath: repoB, branchName: 'feat' });
+    fs.rmSync(again.path, { recursive: true, force: true });
+    expect(await manager.cleanupOrphanLinks()).toBe(1);
+    expect(worktreesOf(repoB)).not.toContain(ID);
+
+    fs.renameSync(path.join(tmp, 'unplugged'), path.join(tmp, 'usb'));
+    expect(git(mine, 'symbolic-ref', '--short', 'HEAD')).toBe('mine');
+  });
+
   it('can link the same project again afterwards', async () => {
     const manager = new WorktreeManager();
     await linkedThread(manager);

@@ -131,6 +131,80 @@ describe('an app data folder reached through a junction, with real git', () => {
   });
 });
 
+// `git worktree prune` forgets every worktree whose folder isn't there, and
+// one on a drive that is unplugged looks just like one that was deleted.
+describe("the user's own worktrees whose folders are away, with real git", () => {
+  const mine = () => path.join(tmp, 'usb', 'mine');
+  const listed = () => git(repo, 'worktree', 'list', '--porcelain');
+  const unplug = () => fs.renameSync(path.join(tmp, 'usb'), path.join(tmp, 'unplugged'));
+  const plugIn = () => fs.renameSync(path.join(tmp, 'unplugged'), path.join(tmp, 'usb'));
+
+  beforeEach(() => {
+    git(repo, 'worktree', 'add', '-q', '-b', 'mine', mine());
+    unplug();
+  });
+
+  afterEach(() => {
+    plugIn();
+    // Still a worktree git knows, on its branch.
+    expect(git(mine(), 'symbolic-ref', '--short', 'HEAD')).toBe('mine');
+    expect(git(mine(), 'status', '--porcelain')).toBe('');
+  });
+
+  it('stay when a thread is removed', async () => {
+    const manager = new WorktreeManager();
+    await manager.remove(ID, true);
+    await manager.backgroundRemovalsDone();
+
+    expect(listed()).not.toContain(ID);
+    expect(git(repo, 'branch', '--list', 'feat-a')).toBe('');
+  });
+
+  it('stay when the sweep drops a thread whose folder was deleted', async () => {
+    fs.rmSync(wtPath, { recursive: true });
+
+    expect(await new WorktreeManager().sweepStaleWorktrees()).toBe(1);
+
+    expect(readManifest()).toEqual({});
+    expect(listed()).not.toContain(ID);
+  });
+
+  it('stay when the sweep finishes a removal, whose project folder is gone too', async () => {
+    fs.rmSync(path.dirname(wtPath), { recursive: true });
+    const manifest = readManifest();
+    fs.writeFileSync(manifestPath(), JSON.stringify({ [ID]: { ...manifest[ID], pendingRemoval: true, pendingBranchDelete: true } }));
+
+    expect(await new WorktreeManager().processPendingRemovals()).toBe(1);
+
+    expect(listed()).not.toContain(ID);
+    expect(git(repo, 'branch', '--list', 'feat-a')).toBe('');
+  });
+
+  it("stay when a thread's own worktree is reached through a junction and its folder is gone", async () => {
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync(path.join(tmp, 'userData'), link, 'junction');
+    vi.mocked(app.getPath).mockImplementation((name: string) => (name === 'userData' ? link : path.join(tmp, name)));
+    fs.rmSync(path.dirname(wtPath), { recursive: true });
+
+    expect(await new WorktreeManager().sweepStaleWorktrees()).toBe(1);
+
+    expect(listed()).not.toContain(ID);
+  });
+
+  // As a crash can leave them: no thread to remove, and the branch still
+  // counts as checked out there.
+  it("stay when Grove's other records with no folder are cleared", async () => {
+    const lost = path.join(path.dirname(wtPath), 'deadbeef');
+    git(repo, 'worktree', 'add', '-q', '-b', 'lost', lost);
+    fs.rmSync(lost, { recursive: true });
+
+    await new WorktreeManager().remove(ID, false);
+
+    expect(listed()).not.toContain('deadbeef');
+    git(repo, 'checkout', '-q', 'lost');
+  });
+});
+
 describe('WorktreeManager.remove, with real git', () => {
   it('moves the folder aside, frees the branch, then deletes the files and the entry', async () => {
     const manager = new WorktreeManager();
