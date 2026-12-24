@@ -240,6 +240,49 @@ async function findListed(listed: ReadonlyMap<string, string>, wtPath: string): 
   return undefined;
 }
 
+/** What a failed git command printed, without its progress lines. */
+function gitOutput(e: unknown): string {
+  const err = e as { stderr?: string; message?: string } | null;
+  const lines = (err?.stderr || err?.message || String(e)).split(/\r?\n/);
+  return lines.filter((l) => !/^(Preparing worktree|HEAD is now at|Switched to) /.test(l)).join('\n').trim().slice(0, 500);
+}
+
+/** Whether the checkout at `cwd` is on `branch`. */
+async function isOnBranch(cwd: string, branch: string): Promise<boolean> {
+  return git(['symbolic-ref', '--quiet', 'HEAD'], cwd).then((ref) => ref.trim() === `refs/heads/${branch}`, () => false);
+}
+
+/**
+ * `git worktree add` with `args`, putting a worktree on `branch` at `wtPath`.
+ *
+ * Git runs the project's post-checkout hook last, once the worktree is made,
+ * and exits with the hook's status. So a hook that fails (Git LFS's, say,
+ * with LFS not installed) looks like a failed `worktree add`, but the
+ * worktree is there and complete: what the hook printed is returned, for the
+ * thread to show, or undefined when nothing failed. When git itself fails it
+ * deletes what it made, and this throws.
+ */
+async function addWorktree(repoPath: string, wtPath: string, branch: string, args: string[]): Promise<string | undefined> {
+  // A folder already there makes git refuse, and isn't one it made now.
+  const wasThere = await pathExists(wtPath);
+  try {
+    await git(['worktree', 'add', ...args], repoPath);
+    return undefined;
+  } catch (e) {
+    // No exit code: git was killed, or never ran.
+    if (wasThere || typeof (e as { exitCode?: unknown } | null)?.exitCode !== 'number') throw e;
+    // Its own .git file, so a project folder around it isn't what answers.
+    // Git writes the index last: a checkout cut short doesn't match HEAD.
+    const complete = (await pathExists(path.join(wtPath, '.git')))
+      && (await isOnBranch(wtPath, branch))
+      && (await git(['diff', '--cached', '--quiet'], wtPath).then(() => true, () => false));
+    if (!complete) throw e;
+    const output = gitOutput(e);
+    logger.warn(`The post-checkout hook of ${repoPath} failed for ${wtPath}: ${output}`);
+    return output || 'It printed nothing.';
+  }
+}
+
 /** The folder a worktree is in: `<root>/<hash>/<id>`. */
 function rootOf(wtPath: string): string {
   return path.dirname(path.dirname(wtPath));
@@ -543,7 +586,9 @@ export class WorktreeManager {
     return { root, inDataFolder: root === dataRoot };
   }
 
-  async create(config: WorktreeConfig): Promise<WorktreeInfo> {
+  /** Make a thread's worktree. `hookError` is what the project's
+   *  post-checkout hook printed when it failed (addWorktree). */
+  async create(config: WorktreeConfig): Promise<WorktreeInfo & { hookError?: string }> {
     const { repoPath, branchName, baseBranch, useExisting } = config;
 
     const id = config.id ?? crypto.randomUUID().slice(0, 8);
@@ -563,23 +608,25 @@ export class WorktreeManager {
       // Create worktree: existing branch or new branch. A new branch whose
       // name is taken fails here: git refuses, and nothing is deleted to make
       // room (the name may belong to another conversation's worktree).
+      let hookError: string | undefined;
       if (useExisting) {
-        await git(['worktree', 'add', ...lock, wtPath, branchName], repoPath);
+        hookError = await addWorktree(repoPath, wtPath, branchName, [...lock, wtPath, branchName]);
       } else {
         // Pull the latest base branch so the new agent starts from what's on origin
         const startPoint = baseBranch ? await this.pullBaseBranch(repoPath, baseBranch) : undefined;
-        await git(['worktree', 'add', ...lock, '-b', branchName, wtPath, ...(startPoint ? [startPoint] : [])], repoPath);
+        hookError = await addWorktree(repoPath, wtPath, branchName, [...lock, '-b', branchName, wtPath, ...(startPoint ? [startPoint] : [])]);
       }
 
       // Generate agent-specific settings (e.g. .claude/settings.local.json)
       await this.generateAdapterSettings(wtPath, repoPath, config.adapterType);
 
-      const info: WorktreeInfo = {
+      const info: WorktreeInfo & { hookError?: string } = {
         id,
         path: wtPath,
         branch: branchName,
         repoPath,
         createdAt: Date.now(),
+        ...(hookError === undefined ? {} : { hookError }),
       };
 
       this.setWorktree(info);
@@ -611,13 +658,13 @@ export class WorktreeManager {
    * folder named after a thread it knows. `useExisting` checks out
    * `branchName`, which must exist and not be checked out elsewhere;
    * otherwise a new branch is made from `baseBranch`, brought up to date
-   * first.
+   * first. `hookError` is as create()'s.
    */
-  async createLink(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout> {
+  async createLink(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout & { hookError?: string }> {
     return this.withThreadLock(id, () => this.createLinkLocked(id, config));
   }
 
-  private async createLinkLocked(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout> {
+  private async createLinkLocked(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout & { hookError?: string }> {
     const { repoPath, branchName, baseBranch, useExisting } = config;
     const info = this.worktrees.get(id);
     if (!info) throw new Error(`Thread ${id} not found`);
@@ -634,11 +681,12 @@ export class WorktreeManager {
     // while its drive is away.
     const lock = inDataFolder ? [] : ['--lock'];
     await fs.mkdir(path.dirname(wtPath), { recursive: true });
+    let hookError: string | undefined;
     if (useExisting) {
-      await git(['worktree', 'add', ...lock, wtPath, branchName], repoPath);
+      hookError = await addWorktree(repoPath, wtPath, branchName, [...lock, wtPath, branchName]);
     } else {
       const startPoint = baseBranch ? await this.pullBaseBranch(repoPath, baseBranch) : undefined;
-      await git(['worktree', 'add', ...lock, '-b', branchName, wtPath, ...(startPoint ? [startPoint] : [])], repoPath);
+      hookError = await addWorktree(repoPath, wtPath, branchName, [...lock, '-b', branchName, wtPath, ...(startPoint ? [startPoint] : [])]);
     }
     const link: LinkedCheckout = { repoPath, path: wtPath, branch: branchName };
     const recorded = await this.withManifest((manifest) => {
@@ -655,7 +703,7 @@ export class WorktreeManager {
     }
     const live = this.worktrees.get(id);
     if (live) live.linked = [...(live.linked ?? []), link];
-    return link;
+    return hookError === undefined ? link : { ...link, hookError };
   }
 
   /**
@@ -1598,6 +1646,7 @@ export class WorktreeManager {
         return { success: false, error: 'An agent is working in this checkout. Wait for it to finish, then switch.' };
       }
 
+      let hookError: string | undefined;
       try {
         // Already there (e.g. the agent switched in its own shell): nothing to
         // check out, just bring the recorded branch in line.
@@ -1626,7 +1675,15 @@ export class WorktreeManager {
             }
           }
 
-          await checkoutBranch(cwd, name, { create, track });
+          try {
+            await checkoutBranch(cwd, name, { create, track });
+          } catch (e) {
+            // As in addWorktree(): git moves HEAD once the files are in
+            // place, then exits with the post-checkout hook's status.
+            if (!(await isOnBranch(cwd, name))) throw e;
+            hookError = gitOutput(e) || 'It printed nothing.';
+            logger.warn(`The post-checkout hook failed in ${cwd}, now on ${name}: ${hookError}`);
+          }
         }
       } catch (e) {
         const err = e as { stderr?: string; message?: string } | null;
@@ -1634,7 +1691,7 @@ export class WorktreeManager {
       }
 
       await this.recordBranch(sharers, name, { created: create });
-      return { success: true, branch: name, sessionIds: sharers };
+      return { success: true, branch: name, sessionIds: sharers, ...(hookError === undefined ? {} : { hookError }) };
     });
   }
 

@@ -1086,7 +1086,8 @@ export interface GitOpResult {
  *  conversation sharing that checkout moves with it, so `sessionIds` lists
  *  all of them (the one that asked included). */
 export type BranchSwitchResult =
-  | { success: true; branch: string; sessionIds: string[] }
+  /** `hookError`: switched, but the project's post-checkout hook failed, printing this. */
+  | { success: true; branch: string; sessionIds: string[]; hookError?: string }
   | { success: false; error: string };
 
 /** The recorded branch moved to follow the checkout (the agent or a terminal
