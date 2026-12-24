@@ -64,7 +64,9 @@ export interface ManagedSession {
   providerSessionId: string | null;
   /** Set by rewindFiles(): provider chain-entry uuid to fork the conversation
    *  at on the next query start (resume truncated at this point, forkSession).
-   *  Cleared once a query starts successfully with it. */
+   *  Cleared once a query started with it reports in (system_init, which
+   *  Claude Code sends with the first prompt): until then providerSessionId
+   *  is the whole conversation's, and any restart must cut it again. */
   pendingResumeAt: string | null;
   /** Current model for this session — the source of truth across stop/restart,
    *  in-app resume, and app-restart resume (persisted to the worktree manifest).
