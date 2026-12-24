@@ -253,18 +253,39 @@ async function isOnBranch(cwd: string, branch: string): Promise<boolean> {
 }
 
 /**
- * `git worktree add` with `args`, putting a worktree on `branch` at `wtPath`.
+ * The end of `git worktree add` that checks out `branch`, which exists, at
+ * `wtPath`. One only a remote has gets a local branch that tracks it, as git
+ * does itself, but not when a tag has the name: it checks the tag out then,
+ * on no branch. A name that is only a tag's is refused.
+ */
+async function existingBranchArgs(repoPath: string, wtPath: string, branch: string, isLocal: boolean): Promise<string[]> {
+  if (isLocal) return [wtPath, branch];
+  const remote = await remoteTrackingRef(repoPath, branch);
+  if (!remote) throw new Error(`Branch "${branch}" does not exist`);
+  return ['--track', '-b', branch, wtPath, `refs/remotes/${remote}`];
+}
+
+/**
+ * `git worktree add`, putting a worktree on `branch` at `wtPath`: a branch
+ * that exists (`useExisting`), or a new one from `startPoint` (default HEAD).
  *
  * Git runs the project's post-checkout hook last, once the worktree is made,
  * and exits with the hook's status. So a hook that fails (Git LFS's, say,
  * with LFS not installed) looks like a failed `worktree add`, but the
  * worktree is there and complete: what the hook printed is returned, for the
  * thread to show, or undefined when nothing failed. When git itself fails it
- * deletes what it made, and this throws.
+ * deletes the worktree but not the branch it made for it, so that goes here,
+ * and this throws.
  */
-async function addWorktree(repoPath: string, wtPath: string, branch: string, args: string[]): Promise<string | undefined> {
+async function addWorktree(
+  repoPath: string, wtPath: string, branch: string,
+  opts: { useExisting?: boolean; startPoint?: string; lock: string[] },
+): Promise<string | undefined> {
   // A folder already there makes git refuse, and isn't one it made now.
-  const wasThere = await pathExists(wtPath);
+  const [wasThere, hadBranch] = await Promise.all([pathExists(wtPath), localBranchExists(repoPath, branch)]);
+  const args = [...opts.lock, ...(opts.useExisting
+    ? await existingBranchArgs(repoPath, wtPath, branch, hadBranch)
+    : ['-b', branch, wtPath, ...(opts.startPoint ? [opts.startPoint] : [])])];
   try {
     await git(['worktree', 'add', ...args], repoPath);
     return undefined;
@@ -276,7 +297,12 @@ async function addWorktree(repoPath: string, wtPath: string, branch: string, arg
     const complete = (await pathExists(path.join(wtPath, '.git')))
       && (await isOnBranch(wtPath, branch))
       && (await git(['diff', '--cached', '--quiet'], wtPath).then(() => true, () => false));
-    if (!complete) throw e;
+    if (!complete) {
+      // Git won't delete one a worktree is on, such as another thread's made
+      // since the check above.
+      if (!hadBranch) await git(['branch', '-D', branch], repoPath).catch(() => { /* not made */ });
+      throw e;
+    }
     const output = gitOutput(e);
     logger.warn(`The post-checkout hook of ${repoPath} failed for ${wtPath}: ${output}`);
     return output || 'It printed nothing.';
@@ -610,11 +636,11 @@ export class WorktreeManager {
       // room (the name may belong to another conversation's worktree).
       let hookError: string | undefined;
       if (useExisting) {
-        hookError = await addWorktree(repoPath, wtPath, branchName, [...lock, wtPath, branchName]);
+        hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, lock });
       } else {
         // Pull the latest base branch so the new agent starts from what's on origin
         const startPoint = baseBranch ? await this.pullBaseBranch(repoPath, baseBranch) : undefined;
-        hookError = await addWorktree(repoPath, wtPath, branchName, [...lock, '-b', branchName, wtPath, ...(startPoint ? [startPoint] : [])]);
+        hookError = await addWorktree(repoPath, wtPath, branchName, { startPoint, lock });
       }
 
       // Generate agent-specific settings (e.g. .claude/settings.local.json)
@@ -683,10 +709,10 @@ export class WorktreeManager {
     await fs.mkdir(path.dirname(wtPath), { recursive: true });
     let hookError: string | undefined;
     if (useExisting) {
-      hookError = await addWorktree(repoPath, wtPath, branchName, [...lock, wtPath, branchName]);
+      hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, lock });
     } else {
       const startPoint = baseBranch ? await this.pullBaseBranch(repoPath, baseBranch) : undefined;
-      hookError = await addWorktree(repoPath, wtPath, branchName, [...lock, '-b', branchName, wtPath, ...(startPoint ? [startPoint] : [])]);
+      hookError = await addWorktree(repoPath, wtPath, branchName, { startPoint, lock });
     }
     const link: LinkedCheckout = { repoPath, path: wtPath, branch: branchName };
     const recorded = await this.withManifest((manifest) => {
