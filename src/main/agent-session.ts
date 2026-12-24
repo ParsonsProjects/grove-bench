@@ -25,7 +25,8 @@ import * as memoryCompact from './memory-compact.js';
 import * as followUps from './follow-ups.js';
 import { adapterRegistry } from './adapters/index.js';
 import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-accounts.js';
-import type { AgentAdapter, AgentQueryHandle, UserMessage } from './adapters/types.js';
+import type { AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMessage } from './adapters/types.js';
+import { projectAnswer, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
 import { ResumeNotFoundError } from './adapters/types.js';
 import { lastRunningCost, lastRunningModels, lastRunningTokens } from './adapters/running-cost.js';
@@ -143,6 +144,11 @@ function historyShowsBackgroundTasks(history: AgentEvent[]): boolean {
 
 /** What an agent has before it has said anything. */
 const NO_SYSTEM_INFO: AgentSystemInfo = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [] };
+
+/** The thread's linked worktrees, by project name. */
+function linkedFolders(session: ManagedSession): LinkedFolder[] {
+  return session.linked.map((l) => ({ path: l.path, name: path.basename(l.repoPath) }));
+}
 
 /** The start in flight has ended: let sends waiting for its query handle go
  *  (see awaitQueryHandle), and shutDown(). */
@@ -682,6 +688,9 @@ class AgentSessionManager {
       emit({ type: 'status', level: 'warning', message: readSafeWarning(session.adapter.capabilities.sandbox === true) });
     }
 
+    // The project's own settings for this agent, where they run something.
+    const projectSettings = session.adapter.projectRuns ? await this.clearProjectSettings(session, emit) : { runs: null, use: true };
+
     // Fresh conversation: snapshot the working tree as the session's baseline
     // before the query can accept a prompt, so the baseline is always the
     // oldest checkpoint and the first turn's diff is measured from it. The
@@ -714,6 +723,11 @@ class AgentSessionManager {
       settleQueryReady(session);
       return;
     }
+    // Stopped while they ran, which can be minutes with a question open.
+    if (session.restartRequested || abortController.signal.aborted) {
+      this.relaunchStopped(session);
+      return;
+    }
     let handle: AgentQueryHandle;
     // An agent that can't resume starts a new conversation each time.
     const freshConversation = !(caps.resume && session.providerSessionId);
@@ -744,6 +758,8 @@ class AgentSessionManager {
       // classifier-only protection until the next query (re)start.
       sandbox: !caps.sandbox ? null
         : session.sandbox ?? (session.permissionMode === 'readSafe' ? readSafeSandbox([session.worktreePath, ...session.linked.map((l) => l.path)]) : null),
+      skipProjectSettings: !projectSettings.use,
+      onProjectSettingsChange: this.projectSettingsWatch(session, projectSettings.runs, emit),
       memoryOperations: {
         list: () => memory.listMemoryFiles(session.repoPath),
         read: (p) => memory.readMemoryFile(session.repoPath, p),
@@ -1388,6 +1404,11 @@ class AgentSessionManager {
       let result: unknown;
       try {
         result = await Promise.race([session.queryReady, timeout]);
+        // The start is waiting for the user, and so does the message.
+        while (result === 'timeout' && session.askingProjectSettings) {
+          await session.askingProjectSettings;
+          result = await Promise.race([session.queryReady, new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), QUERY_READY_TIMEOUT_MS); })]);
+        }
       } finally {
         clearTimeout(timer);
       }
@@ -2410,6 +2431,54 @@ class AgentSessionManager {
     session.appendPromptSizes = promptPartSizes(parts);
   }
 
+  /** What the project's own agent settings run, and whether this start may
+   *  load them, asking the user when Grove hasn't asked about them
+   *  (project-trust.ts). Waits for the answer: the thread's first message
+   *  may need the project's skills or servers. */
+  private async clearProjectSettings(session: ManagedSession, emit: Emit): Promise<{ runs: ProjectRuns | null; use: boolean }> {
+    const runs = await session.adapter.projectRuns?.(session.worktreePath, linkedFolders(session)) ?? null;
+    if (!runs) return { runs, use: true };
+    const saved = await projectAnswer(session.worktreePath, runs);
+    if (saved) return { runs, use: saved === 'use' };
+    if (session.destroying || session.unansweredProjectSettings === runs.fingerprint) return { runs, use: false };
+    perfSteps.step(session.id, 'agent setup');
+    let done = () => {};
+    session.askingProjectSettings = new Promise<void>((resolve) => { done = resolve; });
+    try {
+      const response = await requestPermission(session, projectSettingsQuestion(runs, session.adapter.displayName), emit);
+      const answer = await saveProjectAnswer(session.worktreePath, runs, response.behavior === 'deny' ? response.message : '');
+      if (!answer) session.unansweredProjectSettings = runs.fingerprint;
+      if (answer !== 'use') return { runs, use: false };
+    } finally {
+      perfSteps.step(session.id, 'answer about the project settings');
+      session.askingProjectSettings = undefined;
+      done();
+    }
+    // The files may have changed while the question was open.
+    return this.clearProjectSettings(session, emit);
+  }
+
+  /** For a run started with the project's own agent settings as
+   *  `startedWith`: called when they change under it (a pull, a branch
+   *  switch, an edit). It may take them on if they run nothing the user
+   *  hasn't cleared; otherwise it restarts, which asks. */
+  private projectSettingsWatch(session: ManagedSession, startedWith: ProjectRuns | null, emit: Emit): () => Promise<boolean> {
+    let held = false;
+    return async () => {
+      const runs = await session.adapter.projectRuns?.(session.worktreePath, linkedFolders(session)) ?? null;
+      if (!runs || runs.fingerprint === startedWith?.fingerprint || (await projectAnswer(session.worktreePath, runs)) === 'use') return true;
+      if (!held && !session.destroying) {
+        held = true;
+        session.restartAfterTurn = true;
+        const midTurn = this.isMidTurn(session.id);
+        emit({ type: 'status', level: 'warning', message: `This project's settings for ${session.adapter.displayName} changed. The new ones are off until you say to use them${midTurn ? ', which Grove Bench asks when this turn ends' : ''}.` });
+        // Once the agent has its answer.
+        if (!midTurn) setImmediate(() => this.runHeldRestart(session));
+      }
+      return false;
+    };
+  }
+
   /** A restart that waited for the turn to end (restartAfterTurn). */
   private runHeldRestart(session: ManagedSession): void {
     if (!session.restartAfterTurn || this.isMidTurn(session.id) || session.destroying) return;
@@ -2735,6 +2804,8 @@ class AgentSessionManager {
     session.destroying = true;
     // Nothing may start in a folder that may be about to go.
     this.promptSuggestions.forget(id);
+    // A start waiting for an answer would hold up the wait for it below.
+    if (session.askingProjectSettings) denyPendingPermissions(session, reason, session.emit);
 
     // A sleep or a stop still killing the agent: let it finish, so a reopen right after
     // the close can't start a second agent on the same transcript.

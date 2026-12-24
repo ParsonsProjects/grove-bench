@@ -277,6 +277,12 @@ export interface AdapterConfig {
   /** Browser operations on the conversation's Preview page. Unset when the
    *  user turned the agent's browser tools off. */
   previewOperations?: PreviewOperations | null;
+  /** Leave the project's own agent settings out: the user hasn't said to
+   *  use what they run (AgentAdapter.projectRuns). */
+  skipProjectSettings?: boolean;
+  /** The project's settings changed while the agent runs. Resolves to
+   *  whether it may take them on. */
+  onProjectSettingsChange?: () => Promise<boolean>;
   resumeSessionId?: string | null;
   /** Resume the conversation only up to and including this provider chain-entry
    *  UUID, forking to a new provider session id (used by rewind so the agent
@@ -560,6 +566,20 @@ export interface PreparedText {
 
 // ─── The Adapter Interface ───
 
+/** A linked project's worktree, by the project's name. */
+export interface LinkedFolder {
+  path: string;
+  name: string;
+}
+
+/** What a project's own agent settings run without asking. */
+export interface ProjectRuns {
+  /** A line for each, for the user to judge by. */
+  items: string[];
+  /** Changes whenever what they run does. */
+  fingerprint: string;
+}
+
 export interface AgentAdapter {
   /** Unique identifier: 'claude-code', 'codex-cli', 'aider', etc. */
   readonly id: string;
@@ -713,6 +733,13 @@ export interface AgentAdapter {
    *  date, keeping the rest of each file. Runs before each start in a
    *  worktree of Grove's own, never in a direct thread's folder. */
   updateWorktreeSettings?(wtPath: string): Promise<void>;
+
+  /** What the project's own settings for this agent, which come with its
+   *  files or a linked project's, run without asking (hooks, servers). Null
+   *  for nothing. Grove asks
+   *  the user before a thread uses them (project-trust.ts). Omit when the
+   *  agent asks about them itself. */
+  projectRuns?(cwd: string, linked?: readonly LinkedFolder[]): Promise<ProjectRuns | null>;
 
   /** Approve a project-scope MCP server (e.g. from `.mcp.json`) in each of
    *  `dirs`: the project root and its conversations' worktrees. */

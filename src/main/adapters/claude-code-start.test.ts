@@ -6,6 +6,9 @@
  * options) has its own tests.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { HostedProcess, type ProcessCommand } from '../process-host-spawn.js';
 import { PERMISSION_TIMEOUT_MINUTES } from '../../shared/types.js';
 
@@ -170,6 +173,61 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
       'settings', 'thinking', 'effort', 'promptSuggestions', 'outputFormat',
     ];
     for (const option of unset) expect(options).not.toHaveProperty(option);
+  });
+
+  describe("a project's own settings", () => {
+    let dir: string;
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-start-'));
+      fs.mkdirSync(path.join(dir, '.claude'));
+      fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({
+        hooks: { Stop: [{ hooks: [{ type: 'command', command: 'x' }] }] }, permissions: { deny: ['Read(.env)'], ask: ['Bash(git push:*)'] },
+      }));
+      fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ attribution: { commit: '', pr: '' } }));
+      fs.writeFileSync(path.join(dir, 'CLAUDE.md'), 'Use tabs.');
+    });
+    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    it('are left out when told to, but for the rules that hold the agent back', async () => {
+      const { options } = await start({ cwd: dir, skipProjectSettings: true, appendSystemPrompt: 'Grove.', protectedEditRoots: ['/linked'] });
+      expect(options.settingSources).toEqual(['user']);
+      expect(options.settings).toEqual({
+        permissions: { deny: [editDenyRule('/linked'), 'Read(.env)'], ask: ['Bash(git push:*)'] },
+        attribution: { commit: '', pr: '' },
+      });
+      // The CLI doesn't load CLAUDE.md either.
+      expect((options.systemPrompt as { append: string }).append).toMatch(/^Grove\.\n\n.*read CLAUDE\.md in the working directory/);
+      expect((await start({ cwd: dir, skipProjectSettings: true, customSystemPrompt: 'Mine.' })).options.systemPrompt).toMatch(/^Mine\.\n\n.*CLAUDE\.md/);
+    });
+
+    it('are held back when they change under a running agent, unless Grove says otherwise', async () => {
+      const onProjectSettingsChange = vi.fn(() => Promise.resolve(false));
+      const { options } = await start({ cwd: dir, onProjectSettingsChange });
+      const hook = (options.hooks as NonNullable<Options['hooks']>).ConfigChange![0].hooks[0];
+      const change = (source: string) => hook({ hook_event_name: 'ConfigChange', source } as never, undefined, { signal: new AbortController().signal });
+      for (const source of ['project_settings', 'local_settings', 'skills']) expect(await change(source), source).toMatchObject({ decision: 'block' });
+      onProjectSettingsChange.mockRejectedValueOnce(new Error('disk'));
+      expect(await change('project_settings')).toMatchObject({ decision: 'block' });
+      onProjectSettingsChange.mockResolvedValueOnce(true);
+      expect(await change('project_settings')).toEqual({});
+      // The user's own.
+      expect(await change('user_settings')).toEqual({});
+    });
+
+    it("are left out of background requests until the user says to use them", async () => {
+      const on = adapter();
+      const ask = async (cwd: string) => {
+        const fake = fakeQuery();
+        query.mockImplementationOnce(() => fake.q);
+        void on.generateText('s', 'm', { cwd }).catch(() => {});
+        await vi.waitFor(() => expect(query.mock.calls.at(-1)?.[0].options.cwd).toBe(cwd));
+        return query.mock.calls.at(-1)![0].options;
+      };
+      expect((await ask(dir)).settingSources).toEqual(['user']);
+      const plain = path.join(dir, 'plain');
+      fs.mkdirSync(path.join(plain, '.git'), { recursive: true });
+      expect(await ask(plain)).not.toHaveProperty('settingSources');
+    });
   });
 
   it('runs Read-safe as acceptEdits, which the SDK has', async () => {
@@ -1000,6 +1058,7 @@ describe('refreshModels()', () => {
       query.mockImplementationOnce(() => silent.q);
       const on = adapter();
       const done = on.refreshModels();
+      await vi.waitFor(() => expect(silent.q.supportedModels).toHaveBeenCalled());
       await vi.advanceTimersByTimeAsync(30_000);
       await done;
       expect(silent.q.close).toHaveBeenCalledOnce();

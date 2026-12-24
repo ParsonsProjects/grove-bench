@@ -29,6 +29,8 @@ import { catalogs } from '../catalogs.js';
 import { z } from 'zod';
 import { asarUnpackedPath, cleanEnv, isPathInside, toolCallSpecifier, readableStreamToAsyncIterable } from '../agent-utils.js';
 import { decideToolCall, groveServersOf, type PolicyDecision } from '../tool-policy.js';
+import { mayUseProjectSettings } from '../project-trust.js';
+import { claudeProjectLimits, claudeProjectRuns } from './claude-project-runs.js';
 import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
 import { nonNegative } from '../../shared/limits.js';
 import { attachedFilesNote } from './file-attachments.js';
@@ -48,6 +50,7 @@ import { runProcess, spawnProcess, type HostedOptions, type HostedProcess, type 
 import { runInAgentHost, type AgentHostRunOptions } from '../process-host-run.js';
 import { windowsExeName } from '../process-memory.js';
 import { extractJsonObject } from '../extract-json.js';
+import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 
 /**
@@ -81,6 +84,7 @@ type SDKUserMessage = Extract<SDKMessage, { type: 'user' }>;
 type SpawnOptions = import('@anthropic-ai/claude-agent-sdk').SpawnOptions;
 type SdkElicitationRequest = import('@anthropic-ai/claude-agent-sdk').ElicitationRequest;
 type HookCallback = import('@anthropic-ai/claude-agent-sdk').HookCallback;
+type Settings = import('@anthropic-ai/claude-agent-sdk').Settings;
 type SdkPermissionUpdate = import('@anthropic-ai/claude-agent-sdk').PermissionUpdate;
 
 /**
@@ -1292,7 +1296,7 @@ export const CLAUDE_MCP_SUPPORT: McpSupport = {
     ],
     namePattern: CLAUDE_MCP_NAME_PATTERN,
     nameRule: 'Server names can only contain letters, numbers, hyphens and underscores',
-    approvalHint: "From this project's .mcp.json. Threads won't connect it until you approve it. Only approve servers you trust: they run on your machine.",
+    approvalHint: "From this project's .mcp.json. Grove Bench can't check it until you approve it. Threads connect it once you say to use the project's settings. Only approve servers you trust: they run on your machine.",
   },
 };
 
@@ -1707,7 +1711,8 @@ export const TEXT_GENERATION_OPTIONS: Pick<
 /**
  * Environment for a one-turn text request, added to the inherited one. Every
  * settings source still loads, as project and local settings can hold what
- * the CLI needs to reach the API (env, apiKeyHelper).
+ * the CLI needs to reach the API (env, apiKeyHelper), unless the user hasn't
+ * said to use what the project's run (project-trust.ts).
  *
  * - Claude Code's own auto memory (its MEMORY.md for the project) is left
  *   out: no text request needs it.
@@ -1907,6 +1912,23 @@ function oneMessage(text: string): AsyncIterable<SDKUserMessage> {
   });
   inputController!.close();
   return readableStreamToAsyncIterable(inputStream);
+}
+
+/** A ConfigChange hook that keeps a running agent from taking on project
+ *  settings Grove hasn't cleared: the CLI applies a changed file at once,
+ *  hooks included (https://code.claude.com/docs/en/hooks#configchange). */
+export function projectSettingsHook(mayApply: () => Promise<boolean>): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== 'ConfigChange' || input.source === 'user_settings' || input.source === 'policy_settings') return {};
+    const ok = await mayApply().catch(() => false);
+    return ok ? {} : { decision: 'block', reason: "Grove Bench asks the user before using this project's changed settings." };
+  };
+}
+
+/** Tells the agent of the project's CLAUDE.md files the CLI won't load. */
+function unloadedInstructionsNote(cwd: string): string {
+  const files = ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'].filter((f) => existsSync(path.join(cwd, f)));
+  return files.length === 0 ? '' : `This project's instructions are not loaded for you. Before anything else, read ${files.join(' and ')} in the working directory and follow ${files.length === 1 ? 'it' : 'them'}.`;
 }
 
 // ─── Claude Code Adapter ───
@@ -2162,7 +2184,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     try {
       await this.readModels(async () => {
         const sdk = await getSdk();
-        q = sdk.query({ prompt: idlePrompt(abortController.signal), options: this.textQueryOptions('', undefined, abortController) });
+        q = sdk.query({ prompt: idlePrompt(abortController.signal), options: await this.textQueryOptions('', undefined, abortController) });
         return Promise.race([
           q.supportedModels(),
           new Promise<never>((_, reject) => {
@@ -2403,11 +2425,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         : response;
     };
 
+    // Without the project's settings the CLI leaves out its CLAUDE.md too, so
+    // the agent is told to read it, and the limits they set are passed on.
+    const projectLimits = config.skipProjectSettings ? await claudeProjectLimits(config.cwd) : null;
+    const instructionsNote = config.skipProjectSettings ? unloadedInstructionsNote(config.cwd) : '';
+    const appendSystemPrompt = [config.appendSystemPrompt, instructionsNote].filter(Boolean).join('\n\n');
+
     // Build SDK query options
     const systemPrompt = config.customSystemPrompt
-      ? config.customSystemPrompt
-      : config.appendSystemPrompt
-        ? { type: 'preset' as const, preset: 'claude_code' as const, append: config.appendSystemPrompt }
+      ? [config.customSystemPrompt, instructionsNote].filter(Boolean).join('\n\n')
+      : appendSystemPrompt
+        ? { type: 'preset' as const, preset: 'claude_code' as const, append: appendSystemPrompt }
         : { type: 'preset' as const, preset: 'claude_code' as const };
 
     const learned = this.learnedFor(config.model);
@@ -2438,13 +2466,21 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const skillOverrides = config.disabledSkills?.length
       ? Object.fromEntries(config.disabledSkills.map((name) => [name, 'off' as const]))
       : null;
-    const denyEdits = (config.protectedEditRoots ?? []).flatMap((root) => editDenyRule(root) ?? []);
+    const deny = [
+      ...(config.protectedEditRoots ?? []).flatMap((root) => editDenyRule(root) ?? []),
+      ...(projectLimits?.deny ?? []),
+    ];
+    const permissions = {
+      ...(deny.length > 0 ? { deny } : {}),
+      ...(projectLimits?.ask.length ? { ask: projectLimits.ask } : {}),
+    };
     const flagSettings = {
       ...(fastMode ? { fastMode: true } : {}),
       ...(skillOverrides ? { skillOverrides } : {}),
       // Deny rules hold in every permission mode, bypassPermissions too
       // (https://code.claude.com/docs/en/permission-modes).
-      ...(denyEdits.length > 0 ? { permissions: { deny: denyEdits } } : {}),
+      ...(Object.keys(permissions).length > 0 ? { permissions } : {}),
+      ...(projectLimits?.attribution !== undefined ? { attribution: projectLimits.attribution as Settings['attribution'] } : {}),
     };
 
     const q: Query = queryFn({
@@ -2462,7 +2498,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // interrupt only aborts the current turn and leaves background
         // tasks running. Without this the CLI fails closed and kills them.
         perTaskStopAffordance: true,
-        settingSources: ['user', 'project', 'local'],
+        settingSources: config.skipProjectSettings ? ['user'] : ['user', 'project', 'local'],
         systemPrompt,
         permissionMode: toSdkPermissionMode(config.permissionMode),
         ...(config.model ? { model: config.model } : {}),
@@ -2485,14 +2521,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           ? { resumeSessionAt: config.resumeAtUuid, forkSession: true }
           : {}),
         canUseTool,
-        ...(config.beforeToolUse ? {
+        ...(config.beforeToolUse || config.onProjectSettingsChange ? {
           hooks: {
-            PreToolUse: [{
-              hooks: [limitHook(config.beforeToolUse)],
-              // Seconds. Longer than Grove waits for an answer to a limit
-              // (PERMISSION_TIMEOUT_MINUTES), so Grove settles it first.
-              timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
-            }],
+            ...(config.beforeToolUse ? {
+              PreToolUse: [{
+                hooks: [limitHook(config.beforeToolUse)],
+                // Seconds. Longer than Grove waits for an answer to a limit
+                // (PERMISSION_TIMEOUT_MINUTES), so Grove settles it first.
+                timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
+              }],
+            } : {}),
+            ...(config.onProjectSettingsChange ? { ConfigChange: [{ hooks: [projectSettingsHook(config.onProjectSettingsChange)] }] } : {}),
           },
         } : {}),
         // Without a handler the SDK declines every elicitation.
@@ -2957,7 +2996,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
     const q = queryFn({
       prompt: oneMessage(userMessage),
-      options: this.textQueryOptions(systemPrompt, options, abortController),
+      options: await this.textQueryOptions(systemPrompt, options, abortController),
     });
 
     const promptChars = systemPrompt.length + userMessage.length;
@@ -2969,7 +3008,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    *  may have gone by then, so the agent counts as up once startup() is done. */
   prepareText(systemPrompt: string, options?: PrepareTextOptions): PreparedText {
     const abortController = new AbortController();
-    const warm = getSdk().then((sdk) => sdk.startup({ options: this.textQueryOptions(systemPrompt, options, abortController) }));
+    const warm = Promise.all([getSdk(), this.textQueryOptions(systemPrompt, options, abortController)])
+      .then(([sdk, queryOptions]) => sdk.startup({ options: queryOptions }));
     warm.catch(() => { /* send reports it; close has nothing to end */ });
     let state: 'waiting' | 'sent' | 'closed' = 'waiting';
     return {
@@ -3005,7 +3045,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   /** Query options for a one-turn text request (generateText, prepareText). */
-  private textQueryOptions(systemPrompt: string, options: PrepareTextOptions | undefined, abortController: AbortController): import('@anthropic-ai/claude-agent-sdk').Options {
+  private async textQueryOptions(systemPrompt: string, options: PrepareTextOptions | undefined, abortController: AbortController): Promise<import('@anthropic-ai/claude-agent-sdk').Options> {
+    const cwd = options?.cwd ?? process.cwd();
+    const useProject = await mayUseProjectSettings(this, cwd);
     // `env` replaces the inherited environment rather than merging.
     const env = {
       ...(this.account ? this.agentEnv(process.env) : process.env),
@@ -3013,9 +3055,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ...textGenerationEnv(options),
     };
     return {
-      cwd: options?.cwd ?? process.cwd(),
+      cwd,
       abortController,
       systemPrompt,
+      ...(useProject ? {} : { settingSources: ['user'] }),
       ...TEXT_GENERATION_OPTIONS,
       ...(options?.brief ? textReasoningOptions(options.model, this.learnedFor(options.model)) : {}),
       ...(options?.model ? { model: options.model } : {}),
@@ -3033,6 +3076,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (this.account) return null;
     const sdk = await getSdk();
     return titleFromSessions(await sdk.listSessions(titleListOptions(cwd)), providerSessionId);
+  }
+
+  // ─── Project settings ───
+
+  projectRuns(cwd: string, linked?: readonly import('./types.js').LinkedFolder[]): Promise<import('./types.js').ProjectRuns | null> {
+    return claudeProjectRuns(cwd, linked);
   }
 
   // ─── Worktree configuration ───

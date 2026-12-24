@@ -195,6 +195,15 @@ vi.mock('./turn-files.js', () => ({
   },
 }));
 vi.mock('./credentials.js', () => ({ markApiKeyRejected: vi.fn() }));
+// The disk is a stand-in here, so app state can't be saved.
+vi.mock('./app-state.js', async (importOriginal) => {
+  const saved: Record<string, Record<string, 'use' | 'without'>> = {};
+  return {
+    ...(await importOriginal<object>()),
+    loadProjectTrust: (key: string) => saved[key] ?? {},
+    saveProjectTrust: (key: string, fingerprint: string, answer: 'use' | 'without') => { (saved[key] ??= {})[fingerprint] = answer; },
+  };
+});
 
 // ─── Mock Adapter ───
 
@@ -2016,6 +2025,121 @@ describe('AgentSessionManager.respondToPermission()', () => {
     expect(sessionManager.respondToPermission('test-double', { requestId, behavior: 'allow' })).toBe(false);
 
     await sessionManager.destroySession('test-double');
+  });
+});
+
+describe("a project's own agent settings", () => {
+  const runs = (fingerprint: string) => ({ items: ['Hook (SessionStart): node x.js'], fingerprint });
+  const setRuns = (value: ReturnType<typeof runs> | null) => { (mockAdapter as AgentAdapter).projectRuns = vi.fn(() => Promise.resolve(value)); };
+  const open = (id: string) => {
+    const win = makeMockWindow();
+    const created = sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    return { win, created };
+  };
+  const events = (win: ReturnType<typeof makeMockWindow>) => win._send.mock.calls.map(([, e]: [string, AgentEvent]) => e);
+  const questions = (win: ReturnType<typeof makeMockWindow>) => events(win).filter((e: AgentEvent) => e?.type === 'permission_request');
+  const asked = async (id: string) => {
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.pendingPermissions.size).toBe(1));
+    return [...sessionManager.getSession(id)!.pendingPermissions.keys()][0];
+  };
+  const answer = async (id: string, message: string) => sessionManager.respondToPermission(id, { requestId: await asked(id), behavior: 'deny', message });
+
+  it('starts at once when they run nothing', async () => {
+    setRuns(null);
+    const { win } = open('trust-none');
+    await vi.waitFor(() => expect(mockAdapter.lastConfig).not.toBeNull());
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(false);
+    expect(questions(win)).toEqual([]);
+    await sessionManager.destroySession('trust-none');
+  });
+
+  it('are asked about before the agent starts, once per project', async () => {
+    setRuns(runs('ask-1'));
+    const { win } = open('trust-ask');
+    await asked('trust-ask');
+    expect(mockAdapter.startCallCount).toBe(0);
+    expect(questions(win)).toEqual([expect.objectContaining({ toolName: 'GroveProjectSettings', toolCategory: 'question' })]);
+
+    // A message sent meanwhile waits for the start.
+    const sent = sessionManager.sendMessage('trust-ask', 'hello');
+    await answer('trust-ask', 'Use them');
+    await sent;
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(false);
+    expect(mockAdapter.lastHandle!.sendMessage).toHaveBeenCalledOnce();
+    await sessionManager.destroySession('trust-ask');
+
+    const second = open('trust-ask-2');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(false);
+    expect(questions(second.win)).toEqual([]);
+    await sessionManager.destroySession('trust-ask-2');
+
+    // Changed since: asked again.
+    setRuns(runs('ask-2'));
+    open('trust-ask-3');
+    await answer('trust-ask-3', 'Start without them');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(3));
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(true);
+    await sessionManager.destroySession('trust-ask-3');
+  });
+
+  it('are asked about again when they changed while the question was open', async () => {
+    setRuns(runs('open-1'));
+    const { win } = open('trust-open');
+    await asked('trust-open');
+    setRuns(runs('open-2'));
+    await answer('trust-open', 'Use them');
+    await vi.waitFor(() => expect(questions(win)).toHaveLength(2));
+    expect(mockAdapter.startCallCount).toBe(0);
+    await answer('trust-open', 'Start without them');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(1));
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(true);
+    await sessionManager.destroySession('trust-open');
+  });
+
+  it('are left out when the thread is stopped instead of answering, and asked about in the next thread', async () => {
+    setRuns(runs('stop-1'));
+    open('trust-stop');
+    await asked('trust-stop');
+    await sessionManager.interruptQuery('trust-stop');
+    await vi.waitFor(() => expect(sessionManager.getSession('trust-stop')?.queryHandle).toBeTruthy());
+    expect(mockAdapter.startCallCount).toBe(1);
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(true);
+    await sessionManager.destroySession('trust-stop');
+
+    open('trust-stop-2');
+    await asked('trust-stop-2');
+    await sessionManager.destroySession('trust-stop-2');
+  });
+
+  it('do not hold up closing a thread that waits for the answer', async () => {
+    setRuns(runs('close-1'));
+    open('trust-close');
+    await asked('trust-close');
+    const started = performance.now();
+    await sessionManager.destroySession('trust-close');
+    expect(performance.now() - started).toBeLessThan(sessionManager.agentStartWaitMs / 2);
+    expect(mockAdapter.startCallCount).toBe(0);
+  });
+
+  it('restart the agent to ask when they change under it', async () => {
+    setRuns(null);
+    const { win } = open('trust-change');
+    await vi.waitFor(() => expect(sessionManager.getSession('trust-change')?.queryHandle).toBeTruthy());
+    const changed = mockAdapter.lastConfig!.onProjectSettingsChange!;
+    expect(await changed()).toBe(true);
+
+    setRuns(runs('change-1'));
+    expect(await changed()).toBe(false);
+    expect(await changed()).toBe(false);
+    const warnings = events(win).filter((e: AgentEvent) => e?.type === 'status' && e.level === 'warning');
+    expect(warnings).toEqual([expect.objectContaining({ message: expect.stringContaining('changed') })]);
+    await answer('trust-change', 'Use them');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(false);
+    // Cleared now, so a later change to the same is let through.
+    expect(await mockAdapter.lastConfig!.onProjectSettingsChange!()).toBe(true);
+    await sessionManager.destroySession('trust-change');
   });
 });
 
