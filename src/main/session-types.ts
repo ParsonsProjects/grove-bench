@@ -129,8 +129,6 @@ export interface ManagedSession {
    *  permissionMode lives in its own field because the session manager
    *  layers app-level behaviour (read-safe mode) on top of it. */
   controls: Record<string, string>;
-  /** Set when the user clicks Stop — prevents runQuery (agent-session.ts) from sending SESSION_STATUS 'stopped'. */
-  stoppedByUser: boolean;
   /** Set while a user-initiated in-place interrupt is settling. The resulting
    *  turn reports abort/teardown noise (e.g. "Request was aborted", in-flight
    *  tool failures); this flag lets runQuery treat that as a clean stop instead
@@ -170,9 +168,15 @@ export interface ManagedSession {
   /** Status to go back to when a sleeping session wakes: 'running', or
    *  'starting' when its query had not reported system_init yet. */
   statusBeforeSleep: SessionStatus | null;
-  /** Resolves once sleepSession() has shut the agent process down. A wake,
-   *  close or destroy waits on it so two agents never share a transcript. */
-  sleepSettled: Promise<void> | null;
+  /** Resolves once the agent being ended (a sleep, a stop, one that died) is
+   *  gone, and for a stop once the next one is starting. A wake, another
+   *  stop, a close or a destroy waits on it, so two agents never share a
+   *  transcript. Never rejects. */
+  agentEnding: Promise<void> | null;
+  /** Resolves once an in-place interrupt has worked, or has failed and the
+   *  agent is being ended instead. A prompt sent meanwhile waits on it, or it
+   *  would go with that agent. */
+  interruptSettled?: Promise<void>;
   /** Resolves once runQuery has killed an agent it started for a thread that
    *  was closing or being deleted. shutDown() waits on it. */
   abandonedStart: Promise<void> | null;
