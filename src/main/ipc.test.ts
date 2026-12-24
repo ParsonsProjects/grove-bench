@@ -1996,9 +1996,16 @@ describe('pull requests', () => {
   it('turns GitHub being unreachable into one short error, logged once per cooldown', async () => {
     const offline = Object.assign(new Error('gh pr list failed'), { stderr: 'error connecting to api.github.com' });
     vi.mocked(gh.prsForBranches).mockRejectedValue(offline);
-
-    await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow(gh.GH_OFFLINE_MESSAGE);
-    await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow(gh.GH_OFFLINE_MESSAGE);
+    // The handlers are registered once for the file, so another test's offline
+    // error may have started the cooldown: begin after it has passed.
+    const now = Date.now() + gh.GH_OFFLINE_COOLDOWN_MS;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow(gh.GH_OFFLINE_MESSAGE);
+      await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow(gh.GH_OFFLINE_MESSAGE);
+    } finally {
+      clock.mockRestore();
+    }
     expect(m.logger.warn.mock.calls.filter(([msg]) => String(msg).includes('unreachable'))).toHaveLength(1);
   });
 
