@@ -78,6 +78,10 @@ export interface StarterOrder {
 
 export const DEFAULT_VIEW_ID = 'open';
 
+/** The Needs me starter view: answering a thread's prompt there opens the
+ *  next thread in it (docs/inbox-plan.md). */
+export const NEEDS_ME_VIEW_ID = 'needs-me';
+
 /** The Group field's value for a thread in no group. */
 export const NO_GROUP = '_none';
 
@@ -97,7 +101,31 @@ export function starterViews(sort: StarterOrder = { order: 'lastActive', dir: 'd
     view({ id: DEFAULT_VIEW_ID, name: 'Open', icon: 'inbox', ...sort, filters: [{ field: 'status', op: 'not', values: ['closed'] }] }),
     view({ id: 'projects', name: 'Projects', icon: 'folder', ...sort, groupBy: 'project', thenBy: 'branch', showEmptyGroups: true }),
     view({ id: 'groups', name: 'Groups', icon: 'layers', ...sort, groupBy: 'group', filters: [{ field: 'group', op: 'not', values: [NO_GROUP] }] }),
-    view({ id: 'needs-me', name: 'Needs me', icon: 'bell', groupBy: 'status', filters: [{ field: 'status', op: 'is', values: ['needs-you', 'unread'] }] }),
+    view({ id: NEEDS_ME_VIEW_ID, name: 'Needs me', icon: 'bell', groupBy: 'status', filters: [{ field: 'status', op: 'is', values: ['needs-you', 'unread', 'error'] }] }),
     view({ id: 'pull-requests', name: 'Pull requests', icon: 'git-pull-request', groupBy: 'review', filters: [{ field: 'pr', op: 'is', values: ['draft', 'open'] }] }),
   ];
+}
+
+/** The Needs me filter as the first build with views shipped it, before
+ *  Error joined (a thread that failed needs you too). */
+const NEEDS_ME_FILTER_BEFORE_ERROR = ['needs-you', 'unread'];
+
+/**
+ * Saved views brought up to date with changes to the starter views. Only a
+ * starter view still exactly as it shipped is changed; one you edited is
+ * left as you made it. Returns the same array when nothing changed.
+ */
+export function upgradeStarterViews(views: SidebarView[]): SidebarView[] {
+  let changed = false;
+  const upgraded = views.map((v) => {
+    if (v.id !== NEEDS_ME_VIEW_ID || v.filters.length !== 1) return v;
+    const [f] = v.filters;
+    const asShipped = f.field === 'status' && f.op === 'is'
+      && f.values.length === NEEDS_ME_FILTER_BEFORE_ERROR.length
+      && NEEDS_ME_FILTER_BEFORE_ERROR.every((x) => f.values.includes(x));
+    if (!asShipped) return v;
+    changed = true;
+    return { ...v, filters: [{ ...f, values: [...f.values, 'error'] }] };
+  });
+  return changed ? upgraded : views;
 }

@@ -10,7 +10,7 @@ import { logger } from './logger.js';
 import { skillSchedulesSchema } from './skill-schedule-schema.js';
 import { boardViewsStateSchema, sidebarViewFoldsSchema, sidebarViewsStateSchema } from './sidebar-views-schema.js';
 import { starterBoardViewId, starterBoardViews, type BoardViewsState } from '../shared/board-views.js';
-import { DEFAULT_VIEW_ID, starterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
+import { DEFAULT_VIEW_ID, starterViews, upgradeStarterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
 import type { SkillSchedule } from '../shared/skill-schedules.js';
 
 export interface PrerequisiteCache {
@@ -590,10 +590,12 @@ function starterOrder(sort: SessionSortState): StarterOrder {
   return { order: sort.key === 'name' ? 'name' : 'lastActive', dir: sort.dir };
 }
 
-/** The saved views. Before any are saved, the starter views, with the old
- *  sections' Name / Age order carried over so the sidebar looks as it did. */
+/** The saved views, with starter views still as they shipped brought up to
+ *  date (upgradeStarterViews). Before any are saved, the starter views, with
+ *  the old sections' Name / Age order carried over so the sidebar looks as
+ *  it did. */
 export function loadSidebarViews(): SidebarViewsState {
-  return pick((state) => state.sidebarViews ?? {
+  return pick((state) => (state.sidebarViews && { ...state.sidebarViews, views: upgradeStarterViews(state.sidebarViews.views) }) ?? {
     views: starterViews(starterOrder(state.sessionSort ?? DEFAULT_STATE.sessionSort)),
     activeId: DEFAULT_VIEW_ID,
   });

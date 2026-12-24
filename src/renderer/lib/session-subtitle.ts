@@ -5,7 +5,7 @@ import { oneLine, plainSnippet } from '../../shared/plain-text.js';
 import type { ToolView } from '../../shared/tool-view.js';
 
 /** Visual tone of the subtitle line — drives its color in the sidebar. */
-export type SubtitleTone = 'working' | 'waiting' | 'context';
+export type SubtitleTone = 'working' | 'waiting' | 'failed' | 'context';
 
 export interface SessionSubtitle {
   text: string;
@@ -87,12 +87,14 @@ export interface SubtitleInput {
   /** Its last turn was cut off when Grove Bench stopped, and waits for
    *  Continue or Dismiss (shared/cut-off.ts). */
   cutOff?: boolean;
+  /** Its last turn ended with an error (threadFailed). */
+  failed?: boolean;
 }
 
 /**
  * One-line context subtitle for a sidebar session row, most urgent first:
- * waiting-for-approval > live activity > background agents > last message >
- * first prompt.
+ * waiting-for-approval > live activity > background agents > a failed turn >
+ * last message > first prompt.
  * Returns null when there is nothing meaningful to show.
  */
 export function sessionSubtitle(input: SubtitleInput): SessionSubtitle | null {
@@ -122,6 +124,8 @@ export function sessionSubtitle(input: SubtitleInput): SessionSubtitle | null {
   if (agents.length === 1) {
     return { text: agents[0] ? oneLine(`Background agent: ${agents[0]}`, MAX_LEN) : 'Background agent running…', tone: 'working' };
   }
+
+  if (input.failed) return { text: 'Ended with an error', tone: 'failed' };
 
   const context = input.lastText || input.firstPrompt;
   return context ? { text: oneLine(context, MAX_LEN), tone: 'context' } : null;
