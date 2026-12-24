@@ -107,16 +107,16 @@ describe('WorkspacePane thread view picker', () => {
 
   it('sits on the Thread tab only while it is open', async () => {
     render(WorkspacePane, { sessionId: 'n1' });
-    expect(await screen.findByRole('button', { name: /^Thread view: / })).toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: /^Thread view: / })).toBeInTheDocument();
 
     messageStore.setActiveTab('n1', 'changes');
-    await waitFor(() => expect(screen.queryByRole('button', { name: /^Thread view: / })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: /^Thread view: / })).toBeNull());
   });
 
   it('switches the view from its list', async () => {
     messageStore.setViewMode('n1', 'summary');
     render(WorkspacePane, { sessionId: 'n1' });
-    const trigger = await screen.findByRole('button', { name: /^Thread view: Summary/ });
+    const trigger = await screen.findByRole('combobox', { name: /^Thread view: Summary/ });
 
     // jsdom has no pointer capture, so pick from the keyboard.
     trigger.focus();
@@ -127,7 +127,7 @@ describe('WorkspacePane thread view picker', () => {
     await fireEvent.keyDown(document.activeElement ?? option, { key: 'Enter' });
 
     await waitFor(() => expect(messageStore.getViewMode('n1')).toBe('focus'));
-    expect(screen.getByRole('button', { name: /^Thread view: Focus/ })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /^Thread view: Focus/ })).toBeInTheDocument();
   });
 });
 

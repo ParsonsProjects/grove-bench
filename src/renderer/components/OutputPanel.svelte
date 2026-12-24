@@ -1209,16 +1209,18 @@
         {#if at}
           <div data-turn-row use:watchRow>
             {#if day}{@render dayDivider(day)}{/if}
+            <!-- `at?.`: Svelte (5.58 on) can read these once more after the
+                 turn has left the list, when `at` is undefined. -->
             <ThreadTurn
               {sessionId}
               {turn}
-              status={at.status}
+              status={at?.status ?? 'done'}
               {notes}
-              folded={at.folded}
+              folded={at?.folded ?? false}
               onfold={(folded: boolean) => { foldedByReader[at.key] = folded; }}
-              workOpen={at.workOpen}
+              workOpen={at?.workOpen ?? false}
               onwork={(open: boolean) => { stepsByReader[at.key] = open; }}
-              allSteps={at.allSteps}
+              allSteps={at?.allSteps ?? false}
               onallsteps={() => { allStepsByReader[at.key] = true; }}
               {showCost}
               visible={paneShown}

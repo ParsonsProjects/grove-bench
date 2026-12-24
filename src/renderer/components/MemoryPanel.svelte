@@ -250,9 +250,9 @@
     <!-- Repo selector -->
     {#if store.repos.length > 1}
       <div class="mb-2">
-        <Label class="mb-1 block">Project</Label>
+        <Label for="memory-project" class="mb-1 block">Project</Label>
         <Select.Root type="single" value={memoryStore.activeRepo ?? ''} onValueChange={(v) => { if (v) switchRepo(v); }}>
-          <Select.Trigger class="w-full">
+          <Select.Trigger id="memory-project" class="w-full">
             {memoryStore.activeRepo?.split(/[/\\]/).pop() ?? 'Select project'}
           </Select.Trigger>
           <Select.Content>
@@ -490,9 +490,9 @@
       </Dialog.Header>
       <div class="flex flex-col gap-3">
         <div>
-          <Label class="mb-1 block">Folder</Label>
+          <Label for="memory-new-folder" class="mb-1 block">Folder</Label>
           <Select.Root type="single" value={newFileFolder} onValueChange={(v) => { if (v) newFileFolder = v; }}>
-            <Select.Trigger class="w-full">
+            <Select.Trigger id="memory-new-folder" class="w-full">
               {newFileFolder}/
             </Select.Trigger>
             <Select.Content>

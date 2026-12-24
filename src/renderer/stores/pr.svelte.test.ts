@@ -369,6 +369,7 @@ describe('global sweep', () => {
   });
 
   afterEach(() => {
+    hidden = false; // the getter stays on document after these tests
     prStore.stopGlobalPolling();
     vi.useRealTimers();
   });
