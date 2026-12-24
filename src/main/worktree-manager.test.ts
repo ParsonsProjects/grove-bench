@@ -1755,6 +1755,16 @@ describe('worktree trash', () => {
     expect(await manager.getWorktreeOrManifest('wt-1')).toBeDefined();
     expect(mockFs.writeFile).not.toHaveBeenCalled();
   });
+
+  it("leaves a worktree git doesn't list when its real path can't be read", async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'a', createdAt: 1 } }));
+    mockGit.mockResolvedValue('');
+    mockFs.access.mockResolvedValue(undefined);
+    mockFs.realpath.mockRejectedValue(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+
+    expect(await manager.cleanupOrphans('/repo')).toBe(0);
+    expect(mockFs.rename).not.toHaveBeenCalledWith(expect.stringContaining('wt-1'), expect.anything());
+  });
 });
 
 describe('sweepStaleWorktrees: direct entries', () => {

@@ -252,6 +252,22 @@ describe('the sweep with linked projects', () => {
     expect(readManifest()[ID].linked).toHaveLength(1);
   });
 
+  it('keeps a linked worktree when the data folder is reached through a junction', async () => {
+    const link = path.join(tmp, 'link');
+    fs.mkdirSync(path.join(tmp, 'userData'));
+    fs.symlinkSync(path.join(tmp, 'userData'), link, 'junction');
+    vi.mocked(app.getPath).mockImplementation((name: string) => (name === 'userData' ? link : path.join(tmp, name)));
+    const { linked } = await linkedThread(new WorktreeManager());
+    fs.writeFileSync(path.join(linked.path, 'work.txt'), 'uncommitted');
+
+    const restarted = new WorktreeManager();
+    expect(await restarted.cleanupOrphanLinks()).toBe(0);
+    expect(await restarted.sweepStaleWorktrees()).toBe(0);
+
+    expect(fs.existsSync(path.join(linked.path, 'work.txt'))).toBe(true);
+    expect((await restarted.list(repoA))[0].linked?.map((l) => l.path)).toEqual([linked.path]);
+  });
+
   it("puts an orphaned thread's linked worktree in the trash with it", async () => {
     const manager = new WorktreeManager();
     const { thread, linked } = await linkedThread(manager);
