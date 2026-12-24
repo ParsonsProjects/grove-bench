@@ -452,7 +452,7 @@ export function registerHandlers() {
       // Direct mode: run in-place on the repo's current checkout, no worktree created.
       const branch = noGit
         ? ''
-        : opts.branchName || (await git(['rev-parse', '--abbrev-ref', 'HEAD'], opts.repoPath)).trim();
+        : opts.branchName || (await git(['rev-parse', '--symbolic-full-name', 'HEAD'], opts.repoPath)).trim().replace(/^refs\/heads\//, '');
       logger.info(`Creating direct session: branch=${branch || '(no git)'}, repo=${opts.repoPath}`);
 
       deleted.throwIfAborted();

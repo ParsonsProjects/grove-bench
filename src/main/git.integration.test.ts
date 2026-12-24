@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
@@ -389,7 +389,68 @@ describe('a local base ahead of origin', () => {
     run('checkout', '-q', '-b', 'grove/feat');
     commit('m1.txt', 'mine 1');
 
-    expect(await resolveMergeBase(repo, 'main')).toEqual({ ref: 'main', mergeBase: localMain });
+    expect(await resolveMergeBase(repo, 'main')).toEqual({ ref: 'refs/heads/main', mergeBase: localMain });
+  });
+
+  it('still takes a tag or a commit as the base', async () => {
+    const base = run('rev-parse', 'HEAD');
+    run('tag', 'v1');
+    run('checkout', '-q', '-b', 'grove/feat');
+    commit('m1.txt', 'mine 1');
+
+    expect(await resolveMergeBase(repo, 'v1')).toEqual({ ref: 'v1', mergeBase: base });
+    expect((await resolveMergeBase(repo, base))?.mergeBase).toBe(base);
+  });
+});
+
+// Git reads a plain name as the tag's, or refuses it as ambiguous.
+describe('a tag with the same name as a branch', () => {
+  let remote: string;
+  let latest: string;
+
+  beforeEach(() => {
+    // Both main and feat share their name with a tag on an older commit.
+    run('tag', 'main');
+    run('tag', 'feat');
+    latest = commit('later.txt', 'later on main');
+    run('checkout', '-q', '-b', 'feat');
+    commit('m1.txt', 'mine 1');
+    remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-git-remote-'));
+    execFileSync('git', ['init', '-q', '--bare'], { cwd: remote });
+    run('remote', 'add', 'origin', remote);
+  });
+
+  afterEach(() => {
+    fs.rmSync(remote, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  it("gives the branch its own name, not git's heads/feat", async () => {
+    expect(run('rev-parse', '--abbrev-ref', 'HEAD')).toBe('heads/feat');
+    expect(await currentBranch(repo)).toBe('feat');
+    expect(await listBranches(repo, { fetch: false })).toEqual(['feat', 'main']);
+    run('checkout', '-q', '--detach');
+    expect(await currentBranch(repo)).toBeNull();
+    expect(await listBranches(repo, { fetch: false })).toEqual(['feat', 'main']);
+  });
+
+  it('pushes the branch, setting its upstream', async () => {
+    await push(repo, 'feat');
+    expect(run('ls-remote', 'origin')).toBe(`${run('rev-parse', 'HEAD')}\trefs/heads/feat`);
+    expect(run('for-each-ref', '--format=%(upstream)', 'refs/heads/feat')).toBe('refs/remotes/origin/feat');
+  });
+
+  it("compares with the base branch, not the tag's commit", async () => {
+    expect((await resolveMergeBase(repo, 'main'))?.mergeBase).toBe(latest);
+    expect((await branchCommits(repo, 'main')).map((c) => c.subject)).toEqual(['mine 1']);
+    expect((await logCommits(repo, 'feat', 'main')).map((c) => c.subject)).toEqual(['mine 1']);
+  });
+
+  it('rebases onto the branch', async () => {
+    run('checkout', '-q', 'main', '--');
+    const moved = commit('more.txt', 'more on main');
+    run('checkout', '-q', 'feat', '--');
+    expect(await rebaseOnto(repo, 'main')).toEqual({ success: true });
+    expect(run('rev-parse', 'HEAD~1')).toBe(moved);
   });
 });
 
