@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { starterViews } from '../../shared/sidebar-views.js';
 import { sidebarViewsStore as views, sessionSortFor, threadFacts, viewContext, viewStatus } from './sidebarViews.svelte.js';
+import { messageStore } from './messages.svelte.js';
 import { store } from './sessions.svelte.js';
 import { prStore } from './pr.svelte.js';
 import { todoStore } from './todo.svelte.js';
@@ -197,6 +198,10 @@ describe('thread facts', () => {
   it('reads status as the chips do, plus Error and Closed', () => {
     expect(viewStatus({ id: 'x', status: 'error' })).toBe('error');
     expect(viewStatus({ id: 'x', status: 'stopped' })).toBe('closed');
+    // Its agent is up, but its last turn failed.
+    messageStore.messagesBySession = { x: [{ kind: 'result', id: 'r', subtype: 'error_during_execution', isError: true }] } as never;
+    expect(viewStatus({ id: 'x', status: 'running' })).toBe('error');
+    messageStore.messagesBySession = {};
     store.deferredResume = { x: true };
     expect(viewStatus({ id: 'x', status: 'stopped' })).not.toBe('closed');
   });
