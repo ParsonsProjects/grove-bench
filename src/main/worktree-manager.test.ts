@@ -1044,6 +1044,7 @@ describe('create: git identity', () => {
     ['a new branch', { baseBranch: 'main' }],
     ['an existing branch', { useExisting: true }],
   ])('does not write user.name or user.email when creating a worktree on %s', async (_label, opts) => {
+    vi.mocked(localBranchExists).mockResolvedValue('useExisting' in opts);
     await manager.create({ repoPath: '/repo', branchName: 'feat', id: 'a1', ...opts });
     expect(mockGit).toHaveBeenCalledWith(expect.arrayContaining(['worktree', 'add']), '/repo');
     const identityCalls = mockGit.mock.calls.filter(([args]) =>
@@ -1873,6 +1874,7 @@ describe("Settings > Git's worktree folder", () => {
   it('uses the real path, as git records it, when the folder is reached through a link or mapped drive', async () => {
     const real = path.resolve('/mnt/share/wt');
     mockFs.realpath.mockImplementation(async (p: string) => (p === folder ? real : p));
+    vi.mocked(localBranchExists).mockResolvedValue(true);
 
     const info = await manager.create({ repoPath: '/repo', branchName: 'feat', id: 'a1', useExisting: true });
 

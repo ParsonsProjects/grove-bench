@@ -334,6 +334,19 @@ describe("a project whose post-checkout hook fails, with real git", () => {
     const manager = new WorktreeManager();
 
     await expect(manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' })).rejects.toThrow('smudge filter broken failed');
+    // The branch git made for it goes too, so the name can be used again.
+    expect(git(repo, 'branch', '--list', 'n1')).toBe('');
+    git(repo, 'config', 'filter.broken.smudge', 'cat');
+    await expect(manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' })).resolves.toMatchObject({ branch: 'n1' });
+    await manager.remove('b1', true);
+    await manager.backgroundRemovalsDone();
+    git(repo, 'config', 'filter.broken.smudge', 'false');
+
+    // One that was there before stays: picked, or in the way of a new one.
+    git(repo, 'branch', 'mine');
+    await expect(manager.create({ repoPath: repo, branchName: 'mine', id: 'b3', useExisting: true })).rejects.toThrow('smudge filter broken failed');
+    await expect(manager.create({ repoPath: repo, branchName: 'mine', id: 'b3' })).rejects.toThrow('already exists');
+    expect(git(repo, 'branch', '--list', 'mine')).toBe('mine');
     await expect(manager.create({ repoPath: repo, branchName: 'feat-a', id: 'b2', useExisting: true })).rejects.toThrow();
     // The folder is another thread's, on the very branch asked for.
     await expect(manager.create({ repoPath: repo, branchName: 'feat-a', id: ID, useExisting: true })).rejects.toThrow();
@@ -432,5 +445,51 @@ describe('a base branch that shares its name with a tag, with real git', () => {
 
     expect(await manager.syncBranch(ID)).toEqual({ branch: 'feat-a', sessionIds: [ID] });
     expect(readManifest()[ID].branch).toBe('feat-a');
+  });
+});
+
+describe('an existing branch that only a remote has, with real git', () => {
+  let clone: string;
+  let sha: string;
+
+  beforeEach(() => {
+    git(repo, 'tag', 'v2');
+    git(repo, 'checkout', '-q', '-b', 'v2');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'on v2');
+    git(repo, 'branch', 'plain', 'HEAD');
+    sha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-q', 'main');
+    clone = path.join(tmp, 'clone');
+    git(tmp, 'clone', '-q', repo, clone);
+  });
+
+  it.each([
+    ['that shares its name with a tag', 'v2'],
+    ['with no tag of its name', 'plain'],
+  ])('checks out one %s, tracking the remote', async (_name, branch) => {
+    const info = await new WorktreeManager().create({ repoPath: clone, branchName: branch, id: 'b1', useExisting: true });
+
+    expect(git(info.path, 'symbolic-ref', '--quiet', 'HEAD')).toBe(`refs/heads/${branch}`);
+    expect(git(info.path, 'rev-parse', 'HEAD')).toBe(sha);
+    expect(git(clone, 'for-each-ref', '--format=%(upstream)', `refs/heads/${branch}`)).toBe(`refs/remotes/origin/${branch}`);
+    // It isn't one the app made up, so removal won't force-delete it.
+    expect(readManifest().b1).not.toHaveProperty('createdBranches');
+  });
+
+  it('checks it out for a linked project too', async () => {
+    const manager = new WorktreeManager();
+    await manager.create({ repoPath: repo, branchName: 'v2', id: 'b1', useExisting: true });
+
+    const link = await manager.createLink('b1', { repoPath: clone, branchName: 'v2', useExisting: true });
+
+    expect(git(link.path, 'symbolic-ref', '--quiet', 'HEAD')).toBe('refs/heads/v2');
+    expect(git(link.path, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it("refuses a name that is only a tag's, rather than work on no branch", async () => {
+    git(clone, 'tag', 'v1');
+    await expect(new WorktreeManager().create({ repoPath: clone, branchName: 'v1', id: 'b1', useExisting: true }))
+      .rejects.toThrow('Branch "v1" does not exist');
+    expect(git(clone, 'worktree', 'list').split('\n')).toHaveLength(1);
   });
 });
