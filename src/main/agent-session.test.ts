@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 import { perfSteps } from './perf-steps.js';
 import { worktreeManager } from './worktree-manager.js';
+import { openCutOff } from '../shared/cut-off.js';
 import { STREAM_FLUSH_MS } from './session-stream.js';
 
 // ─── Mock infrastructure ───
@@ -3279,6 +3280,112 @@ describe('AgentSessionManager turn state for a loading history', () => {
     await sessionManager.destroySession('test-turn-unsent');
   });
 
+  describe('a Stop before the agent has the prompt', () => {
+    const texts = () => mockAdapter.handles.flatMap((h) => vi.mocked(h.sendMessage).mock.calls.map(([m]) => m.text));
+
+    it('keeps it from the agent while the checkpoint is taken, and ends its turn', async () => {
+      const { session } = await startSession('test-stop-unsent');
+      const release = holdCheckpoint(session);
+      const sent = sessionManager.sendMessage('test-stop-unsent', 'delete everything');
+      await vi.waitFor(() => expect(session.eventHistory.at(-1)?.type).toBe('user_message'));
+
+      await sessionManager.interruptQuery('test-stop-unsent');
+      release(true);
+
+      expect(await sent).toBe('stopped');
+      expect(texts()).toEqual([]);
+      expect(sessionManager.turnState('test-stop-unsent').midTurn).toBe(false);
+      // Its text stays in the thread, and a restart doesn't take the turn for a cut-off one.
+      expect(session.eventHistory.some((e) => e.type === 'user_message' && e.text === 'delete everything')).toBe(true);
+      expect(openCutOff(session.eventHistory, true)).toBeNull();
+
+      // Only that one: the next goes.
+      expect(await sessionManager.sendMessage('test-stop-unsent', 'list the files')).toBe(true);
+      expect(texts()).toEqual(['list the files']);
+      await sessionManager.destroySession('test-stop-unsent');
+    });
+
+    it('leaves a prompt sent after the Stop running', async () => {
+      const { session } = await startSession('test-stop-then-send');
+      const release = holdCheckpoint(session);
+      const first = sessionManager.sendMessage('test-stop-then-send', 'oops');
+      await vi.waitFor(() => expect(session.eventHistory.at(-1)?.type).toBe('user_message'));
+      await sessionManager.interruptQuery('test-stop-then-send');
+
+      expect(await sessionManager.sendMessage('test-stop-then-send', 'what I meant')).toBe(true);
+      release(true);
+      expect(await first).toBe('stopped');
+
+      expect(texts()).toEqual(['what I meant']);
+      expect(sessionManager.turnState('test-stop-then-send').midTurn).toBe(true);
+      expect(session.eventHistory.some((e) => e.type === 'process_exit')).toBe(false);
+      await sessionManager.destroySession('test-stop-then-send');
+    });
+
+    it('keeps it from an agent still starting, and from the one started in its place', async () => {
+      let open!: () => void;
+      mockAdapter.startGate = new Promise<void>((r) => { open = r; });
+      await sessionManager.createSession({ id: 'test-stop-starting', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(1));
+      const sent = sessionManager.sendMessage('test-stop-starting', 'oops');
+
+      await sessionManager.interruptQuery('test-stop-starting');
+      open();
+
+      expect(await sent).toBe('stopped');
+      expect(mockAdapter.startCallCount).toBe(2);
+      expect(texts()).toEqual([]);
+      await sessionManager.destroySession('test-stop-starting');
+    });
+
+    it('keeps it from a new thread that is still being set up', async () => {
+      let ready!: () => void;
+      sessionManager.trackPendingSetup('test-stop-setup', new Promise<void>((r) => { ready = r; }));
+      const sent = sessionManager.sendMessage('test-stop-setup', 'oops');
+      await sessionManager.interruptQuery('test-stop-setup');
+
+      const { session } = await startSession('test-stop-setup');
+      ready();
+
+      expect(await sent).toBe('stopped');
+      expect(texts()).toEqual([]);
+      expect(session.eventHistory.some((e) => e.type === 'user_message' && e.text === 'oops')).toBe(true);
+      await sessionManager.destroySession('test-stop-setup');
+    });
+
+    it("ends the turn when the adapter drops it, and says a linked project's note again", async () => {
+      const { session } = await startSession('test-stop-dropped');
+      session.linkNote = 'Note: b is linked.\n';
+      await sessionManager.sendMessage('test-stop-dropped', 'oops');
+      vi.mocked(session.queryHandle!.interrupt!).mockResolvedValueOnce('unsent');
+
+      await sessionManager.interruptQuery('test-stop-dropped');
+      expect(openCutOff(session.eventHistory, true)).toBeNull();
+
+      await sessionManager.sendMessage('test-stop-dropped', 'go on');
+      expect(texts()).toEqual(['Note: b is linked.\noops', 'Note: b is linked.\ngo on']);
+      await sessionManager.destroySession('test-stop-dropped');
+    });
+
+    it('still hands it to the new agent when the user switches agents', async () => {
+      const other = new MockAdapter();
+      (other as { id: string }).id = 'other';
+      extraAdapters = { other };
+      const { session } = await startSession('test-switch-unsent');
+      const release = holdCheckpoint(session);
+      const sent = sessionManager.sendMessage('test-switch-unsent', 'run the tests');
+      await vi.waitFor(() => expect(session.eventHistory.at(-1)?.type).toBe('user_message'));
+
+      await sessionManager.switchAgent('test-switch-unsent', 'other', { transcript: false });
+      release(true);
+
+      expect(await sent).toBe(true);
+      expect(texts()).toEqual([]);
+      expect(other.handles.flatMap((h) => vi.mocked(h.sendMessage).mock.calls.map(([m]) => m.text))).toEqual(['run the tests']);
+      await sessionManager.destroySession('test-switch-unsent');
+    });
+  });
+
   it('ends the turn a prompt began when the agent refuses it', async () => {
     const { session } = await startSession('test-turn-refused');
     vi.mocked(session.queryHandle!.sendMessage).mockImplementationOnce(() => { throw new Error('transport closed'); });
@@ -3718,7 +3825,9 @@ describe('AgentSessionManager sleep and wake', () => {
     releaseKill();
     await sleeping;
     await stopping;
-    await expect(sent).resolves.toBe(true);
+    // Sent before the Stop, so the new agent doesn't get it.
+    await expect(sent).resolves.toBe('stopped');
+    expect(session.queryHandle!.sendMessage).not.toHaveBeenCalled();
     const running = mockAdapter.handles.filter((h) => vi.mocked(h.close).mock.calls.length === 0);
     expect(running).toEqual([session.queryHandle]);
 
