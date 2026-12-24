@@ -192,6 +192,43 @@ function samePath(a: string, b: string): boolean {
   return pathKey(a) === pathKey(b);
 }
 
+/** The worktrees `git worktree list --porcelain` printed: each one's block of
+ *  lines, by its path as pathKey gives it. */
+function parseWorktreeList(output: string): Map<string, string> {
+  const listed = new Map<string, string>();
+  for (const block of output.split('\n\n')) {
+    const line = block.split('\n').find((l) => l.startsWith('worktree '));
+    if (line) listed.set(pathKey(line.slice('worktree '.length)), block);
+  }
+  return listed;
+}
+
+/**
+ * What `listed` has for the worktree at `wtPath`: undefined when git doesn't
+ * list it. Git records a worktree under its real path, and Grove by the way
+ * it got there (an app data folder that is a junction), so when the paths
+ * differ, their real ones are compared. Throws when the folder's real path
+ * can't be read, which says nothing about whether git lists it.
+ */
+async function findListed(listed: ReadonlyMap<string, string>, wtPath: string): Promise<string | undefined> {
+  const block = listed.get(pathKey(wtPath));
+  if (block !== undefined) return block;
+  let real: string;
+  try {
+    real = pathKey(await fs.realpath(wtPath));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw e;
+  }
+  if (listed.has(real)) return listed.get(real);
+  // The path git recorded can lead elsewhere since, too.
+  for (const [recorded, other] of listed) {
+    const now = await fs.realpath(recorded).catch(() => null);
+    if (now !== null && pathKey(now) === real) return other;
+  }
+  return undefined;
+}
+
 /** The folder a worktree is in: `<root>/<hash>/<id>`. */
 function rootOf(wtPath: string): string {
   return path.dirname(path.dirname(wtPath));
@@ -361,9 +398,10 @@ export class WorktreeManager {
     const error = worktreeFolderError(folder, process.platform === 'win32');
     if (error) throw refuse(error);
     const dataRoot = this.getWorktreeRoot();
+    const realDataRoot = await fs.realpath(dataRoot).catch(() => dataRoot);
     const check = (root: string) => {
       // The data folder's own scan would take its project folders for leftovers.
-      if (isPathInside(dataRoot, root)) throw refuse(`it is inside the app's data folder, ${dataRoot}.`);
+      if (isPathInside(dataRoot, root) || isPathInside(realDataRoot, root)) throw refuse(`it is inside the app's data folder, ${dataRoot}.`);
       // Its worktrees would show in the project's git status, searches and builds.
       if (isPathInside(repoPath, root)) throw refuse(`it is inside the project, ${repoPath}.`);
     };
@@ -1287,18 +1325,7 @@ export class WorktreeManager {
       // A folder project isn't a git repository: only its direct
       // conversations are listed, and they need no git.
       const output = await git(['worktree', 'list', '--porcelain'], repoPath).catch(() => '');
-      const blocks = output.split('\n\n').filter(Boolean);
-
-      // Collect all worktree paths git knows about (normalized for cross-platform comparison)
-      const gitWorktrees = new Map<string, string>(); // normalized path → raw block
-      for (const block of blocks) {
-        const lines = block.split('\n');
-        const wtPathLine = lines.find((l) => l.startsWith('worktree '));
-        if (wtPathLine) {
-          const raw = wtPathLine.replace('worktree ', '');
-          gitWorktrees.set(pathKey(raw), block);
-        }
-      }
+      const gitWorktrees = parseWorktreeList(output);
 
       const entries: WorktreeInfo[] = [];
 
@@ -1328,7 +1355,7 @@ export class WorktreeManager {
         }
 
         const wtPath = this.checkoutPath(id, entry);
-        const block = gitWorktrees.get(pathKey(wtPath));
+        const block = await findListed(gitWorktrees, wtPath).catch(() => undefined);
         if (!block) continue;
 
         // Get branch from git porcelain output for accuracy
@@ -1930,13 +1957,11 @@ export class WorktreeManager {
    */
   async cleanupOrphanLinks(): Promise<number> {
     const manifest = await this.loadManifest();
-    const listed = new Map<string, Set<string> | null>();
-    const gitPathsOf = async (repoPath: string): Promise<Set<string> | null> => {
+    const listed = new Map<string, Map<string, string> | null>();
+    const listedIn = async (repoPath: string): Promise<Map<string, string> | null> => {
       if (!listed.has(repoPath)) {
         const output = await git(['worktree', 'list', '--porcelain'], repoPath).catch(() => null);
-        listed.set(repoPath, output === null ? null : new Set(output.split('\n')
-          .filter((l) => l.startsWith('worktree '))
-          .map((l) => pathKey(l.slice('worktree '.length)))));
+        listed.set(repoPath, output === null ? null : parseWorktreeList(output));
       }
       return listed.get(repoPath) ?? null;
     };
@@ -1945,10 +1970,17 @@ export class WorktreeManager {
       if (entry.pendingRemoval) continue;
       for (const link of entry.linked ?? []) {
         if (link.pendingRemoval) continue;
-        const gitPaths = await gitPathsOf(link.repoPath);
-        if (!gitPaths) continue;
+        const gitWorktrees = await listedIn(link.repoPath);
+        if (!gitWorktrees) continue;
         const there = await pathExists(link.path);
-        if (there && gitPaths.has(pathKey(link.path))) continue;
+        if (there) {
+          try {
+            if (await findListed(gitWorktrees, link.path)) continue;
+          } catch (e) {
+            logger.warn(`Could not check whether git lists ${link.path}; leaving it: ${String(e)}`);
+            continue;
+          }
+        }
         // On a drive that isn't connected: not gone, only away. As
         // cleanupOrphans leaves a thread's own worktree there.
         if (!there && await this.linkOutOfReach(link)) continue;
@@ -1991,18 +2023,9 @@ export class WorktreeManager {
    */
   async cleanupOrphans(repoPath: string): Promise<number> {
     // Get list of known worktrees from git
-    let gitPaths: Set<string>;
+    let gitWorktrees: Map<string, string>;
     try {
-      const output = await git(['worktree', 'list', '--porcelain'], repoPath);
-      const blocks = output.split('\n\n').filter(Boolean);
-      gitPaths = new Set<string>();
-      for (const block of blocks) {
-        const lines = block.split('\n');
-        const wtPathLine = lines.find((l) => l.startsWith('worktree '));
-        if (wtPathLine) {
-          gitPaths.add(pathKey(wtPathLine.replace('worktree ', '')));
-        }
-      }
+      gitWorktrees = parseWorktreeList(await git(['worktree', 'list', '--porcelain'], repoPath));
     } catch {
       return 0;
     }
@@ -2031,7 +2054,13 @@ export class WorktreeManager {
         dirExists = false;
       }
 
-      const gitKnows = gitPaths.has(pathKey(wtPath));
+      let gitKnows: boolean;
+      try {
+        gitKnows = (await findListed(gitWorktrees, wtPath)) !== undefined;
+      } catch (e) {
+        logger.warn(`Could not check whether git lists ${wtPath}; leaving it: ${String(e)}`);
+        continue;
+      }
 
       if (!dirExists || !gitKnows) {
         logger.warn(`Found orphan worktree: ${id} (dir=${dirExists}, git=${gitKnows})`);

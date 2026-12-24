@@ -67,6 +67,70 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
+// Git records a worktree under its real path, and Grove by the way it got
+// there: a moved AppData, say, with a junction where it was.
+describe('an app data folder reached through a junction, with real git', () => {
+  let link: string;
+  const trash = () => path.join(root, '.trash');
+
+  beforeEach(() => {
+    link = path.join(tmp, 'link');
+    fs.symlinkSync(path.join(tmp, 'userData'), link, 'junction');
+    vi.mocked(app.getPath).mockImplementation((name: string) => (name === 'userData' ? link : path.join(tmp, name)));
+    fs.writeFileSync(path.join(wtPath, 'work.txt'), 'uncommitted');
+  });
+
+  it('keeps a live worktree in the sweep, and lists its thread', async () => {
+    const manager = new WorktreeManager();
+
+    expect(await manager.sweepStaleWorktrees()).toBe(0);
+
+    expect(fs.readFileSync(path.join(wtPath, 'work.txt'), 'utf8')).toBe('uncommitted');
+    expect(readManifest()).toHaveProperty(ID);
+    expect(fs.existsSync(trash())).toBe(false);
+    expect((await manager.list(repo)).map((w) => [w.id, w.branch])).toEqual([[ID, 'feat-a']]);
+  });
+
+  it('keeps one it made itself', async () => {
+    const info = await new WorktreeManager().create({ repoPath: repo, branchName: 'feat-b', id: 'b1b2c3d4' });
+    fs.writeFileSync(path.join(info.path, 'work.txt'), 'uncommitted');
+
+    const restarted = new WorktreeManager();
+    expect(await restarted.sweepStaleWorktrees()).toBe(0);
+
+    expect(fs.existsSync(path.join(info.path, 'work.txt'))).toBe(true);
+    expect((await restarted.list(repo)).map((w) => w.id).sort()).toEqual([ID, 'b1b2c3d4'].sort());
+  });
+
+  it('keeps one whose real folder has moved since, with a junction left there too', async () => {
+    fs.renameSync(path.join(tmp, 'userData'), path.join(tmp, 'moved'));
+    fs.symlinkSync(path.join(tmp, 'moved'), path.join(tmp, 'userData'), 'junction');
+
+    expect(await new WorktreeManager().sweepStaleWorktrees()).toBe(0);
+
+    expect(fs.readFileSync(path.join(wtPath, 'work.txt'), 'utf8')).toBe('uncommitted');
+  });
+
+  it("still puts a folder git doesn't list in the trash", async () => {
+    fs.rmSync(path.join(repo, '.git', 'worktrees', ID), { recursive: true });
+
+    expect(await new WorktreeManager().sweepStaleWorktrees()).toBe(1);
+
+    expect(fs.existsSync(wtPath)).toBe(false);
+    const [name] = fs.readdirSync(trash());
+    expect(fs.readFileSync(path.join(trash(), name, 'work.txt'), 'utf8')).toBe('uncommitted');
+    expect(readManifest()).not.toHaveProperty(ID);
+  });
+
+  // The sweep's scan of the data folder would take its folders for leftovers.
+  it('refuses a worktree folder inside the real data folder', async () => {
+    const manager = new WorktreeManager(() => path.join(root, 'mine'));
+
+    await expect(manager.create({ repoPath: repo, branchName: 'feat-b', id: 'b1b2c3d4' }))
+      .rejects.toThrow("it is inside the app's data folder");
+  });
+});
+
 describe('WorktreeManager.remove, with real git', () => {
   it('moves the folder aside, frees the branch, then deletes the files and the entry', async () => {
     const manager = new WorktreeManager();
