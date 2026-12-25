@@ -21,6 +21,34 @@ One list of threads on the left, the open conversation beside it, and a side pan
 | No files, just an answer | Go ahead (when the agent suggested a fix) |
 | An open PR | The one thing it waits for: fix, send, merge |
 
+## Where everything else went
+
+One rule: **a feature lives with the thing it belongs to.** Nothing gets a button on the main screen just because it exists.
+
+| It belongs to | What | Where |
+|---|---|---|
+| A message | Model, mode, effort, thinking, context, plan use | One button in the message box, e.g. "Opus 5.5 · Ask". Context gets its own line only from 80% full |
+| A message | Skills | Type `/` |
+| A thread | Checkpoints | Changes, one turn at a time. "Go back to before this" is there and on your own messages |
+| A thread | Group, branch, time worked, tools | The ⋯ menu, top right |
+| A thread | Tasks, activity, subagents | The conversation. No status bar |
+| A project | Follow-ups, memory, skills and schedules, tools (MCP) | The project's page. Pick its tile, or click its name in a thread |
+| A project | Follow-ups, again | Where the agent wrote one, on the New thread page, and on the board |
+| The list | Views | The list's title. Open, Projects, Groups, Pull requests |
+| The list | Board | The icon beside it. The same threads and groups as the list, laid out wide, with follow-ups first |
+| The list | Reviews for you | A group in the list, under Unread |
+| The app | Settings, usage | The gear at the bottom left |
+
+**Find (`/`) goes everywhere.** Type "memory api" and press Enter. So a page you rarely use needs no button of its own.
+
+Not in the prototype yet, with where I'd put them:
+
+- **Filters and saving your own views:** in the view menu, as today.
+- **Bookmarks:** a view in the same menu.
+- **Thread goal and linked projects:** the ⋯ menu.
+- **Accounts and other agents:** the agent button in the message box.
+- **Grove map:** dropped. The New thread page shows the agents at work.
+
 ## The side panel
 
 - **Changes.** The diff. Hover a line number to comment.
@@ -45,7 +73,7 @@ Different on purpose: rows are short, so more threads fit on screen. Waiting is 
 
 ## What is Grove
 
-Night and Paper, JetBrains Mono, square corners, 1px borders and the status colors, all from `BRAND.md`. Each thread's character shows its state. Each thread you finish plants a tree at the bottom of the list, and the agents at work sit on their benches on the New thread page. Pixelify Sans is used only for the wordmark and that page's title.
+The app's own colors (Night and Paper), JetBrains Mono, square corners, 1px borders and the status colors, all from `BRAND.md`. Each thread's character shows its state. Each thread you finish plants a tree at the bottom of the list, and the agents at work sit on their benches on the New thread page. Pixelify Sans is used only for the wordmark and that page's title.
 
 ## What the app would still need
 
@@ -59,7 +87,9 @@ Night and Paper, JetBrains Mono, square corners, 1px borders and the status colo
 
 - With more than about nine threads needing you, Unread falls below the fold.
 - The panel shows one tab at a time, so you can't watch the terminal and the page together. It takes under 40% of the window, and the preview has no full width view.
-- Checkpoints, usage and settings have no place yet.
+- Memory, skills and tools are two clicks away. That is fine for things you set up once, and wrong if you use them all day.
+- Going back to before a thread's first message isn't in the prototype.
+- Settings only shows General and Usage. The rest are listed, not drawn.
 - The preview leaves out the app's back and forward buttons, developer tools, sign-ins and opening in your system browser.
 - Not tested with users, and not in the packaged app.
 

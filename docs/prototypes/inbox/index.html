@@ -89,7 +89,7 @@ td.no{width:34px;min-width:34px;text-align:right;padding-right:8px!important;col
 .list{display:flex;flex-direction:column;min-height:0;background:var(--side);border-right:1px solid var(--border)}.list .scroll{flex:1;padding-bottom:12px}
 .tiles{display:flex;gap:2px;padding:12px 10px 8px}.tile{position:relative;flex:1;display:grid;justify-items:center;gap:4px;padding:6px 0 4px;color:var(--mfg)}.tile:hover{color:var(--fg)}.tile.on{background:var(--accent);color:var(--strong)}.tile small{font-size:11px;line-height:14px}
 .mark{width:28px;height:28px;display:grid;place-items:center;font-size:14px;font-weight:700;color:#191815}.tile i{position:absolute;top:2px;left:calc(50% + 8px);min-width:16px;height:16px;padding:0 4px;background:var(--attention);color:var(--bg);font:700 10px/16px 'JetBrains Mono Variable',monospace;text-align:center;border:0}
-.tools{display:flex;gap:8px;padding:4px 12px 8px}.search{position:relative;flex:1}.search .i{position:absolute;left:9px;top:9px;color:var(--mfg)}.search textarea{padding-left:30px;height:32px;overflow:hidden;white-space:nowrap}
+.tools{display:flex;gap:4px;padding:4px 12px 4px 4px;align-items:center;height:42px}.tools .search{margin-left:8px}.gap{flex:1}.viewname{color:var(--strong)!important;font-weight:500;padding:0 10px!important}.search{position:relative;flex:1}.search .i{position:absolute;left:9px;top:9px;color:var(--mfg)}.search textarea{padding-left:30px;height:32px;overflow:hidden;white-space:nowrap}
 .sec{display:flex;justify-content:space-between;padding:14px 14px 6px;font-size:11px;color:var(--mfg);font-weight:500}.sec.s-need{color:var(--attention)}.sec span{color:var(--mfg);font-weight:400}
 .th{position:relative}.th .open{display:grid;grid-template-columns:20px minmax(0,1fr);gap:12px;width:100%;padding:7px 14px}.th .open:hover{background:color-mix(in oklab,var(--accent) 45%,transparent)}.th.on .open{background:var(--accent);box-shadow:inset 2px 0 var(--primary)}.th .spr{margin-top:3px}
 .tx,.l1,.l2,.ask{display:block}.l1{display:flex;gap:10px;align-items:baseline}.l1 b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.l1 small{font-size:11px;color:var(--mfg)}.l2{color:var(--mfg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.l2 .pm{margin-left:0}.in-idle b,.in-done b{font-weight:400;color:var(--fg)}
@@ -138,6 +138,28 @@ td.no{width:34px;min-width:34px;text-align:right;padding-right:8px!important;col
 :root[data-look=paper] .term{--yellow:oklch(48% .105 95);--green:oklch(47% .154 150.069)}:root[data-look=paper] .th.on{--working:color-mix(in oklab,#1469bc 92%,#000)}
 .pvnote .badge{white-space:nowrap}.term:focus-visible{outline:1px solid var(--input);outline-offset:-1px}
 .askcard .cmd{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Menus */
+.anchor{position:relative;display:inline-flex}.pop{position:absolute;z-index:5;width:340px;max-height:min(560px,70vh);overflow-y:auto;background:var(--card);border:1px solid var(--input);box-shadow:var(--shadow);padding:12px;font-size:12px;white-space:normal;color:var(--fg);display:grid;gap:8px;top:calc(100% + 6px);cursor:auto}.pop.above{top:auto;bottom:calc(100% + 10px)}.pop.atright{right:0}.pop.atleft{left:8px;width:300px}
+.pop h3{font-size:11px;color:var(--mfg);font-weight:400}.pop .picks{margin:0 -12px;display:grid}.picks button{display:flex;gap:10px;align-items:center;padding:6px 12px}.picks button:hover{background:color-mix(in oklab,var(--accent) 60%,transparent)}.picks .on{background:var(--accent);color:var(--strong)}.picks small{color:var(--mfg);margin-left:auto;font-size:11px;text-align:right}.picks .i{color:var(--primary);margin-left:auto}.picks small+.i{margin-left:0}
+.pop .pair{display:flex;gap:16px;flex-wrap:wrap}.pop .pair>div{display:grid;gap:6px}.pop .line{display:flex;justify-content:space-between;border-top:1px solid var(--border);padding-top:8px}.pop dl{display:grid;grid-template-columns:72px minmax(0,1fr);gap:4px 8px;margin:0}.pop dt{color:var(--mfg)}.pop dd{margin:0;overflow-wrap:anywhere}
+.cfg .anchor .b.inline{gap:4px;color:var(--fg)}.cfg .where{color:var(--mfg)}.composer{position:relative}.carry .b{margin-left:4px}
+.slash{position:absolute;z-index:4;left:-1px;right:-1px;bottom:calc(100% + 6px);background:var(--card);border:1px solid var(--input);box-shadow:var(--shadow);display:grid}.slash button{display:flex;gap:16px;padding:8px 14px}.slash button:hover,.slash button:first-child{background:var(--accent)}.slash small{color:var(--mfg);font-size:12px}.slash p{padding:8px 14px;color:var(--mfg)}.fresh .slash{bottom:auto;top:calc(100% + 6px)}
+/* A turn back */
+.back{width:22px;height:18px;justify-content:center;opacity:0}.you:hover .back,.back:focus-visible{opacity:1}.turnpick{display:grid;gap:8px;justify-items:start;padding-bottom:16px}.turnpick p{color:var(--strong)}
+/* List, foot, project bar */
+.ptabs{display:flex;gap:2px;padding:0 8px 4px;border-bottom:1px solid var(--border);font-size:11px}.ptabs button{padding:5px 7px;color:var(--mfg);white-space:nowrap}.ptabs button:hover{color:var(--fg);background:var(--accent)}.ptabs .on{color:var(--strong);background:var(--accent)}.ptabs span{color:var(--primary)}
+.open.plain .i{color:var(--mfg);margin:2px 0 0 2px}.foot{border-top:1px solid var(--border)}.foot .trees{padding:6px 14px 0;margin:0;height:40px}.under{display:flex;align-items:center;justify-content:space-between;padding:2px 8px 2px 14px;height:36px}.foot .grown{display:block;border:0;padding:0;height:auto}
+.th .spr.sq{width:8px;height:8px;margin:5px 0 0 4px}.agent .spr.sq{margin:0 6px}
+/* Pages */
+.place{display:grid;grid-template-rows:48px 36px minmax(0,1fr);min-height:0}.place>header{display:flex;gap:12px;align-items:center;padding:0 12px 0 24px}.place h1{font-size:16px;font-weight:500;color:var(--strong)}.place .right{margin-left:auto}.place>.tabs{padding:0 12px;border-bottom:1px solid var(--border)}.place .col{padding-top:20px;padding-bottom:40px;display:grid;gap:12px}.place .lead{color:var(--mfg);max-width:70ch}.place h3{margin-top:12px;font-size:11px;color:var(--mfg);font-weight:400}.place .mark{width:24px;height:24px;font-size:12px}
+.lines{border-top:1px solid var(--border)}.lines li{display:flex;gap:12px;align-items:center;border-bottom:1px solid var(--border);padding:10px 0;flex-wrap:wrap}.lines li>div:first-child{flex:1;display:grid;gap:2px}.lines .off b{color:var(--mfg);font-weight:400}.when .i{margin-right:4px}.note{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 16px;width:100%}.note .cap{grid-row:2}.note small{color:var(--mfg);font-size:11px}.note:hover b{color:var(--primary)}.lines .full{flex-basis:100%;max-width:70ch;line-height:1.6;border-left:2px solid var(--input);padding-left:12px}
+.cards{display:grid;gap:8px}.fu{display:grid;gap:8px;border:1px solid var(--border);background:var(--card);padding:10px 12px}.fu .l1 b{white-space:normal}.fu .pri{margin-left:auto}.fu .High{color:var(--strong)}.fresh .sec{padding:16px 0 0}
+.changed .i+span{flex:0 1 auto}
+/* Board */
+#app>.app.wide{grid-template-columns:minmax(0,1fr)}.board{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0}.board>header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);background:var(--side);padding-right:12px}.board .tiles{padding:8px 10px;width:420px}.board .right{display:flex;gap:8px}.cols{display:grid;grid-template-columns:repeat(5,minmax(210px,1fr));overflow-x:auto;min-height:0}.cols section{display:grid;grid-template-rows:auto minmax(0,1fr);border-right:1px solid var(--border);min-height:0}.cols ul{overflow-y:auto;padding:0 8px 16px;display:grid;gap:8px;align-content:start}.cols .th{border:1px solid var(--border);background:var(--card)}.cols .th .open{padding:9px 10px}.cols .none{padding:4px 6px}.cols .l1 b{white-space:normal}.cols .l1{align-items:flex-start}.cols .in-need{border-color:color-mix(in oklab,var(--attention) 55%,var(--border))}
+@media(max-width:1240px){.ptabs button{padding:5px 5px}.pop.above{width:320px}.pop.atleft{width:270px}}
+.agent .changed+.changed{margin-top:-9px}
 </style>
 </head>
 <body>
@@ -145,12 +167,11 @@ td.no{width:34px;min-width:34px;text-align:right;padding-right:8px!important;col
 <div id="app"></div>
 <script>
 'use strict';
-const ICONS = {"plus": "<path d=\"M5 12h14\" /> <path d=\"M12 5v14\" />", "minus": "<path d=\"M5 12h14\" />", "square": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" />", "x": "<path d=\"M18 6 6 18\" /> <path d=\"m6 6 12 12\" />", "arrow-up": "<path d=\"m5 12 7-7 7 7\" /> <path d=\"M12 19V5\" />", "check": "<path d=\"M20 6 9 17l-5-5\" />", "file-text": "<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\" /> <path d=\"M14 2v5a1 1 0 0 0 1 1h5\" /> <path d=\"M10 9H8\" /> <path d=\"M16 13H8\" /> <path d=\"M16 17H8\" />", "pencil": "<path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> <path d=\"m15 5 4 4\" />", "terminal": "<path d=\"M12 19h8\" /> <path d=\"m4 17 6-6-6-6\" />", "search": "<path d=\"m21 21-4.34-4.34\" /> <circle cx=\"11\" cy=\"11\" r=\"8\" />", "globe": "<circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20\" /> <path d=\"M2 12h20\" />", "bot": "<path d=\"M12 8V4H8\" /> <rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\" /> <path d=\"M2 14h2\" /> <path d=\"M20 14h2\" /> <path d=\"M15 13v2\" /> <path d=\"M9 13v2\" />", "dot": "<circle cx=\"12\" cy=\"12\" r=\"1\" />", "circle-question-mark": "<circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5\" /> <path d=\"M12 17h.01\" />", "message-square": "<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\" />", "message-square-plus": "<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\" /> <path d=\"M12 8v6\" /> <path d=\"M9 11h6\" />", "chevron-left": "<path d=\"m15 18-6-6 6-6\" />", "chevron-right": "<path d=\"m9 18 6-6-6-6\" />", "git-branch": "<path d=\"M15 6a9 9 0 0 0-9 9V3\" /> <circle cx=\"18\" cy=\"6\" r=\"3\" /> <circle cx=\"6\" cy=\"18\" r=\"3\" />", "git-merge": "<circle cx=\"18\" cy=\"18\" r=\"3\" /> <circle cx=\"6\" cy=\"6\" r=\"3\" /> <path d=\"M6 21V9a9 9 0 0 0 9 9\" />", "git-pull-request": "<circle cx=\"18\" cy=\"18\" r=\"3\" /> <circle cx=\"6\" cy=\"6\" r=\"3\" /> <path d=\"M13 6h3a2 2 0 0 1 2 2v7\" /> <line x1=\"6\" x2=\"6\" y1=\"9\" y2=\"21\" />", "git-commit-horizontal": "<circle cx=\"12\" cy=\"12\" r=\"3\" /> <line x1=\"3\" x2=\"9\" y1=\"12\" y2=\"12\" /> <line x1=\"15\" x2=\"21\" y1=\"12\" y2=\"12\" />", "laptop": "<path d=\"M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z\" /> <path d=\"M20.054 15.987H3.946\" />", "folder": "<path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\" />", "undo-2": "<path d=\"M9 14 4 9l5-5\" /> <path d=\"M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11\" />", "rotate-ccw": "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\" /> <path d=\"M3 3v5h5\" />", "rotate-cw": "<path d=\"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8\" /> <path d=\"M21 3v5h-5\" />", "arrow-right": "<path d=\"M5 12h14\" /> <path d=\"m12 5 7 7-7 7\" />", "file-diff": "<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\" /> <path d=\"M9 10h6\" /> <path d=\"M12 13V7\" /> <path d=\"M9 17h6\" />"};
+const ICONS = {"plus": "<path d=\"M5 12h14\" /> <path d=\"M12 5v14\" />", "minus": "<path d=\"M5 12h14\" />", "square": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" />", "x": "<path d=\"M18 6 6 18\" /> <path d=\"m6 6 12 12\" />", "arrow-up": "<path d=\"m5 12 7-7 7 7\" /> <path d=\"M12 19V5\" />", "check": "<path d=\"M20 6 9 17l-5-5\" />", "file-text": "<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\" /> <path d=\"M14 2v5a1 1 0 0 0 1 1h5\" /> <path d=\"M10 9H8\" /> <path d=\"M16 13H8\" /> <path d=\"M16 17H8\" />", "pencil": "<path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> <path d=\"m15 5 4 4\" />", "terminal": "<path d=\"M12 19h8\" /> <path d=\"m4 17 6-6-6-6\" />", "search": "<path d=\"m21 21-4.34-4.34\" /> <circle cx=\"11\" cy=\"11\" r=\"8\" />", "globe": "<circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20\" /> <path d=\"M2 12h20\" />", "bot": "<path d=\"M12 8V4H8\" /> <rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\" /> <path d=\"M2 14h2\" /> <path d=\"M20 14h2\" /> <path d=\"M15 13v2\" /> <path d=\"M9 13v2\" />", "dot": "<circle cx=\"12\" cy=\"12\" r=\"1\" />", "circle-question-mark": "<circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5\" /> <path d=\"M12 17h.01\" />", "message-square": "<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\" />", "message-square-plus": "<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\" /> <path d=\"M12 8v6\" /> <path d=\"M9 11h6\" />", "chevron-left": "<path d=\"m15 18-6-6 6-6\" />", "chevron-right": "<path d=\"m9 18 6-6-6-6\" />", "git-branch": "<path d=\"M15 6a9 9 0 0 0-9 9V3\" /> <circle cx=\"18\" cy=\"6\" r=\"3\" /> <circle cx=\"6\" cy=\"18\" r=\"3\" />", "git-merge": "<circle cx=\"18\" cy=\"18\" r=\"3\" /> <circle cx=\"6\" cy=\"6\" r=\"3\" /> <path d=\"M6 21V9a9 9 0 0 0 9 9\" />", "git-pull-request": "<circle cx=\"18\" cy=\"18\" r=\"3\" /> <circle cx=\"6\" cy=\"6\" r=\"3\" /> <path d=\"M13 6h3a2 2 0 0 1 2 2v7\" /> <line x1=\"6\" x2=\"6\" y1=\"9\" y2=\"21\" />", "git-commit-horizontal": "<circle cx=\"12\" cy=\"12\" r=\"3\" /> <line x1=\"3\" x2=\"9\" y1=\"12\" y2=\"12\" /> <line x1=\"15\" x2=\"21\" y1=\"12\" y2=\"12\" />", "laptop": "<path d=\"M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z\" /> <path d=\"M20.054 15.987H3.946\" />", "folder": "<path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\" />", "undo-2": "<path d=\"M9 14 4 9l5-5\" /> <path d=\"M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11\" />", "rotate-ccw": "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\" /> <path d=\"M3 3v5h5\" />", "rotate-cw": "<path d=\"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8\" /> <path d=\"M21 3v5h-5\" />", "arrow-right": "<path d=\"M5 12h14\" /> <path d=\"m12 5 7 7-7 7\" />", "file-diff": "<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\" /> <path d=\"M9 10h6\" /> <path d=\"M12 13V7\" /> <path d=\"M9 17h6\" />", "chevron-down": "<path d=\"m6 9 6 6 6-6\" />", "ellipsis": "<circle cx=\"12\" cy=\"12\" r=\"1\" /> <circle cx=\"19\" cy=\"12\" r=\"1\" /> <circle cx=\"5\" cy=\"12\" r=\"1\" />", "settings": "<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\" /> <circle cx=\"12\" cy=\"12\" r=\"3\" />", "columns-3": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" /> <path d=\"M9 3v18\" /> <path d=\"M15 3v18\" />", "list": "<path d=\"M3 5h.01\" /> <path d=\"M3 12h.01\" /> <path d=\"M3 19h.01\" /> <path d=\"M8 5h13\" /> <path d=\"M8 12h13\" /> <path d=\"M8 19h13\" />", "clock": "<circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M12 6v6l4 2\" />", "history": "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\" /> <path d=\"M3 3v5h5\" /> <path d=\"M12 7v5l4 2\" />"};
 /* ---------- Sample data. Times are minutes since midnight. ---------- */
 const T0 = 14 * 60 + 32;          // the clock when the page opens: 14:32
 const AWAY = [13 * 60 + 58, T0 - 1]; // when the window was last in front
 const TIMEOUT = 30;               // PERMISSION_TIMEOUT_MINUTES in shared/types.ts
-const MODES = ['Ask', 'Plan', 'Edit', 'Auto', 'Read-safe'];
 
 /** A step the agent took: [kind, target, result, 'fail'?] */
 const seed = () => [
@@ -471,9 +492,11 @@ const fresh = () => ({
   drafts: {}, picks: {}, comments: {}, said: '', toast: null, confirm: null, confirmWhat: 'merge', clock0: Date.now(), newProject: 'harbor-web', newWhere: 'branch',
   habit: { 'harbor-api': 'pr', 'harbor-web': 'pr', 'harbor-mobile': 'land', 'harbor-docs': 'pr' }, // what you did last with a finished branch
   sel: 'expo', project: null, showDone: false, line: null,
+  followups: FOLLOWUPS(), reviews: REVIEWS(), groups: GROUPS(), skills: SKILLS(), tools: TOOLS(), newCfg: { mode: 'Ask' }, chars: true,
+  place: null, board: false, pop: null, by: 'open', finding: false, note: null, from: null, back: null, turn: {},
   side: {}, term: {}, page: {}, view: {}, qty: {}, servers: Object.entries(SEEN).map(([t], i) => ({ t, port: 5173 + i, by: 'agent' })),
 });
-const S = { theme: 'night', ...fresh() };
+const S = { theme: 'night' }; // app.js fills it in
 let timers = [];
 const now = () => T0 + (Date.now() - S.clock0) / 60000;
 const byId = (id) => S.threads.find((t) => t.id === id);
@@ -516,7 +539,7 @@ function choices(t) {
     answer: () => ({ text: 'It changed nothing.', list: [done('You have what you need.', !t.propose), ...(t.propose ? [{ act: 'go', label: 'Go ahead', sub: t.propose, main: true }] : [])] }),
   }[kindOf(t)]();
 }
-const close = (t, word, note, tone) => { S.confirm = null; t.stopped = stopAll(t); t.finished = false; t.unread = false; if (t.state === 'error') t.state = 'ready'; t.closed = { word, note, tone }; say(`${t.title}: ${note}`); };
+const close = (t, word, note, tone) => { S.confirm = null; t.stopped = stopAll(t); followed(t); t.finished = false; t.unread = false; if (t.state === 'error') t.state = 'ready'; t.closed = { word, note, tone }; say(`${t.title}: ${note}`); };
 
 /* ---------- What a thread needs from you ---------- */
 const SHORT = { command: 'Command', edit: 'Edit', question: 'Question', plan: 'Plan', error: 'Error', finished: 'Finished', merge: 'Can merge', checks: 'Checks failed', review: 'Changes requested' };
@@ -657,7 +680,7 @@ const ACT = {
   markready(t) { t.pr.draft = false; t.state = 'ready'; say(`#${t.pr.num} is ready for review.`); },
   merge(t) { S.confirm = t.id; S.confirmWhat = 'merge'; setTimeout(() => focusId('confirm-yes')); },
   cancelmerge() { S.confirm = null; },
-  domerge(t) { S.confirm = null; t.stopped = stopAll(t); t.closed = { word: 'Merged', tone: 'merged', note: `Merged #${t.pr.num} into main.` }; t.pr.merged = true; t.finished = false; t.unread = false; say(`Merged #${t.pr.num} into main.`); },
+  domerge(t) { S.confirm = null; t.stopped = stopAll(t); followed(t); t.closed = { word: 'Merged', tone: 'merged', note: `Merged #${t.pr.num} into main.` }; t.pr.merged = true; t.finished = false; t.unread = false; say(`Merged #${t.pr.num} into main.`); },
   /* The other endings. Each closes the thread's place in the queue; a new message opens it again. */
   land(t) { S.confirm = t.id; S.confirmWhat = 'land'; setTimeout(() => focusId('confirm-yes')); },
   doland(t) { S.habit[t.project] = 'land'; close(t, 'Merged', 'Merged into main in your checkout. Not pushed yet.', 'merged'); },
@@ -671,8 +694,8 @@ const ACT = {
   create() {
     const words = draft('new').trim();
     if (!words) { focusId('new'); return; }
-    const title = words.length > 44 ? words.slice(0, 42).trimEnd() + '…' : words, id = 'n' + Date.now();
-    const t = { id, title, project: S.newProject, ...(NO_GIT.has(S.newProject) ? { where: 'folder' } : S.newWhere === 'direct' ? { where: 'direct', branch: 'main' } : { branch: 'grove/' + id.slice(-4) }), agent: 'Claude Agent', mode: 'Ask', state: 'ready', turns: [], files: [], unpushed: 0 };
+    const first = words.split('\n')[0], title = first.length > 44 ? first.slice(0, 42).trimEnd() + '…' : first, id = 'n' + Date.now();
+    const t = { id, title, project: S.newProject, ...(NO_GIT.has(S.newProject) ? { where: 'folder' } : S.newWhere === 'direct' ? { where: 'direct', branch: 'main' } : { branch: 'grove/' + id.slice(-4) }), agent: 'Claude Agent', ...S.newCfg, state: 'ready', turns: [], files: [], unpushed: 0 };
     S.threads.unshift(t); clearDraft('new');
     start(t, words, ['Starting', t.where ? `in ${t.project}` : 'a copy of ' + t.project], { answer: SAMPLE });
     S.sel = id; S.project = S.project && S.newProject;
@@ -701,6 +724,7 @@ const hash = (s) => { let h = 0x811c9dc5; for (const c of s) { h ^= c.charCodeAt
 const rects = (map, pal) => map.map((row, y) => { let out = ''; for (let x = 0; x < row.length;) { const k = row[x]; let w = 1; while (row[x + w] === k) w++; if (k !== '.') out += `<rect x="${x}" y="${y}" width="${w}" height="1" fill="${pal[k]}"/>`; x += w; } return out; }).join('');
 /** The thread's character. `px` is the size of one pixel. */
 function sprite(t, px = 2) {
+  if (!S.chars) return `<span class="spr sq tone-${look(t).tone}" role="img" aria-label="${look(t).word}" title="${look(t).word}"></span>`;
   const l = look(t), n = hash(t.id) % 42, [s, z] = SKIN[n % 6];
   const pal = { ...PX, s, z, h: HAIR[Math.floor(n / 6)], o: PROJECT_COLOR[t.project] ?? PX.o };
   const f = POSE[l.sprite];
@@ -721,9 +745,9 @@ const SAY = { command: 'Or say what to do instead', edit: 'Or say what to change
 /** One box for everything you say: a message, or your own words in place of a yes or no. */
 function composer(t) {
   const a = t.ask, n = commentsOf(t).length, [ic, where] = WHERE[t.where ?? 'branch'](t), id = (a ? 'ask-' : 'msg-') + t.id, act = a ? 'reply' : 'send';
-  return `<div class="composer">${n ? `<p class="carry">${icon('message-square', 12)} ${plural(n, 'comment')} will go with your message</p>` : ''}
+  return `<div class="composer">${slash(id, t.project)}${nearlyFull(t)}${n ? `<p class="carry">${icon('message-square', 12)} ${plural(n, 'comment')} will go with your message</p>` : ''}
     ${field(id, a ? SAY[a.kind] : t.state === 'working' ? 'Add something while it works' : 'Ask for something else', { act, t: t.id, label: `Message ${t.title}` })}
-    <div class="cfg"><span class="where">${icon(ic, 12)}<span>${esc(where)}</span></span><span>${esc(t.agent)}</span><button type="button" class="b quiet inline" data-act="mode" data-t="${t.id}" title="How much the agent may do without asking. Click for the next mode.">${t.mode} mode</button>
+    <div class="cfg"><span class="where">${icon(ic, 12)}<span>${esc(where)}</span></span>${agentButton(t.id)}
     <button type="button" class="b default icon" data-act="${act}" data-t="${t.id}" aria-label="Send" title="Send (Enter)">${icon('arrow-up')}</button></div></div>`;
 }
 
@@ -887,6 +911,187 @@ function pageOf(t, path, at) {
 /** Under the agent's answer: the page it checked. */
 const checked = (t) => { const s = t.seen && serverOf(t, 'agent'), on = tabOf(t) === 'preview'; return s ? `<button type="button" class="changed" data-act="peek" data-t="${t.id}" aria-expanded="${on}">${icon('globe', 14)}<span>localhost:${s.port}${t.seen.path}</span><em>${on ? 'Hide' : 'See the page'}</em></button>` : ''; };
 
+/* ================= Everything else, each with the thing it belongs to =================
+   A message: agent settings and skills, in the message box. A thread: details and going back.
+   A project: follow-ups, memory, skills and tools, on its page. The list: views, board, reviews. The app: settings. */
+
+/* ---------- Sample data ---------- */
+const FOLLOWUPS = () => [
+  { id: 'f1', project: 'harbor-web', pri: 'High', from: 'rounding', title: 'Round the invoice PDF the same way', why: 'src/invoice/pdf.ts still rounds each line first, so the PDF can differ from the cart by a cent. Use cartTotal there too.' },
+  { id: 'f2', project: 'harbor-web', pri: 'Normal', from: 'cards', title: 'Remove the unused card icons', why: 'static/cards has 14 icons that only the old form used.' },
+  { id: 'f3', project: 'harbor-api', pri: 'High', from: 'oauth', title: 'Log out sessions with a broken refresh time', why: 'Tokens stored before the fix keep the wrong expiry until the user signs in again.' },
+  { id: 'f4', project: 'harbor-api', pri: 'Low', from: 'pool', title: 'Name the database connections', why: 'pg_stat_activity shows them all as "node".' },
+  { id: 'f5', project: 'harbor-docs', pri: 'Normal', from: 'links', title: 'Check links in every pull request', why: 'npm run check-links takes 20 seconds. Add it to the CI workflow.' },
+];
+const REVIEWS = () => [
+  { id: 'r1', num: 421, project: 'harbor-web', title: 'Remember the last delivery address', by: 'Maya' },
+  { id: 'r2', num: 655, project: 'harbor-api', title: 'Retry failed webhook calls', by: 'Tom' },
+];
+const GROUPS = () => ({ rounding: 'Cart', offline: 'Cart', cards: 'Checkout', webhook: 'Checkout' });
+const NOTE = (folder, title, line, text, when) => ({ folder, title, line, text, when });
+const MEMORY = {
+  'harbor-web': [
+    NOTE('conventions', 'Money is in cents', 'Add in cents, round once at the end', 'Keep money in cents while you add. Round once, at the end. Format it with formatMoney.', 'today'),
+    NOTE('conventions', 'Tests sit beside the code', 'total.ts has total.test.ts next to it', 'Put a test next to the file it covers. Run one area with npm test -- cart.', '3 days ago'),
+    NOTE('architecture', 'How checkout talks to Stripe', 'The page never sees card numbers', 'The Payment Element sends card details straight to Stripe. We only store the payment method id.', '5 days ago'),
+    NOTE('sessions', 'Orders page speed', '51 requests, 2.1 of 2.8 seconds', 'The page asks for each customer on its own. getCustomers already takes a list of ids.', 'today'),
+  ],
+  'harbor-api': [NOTE('conventions', 'Migrations only add', 'Never drop a column in the same release', 'Add the new column first. Drop the old one a release later.', '2 days ago'), NOTE('architecture', 'Token refresh', 'The provider sends seconds', 'expires_in is in seconds. Date.now() is in milliseconds.', 'today')],
+  'harbor-mobile': [NOTE('repo', 'Running it in a browser', 'npm run web, port 8081', 'Push alerts do not work there. Use a real phone for those.', 'last week')],
+  'harbor-docs': [NOTE('conventions', 'Page names do not change', 'Add a redirect when one has to', 'Other sites link to these pages. If a page moves, add a redirect.', 'last week')],
+  'office-files': [],
+};
+const SKILLS = () => ({
+  'harbor-web': [['review-pr', 'Reads a pull request and lists what looks wrong'], ['seed-data', 'Fills the local database with sample orders'], ['release-notes', 'Writes notes from the commits since the last tag', 'Fridays, 15:40']],
+  'harbor-api': [['review-pr', 'Reads a pull request and lists what looks wrong'], ['check-deps', 'Looks for packages with known problems', 'Weekdays, 08:42']],
+  'harbor-mobile': [['review-pr', 'Reads a pull request and lists what looks wrong']],
+  'harbor-docs': [['check-links', 'Finds links that no longer work', 'Mondays, 09:12']],
+  'office-files': [['tidy-csv', 'Removes doubles and makes dates match']],
+});
+const TOOLS = () => ({
+  'harbor-web': [['GitHub', 'Pull requests and issues', 'on'], ['Figma', 'Reads your designs', 'signin'], ['Stripe docs', 'Searches the documentation', 'on']],
+  'harbor-api': [['GitHub', 'Pull requests and issues', 'on'], ['Postgres', 'Reads the staging database', 'off']],
+  'harbor-mobile': [['GitHub', 'Pull requests and issues', 'on']], 'harbor-docs': [['GitHub', 'Pull requests and issues', 'on']], 'office-files': [],
+});
+const PRI = { High: 0, Normal: 1, Low: 2 };
+const openFu = (p) => S.followups.filter((f) => !f.state && (!p || f.project === p)).sort((a, b) => PRI[a.pri] - PRI[b.pri]);
+
+/* ---------- Menus: one open at a time. Esc or a click elsewhere closes it ---------- */
+const pop = (id, label, body, cls = '') => (S.pop === id ? `<div class="pop ${cls}" role="dialog" aria-label="${label}">${body}</div>` : '');
+const popBtn = (id, label, cls, title) => `<button type="button" class="b ${cls}" data-act="pop" data-arg="${id}" aria-haspopup="dialog" aria-expanded="${S.pop === id}"${title ? ` title="${title}" aria-label="${title}"` : ''}>${label}</button>`;
+const choose = (name, now, list, t) => `<div class="picks" role="radiogroup">${list.map(([k, l, sub]) => `<button type="button" role="radio" aria-checked="${now === k}" class="${now === k ? 'on' : ''}" data-act="${name}"${t ? ` data-t="${t}"` : ''} data-arg="${esc(k)}"><span>${l}</span>${sub ? `<small>${sub}</small>` : ''}${now === k ? icon('check', 13) : ''}</button>`).join('')}</div>`;
+
+/* ---------- In the message box: the agent's settings, and skills ---------- */
+const MODE_SAYS = { Ask: 'Asks before edits and commands', Plan: 'Plans, changes nothing', Edit: 'Edits freely, asks for commands', Auto: 'A model checks each step for you', 'Read-safe': 'Edits and safe commands, no asking' };
+const cfgOf = (id) => (id === 'new' ? S.newCfg : byId(id));
+const fullness = (t) => (t.ctx ??= t.id === 'cards' ? 86 : 14 + (hash(t.id) % 45));
+function agentButton(id) {
+  const t = cfgOf(id), more = [t.effort && t.effort !== 'High' ? t.effort : '', t.thinking === 'Off' ? 'no thinking' : ''].filter(Boolean).map((x) => ` · ${x}`).join('');
+  return `<span class="anchor">${popBtn('agent-' + id, `${t.model ?? 'Opus 5.5'} · ${t.mode}${more} ${icon('chevron-down', 12)}`, 'quiet inline', 'Agent settings')}${pop('agent-' + id, 'Agent settings', `
+    <h3>Mode</h3>${choose('setmode', t.mode, Object.entries(MODE_SAYS).map(([k, s]) => [k, k, s]), id)}
+    <div class="pair"><div><h3>Model</h3>${segs('Model', 'setmodel', t.model ?? 'Opus 5.5', [['Opus 5.5', 'Opus'], ['Sonnet 5', 'Sonnet'], ['Haiku 4.5', 'Haiku']])}</div></div>
+    <div class="pair"><div><h3>Effort</h3>${segs('Effort', 'seteffort', t.effort ?? 'High', [['Low', 'Low'], ['Medium', 'Medium'], ['High', 'High']])}</div><div><h3>Thinking</h3>${segs('Thinking', 'setthinking', t.thinking ?? 'On', [['On', 'On'], ['Off', 'Off']])}</div></div>
+    ${id === 'new' ? '' : `<p class="line"><span>Context ${fullness(t)}% full</span>${btn('Compact', 'compact', 'link', { t: id, size: 'inline', off: t.state === 'working' })}</p>`}<p class="line"><span>Plan 38% used, resets 16:00</span>${btn('Usage', 'goto', 'link', { arg: 'settings|usage', size: 'inline' })}</p>`, 'above atright')}</span>`;
+}
+/** Only worth a line when it is nearly full. */
+const nearlyFull = (t) => (fullness(t) >= 80 && !t.closed ? `<p class="carry">Context is ${fullness(t)}% full. ${btn('Compact it', 'compact', 'link', { t: t.id, size: 'inline', off: t.state === 'working' })}</p>` : '');
+const skillsFor = (p) => (S.skills[p] ?? []).filter((s) => !s.off);
+/** Typing "/" lists the project's skills. */
+function slash(id, p) {
+  const d = draft(id); if (!/^\/\S*$/.test(d) || S.noslash === d) return '';
+  const l = skillsFor(p).filter(([n]) => n.startsWith(d.slice(1)));
+  return `<div class="slash" role="listbox" aria-label="Skills">${l.map(([n, s]) => `<button type="button" role="option" data-act="skill" data-t="${id}" data-arg="${n}"><b>/${n}</b><small>${esc(s)}</small></button>`).join('') || `<p>No skill in ${p} starts with that.</p>`}</div>`;
+}
+
+/* ---------- In the thread: details, and going back a turn ---------- */
+function details(t) {
+  const mins = Math.max(1, Math.round(t.turns.reduce((s, u) => s + ((u.end ?? now()) - u.start), 0))), g = S.groups[t.id], names = [...new Set(Object.values(S.groups))];
+  const tools = (S.tools[t.project] ?? []).filter((x) => x[2] === 'on').map((x) => x[0]);
+  return `<span class="anchor">${popBtn('details', icon('ellipsis', 16), 'quiet icon', 'Thread details')}${pop('details', 'Thread details', `
+    <dl><dt>Project</dt><dd>${btn(t.project, 'goto', 'link', { arg: `project|${t.project}|followups`, size: 'inline' })}</dd>${t.branch ? `<dt>Branch</dt><dd>${esc(t.branch)}</dd>` : ''}<dt>Agent</dt><dd>${esc(t.agent)}</dd><dt>Worked</dt><dd>${dur(mins)}, ${plural(t.turns.length, 'turn')}</dd><dt>Tools</dt><dd>${tools.join(', ') || 'None'}</dd></dl>
+    <h3>Group</h3>${choose('setgroup', g ?? '', [['', 'None'], ...names.map((n) => [n, n, plural(S.threads.filter((x) => S.groups[x.id] === n).length, 'thread')])], t.id)}${field('newgroup', 'New group', { act: 'addgroup', t: t.id })}`, 'atright')}</span>`;
+}
+const canGoBack = (t, i) => i > 0 && !['working'].includes(t.state) && !t.closed && !t.pr;
+const backBtn = (t, i) => (canGoBack(t, i) ? `<button type="button" class="b quiet back" data-act="backto" data-t="${t.id}" data-arg="${i}" title="Go back to before this message" aria-label="Go back to before this message">${icon('history', 13)}</button>` : '');
+function backBox(t, i) {
+  if (S.back?.t !== t.id || S.back.i !== i) return '';
+  const files = t.where !== 'folder' && t.files.some((f) => f.hunks?.some((h) => (h.turn ?? 0) >= i));
+  return `<div class="confirm" id="backbox"><p>Go back to before this message? It and everything after it leave the thread, and that can't be undone.${files ? ' The files can go back too. Your own edits since then go with them, but a copy is kept.' : ''}</p><div class="row">${btn('Cancel', 'noback', 'subtle')}${files ? btn('Thread and files', 'goback', 'default', { t: t.id, arg: 'files', id: 'back-yes' }) : ''}${btn('Thread only', 'goback', files ? 'subtle' : 'default', { t: t.id, arg: 'thread' })}</div></div>`;
+}
+const wentBack = (t) => (t.kept ? `<p class="settled">${icon('history', 13)} You went back a turn. ${btn('Bring the files back', 'bringback', 'link', { t: t.id, size: 'inline' })}</p>` : '');
+/** Changes, one turn at a time: what the Checkpoints tab does today. */
+function turnPick(t) {
+  if (t.turns.length < 2 || t.where === 'folder') return '';
+  const now = S.turn[t.id] ?? 'all', i = +now;
+  return `<div class="turnpick">${segs('Which turn', 'turn', String(now), [['all', 'All turns'], ...t.turns.map((_, k) => [String(k), `Turn ${k + 1}`])])}${now === 'all' ? '' : `<p>${esc(t.turns[i].prompt)}</p>${canGoBack(t, i) ? btn(`${icon('history', 13)} Go back to before this`, 'backto', 'subtle', { t: t.id, arg: i, size: 'xs' }) : ''}`}</div>`;
+}
+const ofTurn = (t) => { const k = S.turn[t.id] ?? 'all'; return k === 'all' ? t.files : t.files.map((f) => ({ ...f, hunks: f.hunks?.filter((h) => (h.turn ?? 0) === +k) })).filter((f) => f.made || f.hunks.length); };
+/** Work the agent left for another thread, where it said so. */
+const leftFor = (t) => S.followups.filter((f) => f.from === t.id && f.state !== 'done').map((f) => `<button type="button" class="changed" data-act="goto" data-arg="project|${f.project}|followups">${icon('clock', 14)}<span>Left for later: ${esc(f.title)}</span><em>${f.state ? 'Started' : 'Look'}</em></button>`).join('');
+
+/* ---------- The list's head: view, find, board ---------- */
+const VIEWS = [['open', 'Open', 'By what needs you'], ['projects', 'Projects', 'A heading for each'], ['groups', 'Groups', 'Work that belongs together'], ['prs', 'Pull requests', 'By how far they are']];
+const PR_STAGE = (t) => (t.pr.merged ? 'Merged' : t.pr.checks === 'failed' ? 'Checks failing' : t.pr.review === 'changes' ? 'Changes requested' : need(t)?.kind === 'merge' ? 'Ready to merge' : 'Waiting');
+function listHead() {
+  if (S.finding || draft('find')) return `<div class="tools"><div class="search">${icon('search', 13)}${field('find', 'Find a thread or a page')}</div>${btn(icon('x'), 'unfind', 'quiet', { size: 'icon', title: 'Close' })}</div>`;
+  return `<div class="tools"><span class="anchor">${popBtn('view', `${VIEWS.find((v) => v[0] === S.by)[1]} ${icon('chevron-down', 13)}`, 'quiet sm viewname')}${pop('view', 'Views', choose('by', S.by, VIEWS), 'atleft')}</span><span class="gap"></span>
+    ${btn(icon('search', 15), 'find', 'quiet', { size: 'icon', title: 'Find (/)' })}${btn(icon('columns-3', 15), 'board', 'quiet', { size: 'icon', title: 'Board' })}${btn(`${icon('plus', 13)} New`, 'new', 'subtle', { title: 'New thread (N)' })}</div>`;
+}
+const PTABS = [['followups', 'Follow-ups'], ['memory', 'Memory'], ['skills', 'Skills'], ['tools', 'Tools']];
+/** One project picked: its four pages, right under the tiles. */
+const projectBar = () => (S.project ? `<nav class="ptabs" aria-label="${S.project}">${PTABS.map(([k, l]) => { const on = S.place?.k === 'project' && S.place.p === S.project && S.place.tab === k, n = k === 'followups' ? openFu(S.project).length : 0; return `<button type="button" class="${on ? 'on' : ''}" data-act="goto" data-arg="project|${S.project}|${k}">${l}${n ? ` <span>${n}</span>` : ''}</button>`; }).join('')}</nav>` : '');
+/** Find also takes you to pages, so nothing needs its own button to be found. */
+function goTos() {
+  const w = draft('find').toLowerCase().split(/\s+/).filter(Boolean); if (!w.length) return [];
+  const all = [['Board', '', 'board'], ['Settings', '', 'settings|general'], ['Usage', '', 'settings|usage'], ...PROJECTS.flatMap((p) => PTABS.map(([k, l]) => [l, p, `project|${p}|${k}`]))];
+  return all.filter(([l, p]) => w.every((x) => `${l} ${p}`.toLowerCase().includes(x))).slice(0, 5);
+}
+const goToRows = () => { const l = goTos(); return l.length ? `<section><h2 class="sec">Go to</h2><ul>${l.map(([a, p, to]) => `<li class="th"><button type="button" class="open plain" data-act="goto" data-arg="${to}">${icon('arrow-right', 13)}<span class="tx"><span class="l1"><b>${a}</b><small>${p}</small></span></span></button></li>`).join('')}</ul></section>` : ''; };
+/** Other people's pull requests that wait for you. */
+function reviewRows() {
+  const l = S.reviews.filter((r) => !S.project || r.project === S.project); if (!l.length || draft('find') || S.by === 'projects' || S.by === 'groups') return '';
+  return `<section><h2 class="sec">Reviews for you <span>${l.length}</span></h2><ul>${l.map((r) => `<li class="th in-idle"><button type="button" class="open plain" data-act="review" data-arg="${r.id}" title="Start a thread that reviews it">${icon('git-pull-request', 15)}<span class="tx"><span class="l1"><b>${esc(r.title)}</b><small>${short(r.project)}</small></span><span class="l2">#${r.num} by ${r.by}</span></span></button></li>`).join('')}</ul></section>`;
+}
+
+/* ---------- The board: the same list, laid out wide ---------- */
+const fuCard = (f, p) => `<li class="fu"><p class="l1"><b>${esc(f.title)}</b>${p ? `<small>${short(f.project)}</small>` : ''}</p><p class="cap">${esc(f.why)}</p><div class="row">${btn('Start thread', 'startfu', 'primary', { arg: f.id, size: 'xs' })}${btn('Done', 'donefu', 'quiet', { arg: f.id, size: 'xs' })}<span class="cap pri ${f.pri}">${f.pri === 'Normal' ? '' : f.pri}</span></div></li>`;
+function board() {
+  const mine = S.threads.filter((t) => !S.project || t.project === S.project), fu = openFu(S.project);
+  const col = (k, l, n, body) => `<section class="col-${k}"><h2 class="sec s-${k}">${l} <span>${n}</span></h2><ul data-scroll="b-${k}">${body || '<li class="none">Nothing here.</li>'}</ul></section>`;
+  return `<main class="board"><header>${tiles()}<div class="right">${btn(`${icon('list', 14)} Back to the list`, 'board', 'subtle')}${btn(`${icon('plus', 13)} New`, 'new', 'subtle')}</div></header>
+    <div class="cols">${col('later', 'Follow-ups', fu.length, fu.map((f) => fuCard(f, true)).join(''))}${SECTIONS.map(([k, l]) => { const ts = byStatus(mine).find((x) => x[0] === k)?.[2] ?? []; return col(k, l, ts.length, ts.map((t) => row(t, k)).join('')); }).join('')}</div></main>`;
+}
+
+/* ---------- A project's page ---------- */
+function projectPage({ p, tab }) {
+  const body = {
+    followups: () => { const l = openFu(p), going = S.followups.filter((f) => f.project === p && f.state === 'started'); return `<p class="lead">Work agents left for a later thread. Add your own too.</p>${field('newfu', 'What should happen later?', { act: 'addfu' })}<ul class="cards">${l.map((f) => fuCard(f)).join('') || '<li class="none">Nothing left for later.</li>'}</ul>${going.length ? `<h3>Started</h3><ul class="lines">${going.map((f) => `<li><b>${esc(f.title)}</b>${btn('Open the thread', 'select', 'link', { t: f.thread, size: 'inline' })}</li>`).join('')}</ul>` : ''}`; },
+    memory: () => { const l = MEMORY[p]; return `<p class="lead">What agents remember about ${p}. They read the conventions at the start of every thread, and the rest when it helps.</p>${['conventions', 'architecture', 'repo', 'sessions'].map((d) => { const ns = l.filter((n) => n.folder === d); return ns.length ? `<h3>${d === 'sessions' ? 'Thread notes' : d === 'repo' ? 'About the project' : d[0].toUpperCase() + d.slice(1)}</h3><ul class="lines">${ns.map((n) => { const id = `${p}|${n.title}`, on = S.note === id; return `<li><button type="button" class="note" data-act="note" data-arg="${esc(id)}" aria-expanded="${on}"><b>${esc(n.title)}</b><span class="cap">${esc(n.line)}</span><small>${n.when}</small></button>${on ? `<p class="full">${esc(n.text)}</p>` : ''}</li>`; }).join('')}</ul>` : ''; }).join('') || '<p class="none">Nothing yet. Agents add notes as they work.</p>'}`; },
+    skills: () => `<p class="lead">Jobs you can run by name. In any message box, type / to use one.</p><ul class="lines">${S.skills[p].map((s, i) => `<li class="${s.off ? 'off' : ''}"><div><b>/${s[0]}</b><span class="cap">${esc(s[1])}</span>${s[2] ? `<span class="cap when">${icon('clock', 11)} Runs by itself: ${s[2]}</span>` : ''}</div>${btn(s.off ? 'Turn on' : 'Turn off', 'skillonoff', 'quiet', { arg: `${p}|${i}`, size: 'xs' })}${btn('Run', 'runskill', 'primary', { arg: `${p}|${s[0]}`, size: 'xs', off: s.off })}</li>`).join('')}</ul>`,
+    tools: () => `<p class="lead">Outside services the agents here can use (MCP servers).</p><ul class="lines">${S.tools[p].map((s, i) => `<li><div><b>${s[0]}</b><span class="cap">${esc(s[1])}</span>${s[2] === 'signin' ? '<span class="cap tone-attention">You need to sign in again</span>' : ''}</div>${btn({ on: 'Turn off', off: 'Turn on', signin: 'Sign in' }[s[2]], 'toolonoff', s[2] === 'on' ? 'quiet' : 'primary', { arg: `${p}|${i}`, size: 'xs' })}</li>`).join('') || '<li class="none">None yet.</li>'}</ul>`,
+  }[tab]();
+  return page(`<span class="mark" style="background:${PROJECT_COLOR[p]}">${short(p)[0].toUpperCase()}</span><h1>${p}</h1>`, PTABS.map(([k, l]) => [`project|${p}|${k}`, l + (k === 'followups' && openFu(p).length ? ` ${openFu(p).length}` : ''), k === tab]), body, 'p-' + p + tab);
+}
+const page = (head, tabs, body, key) => `<main class="place"><header>${head}<div class="right">${btn(icon('x'), 'leave', 'quiet', { size: 'icon', title: 'Close (Esc)' })}</div></header><nav class="tabs">${tabs.map(([to, l, on]) => `<button type="button" class="tab${on ? ' on' : ''}"${on ? ' aria-current="page"' : ''} data-act="goto" data-arg="${to}">${l}</button>`).join('')}</nav><div class="scroll" data-scroll="${key}"><div class="col">${body}</div></div></main>`;
+
+/* ---------- Settings, with usage in it ---------- */
+const SETTINGS = [['general', 'General'], ['usage', 'Usage'], ['rest', 'Everything else']];
+const REST = [['Agents', 'Which agents you use, their accounts and models'], ['Permissions', 'What never needs asking'], ['Git', 'Branch names and where copies go'], ['Notifications', 'Sounds and pop-ups'], ['Limits', 'When to warn about cost and context'], ['Background work', 'Memory auto-save and its model'], ['Tools', 'Services for every project'], ['Plugins', 'What is installed'], ['Privacy', 'What leaves this computer'], ['Diagnostics', 'Logs and versions']];
+function settingsPage({ tab }) {
+  const spent = [['harbor-web', '3h 10m', '41%'], ['harbor-api', '2h 25m', '34%'], ['harbor-mobile', '48 min', '14%'], ['harbor-docs', '22 min', '7%'], ['office-files', '14 min', '4%']];
+  const body = {
+    general: () => `<ul class="lines"><li><div><b>Theme</b><span class="cap">Night or Paper</span></div>${segs('Theme', 'theme', S.theme, [['night', 'Night'], ['paper', 'Paper']])}</li><li><div><b>Grove characters</b><span class="cap">Pixel agents show each thread's state. Off shows plain squares</span></div>${segs('Grove characters', 'chars', S.chars ? 'on' : 'off', [['on', 'On'], ['off', 'Off']])}</li></ul>`,
+    usage: () => `<h3>Your plan</h3><ul class="lines"><li><div><b>This 5 hours</b><span class="cap">Resets at 16:00</span></div><span>38% used</span></li><li><div><b>This week</b><span class="cap">Resets on Monday</span></div><span>52% used</span></li></ul><h3>This week by project</h3><table class="sheetv"><tr><th>Project</th><th>Agents worked</th><th>Share</th></tr>${spent.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`,
+    rest: () => `<p class="lead">These pages stay as they are today, so the prototype only lists them.</p><ul class="lines">${REST.map(([a, b]) => `<li><div><b>${a}</b><span class="cap">${b}</span></div></li>`).join('')}</ul>`,
+  }[tab]();
+  return page('<h1>Settings</h1>', SETTINGS.map(([k, l]) => [`settings|${k}`, l, k === tab]), body, 's-' + tab);
+}
+const placePage = () => (S.place.k === 'project' ? projectPage(S.place) : settingsPage(S.place));
+
+/* ---------- What these buttons do ---------- */
+/** Fills in the New thread page and leaves the sending to you. */
+function prefill(project, text) { select(null); S.newProject = project; S.drafts.new = text; S.board = false; setTimeout(() => focusId('new')); }
+const PLACES = {
+  pop: (t, a) => { S.pop = S.pop === a ? null : a; if (S.pop) setTimeout(() => root.querySelector('.pop [aria-checked=true], .pop button')?.focus()); },
+  goto: (t, a) => { const [k, p, tab] = a.split('|'); S.pop = null; clearDraft('find'); S.finding = false; if (k === 'board') { S.board = true; S.place = null; return; } S.board = false; S.place = k === 'settings' ? { k, tab: p } : { k, p, tab }; if (k === 'project' && S.project) S.project = p; },
+  leave: () => { S.place = null; }, board: () => { S.board = !S.board; S.place = null; },
+  find: () => { S.finding = true; }, unfind: () => { S.finding = false; clearDraft('find'); }, by: (t, a) => { S.by = a; S.pop = null; },
+  setmode: (t, a, id) => { cfgOf(id).mode = a; }, ...Object.fromEntries(['model', 'effort', 'thinking'].map((k) => ['set' + k, (t, a) => { cfgOf(S.pop.slice(6))[k] = a; }])), compact: (t) => { t.ctx = 12; S.pop = null; toast(`Compacted. ${t.title} keeps a summary, and its context is 12% full.`); },
+  skill: (t, a, id) => { S.drafts[id] = `/${a} `; setTimeout(() => { const e = document.getElementById(id); e?.focus(); e?.setSelectionRange(99, 99); }); },
+  setgroup: (t, a) => { if (a) S.groups[t.id] = a; else delete S.groups[t.id]; }, addgroup: (t) => { const n = draft('newgroup').trim(); if (n) S.groups[t.id] = n; clearDraft('newgroup'); },
+  turn: (t, a) => { S.turn[S.sel] = a; S.line = null; }, backto: (t, a) => { S.back = { t: t.id, i: +a }; setTimeout(() => { document.getElementById('backbox')?.scrollIntoView({ block: 'nearest' }); focusId('back-yes'); }); }, noback: () => { S.back = null; },
+  goback: (t, a) => { const { i } = S.back; S.drafts['msg-' + t.id] = t.turns[i].prompt; if (a === 'files') { t.kept = t.files; t.files = t.files.map((f) => ({ ...f, hunks: f.hunks?.filter((h) => (h.turn ?? 0) < i) })).filter((f) => f.made || f.hunks.length); } t.turns = t.turns.slice(0, i); t.ask = null; t.state = 'ready'; t.doing = null; t.finished = true; S.back = null; delete S.turn[t.id]; },
+  bringback: (t) => { t.files = t.kept; t.files.forEach((f) => { f.hunks = f.hunks?.filter((h) => !h.proposed).map((h) => ({ ...h, turn: Math.min(h.turn ?? 0, t.turns.length - 1) })); }); t.files = t.files.filter((f) => f.made || f.hunks.length); t.kept = null; },
+  startfu: (t, a) => { const f = S.followups.find((x) => x.id === a); prefill(f.project, `${f.title}\n\n${f.why}`); S.from = { fu: a }; }, donefu: (t, a) => { S.followups.find((x) => x.id === a).state = 'done'; },
+  addfu: () => { const n = draft('newfu').trim(); if (n) S.followups.push({ id: 'f' + Date.now(), project: S.place.p, pri: 'Normal', title: n, why: 'You added this.' }); clearDraft('newfu'); },
+  review: (t, a) => { const r = S.reviews.find((x) => x.id === a); prefill(r.project, `Review pull request #${r.num}, "${r.title}". Don't change, push or post anything.`); S.from = { rev: a }; },
+  note: (t, a) => { S.note = S.note === a ? null : a; }, runskill: (t, a) => { const [p, n] = a.split('|'); prefill(p, `/${n} `); },
+  skillonoff: (t, a) => { const [p, i] = a.split('|'), s = S.skills[p][i]; s.off = !s.off; }, toolonoff: (t, a) => { const [p, i] = a.split('|'), s = S.tools[p][i]; s[2] = s[2] === 'on' ? 'off' : 'on'; }, chars: (t, a) => { S.chars = a === 'on'; },
+};
+const followed = (t) => S.followups.forEach((f) => { if (f.thread === t.id) f.state = 'done'; });
+/** The thread that was started from a follow-up or a review stands for it from then on. */
+function started(id) { const s = S.from; S.from = null; if (s?.fu) Object.assign(S.followups.find((f) => f.id === s.fu), { state: 'started', thread: id }); if (s?.rev) S.reviews = S.reviews.filter((r) => r.id !== s.rev); }
+
 /* ================= One list, one conversation ================= */
 const short = (p) => p.replace(/^harbor-/, '');
 const isDone = (t) => !!t.closed && t.id !== S.sel;
@@ -905,26 +1110,38 @@ const asks = (t) => (t.ask ? t.ask.head : t.state === 'error' ? 'It stopped with
 const idleLine = (t) => t.closed?.note ?? (t.pr ? `#${t.pr.num}: ${ship(t).next.text}` : t.files.length ? { branch: `${pm(t)} not merged yet`, direct: `${pm(t)} not committed yet`, folder: `${pm(t)} made`, answer: 'Answered' }[kindOf(t)] : last(t).answer ? 'Answered' : 'Stopped');
 const when = (t) => hhmm(last(t).end ?? last(t).start);
 
+const lately = (a, b) => (last(b).end ?? last(b).start) - (last(a).end ?? last(a).start);
+function byStatus(all) {
+  const rank = (t) => (t.ask ? minutesLeft(t) : 100);
+  return [...SECTIONS, ['done', 'Done']].map(([k, l]) => [k, l, all.filter((t) => section(t) === k).sort((a, b) => (k === 'need' ? rank(a) - rank(b) : 0) || lately(a, b))]).filter((x) => x[2].length);
+}
+/** The list's headings and threads, for the view you picked. A search looks everywhere, finished work too. */
 function listed() {
   const w = draft('find').toLowerCase().split(/\s+/).filter(Boolean);
   const all = S.threads.filter((t) => (!S.project || t.project === S.project) && w.every((x) => `${t.title} ${t.project} ${t.branch ?? ''} ${t.agent}`.toLowerCase().includes(x)));
-  const rank = (t) => (t.ask ? minutesLeft(t) : 100), of = (k) => all.filter((t) => section(t) === k).sort((a, b) => (k === 'need' ? rank(a) - rank(b) : 0) || (last(b).end ?? last(b).start) - (last(a).end ?? last(a).start));
-  // A search looks through finished work too.
-  return [...SECTIONS, ['done', 'Done']].map(([k, l]) => [k, l, of(k)]).filter(([k, , l]) => l.length && (k !== 'done' || S.showDone || w.length));
+  const st = byStatus(all), done = st.filter(([k]) => k === 'done' && (S.showDone || w.length)), open = st.filter(([k]) => k !== 'done');
+  if (S.by === 'open' || w.length) return [...open, ...done];
+  const flat = open.flatMap((x) => x[2]), key = { projects: (t) => t.project, groups: (t) => S.groups[t.id], prs: (t) => t.pr && PR_STAGE(t) }[S.by];
+  return [...[...new Set(flat.map(key).filter(Boolean))].map((h) => ['head', h, flat.filter((t) => key(t) === h)]), ...done];
 }
 function row(t, k) {
   const sub = k === 'need' ? '' : k === 'working' ? `<span class="tone-working">${esc(doing(t))}</span>` : k === 'unread' ? (need(t)?.kind === 'merge' ? `#${t.pr.num} is ready to merge` : esc(last(t).answer)) : idleLine(t);
   const can = k === 'unread' || (k === 'idle' && !t.closed);
-  return `<li class="th${S.sel === t.id ? ' on' : ''} in-${k}"><button type="button" class="open" data-act="select" data-t="${t.id}"${S.sel === t.id ? ' aria-current="true"' : ''}>${sprite(t, 2)}<span class="tx"><span class="l1"><b>${esc(t.title)}</b><small>${S.project ? when(t) : short(t.project)}</small></span>
+  return `<li class="th${S.sel === t.id && !S.place && !S.board ? ' on' : ''} in-${k}"><button type="button" class="open" data-act="select" data-t="${t.id}"${S.sel === t.id && !S.place ? ' aria-current="true"' : ''}>${sprite(t, 2)}<span class="tx"><span class="l1"><b>${esc(t.title)}</b><small>${S.project ? when(t) : short(t.project)}</small></span>
     ${k === 'need' ? `<span class="ask${t.ask ? '' : ' stuck'}"><span>${esc(asks(t))}</span>${t.ask && minutesLeft(t) < SOON ? `<small title="Nobody answers for ${TIMEOUT} minutes, and the app says no for you">Denied in <span data-left="${t.id}">${dur(minutesLeft(t))}</span></small>` : ''}</span>` : `<span class="l2">${sub}</span>`}</span></button>${can ? `<button type="button" class="tick" data-act="tick" data-t="${t.id}" aria-label="Mark ${esc(t.title)} as done" title="Mark as done">${icon('check', 14)}</button>` : ''}</li>`;
 }
-function list() {
-  const waits = (p) => S.threads.filter((t) => t.project === p && section(t) === 'need').length, secs = listed(), done = S.threads.filter((t) => t.closed).length;
+function tiles() {
+  const waits = (p) => S.threads.filter((t) => t.project === p && section(t) === 'need').length;
   const tile = (p, label, mark, n, col) => `<button type="button" class="tile${S.project === p ? ' on' : ''}" data-act="only" data-arg="${p ?? ''}" aria-pressed="${S.project === p}" title="${esc(p ?? 'Every project')}${n ? `: ${n} need you` : ''}"><span class="mark"${col ? ` style="background:${col}"` : ''}>${mark}</span>${n ? `<i>${n}</i>` : ''}<small>${label}</small></button>`;
-  return `<aside class="list"><nav class="tiles" aria-label="Projects">${tile(null, 'All', tree(22), 0)}${PROJECTS.map((p) => tile(p, short(p).split('-')[0], short(p)[0].toUpperCase(), waits(p), PROJECT_COLOR[p])).join('')}</nav>
-    <div class="tools"><div class="search">${icon('search', 13)}${field('find', 'Find a thread')}</div>${btn(`${icon('plus', 13)} New thread`, 'new', 'subtle')}</div>
-    <div class="scroll" data-scroll="list">${secs.map(([k, l, ts]) => `<section><h2 class="sec s-${k}">${l} <span>${ts.length}</span></h2><ul>${ts.map((t) => row(t, k)).join('')}</ul></section>`).join('') || `<p class="none">${draft('find') ? 'No thread matches.' : 'No open threads here.'}</p>`}</div>
-    <button type="button" class="grown" data-act="showdone" aria-expanded="${S.showDone}" title="A tree for each thread you finished"><span class="trees">${Array.from({ length: Math.min(done, 12) }, (_, i) => tree(i % 3 ? 20 : 26)).join('')}</span><span>${done} done today. ${S.showDone ? 'Hide' : 'Show'}</span></button></aside>`;
+  return `<nav class="tiles" aria-label="Projects">${tile(null, 'All', tree(22), 0)}${PROJECTS.map((p) => tile(p, short(p).split('-')[0], short(p)[0].toUpperCase(), waits(p), PROJECT_COLOR[p])).join('')}</nav>`;
+}
+function list() {
+  const secs = listed(), done = S.threads.filter((t) => t.closed).length, part = ([k, l, ts]) => `<section><h2 class="sec s-${k}">${l} <span>${ts.length}</span></h2><ul>${ts.map((t) => row(t, section(t))).join('')}</ul></section>`;
+  const top = secs.filter(([k]) => ['need', 'unread'].includes(k)), rest = secs.filter((x) => !top.includes(x));
+  const body = top.map(part).join('') + (S.by === 'open' || S.by === 'prs' ? reviewRows() : '') + rest.map(part).join('') + goToRows();
+  return `<aside class="list">${tiles()}${projectBar()}${listHead()}
+    <div class="scroll" data-scroll="list">${body || `<p class="none">${draft('find') ? 'Nothing matches.' : S.by === 'groups' ? 'No groups here. Put a thread in one from its ⋯ menu.' : 'No open threads here.'}</p>`}</div>
+    <div class="foot"><div class="trees" title="A tree for each thread you finished">${Array.from({ length: Math.min(done, 10) }, (_, i) => tree(i % 3 ? 20 : 26)).join('')}</div><div class="under"><button type="button" class="grown" data-act="showdone" aria-expanded="${S.showDone}">${done} done today. ${S.showDone ? 'Hide' : 'Show'}</button>${btn(icon('settings', 15), 'goto', 'quiet', { arg: 'settings|general', size: 'icon', title: 'Settings and usage' })}</div></div></aside>`;
 }
 
 /* ---------- The conversation ---------- */
@@ -949,14 +1166,14 @@ function askCard(t) {
 function talk(t) {
   return t.turns.map((u, i) => {
     const end = i === t.turns.length - 1, live = !u.end && t.state === 'working';
-    return `<article class="you"><p class="by"><b>You</b><time>${hhmm(u.start)}</time></p><p>${esc(u.prompt)}</p></article>
-    <article class="agent"><p class="by">${sprite(end ? t : { ...t, ask: null, closed: null, finished: false, state: 'ready' }, 2)}<b>${esc(t.agent)}</b><time>${u.end ? hhmm(u.end) : ''}</time></p>${stepsLine(u)}${u.answer ? `<p class="say${u.failed ? ' failed' : ''}">${esc(u.answer)}</p>` : ''}${end && u.end ? finds(t) : ''}${live ? `<p class="live"><span class="pulse"></span>${esc(doing(t))}${t.subs ? `, with ${plural(t.subs, 'subagent')}` : ''}</p>` : ''}${end ? changed(t) + checked(t) : ''}</article>`;
+    return `<article class="you"><p class="by"><b>You</b>${backBtn(t, i)}<time>${hhmm(u.start)}</time></p><p>${esc(u.prompt)}</p></article>${backBox(t, i)}
+    <article class="agent"><p class="by">${sprite(end ? t : { ...t, ask: null, closed: null, finished: false, state: 'ready' }, 2)}<b>${esc(t.agent)}</b><time>${u.end ? hhmm(u.end) : ''}</time></p>${stepsLine(u)}${u.answer ? `<p class="say${u.failed ? ' failed' : ''}">${esc(u.answer)}</p>` : ''}${end && u.end ? finds(t) : ''}${live ? `<p class="live"><span class="pulse"></span>${esc(doing(t))}${t.subs ? `, with ${plural(t.subs, 'subagent')}` : ''}</p>` : ''}${end ? changed(t) + checked(t) + leftFor(t) : ''}</article>`;
   }).join('');
 }
 function thread(t) {
   const act = t.state === 'working' ? btn(`${icon('square', 11)} Stop`, 'interrupt', 'subtle', { t: t.id }) : t.closed ? btn('Reopen', 'reopen', 'subtle', { t: t.id }) : t.ask ? '' : btn(`${icon('check', 13)} Mark as done`, 'done', 'subtle', { t: t.id });
-  return `<main class="thread"><header><h1>${esc(t.title)}</h1><span class="cap">${t.project}</span><div class="right">${act}${openers(t)}</div></header>
-    <div class="scroll" data-scroll="c-${t.id}"><div class="col">${talk(t)}${t.ask ? askCard(t) : t.state === 'working' ? '' : nextUp(t)}</div></div>
+  return `<main class="thread"><header><h1>${esc(t.title)}</h1>${btn(t.project, 'goto', 'quiet', { arg: `project|${t.project}|followups`, size: 'inline', title: `Follow-ups, memory, skills and tools of ${t.project}` })}<div class="right">${act}${openers(t)}${details(t)}</div></header>
+    <div class="scroll" data-scroll="c-${t.id}"><div class="col">${talk(t)}${wentBack(t)}${t.ask ? askCard(t) : t.state === 'working' ? '' : nextUp(t)}</div></div>
     <div class="dock"><div class="col">${composer(t)}</div></div></main>`;
 }
 
@@ -966,24 +1183,26 @@ const inHunk = (h, no) => no >= h.at && no < h.at + h.body.split('\n').length;
 function changesTab(t) {
   const notes = (f, h) => `${commentsOf(t).filter((c) => c.path === f.path && inHunk(h, c.no)).map((c) => `<div class="mine"><p>${esc(c.text)}</p><span class="cap">Line ${c.no}</span> ${btn('Delete', 'uncomment', 'quiet', { t: t.id, size: 'inline', arg: c.id })}</div>`).join('')}${S.line?.path === f.path && inHunk(h, S.line.no) ? `<div class="mine"><label class="cap" for="line">Line ${S.line.no}</label>${field('line', 'What should change here?', { act: 'comment', t: t.id, rows: 2 })}<div class="row">${btn('Add comment', 'comment', 'primary', { t: t.id, size: 'xs' })}${btn('Cancel', 'unline', 'quiet', { size: 'xs' })}</div></div>` : ''}`;
   if (!t.files.length) return `<div class="nopage"><h3>No changes</h3><p>${t.state === 'working' ? 'The agent has not edited a file yet.' : 'The agent has not edited any files in this thread.'}</p></div>`;
-  return `<div class="scroll" data-scroll="side-${t.id}">${t.files.map((f) => `<section class="file"><h3>${esc(f.path)} ${f.added || f.made ? '<span class="badge">new</span>' : ''}${pm(f)}</h3>${f.made ? preview(f) : f.hunks.map((h) => `${h.note ? `<p class="why">${esc(h.note)}</p>` : ''}${hunk(h, f, t)}${notes(f, h)}`).join('')}</section>`).join('')}</div>`;
+  return `<div class="scroll" data-scroll="side-${t.id}">${turnPick(t)}${ofTurn(t).map((f) => `<section class="file"><h3>${esc(f.path)} ${f.added || f.made ? '<span class="badge">new</span>' : ''}${pm(f)}</h3>${f.made ? preview(f) : f.hunks.map((h) => `${h.note ? `<p class="why">${esc(h.note)}</p>` : ''}${hunk(h, f, t)}${notes(f, h)}`).join('')}</section>`).join('') || '<p class="cap">This turn changed no files.</p>'}</div>`;
 }
 
 /* ---------- Nothing open: the grove, and a place to start ---------- */
 function groveScene() {
-  const w = working().slice(0, 5);
+  const w = S.chars ? working().slice(0, 5) : [];
   return `<div class="grove"><div class="ground">${tree(96)}${w.map((t, i) => `<button type="button" class="spot" data-act="select" data-t="${t.id}" title="${esc(`${t.title}: ${doing(t)}`)}"><span class="seat">${bench(4)}${sprite(t, 4)}</span></button>${i === 1 ? tree(60) : ''}`).join('')}${w.length < 2 ? tree(60) : ''}${tree(80)}</div></div>`;
 }
 function fresher() {
+  const later = draft('new') ? '' : openFu(S.newProject).slice(0, 3).map((f) => `<li><div><b>${esc(f.title)}</b><span class="cap">${esc(f.why)}</span></div>${btn('Start', 'startfu', 'primary', { arg: f.id, size: 'xs' })}</li>`).join('');
   const noGit = NO_GIT.has(S.newProject), n = S.threads.filter((t) => section(t) === 'need').length;
   return `<main class="fresh"><div class="scroll"><div class="col">${groveScene()}<h1 class="pixel">${n ? 'New thread' : 'Nothing needs you'}</h1><p class="cap">${n ? '' : `${working().length ? `${plural(working().length, 'agent')} at work. ` : ''}Start something new, or enjoy the quiet.`}</p>
-    <div class="composer">${field('new', 'What should the agent work on?', { act: 'create', rows: 4 })}
-      <div class="cfg">${segs('Project', 'project', S.newProject, PROJECTS.map((p) => [p, short(p)]))}<button type="button" class="b default icon" data-act="create" aria-label="Start" title="Start (Enter)">${icon('arrow-up')}</button></div></div>
-    <div class="wherepick">${noGit ? `<p class="cap">${icon('folder', 12)} This folder has no git, so the agent edits your files in place and you can't undo it.</p>` : `${segs('Where it works', 'where', S.newWhere, [['branch', 'Its own copy'], ['direct', 'My files']])}<p class="cap">${S.newWhere === 'direct' ? 'The agent edits your own files on main.' : 'Your files stay as they are until you merge.'}</p>`}</div></div></div></main>`;
+    <div class="composer">${slash('new', S.newProject)}${field('new', 'What should the agent work on?', { act: 'create', rows: 4 })}
+      <div class="cfg">${segs('Project', 'project', S.newProject, PROJECTS.map((p) => [p, short(p).split('-')[0]]))}${agentButton('new')}<button type="button" class="b default icon" data-act="create" aria-label="Start" title="Start (Enter)">${icon('arrow-up')}</button></div></div>
+    <div class="wherepick">${noGit ? `<p class="cap">${icon('folder', 12)} This folder has no git, so the agent edits your files in place and you can't undo it.</p>` : `${segs('Where it works', 'where', S.newWhere, [['branch', 'Its own copy'], ['direct', 'My files']])}<p class="cap">${S.newWhere === 'direct' ? 'The agent edits your own files on main.' : 'Your files stay as they are until you merge.'}</p>`}</div>${later ? `<h2 class="sec">Left for later in ${S.newProject}</h2><ul class="lines">${later}</ul>` : ''}</div></div></main>`;
 }
 const segs = (label, name, now, l) => `<div class="segs" role="radiogroup" aria-label="${label}">${l.map(([k, x]) => `<button type="button" role="radio" aria-checked="${now === k}" class="seg${now === k ? ' on' : ''}" data-act="${name}" data-arg="${k}">${x}</button>`).join('')}</div>`;
 
 /* ---------- Render and input ---------- */
+Object.assign(S, fresh());
 const root = document.getElementById('app'), bar = document.getElementById('bar');
 function render() {
   const el = document.activeElement, id = el?.id, sel = el && 'selectionStart' in el ? [el.selectionStart, el.selectionEnd] : null;
@@ -991,35 +1210,35 @@ function render() {
   const pos = {}; for (const s of root.querySelectorAll('[data-scroll]')) pos[s.dataset.scroll] = [s.scrollTop, s.scrollHeight - s.scrollTop - s.clientHeight < 40];
   const open = [...root.querySelectorAll('.thread details')].map((d) => d.open), was = root.querySelector('.thread .scroll')?.dataset.scroll;
   document.documentElement.dataset.look = S.theme;
-  const t = byId(S.sel), tab = tabOf(t);
+  const t = byId(S.sel), tab = S.place || S.board ? null : tabOf(t);
   bar.innerHTML = `<b>Prototype</b><p>One list, one conversation. <span>${S.threads.length} sample threads, simulated agents.</span></p>${segs('Theme', 'theme', S.theme, [['night', 'Night'], ['paper', 'Paper']])}${btn('Start over', 'reset', 'subtle', { size: 'xs' })}`;
-  root.innerHTML = `<div class="app${tab ? ' split' : ''}"><header class="win"><div class="brand">${tree(24)}<span>Grove Bench</span></div><div class="ctl" aria-hidden="true">${icon('minus', 13)}${icon('square', 11)}${icon('x', 14)}</div></header>${list()}${t ? thread(t) : fresher()}${tab ? side(t) : ''}</div>
+  root.innerHTML = `<div class="app${tab ? ' split' : ''}${S.board ? ' wide' : ''}"><header class="win"><div class="brand">${tree(24)}<span>Grove Bench</span></div><div class="ctl" aria-hidden="true">${icon('minus', 13)}${icon('square', 11)}${icon('x', 14)}</div></header>${S.board ? board() : `${list()}${S.place ? placePage() : t ? thread(t) : fresher()}${tab ? side(t) : ''}`}</div>
     <div class="toast${S.toast ? ' up' : ''}">${S.toast ? `<span>${esc(S.toast.text)}</span>${S.toast.undo ? btn('Undo', 'untick', 'link', { t: S.toast.undo, size: 'inline' }) : ''}` : ''}</div><p class="sr" role="status">${esc(S.said)}</p>`;
   if (t && was === `c-${t.id}`) root.querySelectorAll('.thread details').forEach((d, i) => { if (open[i] !== undefined) d.open = open[i]; });
   root.querySelectorAll('textarea').forEach(grow);
   for (const s of root.querySelectorAll('[data-scroll]')) { const k = s.dataset.scroll, p = pos[k]; if (/^(c|term)-/.test(k) && (!p || p[1])) s.scrollTop = s.scrollHeight; else if (p) s.scrollTop = p[0]; }
   const back = (id && document.getElementById(id)) || (again && document.querySelector(again));
   if (back) { back.focus({ preventScroll: true }); if (sel && back.setSelectionRange) back.setSelectionRange(...sel); }
-  try { history.replaceState(null, '', `#${S.sel && !S.sel.startsWith('n1') ? S.sel : 'new'}-${S.theme}`); } catch { /* a sandboxed frame may refuse */ }
+  try { history.replaceState(null, '', `#${S.board ? 'board' : S.place?.k === 'settings' ? 'settings' : S.sel && !S.sel.startsWith('n1') ? S.sel : 'new'}-${S.theme}`); } catch { /* a sandboxed frame may refuse */ }
 }
 const grow = (t) => { t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight + 2) + 'px'; };
 let toastTimer;
 const toast = (text, undo) => { S.toast = { text, undo }; clearTimeout(toastTimer); toastTimer = setTimeout(() => { S.toast = null; render(); }, 7000); };
 
 /** Leaving a thread is what marks it read, so nothing moves while you read it. */
-function select(id) { const old = byId(S.sel); if (old && old.id !== id) old.unread = false; S.sel = id; S.line = null; S.confirm = null; }
+function select(id) { const old = byId(S.sel); if (old && old.id !== id) old.unread = false; S.sel = id; S.line = null; S.confirm = null; S.back = null; S.from = null; S.place = null; S.board = false; S.pop = null; if (!S.toast?.undo) S.toast = null; }
 /** The next thing worth opening: what needs you, then what you haven't read. */
-const following = (id) => listed().filter(([k]) => k === 'need' || k === 'unread').flatMap(([, , l]) => l).find((t) => t.id !== id)?.id ?? null;
+const following = (id) => byStatus(S.threads.filter((t) => !S.project || t.project === S.project)).filter(([k]) => k === 'need' || k === 'unread').flatMap(([, , l]) => l).find((t) => t.id !== id)?.id ?? null;
 
 function act(name, tid, arg) {
   const t = tid && byId(tid);
   const finish = (move) => { const n = move ? following(tid) : null; ACT.done(t); toast(`${t.title} is done. ${t.closed.note}${t.stopped ? ' Its dev server is stopped.' : ''}`, tid); if (move) select(n); };
   const cur = byId(S.sel), flip = (k) => { S.line = null; S.side[tid] = S.side[tid] === k ? null : k; return S.side[tid]; };
   const UI = {
-    select: () => select(tid), only: () => { S.project = arg || null; if (arg) S.newProject = arg; }, showdone: () => { S.showDone = !S.showDone; },
+    select: () => select(tid), only: () => { S.project = arg || null; if (arg) S.newProject = arg; if (S.place?.k === 'project') S.place = arg ? { ...S.place, p: arg } : null; }, showdone: () => { S.showDone = !S.showDone; },
     theme: () => { S.theme = arg; }, reset: () => { timers.forEach(clearTimeout); timers = []; Object.assign(S, fresh()); },
     new: () => { select(null); setTimeout(() => focusId('new')); }, project: () => { S.newProject = arg; }, where: () => { S.newWhere = arg; },
-    done: () => finish(true), tick: () => finish(S.sel === tid), untick: () => { ACT.reopen(t); S.toast = null; select(tid); },
+    create: () => { const n = S.threads.length, f = S.from; ACT.create(); if (S.threads.length > n) { S.from = f; started(S.sel); } }, done: () => finish(true), tick: () => finish(S.sel === tid), untick: () => { ACT.reopen(t); S.toast = null; select(tid); },
     panel: () => flip('changes'), peek: () => { if (!flip('preview')) return; S.view[tid] = 'agent'; }, side: () => { S.side[tid] = arg; S.line = null; if (arg === 'term') setTimeout(() => focusId('sh-' + tid)); }, closeside: () => { S.side[tid] = null; S.line = null; },
     shell: () => { const c = draft('sh-' + tid); clearDraft('sh-' + tid); shell(t, c); setTimeout(() => focusId(termOf(t).busy ? 'term-' + tid : 'sh-' + tid)); }, try: () => { shell(t, arg); setTimeout(() => focusId(termOf(t).busy ? 'term-' + tid : 'sh-' + tid)); },
     sigint: () => { stopRun(t); setTimeout(() => focusId('sh-' + tid)); }, devopen: () => shell(t, DEV[t.project][0], true),
@@ -1031,40 +1250,45 @@ function act(name, tid, arg) {
     line: () => { const [path, no] = arg.split('|'); S.line = { path, no: +no }; clearDraft('line'); setTimeout(() => focusId('line')); }, unline: () => { S.line = null; },
     comment: () => { const text = draft('line').trim(); if (!text) return focusId('line'); (S.comments[tid] ??= []).push({ id: String(Date.now()), ...S.line, text }); S.line = null; clearDraft('line'); },
     uncomment: () => { S.comments[tid] = commentsOf(t).filter((c) => c.id !== arg); },
-    pick: () => { S.picks[tid] = +arg; }, mode: () => { t.mode = MODES[(MODES.indexOf(t.mode) + 1) % MODES.length]; },
+    pick: () => { S.picks[tid] = +arg; },
   };
-  if (UI[name]) UI[name](); else ACT[name]?.(t);
+  const was = S.pop;
+  if (UI[name]) UI[name](); else if (PLACES[name]) PLACES[name](t, arg, tid); else ACT[name]?.(t);
   render();
-  const c = root.querySelector('.thread .scroll'); if (c && !['pick', 'mode', 'line', 'comment', 'uncomment', 'unline', 'theme', 'panel', 'peek', 'side', 'closeside', 'shell', 'try', 'sigint', 'devopen', 'nav', 'openurl', 'reload'].includes(name) && tid === S.sel) c.scrollTop = c.scrollHeight;
+  if (was && !S.pop && document.activeElement === document.body) root.querySelector(`[data-act=pop][data-arg="${was}"]`)?.focus();
+  const c = root.querySelector('.thread .scroll'); if (c && !['pick', 'pop', 'goto', 'setmode', 'setgroup', 'addgroup', 'compact', 'skill', 'backto', 'noback', 'leave', 'board', 'line', 'comment', 'uncomment', 'unline', 'theme', 'panel', 'peek', 'side', 'closeside', 'shell', 'try', 'sigint', 'devopen', 'nav', 'openurl', 'reload'].includes(name) && tid === S.sel) c.scrollTop = c.scrollHeight;
   if (['select', 'done', 'untick'].includes(name)) root.querySelector('.th.on')?.scrollIntoView({ block: 'nearest' });
 }
-document.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b && !b.disabled) act(b.dataset.act, b.dataset.t, b.dataset.arg); });
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (S.pop && !e.target.closest('.pop') && b?.dataset.act !== 'pop') { S.pop = null; if (!b) render(); } if (b && !b.disabled) act(b.dataset.act, b.dataset.t, b.dataset.arg); });
 document.addEventListener('input', (e) => {
   const k = e.target.dataset?.draft; if (!k) return;
   S.drafts[k] = e.target.value; grow(e.target);
-  if (k === 'find') return render();
+  if (k === 'find' || (/^(msg|ask|new)/.test(k) && (e.target.value[0] === '/' || root.querySelector('.slash') || (k === 'new' && e.target.value.length < 2)))) { S.noslash = null; return render(); }
   const b = k.startsWith('ask-') && document.getElementById('answer-' + k.slice(4)); if (b) b.disabled = !e.target.value.trim() && S.picks[k.slice(4)] === undefined;
 });
 /* Few keys, and none that answers an agent: N new, / find, up and down through the list, Esc closes. */
 document.addEventListener('keydown', (e) => {
   const el = e.target;
-  if (el.id === 'find' && e.key === 'Enter') { e.preventDefault(); const f = listed()[0]?.[2][0]; if (f) { clearDraft('find'); el.blur(); act('select', f.id); } return; }
+  if (el.id === 'find' && e.key === 'Enter') { e.preventDefault(); const f = listed()[0]?.[2][0], g = goTos()[0]; if (f || g) { clearDraft('find'); S.finding = false; el.blur(); if (f) act('select', f.id); else act('goto', undefined, g[2]); } return; }
+  const sk = el.tagName === 'TEXTAREA' && root.querySelector('.slash [data-act=skill]');
+  if (sk && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); return act('skill', el.id, sk.dataset.arg); }
   if (el.dataset?.enter && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); return act(el.dataset.enter, el.dataset.t); }
   const t = byId(S.sel), m = t && S.term[t.id];
-  if (e.altKey && !e.ctrlKey && /^Digit[123]$/.test(e.code) && t) { e.preventDefault(); return act('side', t.id, TABS[+e.code[5] - 1][0]); }
+  if (e.altKey && !e.ctrlKey && /^Digit[123]$/.test(e.code) && t && !S.place && !S.board) { e.preventDefault(); return act('side', t.id, TABS[+e.code[5] - 1][0]); }
   if (e.ctrlKey && e.key === 'c' && tabOf(t) === 'term' && m?.busy && el.tagName !== 'TEXTAREA' && !String(getSelection())) { e.preventDefault(); return act('sigint', t.id); }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (el.id?.startsWith('sh-') && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && m?.hist.length) { e.preventDefault(); m.at = Math.max(0, Math.min(m.hist.length, m.at + (e.key === 'ArrowUp' ? -1 : 1))); S.drafts[el.id] = m.hist[m.at] ?? ''; render(); const n = document.getElementById(el.id); n.setSelectionRange(n.value.length, n.value.length); return; }
   if (e.key === 'Escape') {
+    if (S.pop) return act('pop', undefined, S.pop); if (root.querySelector('.slash')) { S.noslash = draft(el.id); return render(); } if (S.back) return act('noback');
     if (S.line) return act('unline'); if (S.confirm) return act('cancelmerge');
-    if (el.id === 'find' && draft('find')) { clearDraft('find'); return render(); }
-    if (el.tagName === 'TEXTAREA') return el.blur(); if (tabOf(t)) return act('closeside', S.sel);
+    if (el.id === 'find') return act('unfind');
+    if (el.tagName === 'TEXTAREA') return el.blur(); if (S.place) return act('leave'); if (S.board) return act('board'); if (tabOf(t)) return act('closeside', S.sel);
     return;
   }
   if (/^(TEXTAREA|INPUT)$/.test(el.tagName)) return;
   if (e.key === 'n' && !e.repeat) { e.preventDefault(); return act('new'); }
-  if (e.key === '/') { e.preventDefault(); return focusId('find'); }
-  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && (el === document.body || el.closest('.th'))) { e.preventDefault(); const l = [...root.querySelectorAll('.th .open')].map((x) => x.dataset.t), i = l.indexOf(S.sel), id = l[Math.max(0, Math.min(l.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]; if (id && id !== S.sel) { act('select', id); root.querySelector(`.th .open[data-t="${id}"]`)?.focus({ preventScroll: true }); } }
+  if (e.key === '/') { e.preventDefault(); S.board = false; act('find'); return focusId('find'); }
+  if (!S.pop && !S.board && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && (el === document.body || el.closest('.th'))) { e.preventDefault(); const l = [...root.querySelectorAll('.th .open')].map((x) => x.dataset.t), i = l.indexOf(S.sel), id = l[Math.max(0, Math.min(l.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]; if (id && id !== S.sel) { act('select', id); root.querySelector(`.th .open[data-t="${id}"]`)?.focus({ preventScroll: true }); } }
 });
 /** The time left counts by itself. A request nobody answers is denied, as in the app. */
 let down = false; addEventListener('pointerdown', () => { down = true; }); addEventListener('pointerup', () => { down = false; });
@@ -1074,7 +1298,7 @@ setInterval(() => {
   for (const t of gone) { settle(t, false); const no = `Nobody answered within ${TIMEOUT} minutes, so it was denied.`; start(t, null, ['Thinking', ''], { answer: no }, 4000); toast(`${t.title}: ${no}`); }
   if (gone.length && !down) render();
 }, 5000);
-const readHash = () => { const [v, th] = location.hash.slice(1).split('-'); S.sel = v === 'new' ? null : byId(v) ? v : S.sel; S.theme = th === 'paper' || th === 'night' ? th : matchMedia('(prefers-color-scheme: light)').matches ? 'paper' : 'night'; };
+const readHash = () => { const [v, th] = location.hash.slice(1).split('-'); S.sel = v === 'new' ? null : byId(v) ? v : S.sel; S.board = v === 'board'; S.place = v === 'settings' ? { k: 'settings', tab: 'general' } : null; S.theme = th === 'paper' || th === 'night' ? th : matchMedia('(prefers-color-scheme: light)').matches ? 'paper' : 'night'; };
 addEventListener('hashchange', () => { readHash(); render(); });
 readHash(); render();
 </script>
