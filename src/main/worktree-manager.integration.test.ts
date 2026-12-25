@@ -198,10 +198,13 @@ describe("the user's own worktrees whose folders are away, with real git", () =>
     git(repo, 'worktree', 'add', '-q', '-b', 'lost', lost);
     fs.rmSync(lost, { recursive: true });
 
-    await new WorktreeManager().remove(ID, false);
+    const manager = new WorktreeManager();
+    await manager.remove(ID, false);
 
     expect(listed()).not.toContain('deadbeef');
     git(repo, 'checkout', '-q', 'lost');
+    // Still deleting, it would save its manifest over the next test's.
+    await manager.backgroundRemovalsDone();
   });
 });
 
