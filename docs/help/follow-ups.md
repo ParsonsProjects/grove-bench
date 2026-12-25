@@ -66,7 +66,7 @@ Agents close follow-ups too, when one of their project's turns out not to be nee
 
 Grove Bench keeps the 50 most recent done and closed follow-ups in each project, counted together.
 
-**Delete** removes a follow-up for good.
+**Delete** removes a follow-up for good, so it asks first.
 
 ## What agents are told
 

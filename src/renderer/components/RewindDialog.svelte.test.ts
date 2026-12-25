@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, type Mock } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, waitFor, screen, fireEvent } from '@testing-library/svelte';
 
@@ -9,7 +9,7 @@ import { agentsStore } from '../stores/agents.svelte.js';
 import type { GroveBenchAPI } from '../../shared/types.js';
 
 const SID = 'rewind-dialog-session';
-const groveBench = () => (window as any).groveBench as { getCheckpointDiff: Mock<GroveBenchAPI['getCheckpointDiff']>; rewindSession: ReturnType<typeof vi.fn> };
+const groveBench = () => (window as any).groveBench as { getCheckpointDiff: Mock<GroveBenchAPI['getCheckpointDiff']>; rewindSession: Mock<GroveBenchAPI['rewindSession']> };
 
 beforeEach(() => {
   messageStore.messagesBySession = {
@@ -118,6 +118,25 @@ describe('RewindDialog', () => {
     } finally {
       agentsStore.list = [];
     }
+  });
+});
+
+describe('RewindDialog while it rewinds', () => {
+  it('stays open until the rewind answers, so a failure is seen', async () => {
+    let fail!: (e: Error) => void;
+    groveBench().rewindSession.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Rewind' }));
+
+    expect(await screen.findByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(messageStore.rewindDialogOpen[SID]).toBe(true);
+
+    fail(new Error('The worktree is locked'));
+    expect(await screen.findByText('The worktree is locked')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(messageStore.rewindDialogOpen[SID]).toBeFalsy();
   });
 });
 

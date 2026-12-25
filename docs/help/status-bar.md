@@ -101,7 +101,7 @@ A small green square at the end of the button means the popup has something for 
 
 Click it for the popup. At the top are the pull request's number, title and state, with **⋯** for its other actions and ↗ to open it on GitHub, and under them the project, the branch and the branch it merges into.
 
-**Next** says the one thing to do now, why, and offers it as the popup's one main button: **Push N commits**, **Create PR with agent** (or **Create PR manually…**), **Fix with agent**, **Address with agent**, **Retry push**, or one of the PR actions below. It's green when there is something to do and blue while you can only wait, such as for checks or a review.
+**Next** says the one thing to do now, why, and offers it as the popup's one main button: **Push N commits**, **Create PR with agent** (or **Create PR manually…**), **Fix with agent**, **Address with agent**, **Retry push**, or one of the PR actions below. It's green when there is something to do, red when a push failed, and blue while you can only wait, such as for checks or a review. When GitHub has commits your branch doesn't as well as the other way round, git would refuse a push, so **Next** says so in amber instead of offering one.
 
 The PR actions run on GitHub with your `gh` sign-in, in the PR's own repository, and the popup only offers what GitHub says your account may do there. Where it can't offer the next step, **Next** has **Open on GitHub** instead.
 
@@ -112,7 +112,7 @@ The PR actions run on GitHub with your `gh` sign-in, in the PR's own repository,
 - **Merged**: **Delete thread…** (it asks first, and says if anything isn't saved) and **Delete branch**, if the branch is still on GitHub. A branch is only deleted while it's still the commit that was merged, no open PR comes from it or is based on it, and it isn't in a fork; otherwise it's kept and the popup says why.
 - **⋯** has the rest: **Mark as draft**, **Turn on auto-merge** or **Turn off auto-merge**, **Update branch**, **Close PR** (without merging; you can reopen it), **Reopen PR** and **Delete branch on GitHub**. The popup stays open to say how each went.
 
-If GitHub refuses an action, the popup says why.
+If GitHub refuses an action, the popup says why. You can close it while an action runs: if it fails, Grove Bench tells you.
 
 Under it, a row per step, each with a dot and what it stands at:
 

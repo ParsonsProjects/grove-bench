@@ -238,12 +238,43 @@ describe('FollowUpsDrawer', () => {
     expect(close).toHaveBeenCalledWith('a1b2c3');
   });
 
-  it('deletes one', async () => {
-    const remove = vi.spyOn(followUpsStore, 'remove').mockResolvedValue();
+  it('asks before it deletes one, and keeps the keyboard in the list', async () => {
+    const remove = vi.spyOn(followUpsStore, 'remove').mockImplementation(async () => { followUpsStore.list = []; });
     followUpsStore.list = [fu()];
     render(FollowUpsDrawer);
     await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(remove).not.toHaveBeenCalled();
+    const keep = screen.getByRole('button', { name: 'Keep it' });
+    await waitFor(() => expect(keep).toHaveFocus());
+
+    // Esc answers the question, and leaves the list open.
+    await fireEvent.keyDown(keep, { key: 'Escape' });
+    expect(followUpsStore.drawerOpen).toBe(true);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete' })).toHaveFocus());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    const sure = screen.getByRole('button', { name: 'Delete Add tests for refresh for good' });
+    sure.focus();
+    await fireEvent.click(sure);
     expect(remove).toHaveBeenCalledWith('a1b2c3');
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'Follow-ups' })).toContainElement(document.activeElement as HTMLElement));
+  });
+
+  it('gives the keyboard back when it closes', async () => {
+    const before = document.createElement('button');
+    document.body.append(before);
+    try {
+      followUpsStore.toggleDrawer(false);
+      render(FollowUpsDrawer);
+      before.focus();
+      followUpsStore.toggleDrawer(true);
+      await waitFor(() => expect(before).not.toHaveFocus());
+      await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      expect(followUpsStore.drawerOpen).toBe(false);
+      await waitFor(() => expect(before).toHaveFocus());
+    } finally {
+      before.remove();
+    }
   });
 
   it('keeps done ones folded away until asked, and can open one again', async () => {

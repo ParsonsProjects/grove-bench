@@ -41,7 +41,7 @@
   });
 
   function handleOpenChange(value: boolean) {
-    if (!value) {
+    if (!value && !rewinding) {
       messageStore.closeRewindDialog(sessionId);
       selectedId = null;
       diffPreview = null;
@@ -91,7 +91,13 @@
 </script>
 
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
-  <Dialog.Content class="max-w-lg">
+  <!-- Open until the rewind answers: closed before, a failure would go unseen. -->
+  <Dialog.Content
+    class="max-w-lg"
+    showCloseButton={!rewinding}
+    escapeKeydownBehavior={rewinding ? 'ignore' : 'close'}
+    interactOutsideBehavior={rewinding ? 'ignore' : 'close'}
+  >
     <Dialog.Header>
       <Dialog.Title>Rewind to Checkpoint</Dialog.Title>
       <Dialog.Description>
@@ -169,7 +175,7 @@
     {/if}
 
     <Dialog.Footer>
-      <Button variant="subtle" onclick={() => handleOpenChange(false)}>
+      <Button variant="subtle" disabled={rewinding} onclick={() => handleOpenChange(false)}>
         Cancel
       </Button>
       <Button

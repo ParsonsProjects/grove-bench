@@ -961,8 +961,11 @@ export class MissingBaseError extends Error {
  *  is the local branch or origin/<base>, whichever is further ahead. Throws
  *  when neither resolves or git fails: an empty list means there are none,
  *  not that they couldn't be listed. A base the repository doesn't have
- *  throws MissingBaseError, so the caller can say why. */
-export async function branchCommits(cwd: string, base: string, opts?: Pick<GitOptions, 'timeout'>): Promise<BranchCommit[]> {
+ *  throws MissingBaseError, so the caller can say why.
+ *
+ *  `merged` are the head commits of the branch's merged PRs: what they hold
+ *  is left out, as a squash merge puts it on the base as another commit. */
+export async function branchCommits(cwd: string, base: string, { merged = [], ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[] } = {}): Promise<BranchCommit[]> {
   if (!isRefArg(base)) throw new Error('Not a branch name');
   // The local base or origin/<base>, whichever is further ahead (see resolveMergeBase).
   const resolved = await resolveMergeBase(cwd, base, opts);
@@ -973,8 +976,15 @@ export async function branchCommits(cwd: string, base: string, opts?: Pick<GitOp
     if (checks.every((c) => c.exitCode === 1)) throw new MissingBaseError(base);
     throw new Error(`No merge base with ${base}`);
   }
-  return parseBranchCommits(await git(['log', '--format=%s%x1f%b%x1e', `${resolved.ref}..HEAD`], cwd, opts));
+  // One the repository doesn't have (its last commits were made on GitHub)
+  // would fail the log. Without it more is listed, never less.
+  const held = await Promise.all(merged.filter((sha) => COMMIT_ID.test(sha)).map(async (sha) =>
+    (await gitExit(['cat-file', '-e', `${sha}^{commit}`], cwd, opts)).exitCode === 0 ? [`^${sha}`] : []));
+  return parseBranchCommits(await git(['log', '--format=%s%x1f%b%x1e', `${resolved.ref}..HEAD`, ...held.flat()], cwd, opts));
 }
+
+/** A full commit id, SHA-1 or SHA-256. */
+const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export function parseBranchCommits(raw: string): BranchCommit[] {
   return raw

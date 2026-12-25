@@ -21,7 +21,7 @@
 | Shortcut | Action |
 |----------|--------|
 | `Ctrl+F` | Search in Thread tab |
-| `Ctrl+R` | Open thread finder (quick-switch between threads) |
+| `Ctrl+R` | Open thread finder (quick-switch between threads). Picking one puts you in its message box; `Esc` takes you back to where you were |
 | `Ctrl+G` | Back to **Pick a thread** (or the [grove map](settings.md#the-grove-general)), with no thread open. With the sidebar on **Needs me**, opens its next thread instead (see [Working through Needs me](sidebar.md#working-through-needs-me)). Clicking the tree logo at the left of the title bar does the same |
 | `Ctrl+N` | New thread draft (in the open thread's project) |
 | `Ctrl+Shift+T` | Reopen the last thread you closed |

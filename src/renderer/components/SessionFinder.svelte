@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import { store } from '../stores/sessions.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
   import { goalStore } from '../stores/goals.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
+  import { returnFocus } from '../lib/return-focus.js';
   import { sortSessions } from '../lib/session-sort.js';
   import { createFinderIndex, finderSearch, detailLine, focusOnMatch, type FinderEntry } from '../lib/finder-search.js';
   import { firstPromptSnippet } from '../lib/session-subtitle.js';
@@ -29,6 +30,20 @@
   const MAX_CONTENT_HITS = 30;
   /** A first prompt's length, matching the main-process preview (PREVIEW_MAX_LEN). */
   const PROMPT_MAX_LEN = 160;
+
+  // The keyboard goes to the message box of the thread you open, or back to
+  // where it was when you open none.
+  const before = document.activeElement;
+  let opened = false;
+  onDestroy(() => {
+    if (!opened) void tick().then(() => returnFocus(before));
+  });
+
+  function open(sessionId: string) {
+    opened = true;
+    store.messageBoxFocus = sessionId;
+    onclose(sessionId);
+  }
 
   onMount(() => {
     inputEl?.focus();
@@ -142,7 +157,7 @@
   function selectSession(entry: FinderEntry) {
     store.activeSessionId = entry.id;
     store.clearNeedsAttention(entry.id);
-    onclose(entry.id);
+    open(entry.id);
   }
 
   function selectHit(hit: CrossSessionSearchHit) {
@@ -152,7 +167,7 @@
     // pane pages in to the hit's event index and scrolls to the message. For a
     // stopped session this waits for auto-resume + history replay.
     messageStore.requestJump(hit.sessionId, { eventIndex: hit.eventIndex, uuid: null, bookmarkId: '' });
-    onclose(hit.sessionId);
+    open(hit.sessionId);
   }
 
   function selectAt(index: number) {
@@ -175,6 +190,10 @@
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (totalResults > 0) selectAt(selectedIndex);
+    } else if (e.key === 'Tab') {
+      // The arrows pick a result from the box; Tab would leave the finder
+      // for the app behind it.
+      e.preventDefault();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       onclose();
@@ -202,7 +221,7 @@
   onmousedown={handleBackdropClick}
   onkeydown={handleKeydown}
 >
-  <div class={menuPanel({ class: 'w-full max-w-lg h-fit py-0 flex flex-col' })}>
+  <div class={menuPanel({ class: 'w-full max-w-lg h-fit py-0 flex flex-col' })} role="dialog" aria-modal="true" aria-label="Find a thread">
     <div class="px-3 py-2 border-b border-border">
       <input
         bind:this={inputEl}
@@ -223,6 +242,7 @@
             {@const isActive = store.activeSessionId === entry.id}
             {@const detail = detailLine(entry, query)}
             <button
+              tabindex="-1"
               class="w-full text-left px-3 py-2 text-xs flex flex-col gap-0.5 transition-colors
                 {i === selectedIndex ? 'bg-accent text-accent-foreground' : 'text-popover-foreground/80 hover:bg-accent/50'}"
               onmousedown={(e) => { e.preventDefault(); selectSession(entry); }}
@@ -263,6 +283,7 @@
             {@const i = sessionResults.length + j}
             {@const src = sessionLabelFor(hit.sessionId)}
             <button
+              tabindex="-1"
               class="w-full text-left px-3 py-2 text-xs flex flex-col gap-0.5 transition-colors
                 {i === selectedIndex ? 'bg-accent text-accent-foreground' : 'text-popover-foreground/80 hover:bg-accent/50'}"
               onmousedown={(e) => { e.preventDefault(); selectHit(hit); }}

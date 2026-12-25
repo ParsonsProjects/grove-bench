@@ -15,13 +15,14 @@
    * open. On a base branch with a merge queue, the merge adds the PR to the
    * queue, which merges it later its own way.
    */
+  import { onDestroy, tick, untrack } from 'svelte';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ShieldIcon from '@lucide/svelte/icons/shield';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
-  import { prStore, prActionError, updateBranchNote } from '../stores/pr.svelte.js';
+  import { prStore, updateBranchNote } from '../stores/pr.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { threadWorking } from '../lib/thread-working.js';
   import { MERGE_METHODS, type MergeMethod, type PrInfo } from '../../shared/types.js';
@@ -51,10 +52,15 @@
   /** Asking before a merge: a plain one, or one that bypasses the rules,
    *  of the head commit shown when it opened. */
   let confirm = $state<null | { admin: boolean; headSha: string }>(null);
-  let busy = $state<string | null>(null);
+  /** The action under way and what the last one came to, kept in prStore:
+   *  the popup can close and open again while GitHub works. */
+  let action = $derived(prStore.prActionBySession[sessionId]);
+  let busy = $derived(!!action?.busy);
+  /** Why the confirm didn't open, or closed by itself. */
   let error = $state<string | null>(null);
-  /** What a finished action wants said (a branch kept, a copy not pulled). */
   let note = $state<string | null>(null);
+  /** What `label`'s button says while it runs. */
+  const doing = (label: string) => (action?.busy?.label === label ? action.busy.doing : null);
   let working = $derived(threadWorking(sessionId));
 
   /** The base branch has a merge queue, and this merge goes through it (a
@@ -110,24 +116,45 @@
     }
   });
 
-  async function act(label: string, run: () => Promise<string | null | undefined | void>) {
-    if (busy) return;
-    busy = label;
+  let closed = false;
+  onDestroy(() => {
+    closed = true;
+    prStore.clearPrAction(sessionId); // read, unless it's still running
+  });
+
+  async function act(label: string, doing: string, run: () => Promise<string | null | undefined | void>) {
+    clearWords();
+    const number = prInfo.number;
+    if (await prStore.runPrAction(sessionId, label, doing, run)) confirm = null;
+    // The popup was closed meanwhile: a failure is said in the app, and is
+    // still in the popup when it opens.
+    const failed = prStore.prActionBySession[sessionId]?.error;
+    if (closed && failed) store.setError(`#${number}: ${failed}`);
+  }
+
+  function clearWords() {
     error = null;
     note = null;
-    try {
-      note = (await run()) ?? null;
-      confirm = null;
-    } catch (e) {
-      error = prActionError(e, label);
-    } finally {
-      busy = null;
-    }
+    prStore.clearPrAction(sessionId);
+  }
+
+  let mergeButton = $state<HTMLElement | null>(null);
+  let cancelButton = $state<HTMLElement | null>(null);
+
+  // The button that asked goes when the confirm opens, and the focus with
+  // it. Cancel takes it, so Enter pressed twice doesn't merge.
+  $effect(() => {
+    if (confirm) untrack(() => cancelButton)?.focus();
+  });
+
+  function cancel() {
+    confirm = null;
+    clearWords();
+    void tick().then(() => mergeButton?.focus());
   }
 
   function ask(admin: boolean) {
-    error = null;
-    note = null;
+    clearWords();
     if (!prInfo.headSha) {
       error = 'The PR\'s head commit isn\'t known yet. Try again in a moment.';
       return;
@@ -151,14 +178,14 @@
   function merge() {
     const c = confirm;
     if (!c) return;
-    void act(c.admin ? 'Bypass and merge' : mergeLabel, async () => {
+    void act('Merge', queued ? 'Adding to the queue…' : 'Merging…', async () => {
       const result = await prStore.mergePr(sessionId, { method, headSha: c.headSha, admin: c.admin, deleteBranch: canDelete && deleteBranch });
       return result.note;
     });
   }
 
   function updateBranch() {
-    void act('Update branch', async () => updateBranchNote(await prStore.updateBranch(sessionId, rebaseUpdate)));
+    void act('Update branch', 'Updating…', async () => updateBranchNote(await prStore.updateBranch(sessionId, rebaseUpdate)));
   }
 
   function deleteThread() {
@@ -191,20 +218,20 @@
     <Button
       size="xs"
       variant={confirm.admin ? 'outline-destructive' : 'default'}
-      disabled={!!busy}
+      disabled={busy}
       onclick={merge}
-    >{busy ?? (confirm.admin ? 'Bypass and merge' : mergeLabel)}</Button>
-    <Button size="xs" variant="subtle" disabled={!!busy} onclick={() => { confirm = null; error = null; }}>Cancel</Button>
+    >{doing('Merge') ?? (confirm.admin ? 'Bypass and merge' : mergeLabel)}</Button>
+    <Button bind:ref={cancelButton} size="xs" variant="subtle" disabled={busy} onclick={cancel}>Cancel</Button>
   {:else if !offered}
     <Button size="xs" variant="external" onclick={() => window.groveBench.openExternal(prInfo.url)}>Open on GitHub<ExternalLink class="size-3" /></Button>
   {:else if next.action === 'merge'}
     <div class="flex items-center">
-      <Button size="xs" disabled={!!busy} onclick={() => ask(false)}>{mergeLabel}</Button>
+      <Button bind:ref={mergeButton} size="xs" disabled={busy} onclick={() => ask(false)}>{doing('Merge') ?? mergeLabel}</Button>
       {#if !queued}
         <DropdownMenu
           label="Choose how to merge"
           items={methodItems((m) => (chosenMethod = m), method)}
-          disabled={!!busy}
+          disabled={busy}
           variant="default"
           size="icon-xs"
           class="border-l border-primary-foreground/30"
@@ -212,19 +239,18 @@
       {/if}
     </div>
   {:else if next.action === 'mark-ready'}
-    <Button size="xs" disabled={!!busy} onclick={() => act('Mark ready', () => prStore.setDraft(sessionId, false))}>{busy ?? 'Mark ready for review'}</Button>
+    <Button size="xs" disabled={busy} onclick={() => act('Mark ready', 'Marking ready…', () => prStore.setDraft(sessionId, false))}>{doing('Mark ready') ?? 'Mark ready for review'}</Button>
   {:else if next.action === 'auto-merge'}
     <div class="flex items-center">
-      <Button size="xs" variant="subtle-primary" disabled={!!busy} onclick={() => act('Turn on auto-merge', () => prStore.setAutoMerge(sessionId, true, method))}>
-        {busy === 'Turn on auto-merge' ? 'Turning on…'
-          : queue ? 'Add to the queue when ready'
-          : `Turn on auto-merge (${method === 'merge' ? 'merge commit' : method})`}
+      <Button size="xs" variant="subtle-primary" disabled={busy} onclick={() => act('Turn on auto-merge', 'Turning on…', () => prStore.setAutoMerge(sessionId, true, method))}>
+        {doing('Turn on auto-merge')
+          ?? (queue ? 'Add to the queue when ready' : `Turn on auto-merge (${method === 'merge' ? 'merge commit' : method})`)}
       </Button>
       {#if !queue}
         <DropdownMenu
           label="Choose how it merges"
           items={methodItems((m) => (chosenMethod = m), method)}
-          disabled={!!busy}
+          disabled={busy}
           variant="subtle-primary"
           size="icon-xs"
           class="border-l-0"
@@ -232,11 +258,11 @@
       {/if}
     </div>
   {:else if next.action === 'disable-auto-merge'}
-    <Button size="xs" variant="subtle" disabled={!!busy} onclick={() => act('Turn off auto-merge', () => prStore.setAutoMerge(sessionId, false))}>{busy ? 'Turning off…' : 'Turn off'}</Button>
+    <Button size="xs" variant="subtle" disabled={busy} onclick={() => act('Turn off auto-merge', 'Turning off…', () => prStore.setAutoMerge(sessionId, false))}>{doing('Turn off auto-merge') ?? 'Turn off'}</Button>
   {:else if next.action === 'update-branch'}
     <div class="flex items-center">
-      <Button size="xs" disabled={!!busy} onclick={updateBranch} title={rebaseUpdate ? `Rebase the branch onto ${base} on GitHub` : `Merge ${base} into the branch on GitHub`}>
-        {busy ? 'Updating…' : 'Update branch'}
+      <Button size="xs" disabled={busy} onclick={updateBranch} title={rebaseUpdate ? `Rebase the branch onto ${base} on GitHub` : `Merge ${base} into the branch on GitHub`}>
+        {doing('Update branch') ?? 'Update branch'}
       </Button>
       <DropdownMenu
         label="Choose how to update"
@@ -244,7 +270,7 @@
           { label: `Merge ${base} in`, detail: 'Adds a merge commit', selected: !rebaseUpdate, onclick: () => (rebaseUpdate = false) },
           { label: `Rebase onto ${base}`, detail: 'Rewrites the branch\'s commits', selected: rebaseUpdate, onclick: () => (rebaseUpdate = true) },
         ]}
-        disabled={!!busy}
+        disabled={busy}
         variant="default"
         size="icon-xs"
         class="border-l border-primary-foreground/30"
@@ -253,8 +279,8 @@
   {:else if next.action === 'tidy'}
     <Button size="xs" variant="subtle-primary" onclick={deleteThread} title="Delete this thread and its worktree. It asks first, and says if anything isn't saved.">Delete thread…</Button>
     {#if options?.canDeleteBranch && options.stackedPrs === 0 && !prStore.branchDeleted(sessionId)}
-      <Button size="xs" variant="subtle" disabled={!!busy} onclick={() => act('Delete branch', async () => (await prStore.deletePrBranch(sessionId)).note)}
-        title="Delete {prInfo.headRefName ?? 'the branch'} on GitHub, if nothing else needs it">{busy ?? 'Delete branch'}</Button>
+      <Button size="xs" variant="subtle" disabled={busy} onclick={() => act('Delete branch', 'Deleting…', async () => (await prStore.deletePrBranch(sessionId)).note)}
+        title="Delete {prInfo.headRefName ?? 'the branch'} on GitHub, if nothing else needs it">{doing('Delete branch') ?? 'Delete branch'}</Button>
     {/if}
   {/if}
 {/snippet}
@@ -280,12 +306,12 @@
     {#if bypassable}
       <div class="mt-1 flex items-center gap-2 border-t border-border pt-2">
         <span class="flex-1 text-caption text-muted-foreground">You can bypass {base}'s rules{queue ? ' and its merge queue' : ''}.</span>
-        <Button size="2xs" variant="subtle" class="text-amber-500" disabled={!!busy} onclick={() => ask(true)} title="Merge now, without what {base} requires">
+        <Button size="2xs" variant="subtle" class="text-amber-500" disabled={busy} onclick={() => ask(true)} title="Merge now, without what {base} requires">
           <ShieldIcon />Merge anyway…
         </Button>
       </div>
     {/if}
   {/if}
-  {#if error}<p class="text-red-400" role="alert">{error}</p>{/if}
-  {#if note}<p class="text-muted-foreground" role="status">{note}</p>{/if}
+  {#if error ?? action?.error}<p class="text-red-400" role="alert">{error ?? action?.error}</p>{/if}
+  {#if note ?? action?.note}<p class="text-muted-foreground" role="status">{note ?? action?.note}</p>{/if}
 </Notice>

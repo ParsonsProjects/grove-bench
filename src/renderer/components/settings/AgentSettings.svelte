@@ -26,6 +26,7 @@
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import MarkdownBlock from '../MarkdownBlock.svelte';
   import { lazyComponent } from '$lib/lazy-component.js';
+  import { joinArgs, splitArgs } from '$lib/split-args.js';
   import XIcon from '@lucide/svelte/icons/x';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
@@ -224,13 +225,19 @@
   let acpName = $state('');
   let acpCommand = $state('');
   let acpArgs = $state('');
+  /** Put an agent picked from the registry in the form. */
+  function fillAcpAgent(agent: { name: string; command: string; args: string[] }) {
+    acpName = agent.name;
+    acpCommand = agent.command;
+    acpArgs = joinArgs(agent.args);
+  }
   function addAcpAgent() {
     const command = acpCommand.trim();
     if (!command) return;
     settingsStore.addAcpAgent({
       name: acpName.trim() || command,
       command,
-      args: acpArgs.trim() ? acpArgs.trim().split(/\s+/) : [],
+      args: splitArgs(acpArgs),
     });
     acpName = '';
     acpCommand = '';
@@ -554,7 +561,7 @@
       <ul class="flex flex-col gap-1" aria-label="Other agents">
         {#each settingsStore.draft.acpAgents as agent, i (i)}
           <li class="flex items-center justify-between gap-1 pl-2 text-xs min-w-0 bg-muted">
-            <span class="truncate"><span class="text-foreground">{agent.name}</span> <code class="text-muted-foreground">{[agent.command, ...agent.args].join(' ')}</code></span>
+            <span class="truncate"><span class="text-foreground">{agent.name}</span> <code class="text-muted-foreground">{joinArgs([agent.command, ...agent.args])}</code></span>
             <Button
               size="icon-xs"
               variant="quiet-destructive"
@@ -573,13 +580,13 @@
       <Input
         type="text"
         bind:value={acpArgs}
-        placeholder="Arguments"
+        placeholder='Arguments ("C:\My Files" for one with spaces)'
         aria-label="Agent arguments"
         onkeydown={(e) => { if (e.key === 'Enter') addAcpAgent(); }}
         class="flex-1"
       />
-      <Button variant="subtle-primary" onclick={addAcpAgent}>Add</Button>
+      <Button variant="subtle-primary" onclick={addAcpAgent} disabled={!acpCommand.trim()} title={acpCommand.trim() ? undefined : 'Type its command first'}>Add</Button>
     </div>
-    <RegistryAgents onUse={(a) => { acpName = a.name; acpCommand = a.command; acpArgs = a.args.join(' '); }} />
+    <RegistryAgents onUse={fillAcpAgent} />
   </div>
 </SettingsGroup>
