@@ -85,7 +85,7 @@
   }
 
   function handleOpenChange(isOpen: boolean) {
-    if (!isOpen) {
+    if (!isOpen && !creating) {
       open = false;
       onclose();
     }
@@ -93,7 +93,13 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content class="max-w-lg">
+  <!-- Open until GitHub answers: closed before, a failure would go unseen. -->
+  <Dialog.Content
+    class="max-w-lg"
+    showCloseButton={!creating}
+    escapeKeydownBehavior={creating ? 'ignore' : 'close'}
+    interactOutsideBehavior={creating ? 'ignore' : 'close'}
+  >
     <Dialog.Header>
       <Dialog.Title>Create Pull Request</Dialog.Title>
       <Dialog.Description>
@@ -145,7 +151,7 @@
       {/if}
 
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => { open = false; onclose(); }}>
+        <Button variant="secondary" onclick={() => { open = false; onclose(); }} disabled={creating}>
           Cancel
         </Button>
         <Button onclick={handleCreate} disabled={!title.trim() || creating}>

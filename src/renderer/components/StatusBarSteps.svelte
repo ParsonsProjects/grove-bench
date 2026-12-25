@@ -69,6 +69,9 @@
   let next = $derived(track.next);
   const stepState = (id: ShipStepId): ShipStepState => track.steps.find((s) => s.id === id)?.state ?? 'todo';
   let pushFailed = $derived(stepState('push') === 'failed');
+  /** Origin's copy of the branch has commits this one lacks, so a push
+   *  would be refused (pushRefused in lib/ship-track.ts). */
+  let pushRefused = $derived(next?.step === 'push' && !next.action);
 
   /** The session's other PRs (replaced, stacked, or from another branch). */
   let otherPrs = $derived(prInfo ? prStore.getPrs(sessionId).filter((p) => p.number !== prInfo.number) : []);
@@ -291,7 +294,7 @@
 {:else if next}
   <SectionLabel class="mb-1">Next</SectionLabel>
   <Notice
-    tone={next.tone === 'wait' ? 'info' : 'success'}
+    tone={next.action === 'retry-push' ? 'danger' : pushRefused ? 'warning' : next.tone === 'wait' ? 'info' : 'success'}
     title={next.headline}
     layout="stacked"
     actions={next.action ? nextActions : undefined}
@@ -309,7 +312,7 @@
   <div class="flex items-center gap-2 py-1.5" role="listitem">
     <ShipDot state={stepState('push')} />
     <span class={pushFailed ? 'text-red-400' : 'text-foreground'}>{syncText}</span>
-    {#if sync.ahead > 0 && !pushFailed && next?.action !== 'push'}
+    {#if sync.ahead > 0 && !pushFailed && !pushRefused && next?.action !== 'push'}
       <Button size="2xs" variant="subtle" class="ml-auto" onclick={onpush} disabled={pushing} title="Push this branch's commits to its upstream">
         {pushing ? 'Pushing…' : 'Push'}
       </Button>

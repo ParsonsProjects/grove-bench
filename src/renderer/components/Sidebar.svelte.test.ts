@@ -2077,6 +2077,46 @@ describe('Sidebar delete conversation', () => {
     expect(await screen.findByText(/1 commit on fix-parser isn't on main yet/)).toBeInTheDocument();
   });
 
+  describe('after its PR was squash merged', () => {
+    const merged = { number: 12, url: 'https://github.com/o/r/pull/12', state: 'MERGED', baseRefName: 'main', headSha: 'a'.repeat(40) } as const;
+    const commits = [{ subject: 'Fix parser', body: '' }, { subject: 'Test it', body: '' }];
+    beforeEach(() => {
+      store.prerequisites = { gh: { available: true } } as any;
+      mockGroveBench.getPrs.mockResolvedValue([merged]);
+    });
+    afterEach(() => {
+      store.prerequisites = null;
+      mockGroveBench.getPrs.mockReset();
+      mockGroveBench.getPrs.mockResolvedValue([]);
+      mockGroveBench.getBranchCommits.mockReset();
+      mockGroveBench.getBranchCommits.mockResolvedValue({ commits: [] });
+    });
+
+    it("says the branch was merged, not that its commits aren't on the base branch", async () => {
+      mockGroveBench.getBranchCommits.mockImplementation(async (_id, _base, opts) => ({ commits: opts?.merged?.includes(merged.headSha) ? [] : commits }));
+      await openDeleteDialog();
+      await fireEvent.click(screen.getByRole('checkbox'));
+      expect(await screen.findByText('Everything on fix-parser was merged into main in #12.')).toBeInTheDocument();
+      expect(screen.queryByText(/on main yet/)).toBeNull();
+    });
+
+    it('still warns about commits made since', async () => {
+      mockGroveBench.getBranchCommits.mockImplementation(async (_id, _base, opts) => ({ commits: opts?.merged ? [commits[1]] : commits }));
+      await openDeleteDialog();
+      await fireEvent.click(screen.getByRole('checkbox'));
+      expect(await screen.findByText(/1 commit on fix-parser isn't on main yet/)).toBeInTheDocument();
+    });
+
+    it('still warns when the PR was merged into another branch', async () => {
+      mockGroveBench.getPrs.mockResolvedValue([{ ...merged, baseRefName: 'release' }]);
+      mockGroveBench.getBranchCommits.mockResolvedValue({ commits });
+      await openDeleteDialog();
+      await fireEvent.click(screen.getByRole('checkbox'));
+      expect(await screen.findByText(/2 commits on fix-parser aren't on main yet/)).toBeInTheDocument();
+      expect(mockGroveBench.getBranchCommits).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('says a conversation in a folder without git leaves the files alone', async () => {
     store.sessions = [{ id: 'n1', branch: '', repoPath: '/repo-a', status: 'stopped', direct: true, noGit: true }] as any;
     store.activeSessionId = null;
