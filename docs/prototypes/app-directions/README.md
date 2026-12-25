@@ -61,3 +61,34 @@ None of this is tested with users. It's judgment from the code and the brand kit
 - ~~How many threads do you usually have open at once?~~ Ten or more, which favors the queue. The desk's folders start to scroll sideways at that count, so it would need another way to pick a thread.
 - Should the queue order by time left, or by project, so you switch context less?
 - Is a timeline worth it for a thread that runs one long turn?
+
+## Round 2: the three as one app, with twenty threads
+
+**Open it:** `round-2.html`, the same way as `index.html` (e.g. `round-2.html#timeline-paper`). Twenty sample threads across four projects: 13 need you, 4 are working and 3 are quiet.
+
+| Part | Its job | How you get there |
+|---|---|---|
+| Queue | Home. The next thing that needs you | `Q` |
+| Timeline | What happened while you were away, and all twenty threads on one screen | `T`, or "See what happened" |
+| Review desk | One thread: its changes, its conversation, its PR | "Review changes" in either view, or `/` to find any thread |
+
+`Esc` goes back to where you came from. On the desk, `J` goes to the next card.
+
+What changed to make twenty work:
+
+- **The desk's folders are gone.** They were full at ten. The finder (`/`) and "Next in the queue" replace them.
+- **The queue has an order switch.** Time left (the default), or Project, which finishes one project before the next. Under 5 minutes left always goes first.
+- **The grove names only the threads at work.** Quiet ones share a corner.
+- **The timeline's panel opens when you pick a lane,** so all twenty lanes fit at 1440 x 900. It can show only the ones that need you.
+- **Failed checks and requested changes are cards too,** with the app's own next step (`ship-track.ts`).
+
+Still weak:
+
+- Lots of agents at work at once makes the grove scroll sideways, from about eight.
+- Below 1440 x 900 the timeline scrolls.
+- With twenty threads and a 30 minute timeout, a long break still means requests denied while you were out. The queue makes that visible but doesn't solve it. A longer timeout, or none, may matter more than any layout.
+
+Open questions:
+
+- Which order did you keep: Time left or Project?
+- Should a denied-by-timeout request come back as a card, so you can allow it late?
