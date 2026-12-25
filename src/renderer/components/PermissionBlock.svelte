@@ -3,6 +3,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Confirm } from '$lib/components/ui/confirm/index.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
+  import ClippedPreview from './ClippedPreview.svelte';
   import DiffView from './DiffView.svelte';
   import { fullEditDiff, quickEditDiff } from '../lib/edit-diff.js';
   import LargeDiffNotice from './LargeDiffNotice.svelte';
@@ -48,13 +49,18 @@
     planText?: string;
   } = $props();
 
-  let expanded = $state(false);
-  let sideBySide = $state(false);
-  let replyText = $state('');
-  let submitting = $state(false);
   /** Instant visual feedback while waiting for the authoritative
    *  permission_resolved event from main. Purely cosmetic. */
   let pendingDecision = $state<'allow' | 'deny' | null>(null);
+  // Resolved once the authoritative event arrives, or optimistically while waiting
+  let isResolved = $derived(resolved || pendingDecision !== null);
+  /** The plan or details, opened or closed by hand. */
+  let toggled = $state<boolean | null>(null);
+  /** A plan shows until it's answered: Approve sits right under it. */
+  let expanded = $derived(toggled ?? (isPlanExecution && !isResolved));
+  let sideBySide = $state(false);
+  let replyText = $state('');
+  let submitting = $state(false);
 
   let input = $derived(toolInput as Record<string, unknown>);
   let view = $derived(toolViewOf({ toolName, toolInput, toolView }));
@@ -203,8 +209,6 @@
     return parts.join('\n\n');
   });
 
-  // Resolved once the authoritative event arrives, or optimistically while waiting
-  let isResolved = $derived(resolved || pendingDecision !== null);
   // Prefer the authoritative decision from the store, fall back to what we clicked
   let effectiveDecision = $derived(decision ?? pendingDecision);
 
@@ -225,6 +229,23 @@
       : 'text-status-attention'
   );
 </script>
+
+<!-- A path whose folders give way before the file's name does. -->
+{#snippet fileName(path: string)}
+  {@const nameAt = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1}
+  <span class="truncate min-w-0 shrink-[9999]">{path.slice(0, nameAt)}</span><span class="truncate min-w-0">{path.slice(nameAt)}</span>
+{/snippet}
+
+{#snippet commandText(text: string)}
+  {#snippet box(maxHeight: string)}
+    <pre class="text-xs text-foreground bg-card/80 border border-border px-3 py-2 mt-1 overflow-x-auto overflow-y-auto font-mono whitespace-pre-wrap break-all" style:max-height={maxHeight}>{text}</pre>
+  {/snippet}
+  {#if isResolved}
+    {@render box('8rem')}
+  {:else}
+    <ClippedPreview what="command" children={box} />
+  {/if}
+{/snippet}
 
 <div class="py-1 my-1 border-l-4 {borderColor} pl-3">
   <div class="flex items-center gap-2 text-xs">
@@ -247,11 +268,16 @@
     {#if filePath}
       <button
         onclick={openInEditor}
-        class="text-muted-foreground hover:text-primary hover:underline cursor-pointer truncate flex-1 text-left"
-        title="Open in editor"
-      >{filePath}</button>
+        class="text-muted-foreground hover:text-primary hover:underline cursor-pointer min-w-0 flex-1 flex text-left"
+        title={`${filePath}\nOpen in editor`}
+      >{@render fileName(filePath)}</button>
     {:else if !isBashTool}
-      <span class="text-muted-foreground truncate flex-1">{viewTarget || summarizeInput(toolInput)}</span>
+      {@const target = viewTarget || summarizeInput(toolInput)}
+      {#if target && target === view.path}
+        <span class="text-muted-foreground min-w-0 flex-1 flex" title={target}>{@render fileName(target)}</span>
+      {:else}
+        <span class="text-muted-foreground truncate flex-1" title={target}>{target}</span>
+      {/if}
     {/if}
     {#if !isResolved && isEditTool && diffLines.length > 0 && !!view.edits?.length}
       <Button
@@ -271,15 +297,15 @@
 
   <!-- Command preview for Bash -->
   {#if isBashTool && bashCommand}
-    <pre class="text-xs text-foreground bg-card/80 border border-border px-3 py-2 mt-1 overflow-x-auto max-h-32 overflow-y-auto font-mono whitespace-pre-wrap break-all">{bashCommand}</pre>
+    {@render commandText(bashCommand)}
   {:else if describedCommand}
-    <pre class="text-xs text-foreground bg-card/80 border border-border px-3 py-2 mt-1 overflow-x-auto max-h-32 overflow-y-auto font-mono whitespace-pre-wrap break-all">{describedCommand}</pre>
+    {@render commandText(describedCommand)}
     <div class="text-caption text-muted-foreground mt-0.5">As the agent describes it. It didn't send the exact command.</div>
   {/if}
 
   <!-- URL preview for WebFetch -->
   {#if isWebFetch && fetchUrl}
-    <div class="text-xs text-blue-400 font-mono mt-1 truncate" title={fetchUrl}>{fetchUrl}</div>
+    <div class="text-xs text-blue-400 font-mono mt-1 {isResolved ? 'truncate' : 'break-all'}" title={fetchUrl}>{fetchUrl}</div>
   {/if}
 
   <!-- Inline diff preview for Edit/Write (only while awaiting approval) -->
@@ -290,7 +316,11 @@
   {:else if !isResolved && isEditTool && diffLines.length > 0}
     <div class="mt-1">
       {#if shownDiff && !shownDiff.linedUp}<OldThenNewNotice diff={shownDiff} label={filePath ? `Compare edit to ${filePath} line by line` : undefined} onCompare={() => (editCompared = true)} />{/if}
-      <DiffView lines={diffLines} {sideBySide} maxHeight="200px" {filePath} deferHighlight />
+      <ClippedPreview what="edit">
+        {#snippet children(maxHeight)}
+          <DiffView lines={diffLines} {sideBySide} {maxHeight} {filePath} deferHighlight />
+        {/snippet}
+      </ClippedPreview>
     </div>
   {/if}
 
@@ -298,22 +328,26 @@
     <Button
       variant="quiet"
       size="inline"
-      onclick={() => expanded = !expanded}
+      onclick={() => toggled = !expanded}
       class="text-xs mt-1"
     >
       {expanded ? 'hide' : 'show'} plan
     </Button>
 
     {#if expanded}
-      <div class="mt-1 text-sm text-foreground bg-card/50 border border-border p-3 max-h-64 overflow-y-auto">
-        <MarkdownBlock content={planText} {sessionId} />
-      </div>
+      <ClippedPreview what="plan">
+        {#snippet children(maxHeight)}
+          <div class="mt-1 text-sm text-foreground bg-card/50 border border-border p-3 overflow-y-auto" style:max-height={maxHeight}>
+            <MarkdownBlock content={planText} {sessionId} />
+          </div>
+        {/snippet}
+      </ClippedPreview>
     {/if}
   {:else if !isEditTool && !isBashTool && !isExitPlanMode}
     <Button
       variant="quiet"
       size="inline"
-      onclick={() => expanded = !expanded}
+      onclick={() => toggled = !expanded}
       class="text-xs mt-1"
     >
       {expanded ? 'hide' : 'show'} details
@@ -384,7 +418,7 @@
         </Button>
       </div>
     {:else}
-      <div class="flex gap-2 mt-2">
+      <div class="flex gap-2 mt-2 flex-wrap">
         <Button variant="outline-success" size="sm" onclick={approve} disabled={submitting}>
           Allow
         </Button>
