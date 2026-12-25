@@ -1252,7 +1252,8 @@
       </div>
     {/if}
 
-    {#if !streamingText && arrival === null && isRunning && (!streamingThinking || viewMode === 'focus')}
+    <!-- Not while a prompt waits for the user: the agent isn't working then. -->
+    {#if !streamingText && arrival === null && isRunning && !messageStore.needsInput(sessionId) && (!streamingThinking || viewMode === 'focus')}
       <div class="py-2 flex items-center gap-2 text-xs text-muted-foreground">
         <Pulse motion="spin" />
         {@render activityLabel()}

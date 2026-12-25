@@ -79,6 +79,24 @@ afterEach(() => {
 });
 
 describe('Sidebar session rows', () => {
+  it("brings a thread's row into view when it opens, and leaves the list alone after", async () => {
+    store.sessions = [...store.sessions, { id: 's2', branch: 'feat-y', repoPath: '/repo-a', status: 'running', displayName: 'Flaky retries' }] as any;
+    const shown: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { shown.push(this.textContent ?? ''); };
+    try {
+      await renderSidebar();
+      shown.length = 0;
+      store.activeSessionId = 's2';
+      await waitFor(() => expect(shown).toEqual([expect.stringContaining('Flaky retries')]));
+      messageStore.setIsRunning('s2', true);
+      await tick();
+      await tick();
+      expect(shown).toHaveLength(1);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
   it('shows the running tool as the row subtitle while the agent works', async () => {
     messageStore.setIsRunning('s1', true);
     messageStore.activityBySession['s1'] = {

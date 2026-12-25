@@ -1271,6 +1271,22 @@ describe('OutputPanel: the first turn', () => {
     expect(getByText('Thinking...')).toBeInTheDocument();
   });
 
+  it("doesn't say Working while a prompt waits for the user", async () => {
+    store.sessions = [session('running')];
+    messageStore.setIsRunning(SID, true);
+    const reply = { kind: 'text' as const, id: 't1', text: 'On it', uuid: 'a1' };
+    const question = { kind: 'question' as const, id: 'q1', requestId: 'r1', toolUseId: 'tu1', questions: [], resolved: false };
+    messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }, reply, question] };
+    // Detailed: Summary's live turn already says it is waiting.
+    messageStore.viewModeBySession = { [SID]: 'detailed' };
+    const { queryByText, getByText } = render(OutputPanel, { sessionId: SID });
+    expect(queryByText('Working...')).toBeNull();
+
+    messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }, reply, { ...question, resolved: true }] };
+    await tick();
+    expect(getByText('Working...')).toBeInTheDocument();
+  });
+
   it('gives way to the first reply, and is over', async () => {
     store.sessions = [session('running')];
     messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }] };

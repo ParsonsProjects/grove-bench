@@ -76,7 +76,7 @@
   import { splitSkillLine } from '../../shared/skill-line.js';
   import { deriveSessionName } from '../../shared/session-name.js';
   import { onNeedsMe, openFromNeedsMe } from '../lib/needs-me.js';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, untrack, tick } from 'svelte';
   import { errorMessage } from '../../shared/error-message.js';
 
   /** The draft's row: its first line, or for a skill run the name the
@@ -1174,6 +1174,17 @@
     });
   });
 
+  let sidebar = $state<HTMLElement | null>(null);
+  // Opened from search, Ctrl+Tab or a notification, a thread's row can be out
+  // of view: bring it in. Only when another thread opens, so the list stays
+  // where the user scrolled it after that.
+  $effect(() => {
+    if (!store.activeSessionId) return;
+    void tick().then(() => {
+      for (const row of sidebar?.querySelectorAll('[aria-current="true"]') ?? []) row.scrollIntoView?.({ block: 'nearest' });
+    });
+  });
+
   function rowVisible(session: { id: string }): boolean {
     return triageFilter === 'all' || matchingIds.has(session.id) || session.id === keptRowId;
   }
@@ -1244,6 +1255,7 @@
 </script>
 
 <aside
+  bind:this={sidebar}
   class="relative border-r border-sidebar-border flex flex-col bg-sidebar shrink-0"
   style="width: {collapsed ? RAIL_WIDTH : sidebarWidth}px"
 >
