@@ -63,6 +63,8 @@ export interface AppState {
   sidebarWidth?: number | null;
   /** Sidebars folded down to a rail. Absent = all open. */
   collapsedPanels?: CollapsedPanels;
+  /** The Read-safe warnings said on this computer, by their text (session-config.ts). */
+  readSafeWarnings?: string[];
   /** Projects folded in the Follow-ups drawer, by path. Absent = none. */
   collapsedFollowUpProjects?: string[];
   /** Last skill-suggestion analysis per repo path, including dismissals. */
@@ -190,6 +192,7 @@ const appStateSchema = z.object({
   sidebarViewFolds: sidebarViewFoldsSchema.optional().catch(undefined),
   sidebarWidth: z.number().finite().nullable().optional().catch(null),
   collapsedPanels: collapsedPanelsSchema.optional().catch(undefined),
+  readSafeWarnings: z.array(z.string()).optional().catch(undefined),
   collapsedFollowUpProjects: z.array(z.string()).optional().catch(undefined),
   skillSuggestions: z.record(z.string(), z.object({
     suggestions: z.array(z.custom<SkillSuggestion>((v) => typeof v === 'object' && v !== null)),
@@ -640,6 +643,15 @@ export function loadCollapsedPanels(): CollapsedPanels {
 export function saveCollapsedPanels(panels: unknown): void {
   const parsed = collapsedPanelsSchema.safeParse(panels);
   if (parsed.success) setSoon('collapsedPanels', parsed.data);
+}
+
+/** Whether this Read-safe warning hasn't been said on this computer yet, and
+ *  that it now has. One whose words change is said again. */
+export function firstReadSafeWarning(text: string): boolean {
+  const said = pick((state) => state.readSafeWarnings ?? []);
+  if (said.includes(text)) return false;
+  setSoon('readSafeWarnings', [...said, text]);
+  return true;
 }
 
 export function loadCollapsedFollowUpProjects(): string[] {

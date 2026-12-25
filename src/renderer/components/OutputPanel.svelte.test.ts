@@ -1881,11 +1881,11 @@ describe('OutputPanel: turns in Summary', () => {
     await tick();
 
     const live = container.querySelector('[data-turn="u2"]') as HTMLElement;
-    const summary = within(live).getByRole('button', { name: /Waiting for you/ });
+    const summary = within(live).getByRole('button', { name: /Wants to run a command/ });
     expect(summary).toHaveTextContent('1m 4s');
     expect(summary).toHaveAttribute('aria-expanded', 'false');
-    // Worded as the sidebar words it.
-    expect(live).toHaveTextContent('Wants to run a command: npm run migrate');
+    // Said once, worded as the sidebar words it: the prompt has the command.
+    expect(live.textContent!.match(/Wants to run a command/g)).toHaveLength(1);
     expect(live.querySelector('[data-msg-id="b1"]')).toBeNull();
     expect(live.querySelector('[data-msg-id="p1"]')).not.toBeNull();
     // A running turn can't be folded away.

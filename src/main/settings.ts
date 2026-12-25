@@ -12,6 +12,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   // Permission & Security
   toolAllowRules: [],
   toolDenyRules: [],
+  projectCommands: [],
   disabledSkills: [],
   autoSkillSuggestions: false,
   showConversationGoal: false,
@@ -223,6 +224,7 @@ export const SETTINGS_MIGRATIONS: readonly Migration[] = [
 // ─── Validation ───
 
 const toolRuleSchema = z.object({ pattern: z.string() });
+const projectCommandSchema = z.object({ repoPath: z.string(), command: z.string() });
 const hexColor = z.string();
 
 /** Field-level validation: an invalid value falls back to its default rather
@@ -230,6 +232,7 @@ const hexColor = z.string();
 const settingsSchema = z.object({
   toolAllowRules: z.array(toolRuleSchema).catch(DEFAULT_SETTINGS.toolAllowRules),
   toolDenyRules: z.array(toolRuleSchema).catch(DEFAULT_SETTINGS.toolDenyRules),
+  projectCommands: z.array(projectCommandSchema).catch(DEFAULT_SETTINGS.projectCommands),
   disabledSkills: z.array(z.string()).catch(DEFAULT_SETTINGS.disabledSkills),
   autoSkillSuggestions: z.boolean().catch(DEFAULT_SETTINGS.autoSkillSuggestions),
   showConversationGoal: z.boolean().catch(DEFAULT_SETTINGS.showConversationGoal),

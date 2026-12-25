@@ -21,7 +21,7 @@ const m = vi.hoisted(() => {
       'beginSearch', 'clearEventHistory', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
       'getSessionAdapter', 'getWorktreePath', 'analyzeSkillSuggestionsForRepo', 'respondToPermission',
-      'respondToElicitation', 'rewindFiles', 'bringBackFiles', 'getCheckpointDiff', 'listCheckpoints', 'getDiffHistory',
+      'respondToElicitation', 'rewindFiles', 'bringBackFiles', 'listCheckpoints', 'getDiffHistory',
       'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'getSystemInfo', 'setLinked', 'unlinkStopped',
     ),
     worktreeManager: fns(

@@ -169,6 +169,22 @@ describe('managing views', () => {
     expect(views.views.map((v) => v.id)).toEqual(['pull-requests']);
   });
 
+  it('brings a deleted view back where it was, with its unsaved changes, and opens it again', () => {
+    views.select('groups');
+    views.edit((v) => { v.order = 'name'; });
+    views.remove('groups');
+    expect(views.removed?.view.id).toBe('groups');
+    views.undoRemove();
+    expect(views.views.map((v) => v.id)).toEqual(['open', 'projects', 'groups', 'needs-me', 'pull-requests']);
+    expect(views.activeId).toBe('groups');
+    expect(views.active.order).toBe('name');
+    expect(views.isChanged('groups')).toBe(true);
+    expect(views.removed).toBeNull();
+    // Nothing left to undo.
+    views.undoRemove();
+    expect(views.views).toHaveLength(5);
+  });
+
   it('puts the starter views back first, keeping your own', () => {
     views.create('Mine');
     views.remove('open');

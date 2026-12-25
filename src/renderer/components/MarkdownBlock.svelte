@@ -173,7 +173,7 @@
       // Links: localhost opens in the Preview tab, the rest in the system
       // browser. A file in the thread's worktree opens as main decides
       // (main/worktree-files.ts): a web page in the Preview tab, a Markdown
-      // or other text file in the Focus panel, a PDF, video or spreadsheet in
+      // or other text file in the reading panel, a PDF, video or spreadsheet in
       // its default app; a click never runs a script. Every other link (`?x`, `#x`,
       // mailto:) does nothing: followed, it would navigate or reload the app
       // window.

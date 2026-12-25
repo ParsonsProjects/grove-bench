@@ -15,6 +15,21 @@ export function parseToolRule(pattern: string): { tool: string; specifier: strin
   return { tool: match[1].trim(), specifier: match[2] };
 }
 
+/** Claude Code's tools that run commands. A rule names one by its start. */
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor'];
+
+/** checkToolRulePattern for an allow rule, which also warns about one that
+ *  lets every command run. A command can do anything the user can, so this
+ *  is worth a second look; `mcp` or `web` alone reach less. */
+export function checkAllowRulePattern(pattern: string): { error: string } | { hint: string } | null {
+  const rule = parseToolRule(pattern);
+  const everyCall = rule !== null && (rule.specifier === null || /^\*+$/.test(rule.specifier));
+  if (everyCall && rule.tool && (TOOL_RULE_KEYWORDS[rule.tool.toLowerCase()] === 'bash' || SHELL_TOOLS.some((t) => t.startsWith(rule.tool)))) {
+    return { hint: 'This lets agents run any command on your computer without asking. To allow only some, write a pattern, e.g. shell(npm run *).' };
+  }
+  return checkToolRulePattern(pattern);
+}
+
 const KEYWORDS = [...Object.keys(TOOL_RULE_KEYWORDS), 'mcp'];
 
 /** What Settings says about a typed rule. An `error` is a rule that can never
@@ -34,6 +49,9 @@ export function checkToolRulePattern(pattern: string): { error: string } | { hin
   if (rule.specifier === null && /\s/.test(rule.tool)) {
     const [tool, ...rest] = rule.tool.split(/\s+/);
     return { hint: `With no brackets, all of this is read as a tool name. For a command, write ${tool}(${rest.join(' ')}).` };
+  }
+  if (rule.tool.includes('*')) {
+    return { error: `A tool's name can't have a * in it, so this would never match. Name the tool, e.g. shell or mcp.` };
   }
   if (Object.hasOwn(TOOL_RULE_KEYWORDS, rule.tool.toLowerCase()) || rule.tool.toLowerCase() === 'mcp') return null;
   if (/^[a-z]+$/.test(rule.tool)) {

@@ -343,7 +343,8 @@
         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 24 24" class="shrink-0"><path d="M4 4h16v2H4ZM2 6h2v16H2Zm18 0h2v10h-2ZM8 16h12v2H8Zm-2 2h2v2H6Zm-2 2h2v2H4ZM6 8h12v2H6Zm0 4h8v2H6Z"/></svg>
         <span class={tabLabelClass('activity')}>Thread</span>
         {#if needsInput}
-          <Pulse tone="attention" size="sm" />
+          <!-- On this tab the prompt itself says so, and the status bar. -->
+          {#if activeTab !== 'activity'}<Pulse tone="attention" size="sm" />{/if}
         {:else if isRunning}
           <Pulse size="sm" />
         {/if}
@@ -418,7 +419,7 @@
     </button>
   </div>
 
-  <!-- Tab content, and the dock beside it (SideDock): the Focus panel, a
+  <!-- Tab content, and the dock beside it (SideDock): the reading panel, a
        subagent's thread or Bookmarks open here, between the tab bar and the
        bottom bar, which stays full width so the message box is in reach. -->
   <div class="flex-1 min-h-0 flex">

@@ -65,7 +65,7 @@ At the foot of the popup, two rows show what the thread holds besides its messag
 - **Made by the agent**: what each turn's **Files made** list shows.
 - **From tools**: images a tool returned, such as a screenshot.
 
-Click a file to open it the way its chip in the thread does: an image full size, a text file in the Focus panel (Markdown rendered, anything else with line numbers), a web page in the Preview tab, and PDFs, media and documents in their default app. The target button beside it opens the Thread tab at the message the file came with. If that message is hidden in Focus view, the thread switches to Detailed to show it; in Summary, the turn it's in opens. A file that is gone (a rewind took its message, or the agent deleted it) is greyed out once you try to open it.
+Click a file to open it the way its chip in the thread does: an image full size, a text file in the reading panel (Markdown rendered, anything else with line numbers), a web page in the Preview tab, and PDFs, media and documents in their default app. The target button beside it opens the Thread tab at the message the file came with. If that message is hidden in Focus view, the thread switches to Detailed to show it; in Summary, the turn it's in opens. A file that is gone (a rewind took its message, or the agent deleted it) is greyed out once you try to open it.
 
 A file that came in more than once is listed once, at the latest message. A subagent's own to-do list and screenshots stay in its thread.
 
@@ -105,7 +105,7 @@ Click it for the popup. At the top are the pull request's number, title and stat
 
 The PR actions run on GitHub with your `gh` sign-in, in the PR's own repository, and the popup only offers what GitHub says your account may do there. Where it can't offer the next step, **Next** has **Open on GitHub** instead.
 
-- **Ready to merge**: **Squash and merge**, **Merge** or **Rebase and merge**. The arrow beside it picks the method, greying out any the repository has turned off, and the popup remembers your choice for the project. **Delete the branch after merging** deletes it on GitHub; the thread keeps its own copy. It's ticked and locked when the repository deletes merged branches itself, and greyed when another open PR is based on the branch. The popup asks before it merges, and merges only the commit it showed: if anyone pushes meanwhile, GitHub refuses and nothing is merged, and if new commits show up while it's asking, it closes so you can look at them first.
+- **Ready to merge**: **Squash and merge**, **Merge** or **Rebase and merge**. The arrow beside it picks the method, greying out any the repository has turned off, and the popup remembers your choice for the project. **Delete the branch on GitHub after merging** does only that; the thread keeps its own copy. It's ticked and locked when the repository deletes merged branches itself, and greyed when another open PR is based on the branch. The popup asks before it merges, and merges only the commit it showed: if anyone pushes meanwhile, GitHub refuses and nothing is merged, and if new commits show up while it's asking, it closes so you can look at them first.
 - **A base branch with a merge queue**: **Add to merge queue** instead. The queue merges it when its turn comes, its own way, so there's no method to pick and no branch to delete yet.
 - **Waiting on checks, a review or a rule**: **Turn on auto-merge**, which merges it once nothing stops it, with the method the arrow picks (with a merge queue, **Add to the queue when ready**). Once it's on, **Turn off**. If your account may bypass the base branch's rules (an admin, or on a ruleset's bypass list), **Merge anyway…** merges it now, skipping a merge queue too. It asks first, in red, listing what it skips, and GitHub records the bypass.
 - **Behind the base branch**: **Update branch** brings in the base's latest commits on GitHub, by a merge (the default) or, from the arrow, a rebase. Then the thread's own copy is brought up to date too, once GitHub has finished. It's left as it was, and the popup says why, if an agent is working in it, it's on another branch, or it doesn't match what GitHub had (commits not pushed or not pulled), so nothing in it is lost.
@@ -129,7 +129,7 @@ Under it, a row per step, each with a dot and what it stands at:
 
 - **The branch**: what there is to push to origin and to pull from it, or that it's up to date.
 - **Checks**: how many failed, are running or passed, a **new** chip when they failed since you last looked, and each GitHub Actions job that failed, with how long it ran:
-  - **log** shows the end of the job's log in the Focus panel, scrolled to the last error. It works as soon as that job has finished, even while the rest of the run goes on.
+  - **log** shows the end of the job's log in the reading panel, scrolled to the last error. It works as soon as that job has finished, even while the rest of the run goes on.
   - **rerun** asks GitHub to run the workflow's failed jobs again, and the jobs that need them. It waits until every job in the run has finished, as GitHub only reruns a finished run, then reads **rerun requested** until the checks show it going.
   - Failing checks from other CI services are listed by name. Their logs are with the service that ran them: ↗ at the top gets you to the PR.
   - **Fix automatically when checks fail** sends the fix turn by itself. Ticked while checks are already failing, it sends one straight away. If the agent is busy (or at a usage limit) when they fail, the turn waits and goes out once the thread has been free for a few seconds, as long as CI is still failing on the same commit. Pressing **Stop** drops a waiting turn. After 2 tries without CI going green, it asks for you: untick and tick it again for 2 more.
@@ -203,7 +203,7 @@ The **MCP servers** row opens the MCP drawer, where you manage the servers witho
 - **Refresh** reconnects every server that needs a sign-in or failed, in this thread and your other open threads on the same agent, then checks each server's status. Servers that are already connected are left alone, and so is one whose browser sign-in is still under way (for up to 3 minutes)
 - **Disconnect** turns a server off, and **Connect** turns it back on. How long a disconnect lasts depends on the agent: hover the button to see. With Claude Agent it applies to the whole project, not just this thread, so new threads in the project also start without it
 
-New servers are added from Settings → MCP servers (Tool shed).
+New servers are added from Settings → MCP servers.
 
 Each server in the drawer shows a status dot:
 
@@ -264,7 +264,7 @@ Click the bar for details and two actions:
 - **Summarise to free space** (`/compact`): replaces the earlier messages with a summary, so the agent has room to keep going. It keeps the gist, not every detail. Shown only for agents that can do it (Claude Agent, or an agent that lists a `compact` command)
 - **Start fresh…** (`/clear`): clears the thread and the agent's memory of it. It asks you to confirm first. Your files are not changed.
 
-With **Show grove characters** on (Settings → General (The grove)), a strip of pixel grove also runs along the top of the status bar. It starts with a few small plants and fills in as the thread uses its context window: grass and saplings first, then bushes and trees, until it is a full grove at 100%. Its leaves change with the bar's colour: summer green while there is plenty of room, then late summer, autumn, and rust when the context is nearly full. They turn a plant at a time in the run-up to each change, so by the time the bar changes colour the whole grove has. After `/compact` or `/clear` it thins out and turns green again. Each thread grows its own grove, with the plants in their own random places. In the open thread you can watch it happen: new plants sprout one after another and rise out of the ground (unless your system is set to reduce motion).
+With **Show grove characters** on (Settings → General), a strip of pixel grove also runs along the top of the status bar. It starts with a few small plants and fills in as the thread uses its context window: grass and saplings first, then bushes and trees, until it is a full grove at 100%. Its leaves change with the bar's colour: summer green while there is plenty of room, then late summer, autumn, and rust when the context is nearly full. They turn a plant at a time in the run-up to each change, so by the time the bar changes colour the whole grove has. After `/compact` or `/clear` it thins out and turns green again. Each thread grows its own grove, with the plants in their own random places. In the open thread you can watch it happen: new plants sprout one after another and rise out of the ground (unless your system is set to reduce motion).
 
 ## Rate Limiting
 

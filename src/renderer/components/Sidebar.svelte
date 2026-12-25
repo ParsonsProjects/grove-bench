@@ -377,6 +377,11 @@
   const cleanupCommitsPending = $derived(cleanupDeleteBranches && cleanupSelectedBranchIds.some((id) => !(id in cleanupUnmerged)));
   const cleanupSelectedUnmergedCount = $derived(cleanupSelectedBranchIds.filter((id) => (cleanupUnmerged[id]?.count ?? 0) > 0 || (cleanupUnmerged[id]?.linked ?? 0) > 0).length);
   const cleanupSelectedCommitsUnknown = $derived(cleanupSelectedBranchIds.filter((id) => cleanupUnmerged[id] === null).length);
+  /** Something would go that can't be got back, or may (a check that failed),
+   *  or was put aside to do: only then is Remove asked about twice. */
+  const cleanupNeedsAsking = $derived(cleanupSelectedDirtyCount > 0 || cleanupSelectedTodoCount > 0
+    || cleanupSelectedIds.some((id) => !(id in cleanupDirty))
+    || (cleanupDeleteBranches && (cleanupSelectedUnmergedCount > 0 || cleanupSelectedCommitsUnknown > 0)));
   const cleanupMergedCount = $derived(cleanupCandidates.filter((s) => isPrMerged(cleanupPrOf(s.id))).length);
   const cleanupGhAvailable = $derived(store.prerequisites?.gh?.available === true);
 
@@ -2045,7 +2050,7 @@
         </div>
         <label class="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
           <Checkbox bind:checked={cleanupDeleteBranches} />
-          Also delete their branches
+          Also delete their branches on this computer
         </label>
       {/if}
       {/if}
@@ -2058,7 +2063,7 @@
           <Button
             variant="destructive"
             disabled={cleanupSelectedIds.length === 0 || cleanupCommitsPending}
-            onclick={() => confirmCleanup = true}
+            onclick={() => { if (cleanupNeedsAsking) confirmCleanup = true; else void runCleanup(); }}
           >
             {cleanupCommitsPending
               ? 'Checking commits…'
@@ -2171,7 +2176,7 @@
         {/if}
         <label class="flex items-center gap-2 text-sm text-muted-foreground mt-3 cursor-pointer">
           <Checkbox bind:checked={deleteBranchOnDestroy} />
-          Also delete the branch
+          Also delete the branch on this computer
         </label>
         {#if deleteBranchOnDestroy && destroyCheckFailed.unmerged && destroyMissingBase}
           <p class="text-xs text-amber-500 mt-2" role="alert">
@@ -2289,7 +2294,7 @@
       {#if hasWorktrees}
         <label class="flex items-center gap-2 text-sm text-muted-foreground mt-3 cursor-pointer">
           <Checkbox bind:checked={removeRepoDeleteBranches} disabled={removingRepo} />
-          Also delete their branches
+          Also delete their branches on this computer
         </label>
         {#if removeRepoDeleteBranches && removeRepoUnmerged?.count}
           <p class="text-xs text-amber-500 mt-2" role="alert">

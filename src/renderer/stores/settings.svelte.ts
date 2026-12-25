@@ -6,6 +6,7 @@ import { errorMessage } from '../../shared/error-message.js';
 const DEFAULT_SETTINGS: GroveBenchSettings = {
   toolAllowRules: [],
   toolDenyRules: [],
+  projectCommands: [],
   disabledSkills: [],
   autoSkillSuggestions: false,
   showConversationGoal: false,
@@ -296,6 +297,19 @@ class SettingsStore {
 
   removeToolDenyRule(index: number) {
     this.draft.toolDenyRules = this.draft.toolDenyRules.filter((_, i) => i !== index);
+  }
+
+  /** Let this exact command run without asking in a project's threads. */
+  async allowProjectCommand(repoPath: string, command: string): Promise<void> {
+    await this.updateNow(({ projectCommands }) => ({
+      projectCommands: projectCommands.some((c) => c.repoPath === repoPath && c.command === command)
+        ? projectCommands
+        : [...projectCommands, { repoPath, command }],
+    }));
+  }
+
+  removeProjectCommand(index: number) {
+    this.draft.projectCommands = this.draft.projectCommands.filter((_, i) => i !== index);
   }
 
   /** Add a directory unless the list already has it. */

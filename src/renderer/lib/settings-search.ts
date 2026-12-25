@@ -1,7 +1,7 @@
 import Fuse from 'fuse.js';
 
 /** The Settings panel's sections, in nav order. Each has a grove name, in
- *  keeping with the app, shown with its plain name under it. */
+ *  keeping with the app, shown small under its plain name. */
 export const SETTINGS_SECTIONS = [
   { id: 'general', grove: 'The grove', label: 'General', description: 'How the app looks and behaves.' },
   { id: 'agents', grove: 'Grovekeepers', label: 'Agents', description: 'Sign-in, models and defaults for each agent, and settings for all of them.' },
@@ -59,6 +59,7 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: 'preview-agent-tools', section: 'agents', label: 'Let the agent use the Preview browser', keywords: 'screenshot browser tools' },
 
   { id: 'allow-rules', section: 'permissions', label: 'Tool allow rules', keywords: 'approve shell bash commands' },
+  { id: 'project-commands', section: 'permissions', label: 'Commands allowed in a project', keywords: 'approve shell bash npm test always allow' },
   { id: 'deny-rules', section: 'permissions', label: 'Tool deny rules', keywords: 'block' },
 
   { id: 'default-base-branch', section: 'git', label: 'Default base branch', keywords: 'main master' },

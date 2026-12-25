@@ -21,7 +21,6 @@
   import type { BaseView, ViewsStore } from '../stores/views.svelte.js';
   import { menuItem, menuLabel, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
-  import { Confirm } from '$lib/components/ui/confirm/index.js';
   import StatusBarPopover from './StatusBarPopover.svelte';
   import ViewIcon from './ViewIcon.svelte';
 
@@ -73,8 +72,8 @@
   let filterOpen = $state(false);
   let displayOpen = $state(false);
 
-  /** What the views menu shows: the list, or a name field, or a question. */
-  let mode = $state<'list' | 'new' | 'rename' | 'delete'>('list');
+  /** What the views menu shows: the list, or a name field. */
+  let mode = $state<'list' | 'new' | 'rename'>('list');
   let nameValue = $state('');
   let nameInput = $state<HTMLInputElement | null>(null);
 
@@ -86,7 +85,6 @@
   let pickerButton = $state<HTMLButtonElement | null>(null);
   let filterButton = $state<HTMLElement | null>(null);
   let menuList = $state<HTMLDivElement | null>(null);
-  let deleteBox = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
     if (!menuOpen) mode = 'list';
@@ -98,10 +96,17 @@
     menuList.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
   });
 
-  // Asked before deleting: focus goes to Cancel, the safe answer.
+  // A deleted view is offered back for as long as a discarded draft is.
   $effect(() => {
-    if (mode === 'delete') deleteBox?.querySelector<HTMLElement>('button')?.focus();
+    if (!store.removed) return;
+    const timer = setTimeout(() => { store.removed = null; }, 8000);
+    return () => clearTimeout(timer);
   });
+
+  function undoDelete() {
+    store.undoRemove();
+    pickerButton?.focus();
+  }
 
   /** The menu's rows, top to bottom: views, then actions. */
   function menuRows(): HTMLElement[] {
@@ -246,16 +251,6 @@
             <Button size="xs" onclick={confirmName} disabled={mode === 'rename' && !nameValue.trim()}>{mode === 'new' ? 'Create' : 'Rename'}</Button>
           </div>
         </div>
-      {:else if mode === 'delete'}
-        <div class="px-2 py-1.5" bind:this={deleteBox}>
-          <Confirm
-            message={`Delete the view "${view.name}"? Threads stay as they are.`}
-            confirm="Delete view"
-            stretch
-            onconfirm={() => { store.remove(view.id); void closeMenu(); }}
-            oncancel={() => { mode = 'list'; }}
-          />
-        </div>
       {:else}
         <div class={menuLabel} id={labelId}>Views</div>
         <!-- Rows are buttons, so Tab goes through them too; Up and Down move
@@ -285,7 +280,7 @@
         <button type="button" class={menuItem()} onclick={() => askName('new')} data-menu-row><PlusIcon />New view</button>
         <button type="button" class={menuItem()} onclick={() => askName('rename')} data-menu-row><PencilIcon />Rename view</button>
         {#if store.views.length > 1}
-          <button type="button" class={menuItem({ tone: 'destructive' })} onclick={() => { mode = 'delete'; }} data-menu-row><Trash2Icon />Delete view</button>
+          <button type="button" class={menuItem({ tone: 'destructive' })} onclick={() => { store.remove(view.id); void closeMenu(); }} data-menu-row><Trash2Icon />Delete view</button>
         {/if}
         <button type="button" class={menuItem()} onclick={() => { store.resetStarters(); void closeMenu(); }} data-menu-row title="Put {starterList} back as they came. Your own views stay">
           <RotateCcwIcon />Reset starter views
@@ -351,6 +346,13 @@
       {/await}
     </StatusBarPopover>
   </div>
+
+  {#if store.removed}
+    <div class="flex items-center gap-1 text-caption text-muted-foreground {inline ? '' : 'pl-2'}" role="status" data-view-removed>
+      <span class="truncate min-w-0 {inline ? 'mr-1' : 'mr-auto'}">Deleted "{store.removed.view.name}"</span>
+      <Button variant="subtle-primary" size="2xs" onclick={undoDelete}>Undo</Button>
+    </div>
+  {/if}
 
   {#if changed}
     <div class="flex flex-wrap items-center gap-1 text-caption text-muted-foreground {inline ? '' : 'pl-2'}" data-view-changed>

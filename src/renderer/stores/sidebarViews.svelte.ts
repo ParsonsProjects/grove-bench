@@ -49,10 +49,15 @@ class SidebarViewsStore extends ViewsStore<SidebarView> {
     }
   }
 
-  protected override forget(id: string): void {
-    const { [id]: _folds, ...folds } = this.folds;
+  protected override forget(id: string): (() => void) | undefined {
+    const { [id]: gone, ...folds } = this.folds;
+    if (!gone) return undefined;
     this.folds = folds;
     this.persistFolds();
+    return () => {
+      this.folds = { ...this.folds, [id]: gone };
+      this.persistFolds();
+    };
   }
 
   /** Whether a heading in the view in use is folded. Headings start open. */

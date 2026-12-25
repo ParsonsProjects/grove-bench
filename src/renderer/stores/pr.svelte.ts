@@ -774,7 +774,7 @@ class PrStore {
 
   // ── Failed CI jobs: their logs, and reruns ──
 
-  /** Show the end of a failed job's log in the Focus panel, at its last
+  /** Show the end of a failed job's log in the reading panel, at its last
    *  error. Throws a readable error. */
   async openJobLog(sessionId: string, run: FailingRun, job: FailingJob): Promise<void> {
     if (!job.id) throw new Error('This check names no job, so there is no log to read here');

@@ -6,10 +6,12 @@ import RewindDialog from './RewindDialog.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
-import type { GroveBenchAPI } from '../../shared/types.js';
+import type { GitStatusEntry, GitStatusResult, GroveBenchAPI } from '../../shared/types.js';
 
 const SID = 'rewind-dialog-session';
-const groveBench = () => (window as any).groveBench as { getCheckpointDiff: Mock<GroveBenchAPI['getCheckpointDiff']>; rewindSession: Mock<GroveBenchAPI['rewindSession']> };
+const groveBench = () => (window as any).groveBench as { getCheckpointFiles: Mock<GroveBenchAPI['getCheckpointFiles']>; getCheckpointFileDiff: Mock<GroveBenchAPI['getCheckpointFileDiff']>; rewindSession: Mock<GroveBenchAPI['rewindSession']> };
+
+const changed = (filePath: string, more: Partial<GitStatusEntry> = {}): GitStatusEntry => ({ filePath, status: 'modified', staged: false, additions: 2, deletions: 1, ...more });
 
 beforeEach(() => {
   messageStore.messagesBySession = {
@@ -19,8 +21,8 @@ beforeEach(() => {
     ],
   };
   messageStore.closeRewindDialog(SID);
-  groveBench().getCheckpointDiff.mockClear();
-  groveBench().getCheckpointDiff.mockResolvedValue('diff --git a/x b/x');
+  groveBench().getCheckpointFiles.mockClear();
+  groveBench().getCheckpointFiles.mockResolvedValue({ entries: [changed('x.ts')] });
 });
 
 afterEach(() => {
@@ -35,7 +37,7 @@ describe('RewindDialog', () => {
     messageStore.openRewindDialog(SID, 'uuid-1');
 
     await waitFor(() => {
-      expect(groveBench().getCheckpointDiff).toHaveBeenCalledWith(SID, 'uuid-1');
+      expect(groveBench().getCheckpointFiles).toHaveBeenCalledWith(SID, 'uuid-1', 'since');
     });
     const selected = document.querySelector('button[aria-pressed="true"]');
     expect(selected).not.toBeNull();
@@ -47,20 +49,54 @@ describe('RewindDialog', () => {
   });
 
   it('keeps the preview of the message picked last when an earlier one arrives after it', async () => {
-    let finishFirst!: (preview: string) => void;
-    groveBench().getCheckpointDiff
-      .mockImplementationOnce(() => new Promise<string>((resolve) => { finishFirst = resolve; }))
-      .mockResolvedValueOnce('preview of the second');
+    let finishFirst!: (preview: GitStatusResult) => void;
+    groveBench().getCheckpointFiles
+      .mockImplementationOnce(() => new Promise<GitStatusResult>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValueOnce({ entries: [changed('second.ts')] });
     render(RewindDialog, { sessionId: SID });
     messageStore.openRewindDialog(SID);
 
     await fireEvent.click(await screen.findByText('first prompt'));
     await fireEvent.click(screen.getByText('second prompt'));
-    expect(await screen.findByText('preview of the second')).toBeInTheDocument();
-    finishFirst('preview of the first');
+    expect(await screen.findByText('second.ts')).toBeInTheDocument();
+    finishFirst({ entries: [changed('first.ts')] });
     await new Promise((r) => setTimeout(r, 0));
-    expect(screen.queryByText('preview of the first')).toBeNull();
-    expect(screen.getByText('preview of the second')).toBeInTheDocument();
+    expect(screen.queryByText('first.ts')).toBeNull();
+    expect(screen.getByText('second.ts')).toBeInTheDocument();
+  });
+
+  it('lists the files with their line counts, and shows a change in one when clicked', async () => {
+    groveBench().getCheckpointFiles.mockResolvedValue({ entries: [changed('src/a.ts'), changed('src/new.ts', { status: 'untracked', additions: 5, deletions: 0 })] });
+    groveBench().getCheckpointFileDiff.mockResolvedValue({ kind: 'text', patch: '@@ -1 +1 @@\n-const old = 1;\n+const fresh = 2;' });
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+
+    const files = await screen.findByTestId('rewind-files');
+    expect(files).toHaveTextContent('2 files changed since this message +7 −1');
+    expect(screen.getByRole('button', { name: /src\/new\.ts/ })).toHaveTextContent('new, will be removed');
+    expect(groveBench().getCheckpointFileDiff).not.toHaveBeenCalled();
+
+    const file = screen.getByRole('button', { name: /src\/a\.ts/ });
+    await fireEvent.click(file);
+    expect(groveBench().getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'uuid-1', 'since', 'src/a.ts');
+    await waitFor(() => expect(files).toHaveTextContent('const fresh = 2;'));
+    expect(file).toHaveAttribute('aria-expanded', 'true');
+
+    // Only the thread goes back: the files don't matter.
+    await fireEvent.click(document.getElementById('conversation-only')!);
+    expect(screen.queryByTestId('rewind-files')).toBeNull();
+  });
+
+  it("says so when no file changed, and counts a checkpoint it can't find as no preview", async () => {
+    groveBench().getCheckpointFiles.mockResolvedValueOnce({ entries: [] }).mockResolvedValueOnce({ entries: [], scopeError: 'No checkpoint found for this message' });
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+    expect(await screen.findByText('No files changed since this message.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rewind' })).toBeEnabled();
+
+    await fireEvent.click(screen.getByText('second prompt'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No checkpoint found for this message');
+    expect(screen.getByRole('button', { name: 'Rewind' })).toBeDisabled();
   });
 
   it('opens with nothing selected when launched without a target (/rewind)', async () => {
@@ -71,7 +107,7 @@ describe('RewindDialog', () => {
       expect(document.querySelector('button[aria-pressed="false"]')).not.toBeNull();
     });
     expect(document.querySelector('button[aria-pressed="true"]')).toBeNull();
-    expect(groveBench().getCheckpointDiff).not.toHaveBeenCalled();
+    expect(groveBench().getCheckpointFiles).not.toHaveBeenCalled();
   });
 
   it('says a copy of the files is kept, and that the files stay once Thread only is ticked', async () => {
@@ -94,7 +130,7 @@ describe('RewindDialog', () => {
     await waitFor(() => expect(document.querySelector('button[aria-pressed="true"]')).not.toBeNull());
     expect(document.body.textContent).toContain('This thread runs without git, so files on disk stay as');
     expect(document.getElementById('conversation-only')).toBeNull();
-    expect(groveBench().getCheckpointDiff).not.toHaveBeenCalled();
+    expect(groveBench().getCheckpointFiles).not.toHaveBeenCalled();
 
     const rewindBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Rewind')!;
     rewindBtn.click();
@@ -123,7 +159,7 @@ describe('RewindDialog', () => {
 
 describe('RewindDialog with no preview', () => {
   it("says so, and won't put files back until it can show the change", async () => {
-    groveBench().getCheckpointDiff.mockRejectedValueOnce(new Error("Error invoking remote method 'agent:checkpointDiff': Error: git timed out"));
+    groveBench().getCheckpointFiles.mockRejectedValueOnce(new Error("Error invoking remote method 'checkpoint:files': Error: git timed out"));
     render(RewindDialog, { sessionId: SID });
     messageStore.openRewindDialog(SID, 'uuid-1');
 
@@ -138,7 +174,7 @@ describe('RewindDialog with no preview', () => {
     await fireEvent.click(screen.getByLabelText('Thread only (keep file changes on disk)'));
 
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByText('diff --git a/x b/x')).toBeInTheDocument();
+    expect(await screen.findByText('x.ts')).toBeInTheDocument();
     expect(rewind).toBeEnabled();
   });
 });

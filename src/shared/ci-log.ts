@@ -1,5 +1,5 @@
 /**
- * The readable end of a GitHub Actions job's log, for the Focus panel. A
+ * The readable end of a GitHub Actions job's log, for the reading panel. A
  * raw log puts a timestamp on every line, colours with ANSI codes, redraws
  * progress bars with \r and ends with cleanup steps after the failure, so
  * the part worth reading is the lines up to the last error.

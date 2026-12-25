@@ -120,7 +120,7 @@
   );
 
   function sectionName(id: SettingsSectionId): string {
-    return SETTINGS_SECTIONS.find((s) => s.id === id)?.grove ?? id;
+    return SETTINGS_SECTIONS.find((s) => s.id === id)?.label ?? id;
   }
 
   /** Open a search result: its section, scrolled to the setting. */
@@ -242,12 +242,12 @@
                 class="w-full text-left px-3 py-1.5 text-sm border-l-2 border-transparent text-muted-foreground transition-colors hover:text-foreground hover:bg-accent/30 data-[state=active]:border-primary data-[state=active]:bg-accent/50 data-[state=active]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span class="block">
-                  {s.grove}
+                  {s.label}
                   {#if s.id === 'plugins' && pluginStore.installed.length > 0}
                     <span class="text-muted-foreground ml-0.5">({pluginStore.installed.length})</span>
                   {/if}
                 </span>
-                <span class="block text-xs text-muted-foreground">{s.label}</span>
+                <span class="block text-xs text-muted-foreground">{s.grove}</span>
               </Tabs.Trigger>
             {/each}
           </Tabs.List>
@@ -260,8 +260,8 @@
             {#if section === s.id}
               <div class="flex flex-col gap-8">
                 <div>
-                  <h3 class="text-base font-semibold text-foreground">{s.grove}</h3>
-                  <p class="text-xs text-muted-foreground mt-1">{s.label}: {s.description}</p>
+                  <h3 class="text-base font-semibold text-foreground">{s.label} <span class="ml-1 text-xs font-normal text-muted-foreground">{s.grove}</span></h3>
+                  <p class="text-xs text-muted-foreground mt-1">{s.description}</p>
                 </div>
 
                 {#if !settingsStore.loaded && s.id !== 'mcp' && s.id !== 'plugins' && s.id !== 'diagnostics' && s.id !== 'usage'}

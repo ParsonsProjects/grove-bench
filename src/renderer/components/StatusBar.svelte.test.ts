@@ -818,7 +818,7 @@ describe('StatusBar PR', () => {
     await openBranch();
     expect(within(nextNotice()).getByText('Ready to merge')).toBeInTheDocument();
     expect(within(row('merge')).getByText('Nothing stops the merge')).toBeInTheDocument();
-    await waitFor(() => expect(within(nextNotice()).getByRole('checkbox', { name: 'Delete the branch after merging' })).toBeChecked());
+    await waitFor(() => expect(within(nextNotice()).getByRole('checkbox', { name: 'Delete the branch on GitHub after merging' })).toBeChecked());
 
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
     expect(within(nextNotice()).getByText('Squash and merge #42 into main?')).toBeInTheDocument();

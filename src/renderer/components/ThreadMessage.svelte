@@ -10,6 +10,7 @@
   import ElicitationBlock from './ElicitationBlock.svelte';
   import FilesKeptBlock from './FilesKeptBlock.svelte';
   import CutOffBlock from './CutOffBlock.svelte';
+  import TryAgain from './TryAgain.svelte';
   import LimitBlock from './LimitBlock.svelte';
   import ThinkingBlock from './ThinkingBlock.svelte';
   import SystemBlock from './SystemBlock.svelte';
@@ -131,6 +132,7 @@
       Open Settings → Agents
     </Button>
   {/if}
+  <div class="pl-4"><TryAgain {sessionId} messageId={msg.id} /></div>
 
 {:else if msg.kind === 'git_identity_missing'}
   <GitIdentityNotice />
@@ -160,5 +162,6 @@
     {#if msg.errors?.length}
       <div class="text-xs text-destructive mt-1">{msg.errors.join(', ')}</div>
     {/if}
+    <TryAgain {sessionId} messageId={msg.id} />
   </div>
 {/if}

@@ -24,7 +24,7 @@
     sessionId: string;
     text: string;
     /** Text files attached to the message, shown as chips that open their
-     *  content in the Focus panel. */
+     *  content in the reading panel. */
     files?: SentBlock[];
     images?: ThreadImage[];
     /** Other files attached (PDFs, audio, ...), shown as chips that open the

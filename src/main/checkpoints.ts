@@ -8,14 +8,6 @@ import type { CheckpointDiffScope, DiffHistoryEntry, DiffHistoryResult, DiffStat
 
 const BASELINE_UUID = '__baseline__';
 
-/** The Rewind preview shows a diff up to this many characters. In headless
- *  Chromium, laying out a <pre> of 250 KB took about 0.1 s; of 1 MB, 0.5 s;
- *  of 4 MB, 3 s. */
-const PREVIEW_MAX_CHARS = 250_000;
-/** Past that, it lists up to this many of the files the rewind changes:
- *  about 80 characters each, at git's --stat width. */
-const PREVIEW_MAX_FILES = 1000;
-
 /** Sentinel checkpoint captured when the conversation is cleared. It marks
  *  the boundary between conversations so earlier turns can be listed as
  *  "before /clear" (files restorable, conversation not rewindable), and it
@@ -596,37 +588,11 @@ export class CheckpointManager {
     }
   }
 
-  /**
-   * The Rewind preview: a unified diff between a checkpoint and the current
-   * working tree, or, when that is over PREVIEW_MAX_CHARS, a note and git's
-   * --stat list of the files it changes.
-   *
-   * Builds a tree object from the current working tree (incl. untracked files,
-   * excl. ignored; see snapshotTree), then diffs the checkpoint ref against it.
-   * A bare `git diff <ref> -- .` omits untracked files, so files the agent
-   * created since the checkpoint wouldn't appear — even though rewind deletes
-   * them — making the preview understate what a rewind removes.
-   */
-  async diff(sessionId: string, cwd: string, uuid: string): Promise<string> {
-    const ref = await this.resolveRef(sessionId, cwd, uuid);
-    if (!ref) return 'No checkpoint found for this message';
-
-    const currentTree = await this.writeWorkingTree(sessionId, cwd);
-    // --no-color: the preview is plain text, whatever color.ui says.
-    const range = ['--no-color', ref, currentTree, '--', '.'];
-    const patch = await gitPatch(['diff', ...range], cwd, PREVIEW_MAX_CHARS);
-    if (patch !== null) return patch || '(no changes)';
-    // Too long to show: the files it changes and by how much. Git lists the
-    // first PREVIEW_MAX_FILES, then "...", and always the totals.
-    const stat = await git(['diff', '--stat', `--stat-count=${PREVIEW_MAX_FILES}`, ...range], cwd);
-    return `The full diff is too long to show here. The files it changes:\n\n${stat}`;
-  }
-
   /** Recent working-tree snapshots. The review UI asks for the file list and
    *  then several per-file diffs within a few hundred ms; those calls opt in
    *  to reusing one tree object so they stay consistent with each other and
-   *  don't re-add the whole tree each time. Everything else (history stats,
-   *  the Rewind preview) always snapshots fresh. */
+   *  don't re-add the whole tree each time. Everything else (history
+   *  stats) always snapshots fresh. */
   private workingTreeMemo = new Map<string, { oid: string; at: number }>();
   private static WORKING_TREE_REUSE_MS = 1000;
 

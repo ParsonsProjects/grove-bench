@@ -1,5 +1,5 @@
 /**
- * A text file from the worktree as numbered lines, for the Focus panel's
+ * A text file from the worktree as numbered lines, for the reading panel's
  * code view (a link to `src/app.ts:42` opens it at that line). The file is
  * coloured in one pass, as a code block in a reply is, then cut into lines,
  * so a comment or string that runs over several lines keeps its colour.

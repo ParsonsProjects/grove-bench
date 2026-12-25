@@ -133,6 +133,8 @@
             {/snippet}
             {#snippet end()}
               {#if confirmDeleteId === schedule.id}
+                <span class="text-xs text-foreground truncate" role="alert">Delete this schedule?</span>
+                <Button size="2xs" variant="subtle" onclick={() => { confirmDeleteId = null; }}>Cancel</Button>
                 <Button size="2xs" variant="destructive" onclick={() => remove(schedule.id)}>Delete</Button>
               {:else}
                 <Button

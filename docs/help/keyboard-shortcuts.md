@@ -22,7 +22,7 @@
 |----------|--------|
 | `Ctrl+F` | Search in Thread tab |
 | `Ctrl+R` | Open thread finder (quick-switch between threads). Picking one puts you in its message box; `Esc` takes you back to where you were |
-| `Ctrl+G` | Back to **Pick a thread** (or the [grove map](settings.md#the-grove-general)), with no thread open. Clicking the tree logo at the left of the title bar does the same |
+| `Ctrl+G` | Back to **Pick a thread** (or the [grove map](settings.md#general-the-grove)), with no thread open. Clicking the tree logo at the left of the title bar does the same |
 | `Ctrl+N` | New thread draft (in the open thread's project) |
 | `Ctrl+Shift+T` | Reopen the last thread you closed |
 | `Ctrl+B` | Open or close bookmarks |

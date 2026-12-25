@@ -11,7 +11,7 @@ vi.mock('./app-state.js', () => ({
 vi.mock('./logger.js', () => ({ logger: { warn: vi.fn() } }));
 
 import type { ProjectRun } from './adapters/types.js';
-import { START_WITHOUT, USE_THEM, checkProjectSettings, mayUseProjectSettings, projectKey, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
+import { START_WITHOUT, USE_THEM, answerProjectRuns, checkProjectSettings, mayUseProjectSettings, projectKey, projectRunsQuestion, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 
 /** An agent whose projects run these, by folder. */
 const agent = (byFolder: Record<string, string[]>, trusted: string[] = []) => ({
@@ -132,5 +132,23 @@ describe('project trust', () => {
     await saveProjectAnswer(entriesOf(repo, ['a']), USE_THEM);
     expect(await mayUseProjectSettings(on, repo)).toBe(true);
     expect(await mayUseProjectSettings({ projectRuns: () => Promise.reject(new Error('disk')) }, repo)).toBe(false);
+  });
+
+  it('asks before a thread starts, and takes an answer only for what was shown', async () => {
+    const files = { [repo]: ['a'], [worktree]: ['a'] };
+    const on = agent(files);
+    expect(await projectRunsQuestion(agent({}), repo)).toBeNull();
+    expect(await projectRunsQuestion(on, repo)).toEqual({ added: false, items: [{ id: 'a', text: 'Hook a' }] });
+
+    // A hook that turned up while the question was open is still to be asked about.
+    files[repo] = ['a', 'b'];
+    await answerProjectRuns(on, repo, ['a'], true);
+    expect(await projectRunsQuestion(on, repo)).toEqual({ added: true, items: [{ id: 'b', text: 'Hook b' }] });
+    // The thread's own worktree has only what was answered.
+    expect(await asked(on, worktree)).toBe('use');
+
+    await answerProjectRuns(on, repo, ['b'], false);
+    expect(await projectRunsQuestion(on, repo)).toBeNull();
+    expect(await asked(on, repo)).toBe('without');
   });
 });

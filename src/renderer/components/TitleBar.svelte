@@ -5,6 +5,17 @@
   import { lazyComponent } from '../lib/lazy-component.js';
   import { helpStore } from '../stores/help.svelte.js';
   import { goHome } from '../lib/go-home.js';
+  import { store } from '../stores/sessions.svelte.js';
+  import { panelStore } from '../stores/panels.svelte.js';
+  import { boardStore } from '../stores/board.svelte.js';
+  import { draftStore } from '../stores/draft.svelte.js';
+
+  /** The open thread's name, while the sidebar that shows it is collapsed. */
+  const threadName = $derived.by(() => {
+    if (!panelStore.isCollapsed('sidebar') || boardStore.open || draftStore.visible) return null;
+    const session = store.sessions.find((s) => s.id === store.activeSessionId);
+    return session ? session.displayName || session.branch || store.repoDisplayName(session.repoPath) : null;
+  });
 
   // Help (with every help page) loads when first opened, then stays mounted.
   const loadHelpPanel = lazyComponent(() => import('./HelpPanel.svelte'));
@@ -174,7 +185,12 @@
         {/each}
       </svg>
     </button>
-    <span class="text-xs text-muted-foreground">Grove Bench</span>
+    <span class="text-xs text-muted-foreground shrink-0">Grove Bench</span>
+    {#if threadName}
+      <span class="ml-2 text-xs text-foreground truncate min-w-0" title={threadName} data-testid="title-thread">
+        <span class="text-muted-foreground" aria-hidden="true">/</span> {threadName}
+      </span>
+    {/if}
     <UpdateNotification />
   </div>
   <div class="flex items-center h-full relative z-10">

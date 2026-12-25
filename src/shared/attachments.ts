@@ -79,7 +79,7 @@ const MADE_FILE_KINDS: Readonly<Record<string, MadeFileKind>> = {
   pptx: 'document',
 };
 
-/** A Markdown file, which opens in the Focus panel. Not a "Files made" kind:
+/** A Markdown file, which opens in the reading panel. Not a "Files made" kind:
  *  agents mostly edit Markdown as source (a README, docs), and the thread
  *  shows those edits. */
 export function isMarkdownFile(name: string): boolean {

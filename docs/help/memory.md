@@ -65,7 +65,7 @@ The Memory panel shows a budget meter (**Agent prompt budget**): how much of the
 
 **Clean up notes** (the broom, next to Backups) lists thread notes older than a chosen cutoff (any number of days) so you can review exactly what will be removed before deleting it. This deletes memory files only — your actual threads in the sidebar are never touched. Notes without a readable date are surfaced at the top as "unknown date" rather than deleted silently. Unlike compaction, thread-note deletion is permanent — thread notes are not included in backups. (To remove old *threads* themselves, use **Clean up old threads** in the sidebar.)
 
-**Auto-save project memory** (on by default) and **Compaction timeout** are in **Settings → Background work (Tending)**.
+**Auto-save project memory** (on by default) and **Compaction timeout** are in **Settings → Background work**.
 
 ## Managing Memory
 

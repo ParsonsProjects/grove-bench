@@ -28,7 +28,7 @@ const MODE: ControlDescriptor = {
 
 function settings(adapterDefaults: GroveBenchSettings['adapterDefaults'] = {}): GroveBenchSettings {
   return {
-    toolAllowRules: [], toolDenyRules: [], disabledSkills: [], autoSkillSuggestions: false, showConversationGoal: true, promptSuggestions: true, backgroundPromptSuggestions: false,
+    toolAllowRules: [], toolDenyRules: [], projectCommands: [], disabledSkills: [], autoSkillSuggestions: false, showConversationGoal: true, promptSuggestions: true, backgroundPromptSuggestions: false,
     defaultModels: {}, adapterDefaults, showThinkingSummaries: true, cavemanMode: 'off', workingDirectories: [], defaultSystemPromptAppend: '', acpAgents: [], claudeAccounts: [], enabledAlphaAgents: [], defaultAgent: '',
     memoryAutoSave: true, memoryCompactTimeoutSeconds: 300, backgroundModels: {},
     autoInstallDeps: false, submoduleSetup: 'off', worktreeFolder: '', previewAgentTools: true, idleSleepMinutes: 30, defaultBaseBranch: '', branchNamingRule: '', theme: 'system', alwaysOnTop: false, autoDownloadUpdates: true,
@@ -127,7 +127,7 @@ describe('SettingsPanel default permission mode', () => {
     expect(screen.queryByText(/bypass/i)).not.toBeInTheDocument();
     expect(screen.getByText(/set per agent/)).toBeInTheDocument();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Grovekeepers (Agents)' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
     expect(await screen.findByText('Default permission mode')).toBeInTheDocument();
   });
 
@@ -286,6 +286,28 @@ describe('SettingsPanel permission rules', () => {
     await waitFor(() => expect(lastSaved().toolDenyRules).toEqual([{ pattern: 'shel(npm *)' }]));
   });
 
+  it('warns before an allow rule that lets every command run, and not before the same deny rule', async () => {
+    const deny = await openRules();
+    const allow = screen.getByRole('textbox', { name: 'Tool allow rules' });
+    await fireEvent.input(allow, { target: { value: 'shell' } });
+    await fireEvent.keyDown(allow, { key: 'Enter' });
+    const group = allow.closest<HTMLElement>('[data-setting]')!;
+    expect(within(group).getByRole('status')).toHaveTextContent('run any command on your computer without asking');
+    await fireEvent.click(within(group).getByRole('button', { name: 'Add anyway' }));
+    await waitFor(() => expect(lastSaved().toolAllowRules).toEqual([{ pattern: 'shell' }]));
+
+    await fireEvent.input(deny, { target: { value: 'shell' } });
+    await fireEvent.keyDown(deny, { key: 'Enter' });
+    await waitFor(() => expect(lastSaved().toolDenyRules).toEqual([{ pattern: 'shell' }]));
+  });
+
+  it('lists the commands allowed in a project, each with a way to take it back', async () => {
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), projectCommands: [{ repoPath: '/repos/one', command: 'npm test' }, { repoPath: '/repos/two', command: 'npm test' }] });
+    await openRules();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove npm test in one' }));
+    await waitFor(() => expect(lastSaved().projectCommands).toEqual([{ repoPath: '/repos/two', command: 'npm test' }]));
+  });
+
   it('puts a clicked example in the field to edit', async () => {
     const field = await openRules();
     await fireEvent.click(screen.getByRole('button', { name: 'shell(git push *)' }));
@@ -399,11 +421,11 @@ describe('SettingsPanel number settings', () => {
 });
 
 describe('SettingsPanel sections and search', () => {
-  it('shows each section by its grove name, with its plain name under it', async () => {
+  it('shows each section by its plain name, with its grove name beside it', async () => {
     await renderPanel();
     expect(sectionTab('Notifications')).toHaveTextContent('Bells');
     await openSection('Notifications');
-    expect(screen.getByRole('heading', { name: 'Bells' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Notifications Bells' })).toBeInTheDocument();
   });
 
   it('opens a search result in its section', async () => {
@@ -745,6 +767,7 @@ describe('SettingsPanel Claude sign-in', () => {
 
     mockGroveBench.clearApiKey.mockResolvedValueOnce(signedOut);
     await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Remove saved key' }));
+    await fireEvent.click(within(claudeGroup()).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(within(claudeGroup()).getByTestId('sign-in-state')).toHaveTextContent('Not signed in.'));
     expect(within(claudeGroup()).queryByRole('alert')).not.toBeInTheDocument();
   });

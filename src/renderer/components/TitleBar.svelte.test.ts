@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 import { mockGroveBench } from '../__mocks__/setup.js';
 import TitleBar from './TitleBar.svelte';
@@ -8,6 +8,7 @@ import FirstSteps from './FirstSteps.svelte';
 import { helpStore } from '../stores/help.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { boardStore } from '../stores/board.svelte.js';
+import { panelStore } from '../stores/panels.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
 
 afterEach(() => {
@@ -15,6 +16,10 @@ afterEach(() => {
   vi.useRealTimers();
   helpStore.close();
   store.repos = [];
+  store.sessions = [];
+  store.activeSessionId = null;
+  boardStore.open = false;
+  if (panelStore.isCollapsed('sidebar')) panelStore.toggle('sidebar');
 });
 
 describe('TitleBar', () => {
@@ -98,5 +103,17 @@ describe('Help', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'New here? Read Getting Started (F1)' }));
     expect(helpStore.open).toBe(true);
     expect(helpStore.topicId).toBe('getting-started');
+  });
+
+  it("shows the open thread's name only while the sidebar is collapsed", async () => {
+    store.sessions = [{ id: 'a', branch: 'feat-a', repoPath: '/repo', status: 'running', displayName: 'Fix the login' }];
+    store.activeSessionId = 'a';
+    render(TitleBar);
+    expect(screen.queryByTestId('title-thread')).toBeNull();
+
+    panelStore.toggle('sidebar');
+    expect(await screen.findByTestId('title-thread')).toHaveTextContent('Fix the login');
+    boardStore.open = true;
+    await waitFor(() => expect(screen.queryByTestId('title-thread')).toBeNull());
   });
 });

@@ -311,6 +311,9 @@ export interface AdapterConfig {
    *  keeping a copy, as Settings can change them while the thread runs. */
   readonly toolAllowRules: ToolRule[];
   readonly toolDenyRules: ToolRule[];
+  /** Commands the user allowed in this thread's project, each exactly as
+   *  the prompt showed it. Read for each call too. */
+  readonly allowedCommands?: readonly string[];
   alwaysAllowedTools: Set<string>;
 }
 

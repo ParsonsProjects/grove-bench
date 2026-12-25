@@ -11,6 +11,7 @@ import path from 'node:path';
 import { loadProjectTrust, saveProjectTrust } from './app-state.js';
 import { logger } from './logger.js';
 import type { AgentAdapter, LinkedFolder, PermissionRequest, ProjectRun, ProjectRuns } from './adapters/types.js';
+import type { ProjectRunsQuestion } from '../shared/types.js';
 
 export const USE_THEM = 'Use them';
 export const START_WITHOUT = 'Start without them';
@@ -129,6 +130,21 @@ export function projectSettingsQuestion({ ask, added }: Pick<ProjectCheck, 'ask'
       }],
     },
   };
+}
+
+/** The same question for the new thread screen and a schedule's form, asked
+ *  of the project's own folder: null when there is nothing to ask. A thread
+ *  still asks if its worktree's files say something else. */
+export async function projectRunsQuestion(agent: Agent, repoPath: string): Promise<ProjectRunsQuestion | null> {
+  const { ask, added } = await checkProjectSettings(agent, repoPath);
+  return ask.length > 0 ? { added, items: ask.map(({ id, text }) => ({ id, text })) } : null;
+}
+
+/** Save the answer to projectRunsQuestion, for the `ids` it showed: what the
+ *  files have gained since is still to be asked about. */
+export async function answerProjectRuns(agent: Agent, repoPath: string, ids: readonly string[], use: boolean): Promise<void> {
+  const { ask } = await checkProjectSettings(agent, repoPath);
+  await saveProjectAnswer(ask.filter((e) => ids.includes(e.id)), use ? USE_THEM : START_WITHOUT);
 }
 
 /** Save the answer to projectSettingsQuestion. Null when it isn't one of the

@@ -7,7 +7,7 @@ import { userEventText } from '../shared/prompt-text.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { errorMessage } from '../shared/error-message.js';
 import { applyRateLimit } from '../shared/usage.js';
-import { listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
+import { firstReadSafeWarning, listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
 import { handoffTranscript, isSlashCommand, lastAgentChange, pendingHandoff } from './agent-handoff.js';
 import { attachmentsFolder, imagePath, pruneAttachments, removeAttachments, saveFiles, saveImages, storeMadeFiles, storeToolImages } from './attachments.js';
 import { TurnFiles } from './turn-files.js';
@@ -682,11 +682,7 @@ class AgentSessionManager {
     await this.skills.keepLinks(session);
     const disabledSkills = this.skills.disabledFor(session, currentSettings.disabledSkills ?? []);
 
-    // Read-safe mode leans on a sandbox that may not start: say so once per
-    // conversation (eventHistory is reloaded from disk, so across restarts too).
-    if (session.permissionMode === 'readSafe' && !session.sandbox && !hasSandboxWarning(session.eventHistory)) {
-      emit({ type: 'status', level: 'warning', message: readSafeWarning(session.adapter.capabilities.sandbox === true) });
-    }
+    if (session.permissionMode === 'readSafe' && !session.sandbox) this.warnReadSafe(session, emit);
 
     // The project's own settings for this agent, where they run something.
     const projectSettings = session.adapter.projectRuns ? await this.clearProjectSettings(session, emit) : { runs: null, use: true };
@@ -786,6 +782,9 @@ class AgentSessionManager {
       // a thread that is already running.
       get toolAllowRules() { return settings.getSettings().toolAllowRules; },
       get toolDenyRules() { return settings.getSettings().toolDenyRules; },
+      get allowedCommands() {
+        return settings.getSettings().projectCommands.filter((c) => c.repoPath === session.repoPath).map((c) => c.command);
+      },
       alwaysAllowedTools: session.alwaysAllowedTools,
       // Time spent waiting on the user doesn't count toward a turn's minutes.
       onElicitation: (request, signal) => whileWaiting(session.limits, awaitElicitation(session, request, signal)),
@@ -1792,9 +1791,7 @@ class AgentSessionManager {
           message: 'Read-safe mode on: read-only tool calls run without asking. The sandbox only applies once the agent restarts, and may not start at all on this machine.',
         });
       }
-      if (!hasSandboxWarning(session.eventHistory)) {
-        session.emit?.({ type: 'status', level: 'warning', message: readSafeWarning(canSandbox) });
-      }
+      if (session.emit) this.warnReadSafe(session, session.emit);
     }
 
     // Pass the mode to the adapter so the SDK is kept in sync.
@@ -2419,6 +2416,14 @@ class AgentSessionManager {
     });
     session.appendSystemPrompt = joinAppendedPrompt(parts);
     session.appendPromptSizes = promptPartSizes(parts);
+  }
+
+  /** Read-safe mode leans on a sandbox that may not start: say so, once on
+   *  this computer. It is as true of every other thread. */
+  private warnReadSafe(session: ManagedSession, emit: Emit): void {
+    const message = readSafeWarning(session.adapter.capabilities.sandbox === true);
+    if (hasSandboxWarning(session.eventHistory) || !firstReadSafeWarning(message)) return;
+    emit({ type: 'status', level: 'warning', message });
   }
 
   /** What the project's own agent settings run, and whether this start may
@@ -3241,14 +3246,6 @@ class AgentSessionManager {
       if (typeof copy === 'string') session.emit?.({ type: 'files_kept', reason: 'unfinished', copy });
       throw err;
     }
-  }
-
-  /** Dry-run rewind to get the diff of what would change. */
-  async getCheckpointDiff(id: string, userMessageId: string): Promise<string> {
-    const session = this.sessions.get(id);
-    if (!session) throw new Error(`Thread ${id} not found`);
-
-    return session.checkpoints.diff(id, session.worktreePath, userMessageId);
   }
 
   /** List all checkpoints for a session, flagging those whose message has

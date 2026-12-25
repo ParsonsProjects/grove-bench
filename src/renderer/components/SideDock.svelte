@@ -7,10 +7,10 @@
 
 <script lang="ts">
   /**
-   * The dock beside a thread's tabs (stores/dock.svelte): the Focus panel, a
+   * The dock beside a thread's tabs (stores/dock.svelte): the reading panel, a
    * subagent's thread, Bookmarks or Follow-ups, between the tab bar and the
    * bottom bar, so the status bar and message box stay full width and usable
-   * while you read. The Focus panel and a subagent's thread dock in the
+   * while you read. The reading panel and a subagent's thread dock in the
    * thread they came from and stay there while another thread is open.
    * Bookmarks and Follow-ups, from every thread, dock wherever you are:
    * `shared` says this is the place. Without a `sessionId` (beside the draft

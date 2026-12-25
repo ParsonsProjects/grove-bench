@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 // The default export is a factory in this environment; build a real
 // sanitizer on jsdom's window so highlight.js spans survive it.
@@ -18,6 +18,7 @@ vi.mock('diff', async (importOriginal) => {
 import { createPatch } from 'diff';
 const { createPatch: realCreatePatch } = await vi.importActual<typeof import('diff')>('diff');
 import PermissionBlock from './PermissionBlock.svelte';
+import { store } from '../stores/sessions.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 
@@ -294,5 +295,41 @@ describe('PermissionBlock shows what is being approved', () => {
   it('says nothing about a command that fits', () => {
     render(PermissionBlock, { ...props, resolved: false });
     expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
+  });
+});
+
+describe('PermissionBlock: allow a command in the project', () => {
+  afterEach(() => { vi.restoreAllMocks(); store.sessions = []; store.clearError(); });
+
+  const open = () => {
+    store.sessions = [{ id: 's1', branch: 'b', repoPath: '/repo/app', status: 'running' }];
+    render(PermissionBlock, { ...props, toolInput: { command: 'npm test' }, resolved: false });
+  };
+
+  it('allows this call and saves the exact command for the project', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    const save = vi.spyOn(settingsStore, 'updateNow').mockResolvedValue(undefined);
+    open();
+    await fireEvent.click(screen.getByRole('button', { name: 'Allow "npm test" in this project' }));
+    // Only this call: not the thread's other commands.
+    expect(resolve.mock.calls[0].slice(0, 3)).toEqual(['s1', 'r1', 'allow']);
+    const patch = save.mock.calls[0][0] as (cur: { projectCommands: unknown[] }) => unknown;
+    expect(patch({ projectCommands: [] })).toEqual({ projectCommands: [{ repoPath: '/repo/app', command: 'npm test' }] });
+    const saved = [{ repoPath: '/repo/app', command: 'npm test' }];
+    expect(patch({ projectCommands: saved })).toEqual({ projectCommands: saved });
+  });
+
+  it('says when it could not be saved', async () => {
+    vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    vi.spyOn(settingsStore, 'updateNow').mockRejectedValue(new Error('disk full'));
+    open();
+    await fireEvent.click(screen.getByRole('button', { name: 'Allow "npm test" in this project' }));
+    await waitFor(() => expect(store.error).toContain('disk full'));
+  });
+
+  it('is not offered for a file edit', () => {
+    store.sessions = [{ id: 's1', branch: 'b', repoPath: '/repo/app', status: 'running' }];
+    render(PermissionBlock, { ...props, toolName: 'Write', toolInput: { file_path: 'a.ts', content: 'x' }, resolved: false });
+    expect(screen.queryByRole('button', { name: /in this project/ })).toBeNull();
   });
 });

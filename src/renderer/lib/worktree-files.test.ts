@@ -116,13 +116,13 @@ describe('folderOf / pathFrom', () => {
 describe('openWorktreeFile', () => {
   afterEach(() => markdownPreviewStore.close());
 
-  it('shows a Markdown file in the Focus panel, titled by its path', async () => {
+  it('shows a Markdown file in the reading panel, titled by its path', async () => {
     mockGroveBench.openWorktreeFile.mockResolvedValueOnce({ kind: 'markdown', content: '# Plan' });
     expect(await openWorktreeFile('s1', 'docs/plan.md')).toBe(true);
     expect(markdownPreviewStore).toMatchObject({ open: true, content: '# Plan', title: 'docs/plan.md', sessionId: 's1', baseDir: 'docs' });
   });
 
-  it('shows another text file in the Focus panel as lines, at the lines a link named', async () => {
+  it('shows another text file in the reading panel as lines, at the lines a link named', async () => {
     mockGroveBench.openWorktreeFile.mockResolvedValueOnce({ kind: 'text', content: 'export const a = 1;' });
     expect(await openWorktreeFile('s1', 'src/app.ts', '', { start: 4, end: 6 })).toBe(true);
     expect(markdownPreviewStore).toMatchObject({

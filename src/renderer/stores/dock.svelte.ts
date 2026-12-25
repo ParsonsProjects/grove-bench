@@ -1,6 +1,6 @@
 /**
  * The dock: a column on the right of a thread, between its tab bar and its
- * bottom bar (the status bar and message box), where the Focus panel, a
+ * bottom bar (the status bar and message box), where the reading panel, a
  * subagent's thread, Bookmarks and Follow-ups open beside the thread
  * instead of over it. The message box and the thread stay in reach while you read.
  *

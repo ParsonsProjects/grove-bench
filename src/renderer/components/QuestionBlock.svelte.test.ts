@@ -54,11 +54,38 @@ describe('QuestionBlock with only its own answers', () => {
     const resolve = vi.spyOn(messageStore, 'resolveQuestion').mockResolvedValue(undefined);
     render(QuestionBlock, { ...props, questions: [questions[0]], choicesOnly: true, resolved: false });
     expect(screen.queryByRole('textbox')).toBeNull();
-    const answer = screen.getByRole('button', { name: 'Answer' });
-    expect(answer).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
-    await fireEvent.click(answer);
     expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'Postgres', ['Postgres']);
     resolve.mockRestore();
+  });
+});
+
+describe('QuestionBlock with one answer to pick', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('answers on the click', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolveQuestion').mockResolvedValue(undefined);
+    render(QuestionBlock, { ...props, questions: [questions[0]], resolved: false });
+    await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
+    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'Postgres', ['Postgres']);
+  });
+
+  it('waits once something is typed, so both go together', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolveQuestion').mockResolvedValue(undefined);
+    render(QuestionBlock, { ...props, questions: [questions[0]], resolved: false });
+    await fireEvent.input(screen.getByRole('textbox'), { target: { value: 'version 16' } });
+    await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('waits when several can be picked, or there are more questions', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolveQuestion').mockResolvedValue(undefined);
+    render(QuestionBlock, { ...props, questions: [{ ...questions[0], multiSelect: true }], resolved: false });
+    await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
+    cleanup();
+    render(QuestionBlock, { ...props, questions: [questions[0], { ...questions[0], question: 'And for tests?' }], resolved: false });
+    await fireEvent.click(screen.getAllByRole('button', { name: /Postgres/ })[0]);
+    expect(resolve).not.toHaveBeenCalled();
   });
 });

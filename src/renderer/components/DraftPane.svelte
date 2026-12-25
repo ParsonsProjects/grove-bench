@@ -23,6 +23,7 @@
   import CommandLine from './CommandLine.svelte';
   import GroveEmptyState from './GroveEmptyState.svelte';
   import GitIdentityNotice from './GitIdentityNotice.svelte';
+  import ProjectSettingsNotice from './ProjectSettingsNotice.svelte';
   import GitNotice from './GitNotice.svelte';
   import DraftOptions from './DraftOptions.svelte';
   import DraftSkillsButton from './DraftSkillsButton.svelte';
@@ -654,6 +655,7 @@
           {#if identityMissing}
             <div class="mt-2 w-full max-w-md text-left"><GitIdentityNotice beforeStart /></div>
           {/if}
+          <div class="mt-2 w-full max-w-md text-left empty:hidden"><ProjectSettingsNotice {agentId} {agentName} repoPath={draft?.repoPath} /></div>
         </div>
       {/if}
     </div>

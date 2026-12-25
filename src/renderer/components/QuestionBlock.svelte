@@ -33,6 +33,15 @@
   let selections = $state<Record<number, Set<number>>>({});
   let freeformText = $state('');
 
+  /** One question with one answer to pick: clicking it answers. */
+  let oneClick = $derived(questions.length === 1 && !questions[0].multiSelect);
+
+  function pick(qIdx: number, optIdx: number, multiSelect: boolean) {
+    toggleOption(qIdx, optIdx, multiSelect);
+    // With a typed answer too, both go together (Enter or the arrow).
+    if (oneClick && !freeformText.trim()) submit();
+  }
+
   function toggleOption(qIdx: number, optIdx: number, multiSelect: boolean) {
     const current = selections[qIdx] ?? new Set();
     if (multiSelect) {
@@ -127,7 +136,7 @@
             {:else}
               <!-- Unresolved: clickable options -->
               <button
-                onclick={() => toggleOption(qIdx, optIdx, q.multiSelect)}
+                onclick={() => pick(qIdx, optIdx, q.multiSelect)}
                 class="text-left text-xs px-3 py-1.5 border transition-colors cursor-pointer
                   {isSelected(qIdx, optIdx)
                     ? 'border-primary bg-primary/10 text-foreground'
@@ -157,9 +166,11 @@
       answered{#if response}: <span class="text-foreground">{response}</span>{/if}
     </div>
   {:else if choicesOnly}
-    <Button variant="outline-success" size="sm" class="mt-3" onclick={submit} disabled={!canSubmit}>
-      Answer
-    </Button>
+    {#if !oneClick}
+      <Button variant="outline-success" size="sm" class="mt-3" onclick={submit} disabled={!canSubmit}>
+        Answer
+      </Button>
+    {/if}
   {:else}
     <!-- Free-form reply area -->
     <div class="flex gap-2 mt-3 items-center">

@@ -10,6 +10,9 @@ const api: GroveBenchAPI = {
   repoKind: (path: string) => ipcRenderer.invoke(IPC.REPO_KIND, path),
   rememberRepo: (path: string) => ipcRenderer.invoke(IPC.REPO_REMEMBER, path),
   hasGitIdentity: (path: string) => ipcRenderer.invoke(IPC.GIT_HAS_IDENTITY, path),
+  getProjectRunsQuestion: (agentId: string, repoPath: string) => ipcRenderer.invoke(IPC.PROJECT_RUNS_QUESTION, agentId, repoPath),
+  answerProjectRuns: (agentId: string, repoPath: string, ids: string[], use: boolean) =>
+    ipcRenderer.invoke(IPC.PROJECT_RUNS_ANSWER, agentId, repoPath, ids, use),
 
   // Session operations
   createSession: (opts: CreateSessionOpts) =>
@@ -293,8 +296,6 @@ const api: GroveBenchAPI = {
   rewindSession: (sessionId: string, userMessageId: string, options?: import('../shared/types.js').RewindOptions) =>
     ipcRenderer.invoke(IPC.AGENT_REWIND, sessionId, userMessageId, options),
   bringBackFiles: (sessionId: string, copy: string) => ipcRenderer.invoke(IPC.AGENT_BRING_BACK_FILES, sessionId, copy),
-  getCheckpointDiff: (sessionId: string, userMessageId: string) =>
-    ipcRenderer.invoke(IPC.AGENT_CHECKPOINT_DIFF, sessionId, userMessageId),
   listCheckpoints: (sessionId: string) =>
     ipcRenderer.invoke(IPC.AGENT_LIST_CHECKPOINTS, sessionId),
 

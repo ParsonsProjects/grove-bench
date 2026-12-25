@@ -51,6 +51,7 @@ import * as memoryCompact from './memory-compact.js';
 import * as memorySearch from './memory-search.js';
 import * as bookmarks from './bookmarks.js';
 import * as followUps from './follow-ups.js';
+import { answerProjectRuns, projectRunsQuestion } from './project-trust.js';
 import { deleteSchedule, listSchedules, recordScheduleRun, saveSchedule } from './skill-schedules.js';
 import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
@@ -314,6 +315,17 @@ export function registerHandlers() {
   ipcMain.handle(IPC.GIT_HAS_IDENTITY, async (_event, dir: string) => {
     if (typeof dir !== 'string' || !dir) return false;
     return !!(await getGitIdentity(dir));
+  });
+
+  ipcMain.handle(IPC.PROJECT_RUNS_QUESTION, async (_event, agentId: string, repoPath: string) => {
+    const agent = adapterRegistry.get(agentId);
+    return agent && typeof repoPath === 'string' && path.isAbsolute(repoPath) ? projectRunsQuestion(agent, repoPath) : null;
+  });
+
+  ipcMain.handle(IPC.PROJECT_RUNS_ANSWER, async (_event, agentId: string, repoPath: string, ids: string[], use: boolean) => {
+    const agent = adapterRegistry.get(agentId);
+    if (!agent || typeof repoPath !== 'string' || !path.isAbsolute(repoPath) || !Array.isArray(ids)) throw new Error("Couldn't save that answer");
+    await answerProjectRuns(agent, repoPath, ids, use === true);
   });
 
   ipcMain.handle(IPC.REPO_REMOVE, async (_event, repoPath: string) => {
@@ -2086,10 +2098,6 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.AGENT_BRING_BACK_FILES, async (_event, sessionId: string, copy: string) => {
     await sessionManager.bringBackFiles(sessionId, copy);
-  });
-
-  ipcMain.handle(IPC.AGENT_CHECKPOINT_DIFF, async (_event, sessionId: string, userMessageId: string) => {
-    return sessionManager.getCheckpointDiff(sessionId, userMessageId);
   });
 
   ipcMain.handle(IPC.AGENT_LIST_CHECKPOINTS, async (_event, sessionId: string) => {

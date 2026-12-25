@@ -117,6 +117,7 @@ let demoSchedules: SkillSchedule[] = [
 const SETTINGS = {
   toolAllowRules: [],
   toolDenyRules: [],
+  projectCommands: [],
   disabledSkills: ['legacy-deploy'] as string[],
   autoSkillSuggestions: false,
   // On here (off by default) so the demo shows the goal bar.
@@ -583,6 +584,14 @@ const api: Record<string, unknown> = {
   addRepo: async () => ({ kind: 'folder', path: 'C:\\Users\\sam\\notes' }),
   repoKind: async (p: string) => (p.endsWith('notes') ? 'folder' : 'git'),
   hasGitIdentity: async () => true,
+  // `?runs` shows the question about a project's own settings.
+  getProjectRunsQuestion: async () => new URLSearchParams(location.search).has('runs')
+    ? { added: false, items: [
+      { id: 'hook', text: 'Hook after Edit, Write: npx prettier --write' },
+      { id: 'mcp', text: 'MCP server "db": node tools/mcp-db.js' },
+    ] }
+    : null,
+  answerProjectRuns: async () => {},
   listSessions: async () => [],
   resumeSession: async (id: string) => ({ id, branch: '' }),
   // Refuses a branch that's checked out already, as main does; otherwise starts.
@@ -808,15 +817,27 @@ const api: Record<string, unknown> = {
   unlinkProject: async () => {},
   getGitSyncStatus: async (id: string) => ({ upstream: id === 's-readme' ? null : 'origin', ahead: id === 's-sidebar' ? 3 : id === 's-oauth' ? 1 : 0, behind: id === 's-oauth' ? 2 : 0 }),
   listCheckpoints: async () => [],
-  getCheckpointDiff: async () => [
-    'diff --git a/src/renderer/components/Sidebar.svelte b/src/renderer/components/Sidebar.svelte',
-    '--- a/src/renderer/components/Sidebar.svelte',
-    '+++ b/src/renderer/components/Sidebar.svelte',
-    '@@ -12,7 +12,9 @@',
-    '-  <div class="w-56 flex flex-col">',
-    '+  <div class="w-72 flex flex-col">',
-    '+    <SessionSearch />',
-  ].join('\n'),
+  getCheckpointFiles: async () => ({
+    entries: [
+      { filePath: 'src/renderer/components/Sidebar.svelte', status: 'modified' as const, staged: false, additions: 2, deletions: 1 },
+      { filePath: 'src/renderer/components/SessionSearch.svelte', status: 'untracked' as const, staged: false, additions: 48, deletions: 0 },
+      { filePath: 'src/renderer/lib/old-search.ts', status: 'deleted' as const, staged: false, additions: 0, deletions: 31 },
+    ],
+  }),
+  getCheckpointFileDiff: async (_id: string, _uuid: string, _scope: string, file: string) => ({
+    kind: 'text' as const,
+    patch: [
+      `diff --git a/${file} b/${file}`,
+      `--- a/${file}`,
+      `+++ b/${file}`,
+      '@@ -12,3 +12,4 @@',
+      ' <div class="flex h-full">',
+      '-  <div class="w-56 flex flex-col">',
+      '+  <div class="w-72 flex flex-col">',
+      '+    <SessionSearch />',
+      '     <SessionList />',
+    ].join('\n'),
+  }),
   listMcpServers: async () => [],
   // A second agent so screenshots can show agent choice. Only Claude Code is
   // registered in the app itself.

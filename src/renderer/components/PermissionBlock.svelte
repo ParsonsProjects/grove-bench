@@ -15,7 +15,9 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import AgentSprite from './AgentSprite.svelte';
   import { sessionRepoColor } from '../lib/session-repo-color.js';
-  import { alwaysAllowLabel } from '../lib/always-allow.js';
+  import { store } from '../stores/sessions.svelte.js';
+  import { errorMessage } from '../../shared/error-message.js';
+  import { allowInProjectLabel, alwaysAllowLabel } from '../lib/always-allow.js';
   import { PERMISSION_TIMEOUT_MINUTES, PLAN_RESTART_MESSAGE } from '../../shared/types.js';
   import { toolViewOf, toolViewSummary, type ToolView } from '../../shared/tool-view.js';
 
@@ -93,6 +95,9 @@
    *  edits already only asks about ones that mode doesn't cover (outside the
    *  worktree), so there the button would change nothing, or the mode. */
   let offersAlways = $derived(toolCategory !== 'edit' || !['acceptEdits', 'readSafe', 'auto'].includes(messageStore.getMode(sessionId)));
+  /** Allow just this command, in the thread's project. */
+  let projectPath = $derived(store.sessions.find((s) => s.id === sessionId)?.repoPath);
+  let inProject = $derived(isBashTool && projectPath ? allowInProjectLabel(bashCommand, store.repoDisplayName(projectPath)) : null);
   /** What a call other than an edit or command is about, from the view, so
    *  any agent's reads, searches and fetches name their target. */
   let viewTarget = $derived(toolViewSummary(view));
@@ -122,6 +127,16 @@
       console.error('[PermissionBlock] approveAlways failed:', e);
       submitting = false;
       pendingDecision = null;
+    }
+  }
+
+  async function approveInProject() {
+    if (submitting || !projectPath) return;
+    void approve();
+    try {
+      await settingsStore.allowProjectCommand(projectPath, bashCommand);
+    } catch (e) {
+      store.setError(`Couldn't save that this command is allowed, so it ran this once (${errorMessage(e)}).`);
     }
   }
 
@@ -262,10 +277,10 @@
         variant="subtle"
         size="2xs"
         onclick={() => markdownPreviewStore.show(planText, 'Proposed plan', sessionId)}
-        title="Read the plan in the Focus panel, beside the thread"
+        title="Read the plan in the reading panel, beside the thread"
       >
         <svg fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
-        Focus
+        Open beside
       </Button>
     {/if}
     {#if filePath}
@@ -428,6 +443,11 @@
         <Button variant="outline-success" size="sm" onclick={approve} disabled={submitting}>
           Allow
         </Button>
+        {#if inProject}
+          <Button variant="outline-success" size="sm" onclick={approveInProject} disabled={submitting} title={inProject.title}>
+            {inProject.label}
+          </Button>
+        {/if}
         {#if offersAlways}
           <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title}>
             {alwaysAllow.label}

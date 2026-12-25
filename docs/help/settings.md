@@ -4,7 +4,7 @@ Open Settings from the gear icon in the sidebar bottom controls, or press `Ctrl+
 
 Changes save as you make them; there is no Save button. Toggles and lists save at once, text fields once you pause typing, and number fields when you leave the field or press `Enter`. A number that isn't valid shows a message under the field and isn't saved. The bottom of the panel says when all changes are saved. If a save fails it shows the error, keeps your change and offers **Try again**. If you close Settings before a change is saved, a message in the corner says so; the change waits in Settings until Grove Bench closes.
 
-## The grove (General)
+## General (The grove)
 
 - **Default thread view**: The view new threads start in (Summary, Focus or Detailed). Each thread can switch from its Thread tab, next to the tab's name (see [Thread tab](thread-tab.md#controls))
 - **Default diff view**: How the Changes and Checkpoints tabs first show a file's changes, with a small example of each: **Unified** (removed and added lines in one column) or **Side-by-side** (the old and new file next to each other). Each file can switch there with its unified / side-by-side button, or `V`
@@ -18,7 +18,7 @@ Changes save as you make them; there is no Save button. Toggles and lists save a
 - **When you close the window**: **Quit Grove Bench** (the default) stops every thread, and they reopen next time you start it. **Keep running in the tray** hides the window instead, and threads keep working. Click the Grove Bench icon in the notification area (by the clock; it may be under the ^ arrow) to open the window again, or right-click it for a menu that says how many threads are working or need you, with **Open Grove Bench** and **Quit Grove Bench**. The first time the window goes to the tray, a notification says where it went. While this is set to Quit, the first time you close the window with threads still working, Grove Bench asks whether to keep running in the tray instead (**Keep running in the tray**, **Quit Grove Bench** or **Cancel**), and doesn't ask again once you've picked one. A downloaded update installs when Grove Bench quits, so with the tray it waits until you quit from the tray menu or click **Restart to update** in the title bar
 - **Updates**: Shows the version you're running, with a link to all releases. **Check for updates** checks now and says what it found. With **Download updates automatically** on (the default), a new version downloads in the background and installs the next time you quit. When it's ready, **Restart to update** appears in the title bar to install it straight away: it stops every thread the way quitting does (asking first if any are still working), installs, and reopens Grove Bench, where your threads reopen. **What's new** next to it opens that version's release notes. With the option off, the title bar shows **Update available** and waits for you to click it to download. Updates are only checked in the installed app
 
-## Grovekeepers (Agents)
+## Agents (Grovekeepers)
 
 Each group in this section folds: click its heading to fold it away or open it again. The default agent's group and **All agents** start open, the rest start folded, and each stays as you left it until Grove Bench restarts. Searching for a setting opens the group it is in.
 
@@ -71,7 +71,7 @@ Good to know:
 
 Grove Bench can run any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio. Gemini CLI (`gemini --acp`) and GitHub Copilot CLI (`copilot --acp`) are built in: install one (`npm install -g @google/gemini-cli` or `npm install -g @github/copilot`), sign in (a Gemini API key, or `copilot login` in a terminal), and pick it as the agent for a new thread. Add others, such as Codex through `codex-acp`, with a name, the command (a name on PATH or a full path) and its arguments (in double quotes if one has spaces), or pick one under **From the ACP Registry**: each shows how to install it (a command to copy, or a download) and **Use** fills in the form with the registry's own command, which downloads the package the first time it starts. Nothing is installed or added until you do it. Restart Grove Bench after adding or removing one.
 
-OpenCode (`opencode acp`) is built in too, for open models such as DeepSeek. It is in **alpha**: still being tested, so it stays out of the agent list until you tick **Enable OpenCode** in its group under [Grovekeepers (Agents)](#grovekeepers-agents), and it is marked Alpha where it shows. Claude Agent stays the default. Turning it off again only hides it for new threads; ones already on OpenCode keep working. Install it with `npm install -g opencode-ai`. It uses the providers you signed in to with `opencode auth login`, or save an OpenRouter API key under **Sign-in**: new threads then start on DeepSeek V4.1 Flash through OpenRouter, and you can pick any other model OpenCode lists in the status bar. Grove Bench starts OpenCode so that it asks before it edits files, runs commands or fetches pages (so your mode and tool rules apply), so its own Plan mode can't edit files, and with a password on the local server OpenCode runs, which would otherwise let any program on this computer use it and read your saved keys. OpenCode's subagents are turned off, because their questions never reach Grove Bench and the turn would hang. A project's own `opencode.json` can still undo the asking in one case: a `"*": "allow"` rule for the build agent written after its other rules. If OpenCode then acts without asking, the thread says so.
+OpenCode (`opencode acp`) is built in too, for open models such as DeepSeek. It is in **alpha**: still being tested, so it stays out of the agent list until you tick **Enable OpenCode** in its group under [Agents](#agents-grovekeepers), and it is marked Alpha where it shows. Claude Agent stays the default. Turning it off again only hides it for new threads; ones already on OpenCode keep working. Install it with `npm install -g opencode-ai`. It uses the providers you signed in to with `opencode auth login`, or save an OpenRouter API key under **Sign-in**: new threads then start on DeepSeek V4.1 Flash through OpenRouter, and you can pick any other model OpenCode lists in the status bar. Grove Bench starts OpenCode so that it asks before it edits files, runs commands or fetches pages (so your mode and tool rules apply), so its own Plan mode can't edit files, and with a password on the local server OpenCode runs, which would otherwise let any program on this computer use it and read your saved keys. OpenCode's subagents are turned off, because their questions never reach Grove Bench and the turn would hang. A project's own `opencode.json` can still undo the asking in one case: a `"*": "allow"` rule for the build agent written after its other rules. If OpenCode then acts without asking, the thread says so.
 
 With ACP agents:
 
@@ -80,16 +80,17 @@ With ACP agents:
 - Your mode and tool rules work on the requests an agent sends before it acts. If an agent edits a file or runs a command without asking, the thread says so once, since nothing Grove Bench does can stop it. Set the agent to ask first (for Gemini CLI, leave YOLO off)
 - Their skills can be run, scheduled and added, but not turned off or suggested. Plugins and plan usage are not managed for them
 
-## The gate (Permissions)
+## Permissions (The gate)
 
-Control how the agent handles actions that need approval. The mode new threads start in is set per agent, under [Grovekeepers (Agents)](#grovekeepers-agents).
+Control how the agent handles actions that need approval. The mode new threads start in is set per agent, under [Agents](#agents-grovekeepers).
 
 - **Tool allow rules** / **Tool deny rules**: Rules the app applies before the agent asks. Matching actions run without asking (allow) or are refused (deny), and deny rules win. A change counts at once, for running threads too. A rule is `<tool>` or `<tool>(<glob>)`, where `<tool>` is a neutral keyword that works for every agent: `shell` (the glob matches the command, for both Bash and PowerShell, and for a command Claude leaves running with its Monitor tool), `edit` and `read` (the file path), `web` (the URL), `agent` (the sub-agent prompt), `question`, or `mcp` (the server and tool, as `<server>__<tool>`; for agents other than Claude Agent, only Grove Bench's own `grove-memory` and `grove-preview` tools can be told apart as MCP tools). A provider's own tool name also works, e.g. `PowerShell(git push *)` for PowerShell commands only. `*` matches anything. Examples: `shell(npm run *)`, `edit(src/**)`, `read(**/.env*)`, `web(*github.com*)`, `mcp(github__*)`. A rule that is already in the list can't be added twice
   - **Chained commands**: a shell command joined with `&&`, `||`, `;`, `|`, `|&`, `&` or a line break (in PowerShell: `;`, `|`, `&&`, `||` or a line break) is checked one part at a time. Allow rules must match every part, so `shell(npm run *)` approves `npm run lint && npm run test` but not `npm run build && rm -rf ~`. A deny rule applies if it matches any part
   - **Commands that can't be split safely**, such as ones using `$(...)`, backticks, `${...}`, `(...)` outside quotes, here-docs or `#` comments, are only approved by a rule for every shell command (`shell` or `shell(*)`), and only when you have no deny rule for shell commands. Otherwise the agent asks you
   - **PowerShell** commands also can't be split safely when they use `{...}` script blocks, `@(...)`, here-strings, the `&` call operator, typographic quotes, or a quote inside a word with a dash, such as `--format="%h %s"`. A backslash is a plain character in PowerShell, so `echo a\; b` is two commands
-  - **Checking a rule**: when you add a rule, a rule that can never match, such as one with an unclosed bracket (`shell(rm *`), is refused with a note on how to fix it. A rule that looks like a slip but could be meant, such as a command with no brackets (`shell npm test`) or a word that isn't a keyword (`shel(npm *)`), shows a hint first; press **Add anyway** to keep it. Saved rules that can never match are marked with `!`
+  - **Checking a rule**: when you add a rule, a rule that can never match, such as one with an unclosed bracket (`shell(rm *`), is refused with a note on how to fix it. A rule that looks like a slip but could be meant, such as a command with no brackets (`shell npm test`) or a word that isn't a keyword (`shel(npm *)`), shows a hint first; press **Add anyway** to keep it. An allow rule that lets every command run without asking (`shell`) shows a hint first too. Saved rules that can never match are marked with `!`
   - **Examples** under each list put a rule in the field for you to edit before adding it
+- **Commands allowed in a project**: the commands you allowed from a prompt with **Allow … in this project**, and the project each is for. Only that exact command runs without asking. Remove one with its ✕
   - **PowerShell aliases and case**: for PowerShell, deny rules ignore case and also catch a command's built-in aliases, so `shell(Remove-Item *)` denies `rm ~`, `del ~`, `ri ~`, `rd ~`, `erase ~`, `rmdir ~` and `remove-item ~`. Only the command name is expanded, not its parameters, so `shell(Remove-Item -Recurse *)` misses `rm -r ~`: write deny rules for the command name. Allow rules stay exact, so `shell(Get-ChildItem *)` doesn't approve `ls` or `get-childitem`. Add a rule for each spelling you want approved. Bash rules are always exact
 
 ## Branches & roots (Git & worktrees)
@@ -100,14 +101,14 @@ Control how the agent handles actions that need approval. The mode new threads s
 - **Auto-install dependencies**: Install dependencies automatically when a worktree is created (off by default), with the package manager the project's lockfile names (npm, pnpm, Yarn or Bun; npm when there is none). Installs use your own package cache, so packages the project folder already installed aren't downloaded again
 - **Submodules in new worktrees**: A new worktree's submodules start as empty folders. For a project that has them, Grove can check them out before installing dependencies: **All levels** (submodules inside submodules too), **Top level only**, or **Off** (the default). It's off by default because checkpoints and rewind don't cover the files inside a submodule yet: rewinding leaves an agent's changes there in place. Grove doesn't change the project's git config to do it, and keeps to the submodules a `submodule.active` setting picks, if the project has one. Each worktree fetches its own copy, which can take a while for large ones. If it fails (no network, or a submodule you can't sign in to), the thread says so, shows the command to run in the Terminal tab once that's sorted, and still starts
 
-## Bells (Notifications)
+## Notifications (Bells)
 
 - **Desktop notifications**: Native OS notifications, shown only while the window is unfocused: when an agent finishes a turn, when it's waiting on a permission, a question or a limit, on PR activity (new CI failures, review comments), and when plan usage reaches your alert level (see **Fences (Limits & alerts)** below). Clicking a notification jumps to the thread
 - **Flash the taskbar button**: The taskbar button also flashes; it stops as soon as the window regains focus
 - **Badge the taskbar icon**: Show how many threads need you as a count on an amber square over the taskbar icon
 - **Send a test notification**: Shows one straight away, even with the Grove Bench window in front. If it doesn't appear, Windows is holding it back: check **Settings > System > Notifications** in Windows, where Grove Bench needs to be allowed and **Do not disturb** (Focus assist on Windows 10) turned off
 
-## Fences (Limits & alerts)
+## Limits & alerts (Fences)
 
 - **Plan usage alert**: When a plan usage window (the 5-hour or weekly one) reaches this percent, say so in the app, and as a desktop notification while the window isn't focused. Once per window until it resets. Only agents that report plan usage can raise it: Claude Code, signed in with a plan. 0 turns it off. Default 80%
 - **Limits**: When one is reached, the thread pauses before its next tool call and shows **Limit reached** in the Thread tab, waiting for you like a permission prompt. **Continue** lets it go on for another round of the limit (another $5, another 100 tool calls); **Stop the turn** ends the turn and holds any queued prompts until you resume them. With no answer in 30 minutes the turn stops. Each limit is off at 0, the default
@@ -118,7 +119,7 @@ Control how the agent handles actions that need approval. The mode new threads s
 - Spend is the agent's own estimate, counted when each turn ends, so a turn already running finishes before a spend limit can pause it. For Claude Code signed in with a plan, it is the list price of what the turn used, not what you are billed. Agents that don't report a cost are never paused for spend. Background work (memory notes, commit messages) isn't counted
 - Claude Code is checked before every tool call. Other agents can only be paused before the calls they ask you about, so one set to act without asking runs on until it next asks
 
-## The harvest (Usage)
+## Usage (The harvest)
 
 What every thread has used, removed threads included, over **Today**, **7 days**, **30 days** or **All time**: cost, tokens in and out, agent time and turns, then the same **By model** and **By thread**. The status bar's **All usage** link (in the Activity popup) opens it as a dialog.
 
@@ -128,9 +129,9 @@ What every thread has used, removed threads included, over **Today**, **7 days**
 - **Model not recorded** holds those older turns, and any turn whose agent didn't name a model (some agents don't, and a turn that failed to start has none)
 - Background work (memory notes, commit messages) isn't counted
 
-## Tending (Background work)
+## Background work (Tending)
 
-Memory, skill suggestions and thread goals run on each thread's own agent, using its background model (see [Grovekeepers (Agents)](#grovekeepers-agents)).
+Memory, skill suggestions and thread goals run on each thread's own agent, using its background model (see [Agents](#agents-grovekeepers)).
 
 - **Auto-save project memory**: see [Project memory](memory.md)
 - **Compaction timeout**: Stop a compaction step (planning, or merging one group) that runs longer than this many seconds, from 30 to 3600 (an hour). A value saved outside that range is moved into it. Default 300 (5 minutes)
@@ -140,7 +141,7 @@ Memory, skill suggestions and thread goals run on each thread's own agent, using
 - **Show the thread goal**: Pin a line at the top of the Thread tab saying what the thread is for, written after its first reply. Hovering the thread in the sidebar shows it too. Each goal is one model call, plus one each time you press **Refresh**. Off by default; see [Thread tab](thread-tab.md)
 - **Sleep idle threads after**: Once this many minutes have passed since a thread last did anything (you sent it a message, or it finished a turn), its agent is shut down to save memory and CPU. Opening a thread just to read it doesn't restart the count, but a thread you've just left always gets 5 more minutes (or this many, if fewer): one you leave after its count has run out sleeps 5 or 6 minutes later, so going back to it soon after doesn't have to wake it again. A thread never sleeps while it's open, working, waiting on you or running a background task. The thread stays in the **Open** view with its mode and "always allow" choices, and wakes when you open it or send it a message. Its terminal keeps running; the agent's page in the Preview tab closes. 0 turns it off. Default 30 minutes
 
-## Tool shed (MCP servers)
+## MCP servers (Tool shed)
 
 View the MCP servers configured for an agent and add new ones without leaving the app:
 
@@ -159,17 +160,17 @@ View the MCP servers configured for an agent and add new ones without leaving th
 - If adding fails, the error shows in the dialog and what you typed stays, so you can fix it and try again. Once a server is added the dialog closes and the section says what was added
 - New and restarted threads pick up added servers automatically; running threads must be restarted
 
-## Seed packets (Plugins)
+## Plugins (Seed packets)
 
 Browse and manage MCP server plugins that extend the agent's capabilities. Plugins can provide additional tools like web search, database access, or integration with external services. **Installed** lists yours, where you can turn each one off or remove it (Remove asks to confirm); **Discover** lists plugins you can install. One action runs at a time; if it fails, the plugin's card says why.
 
-## Hedges (Privacy)
+## Privacy (Hedges)
 
 - **Send anonymous usage data**: Helps improve Grove Bench. No personal information or code is collected. Off unless you agree to it. Turning it off also deletes the random ID your usage was sent under, so if you turn it on again you start as someone new
 - **Send crash reports**: When something goes wrong, send the error message and stack trace with the usage data. Needs usage data on. Never includes prompts, code or project paths
 - **Look up agents and models online**: Once a day, download two public lists: the [ACP Registry](https://github.com/agentclientprotocol/registry) (agents that speak ACP, their latest versions and install commands) and [models.dev](https://models.dev) (each model's context size and price). The last copy is kept, so it works offline. Nothing about you or your projects is sent. On by default
 
-## Field notes (Diagnostics)
+## Diagnostics (Field notes)
 
 For tracking down slowness. Nothing here leaves your computer.
 

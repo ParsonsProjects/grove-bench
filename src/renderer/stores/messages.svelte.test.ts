@@ -15,7 +15,7 @@ import { usageStore } from './usage.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import type { AgentEvent } from '../../shared/types.js';
 import { CONTROL_IDS } from '../../shared/types.js';
-import { CONTINUE_PROMPT } from '../../shared/cut-off.js';
+import { CONTINUE_PROMPT, TRY_AGAIN_PROMPT } from '../../shared/cut-off.js';
 
 const SID = 'test-session';
 
@@ -4009,5 +4009,47 @@ describe('turns cut off when Grove Bench stopped', () => {
     // Dismiss drops it.
     messageStore.dismissCutOff(SID);
     expect(messageStore.hasQueuedContinue(SID)).toBe(false);
+  });
+});
+
+describe('trying again after a turn that failed', () => {
+  const prompt: AgentEvent = { type: 'user_message', text: 'Run the tests', uuid: 'p1' };
+  const failed: AgentEvent = { type: 'result', subtype: 'error', isError: true, errors: ['API Error: 529 overloaded'] };
+
+  function turn(...events: AgentEvent[]) {
+    messageStore.replayEvents(SID, [prompt, ...events]);
+    messageStore.setIsReady(SID, true);
+  }
+
+  it('is offered on the error the last turn ended with, until the thread moves on', () => {
+    turn(failed);
+    expect(messageStore.failedTurn(SID)).toMatchObject({ kind: 'result', isError: true });
+
+    messageStore.setIsRunning(SID, true);
+    expect(messageStore.failedTurn(SID)).toBeNull();
+    messageStore.setIsRunning(SID, false);
+
+    turn(failed, { type: 'user_message', text: 'Carry on', uuid: 'p2' }, { type: 'result', subtype: 'success', isError: false });
+    expect(messageStore.failedTurn(SID)).toBeNull();
+  });
+
+  it('is not offered after a turn the user stopped', () => {
+    turn({ type: 'result', subtype: 'error_during_execution', isError: true, stopped: true });
+    expect(messageStore.failedTurn(SID)).toBeNull();
+  });
+
+  it('is not offered beside a cut-off turn, which has Continue', () => {
+    turn(failed, { type: 'turn_cut_off', reason: 'quit', at: 1_000 }, { type: 'process_exit' });
+    expect(messageStore.failedTurn(SID)).toBeNull();
+  });
+
+  it('sends its prompt ahead of the queue', () => {
+    turn(failed);
+    messageStore.queuedBySession = { [SID]: [{ id: 'q1', displayText: 'Then the changelog', outgoing: 'Then the changelog' }] };
+    messageStore.queuePausedBySession = { [SID]: true };
+    messageStore.tryAgain(SID);
+    expect(mockGroveBench.sendMessage.mock.calls.map((c: unknown[]) => c[1])).toEqual([TRY_AGAIN_PROMPT]);
+    expect(messageStore.getQueue(SID).map((m) => m.id)).toEqual(['q1']);
+    expect(messageStore.failedTurn(SID)).toBeNull();
   });
 });

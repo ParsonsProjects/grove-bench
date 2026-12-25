@@ -18,7 +18,8 @@ import { forgetQueue, loadQueues, saveQueue } from '../lib/queue-storage.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
 import { liveEventsMissingFrom } from '../../shared/live-events.js';
-import { CONTINUE_PROMPT } from '../../shared/cut-off.js';
+import { CONTINUE_PROMPT, TRY_AGAIN_PROMPT } from '../../shared/cut-off.js';
+import { lastTurnFailed } from '../lib/turns.js';
 import { agentCallInput, isAgentCall, isMessageVisible, subagentOf, threadMessages, type MessageViewMode } from '../lib/message-view.js';
 import { limitName, type LimitKind } from '../../shared/limits.js';
 
@@ -129,6 +130,8 @@ export interface ChatResultMessage {
   totalCostUsd?: number;
   durationMs?: number;
   isError: boolean;
+  /** The user stopped the turn: nothing went wrong to try again. */
+  stopped?: true;
   errors?: string[];
 }
 
@@ -1661,6 +1664,23 @@ class MessageStore {
     if (this.getIsReady(sessionId)) this.flushQueue(sessionId, { resumed: true });
   }
 
+  /** The message saying how the thread's last turn failed, while Try again
+   *  can follow it: nothing runs, and no other notice offers to carry on. */
+  failedTurn(sessionId: string): ChatMessage | null {
+    if (this.getIsRunning(sessionId) || this.openCutOff(sessionId)) return null;
+    const msgs = this.messagesBySession[sessionId] ?? [];
+    if (!lastTurnFailed(msgs)) return null;
+    const failure = msgs.findLast((m) => m.kind === 'error' || (m.kind === 'result' && m.isError));
+    return failure && !(failure.kind === 'result' && failure.stopped) ? failure : null;
+  }
+
+  /** Ask the agent to carry on after a turn that failed. First in the queue,
+   *  as Continue's prompt is: what was queued behind the turn follows it. */
+  tryAgain(sessionId: string) {
+    this.setQueue(sessionId, [{ id: nextId(), displayText: TRY_AGAIN_PROMPT, outgoing: TRY_AGAIN_PROMPT }, ...this.getQueue(sessionId)]);
+    this.resumeQueue(sessionId);
+  }
+
   /** Dismiss the thread's cut-off turn: it stays as it is, and a Continue
    *  still waiting in the queue goes. Main logs it, so it stays dismissed. */
   dismissCutOff(sessionId: string) {
@@ -2995,6 +3015,7 @@ class MessageStore {
       totalCostUsd: event.totalCostUsd,
       durationMs: event.durationMs,
       isError: event.isError,
+      ...(event.stopped ? { stopped: true } : {}),
       errors: event.errors,
     });
     // Background tasks are not resolved here: they outlive the turn (and an

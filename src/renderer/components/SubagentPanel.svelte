@@ -7,7 +7,7 @@
 
 <script lang="ts">
   /**
-   * A subagent's own thread, docked beside its thread like the Focus panel
+   * A subagent's own thread, docked beside its thread like the reading panel
    * (SideDock): what it was asked, its notes, tool calls and report, with
    * its own view picker. Opened from its Agent call (AgentCallBlock).
    */

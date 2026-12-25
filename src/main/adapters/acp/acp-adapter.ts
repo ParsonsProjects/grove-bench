@@ -1510,6 +1510,7 @@ class AcpQuery {
       allowedTools: config.allowedTools,
       toolAllowRules: config.toolAllowRules,
       toolDenyRules: config.toolDenyRules,
+      allowedCommands: config.allowedCommands,
       alwaysAllowedTools: config.alwaysAllowedTools,
       groveServers: groveServersOf(config),
       approveEditsInWorktree: this.groveMode === 'acceptEdits' || this.groveMode === 'readSafe',

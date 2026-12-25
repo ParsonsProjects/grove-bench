@@ -337,9 +337,10 @@
     }
   });
 
-  // Show analytics consent banner on first launch
+  // Ask about usage data once there is a thread: on an empty first launch it
+  // would be in the way of adding a project.
   $effect(() => {
-    if (!settingsStore.loading && !settingsStore.current.analyticsPrompted) {
+    if (!settingsStore.loading && !settingsStore.current.analyticsPrompted && store.sessions.length > 0) {
       showAnalyticsConsent = true;
     }
   });

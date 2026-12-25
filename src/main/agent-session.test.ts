@@ -196,11 +196,14 @@ vi.mock('./turn-files.js', () => ({
 }));
 vi.mock('./credentials.js', () => ({ markApiKeyRejected: vi.fn() }));
 // The disk is a stand-in here, so app state can't be saved.
+/** The Read-safe warnings said so far: once each on a computer. */
+const readSafeSaid = vi.hoisted(() => new Set<string>());
 vi.mock('./app-state.js', async (importOriginal) => {
   const saved: Record<string, Record<string, 'use' | 'without'>> = {};
   return {
     ...(await importOriginal<object>()),
     loadProjectTrust: (key: string) => saved[key] ?? {},
+    firstReadSafeWarning: (text: string) => !readSafeSaid.has(text) && !!readSafeSaid.add(text),
     saveProjectTrust: (key: string, answers: Record<string, 'use' | 'without'>) => { if (!('unsaved' in answers)) saved[key] = { ...saved[key], ...answers }; },
   };
 });
@@ -2247,6 +2250,8 @@ describe('AgentSessionManager.permRequestCounter', () => {
 });
 
 describe('read-safe sandbox warning', () => {
+  beforeEach(() => readSafeSaid.clear());
+
   const warnings = (win: ReturnType<typeof makeMockWindow>) => win._send.mock.calls
     .map(([, event]: [string, AgentEvent | undefined]) => event)
     .filter((e: AgentEvent | undefined) => e?.type === 'status' && (e as { level?: string }).level === 'warning');
@@ -2279,6 +2284,17 @@ describe('read-safe sandbox warning', () => {
 
     expect(warnings(win).length).toBeGreaterThan(0);
     await sessionManager.destroySession('test-rs-switch');
+  });
+
+  it("says nothing in a thread when another has already said it", async () => {
+    readSafeSaid.add(READ_SAFE_SANDBOX_WARNING);
+    const win = makeMockWindow();
+    await sessionManager.createSession({
+      id: 'test-rs-said', branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock', permissionMode: 'readSafe',
+    });
+    await vi.waitFor(() => expect(sessionManager.getSession('test-rs-said')?.queryHandle).toBeTruthy());
+    expect(warnings(win)).toHaveLength(0);
+    await sessionManager.destroySession('test-rs-said');
   });
 
   it('says there is no sandbox at all for an agent Grove can\'t sandbox', async () => {

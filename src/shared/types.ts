@@ -392,7 +392,8 @@ export type AgentEvent =
    *  has none. `models`: the turn's tokens and cost by model, the thread's
    *  main model first. `sessionModels`: each model's running totals, to
    *  resume from (Claude Code). */
-  | { type: 'result'; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
+  /** `stopped`: the user stopped the turn, whatever `isError` says of it. */
+  | { type: 'result'; stopped?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
   | { type: 'permission_request'; toolName: string; toolInput: unknown; toolUseId: string; requestId: string; decisionReason?: string; suggestions?: unknown[]; isPlanExecution?: boolean; toolCategory?: ToolCategory; toolView?: ToolView; planText?: string }
   | { type: 'thinking'; thinking: string; uuid: string; parentToolUseId?: string }
   | { type: 'partial_text'; text: string }
@@ -1547,9 +1548,9 @@ export type OpenWorktreeFileResult =
   | { kind: 'opened' }
   | { kind: 'shown' }
   | { kind: 'preview'; url: string }
-  /** A Markdown file's text, for the Focus panel. */
+  /** A Markdown file's text, for the reading panel. */
   | { kind: 'markdown'; content: string }
-  /** Any other text file's text (source code, logs), read-only in the Focus panel. */
+  /** Any other text file's text (source code, logs), read-only in the reading panel. */
   | { kind: 'text'; content: string }
   | { kind: 'missing' };
 
@@ -1712,6 +1713,12 @@ export interface GroveBenchAPI {
   rememberRepo(path: string): Promise<void>;
   /** Whether git has a user.name and user.email for commits in this folder. */
   hasGitIdentity(path: string): Promise<boolean>;
+  /** What a project's own settings for an agent run without asking, that the
+   *  user hasn't answered about yet. Null when there is nothing to ask. */
+  getProjectRunsQuestion(agentId: string, repoPath: string): Promise<ProjectRunsQuestion | null>;
+  /** The user's answer about the `ids` they were shown: use them, or start
+   *  threads without the project's settings. */
+  answerProjectRuns(agentId: string, repoPath: string, ids: string[], use: boolean): Promise<void>;
   removeRepo(repoPath: string): Promise<void>;
   validateRepo(path: string): Promise<boolean>;
 
@@ -2038,7 +2045,6 @@ export interface GroveBenchAPI {
   rewindSession(sessionId: string, userMessageId: string, options?: RewindOptions): Promise<void>;
   /** Put back a kept copy of the files (a files_kept event's), keeping the ones it replaces. */
   bringBackFiles(sessionId: string, copy: string): Promise<void>;
-  getCheckpointDiff(sessionId: string, userMessageId: string): Promise<string>;
   listCheckpoints(sessionId: string): Promise<CheckpointListItem[]>;
 
   // Diff history tracking
@@ -2335,6 +2341,22 @@ export interface ToolRule {
   pattern: string;
 }
 
+/** What a project's own agent settings run on the computer without asking,
+ *  asked about before a thread starts (project-trust.ts). */
+export interface ProjectRunsQuestion {
+  /** Yes was already said to the rest: these are new or changed. */
+  added: boolean;
+  items: { id: string; text: string }[];
+}
+
+/** A command the user let agents run without asking, in one project's
+ *  threads ("Allow … in this project" on a prompt). Only that exact command:
+ *  no glob, and nothing chained to it. */
+export interface ProjectCommand {
+  repoPath: string;
+  command: string;
+}
+
 /** Neutral rule keywords → the tool category they stand for. `mcp` is
  *  special-cased by the matcher (provider tools prefixed `mcp__`). */
 export const TOOL_RULE_KEYWORDS: Record<string, ToolCategory> = {
@@ -2402,6 +2424,8 @@ export interface GroveBenchSettings {
   // Permission & Security
   toolAllowRules: ToolRule[];
   toolDenyRules: ToolRule[];
+  /** Commands allowed in one project, from its threads' prompts. */
+  projectCommands: ProjectCommand[];
   /** Skill names turned off for Claude Code threads. Applied when a
    *  session's query (re)starts, as `skillOverrides` set to "off" for each:
    *  every other skill stays on. Empty = all skills enabled (the CLI
@@ -2898,6 +2922,8 @@ export const IPC = {
   REPO_KIND: 'repo:kind',
   REPO_REMEMBER: 'repo:remember',
   GIT_HAS_IDENTITY: 'git:hasIdentity',
+  PROJECT_RUNS_QUESTION: 'projectRuns:question',
+  PROJECT_RUNS_ANSWER: 'projectRuns:answer',
   SESSION_CREATE: 'session:create',
   SESSION_RESUME: 'session:resume',
   SESSION_STOP: 'session:stop',
@@ -3149,7 +3175,6 @@ export const IPC = {
   PTY_EXIT: 'pty:exit',      // pty:exit:{sessionId}
   AGENT_REWIND: 'agent:rewind',
   AGENT_BRING_BACK_FILES: 'agent:bring-back-files',
-  AGENT_CHECKPOINT_DIFF: 'agent:checkpointDiff',
   AGENT_LIST_CHECKPOINTS: 'agent:listCheckpoints',
   AGENT_DIFF_HISTORY: 'agent:diffHistory',
   AGENT_CHECKPOINT_FILES: 'agent:checkpointFiles',

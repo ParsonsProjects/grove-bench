@@ -208,7 +208,7 @@
   {#if showDeleteBox}
     <label class="flex items-center gap-2 text-foreground" title={repoDeletes ? 'This repository deletes merged branches itself' : (options?.stackedPrs ?? 0) > 0 ? 'Kept: an open PR is based on this branch' : 'Delete it on GitHub. The thread keeps its own copy.'}>
       <Checkbox checked={repoDeletes || (canDelete && deleteBranch)} disabled={!canDelete} onCheckedChange={(v) => (deleteBranch = v === true)} />
-      Delete the branch after merging
+      Delete the branch on GitHub after merging
     </label>
   {/if}
 {/snippet}

@@ -9,6 +9,8 @@
   import { canRewindThread } from '../lib/agent-commands.js';
   import { FILES_REPLACED, startsAfresh } from '../lib/rewind-text.js';
   import { errorMessage } from '../../shared/error-message.js';
+  import type { GitStatusEntry } from '../../shared/types.js';
+  import RewindFile from './RewindFile.svelte';
 
   let { sessionId }: { sessionId: string } = $props();
 
@@ -16,7 +18,8 @@
   let rewinding = $state(false);
   let error = $state('');
   let selectedId = $state<string | null>(null);
-  let diffPreview = $state<string | null>(null);
+  /** The files changed since the message, which a rewind puts back. */
+  let files = $state.raw<GitStatusEntry[] | null>(null);
   /** Why the preview couldn't be read. */
   let previewError = $state<string | null>(null);
   let loadingDiff = $state(false);
@@ -24,6 +27,9 @@
 
   /** Files don't go back unseen: with no preview, only the thread can. */
   let filesUnseen = $derived(previewError !== null && !conversationOnly);
+
+  let added = $derived((files ?? []).reduce((n, f) => n + (f.additions ?? 0), 0));
+  let deleted = $derived((files ?? []).reduce((n, f) => n + (f.deletions ?? 0), 0));
 
   let rewindPoints = $derived(messageStore.getRewindPoints(sessionId));
   let target = $derived(messageStore.getRewindDialogTarget(sessionId));
@@ -50,7 +56,7 @@
     if (!value && !rewinding) {
       messageStore.closeRewindDialog(sessionId);
       selectedId = null;
-      diffPreview = null;
+      files = null;
       previewError = null;
       conversationOnly = false;
       error = '';
@@ -59,20 +65,22 @@
 
   async function handleSelect(uuid: string) {
     selectedId = uuid;
-    diffPreview = null;
+    files = null;
     previewError = null;
     if (noGit) return;
     loadingDiff = true;
-    let preview: string | null = null;
+    let changed: GitStatusEntry[] | null = null;
     let failure: string | null = null;
     try {
-      preview = await window.groveBench.getCheckpointDiff(sessionId, uuid);
+      const result = await window.groveBench.getCheckpointFiles(sessionId, uuid, 'since');
+      if (result.scopeError || result.error) failure = result.scopeError ?? result.error ?? null;
+      else changed = result.entries;
     } catch (e) {
       failure = errorMessage(e, 'no reason given');
     }
     // A message picked since: its own preview is on the way.
     if (selectedId !== uuid) return;
-    diffPreview = preview;
+    files = changed;
     previewError = failure;
     loadingDiff = false;
   }
@@ -85,7 +93,7 @@
       await messageStore.executeRewind(sessionId, selectedId, { conversationOnly: noGit || conversationOnly });
       messageStore.closeRewindDialog(sessionId);
       selectedId = null;
-      diffPreview = null;
+      files = null;
       previewError = null;
       conversationOnly = false;
     } catch (e) {
@@ -104,7 +112,7 @@
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
   <!-- Open until the rewind answers: closed before, a failure would go unseen. -->
   <Dialog.Content
-    class="max-w-lg"
+    class="max-w-2xl"
     showCloseButton={!rewinding}
     escapeKeydownBehavior={rewinding ? 'ignore' : 'close'}
     interactOutsideBehavior={rewinding ? 'ignore' : 'close'}
@@ -143,7 +151,7 @@
         No checkpoints available yet. Send a message to create one.
       </div>
     {:else}
-      <div class="max-h-64 overflow-y-auto -mx-1 px-1 space-y-1">
+      <div class="max-h-48 overflow-y-auto -mx-1 px-1 space-y-1">
         {#each rewindPoints as point, i (point.index)}
           <button
             class="w-full text-left px-3 py-2 text-sm transition-colors
@@ -169,13 +177,22 @@
             or tick Thread only to keep your files as they are.
           </p>
         </Notice>
-      {:else if selectedId && (loadingDiff || diffPreview)}
-        <div class="mt-3 border p-2 text-xs font-mono bg-muted/50 max-h-32 overflow-y-auto">
-          {#if loadingDiff}
-            <span class="text-muted-foreground">Loading diff preview…</span>
-          {:else if diffPreview}
-            <pre class="whitespace-pre-wrap">{diffPreview}</pre>
-          {/if}
+      {:else if selectedId && !conversationOnly && loadingDiff}
+        <p class="mt-3 text-xs text-muted-foreground" role="status">Looking at what changed since…</p>
+      {:else if selectedId && !conversationOnly && files?.length === 0}
+        <p class="mt-3 text-xs text-muted-foreground" role="status">No files changed since this message.</p>
+      {:else if selectedId && !conversationOnly && files}
+        <div class="mt-3 min-w-0" data-testid="rewind-files">
+          <p class="text-xs text-foreground" role="status">
+            {files.length === 1 ? '1 file' : `${files.length} files`} changed since this message
+            <span class="tabular-nums"><span class="text-green-400">+{added}</span> <span class="text-red-400">−{deleted}</span></span>.
+            Rewinding undoes this:
+          </p>
+          <ul class="mt-1 border border-border max-h-64 overflow-y-auto divide-y divide-border">
+            {#each files as file (`${selectedId} ${file.filePath}`)}
+              <li><RewindFile {sessionId} uuid={selectedId} {file} /></li>
+            {/each}
+          </ul>
         </div>
       {/if}
     {/if}

@@ -7,7 +7,7 @@
 
 <script lang="ts">
   /**
-   * The Focus panel: a Markdown file, plan or response as it reads, or a
+   * The reading panel: a Markdown file, plan or response as it reads, or a
    * text file as numbered lines. Docked beside the thread it was opened
    * from (SideDock), so the thread and its message box stay usable.
    */
@@ -62,7 +62,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <aside
     class="flex-1 min-h-0 flex flex-col outline-none"
-    aria-label="Focus panel"
+    aria-label="Reading panel"
     tabindex="-1"
     onkeydown={handleKeydown}
   >

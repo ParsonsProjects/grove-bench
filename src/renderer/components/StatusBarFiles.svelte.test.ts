@@ -76,7 +76,7 @@ describe('StatusBarFiles', () => {
     expect(onclose).toHaveBeenCalledOnce();
   });
 
-  it('opens an attached text file in the Focus panel as numbered lines', async () => {
+  it('opens an attached text file in the reading panel as numbered lines', async () => {
     mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({
       events: [{ type: 'user_message', text: `${buildContentBlock('file', 'notes.ts', 'x()')}\n\nLook` }],
       totalCount: 10,

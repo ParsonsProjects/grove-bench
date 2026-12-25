@@ -669,7 +669,7 @@
     composer = null;
   }
 
-  /** A Markdown file as it is now, rendered, in the Focus panel. */
+  /** A Markdown file as it is now, rendered, in the reading panel. */
   /** Markdown files Preview found gone (an earlier turn's, in Checkpoints). */
   let previewMissing = $state<Record<string, true>>({});
   async function previewMarkdown(filePath: string) {
@@ -1099,7 +1099,7 @@
             disabled={previewMissing[selectedEntry.filePath]}
             title={previewMissing[selectedEntry.filePath]
               ? `${selectedEntry.filePath} is no longer in the worktree`
-              : 'Read the file as it is now, rendered, in the Focus panel'}
+              : 'Read the file as it is now, rendered, in the reading panel'}
           >
             Preview
           </Button>

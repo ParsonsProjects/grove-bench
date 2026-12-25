@@ -53,13 +53,13 @@ describe('SideDock', () => {
     expect(container.querySelector('[data-dock]')).toBeNull();
   });
 
-  it('docks the Focus panel in the thread it was opened from only', async () => {
+  it('docks the reading panel in the thread it was opened from only', async () => {
     const here = render(SideDock, { sessionId: SID });
     const other = render(SideDock, { sessionId: 'other' });
     markdownPreviewStore.show('# Plan', 'PLAN.md', SID);
     await tick();
-    expect(within(here.container).getByRole('complementary', { name: 'Focus panel' })).toHaveTextContent('PLAN.md');
-    expect(within(other.container).queryByRole('complementary', { name: 'Focus panel' })).toBeNull();
+    expect(within(here.container).getByRole('complementary', { name: 'Reading panel' })).toHaveTextContent('PLAN.md');
+    expect(within(other.container).queryByRole('complementary', { name: 'Reading panel' })).toBeNull();
   });
 
   it('docks an attached file beside the thread it was clicked in', async () => {
@@ -67,7 +67,7 @@ describe('SideDock', () => {
     // No sessionId: an attached file isn't read from the worktree.
     markdownPreviewStore.show('# Notes', 'notes.md', undefined, '', SID);
     await tick();
-    expect(within(container).getByRole('complementary', { name: 'Focus panel' })).toBeInTheDocument();
+    expect(within(container).getByRole('complementary', { name: 'Reading panel' })).toBeInTheDocument();
   });
 
   it('shows the panel opened last, and the one under it again once that closes', async () => {
@@ -83,8 +83,8 @@ describe('SideDock', () => {
     expect(subagent.isConnected).toBe(true);
     expect(subagent.parentElement).toHaveClass('hidden');
 
-    // Esc in the Focus panel closes it alone.
-    pressEsc(screen.getByRole('complementary', { name: 'Focus panel' }));
+    // Esc in the reading panel closes it alone.
+    pressEsc(screen.getByRole('complementary', { name: 'Reading panel' }));
     await tick();
     expect(markdownPreviewStore.open).toBe(false);
     expect(subagentPanelStore.open).toBe(true);
@@ -134,7 +134,7 @@ describe('SideDock', () => {
     const { rerender } = render(SideDock, { sessionId: SID });
     markdownPreviewStore.show('# Plan', 'PLAN.md', SID);
     await tick();
-    const panel = () => screen.getByRole('complementary', { name: 'Focus panel' });
+    const panel = () => screen.getByRole('complementary', { name: 'Reading panel' });
     expect(panel().contains(document.activeElement)).toBe(true);
 
     // Typing in the message box, while the panel mounts again (its thread's pane came back).

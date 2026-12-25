@@ -409,9 +409,13 @@ describe('WorkspacePane taking the turn state from main', () => {
     expect(messageStore.hasPendingPermission(SID)).toBe(true);
   });
 
-  it("marks the Thread tab amber for a question, as for a permission prompt", async () => {
+  it("marks the Thread tab amber for a question, as for a permission prompt, while another tab is open", async () => {
     await load([prompt, toolUse, asked], { midTurn: true, pendingPromptIds: ['perm-1'], agentLive: true });
     const mark = () => screen.getByTitle('Thread (Alt+1)').querySelector('.bg-status-attention');
+    // On the tab itself the prompt is in view.
+    await waitFor(() => expect(messageStore.hasPendingPermission(SID)).toBe(true));
+    expect(mark()).toBeNull();
+    messageStore.setActiveTab(SID, 'changes');
     await waitFor(() => expect(mark()).not.toBeNull());
 
     messageStore.messagesBySession = { [SID]: [{ kind: 'question', id: 'q1', requestId: 'r1', toolUseId: 'tu1', questions: [], resolved: false }] };

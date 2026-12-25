@@ -24,6 +24,18 @@ export function alwaysAllowLabel(toolName: string, category?: ToolCategory): { l
   return { label, title: `${covers} ${LASTS}` };
 }
 
+/** The button that allows one command, exactly as it is, in every thread of
+ *  the project. Null for one it wouldn't help with: a script over several
+ *  lines is unlikely to come again the same. */
+export function allowInProjectLabel(command: string, project: string): { label: string; title: string } | null {
+  if (!command.trim() || command.includes('\n')) return null;
+  const name = command.length <= 32 ? `"${command}"` : 'this command';
+  return {
+    label: `Allow ${name} in this project`,
+    title: `Runs exactly this command without asking, in every thread of ${project}. Anything added to it still asks. Take it back in Settings → Permissions.`,
+  };
+}
+
 function scope(toolName: string, category?: ToolCategory): { label: string; covers: string } {
   // A shell command too, but the approval is for this tool, not Bash.
   if (toolName === 'Monitor') {

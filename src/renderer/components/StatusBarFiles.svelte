@@ -3,7 +3,7 @@
    * Every file that came into the thread (shared/thread-items.ts), newest
    * first, in three groups: the ones you attached, the ones the agent made,
    * and images tools returned. A click opens the file as its chip in the
-   * thread does (an image full size, a text file in the Focus panel, a web
+   * thread does (an image full size, a text file in the reading panel, a web
    * page in the Preview tab, the rest in their default app); the button
    * beside it shows the message it came with. Shown in the activity popup
    * (StatusBarActivity), which closes on `onclose` and draws the image
@@ -57,7 +57,7 @@
   function openTitle(f: ThreadFile, name: string): string {
     if (missing[threadFileKey(f)]) return `${name} is no longer available`;
     const size = threadFileSize(f);
-    const where = f.kind === 'text' ? ' in the Focus panel' : f.kind === 'made' && f.made.kind === 'html' ? ' in the Preview tab' : '';
+    const where = f.kind === 'text' ? ' in the reading panel' : f.kind === 'made' && f.made.kind === 'html' ? ' in the Preview tab' : '';
     return `Open ${name}${size !== undefined ? ` (${formatFileSize(size)})` : ''}${where}`;
   }
 

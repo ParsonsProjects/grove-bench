@@ -137,7 +137,7 @@ describe('MarkdownBlock links', () => {
     navigate.mockRestore();
   });
 
-  it('opens a link to a Markdown file, to read in the Focus panel', async () => {
+  it('opens a link to a Markdown file, to read in the reading panel', async () => {
     const open = vi.mocked(window.groveBench.openWorktreeFile);
     open.mockClear();
     const { container } = render(MarkdownBlock, { content: 'See [the plan](docs/plan.md).', sessionId: 's1' });

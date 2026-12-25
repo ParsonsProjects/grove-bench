@@ -8,9 +8,10 @@
  *
  * The order: the thread's allowed tools, the user's deny and allow rules,
  * reads of the files the user attached, Grove's own tools, then the agent's
- * own checks (`guard`, Claude's sandbox), "always allow", and edits inside the
- * worktree (but not its git files) in Edit and Read-safe modes for agents
- * whose edits Grove approves.
+ * own checks (`guard`, Claude's sandbox), "always allow" (a tool in this
+ * thread, a command in this project), and edits inside the worktree (but not
+ * its git files) in Edit and Read-safe modes for agents whose edits Grove
+ * approves.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,6 +43,9 @@ export interface PolicyContext {
   allowedTools?: ReadonlySet<string> | null;
   toolAllowRules: readonly ToolRule[];
   toolDenyRules: readonly ToolRule[];
+  /** Commands the user allowed in this project: only a call that is one of
+   *  them, character for character. */
+  allowedCommands?: readonly string[];
   /** Tools the user said to always allow in this thread. */
   alwaysAllowedTools: ReadonlySet<string>;
   /** Grove's own MCP servers this agent was given (groveServersOf): their
@@ -95,6 +99,8 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
   if (guarded) return guarded;
 
   if (ctx.alwaysAllowedTools.has(call.toolName)) return { behavior: 'allow' };
+
+  if (call.category === 'bash' && call.specifier !== '' && ctx.allowedCommands?.includes(call.specifier)) return { behavior: 'allow' };
 
   if (ctx.approveEditsInWorktree && call.category === 'edit' && editsInsideWorktree(call.view, ctx.cwd, ctx.linkedWorktrees ?? [])) {
     return { behavior: 'allow' };

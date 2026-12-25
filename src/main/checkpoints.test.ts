@@ -273,7 +273,7 @@ describe('CheckpointManager', () => {
         });
 
         // The capture's, the Rewind preview's and the history's snapshots.
-        await Promise.all([mgr.capture('sess1', '/repo', 'uuid-1'), mgr.diff('sess1', '/repo', 'uuid-1'), mgr.history('sess1', '/repo')]);
+        await Promise.all([mgr.capture('sess1', '/repo', 'uuid-1'), mgr.files('sess1', '/repo', 'uuid-1', 'since'), mgr.history('sess1', '/repo')]);
         expect(adds()).toHaveLength(3);
         expect(most).toBe(1);
 
@@ -477,81 +477,6 @@ describe('CheckpointManager', () => {
 
       expect(await mgr.restore('sess1', '/repo', 'uuid-1')).toBe('kept2');
       expect(mockGitEnv).toHaveBeenCalledWith(['commit-tree', 'tree', '-p', 'previous', '-m', 'grove kept files'], '/repo', expect.anything());
-    });
-  });
-
-  describe('diff()', () => {
-    it('diffs the checkpoint against a tree of the current working tree (so new/untracked files show)', async () => {
-      mockGitEnv.mockResolvedValue('');
-      mockGit.mockResolvedValue('oid');
-      const mgr = new CheckpointManager();
-      await mgr.capture('sess1', '/repo', 'uuid-1');
-
-      mockGit.mockClear();
-      mockGitEnv.mockClear();
-      // diff() builds the current working tree in a temp index, then tree-vs-tree diffs.
-      mockGitEnv.mockResolvedValueOnce(''); // read-tree HEAD
-      mockGitEnv.mockResolvedValueOnce(''); // add -A
-      mockGitEnv.mockResolvedValueOnce('currentTreeOid'); // write-tree
-      mockGit.mockResolvedValueOnce('diff --git a/new.ts b/new.ts\n+added line'); // git diff
-
-      const result = await mgr.diff('sess1', '/repo', 'uuid-1');
-      expect(result).toContain('+added line');
-
-      // Stages the current working tree (incl. untracked) into a temp index.
-      expect(mockGitEnv).toHaveBeenCalledWith(
-        ['read-tree', 'HEAD'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
-      );
-      expect(mockGitEnv).toHaveBeenCalledWith(
-        ['add', '-A'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
-      );
-      expect(mockGitEnv).toHaveBeenCalledWith(
-        ['write-tree'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
-      );
-      // Diffs the checkpoint ref against that current tree (not bare `git diff <ref>`,
-      // which omits untracked files).
-      expect(mockGit).toHaveBeenCalledWith(
-        ['diff', '--no-color', expect.stringContaining('refs/grove/checkpoints/sess1/'), 'currentTreeOid', '--', '.'], '/repo'
-      );
-    });
-
-    it('lists the files a rewind changes when its diff is too long to show', async () => {
-      mockGitEnv.mockResolvedValue('');
-      mockGit.mockResolvedValue('oid');
-      const mgr = new CheckpointManager();
-      await mgr.capture('sess1', '/repo', 'uuid-1');
-
-      mockGitEnv.mockResolvedValueOnce(''); // read-tree
-      mockGitEnv.mockResolvedValueOnce(''); // add -A
-      mockGitEnv.mockResolvedValueOnce('currentTreeOid'); // write-tree
-      vi.mocked(gitPatch).mockResolvedValueOnce(null); // the diff, over the limit
-      mockGit.mockResolvedValueOnce(' big.txt | 20000 ++++----\n 1 file changed');
-      expect(await mgr.diff('sess1', '/repo', 'uuid-1')).toBe('The full diff is too long to show here. The files it changes:\n\n big.txt | 20000 ++++----\n 1 file changed');
-      expect(gitPatch).toHaveBeenCalledWith(['diff', '--no-color', expect.stringContaining('refs/grove/checkpoints/sess1/'), 'currentTreeOid', '--', '.'], '/repo', 250_000);
-      expect(mockGit).toHaveBeenLastCalledWith(['diff', '--stat', '--stat-count=1000', '--no-color', expect.any(String), 'currentTreeOid', '--', '.'], '/repo');
-    });
-
-    it('returns message when no checkpoint found', async () => {
-      const mgr = new CheckpointManager();
-      const result = await mgr.diff('sess1', '/repo', 'missing');
-      expect(result).toBe('No checkpoint found for this message');
-    });
-
-    it('returns "(no changes)" when diff is empty', async () => {
-      mockGitEnv.mockResolvedValue('');
-      mockGit.mockResolvedValue('oid');
-      const mgr = new CheckpointManager();
-      await mgr.capture('sess1', '/repo', 'uuid-1');
-
-      mockGit.mockClear();
-      mockGitEnv.mockClear();
-      mockGitEnv.mockResolvedValueOnce(''); // read-tree
-      mockGitEnv.mockResolvedValueOnce(''); // add -A
-      mockGitEnv.mockResolvedValueOnce('currentTreeOid'); // write-tree
-      mockGit.mockResolvedValueOnce(''); // empty diff
-
-      const result = await mgr.diff('sess1', '/repo', 'uuid-1');
-      expect(result).toBe('(no changes)');
     });
   });
 

@@ -139,7 +139,7 @@
     notice = null;
     try {
       await prStore.openJobLog(sessionId, run, job);
-      // The log is in the Focus panel now. Left open, this popup would take
+      // The log is in the reading panel now. Left open, this popup would take
       // the first Escape and any click in the panel.
       onclose();
     } catch (e) {

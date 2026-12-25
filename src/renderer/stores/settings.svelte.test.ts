@@ -7,6 +7,7 @@ import type { GroveBenchSettings } from '../../shared/types.js';
 const DEFAULT_SETTINGS: GroveBenchSettings = {
   toolAllowRules: [],
   toolDenyRules: [],
+  projectCommands: [],
   disabledSkills: [],
   autoSkillSuggestions: false,
   showConversationGoal: true,

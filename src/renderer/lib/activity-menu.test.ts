@@ -82,12 +82,12 @@ describe('activityMenuEntries', () => {
     expect(labels(activityMenuEntries({ message: steer }))).toEqual(['Copy message']);
   });
 
-  it('offers the Focus panel only for document-like replies', () => {
+  it('offers the reading panel only for document-like replies', () => {
     const short: ChatMessage = { kind: 'text', id: 'a', text: 'Done.', uuid: '' };
     const doc: ChatMessage = { kind: 'text', id: 'b', text: '## One\n\ntext\n\n## Two\n\ntext\n\n## Three\n\ntext', uuid: '' };
     expect(labels(activityMenuEntries({ message: short }))).toEqual(['Copy message']);
     const entries = activityMenuEntries({ message: doc });
-    expect(labels(entries)).toEqual(['Copy message', 'Read in the Focus panel']);
+    expect(labels(entries)).toEqual(['Copy message', 'Read in the reading panel']);
     expect(entries[1].action).toEqual({ kind: 'focus', content: doc.text });
   });
 

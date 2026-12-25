@@ -61,7 +61,7 @@ export function threadImageSrc(sessionId: string, f: ThreadFile): string | null 
   return image ? imageSrc(sessionId, image) : null;
 }
 
-/** Show an attached text file in the Focus panel, docked beside the thread
+/** Show an attached text file in the reading panel, docked beside the thread
  *  `threadId`: Markdown as it reads, anything else as numbered lines. Not
  *  read from the thread's worktree: the file came from elsewhere, so the
  *  images and links its Markdown names would be the wrong same-named files. */

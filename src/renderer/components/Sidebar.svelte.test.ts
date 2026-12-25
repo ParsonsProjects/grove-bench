@@ -1716,6 +1716,12 @@ describe('Sidebar clean-up dialog', () => {
       return dialog;
     }
 
+    /** Nothing would be lost, so there is no second question. */
+    async function remove(dialog: HTMLElement) {
+      await fireEvent.click(await within(dialog).findByRole('button', { name: /^Remove \d+ threads?$/ }));
+      expect(screen.queryByRole('dialog', { name: 'Remove Threads?' })).toBeNull();
+    }
+
     async function confirmRemove(dialog: HTMLElement) {
       await fireEvent.click(await within(dialog).findByRole('button', { name: /^Remove \d+ threads?$/ }));
       const confirm = await screen.findByRole('dialog', { name: 'Remove Threads?' });
@@ -1728,7 +1734,7 @@ describe('Sidebar clean-up dialog', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    const deleteBranchesBox = (dialog: HTMLElement) => within(dialog).getByRole('checkbox', { name: 'Also delete their branches' });
+    const deleteBranchesBox = (dialog: HTMLElement) => within(dialog).getByRole('checkbox', { name: 'Also delete their branches on this computer' });
 
     const commits = (n: number) => Array.from({ length: n }, (_, i) => ({ subject: `Commit ${i + 1}`, body: '' }));
 
@@ -1738,7 +1744,7 @@ describe('Sidebar clean-up dialog', () => {
       expect(within(dialog).queryByLabelText(/Live one/)).not.toBeInTheDocument();
       expect(within(dialog).getByLabelText(/Dirty one/)).not.toBeChecked();
 
-      await confirmRemove(dialog);
+      await remove(dialog);
       await removalDone();
 
       expect(destroySession.mock.calls).toEqual([['a', false], ['b', false]]);
@@ -1763,17 +1769,31 @@ describe('Sidebar clean-up dialog', () => {
       }
     });
 
-    it('deletes their branches when asked, and says so before removing', async () => {
+    it('deletes their branches when asked, without asking twice when every commit is on the base branch', async () => {
       const dialog = await openChecked();
       await fireEvent.click(deleteBranchesBox(dialog));
       await fireEvent.click(await within(dialog).findByRole('button', { name: 'Remove 2 threads' }));
 
-      const confirm = await screen.findByRole('dialog', { name: 'Remove Threads?' });
-      expect(confirm).toHaveTextContent('Permanently remove 2 threads and their worktrees, and delete their branches?');
-      await fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }));
       await removalDone();
 
       expect(destroySession.mock.calls).toEqual([['a', true], ['b', true]]);
+    });
+
+    it('asks when a ticked thread is marked To do', async () => {
+      todoStore.ids = ['a'];
+      todoStore.ready = true;
+      try {
+        const dialog = await openDialog();
+        await within(dialog).findByText('· uncommitted changes');
+        const box = within(dialog).getByLabelText(/Alpha one/);
+        if (!(box as HTMLInputElement).checked && box.getAttribute('aria-checked') !== 'true') await fireEvent.click(box);
+        await fireEvent.click(await within(dialog).findByRole('button', { name: /^Remove \d+ threads?$/ }));
+        expect(await screen.findByRole('dialog', { name: 'Remove Threads?' })).toBeInTheDocument();
+        expect(destroySession).not.toHaveBeenCalled();
+      } finally {
+        todoStore.ids = [];
+        todoStore.ready = false;
+      }
     });
 
     it('warns before removing a ticked thread with uncommitted changes', async () => {
@@ -1789,7 +1809,7 @@ describe('Sidebar clean-up dialog', () => {
         if (id === 'a') throw new Error('Another thread is still working in this thread\'s worktree.');
       });
       const dialog = await openChecked();
-      await confirmRemove(dialog);
+      await remove(dialog);
       await removalDone();
 
       expect(destroySession.mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
@@ -1811,7 +1831,7 @@ describe('Sidebar clean-up dialog', () => {
     it('reports every failed removal, not only the last', async () => {
       destroySession.mockRejectedValue(new Error('locked'));
       const dialog = await openChecked();
-      await confirmRemove(dialog);
+      await remove(dialog);
       await removalDone();
 
       expect(cleanupStore.result).toEqual({
@@ -1837,7 +1857,7 @@ describe('Sidebar clean-up dialog', () => {
 
       it('shows each thread\'s progress in the dialog', async () => {
         const dialog = await openChecked();
-        await confirmRemove(dialog);
+        await remove(dialog);
 
         const bar = await within(dialog).findByRole('progressbar', { name: 'Clean-up progress' });
         expect(bar).toHaveAttribute('aria-valuenow', '0');
@@ -1865,7 +1885,7 @@ describe('Sidebar clean-up dialog', () => {
           ? Promise.reject(new Error('locked'))
           : new Promise<void>((resolve) => { finishers.push(resolve); })));
         const dialog = await openChecked();
-        await confirmRemove(dialog);
+        await remove(dialog);
 
         await waitFor(() => expect(within(dialog).getByTestId('cleanup-item-a')).toHaveAttribute('data-state', 'failed'));
         expect(within(dialog).getByTestId('cleanup-item-a')).toHaveTextContent('couldn\'t remove: locked');
@@ -1876,7 +1896,7 @@ describe('Sidebar clean-up dialog', () => {
 
       it('leaves alone a thread opened again while it waited, and says so', async () => {
         const dialog = await openChecked();
-        await confirmRemove(dialog);
+        await remove(dialog);
         await within(dialog).findByRole('progressbar');
         await fireEvent.click(within(dialog).getByRole('button', { name: 'Hide' }));
 
@@ -1912,7 +1932,7 @@ describe('Sidebar clean-up dialog', () => {
 
       it('can be closed and carries on, shown by the sidebar button, which reopens its progress', async () => {
         const dialog = await openChecked();
-        await confirmRemove(dialog);
+        await remove(dialog);
         await within(dialog).findByRole('progressbar');
 
         await fireEvent.click(within(dialog).getByRole('button', { name: 'Hide' }));
@@ -2047,7 +2067,7 @@ describe('Sidebar delete conversation', () => {
     render(Sidebar);
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled());
-    await fireEvent.click(screen.getByLabelText('Also delete the branch'));
+    await fireEvent.click(screen.getByLabelText('Also delete the branch on this computer'));
     expect(await screen.findByTestId('destroy-linked-unmerged-failed')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
     await fireEvent.click(screen.getByLabelText('Delete anyway'));
@@ -2143,7 +2163,7 @@ describe('Sidebar delete conversation', () => {
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('It worked in the project folder itself, so no files are deleted.');
-    expect(screen.queryByText('Also delete the branch')).toBeNull();
+    expect(screen.queryByText('Also delete the branch on this computer')).toBeNull();
   });
 
   it('deletes after confirming', async () => {
@@ -2190,7 +2210,7 @@ describe('Sidebar delete conversation', () => {
     expect(del).not.toBeDisabled();
     expect(screen.queryByText(/Couldn't check whether/)).toBeNull();
 
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete the branch' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete the branch on this computer' }));
     expect(await screen.findByText(/Couldn't check whether fix-parser has commits/)).toBeInTheDocument();
     expect(del).toBeDisabled();
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Delete anyway' }));
@@ -2200,7 +2220,7 @@ describe('Sidebar delete conversation', () => {
   it('names the base branch the project lacks, so the setting can be fixed', async () => {
     mockGroveBench.getBranchCommits.mockResolvedValueOnce({ commits: [], error: 'No branch named main', missingBase: true });
     await openDeleteDialog();
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete the branch' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete the branch on this computer' }));
     expect(await screen.findByText(/This project has no branch named main, so fix-parser couldn't be checked/)).toBeInTheDocument();
     expect(screen.getByText(/change Default base branch in Settings/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
@@ -2362,7 +2382,7 @@ describe('Sidebar remove project', () => {
     ]);
     try {
       const dialog = await openRemoveDialog();
-      await fireEvent.click(within(dialog).getByLabelText('Also delete their branches'));
+      await fireEvent.click(within(dialog).getByLabelText('Also delete their branches on this computer'));
       expect(await within(dialog).findByTestId('remove-repo-linked-unmerged')).toHaveTextContent('1 thread has commits on a branch in another project they work in');
     } finally {
       mockGroveBench.getLinkedStatus.mockReset();
@@ -2430,7 +2450,7 @@ describe('Sidebar remove project', () => {
     expect(remove).not.toBeDisabled();
     expect(screen.queryByText(/Couldn't check/)).toBeNull();
 
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete their branches' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete their branches on this computer' }));
     expect(await screen.findByText(/Couldn't check 1 branch for commits that aren't on main yet/)).toBeInTheDocument();
     expect(remove).toBeDisabled();
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Remove anyway' }));
@@ -2440,7 +2460,7 @@ describe('Sidebar remove project', () => {
   it('names the base branch the project lacks', async () => {
     mockGroveBench.getBranchCommits.mockResolvedValue({ commits: [], error: 'No branch named main', missingBase: true });
     await openRemoveDialog();
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete their branches' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete their branches on this computer' }));
     expect(await screen.findByText(/This project has no branch named main, so its threads' branches couldn't be checked/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove' })).toBeDisabled();
   });
@@ -2777,17 +2797,23 @@ describe('Sidebar views', () => {
     expect(screen.queryByText('api')).toBeNull();
   });
 
-  it('asks before deleting a view, and keeps the last one', async () => {
+  it('deletes a view at once, offers it back, and keeps the last one', async () => {
     useView('open', { views: starterViews().slice(0, 2) });
     await renderSidebar();
     await openMenu();
     await fireEvent.click(screen.getByRole('button', { name: 'Delete view' }));
-    expect(screen.getByText('Delete the view "Open"? Threads stay as they are.')).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete view' }));
     expect(sidebarViewsStore.views.map((v) => v.id)).toEqual(['projects']);
+    const gone = screen.getByText('Deleted "Open"').closest<HTMLElement>('[role="status"]')!;
 
     await openMenu();
     expect(screen.queryByRole('button', { name: 'Delete view' })).toBeNull();
+    await fireEvent.click(picker());
+
+    await fireEvent.click(within(gone).getByRole('button', { name: 'Undo' }));
+    expect(sidebarViewsStore.views.map((v) => v.id)).toEqual(['open', 'projects']);
+    expect(sidebarViewsStore.activeId).toBe('open');
+    expect(screen.queryByText('Deleted "Open"')).toBeNull();
+    expect(document.activeElement).toBe(picker());
   });
 
   it('works from the keyboard: focus starts on the view in use, arrows move, and focus comes back after picking', async () => {
@@ -2808,15 +2834,6 @@ describe('Sidebar views', () => {
     await fireEvent.click(document.activeElement!);
     expect(sidebarViewsStore.activeId).toBe('projects');
     await waitFor(() => expect(document.activeElement).toBe(picker()));
-  });
-
-  it('puts focus on Cancel when asking before deleting a view', async () => {
-    await renderSidebar();
-    await openMenu();
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete view' }));
-    expect(document.activeElement).toHaveTextContent('Cancel');
-    await fireEvent.click(document.activeElement!);
-    await waitFor(() => expect(document.activeElement).toBe(option('open')));
   });
 
   it('moves focus to Filter when the last filter chip is taken off', async () => {

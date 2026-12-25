@@ -68,12 +68,12 @@ function runClaudeCli(file: string, args: string[], options: AgentHostRunOptions
 
 /** Shown when Claude can't sign in: a bad or revoked API key, or an expired
  *  Claude Code sign-in. */
-export const CLAUDE_AUTH_ERROR_MESSAGE = 'Claude couldn\'t sign in. Check or replace your Anthropic API key in Settings → Agents (Grovekeepers), or run "claude auth login" in a terminal and sign in, then try again.';
+export const CLAUDE_AUTH_ERROR_MESSAGE = 'Claude couldn\'t sign in. Check or replace your Anthropic API key in Settings → Agents, or run "claude auth login" in a terminal and sign in, then try again.';
 
 /** CLAUDE_AUTH_ERROR_MESSAGE for one of the user's other accounts, which
  *  signs in with its own command, for its own folder. */
 export function claudeAccountAuthErrorMessage(accountName: string): string {
-  return `Claude couldn't sign in to your ${accountName} account. Check or replace its Anthropic API key in Settings → Agents (Grovekeepers), or run its sign-in command from there in a terminal, then try again.`;
+  return `Claude couldn't sign in to your ${accountName} account. Check or replace its Anthropic API key in Settings → Agents, or run its sign-in command from there in a terminal, then try again.`;
 }
 
 // ─── SDK dynamic import (ESM-only module in a CJS Electron main process) ───
@@ -704,6 +704,7 @@ export function transformMessage(
         } : {}),
         durationMs: message.duration_ms,
         isError: message.is_error,
+        ...(message.terminal_reason?.startsWith('aborted_') ? { stopped: true as const } : {}),
         errors: 'errors' in message ? message.errors : undefined,
         numTurns: message.num_turns,
         contextWindow,
@@ -2396,6 +2397,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         allowedTools: config.allowedTools,
         toolAllowRules: config.toolAllowRules,
         toolDenyRules: config.toolDenyRules,
+        // Allowed as it was asked about, which was inside any sandbox.
+        allowedCommands: input.dangerouslyDisableSandbox ? [] : config.allowedCommands,
         alwaysAllowedTools: config.alwaysAllowedTools,
         groveServers,
         // The deny rules hold its own tools in every mode; this covers the

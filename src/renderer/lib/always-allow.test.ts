@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { alwaysAllowLabel } from './always-allow.js';
+import { allowInProjectLabel, alwaysAllowLabel } from './always-allow.js';
 
 describe('alwaysAllowLabel', () => {
   it('says a shell approval covers every command', () => {
@@ -42,5 +42,19 @@ describe('alwaysAllowLabel', () => {
 
   it('says how long the choice lasts', () => {
     expect(alwaysAllowLabel('Bash', 'bash').title).toContain('until you stop the thread or restart Grove Bench');
+  });
+});
+
+describe('allowInProjectLabel', () => {
+  it('names a short command, and the project in the tooltip', () => {
+    const { label, title } = allowInProjectLabel('npm test', 'grove-bench')!;
+    expect(label).toBe('Allow "npm test" in this project');
+    expect(title).toContain('every thread of grove-bench');
+  });
+
+  it("doesn't put a long command on the button, and offers nothing for a script", () => {
+    expect(allowInProjectLabel(`npm test -- ${'x'.repeat(40)}`, 'p')!.label).toBe('Allow this command in this project');
+    expect(allowInProjectLabel('npm test\nnpm run lint', 'p')).toBeNull();
+    expect(allowInProjectLabel(' ', 'p')).toBeNull();
   });
 });

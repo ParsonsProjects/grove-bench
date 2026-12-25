@@ -2,6 +2,7 @@
   import { store } from '../stores/sessions.svelte.js';
   import { prerequisitesStore } from '../stores/prerequisites.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -26,6 +27,7 @@
   /** Saving, which first asks the provider whether it takes the key. */
   let checking = $state(false);
   let error = $state('');
+  let confirmingRemove = $state(false);
   let inputEl = $state<HTMLInputElement | null>(null);
 
   // Svelte's autofocus only fires when nothing has focus, and a dialog has
@@ -54,6 +56,7 @@
 
   async function remove() {
     if (busy) return;
+    confirmingRemove = false;
     busy = true;
     error = '';
     try {
@@ -108,13 +111,20 @@
       <p class="text-xs text-muted-foreground">
         {#if apiKey.billingNote}{apiKey.billingNote}{' '}{/if}Stored encrypted on this computer. While saved, it is used instead of a CLI sign-in.
       </p>
-      {#if apiKey.saved}
+      {#if apiKey.saved && confirmingRemove}
+        <Confirm
+          message="Remove the saved key? Grove Bench can't show it again, so you'd have to paste it to add it back."
+          confirm="Remove"
+          onconfirm={remove}
+          oncancel={() => (confirmingRemove = false)}
+        />
+      {:else if apiKey.saved}
         <Button
           variant="quiet-destructive"
           size="inline"
           class="self-start text-xs"
           disabled={busy}
-          onclick={remove}
+          onclick={() => (confirmingRemove = true)}
         >
           Remove saved key
         </Button>

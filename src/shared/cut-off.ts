@@ -17,6 +17,9 @@ import { subagentParent, type AgentEvent, type CutOff, type CutOffReason } from 
  *  agent checks before it repeats or builds on it. */
 export const CONTINUE_PROMPT = 'Grove Bench closed before you finished your last turn, so your last step may not have completed. Check where you got to, then carry on.';
 
+/** What Try again sends after a turn that ended with an error. */
+export const TRY_AGAIN_PROMPT = 'Your last turn stopped on an error before you finished. Check where you got to, then carry on.';
+
 /**
  * The cut-off turn `events` (a thread's history) leaves unanswered, if any:
  * walking back from the end, a turn_cut_off before any prompt (not a steer)

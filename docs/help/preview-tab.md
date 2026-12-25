@@ -61,6 +61,6 @@ Ask for it in plain words, for example "start the dev server and check the signu
 - The agent's page closes when the thread goes to sleep, so it isn't left running. The agent opens it again next time it uses the browser. Your page and the project's sign-ins stay
 - The agent is told to look at pages in this browser, not in a hidden one of its own (a Playwright script, say). It can still run your project's own browser tests
 
-Turn the agent's browser off under **Settings → Agents (Grovekeepers) → Let the agent use the Preview browser**. The change applies to agents started after it.
+Turn the agent's browser off under **Settings → Agents → Let the agent use the Preview browser**. The change applies to agents started after it.
 
 Pages show on screen only while the Preview tab is open. When a Grove Bench menu or dialog opens over your page, a still picture of the page stands in until it closes.

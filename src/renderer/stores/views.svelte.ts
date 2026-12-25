@@ -41,6 +41,8 @@ export class ViewsStore<V extends BaseView> {
   activeId = $state('');
   /** Unsaved changes, by view id. */
   drafts = $state<Record<string, V>>({});
+  /** The view just deleted, offered back for a moment (ViewBar). */
+  removed = $state.raw<{ view: V; index: number; draft?: V; active: boolean; restoreMore?: () => void } | null>(null);
   /** The saved views have been read, or reading them failed. Until then
    *  nothing can be changed, so a choice made while they load can't be lost
    *  under them, or saved over them. */
@@ -167,15 +169,32 @@ export class ViewsStore<V extends BaseView> {
     if (!this.ready) return;
     if (this.views.length <= 1 || !this.views.some((v) => v.id === id)) return;
     const index = this.views.findIndex((v) => v.id === id);
+    const before = { view: this.views[index], index, draft: this.drafts[id], active: this.activeId === id };
     this.views = this.views.filter((v) => v.id !== id);
     this.discardDraft(id);
     if (this.activeId === id) this.activeId = this.views[Math.min(index, this.views.length - 1)].id;
     this.persist();
-    this.forget(id);
+    this.removed = { ...before, restoreMore: this.forget(id) };
   }
 
-  /** Anything else kept for a view, dropped when it is deleted. */
-  protected forget(_id: string): void {}
+  /** The view just deleted goes back where it was, unsaved changes and all. */
+  undoRemove(): void {
+    const gone = this.removed;
+    if (!gone || !this.ready) return;
+    this.removed = null;
+    if (this.views.some((v) => v.id === gone.view.id)) return;
+    this.views = [...this.views.slice(0, gone.index), gone.view, ...this.views.slice(gone.index)];
+    if (gone.draft) this.drafts = { ...this.drafts, [gone.view.id]: gone.draft };
+    if (gone.active) this.activeId = gone.view.id;
+    this.persist();
+    gone.restoreMore?.();
+  }
+
+  /** Anything else kept for a view, dropped when it is deleted. Returns how
+   *  to put it back. */
+  protected forget(_id: string): (() => void) | undefined {
+    return undefined;
+  }
 
   /** Put the starter views back as they came, first, keeping your own. */
   resetStarters(): void {
@@ -207,6 +226,7 @@ export class ViewsStore<V extends BaseView> {
     this.views = this.opts.starters();
     this.activeId = this.opts.defaultId;
     this.drafts = {};
+    this.removed = null;
     this.ready = false;
     this.readFailed = false;
   }

@@ -45,7 +45,7 @@
   }
 </script>
 
-<!-- Shown under an "Updates" heading in Settings → The grove (General). -->
+<!-- Shown under an "Updates" heading in Settings → General. -->
 <div data-setting="updates" class="flex flex-col gap-2">
   {#if updateState}
     <p class="text-xs text-muted-foreground leading-relaxed">

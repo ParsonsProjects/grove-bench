@@ -76,7 +76,7 @@
     }
   }
 
-  /** A Markdown file can be read as it renders, in the Focus panel. */
+  /** A Markdown file can be read as it renders, in the reading panel. */
   let isMarkdown = $derived(isMarkdownFile(filePath));
   /** It's no longer in the worktree. */
   let gone = $state(false);
@@ -151,7 +151,7 @@
               onclick={preview}
               disabled={gone}
               class="select-none"
-              title={gone ? `${filePath} is no longer in the worktree` : 'Read the file as it is now, rendered, in the Focus panel'}
+              title={gone ? `${filePath} is no longer in the worktree` : 'Read the file as it is now, rendered, in the reading panel'}
             >
               preview
             </Button>

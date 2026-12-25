@@ -15,6 +15,7 @@
   import { Label } from '$lib/components/ui/label/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { Textarea } from '$lib/components/ui/textarea/index.js';
+  import ProjectSettingsNotice from './ProjectSettingsNotice.svelte';
   import { schedulesStore } from '../stores/schedules.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
@@ -195,6 +196,7 @@
       <p>{agentName(editing.agentId)} has no skills in this project{managed ? ' that are turned on' : ''}. Add a <code>SKILL.md</code> to one of its skills folders, then open this again.</p>
     </Notice>
   {/if}
+  <ProjectSettingsNotice agentId={editing.agentId} agentName={agentName(editing.agentId)} {repoPath} scheduled />
 
   <div>
     <Label for="schedule-note" class="mb-1 block">Note <span class="text-muted-foreground font-normal">(optional, sent with the skill)</span></Label>

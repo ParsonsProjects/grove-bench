@@ -183,7 +183,7 @@ describe('openWorktreeFile', () => {
     expect(shell.openPath).not.toHaveBeenCalled();
   });
 
-  it('hands a Markdown file\'s text back to read in the Focus panel', async () => {
+  it('hands a Markdown file\'s text back to read in the reading panel', async () => {
     write(worktree, 'docs/plan.md', '# Plan\n\n1. Fix');
     expect(await openWorktreeFile(worktree, 'docs/plan.md')).toEqual({ kind: 'markdown', content: '# Plan\n\n1. Fix' });
     expect(shell.openPath).not.toHaveBeenCalled();
@@ -205,7 +205,7 @@ describe('openWorktreeFile', () => {
     expect(shell.showItemInFolder).not.toHaveBeenCalled();
   });
 
-  it('hands another text file\'s text back to read in the Focus panel, so a click never runs it', async () => {
+  it('hands another text file\'s text back to read in the reading panel, so a click never runs it', async () => {
     for (const rel of ['src/index.ts', 'run.bat', 'Makefile']) {
       write(worktree, rel, 'echo hi\n');
       expect(await openWorktreeFile(worktree, rel)).toEqual({ kind: 'text', content: 'echo hi\n' });

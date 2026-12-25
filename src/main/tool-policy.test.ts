@@ -43,6 +43,19 @@ describe('decideToolCall', () => {
     expect(decision).toEqual({ behavior: 'deny', reason: 'rule', message: 'Denied by settings rule: shell(rm *)' });
   });
 
+  it('runs a command allowed in the project, and only exactly that one', () => {
+    const allowed = (command: string, extra: Partial<PolicyContext> = {}) => decideToolCall(claude('Bash', { command }), ctx({ allowedCommands: ['npm test'], ...extra }));
+    expect(allowed('npm test')).toEqual({ behavior: 'allow' });
+    for (const command of ['npm test && rm -rf ~', 'npm test -- --watch', 'npm tes', 'NPM test', '']) {
+      expect(allowed(command), command).toEqual({ behavior: 'ask' });
+    }
+    // A deny rule, and the agent's own checks, still come first.
+    expect(allowed('npm test', { toolDenyRules: [{ pattern: 'shell(npm *)' }] })).toMatchObject({ behavior: 'deny' });
+    expect(allowed('npm test', { guard: () => ({ behavior: 'deny', reason: 'guard', message: 'no' }) })).toMatchObject({ behavior: 'deny' });
+    // Another tool that happens to name it is not a command.
+    expect(decideToolCall(claude('Read', { file_path: 'npm test' }), ctx({ allowedCommands: ['npm test'] }))).toEqual({ behavior: 'ask' });
+  });
+
   it('reads a command in every shell it may run in: a deny in one denies, an allow needs all', () => {
     const cmd = (command: string) => call('execute', { kind: 'shell', command }, { category: 'bash', shells: ['bash', 'powershell'] });
     // PowerShell's alias for Remove-Item.

@@ -16,7 +16,7 @@ For a long message, click the expand button beside the paperclip. The same messa
 
 After a turn, the empty prompt editor may show a grey guess at your next message, such as "Run the tests". Press **Tab** to put it in the box, then **Enter** to send it or edit it first. Start typing to ignore it.
 
-Claude Code makes its own suggestion from the thread's prompt cache, which costs little. Turn it off with **Suggest the next prompt** in **Settings → Background work (Tending)**.
+Claude Code makes its own suggestion from the thread's prompt cache, which costs little. Turn it off with **Suggest the next prompt** in **Settings → Background work**.
 
 Other agents don't make their own. Tick **Also suggest with other agents** there to ask them once per turn on their background model, which costs a model call each time. They are sent the thread's goal (or your first message, if it has no goal or switched agents), your last three messages and the end of the agent's latest reply: no tool output and no file contents.
 
@@ -84,7 +84,7 @@ A steered message waits 5 seconds before it goes, with a pulsing square and **Ta
 - Only text can be steered: a message with images or other files, and commands, wait in the queue.
 - Only Claude can be steered so far. For other agents, Enter and Alt+Enter both queue.
 
-To make Enter steer and Alt+Enter queue, change **While the agent works, Enter** in Settings > The grove.
+To make Enter steer and Alt+Enter queue, change **While the agent works, Enter** in Settings > General.
 
 ## Tips
 

@@ -1,7 +1,7 @@
 import type { LineRange } from '../lib/worktree-files.js';
 import { nextOpening } from './dock.svelte.js';
 
-/** State for the Focus panel (one instance, docked in a thread by SideDock). */
+/** State for the reading panel (one instance, docked in a thread by SideDock). */
 class MarkdownPreviewStore {
   open = $state(false);
   title = $state('');

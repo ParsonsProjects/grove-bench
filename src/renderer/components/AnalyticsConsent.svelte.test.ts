@@ -49,6 +49,6 @@ describe('AnalyticsConsent', () => {
     render(AnalyticsConsent, { visible: true });
     const banner = screen.getByRole('region', { name: 'Usage data' });
     expect(banner.className).not.toMatch(/\bfixed\b|\bz-/);
-    expect(banner).toHaveTextContent('Settings → Privacy (Hedges)');
+    expect(banner).toHaveTextContent('Settings → Privacy');
   });
 });

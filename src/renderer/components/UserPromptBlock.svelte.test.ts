@@ -20,7 +20,7 @@ describe('UserPromptBlock attachments', () => {
   // dialog on a slow runner, as with Help (TitleBar.svelte.test.ts).
   beforeAll(async () => { await import('./ImageLightbox.svelte'); }, 30_000);
 
-  it('shows attached text files as chips that open them in the Focus panel', async () => {
+  it('shows attached text files as chips that open them in the reading panel', async () => {
     render(UserPromptBlock, {
       sessionId: SID,
       text: 'fix it',

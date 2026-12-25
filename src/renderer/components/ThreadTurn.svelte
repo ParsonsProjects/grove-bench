@@ -23,7 +23,7 @@
   import { formatSentTime } from '$lib/message-dates.js';
   import { approvalRequest } from '$lib/tool-names.js';
   import { formatUsd } from '../../shared/limits.js';
-  import { toolViewOf, toolViewSummary } from '../../shared/tool-view.js';
+  import { toolViewOf } from '../../shared/tool-view.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import TurnStep from './TurnStep.svelte';
@@ -160,28 +160,27 @@
   });
   let elapsed = $derived(running && turn.prompt?.sentAt !== undefined ? formatTurnTime(now - turn.prompt.sentAt) : '');
 
-  /** What the turn waits on, worded as the sidebar words it
-   *  (sessionSubtitle), and what it would act on. */
-  let waitingFor = $derived.by((): { what: string; target?: string } | null => {
+  /** What the turn waits on, worded as the sidebar words it (sessionSubtitle). */
+  let waitingFor = $derived.by((): string | null => {
     if (status !== 'attention') return null;
     const msg = turn.msgs.findLast((m) => (m.kind === 'permission' || m.kind === 'question' || m.kind === 'elicitation' || m.kind === 'limit') && !m.resolved);
     switch (msg?.kind) {
       case 'permission': {
         const view = toolViewOf(msg);
         const what = approvalRequest(msg.toolName, view);
-        return { what: what.charAt(0).toUpperCase() + what.slice(1), target: toolViewSummary(view) || undefined };
+        return what.charAt(0).toUpperCase() + what.slice(1);
       }
-      case 'question': return { what: 'Waiting for your answer' };
-      case 'elicitation': return { what: 'Waiting for your input' };
-      case 'limit': return { what: 'Paused at a limit' };
-      default: return { what: 'Waiting for you' };
+      case 'question': return 'Waiting for your answer';
+      case 'elicitation': return 'Waiting for your input';
+      case 'limit': return 'Paused at a limit';
+      default: return 'Waiting for you';
     }
   });
 
   let label = $derived.by(() => {
     switch (status) {
       case 'working': return 'Working';
-      case 'attention': return 'Waiting for you';
+      case 'attention': return waitingFor ?? 'Waiting for you';
       case 'error': return took ? `Ended with an error after ${took}` : 'Ended with an error';
       case 'ended': return cutOff ? 'Cut off' : 'Worked';
       default: return took ? `Worked ${took}` : 'Worked';
@@ -396,14 +395,10 @@
 {/snippet}
 
 <!-- What the agent is doing now: under the summary line with the steps
-     folded, after them with the steps open. -->
+     folded, after them with the steps open. Nothing while it waits on you:
+     the summary line says what for, and the prompt is right there. -->
 {#snippet nowLine()}
-  {#if waitingFor}
-    <div class="flex items-center gap-2 pl-[30px] pr-3 py-1 text-xs min-w-0">
-      <Pulse tone="attention" size="sm" />
-      <span class="truncate"><span class="text-status-attention">{waitingFor.what}</span>{#if waitingFor.target}: {waitingFor.target}{/if}</span>
-    </div>
-  {:else if activity}
+  {#if !waitingFor && activity}
     <div class="pl-[30px] pr-3">{@render activity()}</div>
   {/if}
 {/snippet}
