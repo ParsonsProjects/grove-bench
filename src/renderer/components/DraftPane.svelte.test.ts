@@ -5,6 +5,7 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 import DraftPane from './DraftPane.svelte';
 import { draftStore } from '../stores/draft.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
+import { followUpsStore } from '../stores/followUps.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import type { AgentPrerequisiteStatus, AgentSummary, PrerequisiteStatus } from '../../shared/types.js';
 
@@ -745,5 +746,37 @@ describe('DraftPane layout', () => {
     render(DraftPane);
     const pane = screen.getByRole('group', { name: 'Thread options' }).closest('.overflow-y-auto');
     expect(pane).toHaveClass('@container/draft', '[scrollbar-gutter:stable]');
+  });
+});
+
+describe('DraftPane follow-ups', () => {
+  const add = (id: string, more = {}) => ({ id, repoPath: '/repo/one', title: `Do ${id}`, details: `Why ${id}`, createdAt: 1, ...more });
+  const listed = () => screen.queryByRole('region', { name: 'Left for later' });
+  afterEach(() => { followUpsStore.list = []; followUpsStore.toggleDrawer(false); });
+
+  it("offers the project's, most urgent first, and writes the one picked as the first message", async () => {
+    followUpsStore.list = [
+      add('low', { priority: 'low' }), add('a'), add('b'), add('high', { priority: 'high' }),
+      add('done', { doneAt: 2 }), add('begun', { startedSessionIds: ['s'] }), add('other', { repoPath: '/repo/two' }),
+    ] as never;
+    render(DraftPane);
+    const buttons = () => within(listed()!).getAllByRole('button').map((b) => b.textContent?.trim());
+    expect(buttons()).toEqual(['All 4', 'Do high', 'Do a', 'Do b']);
+    await fireEvent.click(within(listed()!).getByRole('button', { name: 'All 4' }));
+    expect(followUpsStore.drawerOpen).toBe(true);
+
+    await fireEvent.click(within(listed()!).getByRole('button', { name: 'Do high' }));
+    expect(draftStore.draft).toMatchObject({ followUpId: 'high' });
+    expect(screen.getByLabelText<HTMLTextAreaElement>('First message').value).toContain('Why high');
+    expect(listed()).toBeNull();
+    expect(createSessionMock()).not.toHaveBeenCalled();
+  });
+
+  it('goes once you write something of your own', async () => {
+    followUpsStore.list = [add('a')] as never;
+    render(DraftPane);
+    expect(listed()).not.toBeNull();
+    draftStore.setText('Mine');
+    await waitFor(() => expect(listed()).toBeNull());
   });
 });

@@ -8,6 +8,8 @@ import PromptEditor from './PromptEditor.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
+import { memoryStore } from '../stores/memory.svelte.js';
+import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { AGENT_SPRITES } from '../lib/agent-sprite.js';
@@ -54,7 +56,7 @@ afterEach(() => {
 });
 
 async function typeQuery(text: string) {
-  const input = screen.getByPlaceholderText('Search threads and messages...');
+  const input = screen.getByPlaceholderText('Search threads, messages and pages...');
   await fireEvent.input(input, { target: { value: text } });
   // Debounce (150ms) then the resolved promise
   await new Promise((r) => setTimeout(r, 300));
@@ -232,7 +234,7 @@ describe('SessionFinder', () => {
 
     // With the stale hit counted, the arrow keys could reach it though it
     // isn't shown, and Enter would jump into that conversation's messages.
-    const input = screen.getByPlaceholderText('Search threads and messages...');
+    const input = screen.getByPlaceholderText('Search threads, messages and pages...');
     for (let i = 0; i < 3; i++) await fireEvent.keyDown(input, { key: 'ArrowDown' });
     await fireEvent.keyDown(input, { key: 'Enter' });
     expect(messageStore.pendingJumpBySession['s2']).toBeUndefined();
@@ -245,7 +247,7 @@ describe('SessionFinder', () => {
     const onclose = vi.fn();
     cleanup();
     render(SessionFinder, { onclose });
-    const input = screen.getByPlaceholderText('Search threads and messages...');
+    const input = screen.getByPlaceholderText('Search threads, messages and pages...');
     await fireEvent.input(input, { target: { value: 'zzqq edge' } }); // no conversation matches
     await fireEvent.keyDown(input, { key: 'ArrowDown' });
     await new Promise((r) => setTimeout(r, 200));
@@ -383,5 +385,42 @@ describe('SessionFinder and the keyboard', () => {
     expect(store.activeSessionId).toBe('s1');
     await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus());
     expect(store.messageBoxFocus).toBeNull();
+  });
+
+  it('goes to a project\'s page or a part of Settings by name', async () => {
+    store.repos = ['/repo-a', '/repo-b'];
+    const onclose = vi.fn();
+    try {
+      render(SessionFinder, { onclose });
+      await typeQuery('mem repo-b');
+      expect([...document.querySelectorAll('[data-finder-page]')].map((p) => p.textContent?.trim().replace(/\s+/g, ' '))).toEqual(['Memory repo-b']);
+      await fireEvent.keyDown(screen.getByPlaceholderText('Search threads, messages and pages...'), { key: 'Enter' });
+      expect(onclose).toHaveBeenCalledWith();
+      expect(memoryStore.panelOpen).toBe(true);
+      expect(pickedProjectStore.path).toBe('/repo-b');
+
+      await typeQuery('limits');
+      await fireEvent.mouseDown(document.querySelector('[data-finder-page]')!);
+      expect(settingsStore).toMatchObject({ panelOpen: true, requestedSection: 'limits' });
+    } finally {
+      memoryStore.panelOpen = false;
+      settingsStore.panelOpen = false;
+      settingsStore.requestedSection = null;
+      pickedProjectStore.pick(null);
+      store.repos = [];
+    }
+  });
+
+  it('counts the pages when the arrows move on to the threads', async () => {
+    store.repos = ['/repo-a'];
+    store.sessions = [{ id: 'm', branch: 'mem', repoPath: '/repo-a', status: 'running', displayName: 'Memory leak' }] as any;
+    const onclose = vi.fn();
+    render(SessionFinder, { onclose });
+    await typeQuery('memory');
+    const input = screen.getByPlaceholderText('Search threads, messages and pages...');
+    await fireEvent.keyDown(input, { key: 'ArrowDown' });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onclose).toHaveBeenCalledWith('m');
+    store.repos = [];
   });
 });

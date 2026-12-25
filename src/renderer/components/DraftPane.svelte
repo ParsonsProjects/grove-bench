@@ -10,6 +10,8 @@
   import { onMount, tick, untrack } from 'svelte';
   import { store } from '../stores/sessions.svelte.js';
   import { draftStore } from '../stores/draft.svelte.js';
+  import { followUpsStore } from '../stores/followUps.svelte.js';
+  import { byFollowUpPriority, isFollowUpOpen } from '../../shared/follow-ups.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { prerequisitesStore } from '../stores/prerequisites.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
@@ -31,6 +33,7 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { PanelHeader } from '$lib/components/ui/panel-header/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
+  import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import * as Command from '$lib/components/ui/command/index.js';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { errorMessage } from '../../shared/error-message.js';
@@ -38,6 +41,11 @@
   let textEl = $state<HTMLTextAreaElement | null>(null);
 
   const draft = $derived(draftStore.draft);
+
+  /** The project's follow-ups no thread has started on, most urgent first. */
+  const SHOWN_FOLLOW_UPS = 3;
+  const leftForLater = $derived(byFollowUpPriority(followUpsStore.list.filter((f) =>
+    f.repoPath === draft?.repoPath && isFollowUpOpen(f) && !f.startedSessionIds?.length)));
   const agentId = $derived(draft?.agentId ?? '');
   const agentName = $derived(agentsStore.get(agentId)?.displayName ?? agentId);
   const agentStatus = $derived(agentId ? store.prerequisites?.agents[agentId] : undefined);
@@ -624,6 +632,26 @@
           </div>
         </div>
       </div>
+      <!-- Follow-ups in this project, while the message is empty: one becomes
+           the first message, to look over and send. -->
+      {#if leftForLater.length > 0 && !draftStore.hasMessage && credentials === 'ready'}
+        <section class="flex flex-col draft-wide:pr-[14rem]" aria-label="Left for later" data-left-for-later>
+          <div class="flex items-center gap-2 pb-1">
+            <SectionLabel>Left for later</SectionLabel>
+            {#if leftForLater.length > SHOWN_FOLLOW_UPS}
+              <Button variant="link" size="inline" class="ml-auto text-caption" onclick={() => followUpsStore.toggleDrawer(true)}>All {leftForLater.length}</Button>
+            {/if}
+          </div>
+          {#each leftForLater.slice(0, SHOWN_FOLLOW_UPS) as f (f.id)}
+            <button
+              type="button"
+              class="w-full truncate border border-b-0 border-border bg-card px-3 py-1.5 text-left text-xs text-foreground/80 transition-colors last:border-b hover:bg-accent hover:text-foreground"
+              onclick={() => { draftStore.openFollowUp(f); void focusEnd(); }}
+              title={f.title}
+            >{f.title}</button>
+          {/each}
+        </section>
+      {/if}
       <!-- Under the box: kept to its width when the options are beside it. -->
       {#if (nudged && startBlocker) || draftStore.error}
         <div bind:this={feedbackEl} class="-mt-2 flex flex-col gap-2 draft-wide:pr-[14rem]">
