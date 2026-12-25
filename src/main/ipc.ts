@@ -2644,8 +2644,10 @@ export function registerHandlers() {
     return memory.readMemoryFile(repoPath, relativePath);
   });
 
-  ipcMain.handle(IPC.MEMORY_WRITE, (_event, repoPath: string, relativePath: string, content: string) => {
+  ipcMain.handle(IPC.MEMORY_WRITE, (_event, repoPath: string, relativePath: string, content: string, before?: string | null) => {
+    if (before !== undefined) return memory.writeMemoryFileIfUnchanged(repoPath, relativePath, content, before);
     memory.writeMemoryFile(repoPath, relativePath, content);
+    return true;
   });
 
   ipcMain.handle(IPC.MEMORY_DELETE, (_event, repoPath: string, relativePath: string) => {

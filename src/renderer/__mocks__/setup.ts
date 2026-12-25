@@ -250,8 +250,8 @@ const mockGroveBench = {
   onFollowUpsChanged: vi.fn((_callback: (change: import('../../shared/follow-ups.js').FollowUpsChange) => void) => () => {}),
   findEventIndexByUuid: vi.fn(() => Promise.resolve(null as number | null)),
   memoryList: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').MemoryEntry[])),
-  memoryRead: vi.fn(() => Promise.resolve(null as string | null)),
-  memoryWrite: vi.fn(() => Promise.resolve()),
+  memoryRead: vi.fn((_repoPath: string, _relativePath: string) => Promise.resolve(null as string | null)),
+  memoryWrite: vi.fn(() => Promise.resolve(true)),
   memoryDelete: vi.fn(() => Promise.resolve(true)),
   memoryCompactPreview: vi.fn(() => Promise.resolve({
     agentId: 'claude-code', agentName: 'Claude Agent', model: 'claude-haiku-4-5', fileCount: 0, totalBytes: 0,

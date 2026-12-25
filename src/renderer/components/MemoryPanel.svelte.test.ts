@@ -174,4 +174,109 @@ describe('MemoryPanel', () => {
 
     await waitFor(() => expect(mockGroveBench.memoryList).toHaveBeenLastCalledWith('/repo-b'));
   });
+
+  describe('editing', () => {
+    const FILES = ['notes', 'other'].map((n) => ({ relativePath: `repo/${n}.md`, title: n, updatedAt: '', folder: 'repo' }));
+
+    async function startEdit(text?: string) {
+      mockGroveBench.memoryList.mockResolvedValue(FILES);
+      mockGroveBench.memoryRead.mockImplementation((_repo: string, path: string) => Promise.resolve(`text of ${path}`));
+      const onclose = vi.fn();
+      render(MemoryPanel, { open: true, onclose });
+      await fireEvent.click(await screen.findByRole('button', { name: 'notes' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+      if (text !== undefined) await fireEvent.input(box(), { target: { value: text } });
+      return onclose;
+    }
+    const box = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Edit repo/notes.md' });
+    const button = (name: string) => screen.getByRole('button', { name });
+
+    afterEach(() => {
+      mockGroveBench.memoryWrite.mockReset().mockResolvedValue(true);
+      memoryStore.selectedFile = null;
+      memoryStore.error = null;
+    });
+
+    it('saves against the text the edit started from', async () => {
+      await startEdit('mine');
+      await fireEvent.click(button('Save'));
+      await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+      expect(mockGroveBench.memoryWrite).toHaveBeenCalledWith('/repo-a', 'repo/notes.md', 'mine', 'text of repo/notes.md');
+      expect(screen.getByText('mine')).toBeInTheDocument();
+    });
+
+    it('keeps the edit when the save fails', async () => {
+      mockGroveBench.memoryWrite.mockRejectedValue(new Error("Error invoking remote method 'memory:write': Error: EBUSY: file is locked"));
+      await startEdit('mine');
+      await fireEvent.click(button('Save'));
+      expect(await screen.findByText("Couldn't save repo/notes.md: EBUSY: file is locked")).toBeInTheDocument();
+      expect(box().value).toBe('mine');
+    });
+
+    it('asks before saving over a file that changed meanwhile', async () => {
+      mockGroveBench.memoryWrite.mockResolvedValueOnce(false);
+      await startEdit('mine');
+      await fireEvent.click(button('Save'));
+      expect(await screen.findByRole('alert')).toHaveTextContent('repo/notes.md was changed or removed while you were editing it.');
+      expect(box().value).toBe('mine');
+      await fireEvent.click(button('Save over it'));
+      await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+      expect(mockGroveBench.memoryWrite).toHaveBeenLastCalledWith('/repo-a', 'repo/notes.md', 'mine', undefined);
+    });
+
+    it('asks before another file replaces unsaved changes', async () => {
+      await startEdit('mine');
+      await fireEvent.click(button('other'));
+      expect(screen.getByRole('alert')).toHaveTextContent('Discard your changes to repo/notes.md?');
+      expect(box().value).toBe('mine');
+      await fireEvent.click(button('Discard'));
+      expect(await screen.findByText('text of repo/other.md')).toBeInTheDocument();
+    });
+
+    it('asks before Escape closes the panel, and a second Escape goes back to the edit', async () => {
+      const onclose = await startEdit('mine');
+      await fireEvent.keyDown(box(), { key: 'Escape' });
+      expect(await screen.findByRole('alert')).toHaveTextContent('Discard your changes');
+      await fireEvent.keyDown(box(), { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      expect(onclose).not.toHaveBeenCalled();
+      expect(box().value).toBe('mine');
+
+      await fireEvent.keyDown(box(), { key: 'Escape' });
+      await fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+      expect(onclose).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks nothing when nothing changed', async () => {
+      const onclose = await startEdit();
+      await fireEvent.keyDown(box(), { key: 'Escape' });
+      await waitFor(() => expect(onclose).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('keeps the edit when a compaction finishes or the open conversation changes project', async () => {
+      await startEdit('mine');
+      memoryStore.selectedFile = null; // as a finished compaction leaves it
+      store.activeSessionId = 'b1';
+      await new Promise((r) => setTimeout(r, 0));
+      expect(box().value).toBe('mine');
+      expect(memoryStore.activeRepo).toBe('/repo-a');
+    });
+
+    it("doesn't create a file over one with the same name", async () => {
+      mockGroveBench.memoryWrite.mockResolvedValueOnce(false);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await fireEvent.click(await screen.findByRole('button', { name: 'New memory file' }));
+      const name = await screen.findByRole('textbox', { name: 'File name' });
+      await fireEvent.input(name, { target: { value: 'overview' } });
+      await fireEvent.keyDown(name, { key: 'Enter' });
+      expect(await screen.findByRole('alert')).toHaveTextContent('repo/overview.md already exists. Choose another name.');
+      expect(mockGroveBench.memoryWrite).toHaveBeenCalledWith('/repo-a', 'repo/overview.md', expect.any(String), null);
+
+      await fireEvent.input(name, { target: { value: 'overview-2' } });
+      await fireEvent.keyDown(name, { key: 'Enter' });
+      await waitFor(() => expect(screen.queryByRole('textbox', { name: 'File name' })).toBeNull());
+      expect(memoryStore.selectedFile?.path).toBe('repo/overview-2.md');
+    });
+  });
 });
