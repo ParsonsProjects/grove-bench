@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/svelte';
 
 import SessionFinder from './SessionFinder.svelte';
 import { store } from '../stores/sessions.svelte.js';
+import PromptEditor from './PromptEditor.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
@@ -354,5 +355,33 @@ describe('SessionFinder: words and fields', () => {
     await typeQuery('parser bug');
     expect(snippetMark('parser')).toBeInTheDocument();
     expect(snippetMark('bug')).toBeInTheDocument();
+  });
+});
+
+describe('SessionFinder and the keyboard', () => {
+  it('gives it back to what had it when closed without picking', async () => {
+    const before = document.createElement('button');
+    document.body.append(before);
+    try {
+      before.focus();
+      const { unmount } = render(SessionFinder, { onclose: () => unmount() });
+      const box = screen.getByPlaceholderText(/Search threads/);
+      expect(box).toHaveFocus();
+      // Tab stays: behind the finder is the app.
+      expect(await fireEvent.keyDown(box, { key: 'Tab' })).toBe(false);
+      await fireEvent.keyDown(box, { key: 'Escape' });
+      await waitFor(() => expect(before).toHaveFocus());
+    } finally {
+      before.remove();
+    }
+  });
+
+  it('gives it to the message box of the thread you pick', async () => {
+    render(PromptEditor, { sessionId: 's1' });
+    const { unmount } = render(SessionFinder, { onclose: () => unmount() });
+    await fireEvent.keyDown(screen.getByPlaceholderText(/Search threads/), { key: 'Enter' });
+    expect(store.activeSessionId).toBe('s1');
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus());
+    expect(store.messageBoxFocus).toBeNull();
   });
 });
