@@ -28,7 +28,7 @@
   const TONE: Record<FollowUpPriority, string> = {
     high: 'text-amber-500 border-amber-500/50',
     normal: 'text-muted-foreground border-border',
-    low: 'text-muted-foreground/80 border-border border-dashed',
+    low: 'text-muted-foreground border-border border-dashed',
   };
 </script>
 

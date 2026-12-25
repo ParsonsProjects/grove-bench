@@ -150,11 +150,11 @@ describe('monitorThread: shells and monitors', () => {
 });
 
 describe('isActive and searchText', () => {
-  it('counts a thread as active whenever the title bar counts it: starting up and installing too', () => {
-    for (const state of ['starting', 'installing', 'working', 'permission'] as const) {
+  it('counts a thread as active whenever the title bar counts it: starting up, installing and failed too', () => {
+    for (const state of ['starting', 'installing', 'working', 'permission', 'error'] as const) {
       expect(isActive(monitorThread(source({ isRunning: false, state })))).toBe(true);
     }
-    for (const state of ['ready', 'sleeping', 'unread', 'error'] as const) {
+    for (const state of ['ready', 'sleeping', 'unread'] as const) {
       expect(isActive(monitorThread(source({ isRunning: false, state })))).toBe(false);
     }
   });

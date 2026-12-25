@@ -173,7 +173,7 @@
 
     /* Ember's dark-theme red is only 3.2:1 on the panels, too faint for
        error text */
-    --destructive: #c72e0f;              /* PALETTE.emberDeep */
+    --destructive: #c42d0f;              /* PALETTE.emberDeep */
     --destructive-foreground: #ffffff;
 
     --border: #e5e3de;                   /* PAPER.border */
@@ -183,9 +183,9 @@
 
     --chart-1: #257635;                  /* forest */
     --chart-2: #1469bc;                  /* sky, deep */
-    --chart-3: #b45309;                  /* sun, deep */
+    --chart-3: #a24908;                  /* sun, deep */
     --chart-4: oklch(55.8% 0.288 302.321);  /* purple-600 */
-    --chart-5: #c72e0f;                  /* ember, deep */
+    --chart-5: #c42d0f;                  /* ember, deep */
 
     --sidebar: #f9f8f4;                  /* PAPER.card */
     --sidebar-foreground: #68625b;       /* PAPER.mutedForeground */
@@ -197,9 +197,9 @@
     --sidebar-ring: #68625b;
 
     --status-working: #1469bc;           /* sky, deep */
-    --status-attention: #b45309;         /* sun, deep */
+    --status-attention: #a24908;         /* sun, deep */
     --status-unread: #257635;            /* forest */
-    --status-error: #c72e0f;             /* ember, deep */
+    --status-error: #c42d0f;             /* ember, deep */
 
     --body-foreground: #393530;
 

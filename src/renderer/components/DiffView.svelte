@@ -264,7 +264,7 @@
     <button
       onclick={(e) => onAddComment?.({ side, lineNum, text, shiftKey: e.shiftKey })}
       data-side={side}
-      class="diff-add-comment absolute left-0 top-0 h-full w-4 flex items-center justify-center bg-primary text-primary-foreground text-caption leading-none opacity-0 group-hover/line:opacity-100 focus:opacity-100"
+      class="diff-add-comment absolute left-0 top-0 h-full w-6 flex items-center justify-center bg-primary text-primary-foreground text-caption leading-none opacity-0 group-hover/line:opacity-100 focus:opacity-100"
       title="Add a review comment on this line (shift-click to extend the open comment's range)"
       aria-label="Add comment on line {lineNum}"
     >+</button>

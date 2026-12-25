@@ -319,7 +319,7 @@ describe('PromptEditor: @ file picker', () => {
 });
 
 describe('PromptEditor: suggested next prompt', () => {
-  const DEFAULT_PLACEHOLDER = 'Message (Enter to send, @ for files, / for commands, ! for shell)';
+  const DEFAULT_PLACEHOLDER = 'Message (@ files, / commands, ! shell)';
 
   beforeEach(() => {
     messageStore.destroyAllSessions();

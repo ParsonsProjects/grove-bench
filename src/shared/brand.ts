@@ -27,11 +27,11 @@ export const PALETTE = {
   sky: '#52adef', // dark theme
   skyDeep: '#1469bc', // light theme
   sun: '#f59e0b', // dark theme
-  sunDeep: '#b45309', // light theme
+  sunDeep: '#a24908', // light theme
 
   // Errors. Dark is VS Code's error red; light is deep enough for text.
   ember: '#f14c4c',
-  emberDeep: '#c72e0f',
+  emberDeep: '#c42d0f',
   // Text on an ember fill in the dark theme: white on ember is only 3.6:1.
   cinder: '#250e0d',
 } as const;

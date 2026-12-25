@@ -1,12 +1,12 @@
 # Thread States & Colors
 
-Each thread displays a colored dot in the sidebar indicating its current state. The colors match the filter chips at the top of the sidebar, so a color always means the same thing:
+Each thread displays a colored dot in the sidebar indicating its current state. The colors match the filter chips at the top of the sidebar, except that red threads count under **Needs you**:
 
 - **Amber**: needs you
 - **Blue**: working (starting up counts, and so does a background agent still running after the turn)
 - **Green**: finished a turn you haven't looked at yet, or marked unread
-- **Red**: something went wrong
-- **Gray**: quiet, nothing to do. The **Idle** chip lists the open ones, ready or sleeping. Closed and red threads come under no chip
+- **Red**: something went wrong. Counted under **Needs you**
+- **Gray**: quiet, nothing to do. The **Idle** chip lists the open ones, ready or sleeping. Closed threads come under no chip
 
 With **Show grove characters** on, a small pixel agent shows the state instead, wearing the same color. Its pose tells the gray states apart: sitting when ready, asleep when sleeping or closed. The plain dot does the same with a hollow square for sleeping and closed. Hover either one to see the state's name.
 

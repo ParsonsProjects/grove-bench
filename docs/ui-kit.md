@@ -178,5 +178,4 @@ Every screen is on the kit: the sidebar, title bar, thread finder, Thread tab, c
 Still open, for a later pass:
 
 - **A shared Popover component.** Popovers share one look through `menuPanel`, but each still handles opening, closing and positioning itself.
-- **Viewed files** in the Changes tab are dimmed with `opacity-60`, which takes their folder path below 4.5:1.
 - **A compact Notice** for one-line strips (the git notice along the top of a panel uses `Notice` with layout classes).

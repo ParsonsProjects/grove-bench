@@ -118,14 +118,14 @@
         {#if error}
           <span class="py-0.5 text-destructive truncate max-w-[40%]" title={error} role="status">{error}</span>
         {/if}
-        <!-- Padded to the text's first line, which is taller than the buttons. -->
-        <div class="flex items-center gap-0.5 py-0.5 shrink-0">
-          <Button variant="quiet" size="icon-2xs" onclick={startEdit} title="Edit the goal" aria-label="Edit the goal">
+        <!-- 24px buttons: as tall as the text's first line with its padding. -->
+        <div class="flex items-center gap-0.5 shrink-0">
+          <Button variant="quiet" size="icon-xs" onclick={startEdit} title="Edit the goal" aria-label="Edit the goal">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </Button>
           <Button
             variant="quiet"
-            size="icon-2xs"
+            size="icon-xs"
             onclick={() => goalStore.refresh(sessionId)}
             disabled={generating}
             title="Write a new goal from the thread so far (one background model call)"
@@ -137,7 +137,7 @@
           </Button>
           <Button
             variant="quiet"
-            size="icon-2xs"
+            size="icon-xs"
             onclick={() => goalStore.setHidden(sessionId, true)}
             title="Hide the goal for this thread"
             aria-label="Hide the goal"

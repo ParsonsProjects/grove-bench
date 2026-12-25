@@ -86,10 +86,10 @@ Click the panel button next to the search box to fold the sidebar down to a thin
 
 Above the list, chips let you narrow the view to what matters right now, without changing the view. Each shows how many of the view's threads it has. The first four are states, and a thread is in at most one of them:
 
-- **Needs you**: the agent is waiting on a permission or a question
+- **Needs you**: the agent is waiting on a permission or a question, or the thread's last turn ended with an error
 - **Working**: a turn is in progress, a background agent (a subagent or workflow) is still running after one, or the thread is starting up
 - **Unread**: the agent finished a turn (or a PR alert arrived) while you were in another thread, or you marked it unread
-- **Idle**: open and quiet, ready or asleep. Closed and red threads come under none of the four
+- **Idle**: open and quiet, ready or asleep. Closed threads come under none of the four
 
 The last, **To do**, lists the threads you flagged to come back to (see below), whatever their state. So a thread can count under **Working** and **To do** at once. While it's on, the list shows every flagged thread, closed ones too, whatever the view's filters, under the view's headings and in its order. So no flagged thread is out of sight.
 

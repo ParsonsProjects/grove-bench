@@ -114,6 +114,18 @@ describe('light theme', () => {
     }
     // Muted text also sits on the muted background
     expect(contrast(vars.get('--muted-foreground')!, vars.get('--muted')!)).toBeGreaterThanOrEqual(4.5);
+    // The line under a thread's name wears its status, on the selected row too
+    for (const name of ['--status-working', '--status-attention', '--status-unread', '--status-error']) {
+      expect({ name, ok: contrast(vars.get(name)!, vars.get('--sidebar-accent')!) >= 4.5 }).toEqual({ name, ok: true });
+    }
+    // The amber lozenge's text is on its own tint, darker on hover
+    const amber = vars.get('--status-attention')!;
+    const lozenge = readFileSync(path.join(RENDERER, 'lib/lozenge.ts'), 'utf8');
+    const tints = [...lozenge.matchAll(/bg-status-attention\/(\d+)/g)].map((m) => Number(m[1]));
+    expect(tints).toHaveLength(2);
+    for (const tint of tints) {
+      expect({ tint, ok: contrast(amber, over(panel, amber, tint / 100)) >= 4.5 }).toEqual({ tint, ok: true });
+    }
   });
 
   it("keeps each Notice tone's title at 4.5:1 on its own tinted background", () => {

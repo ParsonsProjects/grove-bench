@@ -74,8 +74,8 @@ The palette comes from the logo and the grove scene: leaves, bark, sky, sun. Nam
 | bark | `#8a6a4a` | Trunk |
 | root | `#6a5040` | Roots |
 | sky / skyDeep | `#52adef` / `#1469bc` | Unread status, links (dark / light theme) |
-| sun / sunDeep | `#f59e0b` / `#b45309` | Needs you, warnings (dark / light theme) |
-| ember / emberDeep | `#f14c4c` / `#c72e0f` | Errors, destructive actions (dark / light theme) |
+| sun / sunDeep | `#f59e0b` / `#a24908` | Needs you, warnings (dark / light theme) |
+| ember / emberDeep | `#f14c4c` / `#c42d0f` | Errors, destructive actions (dark / light theme) |
 | cinder | `#250e0d` | Text on an ember fill in the dark theme |
 
 ### Neutrals

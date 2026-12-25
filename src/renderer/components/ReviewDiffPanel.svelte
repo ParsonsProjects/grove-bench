@@ -695,44 +695,52 @@
     return parts.slice(0, -1).join('/') + '/';
   }
 
-  function statusBadge(status: string): { label: string; color: string } {
+  /** `name` is the status in words, for a screen reader. */
+  function statusBadge(status: string): { label: string; name: string; color: string } {
     switch (status) {
-      case 'modified': return { label: 'M', color: 'text-yellow-400' };
-      case 'added': return { label: 'A', color: 'text-green-400' };
-      case 'deleted': return { label: 'D', color: 'text-red-400' };
-      case 'renamed': return { label: 'R', color: 'text-blue-400' };
-      case 'copied': return { label: 'C', color: 'text-blue-400' };
+      case 'modified': return { label: 'M', name: 'Modified', color: 'text-yellow-400' };
+      case 'added': return { label: 'A', name: 'Added', color: 'text-green-400' };
+      case 'deleted': return { label: 'D', name: 'Deleted', color: 'text-red-400' };
+      case 'renamed': return { label: 'R', name: 'Renamed', color: 'text-blue-400' };
+      case 'copied': return { label: 'C', name: 'Copied', color: 'text-blue-400' };
       // git's letter for unmerged; amber, as for anything waiting on you.
-      case 'conflicted': return { label: 'U', color: 'text-amber-500' };
-      case 'untracked': return { label: '?', color: 'text-muted-foreground' };
-      default: return { label: '?', color: 'text-muted-foreground' };
+      case 'conflicted': return { label: 'U', name: 'In conflict', color: 'text-amber-500' };
+      case 'untracked': return { label: '?', name: 'Untracked', color: 'text-muted-foreground' };
+      default: return { label: '?', name: 'Changed', color: 'text-muted-foreground' };
     }
   }
 
 
+  /** Up and Down select a file and move focus to its row, so a screen reader
+   *  reads it. The filter box's own list of matches keeps its arrow keys. */
   function handleFileListKeydown(e: KeyboardEvent) {
-    if (visibleEntries.length === 0) return;
+    if (visibleEntries.length === 0 || e.defaultPrevented) return;
     const currentIdx = visibleEntries.findIndex(entry => fileKey(entry) === selectedFileKey);
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       const next = Math.min(currentIdx + 1, visibleEntries.length - 1);
       selectFile(visibleEntries[next]);
+      sidebarItem(fileKey(visibleEntries[next]))?.focus({ preventScroll: true });
       scrollSidebarItemIntoView(fileKey(visibleEntries[next]));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       const next = Math.max(currentIdx - 1, 0);
       selectFile(visibleEntries[next]);
+      sidebarItem(fileKey(visibleEntries[next]))?.focus({ preventScroll: true });
       scrollSidebarItemIntoView(fileKey(visibleEntries[next]));
     }
   }
 
+  /** A file's row in this panel's list: a hidden panel (another conversation,
+   *  or Changes beside Checkpoints) can show the same file. */
+  function sidebarItem(key: string): HTMLElement | null {
+    return fileListEl?.querySelector<HTMLElement>(`[data-file-key="${CSS.escape(key)}"]`) ?? null;
+  }
+
   function scrollSidebarItemIntoView(key: string) {
     requestAnimationFrame(() => {
-      // This panel's list: a hidden panel (another conversation, or Changes
-      // beside Checkpoints) can show the same file.
-      const el = fileListEl?.querySelector(`[data-file-key="${CSS.escape(key)}"]`);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      sidebarItem(key)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
   }
 </script>
@@ -758,11 +766,13 @@
     data-file-key={key}
     data-viewed={viewed ? 'true' : undefined}
     data-changed-since-viewed={changed ? 'true' : undefined}
-    class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left border-l-2 transition-colors
+    aria-current={isSelected ? 'true' : undefined}
+    class="relative w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left border-l-2 transition-colors
       {isSelected ? 'bg-sidebar-accent text-sidebar-accent-foreground border-primary' : 'border-transparent hover:bg-sidebar-accent/50'}
-      {viewed && !isSelected ? 'opacity-60' : ''}"
+      {viewed && !isSelected ? 'text-muted-foreground' : ''}"
   >
-    <span class="font-bold {badge.color} shrink-0 w-3 text-center">{badge.label}</span>
+    <span class="font-bold {badge.color} shrink-0 w-3 text-center" aria-hidden="true">{badge.label}</span>
+    <span class="sr-only">{badge.name}{entry.staged ? ', staged' : ''}</span>
     <div class="min-w-0 flex-1">
       <div class="truncate">{fileName(entry.filePath)}</div>
       {#if dirPath(entry.filePath)}
@@ -776,7 +786,7 @@
     {/if}
     {@render diffStat(entry)}
     {#if entry.staged}
-      <span class="text-micro text-green-400 shrink-0">S</span>
+      <span class="text-micro text-green-400 shrink-0" aria-hidden="true">S</span>
     {/if}
     {#if changed}
       <span class="shrink-0 w-1.5 h-1.5 bg-amber-500" title="Changed since you viewed it"></span>
@@ -860,12 +870,15 @@
 
 <div class="flex-1 flex overflow-hidden">
   <!-- Left: File sidebar -->
+  <!-- Rows are buttons, each read out as it gets focus. The arrow keys work
+       from anywhere in the list, and after a click on its empty space. -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={fileListEl}
     class="{collapsed ? 'w-9' : 'w-56'} flex flex-col border-r border-border bg-sidebar shrink-0 overflow-hidden focus:outline-none focus-visible:ring-1 focus-visible:ring-primary focus-visible:ring-inset"
-    role="listbox"
+    role="group"
     aria-label="Changed files"
-    tabindex="0"
+    tabindex="-1"
     onkeydown={handleFileListKeydown}
   >
     {#if collapsed}
@@ -884,6 +897,8 @@
             onclick={() => selectFile(entry)}
             data-file-key={key}
             data-viewed={viewed ? 'true' : undefined}
+            aria-current={isSelected ? 'true' : undefined}
+            aria-label="{badge.name}{entry.staged ? ', staged' : ''}, {entry.filePath}{viewed ? ', viewed' : ''}"
             title="{entry.filePath}{entry.staged ? ' (staged)' : entry.status === 'conflicted' ? ' (conflict)' : ''}"
             class="w-full h-6 flex items-center justify-center text-xs font-bold border-l-2 transition-colors
               {isSelected ? 'bg-sidebar-accent border-primary' : 'border-transparent hover:bg-sidebar-accent/50'}

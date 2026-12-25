@@ -82,7 +82,7 @@ describe('AgentMonitorDialog', () => {
     expect(subagents[0]).toHaveTextContent('Explore');
     expect(subagents[0]).toHaveTextContent('Grep');
     expect(within(dialog).getByTestId('monitor-shell')).toHaveTextContent('npm start');
-    expect(within(dialog).getByTestId('monitor-totals')).toHaveTextContent('1 working 1 waiting on you 2 subagents 1 in the background');
+    expect(within(dialog).getByTestId('monitor-totals')).toHaveTextContent('1 working 1 needs you 2 subagents 1 in the background');
   });
 
   it('shows idle threads under All threads, and filters by what is typed', async () => {
