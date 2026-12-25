@@ -121,6 +121,28 @@ describe('RewindDialog', () => {
   });
 });
 
+describe('RewindDialog with no preview', () => {
+  it("says so, and won't put files back until it can show the change", async () => {
+    groveBench().getCheckpointDiff.mockRejectedValueOnce(new Error("Error invoking remote method 'agent:checkpointDiff': Error: git timed out"));
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't show what this would change in your files: git timed out");
+    const rewind = screen.getByRole('button', { name: 'Rewind' });
+    expect(rewind).toBeDisabled();
+
+    // The thread alone can still go back.
+    await fireEvent.click(screen.getByLabelText('Thread only (keep file changes on disk)'));
+    expect(rewind).toBeEnabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await fireEvent.click(screen.getByLabelText('Thread only (keep file changes on disk)'));
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('diff --git a/x b/x')).toBeInTheDocument();
+    expect(rewind).toBeEnabled();
+  });
+});
+
 describe('RewindDialog while it rewinds', () => {
   it('stays open until the rewind answers, so a failure is seen', async () => {
     let fail!: (e: Error) => void;

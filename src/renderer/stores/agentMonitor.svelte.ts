@@ -18,6 +18,7 @@ import { pendingPermissionTool, pendingPermissionView, sessionSubtitle } from '.
 import { sessionLabel } from '../lib/os-notify.js';
 import { interruptTurn } from '../lib/interrupt-turn.js';
 import { monitorThread, type MonitorThread } from '../lib/agent-monitor.js';
+import { errorMessage } from '../../shared/error-message.js';
 
 export type MonitorSelection =
   | { kind: 'thread'; threadId: string }
@@ -131,7 +132,7 @@ class AgentMonitorStore {
       const t = this.threads.find((x) => x.id === threadId);
       const sub = t?.subagents.find((a) => a.taskId === taskId);
       this.select(sub ? { kind: 'subagent', threadId, toolUseId: sub.toolUseId } : { kind: 'shell', threadId, taskId });
-      this.error = `Couldn't stop it: ${err instanceof Error ? err.message : String(err)}`;
+      this.error = `Couldn't stop it: ${errorMessage(err)}`;
     }
     this.refresh();
   }

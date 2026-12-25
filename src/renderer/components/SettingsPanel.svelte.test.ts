@@ -217,6 +217,25 @@ describe('SettingsPanel auto-save', () => {
     expect(await screen.findByText('All changes saved')).toBeInTheDocument();
   });
 
+  it('says so when Settings closes on a change it could not save', async () => {
+    store.setError(null);
+    const { rerender } = await renderPanel();
+    mockGroveBench.saveSettings.mockRejectedValue(new Error("Error invoking remote method 'settings:save': Error: disk full"));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Spell checking' }));
+    expect(await screen.findByText(/Couldn't save: disk full/)).toBeInTheDocument();
+    // Open, the panel itself says it.
+    expect(store.error).toBeNull();
+
+    await rerender({ open: false });
+    await waitFor(() => expect(store.error).toBe("Your settings changes weren't saved. Open Settings to try again. Reason: disk full"));
+    expect(settingsStore.draft.spellcheck).toBe(false);
+
+    // Leave nothing unsaved for the next test.
+    mockGroveBench.saveSettings.mockResolvedValue(undefined);
+    await settingsStore.save();
+    store.setError(null);
+  });
+
   it('does not reload settings, or lose edits, when an agent reports new models', async () => {
     await renderPanel();
     settingsStore.draft.alwaysOnTop = true;
@@ -1063,5 +1082,35 @@ describe('SettingsPanel plugins', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(mockGroveBench.pluginUninstall).toHaveBeenCalledWith('lint@market'));
+  });
+
+  it("says the list didn't load, not that there are no plugins", async () => {
+    mockGroveBench.pluginList.mockRejectedValue(new Error("Error invoking remote method 'plugin:list': Error: claude not found"));
+    await renderPanel();
+    await openSection('Plugins');
+    expect(await screen.findByText("Couldn't load your plugins: claude not found")).toBeInTheDocument();
+    expect(screen.queryByText(/No plugins installed yet/)).toBeNull();
+    expect(screen.queryByRole('tab', { name: /Installed \(0\)/ })).toBeNull();
+
+    mockGroveBench.pluginList.mockResolvedValue({ installed: [], available: [] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/No plugins installed yet/)).toBeInTheDocument();
+  });
+
+  it('says a plugin is installing, and on its card when that fails', async () => {
+    const plugin = (name: string) => ({ pluginId: `${name}@market`, name, description: '', marketplaceName: 'market', version: '1.0.0' });
+    mockGroveBench.pluginList.mockResolvedValue({ installed: [], available: [plugin('fmt'), plugin('lint')] } as never);
+    let fail!: (e: Error) => void;
+    mockGroveBench.pluginInstall.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    await renderPanel();
+    await openSection('Plugins');
+    await fireEvent.click(await screen.findByRole('tab', { name: 'Discover' }));
+    await fireEvent.click((await screen.findAllByRole('button', { name: 'Install' }))[0]);
+    expect(await screen.findByRole('button', { name: 'Installing…' })).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: 'Install' })).toHaveLength(1);
+
+    fail(new Error("Error invoking remote method 'plugin:install': Error: network down"));
+    expect(await screen.findByRole('alert')).toHaveTextContent('network down');
+    expect(screen.getAllByRole('button', { name: 'Install' })).toHaveLength(2);
   });
 });

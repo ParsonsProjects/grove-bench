@@ -2,7 +2,7 @@
 
 Open Settings from the gear icon in the sidebar bottom controls, or press `Ctrl+,`. Each section has a grove name, with its plain name under it (for example **Tool shed** for MCP servers). Pick a section on the left, or type in **Search settings** to find a setting by name, or by either section name: press `Enter` or click a result to go straight to it. `Escape` clears the search, and a second `Escape` closes Settings.
 
-Changes save as you make them; there is no Save button. Toggles and lists save at once, text fields once you pause typing, and number fields when you leave the field or press `Enter`. A number that isn't valid shows a message under the field and isn't saved. The bottom of the panel says when all changes are saved. If a save fails it shows the error, keeps your change and offers **Try again**.
+Changes save as you make them; there is no Save button. Toggles and lists save at once, text fields once you pause typing, and number fields when you leave the field or press `Enter`. A number that isn't valid shows a message under the field and isn't saved. The bottom of the panel says when all changes are saved. If a save fails it shows the error, keeps your change and offers **Try again**. If you close Settings before a change is saved, a message in the corner says so; the change waits in Settings until Grove Bench closes.
 
 ## The grove (General)
 
@@ -161,7 +161,7 @@ View the MCP servers configured for an agent and add new ones without leaving th
 
 ## Seed packets (Plugins)
 
-Browse and manage MCP server plugins that extend the agent's capabilities. Plugins can provide additional tools like web search, database access, or integration with external services. **Installed** lists yours, where you can turn each one off or remove it (Remove asks to confirm); **Discover** lists plugins you can install.
+Browse and manage MCP server plugins that extend the agent's capabilities. Plugins can provide additional tools like web search, database access, or integration with external services. **Installed** lists yours, where you can turn each one off or remove it (Remove asks to confirm); **Discover** lists plugins you can install. One action runs at a time; if it fails, the plugin's card says why.
 
 ## Hedges (Privacy)
 

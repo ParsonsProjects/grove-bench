@@ -3,6 +3,7 @@
   import { store } from '../stores/sessions.svelte.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Notice } from '$lib/components/ui/notice/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { canRewindThread } from '../lib/agent-commands.js';
@@ -16,8 +17,13 @@
   let error = $state('');
   let selectedId = $state<string | null>(null);
   let diffPreview = $state<string | null>(null);
+  /** Why the preview couldn't be read. */
+  let previewError = $state<string | null>(null);
   let loadingDiff = $state(false);
   let conversationOnly = $state(false);
+
+  /** Files don't go back unseen: with no preview, only the thread can. */
+  let filesUnseen = $derived(previewError !== null && !conversationOnly);
 
   let rewindPoints = $derived(messageStore.getRewindPoints(sessionId));
   let target = $derived(messageStore.getRewindDialogTarget(sessionId));
@@ -45,6 +51,7 @@
       messageStore.closeRewindDialog(sessionId);
       selectedId = null;
       diffPreview = null;
+      previewError = null;
       conversationOnly = false;
       error = '';
     }
@@ -53,17 +60,20 @@
   async function handleSelect(uuid: string) {
     selectedId = uuid;
     diffPreview = null;
+    previewError = null;
     if (noGit) return;
     loadingDiff = true;
-    let preview: string;
+    let preview: string | null = null;
+    let failure: string | null = null;
     try {
       preview = await window.groveBench.getCheckpointDiff(sessionId, uuid);
     } catch (e) {
-      preview = errorMessage(e, '(Failed to load preview)');
+      failure = errorMessage(e, 'no reason given');
     }
     // A message picked since: its own preview is on the way.
     if (selectedId !== uuid) return;
     diffPreview = preview;
+    previewError = failure;
     loadingDiff = false;
   }
 
@@ -76,6 +86,7 @@
       messageStore.closeRewindDialog(sessionId);
       selectedId = null;
       diffPreview = null;
+      previewError = null;
       conversationOnly = false;
     } catch (e) {
       error = errorMessage(e, 'Rewind failed');
@@ -150,7 +161,15 @@
         {/each}
       </div>
 
-      {#if selectedId && (loadingDiff || diffPreview)}
+      {#if selectedId && filesUnseen}
+        <Notice tone="danger" class="mt-3">
+          <p>Couldn't show what this would change in your files: {previewError}</p>
+          <p class="mt-1">
+            <Button variant="link" size="inline" onclick={() => selectedId && handleSelect(selectedId)}>Try again</Button>,
+            or tick Thread only to keep your files as they are.
+          </p>
+        </Notice>
+      {:else if selectedId && (loadingDiff || diffPreview)}
         <div class="mt-3 border p-2 text-xs font-mono bg-muted/50 max-h-32 overflow-y-auto">
           {#if loadingDiff}
             <span class="text-muted-foreground">Loading diff preview…</span>
@@ -180,7 +199,7 @@
       </Button>
       <Button
         variant="destructive"
-        disabled={!selectedId || rewinding}
+        disabled={!selectedId || rewinding || filesUnseen}
         onclick={handleRewind}
       >
         {rewinding ? 'Rewinding…' : 'Rewind'}

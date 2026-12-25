@@ -57,11 +57,19 @@
     untrack(() => settingsStore.scheduleSave());
   });
 
+  /** A failure is said in the corner, as this panel is gone. The edit stays
+   *  in the panel, so opening it again offers Try again. */
+  async function saveOnClose() {
+    await settingsStore.save();
+    if (open || !settingsStore.dirty || !settingsStore.error) return;
+    store.setError(`Your settings changes weren't saved. Open Settings to try again. Reason: ${settingsStore.error}`);
+  }
+
   // However Settings closes (Esc, the X, Close, Ctrl+,), save what is still
   // waiting, such as text typed in the last half second.
   $effect(() => {
     if (!open) untrack(() => {
-      void settingsStore.save();
+      void saveOnClose();
       // Reopening starts on the sections, not an old search.
       query = '';
     });
