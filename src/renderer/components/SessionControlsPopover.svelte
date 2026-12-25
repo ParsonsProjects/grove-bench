@@ -3,7 +3,7 @@
    * One status-bar trigger for everything that shapes how a session's agent
    * runs: agent (provider), model, and every control the adapter declares for
    * that model (mode, thinking, speed, ...). Opens a column-per-setting
-   * popover above the status bar. Values flow through the messages store so
+   * popover above the message box's foot. Values flow through the messages store so
    * the Alt+M / Alt+T shortcuts and this popover always agree.
    */
   import { onMount, onDestroy } from 'svelte';

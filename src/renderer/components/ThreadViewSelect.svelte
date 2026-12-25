@@ -1,8 +1,7 @@
 <script lang="ts">
   /**
-   * The Thread tab's view picker (Detailed / Summary / Focus). It sits on the
-   * tab itself while Thread is the open tab, next to what it changes. Per
-   * conversation; new ones start in Settings > General > Default thread view.
+   * The thread's view picker (Detailed / Summary / Focus), in the ⋯ menu of
+   * its header (ThreadHeader). Per conversation; new ones start in Settings > General > Default thread view.
    * Given `subagentOf`, it picks the view of that subagent's panel instead.
    */
   import { Select as SelectPrimitive } from 'bits-ui';
@@ -22,7 +21,7 @@
   } = $props();
 
   let viewMode = $derived(subagentOf ? subagentPanelStore.viewMode(sessionId) : messageStore.getViewMode(sessionId));
-  // A hidden conversation's tab bar is mounted too: its count waits until
+  // A hidden conversation's header is mounted too: its count waits until
   // it's open, rather than going over the thread on every message.
   let messages = $derived.by(whileShown(
     () => !!subagentOf || store.activeSessionId === sessionId,

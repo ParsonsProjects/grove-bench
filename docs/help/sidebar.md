@@ -1,17 +1,27 @@
 # Sidebar & Projects
 
-The sidebar on the left lists your threads through a **view**: a saved way of filtering, grouping and ordering them. You start with five views. **Open** is the live working set: every thread that is running, working, waiting on you, or sleeping, across all projects. **Projects** lists each project (a folder, usually a git repository) with all of its threads, where closed threads can be reopened, deleted, or cleaned up. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you, with something new, or stopped with an error, and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own. Pull requests that ask you for a review, and have no thread yet, are listed apart under the views, in [Waiting for my review](#waiting-for-my-review).
+The sidebar on the left is your inbox: every open thread, with what needs you first. From the top:
+
+- **Projects** (when you have more than one): a tile for each, with how many of its threads need you. Click one to keep the list, the [board](#board-alpha) and new threads to that project, and **All** (or the tile again) for every project. Opening a thread from another project goes back to **All**. Right-click a tile to start a thread there, open its scheduled skills or remove the project, and click **Add** to add one
+- **Follow-ups**, **Memory** and **Skills**: what belongs to a project rather than to a thread (see [Follow-ups](follow-ups.md), [Project Memory](memory.md) and [Skills](status-bar.md#skills)). Skills opens on the open thread's skills, or on **Scheduled** when no thread is open. With a project picked, Memory opens on it, its follow-ups come first, and the number counts only its own
+- **The view in use**, then **Search threads** (`Ctrl+R`), the board (when it's on) and **New** (`Ctrl+N`)
+- **The threads**, and under them the pull requests [waiting for my review](#waiting-for-my-review)
+- At the foot, **how many threads are closed**: click it to list them, then clean-up, settings and the button that folds the sidebar
+
+The list goes through a **view**: a saved way of filtering, grouping and ordering threads. You start with five views. **Open** is the live working set, under a heading for each status: **Needs you** first, then **Error**, **Working**, **Unread** and **Idle**. **Projects** lists each project (a folder, usually a git repository) with all of its threads, closed ones too. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you, with something new, or stopped with an error, and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
+
+Search goes to pages as well as threads: type **memory api** or **settings git** and press `Enter`.
 
 ## Views
 
-The view's name is at the top of the sidebar, with how many threads it lists. Click it to pick another view; each one shows its count. The same menu has **New view**, **Rename view**, **Delete view** (it asks first, and the last view can't be deleted), **Reset starter views** (puts the five starter views back as they came and keeps your own), **Add a project** and **New group**. From the keyboard, the menu opens on the view in use: **Up** and **Down** move through it, **Enter** picks, and **Esc** closes it.
+The view's name is over the list, with how many threads it lists. Click it to pick another view; each one shows its count. The same menu has **New view**, **Rename view**, **Delete view** (it asks first, and the last view can't be deleted), **Reset starter views** (puts the five starter views back as they came and keeps your own), **Filter** and **Display** (below), **Bookmarks**, **Add a project** and **New group**. From the keyboard, the menu opens on the view in use: **Up** and **Down** move through it, **Enter** picks, and **Esc** closes it.
 
-The two buttons next to the name change the view:
+Two rows of that menu change the view:
 
-- **Filter** (funnel icon, with how many filters are on): which threads the view lists. Each filter is a field, **is** or **is not**, and the values to match, for example **Status is not Closed** or **Project is api-service**. A filter with no values picked hides nothing. With two or more, choose whether a thread must match **all** of them or **any**. The fields are Status, Project, Group, Last active, Created, Agent, Pull request, Review, To do, Kind (worktree, direct or plain folder) and Works in (the thread's project and any it also works in). Pull requests are checked for open threads only, so a closed thread can show an old state
-- **Display** (sliders icon): **Group by** puts the threads under headings by one of those fields, or Branch; **Then by** adds a second level of headings under each one. **Order by** sets the order inside each heading (Last active, Created, Name, Status or Project), and the arrow next to it flips it. **Show empty headings** lists a heading even when no thread is under it (the Projects view has it on, so every project's **+** is there). **Rows show** picks what each row's second line and right side show. **Icon** changes the view's icon
+- **Filter** (with how many filters are on): which threads the view lists. Each filter is a field, **is** or **is not**, and the values to match, for example **Status is not Closed** or **Project is api-service**. A filter with no values picked hides nothing. With two or more, choose whether a thread must match **all** of them or **any**. The fields are Status, Project, Group, Last active, Created, Agent, Pull request, Review, To do, Kind (worktree, direct or plain folder) and Works in (the thread's project and any it also works in). Pull requests are checked for open threads only, so a closed thread can show an old state
+- **Display**: **Group by** puts the threads under headings by one of those fields, or Branch; **Then by** adds a second level of headings under each one. **Order by** sets the order inside each heading (Last active, Created, Name, Status or Project), and the arrow next to it flips it. **Show empty headings** lists a heading even when no thread is under it (the Projects view has it on, so every project's **+** is there). **Rows show** picks what each row's second line and right side show. **Icon** changes the view's icon
 
-Each filter shows as a chip under the view's name; click one to change it, or its **✕** to take it off. A change to a view shows **Changed** under its name, with **Save** (keep it), **Save as new** (keep it as a new view, and put this one back as it was) and **Revert** (put it back). Changes you don't save last until Grove Bench restarts.
+Filters you add show as chips under the view's name (one a starter view came with doesn't, as its name says it); click one to change it, or its **✕** to take it off. A change to a view shows **Changed** under its name, with **Save** (keep it), **Save as new** (keep it as a new view, and put this one back as it was) and **Revert** (put it back). Changes you don't save last until Grove Bench restarts.
 
 The thread you have open is always listed, even when the view's filters leave it out: opening an unread thread in **Needs me** marks it read, but its row stays, and a thread you just started shows in any view. It stays listed after you close it, until you open another thread or pick another view.
 
@@ -42,6 +52,7 @@ Each thread in the sidebar shows:
 
 - **Status dot** — A colored indicator showing the thread's current state (see [Thread States](session-states.md)). With **Show grove characters** on (Settings → General (The grove), on by default), a small pixel agent shows the state instead
 - **Thread name** — Either the branch name or a custom name you've assigned. It has the first line to itself
+- **What it asks**: a thread that needs you has the question, or the command or file it wants to go ahead with, on an amber strip under its name. A failed one says so on a red strip
 - **Second line**: its group, if it is in one, its agent (off unless you turn it on), which project it belongs to (when you have more than one), then what the agent is doing or last said. On the right: its pull request number, and how many files have changed
 - **Active indicator** — The currently selected thread is highlighted
 
@@ -62,7 +73,7 @@ Grove Bench looks every five minutes, one project at a time, and not while its w
 
 ## Board (alpha)
 
-Turn on **Board (alpha)** in Settings → General (The grove) to get a **List** / **Board** switch under the search box. **Board** shows every open thread as a card in the main pane, in a column for its stage, after a column of work for later:
+Turn on **Board (alpha)** in Settings → General (The grove) to get a board button over the list. The board shows every open thread as a card, in place of the thread you had open, and the sidebar folds to its rail to give it the width. Each card is in a column for its stage, after a column of work for later:
 
 - **Follow-ups**: open [follow-ups](follow-ups.md), work an agent or you left for a later thread, highest [priority](follow-ups.md#priority) first. **Start thread** opens a new thread with it as the first message, **Done** marks it done, **Close** closes it without doing it, the priority on the right changes it, and **+** adds one. One leaves the column while a thread started from it is open, and comes back, with **Start another**, if that thread is closed before the work is done
 - **Working**: the agent is working or starting up
@@ -70,7 +81,7 @@ Turn on **Board (alpha)** in Settings → General (The grove) to get a **List** 
 - **Review**: finished for now. It stays here until its pull request is merged or closed. A card with something new since you last looked (a finished turn, or a pull request alert such as a new review) has a green edge and says **New**. One whose pull request needs you has an amber edge, and its pull request badge says why: **Changes requested**, **Checks failing** or **Conflicts** (a draft doesn't count, as it isn't ready for review)
 - **Done**: its pull request was merged or closed. Close the thread when you're done with it, and its card goes
 
-A card shows the thread's status (its grove character or dot), its name, project and branch, the same line the sidebar shows under it (what the agent is doing or last said), and its pull request with how it stands (for example **Checks failing**, **Approved** or **Merged**). A thread started from a follow-up names it along the bottom of its card (marked **done** or **closed** once it is); click that line to show the follow-up in the Follow-ups list. Click the rest of the card to open its thread; the board closes. Click **List** to go back to the thread you had open before. Closed threads aren't on the board.
+A card shows the thread's status (its grove character or dot), its name, project and branch, the same line the sidebar shows under it (what the agent is doing or last said), and its pull request with how it stands (for example **Checks failing**, **Approved** or **Merged**). A thread started from a follow-up names it along the bottom of its card (marked **done** or **closed** once it is); click that line to show the follow-up in the Follow-ups list. Click the rest of the card to open its thread; the board closes. Click **Back to the list** to go back to the thread you had open before. The project tiles are at the top here too. Closed threads aren't on the board.
 
 The board has its own views, apart from the sidebar's, picked under its title the same way: the view's name with its menu of views, **Filter**, **Display**, the **Changed** line while it has unsaved changes, and a chip for each filter. It starts with **All**, **By project** and **By group**. A view's filters work as in the sidebar, on open threads only, so its Status filter has no **Closed**. Follow-ups only have a project, so a view that filters on anything else hides them all, and the Follow-ups column says so; a view with only **Project** filters keeps the follow-ups in those projects.
 
@@ -80,11 +91,11 @@ The board has its own views, apart from the sidebar's, picked under its title th
 
 ## Collapsing the sidebar
 
-Click the panel button next to the search box to fold the sidebar down to a thin rail. The rail shows one status dot (or grove character) per open thread, and you can click one to switch to it (click the open one again to deselect it) or right-click it for the context menu. Hover a dot to see its name, and its goal when goals are on. Above them, a **+** starts a new thread (once you have one, it shows as a dashed square for the draft). The rail also keeps search, bookmarks, [follow-ups](follow-ups.md), memory, skills, clean-up and settings. To add a project, open the sidebar. Views and the filters are only in the full sidebar, so the rail always lists every open thread. It lists them in the order of the view you last used, when that view is ordered by **Name** or **Last active**; the landing screen does too. Click the panel button at the top of the rail to open the sidebar again. Grove Bench remembers whether it was collapsed.
+Click the panel button at the bottom right of the sidebar to fold the sidebar down to a thin rail. The rail shows one status dot (or grove character) per open thread, and you can click one to switch to it (click the open one again to deselect it) or right-click it for the context menu. Hover a dot to see its name, and its goal when goals are on. Above them, a **+** starts a new thread (once you have one, it shows as a dashed square for the draft). The rail also keeps search, bookmarks, [follow-ups](follow-ups.md), memory, skills, clean-up and settings. To add a project, open the sidebar. Views and the filters are only in the full sidebar, so the rail always lists every open thread. It lists them in the order of the view you last used, when that view is ordered by **Name** or **Last active**; the landing screen does too. Click the panel button at the top of the rail to open the sidebar again. Grove Bench remembers whether it was collapsed.
 
 ## Status chips
 
-Above the list, chips let you narrow the view to what matters right now, without changing the view. Each shows how many of the view's threads it has. The first four are states, and a thread is in at most one of them:
+In a view without status headings, chips above the list let you narrow it to what matters right now, without changing the view. (Under status headings, as in **Open**, the headings do that, and only **To do** shows, once you've flagged a thread.) Each shows how many of the view's threads it has. The first four are states, and a thread is in at most one of them:
 
 - **Needs you**: the agent is waiting on a permission or a question, or the thread's last turn ended with an error
 - **Working**: a turn is in progress, a background agent (a subagent or workflow) is still running after one, or the thread is starting up
@@ -105,7 +116,7 @@ Right-click a thread and choose **Mark as To Do** to keep track of something you
 
 ## Closed threads
 
-To put a thread aside, whether it's done or you'll come back to it later, right-click it and choose **Close Thread**, or hover it and click the **✕**. This shuts down its agent, background commands and terminal, including any dev servers they started, and takes it out of **Open**. If it's still working (in the middle of a turn, or a background agent is running), Grove Bench asks first, as closing cuts that work off. Views that list closed threads, such as **Projects**, show it faded. Its copy of the project and its branch are kept, so you can go back to it: press `Ctrl+R` to find it, or `Ctrl+Shift+T` for the last one you closed. Opening it starts its agent again and puts it back in **Open**.
+To put a thread aside, whether it's done or you'll come back to it later, click **Done** at the top of the thread, right-click it and choose **Close Thread**, or hover it and click the **✕**. **Done** also opens the next thread in the list's project that needs you, or else one with something new, and offers **Undo** for a few seconds. This shuts down its agent, background commands and terminal, including any dev servers they started, and takes it out of **Open**. If it's still working (in the middle of a turn, or a background agent is running), Grove Bench asks first, as closing cuts that work off. The count at the foot of the sidebar lists closed threads, latest first, and views such as **Projects** show them faded. Its copy of the project and its branch are kept, so you can go back to it: press `Ctrl+R` to find it, or `Ctrl+Shift+T` for the last one you closed. Opening it starts its agent again and puts it back in **Open**.
 
 ## Context Menu
 
@@ -121,25 +132,22 @@ Right-click a thread to access:
 - **New Group…**, **Add to**, **Move to**, **Remove from**: put the thread in a group, or take it out (see Groups above)
 - **Delete Thread**: remove the thread and its copy of the project, and optionally its branch. It warns first when files have uncommitted changes, or, if you also delete the branch, when the branch has commits its base branch doesn't have. Commits in a PR that was merged into the base branch don't count, even if it was squashed: it says which PR has them. A thread that also works in other projects takes its copies of them with it, and it checks those the same way; their branches are deleted too only if the thread made them. If it can't check (the thread's copy is broken or gone, the project has no branch by the base branch's name, or git doesn't answer within 15 seconds), it says so, and **Delete** waits until you tick **Delete anyway**
 
-Hovering a row shows its full name and, when goals are on (see [Thread tab](thread-tab.md)), what the thread is trying to get done. Hovering it, or moving to it with Tab, also shows a quick button: an **✕** to close an open thread (it asks first if the thread is still working), or a bin to delete a closed one (it always asks first).
+Hovering a row shows its full name and, when goals are on (see [The thread](thread-tab.md)), what the thread is trying to get done. Hovering it, or moving to it with Tab, also shows a quick button: an **✕** to close an open thread (it asks first if the thread is still working), or a bin to delete a closed one (it always asks first).
 
-Closing or deleting the thread you have open takes you back to the landing screen. It doesn't open another thread in its place.
+Closing or deleting the thread you have open takes you back to the landing screen. Only **Done** opens another thread in its place.
 
 Grove Bench also starts on the landing screen. The threads you had open are listed there and in **Open**, and none of them starts its agent until you open it.
 
 ## Starting threads and adding projects
 
-- **New thread**: always the first row of the list. Click it to start a draft in the open thread's project (or press `Ctrl+N`). The draft then takes its place until you send its first message or discard it. Each project heading also has its own **+**, which starts a thread in that project
-- **Add a project**: in the view menu, and as the last row of a view grouped by project
+- **New thread**: the **New** button over the list (or `Ctrl+N`) starts a draft in the project picked in the tiles, or else the open thread's. The draft has a row at the top of the list until you send its first message or discard it, and **New** goes back to it. Each project heading also has its own **+**, which starts a thread in that project
+- **Add a project**: the **Add** tile, a row in the view menu, and the last row of a view grouped by project
 
-## Bottom Controls
+## At the foot
 
-At the bottom of the sidebar you'll find:
-
-- **Follow-ups** (list icon): work agents left for later threads, with how many are open across your projects. Start a thread from one, mark it done or close it (see [Follow-ups](follow-ups.md))
-- **Project Memory** (brain icon) — Open the project memory panel
-- **Skills** (wand icon): open the Skills drawer, on the open thread's skills, or on **Scheduled** when no thread is open (see [Skills](status-bar.md#skills))
+- **N closed**: list the closed threads, by day. Open one to carry on with it, which goes back to your view; so does clicking the count again, or **Back**
 - **Clean up old threads** (broom icon) — Review and remove closed threads inactive past a chosen cutoff. Removal deletes the worktree (branches are kept unless you opt in). Threads with uncommitted changes are flagged and left unselected, so nothing with unsaved work is removed unless you explicitly tick it. **Select all** says how many it leaves out for that reason. Threads marked To do show **to do** and are left out the same way, by **Select all** and **Select merged** too. If you tick one yourself, the confirmation says so. When the GitHub CLI is available, each row also shows the state of the pull request on its branch (open, draft, merged, closed or none), and **Select merged** ticks only the threads whose PR has been merged. Running threads are never listed.
-- **Settings** (gear icon, or `Ctrl+,`) — Open application settings
+- **Settings** (gear icon, or `Ctrl+,`): open application settings
+- **Fold** (panel icon): fold the sidebar down to its rail
 
 You can also access **Help** (? icon) from the title bar, next to the window controls in the top right.

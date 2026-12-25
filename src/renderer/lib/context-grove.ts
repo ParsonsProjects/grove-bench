@@ -1,5 +1,5 @@
 /**
- * The context grove: a strip of pixel plants along the top of the status bar
+ * The context grove: a strip of pixel plants along the top of the message box
  * that fills in as a conversation uses up its context window. A few small
  * plants at 0%, a full grove at 100%, thinning out again after a compact or
  * clear. Its leaves turn with the context meter's colour, a plant at a time:

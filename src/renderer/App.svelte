@@ -79,7 +79,7 @@
   // The Skills drawer stays mounted once opened, as Settings and Memory do.
   let skillsPanelOpened = $state(false);
   $effect(() => { if (skillsPanelStore.open) skillsPanelOpened = true; });
-  // The board (alpha), from the sidebar's List / Board switch.
+  // The board (alpha), from the sidebar's board button.
   const loadBoardPane = lazyComponent(() => import('./components/BoardPane.svelte'));
   // The grove map (alpha): the landing with its setting on.
   const loadGroveMap = lazyComponent(() => import('./components/GroveMap.svelte'));
@@ -805,7 +805,7 @@
   {/await}
 {/if}
 
-<!-- Opened from Skills in the status bar, or a project's clock in the sidebar.
+<!-- Opened from Skills in the sidebar or a thread's ⋯ menu, or a project's clock in the sidebar.
      Mounted once opened, so its slide-out and slide-in both play. -->
 {#if skillsPanelStore.open || skillsPanelOpened}
   {#await loadSkillsPanel() then SkillsPanel}
@@ -814,7 +814,7 @@
 {/if}
 
 <ErrorToast bind:height={errorToastHeight} />
-<!-- Toasts share one stack above the status bar, so two at once sit one
+<!-- Toasts share one stack above the message box, so two at once sit one
      above the other instead of on top of each other. An error is apart, as it
      sits above dialogs too: the stack makes room for it. -->
 <div style:margin-bottom={store.error ? `${errorToastHeight + 8}px` : null} class="fixed bottom-24 right-4 z-50 flex max-w-md flex-col items-end gap-2 pointer-events-none *:pointer-events-auto">

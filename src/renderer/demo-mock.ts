@@ -729,7 +729,7 @@ const api: Record<string, unknown> = {
       { number: 50, title: 'Bump node to 22', headRefName: 'patch-1', author: 'outside-contributor', isDraft: false, isCrossRepository: true, url: '' },
     ]
     : [
-      { number: 12, title: 'Branch picker in the status bar', headRefName: 'feat/branch-picker', author: 'sam-k', isDraft: true, isCrossRepository: false, url: '' },
+      { number: 12, title: 'Branch picker in the message box', headRefName: 'feat/branch-picker', author: 'sam-k', isDraft: true, isCrossRepository: false, url: '' },
     ],
   // The sidebar's Waiting for my review.
   listReviewRequests: async (repoPath: string) => repoPath === REPO_B

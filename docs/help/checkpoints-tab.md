@@ -1,8 +1,8 @@
-# Checkpoints Tab
+# Checkpoints (By Turn)
 
-The Checkpoints tab (`Alt+3`) lets you track how your files changed turn by turn and rewind to a previous point in the thread. A checkpoint is a snapshot of the worktree taken each time you send a message, before the agent acts on it. You can also start a rewind straight from a message in the Thread tab: hover it and click the rewind icon.
+**By turn** in the Changes tab (`Alt+3`) lets you track how your files changed turn by turn and rewind to a previous point in the thread. A checkpoint is a snapshot of the worktree taken each time you send a message, before the agent acts on it. You can also start a rewind straight from a message in the thread: hover it and click the rewind icon.
 
-Checkpoints are git commits kept out of your branches, so a thread that runs without git has none: the tab only says it needs git. Rewinding from a message in the Thread tab still rewinds the messages, but files stay as they are.
+Checkpoints are git commits kept out of your branches, so a thread that runs without git has none: the tab only says it needs git. Rewinding from a message in the thread still rewinds the messages, but files stay as they are.
 
 Checkpoints cover the thread's own project only. A thread that also works in other projects (**Also works in**) doesn't rewind their files: the rewind dialog says so.
 

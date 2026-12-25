@@ -617,7 +617,7 @@
       </span>
     {/if}
     {#if fromThread}
-      <Button size="xs" variant="quiet" class="ml-auto shrink-0" onclick={() => changesFocusStore.back(sessionId)} title="Back to the Thread tab, where you opened this file (Alt+1)">
+      <Button size="xs" variant="quiet" class="ml-auto shrink-0" onclick={() => changesFocusStore.back(sessionId)} title="Back to the thread, where you opened this file (Alt+1)">
         ‹ Back to the thread
       </Button>
     {/if}

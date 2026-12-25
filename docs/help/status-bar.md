@@ -1,14 +1,14 @@
-# Status Bar
+# Agent, Branch & Context
 
-The status bar sits at the bottom of the workspace, just above the prompt, and shows live information about the open thread.
+The foot of the message box shows live information about the open thread, as a row of small buttons beside **Attach** and **Send**. Each opens a popup with the details. From the left: **Agent settings**, **Branch** (then one for each linked project), **Activity** and **Context**. `Esc` or clicking outside closes a popup and puts the focus back on its button.
 
-It is one row of small buttons, each a word or two and a coloured dot, with the details in a popup you open by clicking it. From the left: **Agent settings**, **Activity** and **Branch**, then on the right **MCP · Skills** and **Context**. `Esc` or clicking outside closes a popup and puts the focus back on its button.
+The thread's MCP servers and skills are in its **⋯** menu, at the top right of the thread. When a server isn't connected, the thread's header says so with an **MCP** button of its own.
 
-In a narrow window the buttons shrink rather than disappear. The model name and the branch name are cut shorter (hover for them in full), **MCP · Skills** keeps only its dot, and **Context** keeps only its percentage. The list of keyboard shortcuts is under Keyboard Shortcuts in Help (`F1`).
+In a narrow window the buttons shrink rather than disappear. The model name and the branch name are cut shorter (hover for them in full), **Activity** keeps only its square, and **Context** keeps only its percentage. The list of keyboard shortcuts is under Keyboard Shortcuts in Help (`F1`).
 
 ## Agent Settings
 
-The left side is a single **Agent settings** control, on one line: the model and the mode, then any control that is off its default, for example `Opus 5.5 · Ask · Low · Fast`. A long model name is cut short; hovering shows it in full, with the agent's name. Click it to open a popup with one column per setting: **Agent**, **Model**, and each control the provider declares for that model (Mode, Effort, Thinking, Speed). Pick an option in any column; the change applies immediately. A line under the columns says what the current mode does, or what any option you point at or tab to does. `Esc` or clicking outside closes the popup. Picking another agent asks how to switch. **Switch and send the transcript** hands this thread to it: it starts its own session in the same worktree, and with your next message it gets a short transcript of the thread so far (your messages, the replies and the list of files changed, without tool output), which goes to that agent's provider. **Switch without it** does the same with no transcript, so the new agent starts knowing nothing but your files. Either way the thread, the files and the checkpoints stay, the thread marks where the switch happened, the model, mode and controls change to the new agent's (the mode is kept when it offers it), and memory notes and other background work on the new agent only read what came after the switch. **New thread instead** starts a draft with that agent in the same project and leaves this one as it is. In a draft (see [Getting started](getting-started.md#starting-a-thread)) every column can still change, the agent included.
+A single **Agent settings** control, on one line: the model and the mode, then any control that is off its default, for example `Opus 5.5 · Ask · Low · Fast`. A long model name is cut short; hovering shows it in full, with the agent's name. Click it to open a popup with one column per setting: **Agent**, **Model**, and each control the provider declares for that model (Mode, Effort, Thinking, Speed). Pick an option in any column; the change applies immediately. A line under the columns says what the current mode does, or what any option you point at or tab to does. `Esc` or clicking outside closes the popup. Picking another agent asks how to switch. **Switch and send the transcript** hands this thread to it: it starts its own session in the same worktree, and with your next message it gets a short transcript of the thread so far (your messages, the replies and the list of files changed, without tool output), which goes to that agent's provider. **Switch without it** does the same with no transcript, so the new agent starts knowing nothing but your files. Either way the thread, the files and the checkpoints stay, the thread marks where the switch happened, the model, mode and controls change to the new agent's (the mode is kept when it offers it), and memory notes and other background work on the new agent only read what came after the switch. **New thread instead** starts a draft with that agent in the same project and leaves this one as it is. In a draft (see [Getting started](getting-started.md#starting-a-thread)) every column can still change, the agent included.
 
 ### Usage
 
@@ -36,13 +36,13 @@ The Mode, Effort, Thinking and Speed columns are declared by the agent provider 
 
 ## Activity
 
-Next to the agent settings, one word says what the agent is doing:
+One word says what the agent is doing. While it's ready there is only a small square, which still opens the popup:
 
 | Word | Meaning |
 |------|---------|
 | **Ready** | Waiting for your next message |
 | **Thinking** (purple), **Writing**, or a tool's name (yellow) | The agent is working on it; a blue square pulses beside the word |
-| **Needs you** (amber) | A permission prompt, a question or an MCP form is waiting for your answer in the Thread tab. It shows over whatever the agent was doing |
+| **Needs you** (amber) | A permission prompt, a question or an MCP form is waiting for your answer in the thread. It shows over whatever the agent was doing |
 | **Subagent** | Only a subagent's tools are still running, so the agent itself may be idle |
 | **Background** | A background task is still running |
 | **Compacting** | Project memory is being compacted |
@@ -51,13 +51,13 @@ Next to the agent settings, one word says what the agent is doing:
 
 The button keeps one width whatever the word, so the bar doesn't shift. A rate-limit warning puts a small amber mark on its corner.
 
-Click it for the details: what the agent is doing (with a running tool's command and how long it has taken), the rate limit and when it resets, the tools still running, the background tasks, and then the thread's **Tasks**, **Files** and **Last turn**. Under **Needs you**, **Show** opens the Thread tab. A subagent's tools show which subagent they run in (**in Explore**); click one to open that subagent's thread.
+Click it for the details: what the agent is doing (with a running tool's command and how long it has taken), the rate limit and when it resets, the tools still running, the background tasks, and then the thread's **Tasks**, **Files** and **Last turn**. Under **Needs you**, **Show** goes back to the thread. A subagent's tools show which subagent they run in (**in Explore**); click one to open that subagent's thread.
 
 ### Tasks and Files
 
 At the foot of the popup, two rows show what the thread holds besides its messages. Each shows only once there is something in it. Click one to see its list in the popup; **‹ Activity** goes back.
 
-**Tasks** is the agent's to-do list, for example `2 of 5 done` (cancelled tasks don't count). Done tasks are ticked and struck through, and the one in progress is in bold. **Show in thread** opens the Thread tab at the message that last changed the list. The list comes from Claude Code's to-do and task tools, the plan an ACP agent sends, and OpenCode's to-do tool. It is always the latest one, so a list from an earlier turn stays until the agent changes it.
+**Tasks** is the agent's to-do list, for example `2 of 5 done` (cancelled tasks don't count). Done tasks are ticked and struck through, and the one in progress is in bold. **Show in thread** goes to the message that last changed the list. The list comes from Claude Code's to-do and task tools, the plan an ACP agent sends, and OpenCode's to-do tool. It is always the latest one, so a list from an earlier turn stays until the agent changes it.
 
 **Files** counts the files that came into the thread. Its list is newest first, in three groups:
 
@@ -65,13 +65,17 @@ At the foot of the popup, two rows show what the thread holds besides its messag
 - **Made by the agent**: what each turn's **Files made** list shows.
 - **From tools**: images a tool returned, such as a screenshot.
 
-Click a file to open it the way its chip in the thread does: an image full size, a text file in the Focus panel (Markdown rendered, anything else with line numbers), a web page in the Preview tab, and PDFs, media and documents in their default app. The target button beside it opens the Thread tab at the message the file came with. If that message is hidden in Focus view, the thread switches to Detailed to show it; in Summary, the turn it's in opens. A file that is gone (a rewind took its message, or the agent deleted it) is greyed out once you try to open it.
+Click a file to open it the way its chip in the thread does: an image full size, a text file in the Focus panel (Markdown rendered, anything else with line numbers), a web page in the Preview tab, and PDFs, media and documents in their default app. The target button beside it goes to the message the file came with. If that message is hidden in Focus view, the thread switches to Detailed to show it; in Summary, the turn it's in opens. A file that is gone (a rewind took its message, or the agent deleted it) is greyed out once you try to open it.
 
 A file that came in more than once is listed once, at the latest message. A subagent's own to-do list and screenshots stay in its thread.
 
 ### Last turn
 
 The **Last turn** row says how long the last turn took. With an API key sign-in it also shows what the turn cost, estimated at list price (hover for the exact figure), with the thread's and today's totals and the tokens used. On a plan such as Pro or Max the cost is left out, because turns count toward the plan's limits rather than a bill; **Usage** in Agent settings shows how much of the plan you've used. **All usage** opens cost, tokens and time across every thread and model (see **The harvest** in [Settings](settings.md#the-harvest-usage)). **Limits & alerts** opens the settings for spending alerts.
+
+## What next?
+
+Once the agent has finished, a row above the message box offers what usually comes next: **Look at N changed files**, which opens Changes beside the thread, and the branch's next step, such as **Create a pull request…**, which opens the Branch popup below. It goes while the agent works or waits for you.
 
 ## Branch
 
@@ -184,11 +188,11 @@ On most models a **Thinking** control switches extended thinking **On** (the mod
 - Opus 5.5 and Fable 5 always think, so they show no Thinking control. Use a lower Effort to make them faster.
 - Haiku 4.5 has no Effort setting, so its Thinking control keeps fixed levels: **Off**, **Low**, **Medium**, and **High**.
 
-While the agent reasons, the status bar shows **Thinking** in purple next to the blue working square.
+While the agent reasons, **Activity** shows **Thinking** in purple next to the blue working square.
 
-## MCP and Skills
+## MCP servers and skills
 
-On the right, the **MCP · Skills** button counts the thread's MCP servers and skills, for example `MCP 3 · Skills 12`. When some servers aren't connected it shows how many are, for example `MCP 1/2`, and when some skills are turned off, how many are on (`Skills 10/12`). Its dot is the servers' health: green when every connection is healthy, amber when some are down but others are still connected, and red when none are connected. With no MCP servers, the dot is green while any skill is on. In a narrow bar only the dot shows. Click it for a menu with a row for each, which opens its drawer on the right.
+The thread's **⋯** menu (top right) has a row for each, with how many MCP servers are connected and how many skills are on. An **MCP 1/2** button shows in the thread's header only when something is wrong: amber when some servers are down but others are still connected, and red when none are connected. Click it to sign in or reconnect.
 
 ## MCP Servers
 
@@ -264,7 +268,7 @@ Click the bar for details and two actions:
 - **Summarise to free space** (`/compact`): replaces the earlier messages with a summary, so the agent has room to keep going. It keeps the gist, not every detail. Shown only for agents that can do it (Claude Agent, or an agent that lists a `compact` command)
 - **Start fresh…** (`/clear`): clears the thread and the agent's memory of it. It asks you to confirm first. Your files are not changed.
 
-With **Show grove characters** on (Settings → General (The grove)), a strip of pixel grove also runs along the top of the status bar. It starts with a few small plants and fills in as the thread uses its context window: grass and saplings first, then bushes and trees, until it is a full grove at 100%. Its leaves change with the bar's colour: summer green while there is plenty of room, then late summer, autumn, and rust when the context is nearly full. They turn a plant at a time in the run-up to each change, so by the time the bar changes colour the whole grove has. After `/compact` or `/clear` it thins out and turns green again. Each thread grows its own grove, with the plants in their own random places. In the open thread you can watch it happen: new plants sprout one after another and rise out of the ground (unless your system is set to reduce motion).
+With **Show grove characters** on (Settings → General (The grove)), a strip of pixel grove also runs along the top of the message box. It starts with a few small plants and fills in as the thread uses its context window: grass and saplings first, then bushes and trees, until it is a full grove at 100%. Its leaves change with the bar's colour: summer green while there is plenty of room, then late summer, autumn, and rust when the context is nearly full. They turn a plant at a time in the run-up to each change, so by the time the bar changes colour the whole grove has. After `/compact` or `/clear` it thins out and turns green again. Each thread grows its own grove, with the plants in their own random places. In the open thread you can watch it happen: new plants sprout one after another and rise out of the ground (unless your system is set to reduce motion).
 
 ## Rate Limiting
 
@@ -280,4 +284,4 @@ When the agent runs background tasks (subagents or long commands), the **Activit
 | Green | Task completed |
 | Red | Task failed |
 
-The square button beside a running task stops it, and **×** dismisses a finished one. Click a subagent's name in the list to open its thread, the same panel its line in the Thread tab opens.
+The square button beside a running task stops it, and **×** dismisses a finished one. Click a subagent's name in the list to open its thread, the same panel its line in the thread opens.

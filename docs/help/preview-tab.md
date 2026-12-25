@@ -1,6 +1,6 @@
 # Preview Tab
 
-The Preview tab (`Alt+5`) is a browser inside each thread. Use it to look at your app while the agent works on it, and to watch the agent check its own work.
+The Preview tab (`Alt+5`, or the globe at the top of the thread) is a browser inside each thread, beside the messages. Use it to look at your app while the agent works on it, and to watch the agent check its own work.
 
 ## Two pages
 

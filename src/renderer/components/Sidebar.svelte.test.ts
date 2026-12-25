@@ -3037,6 +3037,17 @@ describe('Sidebar as an inbox', () => {
     expect(rows()).toHaveLength(3);
   });
 
+  it('leaves the thread you have open out of the closed ones', async () => {
+    store.activeSessionId = store.sessions.find((x) => store.isOpenTab(x))!.id;
+    await renderSidebar();
+    await fireEvent.click(screen.getByRole('button', { name: '1 closed' }));
+    expect(rows()).toEqual(['Finished']);
+    // Opening one goes back to the view, which lists the thread you have open.
+    store.activeSessionId = 'w2';
+    await vi.waitFor(() => expect(rows()).toHaveLength(4));
+    expect(rows()).toContain('Finished');
+  });
+
   it('opens Follow-ups, Memory and Bookmarks', async () => {
     await renderSidebar();
     await fireEvent.click(screen.getByRole('button', { name: 'Follow-ups' }));

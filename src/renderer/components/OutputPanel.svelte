@@ -60,7 +60,7 @@
   // View mode — Detailed shows everything; Summary draws each turn with its
   // steps folded behind a summary line; Focus shows only assistant text,
   // questions (with answers) and unanswered permissions.
-  // The toggle lives in the status bar; the default comes from settings.
+  // The picker is in the thread's ⋯ menu; the default comes from settings.
   let viewMode = $derived(messageStore.getViewMode(sessionId));
   // Summary draws each turn as its prompt, a summary line and its answer
   // (ThreadTurn), its steps folded behind the line rather than left out.

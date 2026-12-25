@@ -50,8 +50,8 @@
    * order of the thread cards; follow-ups go highest priority first. A
    * thread's card opens it; a follow-up's Start thread opens the new thread
    * with it as the first message. Either closes the board. Shown in the main
-   * pane in place of a thread (App.svelte), from the sidebar's List / Board
-   * switch.
+   * pane in place of a thread (App.svelte), from the sidebar's board
+   * button.
    */
 
   /** What a column says when it has no card (with lanes off). */

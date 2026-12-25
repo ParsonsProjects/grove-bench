@@ -1235,16 +1235,17 @@
   }
 
   // A thread opened from another project (the finder, a notification, Done)
-  // picks All again, so the thread you have open is in the list.
+  // picks All again, and one opened from the closed list goes back to the
+  // view, so the thread you have open is in the list.
   $effect(() => {
     const id = store.activeSessionId;
     untrack(() => {
+      if (id) showClosed = false;
       const open = store.sessions.find((s) => s.id === id);
       if (open && !pickedProjectStore.includes(open)) pickedProjectStore.pick(null);
     });
   });
 
-  /** The view's list, as a status chip leaves it. */
   /** The view the list is laid out by. Under To do it drops its filters,
    *  keeping its headings and order: a flagged thread is listed whatever
    *  the view leaves out, closed ones too, so none is out of sight. */
@@ -1252,8 +1253,10 @@
     showClosed ? { ...view, filters: CLOSED_ONLY, match: 'all' as const, groupBy: 'lastActive' as const, thenBy: null, showEmptyGroups: false }
     : triageFilter === 'todo' ? { ...view, filters: [] }
     : view);
-  let baseLayout = $derived(layoutView(listedView, facts, viewCtx, viewKeptId));
-  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(listedView, facts.filter((f) => rowVisible(f)), viewCtx, viewKeptId));
+  /** Not in the closed list: an open thread there would read as closed. */
+  let keptId = $derived(showClosed ? null : viewKeptId);
+  let baseLayout = $derived(layoutView(listedView, facts, viewCtx, keptId));
+  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(listedView, facts.filter((f) => rowVisible(f)), viewCtx, keptId));
   /** Every heading's threads before a chip narrows them, for its attention
    *  counts, which stay put while you filter. */
   let headingThreads = $derived(new Map(
@@ -1269,7 +1272,7 @@
 
   /** A field the view's headings already say, so the rows needn't. */
   function headed(field: 'project' | 'group'): boolean {
-    return view.groupBy === field || view.thenBy === field;
+    return listedView.groupBy === field || listedView.thenBy === field;
   }
 
   /** What one row shows: the view's Rows show, less what its heading says. */
@@ -1399,9 +1402,7 @@
     >
       <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c-1.5 0-3 .8-4 2s-1.5 3-2.5 3.5C4 8.5 3 10 3 12c0 1.5.5 3 1.5 4s1 2.5.5 3.5c.5 1.5 2 2.5 3.5 2.5H12"/><path d="M12 2c1.5 0 3 .8 4 2s1.5 2.5 2.5 3c1.5 1 2 2.5 2 4"/><path d="M12 2v20"/><path d="M12 8h5"/><path d="M12 14h4"/><circle cx="17.5" cy="8" r="1.2" fill="currentColor"/><circle cx="16.5" cy="14" r="1.2" fill="currentColor"/></svg>
     </Button>
-    <!-- Always here, so the drawer opens even when a narrow status bar
-         has dropped its Skills count. -->
-    <Button
+        <Button
       onclick={openSkills}
       variant="quiet"
       size="sm"

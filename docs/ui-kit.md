@@ -99,7 +99,7 @@ All in `src/renderer/lib/components/ui/`. Import from the folder's `index.js`:
 |---|---|
 | `default` | The main action in a view: Send, Start, Restart to update. One per view. A popover that opens with a Next notice (the branch popup) counts as its own view: that notice's action is its one `default` button. |
 | `secondary` | Other actions next to it |
-| `subtle` | A group's other bordered actions, and tools that sit side by side as equals: toolbars, the status bar, Cancel in a dialog. Not a notice's action (see Notice) |
+| `subtle` | A group's other bordered actions, and tools that sit side by side as equals: toolbars, the message box's foot, Cancel in a dialog. Not a notice's action (see Notice) |
 | `subtle-primary` | The main action of a group inside a view, in green: Add in a section's header, Run on a skill, Retry after a failure, Add beside the field it adds. One per group; a toolbar of equal tools has none |
 | `quiet` | Icon buttons, and text actions that only brighten on hover |
 | `quiet-destructive` | Icon buttons that delete or stop something: quiet until hovered, then red |
@@ -110,7 +110,7 @@ All in `src/renderer/lib/components/ui/`. Import from the folder's `index.js`:
 
 | Size | Height | Use |
 |---|---|---|
-| `2xs` | 20px | Status bar, inline actions, notices |
+| `2xs` | 20px | The message box's foot, inline actions, notices |
 | `xs` | 24px | Toolbars, panel headers, secondary dialog actions |
 | `sm` | 32px | Dialog footers |
 | `default` | 36px | Forms and first-run screens |
@@ -163,7 +163,7 @@ Its main action is a `link` button, green as an action, or `external` (blue) whe
 
 ## Adoption
 
-Every screen is on the kit: the sidebar, title bar, thread finder, Thread tab, composer and pickers, the status bar and its popovers, the workspace tabs and their panels, Settings, Project Memory, Help, dialogs and toasts.
+Every screen is on the kit: the sidebar, title bar, thread finder, the thread and its header, the message box, its pickers and popovers, the panels beside the thread, Settings, Project Memory, Help, dialogs and toasts.
 
 | | Before the kit | Now |
 |---|---|---|

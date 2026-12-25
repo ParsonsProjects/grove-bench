@@ -4,8 +4,8 @@ Grove Bench lets you run several AI coding threads with Claude Code at the same 
 
 ## Quick Start
 
-1. **Add a project**: click **Add a project** on the first screen (or **+** next to the **Projects** heading in the sidebar) and pick your project's folder.
-2. **Start a thread**: click **Start a thread**, or **+** next to the project in the sidebar.
+1. **Add a project**: click **Add a project** on the first screen (or **Add a project** in the sidebar's view menu) and pick your project's folder.
+2. **Start a thread**: click **Start a thread**, or **New** in the sidebar.
 3. **Sign in, the first time only**: the new thread asks for Claude credentials if it can't find any (see below).
 4. **Say what to work on** and press `Enter`.
 
@@ -20,7 +20,7 @@ The first time you start a thread, it may ask for the agent's credentials. Claud
 
 If you already set `ANTHROPIC_API_KEY`, just click **Re-check**.
 
-If a thread can't sign in later (a key was revoked, or the plan sign-in expired), the Thread tab says so with a link to **Settings → Agents (Grovekeepers)**, and new threads ask for credentials again until you replace or remove the key.
+If a thread can't sign in later (a key was revoked, or the plan sign-in expired), the thread says so with a link to **Settings → Agents (Grovekeepers)**, and new threads ask for credentials again until you replace or remove the key.
 
 To see how an agent signs in, switch to another account or change the key later, open **Settings → Agents (Grovekeepers)**: each agent's group shows **Signed in**, **Not signed in** or the like next to its name.
 
@@ -31,17 +31,17 @@ Gemini CLI, GitHub Copilot CLI and OpenCode are separate programs. When one isn'
 - **GitHub Copilot CLI** signs in with your GitHub Copilot plan: copy `copilot login`, run it in a terminal, then click **Check sign-in**. That starts Copilot CLI for a moment to see whether it lets Grove Bench in.
 - **Gemini CLI** stopped working with personal Google accounts on 18 June 2026. A Gemini API key works (**Get a key** opens Google AI Studio; billed by Google through the Gemini API), as does a Gemini Code Assist Standard or Enterprise sign-in or Vertex AI set up in Gemini CLI itself. If Gemini CLI was set to sign in another way, saving a key switches it to the key, and Gemini CLI remembers that.
 
-When an agent turns the sign-in down, the Thread tab shows the agent's own reason, and new threads with it ask you to sign in until a check or a thread gets through.
+When an agent turns the sign-in down, the thread shows the agent's own reason, and new threads with it ask you to sign in until a check or a thread gets through.
 
 ## Adding a Project
 
-Click **+** next to the **Projects** heading in the sidebar to add a project. Browse to your project's folder and select it. The project will appear in the sidebar, ready for new threads. Pick a folder inside a git repository and the repository's top-level folder is added.
+Click **Add** beside the project tiles at the top of the sidebar, or **Add a project** in its view menu. Browse to your project's folder and select it. The project will appear in the sidebar, ready for new threads. Pick a folder inside a git repository and the repository's top-level folder is added.
 
-A folder that isn't a git repository (or any folder, when git isn't installed) is added as it is. Each thread in it works in the folder itself: there is no separate copy and no branch, the agent edits your files in place, and its edits can't be rewound. The **Changes** and **Checkpoints** tabs say they need git, and rewinding a message only resets the thread. To get separate copies, branches and rewinding, run `git init` in the folder and make a first commit; the next thread you start there uses git. Threads that already exist keep running without it.
+A folder that isn't a git repository (or any folder, when git isn't installed) is added as it is. Each thread in it works in the folder itself: there is no separate copy and no branch, the agent edits your files in place, and its edits can't be rewound. The **Changes** tab says it needs git, and rewinding a message only resets the thread. To get separate copies, branches and rewinding, run `git init` in the folder and make a first commit; the next thread you start there uses git. Threads that already exist keep running without it.
 
 ## Starting a Thread
 
-Click **+** next to a project in the sidebar to start a thread in that project. **New thread**, always first in the sidebar's list, and `Ctrl+N` do the same in the project of the thread you have open.
+Click **New** in the sidebar, or press `Ctrl+N`. It starts in the project picked in the tiles, or else the one of the thread you have open. In the **Projects** view, **+** on a project's heading starts one there.
 
 This opens a new thread as a draft: nothing is created until you send the first message. The draft's message box sits in the middle of the screen. Type what the agent should work on and press `Enter` (`Shift+Enter` adds a new line), or click **Start**. For a long message, the expand button next to **Skills** opens it in a larger editor, where `Enter` adds a new line and `Ctrl+Enter` starts the thread. The message is optional: you can also start empty and type in the thread. **Discard** throws the draft away; if it had a message or files, **Undo** at the bottom of the screen brings it back for a few seconds. While a draft exists it takes the place of **New thread** at the top of **Threads** in the sidebar, so you can open another thread and come back to it.
 
@@ -75,10 +75,10 @@ When the agent is done, its work sits on the thread's own branch, in a separate 
 1. **Review**: open the **Changes** tab (`Alt+2`). **Uncommitted** shows what isn't committed yet; **Branch** shows everything since the thread left its base branch.
 2. **Commit**: stage files, write a message (or generate one) and click **Commit**. You can also ask the agent to commit for you.
 3. **Open a pull request or merge**:
-   - **Create PR with agent** or **Create PR manually…**, in the status bar's **Branch** popup, pushes the branch and opens a pull request. It shows when the GitHub CLI (`gh`) is installed and signed in.
+   - **Create PR with agent** or **Create PR manually…**, in the message box's **Branch** popup, pushes the branch and opens a pull request. It shows when the GitHub CLI (`gh`) is installed and signed in.
    - Without it, **& Push** next to **Commit** pushes the branch so you can open a pull request on your git host's website.
-   - To merge without a pull request, run `git merge <branch>` in your project folder. The branch name is shown in the status bar.
-4. **Tidy up**: right-click the thread and choose **Close Thread** to stop its agent and take it out of the **Open** view, or **Delete Thread** to remove its copy of the project.
+   - To merge without a pull request, run `git merge <branch>` in your project folder. The branch name is at the foot of the message box.
+4. **Tidy up**: right-click the thread and choose **Close Thread** (or click **Done** in the thread) to stop its agent and take it out of the **Open** view, or **Delete Thread** to remove its copy of the project.
 
 A thread that works in the **Project folder** changes your files in place, so there is nothing to merge. The same goes for every thread in a project used without git.
 

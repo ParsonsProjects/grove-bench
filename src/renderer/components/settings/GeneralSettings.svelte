@@ -58,7 +58,7 @@
     setting="default-thread-view"
     label="Default thread view"
     for="settings-thread-view"
-    description="{VIEW_MODE_DESCRIPTIONS[draft.defaultActivityView] ?? VIEW_MODE_DESCRIPTIONS.summary}. New threads start in this view; each one can switch from the Thread tab."
+    description="{VIEW_MODE_DESCRIPTIONS[draft.defaultActivityView] ?? VIEW_MODE_DESCRIPTIONS.summary}. New threads start in this view; each one can switch from its ⋯ menu."
   >
     <Select.Root type="single" value={draft.defaultActivityView} onValueChange={(v) => { if (v) settingsStore.draft.defaultActivityView = v as ActivityViewMode; }}>
       <Select.Trigger id="settings-thread-view" class="w-48">
@@ -96,7 +96,7 @@
   <CheckboxSetting
     setting="board-view"
     label="Board (alpha)"
-    description="Adds a List / Board switch to the sidebar. The board shows your follow-ups and open threads as cards in columns: Follow-ups, Working, Needs you, Review and Done, with a lane per project or group if you like. Still being tested."
+    description="Adds a board button to the sidebar. The board shows your follow-ups and open threads as cards in columns: Follow-ups, Working, Needs you, Review and Done, with a lane per project or group if you like. Still being tested."
     bind:checked={settingsStore.draft.boardView}
   />
 
