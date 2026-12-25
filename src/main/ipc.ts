@@ -600,7 +600,7 @@ export function registerHandlers() {
         perfSteps.step(id, 'worktree');
         signal.throwIfAborted();
         if (worktree.hookError) {
-          emitPrelaunch({ type: 'error', message: `The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\n${worktree.hookError}` });
+          emitPrelaunch({ type: 'error', noTurn: true, message: `The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\n${worktree.hookError}` });
         }
 
         // Submodules: git worktree add leaves them as empty folders
@@ -623,6 +623,7 @@ export function registerHandlers() {
             const detail = (e as Error | null)?.message || String(e);
             emitPrelaunch({
               type: 'error',
+              noTurn: true,
               message: `Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandLine(args)}`,
             });
           }
@@ -666,12 +667,12 @@ export function registerHandlers() {
               const err = e as { stderr?: string; message?: string };
               const stderr = err.stderr || err.message || String(e);
               logger.warn(`${manager} install failed in ${dir}:`, e);
-              emitPrelaunch({ type: 'error', message: `${manager} install failed${where}:\n${stderr}` });
+              emitPrelaunch({ type: 'error', noTurn: true, message: `${manager} install failed${where}:\n${stderr}` });
             } else if (manager !== 'npm') {
               // The project asks for this tool, and npm used to run in its
               // place. No package.json, or no npm at all, stays quiet as before.
               logger.warn(`${manager} isn't installed; no dependencies installed in ${dir}`);
-              emitPrelaunch({ type: 'error', message: `${project ?? 'This project'} uses ${manager}, which isn't installed or isn't on PATH, so the worktree's dependencies weren't installed.` });
+              emitPrelaunch({ type: 'error', noTurn: true, message: `${project ?? 'This project'} uses ${manager}, which isn't installed or isn't on PATH, so the worktree's dependencies weren't installed.` });
             }
           }
         };
@@ -687,10 +688,10 @@ export function registerHandlers() {
           try {
             const { hookError, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
             perfSteps.step(id, `link ${project}`);
-            if (hookError) emitPrelaunch({ type: 'error', message: linkHookFailed(project, hookError) });
+            if (hookError) emitPrelaunch({ type: 'error', noTurn: true, message: linkHookFailed(project, hookError) });
             const submoduleError = await linkSubmodules(link.path, project, signal,
               () => emitPrelaunch({ type: 'status', message: `Setting up ${project}'s submodules…` }));
-            if (submoduleError) emitPrelaunch({ type: 'error', message: submoduleError });
+            if (submoduleError) emitPrelaunch({ type: 'error', noTurn: true, message: submoduleError });
             signal.throwIfAborted();
             try {
               const config = await worktreeManager.getRepoConfig(plan.repoPath);
@@ -702,7 +703,7 @@ export function registerHandlers() {
           } catch (e) {
             if (signal.aborted) throw e;
             logger.warn(`Could not link ${plan.repoPath} to ${id}:`, e);
-            emitPrelaunch({ type: 'error', message: `Couldn't make a worktree of ${project}, so this thread works without it: ${(e as Error | null)?.message || String(e)}` });
+            emitPrelaunch({ type: 'error', noTurn: true, message: `Couldn't make a worktree of ${project}, so this thread works without it: ${(e as Error | null)?.message || String(e)}` });
           }
         }
 
@@ -737,7 +738,7 @@ export function registerHandlers() {
         perfSteps.fail(id, 'setup failed');
         const msg = (err as Error | null)?.message || String(err);
         logger.error(`Session setup failed for ${id}:`, msg);
-        emitPrelaunch({ type: 'error', message: msg });
+        emitPrelaunch({ type: 'error', noTurn: true, message: msg });
         if (!win.isDestroyed()) {
           win.webContents.send(IPC.SESSION_STATUS, id, 'error');
         }
@@ -1345,7 +1346,7 @@ export function registerHandlers() {
     const notDelivered = (message: string) => {
       const channel = `${IPC.AGENT_EVENT}:${sessionId}`;
       if (event.sender.isDestroyed()) return;
-      event.sender.send(channel, { type: 'error', message });
+      event.sender.send(channel, { type: 'error', noTurn: true, message });
       event.sender.send(channel, { type: 'process_exit' });
     };
     sessionManager.sendMessage(sessionId, content, images, files, { continued }).then(
@@ -2112,11 +2113,12 @@ export function registerHandlers() {
     return sessionManager.getCheckpointFiles(sessionId, uuid, scope);
   });
 
-  ipcMain.handle(IPC.AGENT_CHECKPOINT_FILE_DIFF, async (_event, sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string) => {
+  ipcMain.handle(IPC.AGENT_CHECKPOINT_FILE_DIFF, async (_event, sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string, origPath?: string) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     const { relPath } = sanitizeWorktreeRelPath(worktree.path, filePath);
-    return sessionManager.getCheckpointFileDiff(sessionId, uuid, scope, relPath);
+    const orig = origPath ? sanitizeWorktreeRelPath(worktree.path, origPath).relPath : undefined;
+    return sessionManager.getCheckpointFileDiff(sessionId, uuid, scope, relPath, orig);
   });
 
   ipcMain.handle(IPC.AGENT_CHECKPOINT_FILE_LINES, async (_event, sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string) => {

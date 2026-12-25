@@ -161,6 +161,22 @@ describe('checkpoints with real git', () => {
     ]);
   });
 
+  it("compares a renamed file with its old path, so only what changed in it shows", async () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`);
+    write('src/old.ts', lines.join('\n') + '\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.renameSync(path.join(wt, 'src/old.ts'), path.join(wt, 'src/new.ts'));
+    write('src/new.ts', lines.with(3, 'changed').join('\n') + '\n');
+
+    const { entries } = await mgr.files('s1', wt, 'u1', 'since');
+    expect(entries).toMatchObject([{ filePath: 'src/new.ts', status: 'renamed', origPath: 'src/old.ts' }]);
+    const diff = await mgr.fileDiff('s1', wt, 'u1', 'since', 'src/new.ts', 'src/old.ts');
+    const patch = diff.kind === 'text' ? diff.patch : '';
+    expect(patch).toContain('rename from src/old.ts');
+    expect(patch.split('\n').filter((l) => /^[+-](?![+-])/.test(l))).toEqual(['-line 3', '+changed']);
+  });
+
   it('does not send a turn\'s diff over the size limit to the window', async () => {
     const mgr = new CheckpointManager();
     await mgr.capture('s1', wt, 'u1');

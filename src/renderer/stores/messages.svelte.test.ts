@@ -4038,6 +4038,13 @@ describe('trying again after a turn that failed', () => {
     expect(messageStore.failedTurn(SID)).toBeNull();
   });
 
+  it('is not offered when the prompt never reached the agent, or for a failed step of the setup', () => {
+    turn({ type: 'error', noTurn: true, message: 'Message not delivered' }, { type: 'process_exit' });
+    expect(messageStore.failedTurn(SID)).toBeNull();
+    turn({ type: 'user_message', text: 'Again', uuid: 'p2' }, { type: 'error', message: 'The agent stopped' }, { type: 'process_exit' });
+    expect(messageStore.failedTurn(SID)).toMatchObject({ kind: 'error', text: 'The agent stopped' });
+  });
+
   it('is not offered beside a cut-off turn, which has Continue', () => {
     turn(failed, { type: 'turn_cut_off', reason: 'quit', at: 1_000 }, { type: 'process_exit' });
     expect(messageStore.failedTurn(SID)).toBeNull();

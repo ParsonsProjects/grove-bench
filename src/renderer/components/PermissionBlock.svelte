@@ -95,9 +95,11 @@
    *  edits already only asks about ones that mode doesn't cover (outside the
    *  worktree), so there the button would change nothing, or the mode. */
   let offersAlways = $derived(toolCategory !== 'edit' || !['acceptEdits', 'readSafe', 'auto'].includes(messageStore.getMode(sessionId)));
-  /** Allow just this command, in the thread's project. */
+  /** Allow just this command, in the thread's project. One that asks to run
+   *  outside the sandbox always asks (claude-code.ts), so there it would
+   *  change nothing. */
   let projectPath = $derived(store.sessions.find((s) => s.id === sessionId)?.repoPath);
-  let inProject = $derived(isBashTool && projectPath ? allowInProjectLabel(bashCommand, store.repoDisplayName(projectPath)) : null);
+  let inProject = $derived(isBashTool && projectPath && !input?.dangerouslyDisableSandbox ? allowInProjectLabel(bashCommand, store.repoDisplayName(projectPath)) : null);
   /** What a call other than an edit or command is about, from the view, so
    *  any agent's reads, searches and fetches name their target. */
   let viewTarget = $derived(toolViewSummary(view));
@@ -449,7 +451,8 @@
           </Button>
         {/if}
         {#if offersAlways}
-          <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title}>
+          <!-- Grey: it allows more than what is asked. -->
+          <Button variant="subtle" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title}>
             {alwaysAllow.label}
           </Button>
         {/if}

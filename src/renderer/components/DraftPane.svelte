@@ -424,7 +424,7 @@
        draft-narrow, globals.css), from its width less the scrollbar's
        room, kept whether one shows so it can't flip the layout. -->
   <div class="@container/draft [scrollbar-gutter:stable] pixel-bg flex-1 min-h-0 flex flex-col text-muted-foreground relative overflow-y-auto px-6">
-    <div class="relative z-10 m-auto w-full max-w-2xl draft-wide:max-w-[56rem] flex flex-col gap-4 py-8">
+    <div class="group/setup relative z-10 m-auto w-full max-w-2xl draft-wide:max-w-[56rem] flex flex-col gap-4 py-8">
       {#if credentials === 'checking'}
         <div class="flex items-center justify-center gap-2 text-sm">
           <Pulse motion="spin" tone="muted" size="sm" />
@@ -520,11 +520,21 @@
           </div>
         </div>
       {:else if settingsStore.current.groveCharacters}
-        <GroveEmptyState variant="draft">
-          <p class="font-pixel text-base mt-5 text-foreground/90">New thread in {store.repoDisplayName(draft.repoPath)}</p>
-        </GroveEmptyState>
+        <!-- Makes room for the project settings question in a short window,
+             or it would push Start out of view. -->
+        <div class="[@media(max-height:47rem)]:group-has-[[data-project-question]]/setup:hidden">
+          <GroveEmptyState variant="draft">
+            <p class="font-pixel text-base mt-5 text-foreground/90">New thread in {store.repoDisplayName(draft.repoPath)}</p>
+          </GroveEmptyState>
+        </div>
       {:else}
         <p class="text-center text-lg text-foreground/90">New thread in {store.repoDisplayName(draft.repoPath)}</p>
+      {/if}
+
+      <!-- Above the box, so it's seen before Start is clicked. Kept to the
+           box's width when the options are beside it. -->
+      {#if credentials === 'ready'}
+        <div class="empty:hidden draft-wide:pr-[14rem]"><ProjectSettingsNotice {agentId} {agentName} repoPath={draft?.repoPath} /></div>
       {/if}
 
       <!-- The message box, with Skills and Start at its foot, and the
@@ -655,7 +665,6 @@
           {#if identityMissing}
             <div class="mt-2 w-full max-w-md text-left"><GitIdentityNotice beforeStart /></div>
           {/if}
-          <div class="mt-2 w-full max-w-md text-left empty:hidden"><ProjectSettingsNotice {agentId} {agentName} repoPath={draft?.repoPath} /></div>
         </div>
       {/if}
     </div>

@@ -112,7 +112,7 @@
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
   <!-- Open until the rewind answers: closed before, a failure would go unseen. -->
   <Dialog.Content
-    class="max-w-2xl"
+    class="sm:max-w-2xl"
     showCloseButton={!rewinding}
     escapeKeydownBehavior={rewinding ? 'ignore' : 'close'}
     interactOutsideBehavior={rewinding ? 'ignore' : 'close'}

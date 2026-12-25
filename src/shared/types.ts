@@ -419,8 +419,10 @@ export type AgentEvent =
    *  doesn't remember the turns above, so a rewind can't fork from them. */
   | { type: 'status'; message: string; level?: 'warning'; newConversation?: true }
   /** `auth`: a sign-in failure, so the UI offers a way to fix it. `keyRejected`:
-   *  the provider refused the credentials outright (a bad or revoked key). */
-  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean }
+   *  the provider refused the credentials outright (a bad or revoked key).
+   *  `noTurn`: no turn of the agent's failed (setting the thread up did, or a
+   *  prompt never reached the agent), so there is none to try again. */
+  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; noTurn?: true }
   | { type: 'process_exit'; exitCode?: number }
   /** The turn under way ended because Grove Bench stopped (cut-off.ts):
    *  written just before that turn's process_exit, by a quit (its `reason`),
@@ -2050,7 +2052,8 @@ export interface GroveBenchAPI {
   // Diff history tracking
   getDiffHistory(sessionId: string): Promise<DiffHistoryResult>;
   getCheckpointFiles(sessionId: string, uuid: string, scope: CheckpointDiffScope): Promise<GitStatusResult>;
-  getCheckpointFileDiff(sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string): Promise<FileDiffResult>;
+  /** `origPath`: a renamed file's old path, so its diff is against that. */
+  getCheckpointFileDiff(sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string, origPath?: string): Promise<FileDiffResult>;
   getCheckpointFileLines(sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string): Promise<FileLinesResult>;
 
   // Git status

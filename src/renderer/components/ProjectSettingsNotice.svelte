@@ -21,10 +21,14 @@
   let question = $state.raw<ProjectRunsQuestion | null>(null);
   let saving = $state(false);
   let failed = $state('');
+  /** The files changed while it was being answered: what's listed now is
+   *  what that answer didn't cover. */
+  let again = $state(false);
 
   $effect(() => {
     question = null;
     failed = '';
+    again = false;
     if (!agentId || !repoPath) return;
     let stale = false;
     window.groveBench.getProjectRunsQuestion(agentId, repoPath)
@@ -41,7 +45,12 @@
     failed = '';
     try {
       await window.groveBench.answerProjectRuns(agentId, repoPath, asked.items.map((i) => i.id), use);
-      if (question === asked) question = null;
+      // Main saves only what's still in the project's files as it was shown.
+      const left = await window.groveBench.getProjectRunsQuestion(agentId, repoPath).catch(() => null);
+      if (question === asked) {
+        question = left;
+        again = !!left;
+      }
     } catch (e) {
       failed = errorMessage(e, 'no reason given');
     } finally {
@@ -51,8 +60,9 @@
 </script>
 
 {#if question}
-  <Notice tone="warning" role="note" class="my-1">
+  <Notice tone="warning" role="note" class="my-1" data-project-question>
     <p>
+      {#if again}The project's settings changed while you were answering, so please look again.{/if}
       {question.added
         ? `This project's settings for ${agentName} have something new or changed that runs on your computer without asking:`
         : `This project's settings for ${agentName} run these on your computer without asking:`}

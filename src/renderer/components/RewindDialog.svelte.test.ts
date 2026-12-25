@@ -78,13 +78,38 @@ describe('RewindDialog', () => {
 
     const file = screen.getByRole('button', { name: /src\/a\.ts/ });
     await fireEvent.click(file);
-    expect(groveBench().getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'uuid-1', 'since', 'src/a.ts');
+    expect(groveBench().getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'uuid-1', 'since', 'src/a.ts', undefined);
     await waitFor(() => expect(files).toHaveTextContent('const fresh = 2;'));
     expect(file).toHaveAttribute('aria-expanded', 'true');
 
     // Only the thread goes back: the files don't matter.
     await fireEvent.click(document.getElementById('conversation-only')!);
     expect(screen.queryByTestId('rewind-files')).toBeNull();
+  });
+
+  it('says where a renamed file goes back to, and compares it with that', async () => {
+    groveBench().getCheckpointFiles.mockResolvedValue({ entries: [changed('src/new.ts', { status: 'renamed', origPath: 'src/old.ts', additions: 0, deletions: 0 })] });
+    groveBench().getCheckpointFileDiff.mockResolvedValue({ kind: 'text', patch: 'similarity index 100%\nrename from src/old.ts\nrename to src/new.ts\n' });
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+    const file = await screen.findByRole('button', { name: /src\/new\.ts/ });
+    expect(file).toHaveTextContent('renamed, goes back to old.ts');
+    await fireEvent.click(file);
+    expect(groveBench().getCheckpointFileDiff).toHaveBeenLastCalledWith(SID, 'uuid-1', 'since', 'src/new.ts', 'src/old.ts');
+    expect(await screen.findByText('Only its name changed.')).toBeInTheDocument();
+  });
+
+  it('holds a very large diff back until asked for', async () => {
+    const added = Array.from({ length: 2_001 }, (_, i) => `+line ${i}`).join('\n');
+    groveBench().getCheckpointFiles.mockResolvedValue({ entries: [changed('package-lock.json', { additions: 2_001, deletions: 0 })] });
+    groveBench().getCheckpointFileDiff.mockResolvedValue({ kind: 'text', patch: `@@ -0,0 +1,2001 @@\n${added}` });
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+    await fireEvent.click(await screen.findByRole('button', { name: /package-lock/ }));
+    const show = await screen.findByRole('button', { name: 'Show diff of package-lock.json' });
+    expect(screen.queryByText('line 7')).toBeNull();
+    await fireEvent.click(show);
+    expect(await screen.findByText('line 7')).toBeInTheDocument();
   });
 
   it("says so when no file changed, and counts a checkpoint it can't find as no preview", async () => {

@@ -114,6 +114,9 @@ export interface ChatErrorMessage {
   text: string;
   /** A sign-in failure: the thread offers a way to fix the credentials. */
   auth?: boolean;
+  /** No turn failed: setting the thread up did, or a prompt never got to the
+   *  agent. Nothing to try again. */
+  noTurn?: true;
 }
 
 /** Git has no name/email for this conversation's checkout. */
@@ -1671,7 +1674,8 @@ class MessageStore {
     const msgs = this.messagesBySession[sessionId] ?? [];
     if (!lastTurnFailed(msgs)) return null;
     const failure = msgs.findLast((m) => m.kind === 'error' || (m.kind === 'result' && m.isError));
-    return failure && !(failure.kind === 'result' && failure.stopped) ? failure : null;
+    if (!failure || (failure.kind === 'result' ? failure.stopped : failure.kind === 'error' && failure.noTurn)) return null;
+    return failure;
   }
 
   /** Ask the agent to carry on after a turn that failed. First in the queue,
@@ -2348,6 +2352,7 @@ class MessageStore {
           id: nextId(),
           text: event.message,
           ...(event.auth ? { auth: true } : {}),
+          ...(event.noTurn ? { noTurn: true } : {}),
         });
         // Main has flagged a refused key, or the agent turned the sign-in
         // down: re-check so a new conversation asks for credentials instead

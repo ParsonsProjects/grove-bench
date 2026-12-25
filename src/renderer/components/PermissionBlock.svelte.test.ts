@@ -327,6 +327,13 @@ describe('PermissionBlock: allow a command in the project', () => {
     await waitFor(() => expect(store.error).toContain('disk full'));
   });
 
+  it('is not offered for a command that asks to run outside the sandbox, which always asks', () => {
+    store.sessions = [{ id: 's1', branch: 'b', repoPath: '/repo/app', status: 'running' }];
+    render(PermissionBlock, { ...props, toolInput: { command: 'npm test', dangerouslyDisableSandbox: true }, resolved: false });
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /in this project/ })).toBeNull();
+  });
+
   it('is not offered for a file edit', () => {
     store.sessions = [{ id: 's1', branch: 'b', repoPath: '/repo/app', status: 'running' }];
     render(PermissionBlock, { ...props, toolName: 'Write', toolInput: { file_path: 'a.ts', content: 'x' }, resolved: false });

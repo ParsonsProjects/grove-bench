@@ -38,7 +38,7 @@ A blue terminal badge with a count, on the line under a thread's name, means its
 - **Amber**: Action required. Switch to this thread and answer the request in the Thread tab.
 - **Blue**: The agent is working. Wait for it to finish or check the Thread tab for details.
 - **Green**: Open the thread to see what the agent did.
-- **Red**: Something went wrong. Check the Thread tab for error details. **Try again** under the error asks the agent to check where it got to and carry on, or send a message of your own. If its agent couldn't start, you may need to restart the thread.
+- **Red**: Something went wrong. Check the Thread tab for error details. **Try again** under the error asks the agent to check where it got to and carry on, or send a message of your own. It isn't there when a message never reached the agent (send that again) or a step of the thread's setup failed. If its agent couldn't start, you may need to restart the thread.
 - **Light gray**: The agent is idle and ready for your next instruction.
 - **Hollow gray, sleeping**: The thread is asleep. Open it or send it a message and its agent starts again where it left off, with the same mode and "always allow" choices. Its terminal and anything running there were left alone. The agent's page in the Preview tab was closed; your page stays. Set how long a thread waits before sleeping in Settings → Background work (Tending).
 - **Hollow gray, closed**: You closed the thread. Its agent, background commands and terminal have been shut down, including any dev servers they started. Open it again (`Ctrl+R` finds it) and its agent starts again.

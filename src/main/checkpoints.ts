@@ -650,13 +650,14 @@ export class CheckpointManager {
     return { entries };
   }
 
-  /** Unified diff of one file across a checkpoint comparison. */
-  async fileDiff(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string): Promise<FileDiffResult> {
+  /** Unified diff of one file across a checkpoint comparison. `origPath`: a
+   *  renamed file's old path. Without it git shows the file as all new. */
+  async fileDiff(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string, origPath?: string): Promise<FileDiffResult> {
     const imgExt = imageExtFor(relPath);
     if (imgExt) return { kind: 'image', ext: imgExt };
     const range = await this.range(sessionId, cwd, uuid, scope);
     if (!range) return { kind: 'text', patch: '' };
-    const diff = await gitPatch(['diff', range.from, range.to, '--', relPath], cwd);
+    const diff = await gitPatch(['diff', range.from, range.to, '--', ...(origPath ? [origPath] : []), relPath], cwd);
     if (diff === null) return patchOverLimit();
     if (detectBinaryDiff(diff)) return { kind: 'binary' };
     return patchResult(diff);

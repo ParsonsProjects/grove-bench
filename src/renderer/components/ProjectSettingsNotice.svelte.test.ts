@@ -22,11 +22,26 @@ describe('ProjectSettingsNotice', () => {
   });
 
   it.each([['Use them', true], ['Start without them', false]])('saves %s for what it listed, and goes', async (name, use) => {
-    mockGroveBench.getProjectRunsQuestion.mockResolvedValue(question);
+    mockGroveBench.getProjectRunsQuestion.mockResolvedValueOnce(question);
     render(ProjectSettingsNotice, props);
     expect(await screen.findByText('Hook after Edit: npx prettier')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name }));
     expect(mockGroveBench.answerProjectRuns).toHaveBeenCalledWith('claude-code', '/repo/app', ['h1', 'm1'], use);
+    await waitFor(() => expect(screen.queryByRole('note')).toBeNull());
+  });
+
+  it("asks again about what changed while it was being answered, as that wasn't saved", async () => {
+    mockGroveBench.getProjectRunsQuestion
+      .mockResolvedValueOnce(question)
+      .mockResolvedValueOnce({ added: false, items: [{ id: 'h2', text: 'Hook after Edit: npx eslint --fix' }] });
+    render(ProjectSettingsNotice, props);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Use them' }));
+    expect(await screen.findByText('Hook after Edit: npx eslint --fix')).toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent('changed while you were answering');
+    expect(screen.queryByText('Hook after Edit: npx prettier')).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Use them' }));
+    expect(mockGroveBench.answerProjectRuns).toHaveBeenLastCalledWith('claude-code', '/repo/app', ['h2'], true);
     await waitFor(() => expect(screen.queryByRole('note')).toBeNull());
   });
 

@@ -695,7 +695,7 @@ describe('SESSION_CREATE', () => {
     await setup.promise;
 
     expect(installDependencies).toHaveBeenCalledWith(withPkg, 'pnpm', setup.abort!.signal);
-    expect(tabEvents(id)).toContainEqual({ type: 'error', message: 'pnpm install failed:\nERR_PNPM_FETCH_404' });
+    expect(tabEvents(id)).toContainEqual({ type: 'error', noTurn: true, message: 'pnpm install failed:\nERR_PNPM_FETCH_404' });
   });
 
   /** New worktrees made in a folder of their own, holding `files`. */
@@ -773,6 +773,7 @@ describe('SESSION_CREATE', () => {
 
     expect(tabEvents(id)).toContainEqual({
       type: 'error',
+      noTurn: true,
       message: "Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\nfatal: repository 'https://example.com/lib.git/' not found\n\nOnce that's sorted, run this in the Terminal tab:\ngit -c submodule.active=. submodule update --progress --recursive",
     });
     expect(m.sessionManager.createSession).toHaveBeenCalled();
@@ -788,6 +789,7 @@ describe('SESSION_CREATE', () => {
 
     expect(tabEvents(id)).toContainEqual({
       type: 'error',
+      noTurn: true,
       message: "The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\ngit-lfs was not found",
     });
     expect(m.sessionManager.createSession).toHaveBeenCalled();
@@ -805,7 +807,7 @@ describe('SESSION_CREATE', () => {
     const { id } = await create();
     await lastSetup().promise;
 
-    expect(tabEvents(id)).toContainEqual({ type: 'error', message: 'npm install failed:\nnpm ERR! 404' });
+    expect(tabEvents(id)).toContainEqual({ type: 'error', noTurn: true, message: 'npm install failed:\nnpm ERR! 404' });
     expect(m.sessionManager.createSession).toHaveBeenCalled();
   });
 
@@ -842,6 +844,7 @@ describe('SESSION_CREATE', () => {
 
     expect(tabEvents(id)).toContainEqual({
       type: 'error',
+      noTurn: true,
       message: "This project uses pnpm, which isn't installed or isn't on PATH, so the worktree's dependencies weren't installed.",
     });
     expect(m.sessionManager.createSession).toHaveBeenCalled();
@@ -853,7 +856,7 @@ describe('SESSION_CREATE', () => {
     const { id } = await create();
     await lastSetup().promise;
 
-    expect(tabEvents(id)).toContainEqual({ type: 'error', message: 'worktree add failed' });
+    expect(tabEvents(id)).toContainEqual({ type: 'error', noTurn: true, message: 'worktree add failed' });
     expect(win.webContents.send).toHaveBeenCalledWith(IPC.SESSION_STATUS, id, 'error');
     expect(m.sessionManager.createSession).not.toHaveBeenCalled();
   });
@@ -1398,7 +1401,7 @@ describe('agent I/O', () => {
     await flush();
 
     const channel = `${IPC.AGENT_EVENT}:s1`;
-    expect(sender.send).toHaveBeenCalledWith(channel, expect.objectContaining({ type: 'error' }));
+    expect(sender.send).toHaveBeenCalledWith(channel, expect.objectContaining({ type: 'error', noTurn: true }));
     expect(sender.send).toHaveBeenCalledWith(channel, { type: 'process_exit' });
   });
 
@@ -1408,7 +1411,7 @@ describe('agent I/O', () => {
     await flush();
 
     const channel = `${IPC.AGENT_EVENT}:s1`;
-    expect(sender.send).toHaveBeenCalledWith(channel, { type: 'error', message: expect.stringMatching(/attachments were left out and nothing was typed/) });
+    expect(sender.send).toHaveBeenCalledWith(channel, { type: 'error', noTurn: true, message: expect.stringMatching(/attachments were left out and nothing was typed/) });
     expect(sender.send).toHaveBeenCalledWith(channel, { type: 'process_exit' });
   });
 

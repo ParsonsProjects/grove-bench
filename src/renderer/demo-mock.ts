@@ -822,6 +822,7 @@ const api: Record<string, unknown> = {
       { filePath: 'src/renderer/components/Sidebar.svelte', status: 'modified' as const, staged: false, additions: 2, deletions: 1 },
       { filePath: 'src/renderer/components/SessionSearch.svelte', status: 'untracked' as const, staged: false, additions: 48, deletions: 0 },
       { filePath: 'src/renderer/lib/old-search.ts', status: 'deleted' as const, staged: false, additions: 0, deletions: 31 },
+      { filePath: 'src/renderer/lib/thread-search.ts', origPath: 'src/renderer/lib/find-threads.ts', status: 'renamed' as const, staged: false, additions: 2, deletions: 1 },
     ],
   }),
   getCheckpointFileDiff: async (_id: string, _uuid: string, _scope: string, file: string) => ({
