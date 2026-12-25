@@ -155,7 +155,7 @@ View the MCP servers configured for an agent and add new ones without leaving th
 - The list shows each configured server with its live health status (the check can take a few seconds)
 - **Remove** asks you to confirm before it removes a server. Removing a project server changes the project's `.mcp.json`, which your team may share
 - Servers the agent can't remove, such as a plugin's, show who owns them and how to turn them off instead. With Claude Agent: a plugin's servers are turned off under Plugins (Seed packets), and claude.ai connectors on claude.ai
-- With agents that approve project servers before connecting them (Claude Agent does, for `.mcp.json`), an unapproved server shows **needs approval**. Threads don't connect it until you click **Approve**, which approves it for the project and its threads. Only approve servers you trust: they run on your machine
+- With agents that approve project servers before connecting them (Claude Agent does, for `.mcp.json`), an unapproved server shows **needs approval**, and its health isn't checked until you click **Approve**. Threads connect a project's servers once you say to use the project's settings (see [Thread tab](thread-tab.md)). Only approve servers you trust: they run on your machine
 - **Add server** (top right of the section) opens a dialog to register a new server by name, transport (stdio command, HTTP, or SSE), and scope:
   - **User**: available in all projects on this machine
   - **Project**: shared with your team via `.mcp.json` in the chosen project's repository

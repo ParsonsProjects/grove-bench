@@ -64,6 +64,15 @@ The open thread's first unanswered prompt also takes a key, as long as the curso
 
 A request or question nobody answers within 30 minutes is closed, so the agent isn't left waiting forever. The block then says there was no answer, and the agent is told it timed out, so it can try another way or stop. The thread is marked **Needs you** while a request waits, and a desktop notification can tell you (see **Settings**).
 
+### Project Settings
+
+A project's files can hold settings for Claude Agent that run things on your computer without asking: hooks, MCP servers in `.mcp.json`, plugins, helper commands and "always allow" rules. Before the first thread that would load them starts, the Thread tab lists what they are and asks. Your answer covers every thread in the project:
+
+- **Use them**: threads load the project's settings
+- **Start without them**: the project's hooks, MCP servers, skills and agents stay off. Its deny and ask rules still apply, and the agent is told to read its `CLAUDE.md` itself
+
+You're asked again when what they run changes. If that happens while the agent works, the change stays off and Grove Bench asks once the turn ends. If you stop the thread or nobody answers within 30 minutes, it runs without them and the next thread asks. Your own settings, in your user folder, always load. Other agents (Gemini, Copilot, OpenCode) read their project files by their own rules.
+
 ### Plan Approval
 
 In **Plan** mode the agent explores and writes a plan instead of changing files. When it is ready, a **plan ready** block shows the plan (**Focus** opens it in the Focus panel) and three choices, each explained when you hover it:

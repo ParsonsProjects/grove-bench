@@ -60,6 +60,7 @@ import {
   loadTodoSessionIds, saveTodoSessionIds,
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
+  loadProjectTrust, saveProjectTrust,
   loadBoardViews, saveBoardViews,
   loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds,
   appStateSaved, resetAppStateForTests,
@@ -309,6 +310,18 @@ describe('saving', () => {
     await appStateSaved();
     resetAppStateForTests(); // the next launch
     expect(loadTrayIntroduced()).toBe(true);
+  });
+
+  it("remembers the answers about each project's own settings, the last 50 for each", () => {
+    useDisk(undefined);
+    expect(loadProjectTrust('/a')).toEqual({});
+    for (let i = 0; i < 51; i++) saveProjectTrust('/a', `f${i}`, 'without');
+    saveProjectTrust('/a', 'f1', 'use');
+    saveProjectTrust('/b', 'f1', 'without');
+    resetAppStateForTests(); // the next launch
+    expect(Object.keys(loadProjectTrust('/a'))).toHaveLength(50);
+    expect(loadProjectTrust('/a')).toMatchObject({ f1: 'use', f50: 'without' });
+    expect(loadProjectTrust('/b')).toEqual({ f1: 'without' });
   });
 
   it('round-trips unread session ids', async () => {

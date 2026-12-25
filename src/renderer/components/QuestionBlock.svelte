@@ -14,6 +14,7 @@
     sessionId,
     requestId,
     questions,
+    choicesOnly = false,
     resolved,
     response,
     selectedLabels,
@@ -22,6 +23,8 @@
     sessionId: string;
     requestId: string;
     questions: QuestionItem[];
+    /** Only the answers offered will do: no typed one. */
+    choicesOnly?: boolean;
     resolved: boolean;
     response?: string;
     selectedLabels?: string[];
@@ -135,7 +138,7 @@
         <span class="{resolved ? 'text-muted-foreground' : 'text-status-attention'} font-bold">question</span>
         <span class="text-foreground font-medium">{q.header}</span>
       </div>
-      <p class="text-sm text-foreground mt-1">{q.question}</p>
+      <p class="text-sm text-foreground mt-1 whitespace-pre-line break-words">{q.question}</p>
 
       {#if q.options.length > 0}
         <div class="flex flex-col gap-1 mt-2">
@@ -185,6 +188,10 @@
     <div class="text-xs mt-2 text-muted-foreground">
       answered{#if response}: <span class="text-foreground">{response}</span>{/if}
     </div>
+  {:else if choicesOnly}
+    <Button variant="outline-success" size="sm" class="mt-3" onclick={submit} disabled={!canSubmit}>
+      Answer
+    </Button>
   {:else}
     <!-- Free-form reply area -->
     <div class="flex gap-2 mt-3 items-center">
