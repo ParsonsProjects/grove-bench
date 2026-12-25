@@ -25,6 +25,10 @@ export function alwaysAllowLabel(toolName: string, category?: ToolCategory): { l
 }
 
 function scope(toolName: string, category?: ToolCategory): { label: string; covers: string } {
+  // A shell command too, but the approval is for this tool, not Bash.
+  if (toolName === 'Monitor') {
+    return { label: 'Always allow Monitor', covers: 'Runs every command the agent leaves running with Monitor in this thread without asking.' };
+  }
   if (category === 'bash' || toolName === 'Bash') {
     return { label: 'Allow all commands', covers: 'Runs every shell command in this thread without asking.' };
   }
