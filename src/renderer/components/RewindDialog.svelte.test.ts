@@ -22,6 +22,7 @@ beforeEach(() => {
   };
   messageStore.closeRewindDialog(SID);
   groveBench().getCheckpointFiles.mockClear();
+  groveBench().getCheckpointFileDiff.mockClear();
   groveBench().getCheckpointFiles.mockResolvedValue({ entries: [changed('x.ts')] });
 });
 
