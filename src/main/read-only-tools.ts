@@ -5,26 +5,35 @@
  * normal permission prompt for anything that mutates state or that this
  * classifier does not recognize. The classifier is deliberately conservative:
  * it is an allowlist, so an unknown command is never auto-approved, it just
- * prompts. A false negative costs one extra click; a false positive is
- * impossible for commands outside the allowlist.
+ * prompts. A false negative costs one extra click.
  *
  * Hardening notes (each closes a verified bypass):
+ * - Commands are read as the shell reads them (shellWords): quotes and
+ *   backslashes are taken off before a word is checked, so `"-delete"` is the
+ *   flag it is, and anything the shell would replace or run (`$HOME`, `<(cmd)`,
+ *   `{a,b}`) prompts.
  * - No network-fetch tools are auto-approved (WebFetch/WebSearch prompt):
- *   read-anything + fetch-any-URL is an exfiltration channel.
+ *   read-anything + fetch-any-URL is an exfiltration channel. npm's registry
+ *   commands prompt for the same reason: a project's .npmrc names the registry.
  * - Reads are scoped to the worktree: absolute paths, `~`, and `..` traversal
  *   outside it prompt — both in tool inputs (Read/Grep/Glob) and in Bash
- *   command arguments.
+ *   command arguments. Links inside the worktree are not followed.
  * - Commands that can execute or write through flags are excluded (`env`,
- *   `awk`, `sort -o`) or flag-gated (`find -exec/-delete`).
- * - git's config-injection and exec flags are rejected (`-c`, `--config-env`,
- *   `--exec-path`, `--upload-pack`, `--output`, `-O`/`--open-files-in-pager`,
- *   `--ext-diff`), and `fetch`/`ls-remote` only accept configured remote
- *   names, never ad-hoc URLs (another exfiltration channel).
+ *   `awk`, `sort -o`, `less -o`) or flag-gated (`find -exec`, `rg --pre`,
+ *   `uniq in out`).
+ * - git takes only a few options before its subcommand, and its flags that
+ *   execute or write are rejected, shortened forms included. fetch/ls-remote
+ *   only accept configured remote names, never ad-hoc URLs (another
+ *   exfiltration channel).
+ * - git runs commands named in the config of the repository it finds itself in,
+ *   and a branch can hold a whole one in an ordinary folder. So `cd` and
+ *   `git -C` only pass for a full path that isn't in another repository.
  *
  * This remains a UX layer, not a security boundary — OS-level sandboxing is
  * the enforcement mechanism for untrusted workloads.
  */
 
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { isPathInside } from './agent-utils.js';
 import type { ToolView } from '../shared/tool-view.js';
@@ -50,54 +59,64 @@ const TOOL_PATH_FIELDS: Record<string, string[]> = {
   LS: ['path'],
 };
 
-/** Plain commands that only read (filesystem or stdout). Deliberately absent:
- *  env (env CMD executes CMD), awk (system() executes), sort/tree (-o writes),
- *  sed (-i writes), xargs/curl/wget. */
+/** Commands that only read, whatever their arguments (filesystem or stdout).
+ *  Deliberately absent: env (env CMD executes CMD), printenv (keys), awk (system() executes),
+ *  sort/tree/less (-o writes), sed (-i writes), xargs/curl/wget. */
 const READ_ONLY_COMMANDS = new Set([
-  'ls', 'dir', 'pwd', 'cd', 'cat', 'type', 'head', 'tail', 'less', 'more',
-  'wc', 'grep', 'egrep', 'fgrep', 'rg', 'find', 'findstr', 'which', 'where',
-  'whoami', 'echo', 'printf', 'date', 'printenv', 'stat', 'file',
+  'ls', 'dir', 'pwd', 'cat', 'type', 'head', 'tail', 'more',
+  'wc', 'grep', 'egrep', 'fgrep', 'findstr', 'which', 'where',
+  'whoami', 'echo', 'printf', 'stat',
   'du', 'df', 'dirname', 'basename', 'realpath', 'readlink',
-  'uniq', 'cut', 'jq', 'diff', 'cmp', 'hostname', 'uname',
+  'cut', 'jq', 'diff', 'cmp', 'uname',
   'md5sum', 'sha1sum', 'sha256sum', 'true',
 ]);
+
+/** Commands whose switches start with "/" (`findstr /s`), so a word such as
+ *  "/s" is one rather than a path at the root of the disk. */
+const SLASH_SWITCH_COMMANDS = new Set(['findstr', 'dir', 'where']);
 
 /** `find` flags that execute programs or mutate the filesystem. Prefix-matched
  *  so -execdir, -fprintf, -fprint0 etc. are covered. */
 const FIND_MUTATING_FLAG_PREFIXES = ['-exec', '-ok', '-delete', '-fprint', '-fls'];
+
+/** `rg` flags that run a program: on each file (--pre, -z) or for its links. */
+const RG_EXEC_FLAG = /^(?:--(?:pre|hostname-bin|search-zip)(?:=.*)?|-[^-]*z.*)$/;
 
 /** git subcommands that are read-only unconditionally. fetch/ls-remote contact
  *  the remote read-only, and are further restricted to configured remote names
  *  (no ad-hoc URLs) below. */
 const GIT_READ_SUBCOMMANDS = new Set([
   'status', 'log', 'diff', 'show', 'blame', 'grep', 'describe', 'shortlog',
-  'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'ls-remote', 'cat-file',
+  'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'cat-file',
   'name-rev', 'cherry', 'count-objects', 'merge-base', 'whatchanged',
-  'reflog', 'fetch', 'help', 'var', 'check-ignore', 'diff-tree', 'diff-index',
+  'help', 'var', 'check-ignore', 'diff-tree', 'diff-index',
 ]);
 
-/** git global options that inject config or executable paths — these can turn
- *  any read subcommand into code execution (core.fsmonitor, core.pager,
- *  diff.*.command, …), so their presence rejects outright. Prefix-matched to
- *  cover --config-env=… and --exec-path=… forms. */
-const GIT_DANGEROUS_GLOBAL_PREFIXES = ['-c', '--config-env', '--exec-path'];
+/** The options allowed before git's subcommand, besides `-C <path>`. The rest
+ *  can inject config or point git at another repository (-c, --config-env,
+ *  --exec-path, --git-dir, --work-tree), which turns a read into code
+ *  execution (core.fsmonitor, core.pager, diff.*.command, …). */
+const GIT_SAFE_GLOBAL_FLAGS = new Set(['--no-pager', '-P', '--no-optional-locks', '--literal-pathspecs']);
 
 /** git flags that execute programs or write files despite a read subcommand:
- *  --upload-pack=CMD (fetch/ls-remote), -O/--open-files-in-pager=CMD (grep),
- *  --output=FILE (log/diff), --ext-diff (diff runs configured external tool). */
-const GIT_DANGEROUS_FLAG_PREFIXES = ['--upload-pack', '--output', '--open-files-in-pager', '-O', '--ext-diff'];
+ *  --upload-pack=CMD and --exec=CMD (fetch/ls-remote),
+ *  -O/--open-files-in-pager=CMD (grep), --output=FILE (log/diff), --ext-diff
+ *  (diff runs configured external tool). */
+const GIT_DANGEROUS_FLAGS = ['--upload-pack', '--exec', '--output', '--open-files-in-pager', '--ext-diff'];
 
-/** Flags that make `git branch` / `git tag` mutate — presence of any rejects.
- *  Kept separate because -a lists for branch but annotates (creates) for tag. */
-const GIT_BRANCH_MUTATING_FLAGS = new Set([
-  '-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy',
-  '--edit-description', '-u', '--set-upstream-to', '--unset-upstream',
-  '-f', '--force',
-]);
-const GIT_TAG_MUTATING_FLAGS = new Set([
-  '-d', '--delete', '-a', '--annotate', '-s', '--sign', '-m', '-F',
-  '-e', '--edit', '-f', '--force',
-]);
+/** Flags `git fetch` may have. Others move branches, cut the history short or
+ *  change the config. */
+const GIT_FETCH_FLAG = /^(?:--(?:all|tags|no-tags|dry-run|quiet|verbose|prune|progress|no-progress)|-[tqvp]+)$/;
+
+/** Flags `git branch` and `git tag` may have: the ones that list. Any other
+ *  creates, moves or deletes, or isn't known here. */
+const GIT_LIST_FLAG = /^(?:--(?:list|contains|no-contains|merged|no-merged|points-at|sort|format|column|no-column|color|no-color|abbrev|no-abbrev|ignore-case)(?:=.*)?|-i)$/;
+const GIT_BRANCH_FLAG = /^(?:--(?:all|remotes|verbose|show-current)|-[arvli]+)$/;
+const GIT_TAG_FLAG = /^(?:-l|-n\d*)$/;
+
+/** Options of `git config` that say which file to read or how to print. */
+const GIT_CONFIG_SCOPE_FLAGS = new Set(['--global', '--local', '--system', '--worktree', '--show-origin', '--show-scope', '--name-only', '-z']);
+const GIT_CONFIG_READS = new Set(['--get', '--get-all', '--get-regexp', '--list', '-l', 'get', 'list']);
 
 /** gh subcommand pairs that only read from GitHub. */
 const GH_READ_PAIRS = new Set([
@@ -108,21 +127,81 @@ const GH_READ_PAIRS = new Set([
   'status', 'auth status',
 ]);
 
-/** npm subcommands that only read (view/ping hit the registry read-only). */
-const NPM_READ_SUBCOMMANDS = new Set(['ls', 'list', 'view', 'info', 'show', 'outdated', 'ping', 'root', 'prefix', 'help']);
+/** npm subcommands that only read what is installed. */
+const NPM_READ_SUBCOMMANDS = new Set(['ls', 'list', 'root', 'prefix']);
+
+/** A word of a command, as the shell passes it on. */
+interface ShellWord {
+  text: string;
+  /** With its unquoted backslashes kept, as cmd and PowerShell read them
+   *  (`src\\a.ts`); bash drops them. Null when it has none. */
+  windowsText: string | null;
+  /** Holds an unquoted `*`, `?` or `[`, so the shell may put file names in its
+   *  place, and a file can be named like a flag. */
+  glob: boolean;
+}
+
+/**
+ * A simple command's words, without their quotes. Null when it holds anything
+ * the shell acts on beyond quotes and file name patterns (a variable, `<`,
+ * brackets, a comment), or when shells differ on where a word ends.
+ */
+function shellWords(command: string): ShellWord[] | null {
+  const words: ShellWord[] = [];
+  let word: { text: string; windowsText: string; escaped: boolean; glob: boolean } | null = null;
+  const add = (text: string, windowsText = text) => {
+    word ??= { text: '', windowsText: '', escaped: false, glob: false };
+    word.text += text;
+    word.windowsText += windowsText;
+    return word;
+  };
+  const end = () => {
+    if (word) words.push({ text: word.text, windowsText: word.escaped ? word.windowsText : null, glob: word.glob });
+    word = null;
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "'" || c === '"') {
+      const close = command.indexOf(c, i + 1);
+      if (close < 0) return null;
+      const quoted = command.slice(i + 1, close);
+      // Double quotes still expand variables, and a backslash there can keep
+      // the quote open in one shell and not in another.
+      if (c === '"' && /[$`]|\\$/.test(quoted)) return null;
+      add(quoted);
+      i = close;
+    } else if (/\s/.test(c)) {
+      end();
+    } else if (c === '\\') {
+      const next = command[i + 1];
+      if (next === undefined || /[\s'"]/.test(next)) return null;
+      add('', c).escaped = true;
+    } else if (/[$`<>(){}]/.test(c) || (c === '#' && !word)) {
+      return null;
+    } else {
+      const w = add(c);
+      if (/[*?[]/.test(c)) w.glob = true;
+    }
+  }
+  end();
+  return words;
+}
 
 function isFlag(token: string): boolean {
   return token.startsWith('-');
 }
 
-function stripQuotes(token: string): string {
-  return token.replace(/^['"]|['"]$/g, '');
+/** Whether a word is one of these long flags, given a value or not, or a
+ *  shortened form of one (git takes `--outp=x` for `--output=x`). Longer
+ *  flags that start the same are refused too. */
+function isOneOfFlags(token: string, flags: readonly string[]): boolean {
+  const name = token.split('=', 1)[0];
+  return name.length > 2 && name.startsWith('--') && flags.some((f) => f.startsWith(name) || name.startsWith(f));
 }
 
-/** True when a token looks like a URL or scp-style remote (user@host:path). */
-function looksLikeRemoteUrl(token: string): boolean {
-  const t = stripQuotes(token);
-  return t.includes('://') || /^[^\s/]+@[^\s/]+:/.test(t);
+/** The name of a remote, not a URL, `user@host:path` or a folder. */
+function isRemoteName(token: string): boolean {
+  return /^[\w][\w.-]*$/.test(token);
 }
 
 /** Whether `p` is inside the worktree at `cwd`, or one of `extraRoots`
@@ -131,27 +210,40 @@ function insideScope(cwd: string, extraRoots: readonly string[], p: string): boo
   return isPathInside(cwd, p) || extraRoots.some((root) => isPathInside(root, p));
 }
 
+/** Whether `dir` is a full path inside the worktree (or a linked one) where
+ *  git would use that worktree's repository, not one below it. A relative
+ *  path won't do: the shell may be in another folder by now. */
+function inWorktreeRepository(dir: string, cwd: string | undefined, extraRoots: readonly string[]): boolean {
+  if (!cwd || !path.isAbsolute(dir)) return false;
+  const target = path.resolve(dir);
+  const root = [cwd, ...extraRoots].find((r) => isPathInside(r, target));
+  if (!root) return false;
+  for (let d = target; path.relative(root, d) !== ''; d = path.dirname(d)) {
+    if (existsSync(path.join(d, 'HEAD')) || existsSync(path.join(d, '.git'))) return false;
+  }
+  return true;
+}
+
 /**
- * True when a command-line token references a filesystem location outside the
- * worktree. Checks the token itself and any value after "=" (--flag=/path).
- * `~` and `..` traversal always reject; absolute paths must resolve inside
- * `cwd` (reject all when cwd is unknown). A token starting with "/" counts as
- * a path only when it has a second separator ("/etc/passwd", "/c/Users/…") so
- * Windows-style switches like findstr's "/s" stay usable.
+ * True when a word of a command references a filesystem location outside the
+ * worktree. Checks the word itself and any value joined to a flag
+ * (--flag=/path, -f/path, /G:C:\\path). `~` and `..` traversal always reject;
+ * absolute paths must resolve inside `cwd` (reject all when cwd is unknown).
  */
-function referencesPathOutsideCwd(token: string, cwd: string | undefined, extraRoots: readonly string[]): boolean {
-  const raw = stripQuotes(token);
+function referencesPathOutsideCwd(raw: string, cwd: string | undefined, extraRoots: readonly string[], slashSwitches: boolean): boolean {
   const candidates = [raw];
   const eq = raw.indexOf('=');
-  if (eq > 0) candidates.push(stripQuotes(raw.slice(eq + 1)));
+  if (eq > 0) candidates.push(raw.slice(eq + 1));
+  if (/^-[^-]/.test(raw)) candidates.push(raw.slice(2));
+  if (/^[-/]/.test(raw) && raw.includes(':')) candidates.push(raw.slice(raw.indexOf(':') + 1));
 
   for (const c of candidates) {
     if (c.startsWith('~')) return true;
     if (c === '..' || /^\.\.[\\/]/.test(c) || /[\\/]\.\.([\\/]|$)/.test(c)) return true;
-    const isDrivePath = /^[A-Za-z]:[\\/]/.test(c);
-    const isUnc = c.startsWith('\\\\') || c.startsWith('\\');
-    const isPosixPath = c.startsWith('/') && c.indexOf('/', 1) !== -1;
-    if (isDrivePath || isUnc || isPosixPath) {
+    // "C:secret" is a path too, from that drive's current folder.
+    const isDrivePath = /^[A-Za-z]:/.test(c);
+    const isSwitch = slashSwitches && /^\/[^/]+$/.test(c);
+    if (isDrivePath || c.startsWith('\\') || (c.startsWith('/') && !isSwitch)) {
       if (!cwd) return true;
       if (!insideScope(cwd, extraRoots, path.resolve(c))) return true;
     }
@@ -161,75 +253,132 @@ function referencesPathOutsideCwd(token: string, cwd: string | undefined, extraR
 
 /** Classify a single simple command (no shell operators). */
 function isReadOnlySimpleCommand(segment: string, cwd: string | undefined, extraRoots: readonly string[]): boolean {
-  const tokens = segment.trim().split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return true; // empty segment (e.g. trailing ;)
+  const words = shellWords(segment);
+  if (!words) return false;
+  if (words.length === 0) return true; // empty segment (e.g. trailing ;)
+  if (!isReadOnlyWords(words.map((w) => w.text), words, cwd, extraRoots)) return false;
+  // Backslashes: safe only if it is however the shell reads them.
+  return words.every((w) => w.windowsText === null)
+    || isReadOnlyWords(words.map((w) => w.windowsText ?? w.text), words, cwd, extraRoots);
+}
 
-  // Worktree scoping applies to every recognized command's arguments.
-  if (tokens.some((t) => referencesPathOutsideCwd(t, cwd, extraRoots))) return false;
-
+function isReadOnlyWords(tokens: string[], words: readonly ShellWord[], cwd: string | undefined, extraRoots: readonly string[]): boolean {
   const cmd = tokens[0].toLowerCase();
+  const args = tokens.slice(1);
 
-  if (cmd === 'find') {
-    return !tokens.some((t) => FIND_MUTATING_FLAG_PREFIXES.some((p) => t.startsWith(p)));
-  }
+  // Worktree scoping applies to every recognized command's arguments. A
+  // Windows path whose backslashes bash drops ("C:\\wt\\a" → "C:wta") is
+  // checked as written.
+  const outside = (t: string, i: number) => {
+    const { windowsText } = words[i];
+    if (windowsText !== null && t !== windowsText && /^[A-Za-z]:\\/.test(windowsText)) return false;
+    return referencesPathOutsideCwd(t, cwd, extraRoots, SLASH_SWITCH_COMMANDS.has(cmd));
+  };
+  if (tokens.some(outside)) return false;
 
   if (READ_ONLY_COMMANDS.has(cmd)) return true;
 
-  if (cmd === 'git') {
-    // Config/exec injection via global options rejects outright — a -c
-    // core.fsmonitor=CMD prefix turns `git status` into code execution.
-    // Skip benign global options (-C <path>) to find the subcommand.
-    let i = 1;
-    while (i < tokens.length && isFlag(tokens[i])) {
-      if (GIT_DANGEROUS_GLOBAL_PREFIXES.some((p) => tokens[i].startsWith(p))) return false;
-      if (tokens[i] === '-C') i += 2;
-      else i += 1;
+  // From here a flag can matter, so no pattern a file named like one could match.
+  if (words.some((w) => w.glob && /^[-*?[]/.test(w.text))) return false;
+
+  switch (cmd) {
+    case 'cd':
+      return args.length === 1 && inWorktreeRepository(args[0], cwd, extraRoots);
+    case 'find':
+      return !args.some((t) => FIND_MUTATING_FLAG_PREFIXES.some((p) => t.startsWith(p)));
+    case 'rg':
+      return !args.some((t) => RG_EXEC_FLAG.test(t));
+    case 'uniq':
+      // A second file is the output.
+      return !words.some((w) => w.glob) && args.filter((t) => !isFlag(t)).length <= 1;
+    case 'file':
+      // -C writes a compiled magic file.
+      return !args.some((t) => isOneOfFlags(t, ['--compile']) || /^-[^-]*C/.test(t));
+    case 'date':
+      return args.every((t) => /^(?:\+.*|-u|-R|-I\w*|--utc|--iso-8601(?:=\w+)?)$/.test(t));
+    case 'hostname':
+      return args.length === 0;
+    case 'git':
+      return isReadOnlyGit(args, cwd, extraRoots);
+    case 'gh':
+      return isReadOnlyGh(args);
+    case 'npm':
+      return NPM_READ_SUBCOMMANDS.has(args[0]?.toLowerCase()) || (args.length === 1 && ['--version', '-v'].includes(args[0]));
+    // Version probes for common runtimes are harmless.
+    case 'node': case 'npx': case 'python': case 'python3': case 'deno': case 'bun': case 'tsc':
+      return args.length === 1 && ['--version', '-v', '-V'].includes(args[0]);
+    default:
+      return false;
+  }
+}
+
+function isReadOnlyGit(args: readonly string[], cwd: string | undefined, extraRoots: readonly string[]): boolean {
+  let i = 0;
+  while (i < args.length && isFlag(args[i])) {
+    if (args[i] === '-C') {
+      if (!inWorktreeRepository(args[i + 1] ?? '', cwd, extraRoots)) return false;
+      i += 2;
+    } else if (GIT_SAFE_GLOBAL_FLAGS.has(args[i])) {
+      i += 1;
+    } else {
+      return false;
     }
-    const sub = tokens[i]?.toLowerCase();
-    if (!sub) return false;
-    const rest = tokens.slice(i + 1);
+  }
+  const sub = args[i]?.toLowerCase();
+  if (!sub) return false;
+  const rest = args.slice(i + 1);
 
-    if (rest.some((t) => GIT_DANGEROUS_FLAG_PREFIXES.some((p) => t.startsWith(p)))) return false;
+  if (rest.some((t) => isOneOfFlags(t, GIT_DANGEROUS_FLAGS) || t.startsWith('-O'))) return false;
 
-    if (sub === 'fetch' || sub === 'ls-remote') {
+  switch (sub) {
+    case 'grep':
+      // -O also runs a program at the end of a group of flags (-nOcmd).
+      return !rest.some((t) => /^-[^-]*O/.test(t));
+    case 'fetch':
+      if (rest.some((t) => isFlag(t) && !GIT_FETCH_FLAG.test(t))) return false;
+    // falls through
+    case 'ls-remote': {
       // Only configured remote names — an ad-hoc URL is both an exfiltration
-      // channel (data in the URL) and, for exotic schemes, an exec vector.
-      return !rest.some(looksLikeRemoteUrl);
+      // channel (data in the URL) and, for exotic schemes, an exec vector. A
+      // refspec with a target ("main:main") moves a local branch.
+      const [remote, ...refs] = rest.filter((t) => !isFlag(t));
+      return (remote === undefined || isRemoteName(remote)) && !refs.some((r) => /[:+]/.test(r));
     }
-    if (GIT_READ_SUBCOMMANDS.has(sub)) return true;
-    if (sub === 'branch' || sub === 'tag') {
-      // Mutating flags reject outright; bare positional args (create forms
-      // like `git branch foo`) are only allowed with an explicit list flag.
-      const mutatingFlags = sub === 'branch' ? GIT_BRANCH_MUTATING_FLAGS : GIT_TAG_MUTATING_FLAGS;
-      if (rest.some((t) => mutatingFlags.has(t))) return false;
+    case 'reflog':
+      // expire, delete, drop and write change it.
+      return !rest[0] || isFlag(rest[0]) || ['show', 'list', 'exists'].includes(rest[0]);
+    case 'branch':
+    case 'tag': {
+      // Bare positional args (create forms like `git branch foo`) are only
+      // allowed with an explicit list flag.
+      const ownFlag = sub === 'branch' ? GIT_BRANCH_FLAG : GIT_TAG_FLAG;
+      if (rest.some((t) => isFlag(t) && !GIT_LIST_FLAG.test(t) && !ownFlag.test(t))) return false;
       const hasPositional = rest.some((t) => !isFlag(t));
-      const hasListFlag = rest.some((t) => t === '-l' || t === '--list' || t === '--contains' || t === '--merged' || t === '--no-merged' || t === '--points-at');
+      const hasListFlag = rest.some((t) => ['-l', '--list', '--contains', '--merged', '--no-merged', '--points-at'].includes(t));
       return !hasPositional || hasListFlag;
     }
-    if (sub === 'remote') return rest.length === 0 || rest[0] === '-v' || rest[0] === 'show' || rest[0] === 'get-url';
-    if (sub === 'stash') return rest[0] === 'list' || rest[0] === 'show';
-    if (sub === 'config') return rest.some((t) => t === '--get' || t === '--get-all' || t === '--get-regexp' || t === '--list' || t === '-l');
-    if (sub === 'worktree') return rest[0] === 'list';
-    return false;
+    case 'remote':
+      if (rest.length === 0 || (rest.length === 1 && ['-v', '--verbose'].includes(rest[0]))) return true;
+      return (rest[0] === 'show' || rest[0] === 'get-url') && rest.slice(1).every((t) => isFlag(t) || isRemoteName(t));
+    case 'stash':
+      return rest[0] === 'list' || rest[0] === 'show';
+    case 'config':
+      return GIT_CONFIG_READS.has(rest.find((t) => !GIT_CONFIG_SCOPE_FLAGS.has(t)) ?? '');
+    case 'worktree':
+      return rest[0] === 'list';
+    default:
+      return GIT_READ_SUBCOMMANDS.has(sub);
   }
+}
 
-  if (cmd === 'gh') {
-    const pair2 = tokens.slice(1, 3).join(' ').toLowerCase();
-    const pair1 = tokens[1]?.toLowerCase() ?? '';
-    return GH_READ_PAIRS.has(pair2) || GH_READ_PAIRS.has(pair1);
-  }
-
-  if (cmd === 'npm') {
-    const sub = tokens[1]?.toLowerCase();
-    return sub ? NPM_READ_SUBCOMMANDS.has(sub) || sub === '--version' || sub === '-v' : false;
-  }
-
-  // Version probes for common runtimes are harmless.
-  if (['node', 'npx', 'python', 'python3', 'deno', 'bun', 'tsc'].includes(cmd)) {
-    return tokens.length === 2 && ['--version', '-v', '-V'].includes(tokens[1]);
-  }
-
-  return false;
+function isReadOnlyGh(args: readonly string[]): boolean {
+  if (!GH_READ_PAIRS.has(args.slice(0, 2).join(' ').toLowerCase()) && args[0]?.toLowerCase() !== 'status') return false;
+  return !args.some((t) =>
+    // Opens the browser, or prints the sign-in token.
+    /^(?:--(?:web|show-token)(?:=.*)?|-[^-]*[wt].*)$/.test(t)
+    // Another host: a URL, or -R host/owner/repo.
+    || (t.includes('://') && !t.startsWith('https://github.com/'))
+    || /^(?:-R=?|--repo=)?[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(t));
 }
 
 /**
@@ -238,14 +387,14 @@ function isReadOnlySimpleCommand(segment: string, cwd: string | undefined, extra
  *
  * The command is split on shell operators (&&, ||, ;, |, &, newlines) and every
  * segment must independently pass the allowlist. Output redirection (`>`),
- * command substitution (`$(`, backticks) and process spawning tricks are
- * rejected wholesale — even inside quotes. That over-rejects (e.g. grepping
+ * command substitution (`$(`, `<(`, backticks) and variables are rejected,
+ * and operators split the command even inside quotes. That over-rejects (e.g. grepping
  * for a literal ">") but never under-rejects; rejected commands simply fall
  * back to the normal permission prompt.
  */
 export function isReadOnlyBashCommand(command: string, cwd?: string, extraRoots: readonly string[] = []): boolean {
   if (typeof command !== 'string' || command.trim() === '') return false;
-  if (/[>`]|\$\(/.test(command)) return false;
+  if (/[>`]|[$<]\(/.test(command)) return false;
   const segments = command.split(/&&|\|\||[;|&\n]/);
   return segments.every((s) => isReadOnlySimpleCommand(s, cwd, extraRoots));
 }
@@ -254,9 +403,10 @@ export function isReadOnlyBashCommand(command: string, cwd?: string, extraRoots:
  *  would not: PowerShell runs `(cmd)`, `@(cmd)`, `{ }` blocks and `$var`
  *  method calls, cmd.exe expands `%var%` and escapes with `^`, and control
  *  characters such as a lone carriage return, which PowerShell reads as a
- *  line break the bash split doesn't make. */
+ *  line break the bash split doesn't make. PowerShell also reads curly quotes
+ *  and long dashes as plain ones. */
 // eslint-disable-next-line no-control-regex
-const NON_BASH_EXEC_CHARS = /[(){}@$%^\x00-\x1f\x7f]/;
+const NON_BASH_EXEC_CHARS = /[(){}@$%^\x00-\x1f\x7f\u2010-\u201f]/;
 
 /**
  * Read-safe classification of a call an adapter described with a ToolView

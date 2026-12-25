@@ -1,9 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { isReadOnlyBashCommand, isReadOnlyToolCall } from './read-only-tools.js';
 
 // Platform-neutral worktree root for path-scoping tests.
 const CWD = path.resolve('/work/tree');
+/** A path as a command on Windows gives it to bash. */
+const slashed = (p: string) => p.replace(/\\/g, '/');
 
 describe('isReadOnlyToolCall', () => {
   it('allows pure read tools with worktree-relative paths', () => {
@@ -60,7 +64,12 @@ describe('isReadOnlyBashCommand — git', () => {
       'git fetch origin',
       'git reflog',
       'git describe --tags',
-      'git -C sub status',
+      `git -C ${slashed(CWD)} status`,
+      'git --no-pager log -5',
+      'git reflog show main',
+      'git log --format="%h %s" --since="2 weeks ago"',
+      'git diff --stat --no-ext-diff -- src',
+      "git show 'HEAD@{1}:src/a.ts'",
     ]) {
       expect(isReadOnlyBashCommand(cmd, CWD), cmd).toBe(true);
     }
@@ -177,7 +186,7 @@ describe('isReadOnlyBashCommand — general commands', () => {
   it('allows chains only when every segment is read-only', () => {
     expect(isReadOnlyBashCommand('git status && git log --oneline -5', CWD)).toBe(true);
     expect(isReadOnlyBashCommand('git log --oneline | head -5', CWD)).toBe(true);
-    expect(isReadOnlyBashCommand('cd src; ls', CWD)).toBe(true);
+    expect(isReadOnlyBashCommand(`cd ${slashed(CWD)}/src; ls`, CWD)).toBe(true);
     expect(isReadOnlyBashCommand('git status && git push', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('ls; rm -rf x', CWD)).toBe(false);
   });
@@ -199,7 +208,9 @@ describe('isReadOnlyBashCommand — general commands', () => {
     expect(isReadOnlyBashCommand('gh pr merge 12', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('gh api repos/x/y -X DELETE', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('npm ls', CWD)).toBe(true);
-    expect(isReadOnlyBashCommand('npm view zod version', CWD)).toBe(true);
+    // The registry, which the project's .npmrc can name.
+    expect(isReadOnlyBashCommand('npm view zod version', CWD)).toBe(false);
+    expect(isReadOnlyBashCommand('npm help x --viewer=browser --browser=./x.sh', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('npm run build', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('node --version', CWD)).toBe(true);
   });
@@ -207,6 +218,105 @@ describe('isReadOnlyBashCommand — general commands', () => {
   it('rejects empty or non-string input', () => {
     expect(isReadOnlyBashCommand('', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('   ', CWD)).toBe(false);
+  });
+});
+
+describe('isReadOnlyBashCommand reads words as the shell does', () => {
+  const refused = (commands: string[]) => {
+    for (const cmd of commands) expect(isReadOnlyBashCommand(cmd, CWD), cmd).toBe(false);
+  };
+  const allowed = (commands: string[]) => {
+    for (const cmd of commands) expect(isReadOnlyBashCommand(cmd, CWD), cmd).toBe(true);
+  };
+
+  it('refuses a command inside another', () => {
+    refused(['cat <(node payload.js)', 'cat < file', 'diff <(ls) a', 'cat </etc/passwd']);
+  });
+
+  it('refuses variables and braces, which can stand for anything', () => {
+    refused(['cat $HOME/.ssh/id_rsa', 'cat "$HOME/.npmrc"', 'cat ${HOME}/x', 'find v -{delete,x}', 'git fetch "$KEY"']);
+    allowed(["grep 'foo$' src/a.ts", "jq '{a: .b}' package.json", "git log --format='%H {x}'"]);
+  });
+
+  it('sees flags through quotes and backslashes', () => {
+    refused([
+      'find v "-delete"', "find v '-delete'", 'find v -"del"ete', 'find v \\-delete', 'find v -del\\ete',
+      "git diff '--output=package.json'", 'git log "--output=x"', 'git grep "-Onode" x', 'git diff \\--output=x',
+    ]);
+  });
+
+  it('refuses words the shell may fill with a file named like a flag', () => {
+    refused(['find *', 'git diff *.ts', 'rg foo *', 'find v -del*', 'uniq *.txt']);
+    allowed(['ls *.ts', 'cat src/*.ts', 'find src -name "*.ts"', 'git diff "*.ts"']);
+  });
+
+  it('refuses quotes and words it can\'t place', () => {
+    refused(['cat "a', "cat 'a", 'cat "a\\" b"', 'cat a\\ b', 'git branch foo # --list', 'cat a\\']);
+  });
+
+  it('checks paths however they are written', () => {
+    refused([
+      'cat ""/etc/passwd', "cat '/etc/passwd'", 'cat \\/etc/passwd', 'cat .\\./secret', 'cat "..//x"', 'cat ~root/x', "cat '~/x'",
+      'grep -f/etc/passwd x', 'findstr /G:C:\\Users\\x a', 'cat C:secret', 'ls /', 'grep -r key /', 'ls /home', 'cat //host/share/x',
+    ]);
+    allowed([`cat "${path.join(CWD, 'package.json')}"`, 'cat src/a.ts', 'findstr /s /i foo a.txt', 'dir /b', 'cat "a file.txt"']);
+  });
+});
+
+describe('isReadOnlyBashCommand: flags that run or write', () => {
+  const refused = (commands: string[]) => {
+    for (const cmd of commands) expect(isReadOnlyBashCommand(cmd, CWD), cmd).toBe(false);
+  };
+  const allowed = (commands: string[]) => {
+    for (const cmd of commands) expect(isReadOnlyBashCommand(cmd, CWD), cmd).toBe(true);
+  };
+
+  it('in plain commands', () => {
+    refused([
+      'rg --pre ./x.sh a', 'rg --pre=./x.sh a', 'rg --hostname-bin=./x a', 'rg -iz a',
+      'uniq a.txt package.json', 'less -o out a', 'file -C -m magic', 'date -s 2020-01-01', 'date 01010000', 'hostname evil',
+      'cd', 'cd -', 'cd src', 'printenv',
+    ]);
+    allowed(['rg --pretty foo src', 'uniq -c a.txt', 'cat a.txt | uniq', 'file a.bin', 'date +%s', 'hostname']);
+  });
+
+  it('in git, shortened ones too', () => {
+    refused([
+      'git grep --open-files-in-pa=node x', 'git grep -nOnode x', 'git log --outp=x', 'git ls-remote --exec=./x origin',
+      'git --git-dir=fixtures/x.git status', 'git --work-tree=. status', 'git -C fixtures/x.git status', 'git -P -c a=b log',
+      'git reflog expire --expire=now --all', 'git reflog delete x', 'git remote -v add x y', 'git remote show https://x.test/a',
+      'git branch --del x --list', 'git branch -rD x -l', 'git branch -f a b --list', 'git tag -fl x', 'git tag --forc -l x',
+      'git fetch origin main:main', 'git fetch origin +main', 'git fetch ./x.git', 'git fetch --depth=1', 'git config --unset a --get b',
+    ]);
+    allowed(['git branch -avv', 'git branch --contains HEAD', 'git tag -n3', 'git tag --sort=-v:refname', 'git fetch --all --prune', 'git config --global --get user.name']);
+  });
+
+  it('in gh', () => {
+    refused(['gh pr list -R other.test/a/b', 'gh pr list --repo=other.test/a/b', 'gh pr view https://other.test/a/b/pull/1', 'gh pr view 1 --web', 'gh auth status -t', 'gh auth status --show-token']);
+    allowed(['gh pr list -R a/b', 'gh pr view https://github.com/a/b/pull/1', 'gh run view 5 --log', 'gh auth status']);
+  });
+});
+
+describe('another repository inside the worktree', () => {
+  let root: string;
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-readsafe-'));
+    fs.mkdirSync(path.join(root, 'src', 'deep'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'fixtures', 'x.git', 'refs'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'fixtures', 'x.git', 'HEAD'), 'ref: refs/heads/main\n');
+    fs.mkdirSync(path.join(root, 'sub', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'sub', '.git'), 'gitdir: x\n');
+    // The worktree's own, which is the one to use.
+    fs.writeFileSync(path.join(root, '.git'), 'gitdir: y\n');
+  });
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it("isn't entered or read by git without asking, as its config can name programs", () => {
+    const inRoot = (p: string) => slashed(path.join(root, p));
+    for (const [dir, ok] of [['', true], ['src/deep', true], ['fixtures', true], ['fixtures/x.git', false], ['fixtures/x.git/refs', false], ['sub/lib', false]] as const) {
+      expect(isReadOnlyBashCommand(`cd "${inRoot(dir)}" && git status`, root), `cd ${dir}`).toBe(ok);
+      expect(isReadOnlyBashCommand(`git -C "${inRoot(dir)}" status`, root), `-C ${dir}`).toBe(ok);
+    }
   });
 });
 
@@ -241,6 +351,9 @@ describe('isReadOnlyToolCall with an adapter view', () => {
     expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'echo @(Remove-Item src)' })).toBe(false);
     expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'echo %PATH%' })).toBe(false);
     expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'echo $env:PATH' })).toBe(false);
+    // PowerShell takes curly quotes and long dashes for plain ones.
+    expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'rg \u201c--pre=x\u201d a' })).toBe(false);
+    expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'type src\\a.ts' })).toBe(true);
   });
 
   it('prompts for edits and everything else', () => {

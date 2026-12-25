@@ -33,9 +33,6 @@ export function requestPermission(session: ManagedSession, request: PermissionRe
   if (session.permissionMode === 'readSafe' && isReadOnlyToolCall(request.toolName, request.toolInput, session.worktreePath, request.toolView, session.linked.map((l) => l.path))) {
     return Promise.resolve({ behavior: 'allow', updatedInput: request.toolInput });
   }
-  if (request.toolCategory === 'edit') {
-    (session.editToolNames ??= new Set()).add(request.toolName);
-  }
   const pendingPermissions = session.pendingPermissions;
   const requestId = newRequestId('perm', session);
   return new Promise<PermissionResponse>((resolve) => {
@@ -61,6 +58,7 @@ export function requestPermission(session: ManagedSession, request: PermissionRe
       toolName: request.toolName,
       toolUseId: request.toolUseId,
       toolInput: request.toolInput,
+      toolCategory: request.toolCategory,
       resolve: (result) => {
         clearTimeout(timer);
         resolve(result);
@@ -96,7 +94,10 @@ export function respondToPermission(session: ManagedSession, decision: Permissio
   const resolvedDecision = (decision.behavior === 'allow' || decision.behavior === 'allowAlways') ? 'allow' : 'deny';
 
   if (resolvedDecision === 'allow') {
-    if (decision.behavior === 'allowAlways') {
+    // For an edit the window switches the thread to Edit mode, which covers
+    // the worktree. The tool's name would cover every path: files outside it,
+    // git's hooks, the agent's own settings.
+    if (decision.behavior === 'allowAlways' && pending.toolCategory !== 'edit') {
       session.alwaysAllowedTools.add(pending.toolName);
     }
     const result: PermissionResponse = {

@@ -121,6 +121,21 @@ describe('PermissionBlock always-allow button', () => {
     expect(button).toHaveAttribute('title', expect.stringContaining('every shell command'));
     expect(screen.queryByRole('button', { name: 'Always Allow' })).toBeNull();
   });
+
+  it("offers \"Allow all edits\" only where the thread's mode doesn't accept edits yet", () => {
+    const edit = { sessionId: 's-mode', requestId: 'r1', toolName: 'Write', toolInput: {}, toolCategory: 'edit' as const, resolved: false };
+    for (const [mode, offered] of [['default', true], ['plan', true], ['acceptEdits', false], ['readSafe', false], ['auto', false]] as const) {
+      messageStore.modeBySession['s-mode'] = mode;
+      render(PermissionBlock, edit);
+      expect(screen.queryByRole('button', { name: /Allow all edits/ }) !== null, mode).toBe(offered);
+      expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+      cleanup();
+      render(PermissionBlock, { ...props, sessionId: 's-mode', resolved: false });
+      expect(screen.getByRole('button', { name: 'Allow all commands' }), mode).toBeInTheDocument();
+      cleanup();
+    }
+    delete messageStore.modeBySession['s-mode'];
+  });
 });
 
 describe('PermissionBlock edit preview', () => {

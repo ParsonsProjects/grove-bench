@@ -1756,18 +1756,6 @@ class AgentSessionManager {
     // stop/restart cycles — even when queryHandle is temporarily null.
     session.permissionMode = mode;
 
-    // When leaving an edit-accepting mode (acceptEdits, readSafe or auto),
-    // clear always-allowed edit tools so switching back to default/plan
-    // re-enables permission prompts for edits.
-    // Claude Code's edit tools, plus whatever tools this agent has asked to
-    // run as edits (the 'edit' category, recorded by requestPermission).
-    const acceptsEdits = (m: string) => m === 'acceptEdits' || m === 'readSafe' || m === 'auto';
-    if (acceptsEdits(prevMode) && !acceptsEdits(mode)) {
-      for (const tool of ['Edit', 'Write', 'MultiEdit', ...(session.editToolNames ?? [])]) {
-        session.alwaysAllowedTools.delete(tool);
-      }
-    }
-
     // Entering read-safe mode with a live query: the sandbox is only applied
     // at query start, so until the next (re)start the read-only classifier is
     // the sole protection layer. Surface that honestly.
@@ -3003,7 +2991,6 @@ class AgentSessionManager {
       // Tool names are the old agent's: an "always allow" for its Bash says
       // nothing about the new one's commands.
       session.alwaysAllowedTools.clear();
-      session.editToolNames = undefined;
       // Its session belongs to the old agent.
       session.providerSessionId = null;
       session.pendingResumeAt = null;
