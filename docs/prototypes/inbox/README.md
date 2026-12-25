@@ -1,6 +1,6 @@
 # Inbox prototype
 
-One list of threads on the left, the open conversation beside it, and the changes only when you ask for them. It replaces the three directions in [`app-directions`](../app-directions/README.md), which were hard to learn. Static HTML only: no app code changes.
+One list of threads on the left, the open conversation beside it, and a side panel (changes, terminal, preview) only when you ask for it. It replaces the three directions in [`app-directions`](../app-directions/README.md), which were hard to learn. Static HTML only: no app code changes.
 
 **Open it:** `index.html` in any browser. One self-contained file, 20 sample threads, simulated agents. The bar at the top is not part of the design. The URL hash keeps the open thread and theme, e.g. `index.html#rounding-paper`. Made for a desktop window, 1100px and wider.
 
@@ -11,7 +11,7 @@ One list of threads on the left, the open conversation beside it, and the change
 - **Questions, commands, edits and plans** appear in the conversation as one card with its buttons. The message box also answers: type instead of clicking.
 - **When an agent finishes**, the thread offers one or two next steps that fit how it worked, and "Mark as done" is always top right. Done opens the next thread that needs you or is unread, with Undo.
 - **Branches stay in the background.** One line under the message box says where the agent works. A PR shows up only when there is one.
-- **Changes** open on the right. Hover a line number to comment. Esc closes them.
+- **The side panel** opens on the right with three tabs: Changes, Terminal and Preview. It's closed until you want it. Open it from the three icons at the top right or from the links in the conversation. Esc closes it. Each thread remembers its own tab.
 
 | The thread worked in | Next steps offered |
 |---|---|
@@ -21,7 +21,17 @@ One list of threads on the left, the open conversation beside it, and the change
 | No files, just an answer | Go ahead (when the agent suggested a fix) |
 | An open PR | The one thing it waits for: fix, send, merge |
 
-Keys: `N` new thread, `/` find, up and down through the list, `Esc` close. No key answers an agent, so a stray press can't allow a command.
+## The side panel
+
+- **Changes.** The diff. Hover a line number to comment.
+- **Terminal.** Your own, in the folder the thread works in, as in the app. What the agent runs stays in the conversation. A blue square on the tab says something is still running. The prototype knows a few commands (`npm run dev`, `npm test`, `git status`, `dir`) and says so for the rest.
+- **Preview.** Your app, from the thread's own copy. Type an address or just a port. If nothing runs, one button starts the dev server and opens the page.
+- **The agent's page.** When the agent checked its work in a browser, the conversation links to that page. You can look at it, or open it in yours.
+- **Finishing a thread** stops its dev server and frees the port, as closing one does in the app.
+
+Try it: open "Fix cart total rounding" and click "See the page". Then open "Label the checkout fields", press `Alt+3`, and run the app.
+
+Keys: `N` new thread, `/` find, up and down through the list, `Alt+1` to `Alt+3` for the panel's tabs, `Esc` close. No key answers an agent, so a stray press can't allow a command.
 
 ## What came from Enjoy
 
@@ -39,6 +49,8 @@ Night and Paper, JetBrains Mono, square corners, 1px borders and the status colo
 
 ## What the app would still need
 
+- The dev command for each project, for the button that starts it. Today the Preview tab only lists addresses it has seen in the terminal or the agent's output.
+- New numbers for the tab keys. The app uses `Alt+2` for Changes, `Alt+4` for Terminal and `Alt+5` for Preview.
 - "Mark as done" as a state of its own, next to closing a thread.
 - Merge into main and commit as buttons. Today the help tells you to run `git merge` yourself.
 - "Undo everything" for work in your own files. It would also drop edits you made there yourself, and the prototype says so before it does it.
@@ -46,7 +58,9 @@ Night and Paper, JetBrains Mono, square corners, 1px borders and the status colo
 ## Weak spots
 
 - With more than about nine threads needing you, Unread falls below the fold.
-- Terminal, preview, usage and settings have no place yet.
+- The panel shows one tab at a time, so you can't watch the terminal and the page together. It takes under 40% of the window, and the preview has no full width view.
+- Checkpoints, usage and settings have no place yet.
+- The preview leaves out the app's back and forward buttons, developer tools, sign-ins and opening in your system browser.
 - Not tested with users, and not in the packaged app.
 
 Fonts: JetBrains Mono and Pixelify Sans (SIL OFL). Icons: Lucide (ISC).
