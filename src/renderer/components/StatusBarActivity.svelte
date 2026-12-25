@@ -2,8 +2,8 @@
   /**
    * The activity lozenge: a dot and one word for what the agent is doing
    * (the tool's name, Thinking, Writing, Ready, or Needs you, which fills
-   * it amber). Its width is fixed, so the bar doesn't shift as the word
-   * changes. The square is the state and the word is the kind, as in the
+   * it amber), or only the dot while it is ready for you. It comes last on
+   * its side, so nothing shifts as the word changes. The square is the state and the word is the kind, as in the
    * Thread tab. A rate-limit warning puts an amber mark on its corner.
    *
    * Its popup holds the detail the bar used to show: the tools still
@@ -103,7 +103,7 @@
    *  for, then what it is doing, then work still going on without it. */
   let now = $derived.by((): Now => {
     if (needsInput) {
-      return { word: 'Needs you', wordClass: '', dot: 'attention', sentence: 'The agent is waiting for your answer in the Thread tab.' };
+      return { word: 'Needs you', wordClass: '', dot: 'attention', sentence: 'The agent is waiting for your answer in the thread.' };
     }
     if (isRunning) {
       if (activity.activity === 'thinking') return { word: 'Thinking', wordClass: 'text-purple-400', dot: 'working' };
@@ -176,14 +176,16 @@
   {#snippet trigger()}
     <button
       onclick={() => (open = !open)}
-      class={lozenge({ tone: needsInput ? 'attention' : 'default', open, class: 'w-24 @2xl:w-32' })}
+      class={lozenge({ tone: needsInput ? 'attention' : 'default', open, class: 'max-w-24 @xl:max-w-32' })}
+      aria-label="Activity: {now.word}"
       title={lozengeTitle}
       aria-haspopup="dialog"
       aria-expanded={open}
       data-testid="activity"
     >
       <Pulse tone={now.dot} size="xs" motion={now.dot === 'working' || now.dot === 'attention' ? 'pulse' : 'none'} />
-      <span class="truncate {now.wordClass}">{now.word}</span>
+      <!-- Nothing to say while it waits for you to type: only the square. -->
+      {#if now.word !== 'Ready'}<span class="truncate {now.wordClass} {needsInput ? '' : 'hidden @md:inline'}">{now.word}</span>{/if}
       {#if rateMark}<span class={lozengeMark({ tone: 'warning' })}></span>{/if}
     </button>
   {/snippet}

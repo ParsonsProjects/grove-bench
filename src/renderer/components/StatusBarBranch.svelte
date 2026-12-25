@@ -275,7 +275,7 @@
             <!-- Dimmed when the last GitHub fetch failed, so it may be old;
                  pulsing while there is PR activity you haven't looked at. -->
             <ShipIcon stage={track.stage} stale={ship.stale} alert={ship.alert} data-testid="ship-icon" />
-            <span class="truncate max-w-16 @2xl:max-w-32 @4xl:max-w-48">{sessionBranch || 'no branch'}</span>
+            <span class="hidden @[16rem]:inline truncate max-w-16 @xs:max-w-24 @sm:max-w-32 @2xl:max-w-56">{sessionBranch || 'no branch'}</span>
             {#if operation}
               <span class="text-status-attention">{operationShort(operation)}</span>
             {/if}

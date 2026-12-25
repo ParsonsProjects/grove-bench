@@ -18,7 +18,7 @@ export const DOCK_MIN_WIDTH = 256;
 export const DOCK_THREAD_MIN_WIDTH = 320;
 /** The narrowest pane that fits a thread with its work beside it (px).
  *  Narrower, the work covers the thread. */
-export const WORK_BESIDE_MIN_WIDTH = 720;
+export const WORK_BESIDE_MIN_WIDTH = 760;
 
 let openings = 0;
 

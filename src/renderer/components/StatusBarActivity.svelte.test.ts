@@ -53,7 +53,7 @@ async function openPopup() {
 describe('StatusBarActivity', () => {
   it('says Ready when the agent is idle', () => {
     render(StatusBarActivity, { sessionId: ACTIVE });
-    expect(screen.getByTestId('activity').textContent?.trim()).toBe('Ready');
+    expect(screen.getByTestId('activity')).toHaveAccessibleName('Activity: Ready');
   });
 
   it('says Error after a turn that failed, until the next', async () => {
@@ -62,7 +62,7 @@ describe('StatusBarActivity', () => {
     render(StatusBarActivity, { sessionId: ACTIVE });
     expect(screen.getByTestId('activity').textContent?.trim()).toBe('Error');
     messageStore.messagesBySession = { [ACTIVE]: [{ kind: 'user', id: 'u1', text: 'go' }, failed, { kind: 'user', id: 'u2', text: 'again' }] } as never;
-    await vi.waitFor(() => expect(screen.getByTestId('activity').textContent?.trim()).toBe('Ready'));
+    await vi.waitFor(() => expect(screen.getByTestId('activity')).toHaveAccessibleName('Activity: Ready'));
   });
 
   it('loads the tasks and files of the open thread only', async () => {

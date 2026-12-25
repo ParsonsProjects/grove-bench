@@ -452,10 +452,11 @@
     <OutputPanel {sessionId} />
   </div>
   <div class="col-start-1 row-start-3 min-w-0">
-    <StatusBar {sessionId} />
     <!-- Stays while Changes, Terminal or Preview covers the chat: sending
          from there brings the chat back (PromptEditor), so the reply shows. -->
-    <PromptEditor {sessionId} column={readingColumn && !covered} />
+    <PromptEditor {sessionId} column={readingColumn && !covered}>
+      {#snippet foot()}<StatusBar {sessionId} />{/snippet}
+    </PromptEditor>
   </div>
   <SideDock
     {sessionId}

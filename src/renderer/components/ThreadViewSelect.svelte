@@ -55,13 +55,9 @@
     aria-label="{what}: {label}{hiddenText ? `, ${hiddenText}` : ''}"
     title="{what}: {descriptions[viewMode]}{hiddenText ? ` (${hiddenText})` : ''}"
   >
-    <!-- Sets it apart from the tab's name; the subagent panel has none. -->
-    {#if !subagentOf}
-      <span class="text-muted-foreground/40" aria-hidden="true">·</span>
-    {/if}
     {label}
     {#if hiddenText}
-      <!-- Dropped first when the tab strip is narrow; the tooltip keeps it. -->
+      <!-- Dropped where it's narrow; the tooltip keeps it. -->
       <span class="hidden @3xl:inline text-muted-foreground font-normal">{hiddenText}</span>
     {/if}
     <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

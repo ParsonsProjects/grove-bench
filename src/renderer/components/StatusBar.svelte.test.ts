@@ -67,284 +67,6 @@ describe('StatusBar keyboard shortcuts', () => {
   });
 });
 
-describe('StatusBar MCP controls follow the agent', () => {
-  const ID = 's-mcp';
-  const NONE = { list: false, reconnect: false, toggle: false, signIn: false, contextCost: false };
-
-  function useAgent(mcp?: import('../../shared/types.js').McpSupport) {
-    agentsStore.list = [{ id: 'agent-x', displayName: 'Agent X', capabilities: {}, isDefault: true, ...(mcp ? { mcp } : {}) }];
-    agentsStore.loaded = true;
-    store.sessions = [{ id: ID, branch: 'b', repoPath: '/repo', status: 'running', agentType: 'agent-x' }] as any;
-    store.activeSessionId = ID;
-  }
-
-  // jsdom has no Web Animations, which the drawer's slide runs through. This
-  // one ends at once, so a closed drawer leaves the page.
-  const realAnimate = Element.prototype.animate;
-
-  beforeEach(() => {
-    vi.mocked(window.groveBench.reconnectMcpServer).mockClear();
-    vi.mocked(window.groveBench.reconnectDownMcpServers).mockClear();
-    Element.prototype.animate = vi.fn(() => {
-      const animation = { onfinish: null as (() => void) | null, cancel() {}, finished: Promise.resolve(), currentTime: 0 };
-      queueMicrotask(() => animation.onfinish?.());
-      return animation as unknown as Animation;
-    });
-  });
-
-  /** The drawer opens from the MCP · Skills lozenge's menu. */
-  async function openMcp() {
-    await fireEvent.click(await screen.findByTestId('capabilities'));
-    await fireEvent.click(within(screen.getByRole('dialog', { name: 'MCP and Skills' })).getByRole('button', { name: /^MCP servers/ }));
-  }
-
-  afterEach(() => {
-    // Unmount first: emptying the server list below would close an open
-    // drawer, and its slide would need the animate mock restored next.
-    cleanup();
-    agentsStore.list = [];
-    agentsStore.loaded = false;
-    delete messageStore.systemInfoBySession[ID];
-    delete messageStore.mcpLiveBySession[ID];
-    vi.mocked(window.groveBench.listMcpServers).mockResolvedValue([]);
-    Element.prototype.animate = realAnimate;
-  });
-
-  it('opens the servers in a drawer, and closes it on Escape', async () => {
-    useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-
-    await openMcp();
-
-    const drawer = screen.getByRole('dialog', { name: 'MCP servers' });
-    expect(drawer).toHaveAttribute('aria-modal', 'true');
-    expect(within(drawer).getByText('docs')).toBeInTheDocument();
-    expect(within(drawer).getByText('1 of 1 connected')).toBeInTheDocument();
-
-    await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  });
-
-  it('closes when another thread opens', async () => {
-    useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-    await openMcp();
-    expect(screen.getByRole('dialog', { name: 'MCP servers' })).toBeInTheDocument();
-
-    store.activeSessionId = 'another-thread';
-
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  });
-
-  // The sign-in poll belongs to the thread, not the drawer.
-  it('keeps waiting on a sign-in after the drawer closes', async () => {
-    useAgent({ controls: { ...NONE, list: true, reconnect: true, signIn: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'cloudflare', status: 'needs-auth' }] };
-    vi.mocked(window.groveBench.authenticateMcpServer).mockResolvedValueOnce({ authUrl: 'https://example.com/oauth', callbackExpected: true });
-    render(StatusBar, { props: { sessionId: ID } });
-    await openMcp();
-    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    await screen.findByRole('button', { name: 'Waiting...' });
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Close MCP servers' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await openMcp();
-
-    expect(screen.getByRole('button', { name: 'Waiting...' })).toBeDisabled();
-    expect(screen.getByText(/Finish signing in to cloudflare/)).toBeInTheDocument();
-  });
-
-  it('offers no controls for an agent without MCP support', async () => {
-    useAgent();
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-
-    await openMcp();
-
-    expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
-  });
-
-  it("uses the agent's own words for Disconnect", async () => {
-    useAgent({ controls: { ...NONE, list: true, toggle: true }, disconnectHint: 'Off until this thread restarts' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-
-    await openMcp();
-
-    expect(screen.getByRole('button', { name: 'Disconnect' }).getAttribute('title')).toBe('Off until this thread restarts');
-    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
-  });
-
-  it('counts the servers main lists as the agent starts, before it reports them', async () => {
-    // Main asks the agent and sends its live status (AGENT_MCP_STATUS).
-    useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
-    render(StatusBar, { props: { sessionId: ID } });
-    messageStore.updateMcpServers(ID, [{ name: 'docs', status: 'connected' }]);
-
-    await waitFor(() => expect(screen.getByTestId('capabilities')).toHaveTextContent('MCP 1'));
-  });
-
-  it('makes Reconnect green only for a server that failed', async () => {
-    useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'failed' }, { name: 'search', status: 'connected' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-
-    await openMcp();
-
-    const [failed, connected] = screen.getAllByRole('button', { name: 'Reconnect' });
-    expect(failed).toHaveClass('text-primary');
-    expect(connected).toHaveClass('text-muted-foreground');
-  });
-
-  // claude.ai connectors sign in on claude.ai, so nothing redirects back to
-  // the agent and the server stays needs-auth until it is reconnected.
-  it('offers Reconnect after a sign-in the agent will not finish by itself', async () => {
-    useAgent({ controls: { ...NONE, list: true, reconnect: true, signIn: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'claude.ai Cloudflare', status: 'needs-auth' }] };
-    vi.mocked(window.groveBench.authenticateMcpServer).mockResolvedValueOnce({ authUrl: 'https://claude.ai/connect', callbackExpected: false });
-    render(StatusBar, { props: { sessionId: ID } });
-
-    await openMcp();
-    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    await screen.findByText(/then click Reconnect/);
-    await fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
-
-    expect(window.groveBench.reconnectMcpServer).toHaveBeenCalledWith(ID, 'claude.ai Cloudflare');
-  });
-
-  it('waits on a sign-in the agent finishes itself, without a Reconnect button', async () => {
-    useAgent({ controls: { ...NONE, list: true, reconnect: true, signIn: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'cloudflare', status: 'needs-auth' }] };
-    vi.mocked(window.groveBench.authenticateMcpServer).mockResolvedValueOnce({ authUrl: 'https://example.com/oauth', callbackExpected: true });
-    render(StatusBar, { props: { sessionId: ID } });
-
-    await openMcp();
-    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-
-    await screen.findByRole('button', { name: 'Waiting...' });
-    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
-  });
-
-  it('shows Refresh working while it checks', async () => {
-    useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-    await openMcp();
-
-    let answer!: (servers: import('../../shared/types.js').McpServerInfo[]) => void;
-    vi.mocked(window.groveBench.listMcpServers).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-
-    expect(screen.getByRole('button', { name: 'Refreshing...' })).toBeDisabled();
-    answer([{ name: 'docs', status: 'connected' }]);
-    await screen.findByRole('button', { name: 'Refresh' });
-  });
-
-  it('Refresh reconnects the servers that are down before checking again', async () => {
-    useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'needs-auth' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-    await openMcp();
-    vi.mocked(window.groveBench.listMcpServers).mockClear();
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-
-    await waitFor(() => expect(window.groveBench.listMcpServers).toHaveBeenCalled());
-    expect(window.groveBench.reconnectDownMcpServers).toHaveBeenCalledWith(ID);
-    expect(vi.mocked(window.groveBench.reconnectDownMcpServers).mock.invocationCallOrder[0])
-      .toBeLessThan(vi.mocked(window.groveBench.listMcpServers).mock.invocationCallOrder[0]);
-  });
-
-  it('Refresh only checks again when the agent cannot reconnect', async () => {
-    useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'failed' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-    await openMcp();
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-
-    await screen.findByRole('button', { name: 'Refresh' });
-    expect(window.groveBench.reconnectDownMcpServers).not.toHaveBeenCalled();
-  });
-
-  it('reconnects a server in the other threads once a sign-in connects it here', async () => {
-    useAgent({ controls: { ...NONE, list: true, reconnect: true, signIn: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'claude.ai Linear', status: 'needs-auth' }] };
-    vi.mocked(window.groveBench.authenticateMcpServer).mockResolvedValueOnce({ authUrl: 'https://claude.ai/connect', callbackExpected: false });
-    render(StatusBar, { props: { sessionId: ID } });
-    await openMcp();
-    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    await screen.findByText(/then click Reconnect/);
-    expect(window.groveBench.reconnectDownMcpServers).not.toHaveBeenCalled();
-
-    vi.mocked(window.groveBench.listMcpServers).mockResolvedValue([{ name: 'claude.ai Linear', status: 'connected' }]);
-    await fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
-
-    await waitFor(() => expect(window.groveBench.reconnectDownMcpServers).toHaveBeenCalledWith(ID, 'claude.ai Linear'));
-  });
-
-  it('leaves the other threads alone when the server is still down here', async () => {
-    useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'failed' }] };
-    vi.mocked(window.groveBench.listMcpServers).mockResolvedValue([{ name: 'linear', status: 'failed' }]);
-    render(StatusBar, { props: { sessionId: ID } });
-    await openMcp();
-
-    await fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' }));
-
-    await waitFor(() => expect(window.groveBench.reconnectMcpServer).toHaveBeenCalledWith(ID, 'linear'));
-    await screen.findByRole('button', { name: 'Reconnect' });
-    expect(window.groveBench.reconnectDownMcpServers).not.toHaveBeenCalled();
-  });
-
-  it('does not reach the other threads when it cannot read the live status', async () => {
-    useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
-    // Only the last known status says connected; the live list can't be read.
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'connected' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-    await openMcp();
-
-    await fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' }));
-
-    await waitFor(() => expect(window.groveBench.reconnectMcpServer).toHaveBeenCalledWith(ID, 'linear'));
-    await screen.findByRole('button', { name: 'Reconnect' });
-    expect(window.groveBench.reconnectDownMcpServers).not.toHaveBeenCalled();
-  });
-
-  it('shows the status a reconnect in another thread sent for this one', async () => {
-    useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'needs-auth' }] };
-    render(StatusBar, { props: { sessionId: ID } });
-    await openMcp();
-    await screen.findByText('needs-auth');
-
-    messageStore.updateMcpServers(ID, [{ name: 'linear', status: 'connected', toolCount: 2, tools: [{ name: 'a' }, { name: 'b' }] }]);
-
-    await screen.findByText('connected');
-    expect(screen.getByRole('button', { name: '2 tools' })).toBeTruthy();
-  });
-
-  // A narrow bar keeps the lozenge's dot, which still shows a server down.
-  it.each([
-    ['connected', 'bg-green-500', 'MCP 1'],
-    ['failed', 'bg-red-500', 'MCP 0/1'],
-  ] as const)('keeps only its dot in a narrow bar, coloured by health, when %s', async (status, colour, text) => {
-    useAgent();
-    messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status }] };
-    render(StatusBar, { props: { sessionId: ID } });
-
-    const lozenge = await screen.findByTestId('capabilities');
-    expect(lozenge.querySelector(`.${colour}`)).not.toBeNull();
-    expect(within(lozenge).getByText(text)).toHaveClass('hidden', '@3xl:inline');
-  });
-});
-
 describe('StatusBar rate limit', () => {
   afterEach(() => rateLimitStore.destroy(ACTIVE));
 
@@ -352,7 +74,7 @@ describe('StatusBar rate limit', () => {
     rateLimitStore.set(ACTIVE, { status: 'allowed_warning', utilization: 0.85 });
     render(StatusBar, { props: { sessionId: ACTIVE } });
     const lozenge = screen.getByTestId('activity');
-    expect(lozenge).toHaveTextContent('Ready');
+    expect(lozenge).toHaveAccessibleName('Activity: Ready');
     expect(lozenge.querySelector('.bg-status-attention')).not.toBeNull();
     expect(lozenge.getAttribute('title')).toContain('rate limit warning');
 
@@ -1245,9 +967,10 @@ describe('StatusBar activity', () => {
     expect(within(popup).getByText('npm test')).toBeInTheDocument();
   });
 
-  it('keeps one width whatever the word, so the bar does not shift', () => {
+  it('is only its square while the agent is ready, still named for a screen reader', () => {
     render(StatusBar, { props: { sessionId: ACTIVE } });
-    expect(screen.getByTestId('activity')).toHaveClass('w-24', '@2xl:w-32');
+    expect(screen.getByTestId('activity').textContent?.trim()).toBe('');
+    expect(screen.getByTestId('activity')).toHaveAccessibleName('Activity: Ready');
   });
 
   it("keeps a hidden thread's pending tools as they were until it's open", async () => {
@@ -1256,12 +979,12 @@ describe('StatusBar activity', () => {
     messageStore.messagesBySession[HIDDEN] = [agentCall];
     store.activeSessionId = HIDDEN;
     render(StatusBar, { props: { sessionId: HIDDEN } });
-    expect(screen.getByTestId('activity').textContent?.trim()).toBe('Ready');
+    expect(screen.getByTestId('activity')).toHaveAccessibleName('Activity: Ready');
 
     store.activeSessionId = ACTIVE;
     messageStore.messagesBySession[HIDDEN] = [agentCall, subagentTool];
     await tick();
-    expect(screen.getByTestId('activity').textContent?.trim()).toBe('Ready');
+    expect(screen.getByTestId('activity')).toHaveAccessibleName('Activity: Ready');
 
     store.activeSessionId = HIDDEN;
     await tick();
@@ -1342,7 +1065,7 @@ describe('StatusBar activity', () => {
   it('goes back to the agent\'s state once answered', () => {
     messageStore.messagesBySession[ACTIVE] = [{ kind: 'permission', id: 'p1', resolved: true } as any];
     const { getByTestId } = render(StatusBar, { props: { sessionId: ACTIVE } });
-    expect(getByTestId('activity').textContent?.trim()).toBe('Ready');
+    expect(getByTestId('activity')).toHaveAccessibleName('Activity: Ready');
   });
 });
 

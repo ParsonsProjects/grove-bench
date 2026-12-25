@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { tick, untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { focusLost } from '../lib/return-focus.js';
@@ -36,7 +37,12 @@
 
   /** `column`: under the Thread tab in Summary or Focus, so the box lines
    *  up with the thread's reading column. */
-  let { sessionId, column = false }: { sessionId: string; column?: boolean } = $props();
+  let { sessionId, column = false, foot }: {
+    sessionId: string;
+    column?: boolean;
+    /** Under the text: the agent's settings and the branch (StatusBar). */
+    foot?: Snippet;
+  } = $props();
 
   // Restore the draft before the first render (sessionId is stable per
   // instance). Set in onMount instead, the resize below would measure the
@@ -537,7 +543,7 @@
     const startHeight = container.offsetHeight;
 
     function onMousemove(ev: MouseEvent) {
-      const newHeight = Math.max(60, Math.min(startHeight - (ev.clientY - startY), window.innerHeight * 0.5));
+      const newHeight = Math.max(100, Math.min(startHeight - (ev.clientY - startY), window.innerHeight * 0.5));
       container.style.height = newHeight + 'px';
       userResized = true;
     }
@@ -740,88 +746,88 @@
     </div>
   {/if}
 
-  <div class="flex gap-2 items-end px-4 pb-3 pt-2">
-    <!-- Hidden file input for picker -->
-    <input
-      bind:this={fileInput}
-      type="file"
-      multiple
-      onchange={handleFileInputChange}
-      class="hidden"
-    />
+  <!-- Hidden file input for picker -->
+  <input
+    bind:this={fileInput}
+    type="file"
+    multiple
+    onchange={handleFileInputChange}
+    class="hidden"
+  />
 
-    <Button
-      variant="quiet"
-      size="icon-xs"
-      onclick={openFilePicker}
-      title="Attach files"
-      aria-label="Attach files"
-      class="self-center disabled:cursor-not-allowed"
-    >
-      <PaperclipIcon />
-    </Button>
-
-    <Button
-      variant="quiet"
-      size="icon-xs"
-      onclick={expand}
-      title="Open in a larger editor"
-      aria-label="Expand the message box"
-      class="self-center -ml-1.5"
-    >
-      <Maximize2Icon />
-    </Button>
-
-    <div class="relative flex-1 min-w-0 flex">
-      <!-- py-[7px]: 1px border + 7px + one 20px line + 7px + 1px = 36px, the
-           height of the buttons beside it -->
-      <textarea
-        bind:this={textarea}
-        bind:value
-        spellcheck={settingsStore.current.spellcheck}
-        oninput={handleInput}
-        onkeydown={handleKeydown}
-        onkeyup={handleKeyup}
-        onblur={() => (altHeld = false)}
-        onpaste={handlePaste}
-        placeholder={(showSuggestion ? suggestion : null) ?? (queuedEdit
-          ? 'Queued message (Enter saves it, Esc cancels)'
-          : steerable
-            ? (enterSteers ? 'Message (Enter steers, Alt+Enter queues)' : 'Message (Enter queues, Alt+Enter steers)')
-            : willQueue ? 'Message (Enter to queue, sent when free)' : 'Message (@ files, / commands, ! shell)')}
-        aria-keyshortcuts={showSuggestion ? 'Tab' : undefined}
-        rows="1"
-        class="flex-1 min-w-0 bg-card border border-input px-3 py-[7px] text-sm text-foreground
-          placeholder:text-muted-foreground resize-none focus:outline-none focus:ring-1 focus:ring-ring
-          disabled:opacity-50 disabled:cursor-not-allowed font-mono {showSuggestion ? 'pe-12' : ''}"
-      ></textarea>
+  <!-- One box: what you type, and under it what it goes to and how. It
+       grows when the resize handle is dragged. -->
+  <div class="mx-4 mb-3 mt-2 min-h-0 grow flex flex-col bg-card border border-input focus-within:border-ring" data-message-box>
+    <div class="relative grow min-h-0 flex flex-col">
+    <textarea
+      bind:this={textarea}
+      bind:value
+      spellcheck={settingsStore.current.spellcheck}
+      oninput={handleInput}
+      onkeydown={handleKeydown}
+      onkeyup={handleKeyup}
+      onblur={() => (altHeld = false)}
+      onpaste={handlePaste}
+      placeholder={(showSuggestion ? suggestion : null) ?? (queuedEdit
+        ? 'Queued message (Enter saves it, Esc cancels)'
+        : steerable
+          ? (enterSteers ? 'Message (Enter steers, Alt+Enter queues)' : 'Message (Enter queues, Alt+Enter steers)')
+          : willQueue ? 'Message (Enter to queue, sent when free)' : 'Message (@ files, / commands, ! shell)')}
+      aria-keyshortcuts={showSuggestion ? 'Tab' : undefined}
+      rows="1"
+      class="w-full grow basis-auto min-h-9 bg-transparent px-3 py-2 text-sm text-foreground
+        placeholder:text-muted-foreground resize-none focus:outline-none
+        {showSuggestion ? '' : 'placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis'}
+        disabled:opacity-50 disabled:cursor-not-allowed font-mono {showSuggestion ? 'pe-12' : ''}"
+    ></textarea>
       {#if showSuggestion}
-        <!-- 1px border + 7px + (20px line - 16px key) / 2 = 10px: centred on the line -->
+        <!-- 8px + (20px line - 16px key) / 2 = 10px: centred on the line -->
         <Kbd variant="key" class="absolute end-2 top-2.5 pointer-events-none" aria-hidden="true">Tab</Kbd>
       {/if}
     </div>
-
-    <Button
-      variant="default"
-      size="icon"
-      onclick={(e: MouseEvent) => handleSubmit({ steer: steersWith(e.altKey) })}
-      disabled={!canSend}
-      title={queuedEdit
-        ? 'Save it in its place in the queue'
-        : steerNow
-          ? 'Steer it into this turn: the agent reads it after its current tool call. You have 5 seconds to take it back.'
-          : steerable
-            ? `Add to the queue; sent once the agent is free. ${enterSteers ? 'Enter' : 'Alt+Enter'} steers it into this turn.`
-            : willQueue ? 'Add to the queue; sent once the agent is free' : 'Send now'}
-      aria-label={queuedEdit ? 'Save queued message' : steerNow ? 'Steer' : willQueue ? 'Queue' : 'Send'}
-    >
-      {#if queuedEdit}<CheckIcon />{:else if steerNow}<CornerDownRightIcon />{:else if willQueue}<ListPlusIcon />{:else}<ArrowUpIcon />{/if}
-    </Button>
-    {#if isRunning}
-      <Button variant="outline-destructive" size="icon" onclick={handleStop} title="Stop the agent" aria-label="Stop">
-        <SquareIcon class="size-3" fill="currentColor" />
+    <div class="flex items-center gap-1 shrink-0 min-w-0 p-1.5 pt-0.5">
+      <Button
+        variant="quiet"
+        size="icon-xs"
+        onclick={openFilePicker}
+        title="Attach files"
+        aria-label="Attach files"
+        class="disabled:cursor-not-allowed"
+      >
+        <PaperclipIcon />
       </Button>
-    {/if}
+      <Button
+        variant="quiet"
+        size="icon-xs"
+        onclick={expand}
+        title="Open in a larger editor"
+        aria-label="Expand the message box"
+      >
+        <Maximize2Icon />
+      </Button>
+      <div class="flex-1 min-w-0">{@render foot?.()}</div>
+      <Button
+        variant="default"
+        size="icon-sm"
+        onclick={(e: MouseEvent) => handleSubmit({ steer: steersWith(e.altKey) })}
+        disabled={!canSend}
+        title={queuedEdit
+          ? 'Save it in its place in the queue'
+          : steerNow
+            ? 'Steer it into this turn: the agent reads it after its current tool call. You have 5 seconds to take it back.'
+            : steerable
+              ? `Add to the queue; sent once the agent is free. ${enterSteers ? 'Enter' : 'Alt+Enter'} steers it into this turn.`
+              : willQueue ? 'Add to the queue; sent once the agent is free' : 'Send now'}
+        aria-label={queuedEdit ? 'Save queued message' : steerNow ? 'Steer' : willQueue ? 'Queue' : 'Send'}
+      >
+        {#if queuedEdit}<CheckIcon />{:else if steerNow}<CornerDownRightIcon />{:else if willQueue}<ListPlusIcon />{:else}<ArrowUpIcon />{/if}
+      </Button>
+      {#if isRunning}
+        <Button variant="outline-destructive" size="icon-sm" onclick={handleStop} title="Stop the agent" aria-label="Stop">
+          <SquareIcon class="size-3" fill="currentColor" />
+        </Button>
+      {/if}
+    </div>
   </div>
 </div>
 

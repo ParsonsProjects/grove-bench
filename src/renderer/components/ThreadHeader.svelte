@@ -13,9 +13,12 @@
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
   import { threadActionsStore } from '../stores/threadActions.svelte.js';
+  import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import { threadLabel } from '../lib/thread-label.js';
   import type { WorkspaceTab } from '../lib/keyboard-shortcuts.js';
   import ThreadViewSelect from './ThreadViewSelect.svelte';
+  import StatusBarMcp from './StatusBarMcp.svelte';
+  import StatusBarSkills from './StatusBarSkills.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
   import FileDiffIcon from '@lucide/svelte/icons/file-diff';
   import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
@@ -51,6 +54,20 @@
   let menuOpen = $state(false);
   let actions = $derived(menuOpen ? threadActionsStore.for(sessionId) : []);
 
+  // ── The agent's tools ──
+  let mcpCount = $state(0);
+  let mcpConnected = $state(0);
+  let mcpHealth = $state<'ok' | 'partial' | 'down'>('ok');
+  let mcpDrawerOpen = $state(false);
+  let skillCount = $state(0);
+  let skillsOn = $state(0);
+  let skillSuggestions = $state(0);
+  const HEALTH_DOT = { ok: 'bg-green-500', partial: 'bg-amber-500', down: 'bg-red-500' } as const;
+  const HEALTH_TEXT = { ok: 'text-muted-foreground', partial: 'text-amber-500', down: 'text-red-400' } as const;
+  let mcpStatus = $derived(
+    mcpHealth === 'ok' ? `${mcpCount} connected` : mcpHealth === 'down' ? 'none connected' : `${mcpConnected} of ${mcpCount} connected`,
+  );
+
   // Another thread opened over this one: its menu is for this one.
   $effect(() => { if (store.activeSessionId !== sessionId) menuOpen = false; });
 
@@ -59,6 +76,11 @@
     action();
   }
 </script>
+
+<!-- Always mounted: they keep the counts, and the MCP drawer's sign-ins must
+     outlive the menu. -->
+<StatusBarMcp {sessionId} bind:count={mcpCount} bind:health={mcpHealth} bind:connected={mcpConnected} bind:drawerOpen={mcpDrawerOpen} />
+<StatusBarSkills {sessionId} bind:count={skillCount} bind:enabled={skillsOn} bind:suggestions={skillSuggestions} />
 
 <header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
   <h1 class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
@@ -70,6 +92,12 @@
       <Button variant="quiet" size="sm" class="px-2 gap-1.5" onclick={() => messageStore.setActiveTab(sessionId, 'activity')} title="Back to the thread (Alt+1)">
         Thread
         {#if needsInput}<Pulse tone="attention" size="sm" />{:else if isRunning}<Pulse size="sm" />{/if}
+      </Button>
+    {/if}
+    {#if mcpCount > 0 && mcpHealth !== 'ok'}
+      <!-- Only when something is wrong: the agent is missing tools you gave it. -->
+      <Button variant="quiet" size="sm" class="px-2 gap-1.5 {HEALTH_TEXT[mcpHealth]}" onclick={() => (mcpDrawerOpen = true)} title="MCP servers: {mcpStatus}. Click to sign in or reconnect" data-testid="mcp-down">
+        <span class="size-1.5 shrink-0 {HEALTH_DOT[mcpHealth]}"></span>MCP {mcpConnected}/{mcpCount}
       </Button>
     {/if}
     <Button
@@ -142,6 +170,24 @@
         <dt class="text-muted-foreground self-center">View</dt>
         <dd class="-ml-1 flex py-0.5"><ThreadViewSelect {sessionId} /></dd>
       </dl>
+      {#if mcpCount > 0 || skillCount > 0}
+        <div class={menuSeparator}></div>
+        {#if mcpCount > 0}
+          <button type="button" onclick={() => run(() => (mcpDrawerOpen = true))} class={menuItem({ class: 'justify-between' })} title="Manage this thread's MCP server connections">
+            <span class="flex items-center gap-2"><span class="size-1.5 shrink-0 {HEALTH_DOT[mcpHealth]}"></span>MCP servers</span>
+            <span class={HEALTH_TEXT[mcpHealth]}>{mcpStatus}</span>
+          </button>
+        {/if}
+        {#if skillCount > 0}
+          <!-- Turning skills off is a choice, not a fault: grey with none on. -->
+          <button type="button" onclick={() => run(() => skillsPanelStore.showThread())} class={menuItem({ class: 'justify-between' })} title="Run, schedule or manage skills">
+            <span class="flex items-center gap-2"><span class="size-1.5 shrink-0 {skillsOn === 0 ? 'bg-muted-foreground/40' : 'bg-green-500'}"></span>Skills</span>
+            <span class="text-muted-foreground">
+              {skillsOn} of {skillCount} on{#if skillSuggestions > 0}<span class="text-blue-400" title="{skillSuggestions} suggested skill{skillSuggestions === 1 ? '' : 's'} from your threads">, +{skillSuggestions} suggested</span>{/if}
+            </span>
+          </button>
+        {/if}
+      {/if}
       {#if goalHidden}
         <div class={menuSeparator}></div>
         <button type="button" class={menuItem()} onclick={() => run(() => void goalStore.setHidden(sessionId, false))}>Show the thread goal</button>

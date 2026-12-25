@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
-   * The bar between a conversation's tabs and its prompt: one line of
-   * lozenges, each a dot and a word or two that opens a popup with the
-   * detail (lib/lozenge.ts). The agent's settings, what it is doing, the
-   * branch and its way to merged, MCP · Skills, and the context meter. Each
-   * part is its own component (StatusBar*.svelte), and every popup in it is
+   * The foot of the message box: one line of lozenges, each a word or two
+   * that opens a popup with the detail (lib/lozenge.ts). The agent's
+   * settings, the branch and its way to merged, what the agent is doing,
+   * and the context meter. (MCP and Skills are in the thread's own menu,
+   * ThreadHeader.) Each part is its own component (StatusBar*.svelte), and
+   * every popup in it is
    * a StatusBarPopover, so they all open, close and take Escape the same
    * way. This file lays the parts out and owns what they share: the model
    * list and the Alt+M / Alt+T / Alt+E shortcuts.
@@ -18,7 +19,6 @@
   import SessionControlsPopover from './SessionControlsPopover.svelte';
   import ContextGrove from './ContextGrove.svelte';
   import StatusBarActivity from './StatusBarActivity.svelte';
-  import StatusBarCapabilities from './StatusBarCapabilities.svelte';
   import StatusBarBranch from './StatusBarBranch.svelte';
   import StatusBarLinked from './StatusBarLinked.svelte';
   import StatusBarContext from './StatusBarContext.svelte';
@@ -83,21 +83,20 @@
 </script>
 
 {#if settingsStore.current.groveCharacters}
-  <!-- Stands on the bar's top border, so the border is the grove's ground.
-       Only the open conversation's grove plays out its growth. -->
-  <ContextGrove seed={sessionId} percent={usedPercent} animate={store.activeSessionId === sessionId} />
+  <!-- Stands on the message box's top border (PromptEditor's root is the
+       nearest positioned box), so the border is the grove's ground. Only
+       the open conversation's grove plays out its growth. -->
+  <ContextGrove seed={sessionId} percent={usedPercent} animate={store.activeSessionId === sessionId} class="absolute inset-x-0 top-0" />
 {/if}
-<!-- The window can be 800px wide with the sidebar open, which leaves this
-     bar about 480px. Everything stays; narrow, the parts shrink instead:
-     below 672px the activity lozenge narrows, the branch name is cut
-     shorter and the context meter goes; below 768px MCP · Skills keeps only
-     its dot; below 896px the context loses its word. -->
-<div data-status-bar class="@container flex items-center gap-2 h-8 px-3 bg-card border-t border-b border-border text-xs text-muted-foreground shrink-0">
+<!-- Beside an open panel in a small window this row is about 200px wide.
+     Everything stays; narrow, the parts shrink instead: the model and the
+     branch name are cut shorter, the activity keeps only its square and the
+     context only its number. -->
+<div data-status-bar class="@container flex items-center gap-1.5 min-w-0 text-xs text-muted-foreground">
   <SessionControlsPopover {sessionId} {modelOptions} />
-  <StatusBarActivity {sessionId} />
   <StatusBarBranch {sessionId} />
   <StatusBarLinked {sessionId} />
+  <StatusBarActivity {sessionId} />
   <span class="flex-1"></span>
-  <StatusBarCapabilities {sessionId} />
   <StatusBarContext {sessionId} {contextWindow} />
 </div>

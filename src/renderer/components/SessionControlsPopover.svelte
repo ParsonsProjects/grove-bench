@@ -24,6 +24,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
+  import { aboveBar, keepInViewport } from '../lib/keep-in-viewport.js';
   import { menuItem, menuPanel } from '$lib/components/ui/menu/index.js';
   import { cn } from '$lib/utils.js';
 
@@ -162,6 +163,8 @@
   {#if open}
     <div
       class="{menuPanel({ padding: 'content' })} absolute bottom-full left-0 mb-2 z-50"
+      use:keepInViewport
+      use:aboveBar
       role="dialog"
       aria-label="Agent settings"
     >
