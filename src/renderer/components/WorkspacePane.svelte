@@ -69,7 +69,7 @@
   let noGit = $derived(!!session?.noGit);
 
   // Derive whether there's an unresolved permission request
-  let hasPendingPermission = $derived(messageStore.hasPendingPermission(sessionId));
+  let needsInput = $derived(messageStore.needsInput(sessionId));
 
   // TerminalPanel spawns a shell process and an xterm instance on mount. Every
   // live session's pane is mounted at once, so defer that until the Terminal
@@ -342,7 +342,7 @@
         <!-- A pixel chat bubble: two lines of text, tail at the bottom left. -->
         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 24 24" class="shrink-0"><path d="M4 4h16v2H4ZM2 6h2v16H2Zm18 0h2v10h-2ZM8 16h12v2H8Zm-2 2h2v2H6Zm-2 2h2v2H4ZM6 8h12v2H6Zm0 4h8v2H6Z"/></svg>
         <span class={tabLabelClass('activity')}>Thread</span>
-        {#if hasPendingPermission}
+        {#if needsInput}
           <Pulse tone="attention" size="sm" />
         {:else if isRunning}
           <Pulse size="sm" />

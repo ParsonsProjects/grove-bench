@@ -409,6 +409,16 @@ describe('WorkspacePane taking the turn state from main', () => {
     expect(messageStore.hasPendingPermission(SID)).toBe(true);
   });
 
+  it("marks the Thread tab amber for a question, as for a permission prompt", async () => {
+    await load([prompt, toolUse, asked], { midTurn: true, pendingPromptIds: ['perm-1'], agentLive: true });
+    const mark = () => screen.getByTitle('Thread (Alt+1)').querySelector('.bg-status-attention');
+    await waitFor(() => expect(mark()).not.toBeNull());
+
+    messageStore.messagesBySession = { [SID]: [{ kind: 'question', id: 'q1', requestId: 'r1', toolUseId: 'tu1', questions: [], resolved: false }] };
+    await waitFor(() => expect(messageStore.hasPendingPermission(SID)).toBe(false));
+    expect(mark()).not.toBeNull();
+  });
+
   it('reads the end main writes for a turn a close cut short', async () => {
     const closed = [prompt, toolUse, asked, { type: 'permission_resolved', requestId: 'perm-1', toolUseId: 'tu-1', decision: 'deny' }, { type: 'process_exit' }];
     await load(closed, IDLE_TURN);

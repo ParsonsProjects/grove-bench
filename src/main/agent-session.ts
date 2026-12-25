@@ -782,8 +782,10 @@ class AgentSessionManager {
       priorCostUsd: caps.resume && session.providerSessionId ? lastRunningCost(session.eventHistory) : null,
       priorTokens: caps.resume && session.providerSessionId ? lastRunningTokens(session.eventHistory) : null,
       priorModels: caps.resume && session.providerSessionId ? lastRunningModels(session.eventHistory) : null,
-      toolAllowRules: currentSettings.toolAllowRules,
-      toolDenyRules: currentSettings.toolDenyRules,
+      // Read on every call, so a rule added or removed in Settings counts for
+      // a thread that is already running.
+      get toolAllowRules() { return settings.getSettings().toolAllowRules; },
+      get toolDenyRules() { return settings.getSettings().toolDenyRules; },
       alwaysAllowedTools: session.alwaysAllowedTools,
       // Time spent waiting on the user doesn't count toward a turn's minutes.
       onElicitation: (request, signal) => whileWaiting(session.limits, awaitElicitation(session, request, signal)),
