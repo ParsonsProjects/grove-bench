@@ -104,7 +104,7 @@ export interface AppState {
    *  window went to the tray (close-to-tray.ts). Absent until then. */
   trayIntroduced?: boolean;
   /** What the user said about a project's own agent settings, by repository
-   *  and then by the fingerprint of what they run (project-trust.ts). */
+   *  and then by the id of each thing they run (project-trust.ts). */
   projectTrust?: Record<string, Record<string, ProjectTrustAnswer>>;
 }
 
@@ -691,16 +691,15 @@ export function loadProjectTrust(key: string): Record<string, ProjectTrustAnswer
   return pick((state) => state.projectTrust?.[key] ?? {});
 }
 
-/** Branches can each have their own settings, so a project keeps this many. */
-const TRUST_ANSWERS_KEPT = 50;
+/** Branches can each run something else, so a project keeps this many. */
+const TRUST_ANSWERS_KEPT = 500;
 
-/** Saved straight away: the user is asked once. */
-export function saveProjectTrust(key: string, fingerprint: string, answer: ProjectTrustAnswer): void {
+/** Add to a project's answers. Saved straight away: the user is asked once. */
+export function saveProjectTrust(key: string, answers: Record<string, ProjectTrustAnswer>): void {
   change((state) => {
-    const { [fingerprint]: _old, ...others } = state.projectTrust?.[key] ?? {};
-    const kept = [...Object.entries(others), [fingerprint, answer] as const].slice(-TRUST_ANSWERS_KEPT);
-    state.projectTrust = { ...(state.projectTrust ?? {}), [key]: Object.fromEntries(kept) };
-  }, 0, `projectTrust:${key}:${fingerprint}`);
+    const kept = Object.entries(state.projectTrust?.[key] ?? {}).filter(([id]) => !(id in answers));
+    state.projectTrust = { ...(state.projectTrust ?? {}), [key]: Object.fromEntries([...kept, ...Object.entries(answers)].slice(-TRUST_ANSWERS_KEPT)) };
+  }, 0);
 }
 
 export function loadPrerequisiteCache(): PrerequisiteCache | null {

@@ -56,7 +56,7 @@ The list leaves out source code, files in dependency, cache and compiled output 
 When the agent hands work to a subagent (the **Agent** tool), the thread shows one line for it in every view: the subagent's type, its task, how many tool calls it has made, and whether it is still running. The subagent's own messages and tool calls stay out of the thread, so its notes are never mistaken for the agent's reply. Screenshots and other images the subagent's tools returned show under its line. Click the line, or the subagent among the running tools or background tasks in the status bar's **Activity** popup, to open the subagent's thread in a panel docked beside the thread: the prompt it was given, its notes, its tool calls and its report, with its own **Detailed**, **Summary** and **Focus** picker. A subagent that started another one shows it the same way, with a back arrow to return. Click **×**, or press `Esc` in the panel, to close it. In threads recorded before Grove kept subagents' threads, a subagent's work shows in the main thread as it did then, and its panel shows only its result.
 
 ### Permission Requests
-When the agent wants to perform an action that requires approval, a permission block appears with **Allow**, **Deny**, and a third button that approves every later call of the same kind in this thread. Its label says what it covers: **Allow all commands** for shell commands (any command, not just this one), **Allow all web fetches** for any web address, and **Always allow** plus the tool's name for other tools. These last while the thread is live, through idle sleep, until you close the thread or restart Grove Bench. On a file edit it reads **Allow all edits (Edit mode)**: it switches the thread to Edit mode, so file edits in the worktree, new files included, no longer ask, while commands and edits outside the worktree still do. It isn't there when the thread's mode already accepts edits. Switch back in the agent settings (`Alt+M`). Hover the button for details. For file edits, a diff preview is shown so you can review changes before approving.
+When the agent wants to perform an action that requires approval, a permission block appears with **Allow**, **Deny**, and a third button that approves every later call of the same kind in this thread. Its label says what it covers: **Allow all commands** for shell commands (any command, not just this one), **Allow all web fetches** for any web address, and **Always allow** plus the tool's name for other tools. These last while the thread is live, through idle sleep, until you close the thread or restart Grove Bench. On a file edit it reads **Allow all edits (Edit mode)**: it switches the thread to Edit mode, so file edits in the worktree, new files included, no longer ask, while commands and edits outside the worktree still do. It isn't there when the thread's mode already accepts edits. Switch back in the agent settings (`Alt+M`). Hover the button for details. For file edits, a diff preview is shown so you can review changes before approving. A long command or edit is cut off at half the window's height, with a **Show all** button under it.
 
 ### Answering from the keyboard
 
@@ -66,16 +66,18 @@ A request or question nobody answers within 30 minutes is closed, so the agent i
 
 ### Project Settings
 
-A project's files can hold settings for Claude Agent that run things on your computer without asking: hooks, MCP servers in `.mcp.json`, plugins, helper commands and "always allow" rules. Before the first thread that would load them starts, the Thread tab lists what they are and asks. Your answer covers every thread in the project:
+A project's files can hold settings for Claude Agent that run things on your computer without asking: hooks, MCP servers in `.mcp.json`, plugins, helper commands and environment variables. Before the first thread that would load them starts, the Thread tab lists what they are and asks. Your answer covers every thread in the project:
 
 - **Use them**: threads load the project's settings
 - **Start without them**: the project's hooks, MCP servers, skills and agents stay off. Its deny and ask rules still apply, and the agent is told to read its `CLAUDE.md` itself
 
-You're asked again when what they run changes. If that happens while the agent works, the change stays off and Grove Bench asks once the turn ends. If you stop the thread or nobody answers within 30 minutes, it runs without them and the next thread asks. Your own settings, in your user folder, always load. Other agents (Gemini, Copilot, OpenCode) read their project files by their own rules.
+You aren't asked if you already trusted the project's folder in Claude Code itself: what your main folder runs when Grove Bench first looks counts as a yes.
+
+Later you're asked only about something new or changed, such as a hook a branch adds. If that happens while the agent works, the change stays off and Grove Bench asks once the turn ends. If you stop the thread or nobody answers within 30 minutes, it runs without them and the next thread asks. Your own settings, in your user folder, always load. Other agents (Gemini, Copilot, OpenCode) read their project files by their own rules.
 
 ### Plan Approval
 
-In **Plan** mode the agent explores and writes a plan instead of changing files. When it is ready, a **plan ready** block shows the plan (**Focus** opens it in the Focus panel) and three choices, each explained when you hover it:
+In **Plan** mode the agent explores and writes a plan instead of changing files. When it is ready, a **plan ready** block shows the plan (**Focus** opens it in the Focus panel, and **Show all** the rest of a long one) and three choices, each explained when you hover it:
 
 - **Approve**: the agent starts making the changes. The thread switches to **Edit** mode, so the plan's file edits don't each ask; commands still do.
 - **Approve and start fresh…**: clears this thread's messages and sends the plan as a new first message, so the agent starts with a clean context. It asks you to confirm first. Your files are not changed.

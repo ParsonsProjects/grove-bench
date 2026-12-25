@@ -6,13 +6,27 @@ import path from 'node:path';
 const store = vi.hoisted((): { trust: Record<string, Record<string, 'use' | 'without'>> } => ({ trust: {} }));
 vi.mock('./app-state.js', () => ({
   loadProjectTrust: (key: string) => store.trust[key] ?? {},
-  saveProjectTrust: (key: string, fingerprint: string, answer: 'use' | 'without') => { (store.trust[key] ??= {})[fingerprint] = answer; },
+  saveProjectTrust: (key: string, answers: Record<string, 'use' | 'without'>) => { store.trust[key] = { ...store.trust[key], ...answers }; },
 }));
 vi.mock('./logger.js', () => ({ logger: { warn: vi.fn() } }));
 
-import { START_WITHOUT, USE_THEM, mayUseProjectSettings, projectAnswer, projectKey, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
+import type { ProjectRun } from './adapters/types.js';
+import { START_WITHOUT, USE_THEM, checkProjectSettings, mayUseProjectSettings, projectKey, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 
-const runs = { items: ['Hook (Stop): x'], fingerprint: 'f1' };
+/** An agent whose projects run these, by folder. */
+const agent = (byFolder: Record<string, string[]>, trusted: string[] = []) => ({
+  projectRuns: (cwd: string, linked: readonly { path: string }[] = []) => {
+    const entries = [cwd, ...linked.map((l) => l.path)].flatMap((folder) => entriesOf(folder, byFolder[folder] ?? []));
+    return Promise.resolve(entries.length ? { entries, fingerprint: entries.map((e) => e.id).join() } : null);
+  },
+  trustsProject: (folder: string) => Promise.resolve(trusted.includes(folder)),
+});
+const entriesOf = (folder: string, ids: string[]): ProjectRun[] => ids.map((id) => ({ text: `Hook ${id}`, id, folder }));
+const asked = async (...args: Parameters<typeof checkProjectSettings>) => {
+  const { answer, ask } = await checkProjectSettings(...args);
+  return answer ?? ask.map((e) => e.id);
+};
+
 let root: string;
 let repo: string;
 let worktree: string;
@@ -29,44 +43,94 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('project trust', () => {
-  it("shares an answer between a project and its worktrees, and with no other project", async () => {
+  it('shares an answer between a project and its worktrees, and with no other project', async () => {
     expect(await projectKey(worktree)).toBe(await projectKey(repo));
-    await saveProjectAnswer(worktree, runs, USE_THEM);
-    expect(await projectAnswer(repo, runs)).toBe('use');
-
     const other = path.join(root, 'other');
     fs.mkdirSync(other);
-    expect(await projectAnswer(other, runs)).toBeNull();
+    const on = agent({ [worktree]: ['a'], [repo]: ['a'], [other]: ['a'] });
+    expect(await asked(on, worktree)).toEqual(['a']);
+    await saveProjectAnswer(entriesOf(worktree, ['a']), USE_THEM);
+    expect(await asked(on, repo)).toBe('use');
+    expect(await asked(on, other)).toEqual(['a']);
   });
 
-  it('has no answer once what they run changes', async () => {
-    await saveProjectAnswer(repo, runs, USE_THEM);
-    expect(await projectAnswer(repo, { ...runs, fingerprint: 'f2' })).toBeNull();
+  it('asks only about what is new after a yes, and nothing when something goes', async () => {
+    await saveProjectAnswer(entriesOf(repo, ['a', 'b']), USE_THEM);
+    expect(await asked(agent({ [repo]: ['b'] }), repo)).toBe('use');
+    const check = await checkProjectSettings(agent({ [repo]: ['a', 'c'] }), repo);
+    expect(check).toMatchObject({ answer: null, added: true, ask: [{ id: 'c' }] });
+    await saveProjectAnswer(check.ask, START_WITHOUT);
+    expect(await asked(agent({ [repo]: ['a', 'c'] }), repo)).toBe('without');
+    // Another branch, without it.
+    expect(await asked(agent({ [repo]: ['a', 'b'] }), repo)).toBe('use');
+  });
+
+  it('asks about all of it when something new comes after a no', async () => {
+    await saveProjectAnswer(entriesOf(repo, ['a']), START_WITHOUT);
+    expect(await asked(agent({ [repo]: ['a'] }), repo)).toBe('without');
+    const check = await checkProjectSettings(agent({ [repo]: ['a', 'b'] }), repo);
+    expect(check).toMatchObject({ answer: null, added: false, ask: [{ id: 'a' }, { id: 'b' }] });
+    await saveProjectAnswer(check.ask, USE_THEM);
+    expect(await asked(agent({ [repo]: ['a', 'b'] }), repo)).toBe('use');
   });
 
   it('saves only the two choices', async () => {
-    expect(await saveProjectAnswer(repo, runs, START_WITHOUT)).toBe('without');
-    expect(await saveProjectAnswer(repo, { ...runs, fingerprint: 'f3' }, 'Nobody answered this permission prompt')).toBeNull();
-    expect(Object.values(store.trust)).toEqual([{ f1: 'without' }]);
+    expect(await saveProjectAnswer(entriesOf(repo, ['a']), START_WITHOUT)).toBe('without');
+    expect(await saveProjectAnswer(entriesOf(repo, ['b']), 'Nobody answered this permission prompt')).toBeNull();
+    expect(await asked(agent({ [repo]: ['b'] }), repo)).toEqual(['b']);
   });
 
-  it('lists what they run in the question, and offers only the two answers', () => {
-    const { toolView, toolCategory } = projectSettingsQuestion(runs, 'Claude Agent');
+  it("keeps a linked project's answers with that project", async () => {
+    const linked = path.join(root, 'linked');
+    fs.mkdirSync(linked);
+    const on = agent({ [repo]: ['a'], [linked]: ['x'] });
+    const links = [{ path: linked, name: 'linked' }];
+    expect(await asked(on, repo, links)).toEqual(['a', 'x']);
+    await saveProjectAnswer(entriesOf(linked, ['x']), USE_THEM);
+    expect(await asked(on, repo, links)).toEqual(['a']);
+    await saveProjectAnswer([...entriesOf(repo, ['a']), ...entriesOf(linked, ['x'])], USE_THEM);
+    expect(await asked(on, repo, links)).toBe('use');
+    expect(await asked(on, linked)).toBe('use');
+  });
+
+  describe('in a project already trusted in the agent itself', () => {
+    it("asks nothing about what its main folder runs, and still asks about what a branch adds", async () => {
+      expect(await asked(agent({ [repo]: ['a'], [worktree]: ['a', 'evil'] }, [repo]), worktree)).toEqual(['evil']);
+      expect(await asked(agent({ [repo]: ['a'], [worktree]: ['a'] }, [repo]), worktree)).toBe('use');
+    });
+
+    it('still asks about what comes later, also when nothing ran at first', async () => {
+      expect(await asked(agent({}, [repo]), worktree)).toBe('use');
+      expect(await asked(agent({ [repo]: ['a'], [worktree]: ['a'] }, [repo]), worktree)).toEqual(['a']);
+    });
+
+    it("doesn't undo an answer given in Grove", async () => {
+      await saveProjectAnswer(entriesOf(repo, ['a']), START_WITHOUT);
+      expect(await asked(agent({ [repo]: ['a', 'b'] }, [repo]), repo)).toEqual(['a', 'b']);
+    });
+  });
+
+  it('lists what they run in the question, the first twelve, and offers only the two answers', () => {
+    const { toolView, toolCategory } = projectSettingsQuestion({ ask: entriesOf(repo, ['x']), added: false }, 'Claude Agent');
     expect(toolCategory).toBe('question');
     expect(toolView?.choicesOnly).toBe(true);
-    expect(toolView?.questions?.[0].question).toContain('• Hook (Stop): x');
+    expect(toolView?.questions?.[0].question).toContain('• Hook x');
     expect(toolView?.questions?.[0].options.map((o) => o.label)).toEqual([USE_THEM, START_WITHOUT]);
+
+    const many = projectSettingsQuestion({ ask: entriesOf(repo, Array.from({ length: 15 }, (_, i) => `h${i}`)), added: true }, 'Claude Agent').toolView?.questions?.[0].question;
+    expect(many).toContain('something new or changed');
+    expect(many).toContain('• Hook h11\n• …and 3 more\n');
   });
 
   it('lets a background request load them only when they run nothing or the user said so', async () => {
-    const agent = (r: typeof runs | null) => ({ projectRuns: () => Promise.resolve(r) });
+    const on = agent({ [repo]: ['a'] });
     expect(await mayUseProjectSettings({}, repo)).toBe(true);
-    expect(await mayUseProjectSettings(agent(null), repo)).toBe(true);
-    expect(await mayUseProjectSettings(agent(runs), repo)).toBe(false);
-    await saveProjectAnswer(repo, runs, START_WITHOUT);
-    expect(await mayUseProjectSettings(agent(runs), repo)).toBe(false);
-    await saveProjectAnswer(repo, runs, USE_THEM);
-    expect(await mayUseProjectSettings(agent(runs), repo)).toBe(true);
+    expect(await mayUseProjectSettings(agent({}), repo)).toBe(true);
+    expect(await mayUseProjectSettings(on, repo)).toBe(false);
+    await saveProjectAnswer(entriesOf(repo, ['a']), START_WITHOUT);
+    expect(await mayUseProjectSettings(on, repo)).toBe(false);
+    await saveProjectAnswer(entriesOf(repo, ['a']), USE_THEM);
+    expect(await mayUseProjectSettings(on, repo)).toBe(true);
     expect(await mayUseProjectSettings({ projectRuns: () => Promise.reject(new Error('disk')) }, repo)).toBe(false);
   });
 });

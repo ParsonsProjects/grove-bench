@@ -574,10 +574,19 @@ export interface LinkedFolder {
 
 /** What a project's own agent settings run without asking. */
 export interface ProjectRuns {
-  /** A line for each, for the user to judge by. */
-  items: string[];
+  entries: ProjectRun[];
   /** Changes whenever what they run does. */
   fingerprint: string;
+}
+
+export interface ProjectRun {
+  /** A line for the user to judge by. */
+  text: string;
+  /** Names it and what it runs: a change makes it another one. The same in
+   *  a project and its worktrees. */
+  id: string;
+  /** The project folder it came from: the thread's, or a linked one. */
+  folder: string;
 }
 
 export interface AgentAdapter {
@@ -740,6 +749,10 @@ export interface AgentAdapter {
    *  the user before a thread uses them (project-trust.ts). Omit when the
    *  agent asks about them itself. */
   projectRuns?(cwd: string, linked?: readonly LinkedFolder[]): Promise<ProjectRuns | null>;
+
+  /** Whether the user has already trusted this project's folder in the agent
+   *  itself, outside Grove. */
+  trustsProject?(folder: string): Promise<boolean>;
 
   /** Approve a project-scope MCP server (e.g. from `.mcp.json`) in each of
    *  `dirs`: the project root and its conversations' worktrees. */

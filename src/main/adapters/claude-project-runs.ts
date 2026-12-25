@@ -1,21 +1,24 @@
 /**
- * What a project's own Claude Code files run without asking: hooks, helper
+ * What a project's own Claude Code files run by themselves: hooks, helper
  * commands and .mcp.json servers start with the agent, whatever the thread's
  * mode. Anyone who can commit to the project can add one, so Grove asks
  * before a thread uses them (project-trust.ts).
  *
  * Checked against the CLI (SDK 0.3): hooks, helpers, `env` and every
- * .mcp.json server start in any folder. Plugins, allow rules, and hooks and
- * servers in an agent's own file wait for Claude Code's folder trust, which a
- * worktree takes from its project, so a branch can bring them too. From a
- * linked project's folder the CLI takes only its plugins, agents and skills.
+ * .mcp.json server start in any folder. Plugins, and hooks and servers in an
+ * agent's own file, wait for Claude Code's folder trust, which a worktree
+ * takes from its project, so a branch can bring them too. From a linked
+ * project's folder the CLI takes only its plugins, agents and skills.
+ *
+ * Allow rules aren't listed: they start nothing, and the CLI ignores a
+ * project's until the user trusts its folder in Claude Code.
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isRecord } from '../persisted-state.js';
-import type { LinkedFolder, ProjectRuns } from './types.js';
+import type { LinkedFolder, ProjectRun, ProjectRuns } from './types.js';
 
 const SETTINGS = path.join('.claude', 'settings.json');
 const LOCAL_SETTINGS = path.join('.claude', 'settings.local.json');
@@ -30,7 +33,6 @@ const PLUGIN_SETTINGS = ['enabledPlugins', 'extraKnownMarketplaces', 'additional
  *  could spell either, so they count. */
 const OWN_RUNS = /(?:^|[\s,{"'])(?:hooks|mcpServers)["']?\s*:|"[^"\n]*\\[^"\n]*"\s*:|^\s*\?\s/m;
 
-const LISTED = 12;
 const DETAIL_LENGTH = 200;
 
 /** Something from the project's files, as the question shows it: on one
@@ -88,21 +90,22 @@ async function projectFolders(cwd: string): Promise<string[]> {
   }
 }
 
+const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+
+/** What one project's folder runs, into `entries`. */
 class Findings {
-  /** What the question lists, and what the fingerprint is made of. */
-  readonly items: string[] = [];
-  readonly content: string[] = [];
-  add(item: string, where: string, content: unknown): void {
-    this.items.push(item);
-    this.content.push(`${where}\n${stable(content)}`);
+  constructor(private readonly entries: ProjectRun[], private readonly folder: string) {}
+  /** `where` is named from the project's folder, so its worktrees match. */
+  add(text: string, where: string, content: unknown): void {
+    this.entries.push({ text, id: hash(`${where}\n${stable(content)}`), folder: this.folder });
   }
 }
 
-function addPlugins(found: Findings, file: string, settings: Record<string, unknown>): void {
+function addPlugins(found: Findings, file: string, settings: Record<string, unknown>, from = ''): void {
   for (const key of PLUGIN_SETTINGS) {
     const value = settings[key];
     const on = isRecord(value) ? Object.entries(value).filter(([, v]) => v !== false).map(([name]) => name) : [];
-    if (on.length > 0) found.add(`${key === 'enabledPlugins' ? 'Plugins' : 'Plugin sources'}: ${shown(on.join(', '))}`, `${file} ${key}`, value);
+    if (on.length > 0) found.add(`${key === 'enabledPlugins' ? 'Plugins' : 'Plugin sources'}${from}: ${shown(on.join(', '))}`, `${file} ${key}`, value);
   }
 }
 
@@ -126,11 +129,6 @@ function addSettings(found: Findings, file: string, settings: Record<string, unk
       found.add(`Environment variables: ${shown(Object.keys(value).join(', '))}`, where, value);
     } else if (key === 'sandbox') {
       found.add('Sandbox settings, which can let commands run without asking', where, value);
-    } else if (key === 'permissions' && isRecord(value) && file.endsWith(SETTINGS)) {
-      // Not from settings.local.json: those are the user's own answers to
-      // Claude Code's prompts, and grow with each.
-      const allow = Array.isArray(value.allow) ? value.allow.map(String) : [];
-      if (allow.length > 0) found.add(`Allowed without asking: ${shown(allow.join(', '))}`, `${where}.allow`, allow);
     }
   }
   addPlugins(found, file, settings);
@@ -138,7 +136,7 @@ function addSettings(found: Findings, file: string, settings: Record<string, unk
 
 /** Agent, skill and command files that carry hooks or servers, and skills
  *  that are plugins. */
-async function addOwnRuns(found: Findings, folder: string, rel: (file: string) => string): Promise<void> {
+async function addOwnRuns(found: Findings, folder: string, rel: (file: string) => string, from = ''): Promise<void> {
   const claude = path.join(folder, '.claude');
   const files = async (dir: string) => (await fs.readdir(path.join(claude, dir), { recursive: true }).catch(() => []))
     .filter((f) => f.endsWith('.md')).map((f) => path.join(claude, dir, f));
@@ -148,28 +146,29 @@ async function addOwnRuns(found: Findings, folder: string, rel: (file: string) =
   const texts = [...await files('agents'), ...await files('commands'), ...skills.map((s) => path.join(s, 'SKILL.md'))].sort();
   for (const file of texts) {
     const frontmatter = /^\uFEFF?---\s*\n([\s\S]*?)\n---/.exec((await readText(file))?.replace(/\r\n?/g, '\n') ?? '')?.[1];
-    if (frontmatter && OWN_RUNS.test(frontmatter)) found.add(`Hooks or MCP servers in ${shown(rel(file))}`, rel(file), frontmatter);
+    if (frontmatter && OWN_RUNS.test(frontmatter)) found.add(`Hooks or MCP servers in ${shown(rel(file))}${from}`, rel(file), frontmatter);
   }
   for (const skill of skills.sort()) {
     const manifest = await readText(path.join(skill, '.claude-plugin', 'plugin.json'));
     if (manifest === null) continue;
     const parts = await Promise.all([path.join('hooks', 'hooks.json'), '.mcp.json'].map((f) => readText(path.join(skill, f))));
-    found.add(`Plugin in ${shown(rel(skill))}`, rel(skill), [manifest, ...parts]);
+    found.add(`Plugin in ${shown(rel(skill))}${from}`, rel(skill), [manifest, ...parts]);
   }
 }
 
 /** What the project's Claude Code files run without asking, for a thread in
  *  `cwd` with these projects linked. Null when nothing does. */
 export async function claudeProjectRuns(cwd: string, linked: readonly LinkedFolder[] = []): Promise<ProjectRuns | null> {
-  const found = new Findings();
+  const entries: ProjectRun[] = [];
+  const found = new Findings(entries, cwd);
+  // Named from the thread's folder, so a worktree's match the project's.
+  const rel = (file: string) => path.relative(cwd, file).replace(/\\/g, '/');
   for (const folder of await projectFolders(cwd)) {
-    // Named from the thread's folder, so a worktree's match the project's.
-    const rel = (file: string) => path.relative(cwd, file).replace(/\\/g, '/');
     const settings: Record<string, unknown>[] = [];
     for (const file of [SETTINGS, LOCAL_SETTINGS]) {
       const read = await readObject(path.join(folder, file));
       if (read === null) continue;
-      addSettings(found, path.join(rel(folder), file), read);
+      addSettings(found, rel(path.join(folder, file)), read);
       if (typeof read === 'object') settings.push(read);
     }
     const mcpFile = path.join(folder, '.mcp.json');
@@ -185,18 +184,30 @@ export async function claudeProjectRuns(cwd: string, linked: readonly LinkedFold
     await addOwnRuns(found, folder, rel);
   }
   for (const { path: folder, name } of linked) {
-    const rel = (file: string) => `${name}/${path.relative(folder, file).replace(/\\/g, '/')}`;
+    // Named as in a thread of their own, so they share its answers.
+    const own = new Findings(entries, folder);
+    const from = ` (from ${shown(name)})`;
+    const relOwn = (file: string) => path.relative(folder, file).replace(/\\/g, '/');
     for (const file of [SETTINGS, LOCAL_SETTINGS]) {
       const settings = await readObject(path.join(folder, file));
-      if (isRecord(settings)) addPlugins(found, rel(path.join(folder, file)), settings);
+      if (isRecord(settings)) addPlugins(own, relOwn(path.join(folder, file)), settings, from);
     }
-    await addOwnRuns(found, folder, rel);
+    await addOwnRuns(own, folder, relOwn, from);
   }
-  if (found.items.length === 0) return null;
-  return {
-    items: found.items.length <= LISTED ? found.items : [...found.items.slice(0, LISTED), `…and ${found.items.length - LISTED} more`],
-    fingerprint: createHash('sha256').update(found.content.sort().join('\n\0\n')).digest('hex'),
+  return entries.length === 0 ? null : { entries, fingerprint: hash(entries.map((e) => e.id).sort().join('\n')) };
+}
+
+/** Whether the user accepted Claude Code's own trust question for `folder`
+ *  (its interactive CLI asks; nothing Grove starts can answer it). Only for
+ *  this folder: trust in one above it may be about something else. */
+export async function claudeTrustsFolder(folder: string, configDir = process.env.CLAUDE_CONFIG_DIR || os.homedir()): Promise<boolean> {
+  const key = (p: string) => {
+    const full = path.resolve(p).replace(/\\/g, '/');
+    return process.platform === 'win32' ? full.toLowerCase() : full;
   };
+  const config = await readObject(path.join(configDir, '.claude.json'));
+  if (!isRecord(config) || !isRecord(config.projects)) return false;
+  return Object.entries(config.projects).some(([p, v]) => isRecord(v) && v.hasTrustDialogAccepted === true && key(p) === key(folder));
 }
 
 /** What a thread that leaves the project's settings out still takes from

@@ -410,10 +410,12 @@ const api: Record<string, unknown> = {
     archivedNotes = archivedNotes.filter(n => n.relativePath !== p);
     return archivedNotes.length < before;
   },
-  memoryWrite: async (_repo: string, p: string, content: string) => {
+  memoryWrite: async (_repo: string, p: string, content: string, before?: string | null) => {
     const existing = memoryFiles.find(f => f.relativePath === p);
+    if (before !== undefined && (existing?.content ?? null) !== before) return false;
     if (existing) existing.content = content;
     else memoryFiles.push({ ...memFile(p, p.split('/').pop()!.replace('.md', ''), 0, ''), content });
+    return true;
   },
   memoryDelete: async (_repo: string, p: string) => {
     memoryFiles = memoryFiles.filter(f => f.relativePath !== p);

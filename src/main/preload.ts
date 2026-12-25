@@ -417,8 +417,8 @@ const api: GroveBenchAPI = {
   memoryList: (repoPath: string) => ipcRenderer.invoke(IPC.MEMORY_LIST, repoPath),
   memoryRead: (repoPath: string, relativePath: string) =>
     ipcRenderer.invoke(IPC.MEMORY_READ, repoPath, relativePath),
-  memoryWrite: (repoPath: string, relativePath: string, content: string) =>
-    ipcRenderer.invoke(IPC.MEMORY_WRITE, repoPath, relativePath, content),
+  memoryWrite: (repoPath: string, relativePath: string, content: string, before?: string | null) =>
+    ipcRenderer.invoke(IPC.MEMORY_WRITE, repoPath, relativePath, content, before),
   memoryDelete: (repoPath: string, relativePath: string) =>
     ipcRenderer.invoke(IPC.MEMORY_DELETE, repoPath, relativePath),
   memoryCompactPreview: (repoPath: string) =>

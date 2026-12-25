@@ -2137,7 +2137,9 @@ export interface GroveBenchAPI {
   // Memory
   memoryList(repoPath: string): Promise<MemoryEntry[]>;
   memoryRead(repoPath: string, relativePath: string): Promise<string | null>;
-  memoryWrite(repoPath: string, relativePath: string, content: string): Promise<void>;
+  /** `before`: only write if the file still holds this (null: only if there
+   *  is no such file). False when it doesn't; without it, always writes. */
+  memoryWrite(repoPath: string, relativePath: string, content: string, before?: string | null): Promise<boolean>;
   memoryDelete(repoPath: string, relativePath: string): Promise<boolean>;
   memoryCompactPreview(repoPath: string): Promise<MemoryCompactionPreview>;
   memoryCompact(repoPath: string, options: MemoryCompactionOptions): Promise<MemoryCompactionStatus>;

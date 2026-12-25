@@ -49,7 +49,7 @@ describe('PermissionBlock commands', () => {
       sessionId: 's1', requestId: 'r1', toolName: 'read', toolInput: {}, resolved: false,
       toolCategory: 'read', toolView: { kind: 'read', path: 'docs/notes.md' },
     });
-    expect(screen.getByText('docs/notes.md')).toBeInTheDocument();
+    expect(screen.getByTitle('docs/notes.md')).toHaveTextContent('docs/notes.md');
   });
 });
 
@@ -382,5 +382,51 @@ describe('PermissionBlock keys', () => {
     expect(resolve).not.toHaveBeenCalled();
     await fireEvent.keyDown(window, { key: 'A' });
     expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'allow');
+  });
+});
+
+describe('PermissionBlock shows what is being approved', () => {
+  const plan = { ...props, toolName: 'ExitPlanMode', toolInput: {}, isPlanExecution: true, planText: 'Delete the old cache' };
+
+  it('shows a plan until it is answered', async () => {
+    render(PermissionBlock, { ...plan, resolved: false });
+    expect(screen.getByText('Delete the old cache')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'hide plan' }));
+    expect(screen.queryByText('Delete the old cache')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'show plan' }));
+    expect(screen.getByText('Delete the old cache')).toBeInTheDocument();
+
+    cleanup();
+    render(PermissionBlock, { ...plan, resolved: true, decision: 'allow' });
+    expect(screen.queryByText('Delete the old cache')).toBeNull();
+  });
+
+  it.each(['src/deep/folder/cache.ts', 'C:\\work\\deep\\cache.ts'])("keeps a long path's file name apart from its folders: %s", (path) => {
+    render(PermissionBlock, {
+      ...props, resolved: false, toolName: 'Edit', toolCategory: 'edit',
+      toolInput: { file_path: path, old_string: 'a', new_string: 'b' },
+    });
+    expect(screen.getByText('cache.ts')).toBeInTheDocument();
+    expect(screen.getByTitle(/Open in editor/)).toHaveTextContent(path);
+    expect(screen.getByTitle(/Open in editor/).title).toContain(path);
+  });
+
+  it('says when a command is cut off, and opens it in full', async () => {
+    const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+    try {
+      render(PermissionBlock, { ...props, resolved: false });
+      const box = screen.getByText('npm install zod');
+      expect(box).toHaveStyle({ maxHeight: '50vh' });
+      await fireEvent.click(await screen.findByRole('button', { name: 'Cut off here. Show all of the command' }));
+      expect(screen.getByText('npm install zod')).toHaveStyle({ maxHeight: 'none' });
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it('says nothing about a command that fits', () => {
+    render(PermissionBlock, { ...props, resolved: false });
+    expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
   });
 });

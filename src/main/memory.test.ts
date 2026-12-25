@@ -114,3 +114,28 @@ describe('deleteArchivedNote', () => {
     expect(fs.existsSync(backup)).toBe(true);
   });
 });
+
+describe('writeMemoryFileIfUnchanged', () => {
+  it('creates a file only when the name is free', () => {
+    expect(memory.writeMemoryFileIfUnchanged(REPO, 'repo/new.md', 'first', null)).toBe(true);
+    expect(memory.writeMemoryFileIfUnchanged(REPO, 'repo/new.md', 'second', null)).toBe(false);
+    expect(memory.readMemoryFile(REPO, 'repo/new.md')).toBe('first');
+  });
+
+  it('writes over a file only while it holds what was read', () => {
+    putFile('repo/a.md', 'read');
+    expect(memory.writeMemoryFileIfUnchanged(REPO, 'repo/a.md', 'mine', 'read')).toBe(true);
+    expect(memory.writeMemoryFileIfUnchanged(REPO, 'repo/a.md', 'late', 'read')).toBe(false);
+    expect(memory.readMemoryFile(REPO, 'repo/a.md')).toBe('mine');
+  });
+
+  it("doesn't bring back a file that was removed", () => {
+    expect(memory.writeMemoryFileIfUnchanged(REPO, 'repo/gone.md', 'mine', 'read')).toBe(false);
+    expect(memory.readMemoryFile(REPO, 'repo/gone.md')).toBeNull();
+  });
+
+  it('keeps the path rules', () => {
+    expect(() => memory.writeMemoryFileIfUnchanged(REPO, '../x.md', 'x', null)).toThrow(/Invalid memory path/);
+    expect(() => memory.writeMemoryFileIfUnchanged(REPO, '_index.json.md', 'x', null)).toThrow(/starting with _/);
+  });
+});
