@@ -787,8 +787,8 @@
         placeholder={(showSuggestion ? suggestion : null) ?? (queuedEdit
           ? 'Queued message (Enter saves it, Esc cancels)'
           : steerable
-            ? (enterSteers ? 'Message (Enter to steer into this turn, Alt+Enter to queue)' : 'Message (Enter to queue, Alt+Enter to steer into this turn)')
-            : willQueue ? 'Message (Enter to queue, sent when the agent is free)' : 'Message (Enter to send, @ for files, / for commands, ! for shell)')}
+            ? (enterSteers ? 'Message (Enter steers, Alt+Enter queues)' : 'Message (Enter queues, Alt+Enter steers)')
+            : willQueue ? 'Message (Enter to queue, sent when free)' : 'Message (@ files, / commands, ! shell)')}
         aria-keyshortcuts={showSuggestion ? 'Tab' : undefined}
         rows="1"
         class="flex-1 min-w-0 bg-card border border-input px-3 py-[7px] text-sm text-foreground

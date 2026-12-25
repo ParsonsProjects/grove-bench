@@ -454,7 +454,7 @@ describe('ChangesReviewPanel — merge conflicts', () => {
 
     await waitFor(() => expect(diffText(view.container)).toContain('theirs'));
     expect(view.getByText('Conflicts')).toBeInTheDocument();
-    const listed = [...view.container.querySelectorAll('[role="listbox"] [data-file-key]')].map((el) => el.getAttribute('data-file-key'));
+    const listed = [...view.container.querySelectorAll('[aria-label="Changed files"] [data-file-key]')].map((el) => el.getAttribute('data-file-key'));
     expect(listed).toEqual(['both.txt:false', 'b.ts:true', 'a.ts:false']);
     expect(view.getByText('Conflict: both modified')).toBeInTheDocument();
     expect(mockGroveBench.getFileDiff).toHaveBeenCalledWith(SID, 'both.txt', false, undefined);
@@ -680,6 +680,28 @@ describe('ChangesReviewPanel with grove characters', () => {
     expect(getByText('Edits show up here as the agent makes them')).toBeInTheDocument();
     // The scope toggle stays in the sidebar.
     expect(getByText('Branch')).toBeInTheDocument();
+  });
+
+  it('moves focus to the file the arrow keys select, so a screen reader reads it', async () => {
+    mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'text', patch: patch('first') });
+    gitStatusStore.statusBySession = { [SID]: { entries: [entry('src/a.ts', { staged: true }), entry('src/b.ts')] } };
+    const { getByRole, getByPlaceholderText } = render(ChangesReviewPanel, { sessionId: SID });
+
+    const a = getByRole('button', { name: /^Modified, staged a\.ts src\// });
+    const b = getByRole('button', { name: /^Modified b\.ts src\// });
+    a.focus();
+    await fireEvent.keyDown(a, { key: 'ArrowDown' });
+    expect(b).toHaveFocus();
+    expect(b).toHaveAttribute('aria-current', 'true');
+    expect(a).not.toHaveAttribute('aria-current');
+
+    // The filter box's matches have the arrow keys while they show.
+    const filter = getByPlaceholderText('Filter files...');
+    filter.focus();
+    await fireEvent.input(filter, { target: { value: 'ts' } });
+    await fireEvent.keyDown(filter, { key: 'ArrowUp' });
+    expect(filter).toHaveFocus();
+    expect(b).toHaveAttribute('aria-current', 'true');
   });
 
   it('keeps the file sidebar with nothing to list, so the first change does not move the layout', async () => {

@@ -12,7 +12,7 @@
 
 import type { AgentSpriteState } from './agent-sprite.js';
 
-/** 'none' belongs to no chip: closed, errored or being removed. */
+/** 'none' belongs to no chip: closed or being removed. */
 export type TriageState = 'needs-you' | 'working' | 'unread' | 'idle' | 'none';
 export type TriageFilter = 'all' | 'needs-you' | 'working' | 'unread' | 'idle' | 'todo';
 
@@ -36,12 +36,16 @@ export interface TriageEntry {
 /**
  * The triage state a conversation's status colour stands for (see
  * AGENT_SPRITES), so a row's dot or character always matches the chip it is
- * counted under. Idle is an open thread with nothing going on: ready, or
- * asleep until it is opened. Error, closed and removing belong to no chip.
+ * counted under. The one exception is a failed thread: red, but it needs you
+ * to carry on, so it counts there as it does on the board (boardStage). Idle
+ * is an open thread with nothing going on: ready, or asleep until it is
+ * opened. Closed and removing belong to no chip.
  */
 export function triageForSprite(state: AgentSpriteState): TriageState {
   switch (state) {
     case 'permission':
+    case 'asking':
+    case 'error':
       return 'needs-you';
     case 'working':
     case 'starting':

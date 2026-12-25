@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { triageForSprite, matchesTriageFilter, triageCounts, TRIAGE_FILTERS, type TriageState } from './session-triage.js';
 import { agentSpriteState } from './agent-sprite.js';
+import { boardStage } from './board.js';
 
 describe('triageForSprite', () => {
   const triage = (s: Partial<Parameters<typeof agentSpriteState>[0]>) =>
@@ -18,8 +19,12 @@ describe('triageForSprite', () => {
     expect(triage({ status: 'installing' })).toBe('working');
   });
 
-  it('puts an errored conversation under no chip, even when it is also unread', () => {
-    expect(triage({ status: 'error', needsAttention: true })).toBe('none');
+  it('counts a failed thread as needing you, as the board does, even when it is also unread', () => {
+    expect(triage({ status: 'error', needsAttention: true })).toBe('needs-you');
+    expect(triage({ failed: true, needsAttention: true })).toBe('needs-you');
+    for (const state of ['permission', 'asking', 'error'] as const) {
+      expect({ state, triage: triageForSprite(state) }).toEqual({ state, triage: boardStage(state, null) });
+    }
   });
 
   it('counts an open, quiet conversation as idle: ready or asleep', () => {

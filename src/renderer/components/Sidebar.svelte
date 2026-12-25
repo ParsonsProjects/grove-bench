@@ -1075,7 +1075,7 @@
   };
 
   /** Which chip a conversation counts under: the one its status colour
-   *  matches, and To do as well when it is flagged. */
+   *  matches (a failed one under Needs you), and To do as well when it is flagged. */
   function triageOf(session: { id: string; status: SessionStatus }): TriageEntry {
     return {
       state: triageForSprite(sessionSpriteState(session, destroying.has(session.id))),
@@ -1420,7 +1420,7 @@
         {#if group || agentName || showProject || subtitle || changedCount > 0 || shells || linkedNames || pr}
           <div class="w-full flex items-center gap-1.5 {markColumn.indent} mt-0.5 min-w-0">
             <span class="text-caption truncate min-w-0">
-              {#if group}<span class="text-foreground/60" title="Group: {group.name}" data-row-group>{group.name}</span>{#if agentName || showProject || subtitle}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}
+              {#if group}<span class="text-foreground/80" title="Group: {group.name}" data-row-group>{group.name}</span>{#if agentName || showProject || subtitle}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}
               {#if agentName}<span class="text-muted-foreground" title="Agent: {agentName}" data-row-agent>{agentName}</span>{#if showProject || subtitle}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}
               {#if showProject}
                 <!-- A grove character carries the project colour on its laptop, so the square is only needed with the plain dot. -->
@@ -1647,14 +1647,14 @@
             aria-pressed={active}
             aria-label="{TRIAGE_FILTER_LABELS[f]} {n}"
             class="flex items-center gap-1 px-1.5 py-0.5 text-micro border transition-colors
-              {active ? 'border-border bg-sidebar-accent text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50'}
-              {n === 0 ? 'opacity-50' : ''}"
+              {active ? 'border-border bg-sidebar-accent text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50'}"
             title="{TRIAGE_FILTER_LABELS[f]}: {n}{active ? '. Click again to show all' : ''}"
           >
             {#if f === 'todo'}
-              <TodoMark class="text-foreground/80" />
+              <TodoMark class="text-foreground/80 {n === 0 ? 'opacity-50' : ''}" />
             {:else}
-              <span class="w-1.5 h-1.5 shrink-0 {TRIAGE_DOT[f]}"></span>
+              <!-- Only the dot fades at zero: faded text is too faint to read. -->
+              <span class="w-1.5 h-1.5 shrink-0 {TRIAGE_DOT[f]} {n === 0 ? 'opacity-50' : ''}"></span>
             {/if}
             <!-- Narrow sidebar: dot and count only, the label is in the tooltip. -->
             {#if !compact}{TRIAGE_FILTER_LABELS[f]}{/if}
@@ -1681,7 +1681,7 @@
             <span class="text-micro text-muted-foreground shrink-0">draft</span>
           </span>
           {#if store.repos.length > 1 || draftGroup}
-            <span class="{markColumn.indent} mt-0.5 text-caption text-muted-foreground truncate">{#if draftGroup}<span class="text-foreground/60">{draftGroup}</span>{#if store.repos.length > 1}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}{#if store.repos.length > 1}{store.repoDisplayName(draft.repoPath)}{/if}</span>
+            <span class="{markColumn.indent} mt-0.5 text-caption text-muted-foreground truncate">{#if draftGroup}<span class="text-foreground/80">{draftGroup}</span>{#if store.repos.length > 1}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}{#if store.repos.length > 1}{store.repoDisplayName(draft.repoPath)}{/if}</span>
           {/if}
         </button>
       {:else}
@@ -1841,6 +1841,7 @@
     x={contextMenu.x}
     y={contextMenu.y}
     items={getContextMenuItems(contextMenu.sessionId)}
+    label="Thread actions"
     onclose={() => contextMenu = null}
   />
 {/if}

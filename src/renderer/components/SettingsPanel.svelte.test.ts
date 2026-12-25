@@ -1065,6 +1065,9 @@ describe('SettingsPanel MCP servers', () => {
 describe('SettingsPanel plugins', () => {
   afterEach(() => {
     mockGroveBench.pluginList.mockResolvedValue({ installed: [], available: [] });
+    // The store outlives the panel: a list one test loaded would still be
+    // known when the next one's fails to load.
+    Object.assign(pluginStore, { installed: [], available: [], error: null, failed: null, running: null });
   });
 
   it('asks before removing a plugin', async () => {

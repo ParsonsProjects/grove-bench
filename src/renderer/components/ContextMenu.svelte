@@ -29,6 +29,7 @@
   } = $props();
 
   let menuEl: HTMLDivElement | undefined = $state();
+  const uid = $props.id();
 
   /** Highlighted item, shared by mouse hover and the arrow keys. -1 = none. */
   let activeIndex = $state(-1);
@@ -36,8 +37,34 @@
   // When any item has an icon, the others get an empty slot so labels line up.
   let hasIcons = $derived(items.some((item) => item.icon));
 
+  /** What had focus before the menu took it, to give it back. */
+  let returnTo: HTMLElement | null = null;
+
+  /** Take focus, so a screen reader reads the menu and, through
+   *  aria-activedescendant, each item the arrow keys reach. Not from a text
+   *  box, where typing carries on (the spell check menu), nor from a dialog,
+   *  which keeps focus inside itself. */
+  function takeFocus() {
+    const from = document.activeElement;
+    if (from?.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return;
+    returnTo = from instanceof HTMLElement ? from : null;
+    menuEl?.focus({ preventScroll: true });
+  }
+
+  /** Give focus back, unless it has moved on since. */
+  function giveFocusBack() {
+    if (menuEl && document.activeElement === menuEl) returnTo?.focus({ preventScroll: true });
+  }
+
+  function close() {
+    giveFocusBack();
+    onclose();
+  }
+
   function choose(item: ContextMenuItem) {
     if (item.disabled) return;
+    // First, so a dialog the item opens returns there when it closes.
+    giveFocusBack();
     item.action();
     onclose();
   }
@@ -74,19 +101,19 @@
       e.stopPropagation();
       const item = items[activeIndex];
       if (item) choose(item);
-      else onclose();
+      else close();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      onclose();
+      close();
     } else {
       // Typing carries on as normal; the menu just gets out of the way.
-      onclose();
+      close();
     }
   }
 
   function handleWindowChange() {
-    onclose();
+    close();
   }
 
   // Adjust position if menu overflows viewport
@@ -108,6 +135,7 @@
         offsetY = (above >= 4 ? above : window.innerHeight - rect.height - 4) - y;
       }
     }
+    takeFocus();
     document.addEventListener('click', handleDismiss, true);
     document.addEventListener('contextmenu', handleDismiss, true);
     window.addEventListener('keydown', handleKeydown, true);
@@ -135,7 +163,8 @@
   role="menu"
   tabindex="-1"
   aria-label={label}
-  class={menuPanel({ padding: 'list', class: 'fixed z-[100] pointer-events-auto min-w-[160px] whitespace-nowrap' })}
+  aria-activedescendant={activeIndex >= 0 ? `${uid}-${activeIndex}` : undefined}
+  class={menuPanel({ padding: 'list', class: 'outline-none fixed z-[100] pointer-events-auto min-w-[160px] whitespace-nowrap' })}
   style="left: {adjustedX}px; top: {adjustedY}px;"
   onmousedown={(e) => e.preventDefault()}
   onpointerdown={(e) => e.stopPropagation()}
@@ -146,6 +175,7 @@
       <div class={menuSeparator} role="separator"></div>
     {/if}
     <button
+      id="{uid}-{i}"
       role="menuitem"
       tabindex="-1"
       disabled={item.disabled}

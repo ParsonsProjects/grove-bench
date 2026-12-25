@@ -111,7 +111,7 @@
     <div class="flex-1 overflow-y-auto px-3 py-2 outline-none" tabindex="-1" bind:this={listEl}>
       {#if groups.length === 0}
         <p class="text-xs text-muted-foreground mt-4 text-center">
-          No bookmarks yet. Select text in the activity thread and click <em>Bookmark</em>.
+          No bookmarks yet. Select text in a thread and click <em>Bookmark</em>.
         </p>
       {/if}
 

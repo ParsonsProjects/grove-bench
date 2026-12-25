@@ -11,7 +11,7 @@ export const lozenge = tv({
   variants: {
     tone: {
       default: 'border-input text-muted-foreground hover:bg-accent hover:text-foreground',
-      attention: 'border-status-attention/50 bg-status-attention/10 text-status-attention hover:bg-status-attention/20',
+      attention: 'border-status-attention/50 bg-status-attention/10 text-status-attention hover:bg-status-attention/15',
     },
     open: {
       true: 'bg-accent text-foreground',

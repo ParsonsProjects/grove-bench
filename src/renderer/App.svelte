@@ -302,7 +302,8 @@
   });
 
   // Taskbar badge: sessions blocked on input or finished while unfocused.
-  // Reads the same signals as the sidebar's triage so the numbers agree.
+  // A failed thread counts until it is looked at (it is unread), not for as
+  // long as it stays failed, as it does under the sidebar's Needs you.
   // The tray's menu (close-to-tray.ts) gets the count whatever the badge
   // setting says.
   let lastBadge = '';
