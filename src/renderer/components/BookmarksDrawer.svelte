@@ -1,8 +1,7 @@
 <script module lang="ts">
-  /** The opening (dock.svelte: nextOpening) it last took the keyboard for:
-   *  mounting again for the same one (it moves to the thread you switch
-   *  to) leaves the keyboard where it is. */
-  let focusedOpening = 0;
+  import { DrawerFocus } from '../lib/return-focus.js';
+
+  const keyboard = new DrawerFocus();
 </script>
 
 <script lang="ts">
@@ -49,6 +48,7 @@
       uuid: b.messageUuid,
       bookmarkId: b.id,
     });
+    keyboard.goTo(b.sessionId);
     bookmarkStore.toggleDrawer(false);
   }
 
@@ -64,11 +64,13 @@
 
   // Focused as it opens (Ctrl+B), so Esc and the arrow keys work on it.
   let listEl = $state<HTMLDivElement | null>(null);
+  $effect(() => { if (listEl) keyboard.take(listEl, bookmarkStore.opening); });
+  $effect(() => { if (listEl) return () => void keyboard.giveBack(() => bookmarkStore.drawerOpen); });
+  /** What last had the keyboard in here. */
+  let lastFocused: Element | null = null;
   $effect(() => {
-    const opening = bookmarkStore.opening;
-    if (!listEl || opening === focusedOpening) return;
-    focusedOpening = opening;
-    listEl.focus({ preventScroll: true });
+    void [groups, editingId]; // each can take a focused button or box away
+    void keyboard.keep(listEl, lastFocused);
   });
 
   // Esc closes it from inside only: in the message box beside it, Esc is
@@ -88,6 +90,7 @@
     aria-label="Bookmarks"
     tabindex="-1"
     onkeydown={handleKeydown}
+    onfocusin={(e) => { if (e.target instanceof Element) lastFocused = e.target; }}
   >
     <PanelHeader>
       <h2 class="flex items-center gap-2 font-medium text-foreground">

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
+  import { focusLost } from '../lib/return-focus.js';
   import { interruptTurn } from '../lib/interrupt-turn.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
@@ -87,6 +88,13 @@
     if (req.replaceAttachments) attachedFiles = [...(req.attachments ?? [])];
     else if (req.attachments?.length) attachedFiles = [...attachedFiles, ...req.attachments];
     void tick().then(() => { textarea?.focus(); autoResize(); });
+  });
+  // Asked for the keyboard, by something that closed. A thread still waking
+  // has no box yet: it takes it when it shows, unless you've gone elsewhere.
+  $effect(() => {
+    if (!textarea || sessionStore.messageBoxFocus !== sessionId || sessionStore.activeSessionId !== sessionId) return;
+    sessionStore.messageBoxFocus = null;
+    void tick().then(() => { if (focusLost()) textarea?.focus(); });
   });
   let userResized = $state(false);
   let pickerOpen = $state(false);

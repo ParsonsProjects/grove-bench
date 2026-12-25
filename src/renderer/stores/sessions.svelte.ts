@@ -52,6 +52,9 @@ class SessionStore {
   /** Whether the session finder (Ctrl+R palette) is open — toggled by the
    *  global shortcut in App and the sidebar's search field. */
   finderOpen = $state(false);
+  /** The thread whose message box is to take the keyboard once it shows
+   *  (PromptEditor): what had it, such as the thread finder, closed. */
+  messageBoxFocus = $state<string | null>(null);
 
   /** A thread to ask about deleting, from outside the sidebar (the branch
    *  popup, after its PR merged): the sidebar opens its Delete Thread
