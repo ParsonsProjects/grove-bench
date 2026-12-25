@@ -15,6 +15,7 @@
   import { groupStore } from '../stores/groups.svelte.js';
   import { todoStore } from '../stores/todo.svelte.js';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
+  import { nextThread } from '../lib/next-thread.js';
   import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import WandSparklesIcon from '@lucide/svelte/icons/wand-sparkles';
@@ -183,7 +184,7 @@
 
   type MenuItem = ThreadAction;
   // The same actions in the open thread's own menu (ThreadHeader).
-  onMount(() => threadActionsStore.provide(getContextMenuItems));
+  onMount(() => threadActionsStore.provide({ items: getContextMenuItems, finish: finishThread }));
 
   function getContextMenuItems(sessionId: string): MenuItem[] {
     const session = store.sessions.find(s => s.id === sessionId);
@@ -627,19 +628,39 @@
   /** Conversations waiting on the close confirmation, as they were when it
    *  was asked: how many were mid-turn, how many more had a background agent
    *  running, and whether any had one. */
-  type CloseAsk = { ids: string[]; midTurn: number; agentOnly: number; agents: boolean };
+  type CloseAsk = { ids: string[]; midTurn: number; agentOnly: number; agents: boolean; then?: (ids: string[]) => void };
   let confirmClose = $state<CloseAsk | null>(null);
 
   /** Close conversations, asking first when any is working (mid-turn, or a
    *  background agent still running): closing cuts that work off, and the ✕
    *  is easy to click in passing. */
-  function requestClose(ids: string[]) {
+  function requestClose(ids: string[], then?: (ids: string[]) => void) {
     const threads = store.sessions.filter((s) => ids.includes(s.id));
     const midTurn = threads.filter((s) => messageStore.getIsRunning(s.id)).length;
     const withAgent = threads.filter((s) => backgroundAgentRunning(s));
     const agentOnly = withAgent.filter((s) => !messageStore.getIsRunning(s.id)).length;
-    if (midTurn + agentOnly > 0) confirmClose = { ids, midTurn, agentOnly, agents: withAgent.length > 0 };
-    else for (const id of ids) void stopSession(id);
+    if (midTurn + agentOnly > 0) confirmClose = { ids, midTurn, agentOnly, agents: withAgent.length > 0, then };
+    else closeAll(ids, then);
+  }
+
+  function closeAll(ids: string[], then?: (ids: string[]) => void) {
+    for (const id of ids) void stopSession(id);
+    then?.(ids);
+  }
+
+  /** Done, in the thread's header: close it, and on to the next that needs
+   *  an answer or has news. With nothing left, the landing screen. */
+  function finishThread(id: string) {
+    const session = store.sessions.find((s) => s.id === id);
+    if (!session) return;
+    const label = sessionRowLabel(session);
+    requestClose([id], () => {
+      store.activeSessionId = nextThread(store.sessions, id, {
+        waiting: (s) => store.isOpenTab(s) && messageStore.needsInput(s.id),
+        unread: (s) => store.isUnread(s),
+      });
+      threadActionsStore.finished = { id, label };
+    });
   }
 
   /** The close confirmation's words: why the threads are still working, and
@@ -663,9 +684,9 @@
   }
 
   function closeConfirmed() {
-    const ids = confirmClose?.ids ?? [];
+    const asked = confirmClose;
     confirmClose = null;
-    for (const id of ids) void stopSession(id);
+    if (asked) closeAll(asked.ids, asked.then);
   }
 
   /** Open a draft conversation in `repo` (default: the open conversation's

@@ -78,7 +78,7 @@ describe('ThreadHeader', () => {
   it('has the thread\'s actions in its menu, and closes on picking one', async () => {
     thread('claude-code');
     const rename = vi.fn();
-    const remove = threadActionsStore.provide((id) => [{ label: `Rename ${id}`, icon: 'rename', action: rename }]);
+    const remove = threadActionsStore.provide({ items: (id) => [{ label: `Rename ${id}`, icon: 'rename', action: rename }], finish: vi.fn() });
     render(ThreadHeader, props());
     await openMenu();
     await fireEvent.click(await row(/^Rename t1/));

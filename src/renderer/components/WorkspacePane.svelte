@@ -13,6 +13,7 @@
   import GitNotice from './GitNotice.svelte';
   import LazyTab from './LazyTab.svelte';
   import SideDock from './SideDock.svelte';
+  import WhatNext from './WhatNext.svelte';
   import ThreadHeader from './ThreadHeader.svelte';
   import { dockStore, WORK_BESIDE_MIN_WIDTH, type DockPanel } from '../stores/dock.svelte.js';
   import GroveEmptyState from './GroveEmptyState.svelte';
@@ -455,6 +456,7 @@
     <!-- Stays while Changes, Terminal or Preview covers the chat: sending
          from there brings the chat back (PromptEditor), so the reply shows. -->
     <PromptEditor {sessionId} column={readingColumn && !covered}>
+      {#snippet above()}<WhatNext {sessionId} />{/snippet}
       {#snippet foot()}<StatusBar {sessionId} />{/snippet}
     </PromptEditor>
   </div>

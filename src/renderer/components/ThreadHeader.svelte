@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The line above a thread: its name and project, then what opens beside it
+   * The line above a thread: its name and project, then Done, what opens beside it
    * (Changes, Terminal, Preview) and the menu with everything else about it.
    * Pressing the one that's open closes it.
    */
@@ -20,6 +20,7 @@
   import StatusBarMcp from './StatusBarMcp.svelte';
   import StatusBarSkills from './StatusBarSkills.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
+  import CheckIcon from '@lucide/svelte/icons/check';
   import FileDiffIcon from '@lucide/svelte/icons/file-diff';
   import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
   import GlobeIcon from '@lucide/svelte/icons/globe';
@@ -100,6 +101,15 @@
         <span class="size-1.5 shrink-0 {HEALTH_DOT[mcpHealth]}"></span>MCP {mcpConnected}/{mcpCount}
       </Button>
     {/if}
+    <Button
+      variant="quiet"
+      size="sm"
+      class="px-2 gap-1.5"
+      onclick={() => threadActionsStore.finish(sessionId)}
+      title="Close this thread and go to the next one that needs you. Open it again any time."
+    >
+      <CheckIcon />Done
+    </Button>
     <Button
       variant="quiet"
       size="sm"

@@ -20,6 +20,7 @@ import { agentsStore } from '../stores/agents.svelte.js';
 import { groupStore } from '../stores/groups.svelte.js';
 import { todoStore } from '../stores/todo.svelte.js';
 import { cleanupStore } from '../stores/cleanup.svelte.js';
+import { threadActionsStore } from '../stores/threadActions.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
@@ -916,6 +917,55 @@ describe('Sidebar attention triage', () => {
 
     expect(screen.getByRole('menu')).toBeInTheDocument();
     expect(screen.queryByText('Close Thread')).toBeNull();
+  });
+});
+
+describe('Sidebar finishing a thread', () => {
+  const question = { kind: 'question', id: 'q1', requestId: 'r1', toolUseId: 'tu1', questions: [], resolved: false };
+  beforeEach(() => {
+    store.sessions = [
+      { id: 's1', branch: 'feat-x', repoPath: '/repo-a', status: 'running', displayName: 'Sidebar revamp', lastActiveAt: 9 },
+      { id: 's2', branch: 'feat-y', repoPath: '/repo-a', status: 'running', displayName: 'News', lastActiveAt: 8 },
+      { id: 's3', branch: 'feat-z', repoPath: '/repo-a', status: 'running', displayName: 'Asks', lastActiveAt: 1 },
+      { id: 's4', branch: 'feat-w', repoPath: '/repo-a', status: 'stopped', displayName: 'Closed', lastActiveAt: 9 },
+    ] as any;
+    threadActionsStore.finished = null;
+  });
+  afterEach(() => { store.needsAttention = {}; threadActionsStore.finished = null; });
+
+  it('closes it and opens the next that waits on you, then one with news, then none', async () => {
+    store.needsAttention = { s2: true, s4: true };
+    messageStore.messagesBySession = { s3: [question] } as any;
+    await renderSidebar();
+
+    threadActionsStore.finish('s1');
+    expect(store.sessions.find((s) => s.id === 's1')?.status).toBe('stopped');
+    expect(mockGroveBench.closeSession).toHaveBeenCalledWith('s1');
+    expect(store.activeSessionId).toBe('s3');
+    expect(threadActionsStore.finished).toEqual({ id: 's1', label: 'Sidebar revamp' });
+
+    messageStore.messagesBySession = {};
+    threadActionsStore.finish('s3');
+    expect(store.activeSessionId).toBe('s2');
+    store.needsAttention = { s4: true };
+    threadActionsStore.finish('s2');
+    expect(store.activeSessionId).toBeNull();
+  });
+
+  it('asks first while the agent is working, and stays put on Cancel', async () => {
+    store.needsAttention = { s2: true };
+    messageStore.isRunning = { s1: true };
+    await renderSidebar();
+    threadActionsStore.finish('s1');
+    const dialog = await screen.findByRole('dialog');
+    expect(mockGroveBench.closeSession).not.toHaveBeenCalled();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(store.activeSessionId).toBe('s1');
+
+    threadActionsStore.finish('s1');
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop and close' }));
+    expect(mockGroveBench.closeSession).toHaveBeenCalledWith('s1');
+    expect(store.activeSessionId).toBe('s2');
   });
 });
 

@@ -22,6 +22,7 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { prStore, prActionError, updateBranchNote } from '../stores/pr.svelte.js';
+  import { threadActionsStore } from '../stores/threadActions.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { buildCreatePrPrompt } from '../lib/pr-prompt.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
@@ -128,6 +129,14 @@
   // ── The popup and the branch picker ──
   let shipOpen = $state(false);
   let branchPickerOpen = $state(false);
+
+  // Asked for from the thread (WhatNext).
+  $effect(() => {
+    if (threadActionsStore.branchPopup !== sessionId) return;
+    threadActionsStore.branchPopup = null;
+    branchPickerOpen = false;
+    shipOpen = true;
+  });
 
   // A turn starting mid-pick would switch files under the agent.
   $effect(() => {

@@ -37,9 +37,11 @@
 
   /** `column`: under the Thread tab in Summary or Focus, so the box lines
    *  up with the thread's reading column. */
-  let { sessionId, column = false, foot }: {
+  let { sessionId, column = false, above, foot }: {
     sessionId: string;
     column?: boolean;
+    /** Over the box: what comes next (WhatNext). */
+    above?: Snippet;
     /** Under the text: the agent's settings and the branch (StatusBar). */
     foot?: Snippet;
   } = $props();
@@ -736,6 +738,8 @@
 
   <!-- Queued messages (waiting for the agent to be free) -->
   <MessageQueue {sessionId} />
+
+  {@render above?.()}
 
   {#if queuedEdit}
     <div class="flex items-center gap-2 px-4 pt-2 text-xs text-muted-foreground" data-testid="queued-edit">
