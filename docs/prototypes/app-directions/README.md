@@ -84,7 +84,7 @@ What changed to make twenty work:
 
 Still weak:
 
-- Lots of agents at work at once makes the grove scroll sideways, from about eight.
+- The grove fits nine working agents at 1440 wide and six at 1100. Past that it scrolls sideways.
 - Below 1440 x 900 the timeline scrolls.
 - With twenty threads and a 30 minute timeout, a long break still means requests denied while you were out. The queue makes that visible but doesn't solve it. A longer timeout, or none, may matter more than any layout.
 
