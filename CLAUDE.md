@@ -36,7 +36,7 @@ src/
     close-to-tray.ts   # Closing the window hides it in the tray (setting), with the tray icon and menu, and a one-time offer
     memory.ts          # Project memory system
     memory-autosave.ts # Auto-save memory on interval
-    project-trust.ts   # Asks once per project before a thread uses the project's own agent settings, when those run something without asking; asks again if they change
+    project-trust.ts   # Asks once per project before a thread uses the project's own agent settings, when those run something without asking; then only about something new or changed. Trust given in Claude Code itself counts
     follow-ups.ts      # Work agents leave for later threads (follow-ups.json), for the grove-followups tools, the Follow-ups drawer and the board's Follow-ups column
     skill-schedules.ts # Skills run in a new thread on a schedule (docs/skill-schedules-plan.md)
     skill-sharing.ts   # Skills every agent can use: .agents/skills, with links in .claude/skills for Claude Code
@@ -62,7 +62,7 @@ src/
       registry.ts      # Adapter registry
       claude-code.ts   # Claude Code adapter implementation
       claude-steers.ts # Steers: messages sent into a running Claude turn, and when Claude reads them
-      claude-project-runs.ts # What a project's Claude Code files run without asking (hooks, MCP servers, plugins, helper commands, allow rules)
+      claude-project-runs.ts # What a project's Claude Code files run without asking (hooks, MCP servers, plugins, helper commands), and whether the user trusts the folder in Claude Code
       claude-accounts.ts # Other Claude accounts: one adapter each, with its own CLAUDE_CONFIG_DIR
       acp/             # Agent Client Protocol adapter (Gemini CLI, Copilot CLI, OpenCode, custom agents)
       file-attachments.ts # How attached files reach each agent (by path; audio inline for ACP agents that take it)

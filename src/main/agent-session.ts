@@ -26,7 +26,7 @@ import * as followUps from './follow-ups.js';
 import { adapterRegistry } from './adapters/index.js';
 import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-accounts.js';
 import type { AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMessage } from './adapters/types.js';
-import { projectAnswer, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
+import { checkProjectSettings, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
 import { ResumeNotFoundError } from './adapters/types.js';
 import { lastRunningCost, lastRunningModels, lastRunningTokens } from './adapters/running-cost.js';
@@ -2423,18 +2423,19 @@ class AgentSessionManager {
    *  load them, asking the user when Grove hasn't asked about them
    *  (project-trust.ts). Waits for the answer: the thread's first message
    *  may need the project's skills or servers. */
-  private async clearProjectSettings(session: ManagedSession, emit: Emit): Promise<{ runs: ProjectRuns | null; use: boolean }> {
-    const runs = await session.adapter.projectRuns?.(session.worktreePath, linkedFolders(session)) ?? null;
-    if (!runs) return { runs, use: true };
-    const saved = await projectAnswer(session.worktreePath, runs);
-    if (saved) return { runs, use: saved === 'use' };
+  private async clearProjectSettings(session: ManagedSession, emit: Emit, agreedTo?: string): Promise<{ runs: ProjectRuns | null; use: boolean }> {
+    const check = await checkProjectSettings(session.adapter, session.worktreePath, linkedFolders(session));
+    const { runs } = check;
+    if (!runs || check.answer) return { runs, use: check.answer === 'use' };
+    // Just answered, though it couldn't be saved.
+    if (runs.fingerprint === agreedTo) return { runs, use: true };
     if (session.destroying || session.unansweredProjectSettings === runs.fingerprint) return { runs, use: false };
     perfSteps.step(session.id, 'agent setup');
     let done = () => {};
     session.askingProjectSettings = new Promise<void>((resolve) => { done = resolve; });
     try {
-      const response = await requestPermission(session, projectSettingsQuestion(runs, session.adapter.displayName), emit);
-      const answer = await saveProjectAnswer(session.worktreePath, runs, response.behavior === 'deny' ? response.message : '');
+      const response = await requestPermission(session, projectSettingsQuestion(check, session.adapter.displayName), emit);
+      const answer = await saveProjectAnswer(check.ask, response.behavior === 'deny' ? response.message : '');
       if (!answer) session.unansweredProjectSettings = runs.fingerprint;
       if (answer !== 'use') return { runs, use: false };
     } finally {
@@ -2443,7 +2444,7 @@ class AgentSessionManager {
       done();
     }
     // The files may have changed while the question was open.
-    return this.clearProjectSettings(session, emit);
+    return this.clearProjectSettings(session, emit, runs.fingerprint);
   }
 
   /** For a run started with the project's own agent settings as
@@ -2453,8 +2454,8 @@ class AgentSessionManager {
   private projectSettingsWatch(session: ManagedSession, startedWith: ProjectRuns | null, emit: Emit): () => Promise<boolean> {
     let held = false;
     return async () => {
-      const runs = await session.adapter.projectRuns?.(session.worktreePath, linkedFolders(session)) ?? null;
-      if (!runs || runs.fingerprint === startedWith?.fingerprint || (await projectAnswer(session.worktreePath, runs)) === 'use') return true;
+      const { runs, answer } = await checkProjectSettings(session.adapter, session.worktreePath, linkedFolders(session));
+      if (answer === 'use' || runs?.fingerprint === startedWith?.fingerprint) return true;
       if (!held && !session.destroying) {
         held = true;
         session.restartAfterTurn = true;

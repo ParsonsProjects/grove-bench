@@ -1,60 +1,113 @@
 /**
  * Whether threads use a project's own agent settings, where those run
- * something without asking (ProjectRuns). The user is asked once per
- * project, and again when what they run changes. The answer is kept by the
- * repository, so its worktrees share it, with the fingerprint of what was
- * shown.
+ * something by themselves (ProjectRuns). The user is asked once per project,
+ * and later only about what is new or changed. Answers are kept by the
+ * repository, so its worktrees share them, one for each thing that runs.
+ * What a folder the user already trusts in the agent itself runs when Grove
+ * first looks is taken as said yes to.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadProjectTrust, saveProjectTrust } from './app-state.js';
 import { logger } from './logger.js';
-import type { AgentAdapter, PermissionRequest, ProjectRuns } from './adapters/types.js';
+import type { AgentAdapter, LinkedFolder, PermissionRequest, ProjectRun, ProjectRuns } from './adapters/types.js';
 
 export const USE_THEM = 'Use them';
 export const START_WITHOUT = 'Start without them';
 
-/** What the answer for a folder is kept under: its repository's git folder,
- *  which its worktrees share, or the folder itself without one. */
-export async function projectKey(dir: string): Promise<string> {
-  const key = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+/** The most the question lists. */
+const LISTED = 12;
+/** Among a project's answers: Grove has looked at the agent's own trust. */
+const LOOKED = 'looked';
+
+type Answer = 'use' | 'without';
+type Agent = Pick<AgentAdapter, 'projectRuns' | 'trustsProject'>;
+
+/** The git folder of the repository `dir` is in, which its worktrees share,
+ *  or the folder itself without one. */
+async function repositoryOf(dir: string): Promise<string> {
   const dotGit = path.join(dir, '.git');
   const text = await fs.readFile(dotGit, 'utf8').catch(() => null);
   if (text === null) {
-    return key(await fs.stat(dotGit).then(() => dotGit, () => dir));
+    return path.resolve(await fs.stat(dotGit).then(() => dotGit, () => dir));
   }
   const gitDir = path.resolve(dir, /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1] ?? '.git');
   // A worktree's is <repository>/.git/worktrees/<name>.
   const parent = path.dirname(gitDir);
-  return key(path.basename(parent) === 'worktrees' ? path.dirname(parent) : gitDir);
+  return path.basename(parent) === 'worktrees' ? path.dirname(parent) : gitDir;
 }
 
-/** The user's answer for these settings in the project `dir` is in, or null
- *  when they haven't been asked about them. */
-export async function projectAnswer(dir: string, runs: ProjectRuns): Promise<'use' | 'without' | null> {
-  return loadProjectTrust(await projectKey(dir))[runs.fingerprint] ?? null;
+/** What the answers for a folder are kept under. */
+export async function projectKey(dir: string): Promise<string> {
+  const repository = await repositoryOf(dir);
+  return process.platform === 'win32' ? repository.toLowerCase() : repository;
+}
+
+/** The first time Grove looks at a project the user trusts in the agent
+ *  itself, take what its main folder runs as said yes to, so they aren't
+ *  asked twice. Only then, and only from that folder: what a branch adds, or
+ *  comes later, is asked about. */
+async function takeAgentTrust(agent: Agent, dir: string): Promise<void> {
+  const key = await projectKey(dir);
+  const saved = loadProjectTrust(key);
+  if (saved[LOOKED] || !agent.trustsProject) return;
+  const repository = await repositoryOf(dir);
+  const main = path.basename(repository) === '.git' ? path.dirname(repository) : dir;
+  if (!await agent.trustsProject(main)) return;
+  const runs = await agent.projectRuns?.(main);
+  const yes = (runs?.entries ?? []).filter((e) => !saved[e.id]).map((e) => [e.id, 'use'] as const);
+  saveProjectTrust(key, { ...Object.fromEntries(yes), [LOOKED]: 'use' });
+}
+
+/** What the project at `dir` runs, and the user's answer to it: null while
+ *  they haven't been asked about some of it, which `ask` then lists. */
+export interface ProjectCheck {
+  runs: ProjectRuns | null;
+  answer: Answer | null;
+  ask: ProjectRun[];
+  /** They already said yes to the rest. */
+  added: boolean;
+}
+
+export async function checkProjectSettings(agent: Agent, dir: string, linked: readonly LinkedFolder[] = []): Promise<ProjectCheck> {
+  if (!agent.projectRuns) return { runs: null, answer: 'use', ask: [], added: false };
+  for (const folder of [dir, ...linked.map((l) => l.path)]) await takeAgentTrust(agent, folder);
+  const runs = await agent.projectRuns(dir, linked);
+  if (!runs) return { runs, answer: 'use', ask: [], added: false };
+  const answers = await Promise.all(runs.entries.map(async (e) => loadProjectTrust(await projectKey(e.folder))[e.id]));
+  const unasked = runs.entries.filter((_, i) => !answers[i]);
+  const refused = answers.includes('without');
+  return {
+    runs,
+    answer: unasked.length > 0 ? null : refused ? 'without' : 'use',
+    // They load together or not at all, so a new yes is one to everything.
+    ask: unasked.length > 0 && refused ? runs.entries : unasked,
+    added: !refused && unasked.length < runs.entries.length,
+  };
 }
 
 /** Whether a request made without the user (a commit message, saving memory)
  *  may load the settings of the project at `cwd`: they run nothing, or the
  *  user said to use them. */
-export async function mayUseProjectSettings(adapter: Pick<AgentAdapter, 'projectRuns'>, cwd: string): Promise<boolean> {
+export async function mayUseProjectSettings(agent: Agent, cwd: string): Promise<boolean> {
   try {
-    const runs = await adapter.projectRuns?.(cwd);
-    return !runs || (await projectAnswer(cwd, runs)) === 'use';
+    return (await checkProjectSettings(agent, cwd)).answer === 'use';
   } catch (e) {
     logger.warn('[project-trust] could not check the project settings, leaving them out:', e);
     return false;
   }
 }
 
-/** The question, as the thread shows it. */
-export function projectSettingsQuestion(runs: ProjectRuns, agentName: string): PermissionRequest {
+/** The question about what checkProjectSettings says to ask, as the thread
+ *  shows it. */
+export function projectSettingsQuestion({ ask, added }: Pick<ProjectCheck, 'ask' | 'added'>, agentName: string): PermissionRequest {
+  const listed = ask.slice(0, LISTED).map((e) => `• ${e.text}`);
+  if (ask.length > LISTED) listed.push(`• …and ${ask.length - LISTED} more`);
   return {
     requestId: '',
     // In place of a tool's: Grove asks this one.
     toolName: 'GroveProjectSettings',
-    toolUseId: `project-settings-${runs.fingerprint.slice(0, 12)}`,
+    toolUseId: `project-settings-${ask[0]?.id.slice(0, 12)}`,
     toolInput: {},
     toolCategory: 'question',
     toolView: {
@@ -63,13 +116,15 @@ export function projectSettingsQuestion(runs: ProjectRuns, agentName: string): P
       questions: [{
         header: 'Project settings',
         question: [
-          `This project's files have settings for ${agentName} that can run on your computer without asking:`,
-          ...runs.items.map((item) => `• ${item}`),
-          'Only use them if you trust this project. Grove Bench asks again if they change.',
+          added
+            ? `This project's settings for ${agentName} have something new or changed that runs on your computer without asking:`
+            : `This project's files have settings for ${agentName} that run on your computer without asking:`,
+          ...listed,
+          'Only use them if you trust this project. Grove Bench asks again only about something new or changed.',
         ].join('\n'),
         options: [
           { label: USE_THEM, description: 'for every thread in this project' },
-          { label: START_WITHOUT, description: "the project's hooks, MCP servers, skills and agents stay off. Its CLAUDE.md is still read" },
+          { label: START_WITHOUT, description: "all the project's hooks, MCP servers, skills and agents stay off. Its CLAUDE.md is still read" },
         ],
       }],
     },
@@ -78,8 +133,15 @@ export function projectSettingsQuestion(runs: ProjectRuns, agentName: string): P
 
 /** Save the answer to projectSettingsQuestion. Null when it isn't one of the
  *  choices: nobody answered, or the thread was stopped. */
-export async function saveProjectAnswer(dir: string, runs: ProjectRuns, answer: string): Promise<'use' | 'without' | null> {
-  const choice = answer === USE_THEM ? 'use' : answer === START_WITHOUT ? 'without' : null;
-  if (choice) saveProjectTrust(await projectKey(dir), runs.fingerprint, choice);
-  return choice;
+export async function saveProjectAnswer(asked: readonly ProjectRun[], response: string): Promise<Answer | null> {
+  const answer = response === USE_THEM ? 'use' : response === START_WITHOUT ? 'without' : null;
+  if (!answer) return null;
+  const byProject = new Map<string, Record<string, Answer>>();
+  for (const { folder, id } of asked) {
+    const key = await projectKey(folder);
+    byProject.set(key, { ...byProject.get(key), [id]: answer });
+  }
+  // Asked by Grove now, so trust given to the agent later says nothing new.
+  for (const [key, answers] of byProject) saveProjectTrust(key, { ...answers, [LOOKED]: 'use' });
+  return answer;
 }

@@ -30,7 +30,7 @@ import { z } from 'zod';
 import { asarUnpackedPath, cleanEnv, isPathInside, toolCallSpecifier, readableStreamToAsyncIterable } from '../agent-utils.js';
 import { decideToolCall, groveServersOf, type PolicyDecision } from '../tool-policy.js';
 import { mayUseProjectSettings } from '../project-trust.js';
-import { claudeProjectLimits, claudeProjectRuns } from './claude-project-runs.js';
+import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
 import { nonNegative } from '../../shared/limits.js';
 import { attachedFilesNote } from './file-attachments.js';
@@ -3082,6 +3082,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   projectRuns(cwd: string, linked?: readonly import('./types.js').LinkedFolder[]): Promise<import('./types.js').ProjectRuns | null> {
     return claudeProjectRuns(cwd, linked);
+  }
+
+  trustsProject(folder: string): Promise<boolean> {
+    return claudeTrustsFolder(folder, this.account?.configDir);
   }
 
   // ─── Worktree configuration ───
