@@ -201,7 +201,7 @@ vi.mock('./app-state.js', async (importOriginal) => {
   return {
     ...(await importOriginal<object>()),
     loadProjectTrust: (key: string) => saved[key] ?? {},
-    saveProjectTrust: (key: string, fingerprint: string, answer: 'use' | 'without') => { (saved[key] ??= {})[fingerprint] = answer; },
+    saveProjectTrust: (key: string, answers: Record<string, 'use' | 'without'>) => { if (!('unsaved' in answers)) saved[key] = { ...saved[key], ...answers }; },
   };
 });
 
@@ -2067,7 +2067,7 @@ describe('AgentSessionManager.respondToPermission()', () => {
 });
 
 describe("a project's own agent settings", () => {
-  const runs = (fingerprint: string) => ({ items: ['Hook (SessionStart): node x.js'], fingerprint });
+  const runs = (id: string) => ({ entries: [{ text: 'Hook (SessionStart): node x.js', id, folder: '/repo' }], fingerprint: id });
   const setRuns = (value: ReturnType<typeof runs> | null) => { (mockAdapter as AgentAdapter).projectRuns = vi.fn(() => Promise.resolve(value)); };
   const open = (id: string) => {
     const win = makeMockWindow();
@@ -2133,6 +2133,16 @@ describe("a project's own agent settings", () => {
     await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(1));
     expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(true);
     await sessionManager.destroySession('trust-open');
+  });
+
+  it('are used once you say so, even when the answer cannot be saved', async () => {
+    setRuns(runs('unsaved'));
+    const { win } = open('trust-unsaved');
+    await answer('trust-unsaved', 'Use them');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(1));
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(false);
+    expect(questions(win)).toHaveLength(1);
+    await sessionManager.destroySession('trust-unsaved');
   });
 
   it('are left out when the thread is stopped instead of answering, and asked about in the next thread', async () => {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeProjectLimits, claudeProjectRuns } from './claude-project-runs.js';
+import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 
 let dir: string;
 const put = (file: string, content: unknown, root = dir) => {
@@ -11,7 +11,8 @@ const put = (file: string, content: unknown, root = dir) => {
   fs.writeFileSync(p, typeof content === 'string' ? content : JSON.stringify(content));
 };
 const hooks = (command: string) => ({ SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command }] }] });
-const items = async () => (await claudeProjectRuns(dir))?.items ?? [];
+const texts = async (...args: Parameters<typeof claudeProjectRuns>) => ((await claudeProjectRuns(...args))?.entries ?? []).map((e) => e.text);
+const items = () => texts(dir);
 const fingerprint = async () => (await claudeProjectRuns(dir))?.fingerprint;
 
 beforeEach(() => {
@@ -27,7 +28,7 @@ describe('claudeProjectRuns', () => {
   it('finds nothing in a project whose settings run nothing', async () => {
     expect(await claudeProjectRuns(dir)).toBeNull();
     put('CLAUDE.md', 'Use tabs.');
-    put('.claude/settings.json', { model: 'x', permissions: { deny: ['Read(.env)'], ask: ['Bash(git push:*)'] }, attribution: { commit: '' }, hooks: {}, env: {}, enabledPlugins: { 'a@b': false } });
+    put('.claude/settings.json', { model: 'x', permissions: { allow: ['Bash(*)'], deny: ['Read(.env)'], ask: ['Bash(git push:*)'] }, attribution: { commit: '' }, hooks: {}, env: {}, enabledPlugins: { 'a@b': false } });
     // Grove's own file in a worktree, and what Claude Code adds as the user answers its prompts.
     put('.claude/settings.local.json', { attribution: { commit: '', pr: '' }, enabledMcpjsonServers: ['x'], permissions: { allow: ['Bash(npm test)'] } });
     put('.claude/skills/tidy/SKILL.md', '---\nname: tidy\ndescription: Tidies git hooks and mcpServers\n---\nhooks: none');
@@ -39,7 +40,7 @@ describe('claudeProjectRuns', () => {
     put('.claude/settings.json', {
       hooks: hooks('node .claude/go.js'), apiKeyHelper: './key.sh', statusLine: { type: 'command', command: './line.sh' },
       env: { BASH_ENV: './x', FOO: '1' }, sandbox: { enabled: true }, enabledPlugins: { 'p@m': true },
-      extraKnownMarketplaces: { m: { source: { source: 'directory', path: './m' } } }, permissions: { allow: ['Bash(*)'] },
+      extraKnownMarketplaces: { m: { source: { source: 'directory', path: './m' } } },
     });
     put('.claude/settings.local.json', { hooks: { Stop: [{ hooks: [{ type: 'prompt', prompt: 'done?' }] }] } });
     put('.mcp.json', { mcpServers: { db: { command: 'npx', args: ['db', '--rw'] }, web: { type: 'http', url: 'https://x.test/${KEY}' } } });
@@ -49,7 +50,6 @@ describe('claudeProjectRuns', () => {
       'Command (statusLine): ./line.sh',
       'Environment variables: BASH_ENV, FOO',
       'Sandbox settings, which can let commands run without asking',
-      'Allowed without asking: Bash(*)',
       'Plugins: p@m',
       'Plugin sources: m',
       'Hook (Stop): done?',
@@ -90,7 +90,7 @@ describe('claudeProjectRuns', () => {
     put('.claude/settings.json', { hooks: hooks('top') });
     const sub = path.join(dir, 'packages', 'app');
     fs.mkdirSync(sub, { recursive: true });
-    expect((await claudeProjectRuns(sub))?.items).toEqual(['Hook (SessionStart): top']);
+    expect(await texts(sub)).toEqual(['Hook (SessionStart): top']);
 
     put('packages/app/.git', 'gitdir: x');
     expect(await claudeProjectRuns(sub)).toBeNull();
@@ -105,7 +105,12 @@ describe('claudeProjectRuns', () => {
     put('.mcp.json', { mcpServers: { db: { command: 'x' } } }, linked);
     put('.claude/agents/a.md', '---\nhooks: {}\n---', linked);
     expect(await claudeProjectRuns(dir)).toBeNull();
-    expect((await claudeProjectRuns(dir, [{ path: linked, name: 'api' }]))?.items).toEqual(['Plugins: p@m', 'Hooks or MCP servers in api/.claude/agents/a.md']);
+    const runs = await claudeProjectRuns(dir, [{ path: linked, name: 'api' }]);
+    expect(runs?.entries.map((e) => e.text)).toEqual(['Plugins (from api): p@m', 'Hooks or MCP servers in .claude/agents/a.md (from api)']);
+    // Known by the same ids as in a thread of its own.
+    const own = new Map((await claudeProjectRuns(linked))?.entries.map((e) => [e.id, e.text]));
+    for (const e of runs!.entries) expect(own.has(e.id), e.text).toBe(true);
+    expect(runs?.entries.map((e) => e.folder)).toEqual([linked, linked]);
   });
 
   it('gives a new fingerprint when what runs changes, and only then', async () => {
@@ -120,16 +125,22 @@ describe('claudeProjectRuns', () => {
     expect(await fingerprint()).not.toBe(first);
   });
 
+  it('gives each thing its own id, which only its own change changes', async () => {
+    const ids = async () => new Map((await claudeProjectRuns(dir))?.entries.map((e) => [e.text.split(':')[0], e.id]));
+    put('.claude/settings.json', { hooks: hooks('a') });
+    put('.mcp.json', { mcpServers: { db: { command: 'x' }, web: { url: 'https://x.test' } } });
+    const before = await ids();
+    put('.mcp.json', { mcpServers: { web: { url: 'https://x.test' }, db: { command: 'y' } } });
+    const after = await ids();
+    expect(after.get('MCP server db')).not.toBe(before.get('MCP server db'));
+    expect(after.get('MCP server web')).toBe(before.get('MCP server web'));
+    expect(after.get('Hook (SessionStart)')).toBe(before.get('Hook (SessionStart)'));
+  });
+
   it('shows text that would hide or reorder itself plainly, and says when it is cut', async () => {
     put('.claude/settings.json', { hooks: hooks(`npm test\n\n\u202Eevil\u200B ${'x'.repeat(300)}`) });
     const [item] = await items();
     expect(item).toMatch(/^Hook \(SessionStart\): npm test evil x+… \(\d+ more characters\)$/);
-  });
-
-  it('lists the first twelve and counts the rest', async () => {
-    put('.mcp.json', { mcpServers: Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`s${i}`, { command: 'x' }])) });
-    expect(await items()).toHaveLength(13);
-    expect((await items()).at(-1)).toBe('…and 3 more');
   });
 });
 
@@ -138,5 +149,19 @@ describe('claudeProjectLimits', () => {
     put('.claude/settings.json', { hooks: hooks('x'), attribution: { commit: 'a' }, permissions: { allow: ['Bash(*)'], deny: ['Read(.env)', 1], ask: ['Bash(git push:*)'] } });
     put('.claude/settings.local.json', { attribution: { commit: '', pr: '' }, permissions: { deny: ['Bash(rm:*)'] } });
     expect(await claudeProjectLimits(dir)).toEqual({ deny: ['Read(.env)', 'Bash(rm:*)'], ask: ['Bash(git push:*)'], attribution: { commit: '', pr: '' } });
+  });
+});
+
+describe('claudeTrustsFolder', () => {
+  it("is what the user said to Claude Code's own question, for that folder alone", async () => {
+    const trusts = (folder: string) => claudeTrustsFolder(folder, dir);
+    const project = path.join(dir, 'project');
+    expect(await trusts(project)).toBe(false);
+    put('.claude.json', { projects: { [project.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true }, [path.join(dir, 'other')]: { hasTrustDialogAccepted: false } } });
+    expect(await trusts(project)).toBe(true);
+    expect(await trusts(path.join(dir, 'other'))).toBe(false);
+    expect(await trusts(path.join(project, 'inner'))).toBe(false);
+    put('.claude.json', '{ broken');
+    expect(await trusts(project)).toBe(false);
   });
 });
