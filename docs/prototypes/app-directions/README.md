@@ -58,6 +58,6 @@ None of this is tested with users. It's judgment from the code and the brand kit
 
 ## Open questions
 
-- How many threads do you usually have open at once? Under three favors the desk, over five the queue.
+- ~~How many threads do you usually have open at once?~~ Ten or more, which favors the queue. The desk's folders start to scroll sideways at that count, so it would need another way to pick a thread.
 - Should the queue order by time left, or by project, so you switch context less?
 - Is a timeline worth it for a thread that runs one long turn?
