@@ -1319,6 +1319,29 @@ describe('AgentSessionManager folders outside the project', () => {
   });
 });
 
+describe('AgentSessionManager tool rules', () => {
+  const settingsWith = (deny: string[]) => () => ({
+    defaultSystemPromptAppend: null, toolAllowRules: [], toolDenyRules: deny.map((pattern) => ({ pattern })), workingDirectories: [], cavemanMode: 'off',
+  });
+  afterEach(() => {
+    settingsMock.getSettings.mockImplementation(settingsWith([]));
+  });
+
+  it('gives a running thread a rule added or removed in Settings', async () => {
+    settingsMock.getSettings.mockImplementation(settingsWith([]));
+    await sessionManager.createSession({ id: 'test-rules', branch: 'feat', cwd: '/wt/a1', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.lastConfig).not.toBeNull());
+    expect(mockAdapter.lastConfig!.toolDenyRules).toEqual([]);
+
+    settingsMock.getSettings.mockImplementation(settingsWith(['shell(git push*)']));
+    expect(mockAdapter.lastConfig!.toolDenyRules).toEqual([{ pattern: 'shell(git push*)' }]);
+
+    settingsMock.getSettings.mockImplementation(settingsWith([]));
+    expect(mockAdapter.lastConfig!.toolDenyRules).toEqual([]);
+    await sessionManager.destroySession('test-rules');
+  });
+});
+
 describe('AgentSessionManager linking a project part way through', () => {
   const baseSettings = () => ({ defaultSystemPromptAppend: null, toolAllowRules: [], toolDenyRules: [], workingDirectories: [], cavemanMode: 'off' });
   afterEach(() => {

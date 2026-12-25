@@ -307,8 +307,10 @@ export interface AdapterConfig {
   beforeToolUse?: (call: { toolName: string; toolUseId: string }) => Promise<'continue' | 'stop'>;
   /** Answers MCP elicitations. Without it the adapter declines them. */
   onElicitation?: ElicitationHandler;
-  toolAllowRules: ToolRule[];
-  toolDenyRules: ToolRule[];
+  /** The user's rules as they are now: read them for each call rather than
+   *  keeping a copy, as Settings can change them while the thread runs. */
+  readonly toolAllowRules: ToolRule[];
+  readonly toolDenyRules: ToolRule[];
   alwaysAllowedTools: Set<string>;
 }
 
