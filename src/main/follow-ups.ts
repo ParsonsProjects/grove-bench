@@ -19,10 +19,14 @@ import {
   followUpPriority,
   followUpPriorityRank,
   isFollowUpOpen,
+  isFollowUpIssue,
   isFollowUpPriority,
+  isFollowUpSource,
   projectName,
   type FollowUp,
+  type FollowUpIssue,
   type FollowUpPriority,
+  type FollowUpSource,
   type FollowUpsChange,
 } from '../shared/follow-ups.js';
 import type { LinkedCheckout } from '../shared/types.js';
@@ -59,6 +63,8 @@ function validEntries(value: unknown): FollowUp[] {
       if (kept.priority !== undefined && !isFollowUpPriority(kept.priority)) kept = without(kept, 'priority');
       if (kept.doneBranch !== undefined && !isString(kept.doneBranch)) kept = without(kept, 'doneBranch');
       if (kept.closedBranch !== undefined && !isString(kept.closedBranch)) kept = without(kept, 'closedBranch');
+      if (kept.source !== undefined && !isFollowUpSource(kept.source)) kept = without(kept, 'source');
+      if (kept.fromIssue !== undefined && !isFollowUpIssue(kept.fromIssue)) kept = without(kept, 'fromIssue');
       return kept;
     });
 }
@@ -173,6 +179,20 @@ export interface FollowUpInput {
   /** Added by hand (the New follow-up dialog): a refusal speaks to the
    *  person, not to an agent. */
   byUser?: boolean;
+  /** Found outside Grove by an automation (a GitHub issue). Then the same
+   *  source for the same automation is the same follow-up, whatever its
+   *  title or state, and nothing else is: two issues can share a title. */
+  source?: FollowUpSource;
+}
+
+/** The GitHub issue `sessionId` works on: the one the follow-up it was
+ *  started from was found as, or was left while working on. */
+function issueBehind(list: readonly FollowUp[], sessionId: string): FollowUpIssue | undefined {
+  for (const f of list) {
+    const issue = f.source ?? f.fromIssue;
+    if (issue && f.startedSessionIds?.includes(sessionId)) return { url: issue.url, number: issue.number, author: issue.author };
+  }
+  return undefined;
 }
 
 /** Add a follow-up to its project. One with the same title that is still
@@ -193,9 +213,14 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
   if (!title) throw new Error('A follow-up needs a title.');
   const list = forUpdate();
   const inProject = list.filter((f) => f.repoPath === input.repoPath);
+  const { source } = input;
+  if (source) {
+    const found = list.find((f) => f.source?.key === source.key && f.source.automationId === source.automationId);
+    if (found) return { followUp: found, existing: true };
+  }
   const sameTitle = (f: FollowUp) => f.title.toLowerCase() === title.toLowerCase();
   const open = inProject.filter(isFollowUpOpen);
-  const same = open.find(sameTitle);
+  const same = source ? undefined : open.find(sameTitle);
   if (same) {
     const wanted = isFollowUpPriority(input.priority) ? input.priority : undefined;
     if (input.byUser || !wanted || followUpPriorityRank(wanted) >= followUpPriorityRank(followUpPriority(same))) {
@@ -205,7 +230,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
     save(replace(list, raised), [raised]);
     return { followUp: raised, existing: true, raised: true };
   }
-  if (!input.byUser) {
+  if (!input.byUser && !source) {
     const ended = inProject.filter((f) => !isFollowUpOpen(f) && sameTitle(f) && endedLately(f, now))
       .sort((a, b) => (followUpEndedAt(b) ?? 0) - (followUpEndedAt(a) ?? 0))[0];
     if (ended) {
@@ -219,6 +244,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
         ? 'Mark finished ones done, or close or delete some, first.'
         : 'Ask the user to clear some in the Follow-ups drawer, or mark finished ones done or close ones that aren\'t needed.'));
   }
+  const fromIssue = input.fromSessionId ? issueBehind(list, input.fromSessionId) : undefined;
   const followUp: FollowUp = {
     id: newId(list),
     repoPath: input.repoPath,
@@ -230,6 +256,8 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
     ...(input.fromLabel?.trim() ? { fromLabel: oneLine(input.fromLabel, 200) } : {}),
     ...(input.fromBranch?.trim() ? { fromBranch: input.fromBranch.trim() } : {}),
     ...(input.fromRepoPath && input.fromRepoPath !== input.repoPath ? { fromRepoPath: input.fromRepoPath } : {}),
+    ...(source ? { source: { ...source } } : {}),
+    ...(fromIssue ? { fromIssue } : {}),
   };
   save([...list, followUp], [followUp]);
   return { followUp, existing: false };

@@ -892,3 +892,130 @@ export async function prSubmitReview(
     return { url: null };
   }
 }
+
+/** An open issue with a label, as the label trigger reads it. */
+export interface LabelledIssue {
+  /** owner/repo, from the issue's own link. */
+  repo: string;
+  number: number;
+  title: string;
+  body: string;
+  url: string;
+  author: string;
+  updatedAt: string;
+}
+
+const ISSUE_PAGES = 5;
+const EVENT_PAGES = 10;
+
+/** owner/repo from an issue's github.com link, or null. */
+export function repoOfIssueUrl(url: string): string | null {
+  const match = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/issues\/\d+/.exec(url);
+  return match ? match[1] : null;
+}
+
+/**
+ * Open issues in the project's repository with `label`, updated at or after
+ * `since` (giving a label updates an issue), oldest first. GitHub's issues
+ * list holds pull requests too, marked by `pull_request`: those are left
+ * out. Read a page at a time, as prFilePatches does; past ISSUE_PAGES pages
+ * the rest wait for the next poll. Throws gh's error.
+ */
+export async function labelledIssues(repoPath: string, label: string, since: number): Promise<LabelledIssue[]> {
+  const issues: LabelledIssue[] = [];
+  const query = `labels=${encodeURIComponent(label)}&state=open&since=${new Date(since).toISOString()}&sort=created&direction=asc&per_page=100`;
+  for (let page = 1; page <= ISSUE_PAGES; page++) {
+    const data = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/issues?${query}&page=${page}`], repoPath)) as unknown;
+    if (!Array.isArray(data)) break;
+    for (const item of data as unknown[]) {
+      if (!isRecord(item) || 'pull_request' in item) continue;
+      const url = item.html_url;
+      const repo = typeof url === 'string' ? repoOfIssueUrl(url) : null;
+      const author = at(item, 'user', 'login');
+      if (!repo || typeof url !== 'string' || typeof item.number !== 'number' || typeof item.title !== 'string' || typeof author !== 'string') continue;
+      issues.push({
+        repo, number: item.number, title: item.title, url, author,
+        body: typeof item.body === 'string' ? item.body : '',
+        updatedAt: typeof item.updated_at === 'string' ? item.updated_at : '',
+      });
+    }
+    if (data.length < 100) break;
+  }
+  return issues;
+}
+
+/** When an issue last got a label, who gave it, and when its title last
+ *  changed, if it did. */
+export interface LabelledEvent { actor: string; at: number; renamedAt?: number }
+
+/** When an issue last got `label` (GitHub's label names ignore case), and
+ *  who gave it, or null when its events show none. Throws gh's error. */
+export async function issueLabelledEvent(repoPath: string, issue: number, label: string): Promise<LabelledEvent | null> {
+  let latest: { actor: string; at: number } | null = null;
+  let renamedAt: number | undefined;
+  const wanted = label.toLowerCase();
+  for (let page = 1; page <= EVENT_PAGES; page++) {
+    const data = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/issues/${issue}/events?per_page=100&page=${page}`], repoPath)) as unknown;
+    if (!Array.isArray(data)) break;
+    for (const event of data as unknown[]) {
+      const name = at(event, 'label', 'name');
+      const actor = at(event, 'actor', 'login');
+      const when = Date.parse(String(at(event, 'created_at')));
+      if (at(event, 'event') === 'renamed' && Number.isFinite(when)) renamedAt = Math.max(renamedAt ?? 0, when);
+      if (at(event, 'event') !== 'labeled' || typeof name !== 'string' || name.toLowerCase() !== wanted) continue;
+      if (typeof actor !== 'string' || !Number.isFinite(when)) continue;
+      if (!latest || when >= latest.at) latest = { actor, at: when };
+    }
+    if (data.length < 100) break;
+  }
+  return latest && (renamedAt === undefined ? latest : { ...latest, renamedAt });
+}
+
+const ISSUE_TEXT_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { issue(number: $number) { title body lastEditedAt } }
+}`;
+
+/** An issue's title and text as they are now, and when the text was last
+ *  edited (null: never). Read together, so the time is this text's own; only
+ *  GraphQL has it. `repo` is owner/repo. Throws gh's error, or one of its
+ *  own when the answer isn't an issue: never "not edited" for a guess. */
+export async function issueText(repoPath: string, repo: string, issue: number): Promise<{ title: string; body: string; editedAt: number | null }> {
+  const [owner, name] = repo.split('/');
+  const data = JSON.parse(await ghOnline([
+    'api', 'graphql', '-f', `query=${ISSUE_TEXT_QUERY}`, '-f', `owner=${owner}`, '-f', `repo=${name}`, '-F', `number=${issue}`,
+  ], repoPath)) as unknown;
+  const found = at(data, 'data', 'repository', 'issue');
+  const title = at(found, 'title');
+  const body = at(found, 'body');
+  const edited = at(found, 'lastEditedAt');
+  const editedAt = edited === null ? null : Date.parse(String(edited));
+  if (typeof title !== 'string' || typeof body !== 'string' || Number.isNaN(editedAt)) {
+    throw new Error(`GitHub didn't say whether issue #${issue} was edited`);
+  }
+  return { title, body, editedAt };
+}
+
+/** Roles that can triage, by GitHub's role names. `permission` gives the
+ *  base role of a custom one, where only write and admin are sure to. */
+const TRIAGE_ROLES = new Set(['admin', 'maintain', 'write', 'triage']);
+const TRIAGE_PERMISSIONS = new Set(['admin', 'write']);
+
+/** GitHub's answer for a name that isn't a person it has a role for. */
+const NOT_A_COLLABORATOR = /HTTP 4(04|22)/;
+
+/** Whether `login` can triage in the project's repository (and so add a
+ *  label). False when GitHub says they aren't a collaborator, or aren't a
+ *  person (a bot, say): a label from them isn't anyone's OK. Throws gh's
+ *  error when GitHub gave no answer (down, or your sign-in may not ask), so
+ *  that isn't taken for a no. */
+export async function canTriage(repoPath: string, login: string): Promise<boolean> {
+  try {
+    const data = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/collaborators/${encodeURIComponent(login)}/permission`], repoPath)) as unknown;
+    const role = at(data, 'role_name');
+    const permission = at(data, 'permission');
+    return (typeof role === 'string' && TRIAGE_ROLES.has(role)) || (typeof permission === 'string' && TRIAGE_PERMISSIONS.has(permission));
+  } catch (e) {
+    if (NOT_A_COLLABORATOR.test(String((e as { stderr?: unknown } | null)?.stderr ?? ''))) return false;
+    throw e;
+  }
+}

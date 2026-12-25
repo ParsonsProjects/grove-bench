@@ -9,10 +9,12 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import { MAX_SCHEDULE_SESSIONS, MISSED_AFTER_MS, scheduleDueAt, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
+import { MAX_IMPORTED_ISSUES, MAX_SCHEDULE_SESSIONS, MISSED_AFTER_MS, scheduleDueAt, scheduleTrigger, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
 import { loadSkillSchedules, saveSkillSchedules, updateSkillSchedules } from './app-state.js';
 import { outcomeInputSchema, scheduleInputSchema } from './skill-schedule-schema.js';
 import { logger } from './logger.js';
+import { inBackground } from './background-work.js';
+import { pollGithubLabels, resetGithubLabelTriggerForTests, type LabelPollUpdate } from './github-label-trigger.js';
 
 /** How often the scheduler looks for due schedules. Times are to the minute. */
 const TICK_MS = 60_000;
@@ -37,7 +39,9 @@ export function listSchedules(): SkillSchedule[] | null {
 }
 
 /** Save a new or edited schedule from the renderer. A new, changed or
- *  resumed timing counts from `now`, so no time before it runs. */
+ *  resumed timing counts from `now`, so no time before it runs. So does a
+ *  new or changed trigger, but not a resumed one: what an automation has
+ *  waiting (follow-ups, issues) still starts once it is resumed. */
 export function saveSchedule(raw: unknown, now = Date.now()): SkillSchedule {
   const parsed = scheduleInputSchema.safeParse(raw);
   if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "That schedule can't be saved");
@@ -45,7 +49,13 @@ export function saveSchedule(raw: unknown, now = Date.now()): SkillSchedule {
   const schedules = readAll();
   const old = input.id ? schedules.find((s) => s.id === input.id) : undefined;
   if (input.id && !old) throw new Error('That schedule was deleted');
-  const keep = old && old.paused === input.paused && JSON.stringify(old.timing) === JSON.stringify(input.timing);
+  // A new trigger counts from now too: setting one to follow-ups doesn't
+  // start every follow-up left before. A trigger other than the timing keeps
+  // its start through Pause and Resume, and the timing it doesn't use.
+  const sameTrigger = !!old && JSON.stringify(scheduleTrigger(old)) === JSON.stringify(scheduleTrigger(input));
+  const takesFollowUps = scheduleTrigger(input).kind !== 'timing';
+  const keep = old && sameTrigger
+    && (takesFollowUps || (old.paused === input.paused && JSON.stringify(old.timing) === JSON.stringify(input.timing)));
   const schedule: SkillSchedule = {
     ...input,
     id: old?.id ?? randomUUID(),
@@ -53,6 +63,8 @@ export function saveSchedule(raw: unknown, now = Date.now()): SkillSchedule {
     checkedThrough: keep ? old.checkedThrough : now,
     sessionIds: old?.sessionIds ?? [],
     ...(old?.lastOutcome ? { lastOutcome: old.lastOutcome } : {}),
+    // Kept whatever changed, so no issue is ever added twice.
+    ...(old?.importedIssues ? { importedIssues: old.importedIssues } : {}),
   };
   saveSkillSchedules(old ? schedules.map((s) => (s.id === schedule.id ? schedule : s)) : [...schedules, schedule], true);
   return schedule;
@@ -127,6 +139,49 @@ function expireUnanswered(now: number): boolean {
   return any;
 }
 
+/** Save what a GitHub label poll found: the issues it added, and what to
+ *  note (or take away). Exported for tests. */
+export function applyLabelPoll(schedules: SkillSchedule[], updates: readonly LabelPollUpdate[], now: number): SkillSchedule[] {
+  const byId = new Map(updates.map((u) => [u.id, u]));
+  return schedules.map((s) => {
+    const update = byId.get(s.id);
+    if (!update) return s;
+    let next: SkillSchedule = s;
+    if (update.imported.length > 0) {
+      next = { ...next, importedIssues: [...(s.importedIssues ?? []), ...update.imported].slice(-MAX_IMPORTED_ISSUES) };
+    }
+    if (update.outcome === null) {
+      const { lastOutcome: _gone, ...rest } = next;
+      next = rest;
+    } else if (update.outcome) {
+      next = { ...next, lastOutcome: { at: now, ...update.outcome } };
+    }
+    return next;
+  });
+}
+
+/** Set while a GitHub poll runs, so a slow one isn't started twice. */
+let polling = false;
+
+/** Ask GitHub for labelled issues, for the automations due to, and save
+ *  what it found. Its gh calls are background work (background-work.ts). */
+async function pollLabels(win: BrowserWindow, schedules: SkillSchedule[], now: number): Promise<void> {
+  if (polling) return;
+  polling = true;
+  try {
+    const updates = await inBackground(() => pollGithubLabels(schedules, now));
+    if (updates.length === 0) return;
+    updateSkillSchedules((current) => applyLabelPoll(current, updates, Date.now()));
+    // Null while the file is locked: the window hears at the next change.
+    const saved = loadSkillSchedules();
+    if (saved && !win.isDestroyed()) win.webContents.send(IPC.SKILL_SCHEDULES_CHANGED, saved);
+  } catch (e) {
+    logger.warn('[schedules] GitHub label poll failed:', e);
+  } finally {
+    polling = false;
+  }
+}
+
 let timer: ReturnType<typeof setInterval> | null = null;
 /** Set once the app starts shutting down, so a restore that finishes late
  *  can't start the scheduler again. */
@@ -152,6 +207,7 @@ export function startSkillScheduler(getWindow: () => BrowserWindow | null): void
       awaiting.set(id, now);
       win.webContents.send(IPC.SKILL_SCHEDULE_DUE, id);
     }
+    void pollLabels(win, due.schedules, now);
   };
   timer = setInterval(tick, TICK_MS);
   tick();
@@ -167,5 +223,7 @@ export function stopSkillScheduler(): void {
 export function resetSkillSchedulerForTests(): void {
   stopSkillScheduler();
   stopped = false;
+  polling = false;
   awaiting.clear();
+  resetGithubLabelTriggerForTests();
 }

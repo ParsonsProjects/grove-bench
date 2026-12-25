@@ -5,6 +5,7 @@
   import { settingsStore } from '../../stores/settings.svelte.js';
   import { formatUsd } from '../../../shared/limits.js';
   import NumberSetting from './NumberSetting.svelte';
+  import CheckboxSetting from './CheckboxSetting.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
 
   let todayUsd = $state<number | null>(null);
@@ -28,6 +29,49 @@
     onchange={(v) => { settingsStore.draft.planUsageAlertPercent = v; }}
     description="Once per window (the 5-hour and weekly ones) until it resets: in the app, and as a desktop notification while Grove Bench isn't focused (Notifications). 0 turns this off."
   />
+</SettingsGroup>
+
+<SettingsGroup
+  title="Automatic work"
+  description="Work Grove starts by itself: scheduled skills, and PR auto mode's turns (fix failing checks, address reviews). It waits while one of these holds, and a scheduled run that waits is noted in its schedule. What you start or answer yourself is never held."
+>
+  <CheckboxSetting
+    setting="automations-paused"
+    label="Pause automatic work"
+    bind:checked={settingsStore.draft.automationsPaused}
+    description="Also in the status bar. Stays paused after a restart."
+  />
+  <NumberSetting
+    setting="automation-five-hour"
+    label="Hold automatic work once the 5-hour window reaches"
+    unit="%"
+    min={0}
+    max={100}
+    value={settingsStore.draft.automationFiveHourPercent}
+    onchange={(v: number) => { settingsStore.draft.automationFiveHourPercent = v; }}
+    description="Per account: each Claude account has its own plan windows, so one near its limit only holds its own work. 0 turns this off."
+  />
+  <NumberSetting
+    setting="automation-weekly"
+    label="Hold automatic work once a weekly window reaches"
+    unit="%"
+    min={0}
+    max={100}
+    value={settingsStore.draft.automationWeeklyPercent}
+    onchange={(v: number) => { settingsStore.draft.automationWeeklyPercent = v; }}
+    description="The weekly window for all models, and the ones for a single model. 0 turns this off."
+  />
+  <NumberSetting
+    setting="automation-max-threads"
+    label="Run at most"
+    unit="threads from automations at once"
+    value={settingsStore.draft.maxAutomationThreads}
+    onchange={(v: number) => { settingsStore.draft.maxAutomationThreads = v; }}
+    description="A thread counts while it works or waits on you, not once it has finished. Threads you start don't count. 0 turns this off."
+  />
+  <p class="text-xs text-muted-foreground leading-relaxed -mt-2">
+    Only agents that report plan usage (Claude Code, signed in with a plan) are held for it. When their figures are more than 15 minutes old, one thread starts and brings fresh ones before any other does.
+  </p>
 </SettingsGroup>
 
 <SettingsGroup

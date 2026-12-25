@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { tick } from 'svelte';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 
@@ -20,6 +21,8 @@ const { createPatch: realCreatePatch } = await vi.importActual<typeof import('di
 import PermissionBlock from './PermissionBlock.svelte';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import { store } from '../stores/sessions.svelte.js';
+import { PROMPT_KEY_GUARD_MS } from '../lib/prompt-keys.js';
 
 /** A number as the notice shows it, spaced as Testing Library reads text. */
 const count = (n: number) => n.toLocaleString().replace(/\s/g, ' ');
@@ -231,6 +234,154 @@ describe('PermissionBlock edit preview', () => {
     expect(screen.queryByRole('button', { name: 'side-by-side' })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Show edit to src/data.ts' }));
     expect(screen.getByRole('button', { name: 'side-by-side' })).toBeInTheDocument();
+  });
+});
+
+describe('PermissionBlock keys', () => {
+  const pending = (requestId: string, extra: Record<string, unknown> = {}) => ({
+    kind: 'permission', id: requestId, requestId, toolName: 'Bash', toolInput: {}, toolUseId: requestId, resolved: false, ...extra,
+  });
+
+  /** The clock the keys' guard reads. */
+  let now = 0;
+  /** The prompt has been on screen long enough to take keys. */
+  const settle = () => { now += PROMPT_KEY_GUARD_MS; };
+  beforeEach(() => { vi.spyOn(performance, 'now').mockImplementation(() => now); });
+
+  function openThread(...requestIds: string[]) {
+    store.activeSessionId = 's1';
+    messageStore.messagesBySession = { s1: requestIds.map((id) => pending(id)) as never };
+  }
+
+  afterEach(() => {
+    store.activeSessionId = null;
+    messageStore.messagesBySession = {};
+    vi.restoreAllMocks();
+  });
+
+  it('answers with A, Shift+A and D on the open thread, and shows the keys', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    openThread('r1');
+    render(PermissionBlock, { ...props, resolved: false });
+    settle();
+    expect(screen.getByRole('button', { name: 'Allow' })).toHaveAttribute('aria-keyshortcuts', 'A');
+    expect(screen.getByText('A')).toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: 'a' });
+    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'allow');
+
+    cleanup();
+    render(PermissionBlock, { ...props, resolved: false });
+    settle();
+    await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+    expect(resolve).toHaveBeenLastCalledWith('s1', 'r1', 'allowAlways');
+
+    cleanup();
+    render(PermissionBlock, { ...props, resolved: false });
+    settle();
+    await fireEvent.keyDown(window, { key: 'D' });
+    expect(resolve).toHaveBeenLastCalledWith('s1', 'r1', 'deny', { message: undefined });
+  });
+
+  it('take no key while you type, on a thread not open, or for a later prompt', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    openThread('r0', 'r1');
+    render(PermissionBlock, { ...props, resolved: false });
+    settle();
+    await fireEvent.keyDown(window, { key: 'a' });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Allow' })).not.toHaveAttribute('aria-keyshortcuts');
+
+    cleanup();
+    openThread('r1');
+    store.activeSessionId = 's2';
+    render(PermissionBlock, { ...props, resolved: false });
+    settle();
+    await fireEvent.keyDown(window, { key: 'a' });
+    expect(resolve).not.toHaveBeenCalled();
+
+    cleanup();
+    openThread('r1');
+    render(PermissionBlock, { ...props, resolved: false });
+    settle();
+    const box = document.createElement('textarea');
+    document.body.append(box);
+    await fireEvent.keyDown(box, { key: 'a' });
+    await fireEvent.keyDown(window, { key: 'a', ctrlKey: true });
+    expect(resolve).not.toHaveBeenCalled();
+    box.remove();
+  });
+
+  it('approve a plan with A and keep planning with D, with no key for always', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    const plan = {
+      sessionId: 's1', requestId: 'r1', toolName: 'ExitPlanMode', toolInput: { plan: '1. Do it' },
+      isPlanExecution: true, planText: '1. Do it', resolved: false,
+    };
+    openThread('r1');
+    render(PermissionBlock, plan);
+    settle();
+    await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+    expect(resolve).not.toHaveBeenCalled();
+    await fireEvent.keyDown(window, { key: 'd' });
+    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'deny', { message: undefined });
+  });
+
+  it('have no key for always where the button is not offered', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    vi.spyOn(messageStore, 'getMode').mockReturnValue('readSafe');
+    openThread('r1');
+    render(PermissionBlock, { ...props, toolName: 'Edit', toolCategory: 'edit', resolved: false });
+    settle();
+    expect(screen.queryByRole('button', { name: /Allow all edits/ })).toBeNull();
+    await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+    expect(resolve).not.toHaveBeenCalled();
+    await fireEvent.keyDown(window, { key: 'a' });
+    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'allow');
+  });
+
+  it("take one press each: a second one doesn't answer the next prompt before you can read it", async () => {
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    openThread('r1');
+    render(PermissionBlock, { ...props, resolved: false });
+    settle();
+    await fireEvent.keyDown(window, { key: 'a' });
+    // The next prompt comes up, here or in the next thread.
+    cleanup();
+    openThread('r2');
+    render(PermissionBlock, { ...props, requestId: 'r2', resolved: false });
+    now += 150;
+    await fireEvent.keyDown(window, { key: 'a' });
+    // Pressing again and again never gets through on time alone.
+    now += 400;
+    await fireEvent.keyDown(window, { key: 'a' });
+    expect(resolve.mock.calls.map(([, id]) => id)).toEqual(['r1']);
+    settle();
+    await fireEvent.keyDown(window, { key: 'a' });
+    expect(resolve.mock.calls.map(([, id]) => id)).toEqual(['r1', 'r2']);
+  });
+
+  it('wait again when the thread is opened again', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    openThread('r1');
+    render(PermissionBlock, { ...props, resolved: false });
+    settle();
+    store.activeSessionId = 's2';
+    await tick();
+    store.activeSessionId = 's1';
+    await tick();
+    await fireEvent.keyDown(window, { key: 'a' });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('allow, not always allow, with Caps Lock on, and S does nothing', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    openThread('r1');
+    render(PermissionBlock, { ...props, resolved: false });
+    settle();
+    await fireEvent.keyDown(window, { key: 's' });
+    expect(resolve).not.toHaveBeenCalled();
+    await fireEvent.keyDown(window, { key: 'A' });
+    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'allow');
   });
 });
 

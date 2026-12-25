@@ -209,6 +209,43 @@ describe('addFollowUp', () => {
   });
 });
 
+describe('addFollowUp from a GitHub issue', () => {
+  const source = (n: number, automationId = 'a1') => ({
+    kind: 'github' as const, key: `acme/app#${n}`, url: `https://github.com/acme/app/issues/${n}`, number: n, author: 'o', labelledBy: 'm', automationId,
+  });
+
+  it('adds one per issue, even with a title already listed, and the same issue only once', () => {
+    const own = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '' }).followUp;
+    const fromIssue = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: 'Body', source: source(1) });
+    expect(fromIssue.existing).toBe(false);
+    expect(fromIssue.followUp.id).not.toBe(own.id);
+    expect(fromIssue.followUp.source).toEqual(source(1));
+    markFollowUpDone(fromIssue.followUp.id, {});
+    const again = addFollowUp({ repoPath: '/repo', title: 'Renamed', details: '', source: source(1) });
+    expect(again).toMatchObject({ existing: true, followUp: { id: fromIssue.followUp.id } });
+    // Another automation's is its own.
+    expect(addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1, 'a2') }).existing).toBe(false);
+  });
+
+  it('marks what an agent leaves while working on an issue, and what comes of that', () => {
+    const issue = { url: source(1).url, number: 1, author: source(1).author };
+    const { followUp: found } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
+    markFollowUpStarted(found.id, 'on-issue');
+    // In any project: an agent can add one to another.
+    const child = addFollowUp({ repoPath: '/other', title: 'Child', details: '', fromSessionId: 'on-issue' }).followUp;
+    expect(child.fromIssue).toEqual(issue);
+    markFollowUpStarted(child.id, 'on-child');
+    expect(addFollowUp({ repoPath: '/repo', title: 'Grandchild', details: '', fromSessionId: 'on-child' }).followUp.fromIssue).toEqual(issue);
+    expect(addFollowUp({ repoPath: '/repo', title: 'Unrelated', details: '', fromSessionId: 'mine' }).followUp.fromIssue).toBeUndefined();
+  });
+
+  it('drops a damaged source from the file, keeping the follow-up', () => {
+    disk = JSON.stringify([{ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1, source: { kind: 'github', key: 3 } }]);
+    resetFollowUpsForTest();
+    expect(listFollowUps()).toEqual([{ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1 }]);
+  });
+});
+
 describe('listFollowUps', () => {
   it('reads one saved before priorities as it was, and drops a priority that is not one', () => {
     disk = JSON.stringify([

@@ -158,12 +158,17 @@
     {formatAge(f.createdAt)}
     <!-- Added from another project's thread: that project is named after
          the thread, or alone when the thread had no name. -->
-    {#if f.fromSessionId && from}
+    {#if f.source}
+      · from <Button variant="external" size="inline" class="text-caption" onclick={() => window.groveBench.openExternal(f.source!.url)} title="Open the issue on GitHub">issue #{f.source.number}</Button> by @{f.source.author}
+    {:else if f.fromSessionId && from}
       · from <Button variant="link" size="inline" class="text-caption" onclick={() => jumpTo(f.fromSessionId!)} title="Open the thread that added it">{from}</Button>{#if f.fromRepoPath}{' '}in {store.repoDisplayName(f.fromRepoPath)}{/if}
     {:else if f.fromLabel}
       · from {f.fromLabel}{#if f.fromRepoPath}{' '}in {store.repoDisplayName(f.fromRepoPath)}{/if}
     {:else if f.fromRepoPath}
       · from project {store.repoDisplayName(f.fromRepoPath)}
+    {/if}
+    {#if f.fromIssue}
+      · working on <Button variant="external" size="inline" class="text-caption" onclick={() => window.groveBench.openExternal(f.fromIssue!.url)} title="Open the issue on GitHub. Schedules leave this one for you to start, as the issue's words may be in it">issue #{f.fromIssue.number}</Button>
     {/if}
   </div>
 {/snippet}

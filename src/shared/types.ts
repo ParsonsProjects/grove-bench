@@ -2575,6 +2575,19 @@ export interface GroveBenchSettings {
    *  spent waiting on the user. Default 0. */
   turnMinutesLimit: number;
 
+  // The automation gate (shared/automation-gate.ts): asked before Grove
+  // starts work by itself (scheduled skills, PR auto mode).
+  /** No automatic work starts. Set from the status bar. Default false. */
+  automationsPaused: boolean;
+  /** Automatic work stops once the 5-hour plan window reaches this percent.
+   *  0: no limit. Default 60. */
+  automationFiveHourPercent: number;
+  /** The same for the weekly windows. 0: no limit. Default 70. */
+  automationWeeklyPercent: number;
+  /** Threads automations may run at once (working or waiting on you).
+   *  0: no limit. Default 2. */
+  maxAutomationThreads: number;
+
   // Privacy
   /** Enable anonymous usage analytics (PostHog). Off by default. */
   analyticsEnabled: boolean;

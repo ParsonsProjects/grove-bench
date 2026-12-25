@@ -72,6 +72,8 @@ afterEach(() => {
   messageStore.messagesBySession = {};
   messageStore.isRunning = {};
   messageStore.activityBySession = {};
+  messageStore.viewModeBySession = {};
+  messageStore.activeTabBySession = {};
   // destroy, not a reset, so a finished task's auto-remove timer goes too.
   for (const id of Object.keys(backgroundTaskStore.tasksBySession)) backgroundTaskStore.destroy(id);
 });
@@ -711,6 +713,22 @@ describe('Sidebar attention triage', () => {
 
     await fireEvent.click(screen.getByText('Blocked one'));
     expect(screen.queryByText('Finished one')).not.toBeInTheDocument();
+  });
+
+  it('opens a thread from Needs me in Focus on the Thread tab, and from other views as before', async () => {
+    store.activeSessionId = null;
+    useView('needs-me');
+    await renderSidebar();
+    await fireEvent.click(screen.getByText('Blocked one'));
+    expect(store.activeSessionId).toBe('blocked');
+    expect(messageStore.getViewMode('blocked')).toBe('focus');
+    expect(messageStore.getActiveTab('blocked')).toBe('activity');
+
+    sidebarViewsStore.select('open');
+    await tick();
+    await fireEvent.click(screen.getByText('Finished one'));
+    expect(store.activeSessionId).toBe('finished');
+    expect(messageStore.viewModeBySession['finished']).toBeUndefined();
   });
 
   it('keeps it after you close it, until you pick another view', async () => {

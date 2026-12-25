@@ -30,7 +30,7 @@
   import { memoryStore } from './stores/memory.svelte.js';
   import { prerequisitesStore } from './stores/prerequisites.svelte.js';
   import { lazyComponent } from './lib/lazy-component.js';
-  import { goHome } from './lib/go-home.js';
+  import { goHomeOrNeedsMe } from './lib/needs-me.js';
   import GroveEmptyState from './components/GroveEmptyState.svelte';
   import FirstSteps from './components/FirstSteps.svelte';
   import GroveWalk from './components/GroveWalk.svelte';
@@ -385,7 +385,7 @@
     }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g') {
       e.preventDefault();
-      goHome();
+      goHomeOrNeedsMe();
     }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === 'n') {
       e.preventDefault();
@@ -490,7 +490,9 @@
     void bookmarkStore.load();
     void groupStore.load();
     void todoStore.load();
-    void followUpsStore.load();
+    // Automations that start follow-ups look again once the list is in:
+    // the check at the end of the restore can come before it.
+    void followUpsStore.load().then(() => schedulesStore.checkFollowUps());
     // Listens before the restore ends: main's scheduler starts after it.
     schedulesStore.init();
     void panelStore.load();

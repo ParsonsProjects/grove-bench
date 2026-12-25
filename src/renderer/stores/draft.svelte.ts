@@ -91,6 +91,8 @@ export interface ThreadSetup {
   strictAgent?: boolean;
   /** Leave the refusal toast to the caller, which gets the reason back. */
   quiet?: boolean;
+  /** The follow-up it works on: noted against it once it starts. */
+  followUpId?: string;
 }
 
 /** What startThreadFor did: the new thread's id, or why it didn't start. */
@@ -685,6 +687,7 @@ class DraftStore {
       start: (!sessionStore.isFolderProject(repo) && setup.start) || defaultStart(repo),
       text: setup.text,
       attachments: [],
+      ...(setup.followUpId ? { followUpId: setup.followUpId } : {}),
     };
     // The new row takes the screen; a refusal shouldn't leave the landing
     // screen where the asking thread was.

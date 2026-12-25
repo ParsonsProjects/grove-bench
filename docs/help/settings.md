@@ -110,6 +110,12 @@ Control how the agent handles actions that need approval. The mode new threads s
 ## Fences (Limits & alerts)
 
 - **Plan usage alert**: When a plan usage window (the 5-hour or weekly one) reaches this percent, say so in the app, and as a desktop notification while the window isn't focused. Once per window until it resets. Only agents that report plan usage can raise it: Claude Code, signed in with a plan. 0 turns it off. Default 80%
+- **Automatic work**: Work Grove starts by itself, scheduled skills (including those that start a thread for each follow-up or labelled GitHub issue) and PR auto mode's turns, waits while one of these holds. What you start or answer yourself never waits. A scheduled run that waits is skipped and noted in its schedule, with why; a PR auto turn waits and goes out once nothing holds it, as it does at a usage limit. See [Automatic work](status-bar.md#automatic-work) for the status bar item
+  - **Pause automatic work**: Nothing automatic starts. Also in the status bar. It stays paused after a restart
+  - **Hold automatic work once the 5-hour window reaches**: Per account: each Claude account has its own plan windows, so one near its limit only holds its own work. 0 turns it off. Default 60%
+  - **Hold automatic work once a weekly window reaches**: The weekly window for all models, and those for one model. 0 turns it off. Default 70%
+  - **Run at most ... threads from automations at once**: A thread counts while it works or waits on you, not once it has finished. Threads you start don't count, and neither do PR auto turns, which run in a thread already open. 0 turns it off. Default 2
+  - Only agents that report plan usage (Claude Code, signed in with a plan) are held for it. When an account's figures are more than 15 minutes old, one thread from an automation starts on it and its first turn brings fresh ones; others wait until they do
 - **Limits**: When one is reached, the thread pauses before its next tool call and shows **Limit reached** in the Thread tab, waiting for you like a permission prompt. **Continue** lets it go on for another round of the limit (another $5, another 100 tool calls); **Stop the turn** ends the turn and holds any queued prompts until you resume them. With no answer in 30 minutes the turn stops. Each limit is off at 0, the default
   - **Pause a thread once it has spent**: The thread's spend over its whole life, in USD
   - **Pause every thread once today's spend reaches**: Spend across all threads since midnight, your time

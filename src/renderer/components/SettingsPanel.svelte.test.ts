@@ -35,6 +35,7 @@ function settings(adapterDefaults: GroveBenchSettings['adapterDefaults'] = {}): 
     repoColors: {}, groveCharacters: true, boardView: false, groveMap: false, diffViewMode: 'unified', defaultActivityView: 'summary', spellcheck: true, steerOnEnter: false, closeWindow: 'quit',
     notifyOnTurnComplete: true, notifyOnPermission: true, notifyOnPrAlert: true, notifyTaskbarFlash: true, notifyTaskbarBadge: true, notifyOnPlanUsage: true,
     planUsageAlertPercent: 80, threadSpendLimitUsd: 0, dailySpendLimitUsd: 0, turnToolCallLimit: 0, turnMinutesLimit: 0,
+    automationsPaused: false, automationFiveHourPercent: 60, automationWeeklyPercent: 70, maxAutomationThreads: 2,
     analyticsEnabled: false, analyticsPrompted: false, crashReportsEnabled: false, onlineCatalogs: true,
   };
 }

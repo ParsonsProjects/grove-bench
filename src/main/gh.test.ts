@@ -8,7 +8,7 @@ vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
 import type { ProcessResult } from './process-host-protocol.js';
-import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
+import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS, labelledIssues, issueLabelledEvent, issueText, canTriage, repoOfIssueUrl } from './gh.js';
 
 const mockRun = vi.mocked(runInAgentHost);
 /** What runInAgentHost resolves with when gh prints `stdout` and exits 0. */
@@ -953,5 +953,95 @@ describe('latestChecks()', () => {
       { conclusion: 'TIMED_OUT' },
     ];
     expect(latestChecks(rollup)).toEqual([rollup[2], rollup[1], rollup[3]]);
+  });
+});
+
+describe('the GitHub label trigger\'s reads', () => {
+  const issue = (n: number, over: Record<string, unknown> = {}) => ({
+    number: n, title: `Issue ${n}`, body: 'Steps', html_url: `https://github.com/acme/app/issues/${n}`,
+    user: { login: 'outsider' }, updated_at: '2026-12-20T10:00:00Z', ...over,
+  });
+
+  it('lists open issues with the label updated since, leaving pull requests out', async () => {
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify([
+      issue(1),
+      { ...issue(2), pull_request: { url: 'x' } },
+      issue(3, { body: null }),
+    ])));
+    const since = Date.parse('2026-12-01T00:00:00Z');
+    const found = await labelledIssues('/repo', 'agent ready', since);
+    expect(found.map((i) => i.number)).toEqual([1, 3]);
+    expect(found[0]).toEqual({ repo: 'acme/app', number: 1, title: 'Issue 1', body: 'Steps', url: 'https://github.com/acme/app/issues/1', author: 'outsider', updatedAt: '2026-12-20T10:00:00Z' });
+    expect(found[1].body).toBe('');
+    const [, args, opts] = mockRun.mock.calls[0];
+    expect(args[1]).toBe('repos/{owner}/{repo}/issues?labels=agent%20ready&state=open&since=2026-12-01T00:00:00.000Z&sort=created&direction=asc&per_page=100&page=1');
+    expect(opts).toMatchObject({ cwd: '/repo' });
+  });
+
+  it('reads the next page only when one is full', async () => {
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify(Array.from({ length: 100 }, (_, i) => issue(i + 1)))))
+      .mockResolvedValueOnce(printed(JSON.stringify([issue(101)])));
+    expect(await labelledIssues('/repo', 'x', 0)).toHaveLength(101);
+    expect(mockRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('finds when the label was last given, and by whom, ignoring case and other labels', async () => {
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify([
+      { event: 'labeled', label: { name: 'Agent-Ready' }, actor: { login: 'first' }, created_at: '2026-12-01T00:00:00Z' },
+      { event: 'unlabeled', label: { name: 'agent-ready' }, actor: { login: 'x' }, created_at: '2026-12-02T00:00:00Z' },
+      { event: 'labeled', label: { name: 'bug' }, actor: { login: 'y' }, created_at: '2026-12-04T00:00:00Z' },
+      { event: 'labeled', label: { name: 'agent-ready' }, actor: { login: 'maintainer' }, created_at: '2026-12-03T00:00:00Z' },
+    ])));
+    expect(await issueLabelledEvent('/repo', 7, 'agent-ready')).toEqual({ actor: 'maintainer', at: Date.parse('2026-12-03T00:00:00Z') });
+    expect(mockRun.mock.calls[0][1][1]).toBe('repos/{owner}/{repo}/issues/7/events?per_page=100&page=1');
+    mockRun.mockResolvedValueOnce(printed('[]'));
+    expect(await issueLabelledEvent('/repo', 7, 'agent-ready')).toBeNull();
+  });
+
+  it('trusts triage and above, and no one GitHub won\'t vouch for', async () => {
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify({ permission: 'read', role_name: 'triage' })));
+    expect(await canTriage('/repo', 'helper')).toBe(true);
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify({ permission: 'read', role_name: 'read' })));
+    expect(await canTriage('/repo', 'reader')).toBe(false);
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify({ permission: 'write', role_name: 'custom-dev' })));
+    expect(await canTriage('/repo', 'dev')).toBe(true);
+    mockRun.mockRejectedValueOnce(exited(1, 'gh: Not Found (HTTP 404)'));
+    expect(await canTriage('/repo', 'bot[bot]')).toBe(false);
+    expect(mockRun.mock.calls[3][1][1]).toBe('repos/{owner}/{repo}/collaborators/bot%5Bbot%5D/permission');
+  });
+
+  it("doesn't take a failed answer for a no", async () => {
+    mockRun.mockRejectedValueOnce(exited(1, 'gh: Server Error (HTTP 502)'));
+    await expect(canTriage('/repo', 'owner')).rejects.toThrow('HTTP 502');
+    mockRun.mockRejectedValueOnce(exited(1, 'gh: Must have push access to view collaborator permission. (HTTP 403)'));
+    await expect(canTriage('/repo', 'owner')).rejects.toThrow('Must have push access');
+  });
+
+  it('says when an issue was last renamed', async () => {
+    const event = (e: string, created_at: string) => ({ event: e, actor: { login: 'm' }, created_at, ...(e === 'labeled' ? { label: { name: 'go' } } : {}) });
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify([
+      event('renamed', '2026-12-01T00:00:00Z'), event('labeled', '2026-12-02T00:00:00Z'), event('renamed', '2026-12-03T00:00:00Z'),
+    ])));
+    expect(await issueLabelledEvent('/repo', 7, 'go')).toEqual({
+      actor: 'm', at: Date.parse('2026-12-02T00:00:00Z'), renamedAt: Date.parse('2026-12-03T00:00:00Z'),
+    });
+  });
+
+  it("reads an issue's text with when it was last edited, and guesses nothing", async () => {
+    const answer = (found: unknown) => printed(JSON.stringify({ data: { repository: { issue: found } } }));
+    mockRun.mockResolvedValueOnce(answer({ title: 'T', body: 'B', lastEditedAt: null }));
+    expect(await issueText('/repo', 'acme/app', 7)).toEqual({ title: 'T', body: 'B', editedAt: null });
+    expect(mockRun.mock.calls[0][1]).toEqual(expect.arrayContaining(['graphql', 'owner=acme', 'repo=app', 'number=7']));
+    mockRun.mockResolvedValueOnce(answer({ title: 'T', body: '', lastEditedAt: '2026-12-03T00:00:00Z' }));
+    expect((await issueText('/repo', 'acme/app', 7)).editedAt).toBe(Date.parse('2026-12-03T00:00:00Z'));
+    for (const odd of [null, { title: 'T', body: 'B' }, { title: 'T', body: 'B', lastEditedAt: 'soon' }]) {
+      mockRun.mockResolvedValueOnce(answer(odd));
+      await expect(issueText('/repo', 'acme/app', 7)).rejects.toThrow("didn't say whether issue #7 was edited");
+    }
+  });
+
+  it('reads owner/repo from an issue link', () => {
+    expect(repoOfIssueUrl('https://github.com/acme/app/issues/12')).toBe('acme/app');
+    expect(repoOfIssueUrl('https://github.com/acme/app/pull/12')).toBeNull();
   });
 });

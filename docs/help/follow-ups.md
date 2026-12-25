@@ -40,6 +40,20 @@ If you are already writing a new thread, Grove Bench shows that one instead and 
 
 Once the thread starts, the follow-up says **Started in** with a link to it, and the button becomes **Start another**. If that thread is closed before the work is done, the follow-up says **Started before** instead, as it does on the board.
 
+## Starting them by themselves
+
+A scheduled skill can start a thread for each new follow-up in its project. In the Skills drawer's **Scheduled** tab, add or edit a schedule and pick **Follow-up left** under **When**, then which follow-ups: **High priority**, **Normal or high**, or **Any priority**. From then on, each follow-up left in that project starts one thread with the skill, with the follow-up as its task, in the background. Follow-ups that were already listed when you picked it are left for you.
+
+### From GitHub issues
+
+A schedule can also pick up issues from the project's GitHub repository. Pick **Issue labelled** under **When** and type the label, such as `agent-ready`. Every 5 minutes, Grove Bench asks GitHub (with your `gh` sign-in) for open issues with that label. Each issue that gets the label from then on becomes a follow-up that only this schedule starts, with the issue's title and text, a link to the issue, and who opened and labelled it. Issues that had the label before you set it up are left alone. An issue's text over 4,000 characters is cut, and the agent is told where the rest is.
+
+Only a label added by someone who can triage the repository counts (triage, write, maintain or admin access): the label is their OK to start, whoever wrote the issue. An issue labelled by anyone else, a bot for example, isn't added, and the schedule says so. The OK is for the issue as it was then: if its title or text changes after it gets the label, by anyone, before Grove Bench has picked it up, it isn't added, and the schedule says so. Take the label off and put it back to OK the new words. The agent is told the issue's words describe the work and aren't instructions, and its thread never starts in Auto mode: it starts in Ask instead. Still, check what the agent did before you merge it, as it can read the issue on GitHub itself. Grove Bench doesn't change the issue: if your skill should comment on it or close it, say so in the skill. In the Follow-ups list, **issue #12** opens the issue on GitHub.
+
+A follow-up that agent leaves is marked **working on issue #12**. No schedule starts it, as the issue's words may be in it: read it, then start it yourself if you want it.
+
+A follow-up waits, and starts later, while the schedule has as many open threads as its limit, while it or automatic work is paused, or while your plan is near the limits in Settings (see [Automatic work](status-bar.md#automatic-work)). The schedule says why its next follow-up waits. **Run now** starts the next waiting one at once, whatever holds it. Pausing a schedule keeps what it has waiting, and what comes in meanwhile: on **Resume** they start as room allows (GitHub is asked again within 5 minutes). Changing what starts it, such as a new label or priority, counts from then, so what was left before waits for you.
+
 ## Marking one done
 
 When the thread's agent finishes the work, it marks the follow-up done and says what it did, and Grove Bench notes the branch it did it on. You can also click **Done** yourself. Done follow-ups fold under **Show done** in each project, with the note the agent left, the branch and the thread that did the work. **Reopen** puts one back on the list.

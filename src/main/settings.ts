@@ -82,6 +82,10 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   dailySpendLimitUsd: 0,
   turnToolCallLimit: 0,
   turnMinutesLimit: 0,
+  automationsPaused: false,
+  automationFiveHourPercent: 60,
+  automationWeeklyPercent: 70,
+  maxAutomationThreads: 2,
 
   // Privacy
   analyticsEnabled: false,
@@ -300,6 +304,10 @@ const settingsSchema = z.object({
   dailySpendLimitUsd: z.number().finite().nonnegative().catch(DEFAULT_SETTINGS.dailySpendLimitUsd),
   turnToolCallLimit: z.number().int().nonnegative().catch(DEFAULT_SETTINGS.turnToolCallLimit),
   turnMinutesLimit: z.number().finite().nonnegative().catch(DEFAULT_SETTINGS.turnMinutesLimit),
+  automationsPaused: z.boolean().catch(DEFAULT_SETTINGS.automationsPaused),
+  automationFiveHourPercent: z.number().finite().min(0).max(100).catch(DEFAULT_SETTINGS.automationFiveHourPercent),
+  automationWeeklyPercent: z.number().finite().min(0).max(100).catch(DEFAULT_SETTINGS.automationWeeklyPercent),
+  maxAutomationThreads: z.number().int().nonnegative().catch(DEFAULT_SETTINGS.maxAutomationThreads),
 
   analyticsEnabled: z.boolean().catch(DEFAULT_SETTINGS.analyticsEnabled),
   analyticsPrompted: z.boolean().catch(DEFAULT_SETTINGS.analyticsPrompted),

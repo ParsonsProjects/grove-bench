@@ -76,6 +76,10 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: 'taskbar-badge', section: 'notifications', label: 'Badge the taskbar icon', keywords: 'count' },
 
   { id: 'plan-usage-alert', section: 'limits', label: 'Plan usage alert', keywords: 'rate limit 5-hour weekly percent warning runway' },
+  { id: 'automations-paused', section: 'limits', label: 'Pause automatic work', keywords: 'automations schedules scheduled skills pr auto mode stop hold' },
+  { id: 'automation-five-hour', section: 'limits', label: 'Hold automatic work at a 5-hour usage', keywords: 'automations plan rate limit percent schedules gate' },
+  { id: 'automation-weekly', section: 'limits', label: 'Hold automatic work at a weekly usage', keywords: 'automations plan rate limit percent schedules gate' },
+  { id: 'automation-max-threads', section: 'limits', label: 'Threads from automations at once', keywords: 'automations cap concurrent parallel schedules gate' },
   { id: 'thread-spend-limit', section: 'limits', label: 'Spend limit per thread', keywords: 'cost budget dollars money cap pause' },
   { id: 'daily-spend-limit', section: 'limits', label: 'Daily spend limit', keywords: 'cost budget dollars money cap day today pause' },
   { id: 'turn-tool-call-limit', section: 'limits', label: 'Tool calls per turn', keywords: 'runaway steps cap pause' },

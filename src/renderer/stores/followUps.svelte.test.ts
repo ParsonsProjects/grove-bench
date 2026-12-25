@@ -225,11 +225,22 @@ describe('followUpsStore.toggleDrawer', () => {
 });
 
 describe('followUpsStore.started', () => {
-  it("logs a failure rather than throwing: it's only shown in the drawer", async () => {
+  it('asks again while the file is locked', async () => {
+    mockGroveBench.followUpStarted.mockClear();
     mockGroveBench.followUpStarted.mockRejectedValueOnce(new Error('locked'));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await expect(followUpsStore.started('a', 's1')).resolves.toBeUndefined();
+    warn.mockClear();
+    await followUpsStore.started('a', 's1', 0);
+    expect(mockGroveBench.followUpStarted.mock.calls).toEqual([['a', 's1'], ['a', 's1']]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('logs a failure that lasts rather than throwing', async () => {
+    mockGroveBench.followUpStarted.mockRejectedValue(new Error('locked'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(followUpsStore.started('a', 's1', 0)).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalled();
+    mockGroveBench.followUpStarted.mockReset();
   });
 });
 

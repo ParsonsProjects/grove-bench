@@ -1,5 +1,9 @@
 import type { PermissionMode } from './types.js';
 import { skillLine } from './skill-line.js';
+import {
+  byFollowUpPriority, followUpPriority, followUpPriorityRank, followUpPrompt, isFollowUpOpen,
+  type FollowUp, type FollowUpPriority,
+} from './follow-ups.js';
 
 /**
  * Scheduled skills: an agent's skill run in a new thread of a project on a
@@ -16,6 +20,21 @@ export type ScheduleTiming =
   | { kind: 'every'; hours: number }
   /** Each day at `time` (HH:MM, 24-hour), or Monday to Friday only. */
   | { kind: 'daily'; time: string; weekdaysOnly: boolean };
+
+/** What starts an automation's runs (docs/inbox-plan.md). Saved before
+ *  there were triggers, a schedule has none: its timing. */
+export type AutomationTrigger =
+  /** Its timing. */
+  | { kind: 'timing' }
+  /** A follow-up left in its project, of `priority` or higher, after the
+   *  trigger was set. Each starts one run, with the follow-up as its task,
+   *  as the gate and `maxOpen` leave room. */
+  | { kind: 'followUp'; priority: FollowUpPriority }
+  /** An open issue in the project's GitHub repository given `label` after
+   *  the trigger was set, by someone who can triage there. Main finds them
+   *  (main/github-label-trigger.ts) and adds each as a follow-up of this
+   *  automation, which only it starts. */
+  | { kind: 'githubLabel'; label: string };
 
 /** What a scheduled run did. */
 export interface ScheduleOutcome {
@@ -46,6 +65,8 @@ export interface SkillRun {
 
 /** What the user sets for a schedule. */
 export interface SkillScheduleFields extends SkillRun {
+  /** Unset: its timing. With another trigger the timing is kept, unused. */
+  trigger?: AutomationTrigger;
   timing: ScheduleTiming;
   /** No run starts while this many threads the schedule started are still
    *  open (not closed or deleted). */
@@ -61,6 +82,10 @@ export interface SkillSchedule extends SkillScheduleFields {
   /** Scheduled times up to here have been run or skipped. */
   checkedThrough: number;
   lastOutcome?: ScheduleOutcome;
+  /** For a GitHub label trigger: the issues (owner/repo#number) it has added
+   *  as follow-ups, newest last (the last MAX_IMPORTED_ISSUES), so an issue
+   *  whose follow-up is done and gone isn't added again. */
+  importedIssues?: string[];
   /** Threads its runs started, oldest first (the last MAX_SCHEDULE_SESSIONS). */
   sessionIds: string[];
 }
@@ -69,8 +94,12 @@ export interface SkillSchedule extends SkillScheduleFields {
 export type SkillScheduleInput = SkillScheduleFields & { id?: string };
 
 export const MAX_SCHEDULE_SESSIONS = 20;
+export const MAX_IMPORTED_ISSUES = 500;
 export const MAX_OPEN_LIMIT = 10;
 export const MAX_NOTE_LENGTH = 2_000;
+export const MAX_LABEL_LENGTH = 100;
+/** How often main asks GitHub for newly labelled issues. */
+export const GITHUB_POLL_MS = 5 * 60_000;
 /** A scheduled time found this late (Grove was closed, the computer was
  *  asleep) is skipped rather than run. */
 export const MISSED_AFTER_MS = 15 * 60_000;
@@ -117,9 +146,21 @@ export function nextRunAt(timing: ScheduleTiming, anchor: number, after: number)
   }
 }
 
-/** When the schedule runs next, or null while paused. */
+/** Whether a trigger's runs may start in Auto mode. Not a GitHub label's:
+ *  an issue's words can come from anyone, and Auto mode asks you nothing. */
+export function allowsAutoMode(schedule: Pick<SkillScheduleFields, 'trigger'>): boolean {
+  return scheduleTrigger(schedule).kind !== 'githubLabel';
+}
+
+/** What starts the schedule's runs. */
+export function scheduleTrigger(schedule: Pick<SkillScheduleFields, 'trigger'>): AutomationTrigger {
+  return schedule.trigger ?? { kind: 'timing' };
+}
+
+/** When the schedule runs next, or null while paused or started by
+ *  something other than its timing. */
 export function scheduleNextRun(schedule: SkillSchedule): number | null {
-  if (schedule.paused) return null;
+  if (schedule.paused || scheduleTrigger(schedule).kind !== 'timing') return null;
   return nextRunAt(schedule.timing, schedule.scheduledFrom, schedule.checkedThrough);
 }
 
@@ -153,6 +194,51 @@ export function describeTiming(timing: ScheduleTiming): string {
     case 'daily':
       return `${timing.weekdaysOnly ? 'Weekdays' : 'Daily'} at ${timing.time}`;
   }
+}
+
+const PRIORITY_WORDS: Record<FollowUpPriority, string> = {
+  high: 'high priority',
+  normal: 'normal or high priority',
+  low: 'any priority',
+};
+
+/** What starts it, in a few words, for the schedule list. */
+export function describeTrigger(schedule: Pick<SkillScheduleFields, 'trigger' | 'timing'>): string {
+  const trigger = scheduleTrigger(schedule);
+  switch (trigger.kind) {
+    case 'followUp': return `When a follow-up is left (${PRIORITY_WORDS[trigger.priority]})`;
+    case 'githubLabel': return `When an issue gets the label "${trigger.label}"`;
+    case 'timing': return describeTiming(schedule.timing);
+  }
+}
+
+/**
+ * The follow-ups an automation would start, first to start first (highest
+ * priority, then oldest): open ones in its project added since the trigger
+ * was set, with no thread started from them yet and not in `taken` (started
+ * this run, or failed to). A follow-up trigger takes those of its priority
+ * or higher that no automation found outside Grove, and that no agent left
+ * while working on such an issue; a GitHub label trigger takes the issues it
+ * found itself. Empty for a timing.
+ */
+export function followUpsToStart(schedule: SkillSchedule, followUps: readonly FollowUp[], taken: ReadonlySet<string>): FollowUp[] {
+  const trigger = scheduleTrigger(schedule);
+  if (trigger.kind === 'timing') return [];
+  const ours = trigger.kind === 'followUp'
+    ? (f: FollowUp) => !f.source && !f.fromIssue && followUpPriorityRank(followUpPriority(f)) <= followUpPriorityRank(trigger.priority)
+    : (f: FollowUp) => f.source?.automationId === schedule.id;
+  return byFollowUpPriority(followUps.filter((f) => f.repoPath === schedule.repoPath
+    && isFollowUpOpen(f)
+    && !f.startedSessionIds?.length
+    && !taken.has(f.id)
+    && f.createdAt >= schedule.scheduledFrom
+    && ours(f)));
+}
+
+/** The first message of a run a follow-up started: the skill and note, then
+ *  the follow-up as followUpPrompt gives it (so the agent marks it done). */
+export function followUpRunPrompt(run: Pick<SkillRun, 'skill' | 'note'>, f: FollowUp): string {
+  return `${skillRunPrompt(run)}\n\n${followUpPrompt(f)}`;
 }
 
 /** The thread's first message. Agent-neutral: it names the skill in plain
