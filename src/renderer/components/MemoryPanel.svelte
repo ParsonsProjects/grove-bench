@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { memoryStore } from '../stores/memory.svelte.js';
+  import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { effectiveCompactTimeoutSeconds } from '../../shared/compact-timeout.js';
@@ -90,12 +91,13 @@
 
   const folders = ['repo', 'conventions', 'architecture', 'sessions'];
 
-  // The project the panel shows by default: the open conversation's, else
+  // The project the panel shows by default: the one picked in the sidebar's
+  // tiles, else the open conversation's, else
   // the first. A string, so the effect below only re-runs when it changes:
   // reading the conversation list directly re-ran it on every status change
   // or rename anywhere, reloading the panel and closing an edit in progress.
   const defaultRepo = $derived.by(() => {
-    const currentRepo = store.activeSession?.repoPath;
+    const currentRepo = pickedProjectStore.path ?? store.activeSession?.repoPath;
     return currentRepo && store.repos.includes(currentRepo) ? currentRepo : (store.repos[0] ?? null);
   });
 

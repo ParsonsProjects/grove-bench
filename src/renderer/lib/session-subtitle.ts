@@ -2,7 +2,7 @@ import type { ChatMessage } from '../stores/messages.svelte.js';
 import { userMessageLabel } from './message-label.js';
 import { approvalRequest, toolLabel } from './tool-names.js';
 import { oneLine, plainSnippet } from '../../shared/plain-text.js';
-import type { ToolView } from '../../shared/tool-view.js';
+import { toolViewOf, toolViewSummary, type ToolView } from '../../shared/tool-view.js';
 
 /** Visual tone of the subtitle line — drives its color in the sidebar. */
 export type SubtitleTone = 'working' | 'waiting' | 'failed' | 'context';
@@ -68,6 +68,22 @@ export function firstPromptSnippet(messages: ChatMessage[], maxLen = MAX_LEN): s
   return null;
 }
 
+/** What the thread is asking you, in its own words: the question, or the
+ *  command, file or page a tool wants. Null when it says nothing more. */
+export function pendingAsk(messages: ChatMessage[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.kind === 'permission' && !m.resolved) {
+      const view = toolViewOf(m);
+      return view.kind === 'plan' ? null : toolViewSummary(view) || null;
+    }
+    if (m.kind === 'question' && !m.resolved) return m.questions[0]?.question || null;
+    if (m.kind === 'elicitation' && !m.resolved) return m.request.message || null;
+    if (m.kind === 'limit' && !m.resolved) return null;
+  }
+  return null;
+}
+
 export interface SubtitleInput {
   /** Whether the agent is currently processing a turn. */
   isRunning: boolean;
@@ -80,6 +96,8 @@ export interface SubtitleInput {
   pendingTool: string | null;
   /** The adapter's view of that tool, when it gave one. */
   pendingToolView?: ToolView;
+  /** What it asks, in its own words (pendingAsk). */
+  pendingAsk?: string | null;
   /** Most recent conversation text (loaded messages or main-process preview). */
   lastText: string | null;
   /** First user prompt (loaded messages or main-process preview). */
@@ -100,9 +118,9 @@ export interface SubtitleInput {
 export function sessionSubtitle(input: SubtitleInput): SessionSubtitle | null {
   if (input.pendingTool) {
     return {
-      text: input.pendingTool === 'question' ? 'Waiting for your answer'
+      text: input.pendingTool === 'question' ? (input.pendingAsk && snippet(input.pendingAsk)) || 'Waiting for your answer'
         : input.pendingTool === 'limit' ? 'Paused at a limit'
-          : capitalise(approvalRequest(input.pendingTool, input.pendingToolView)),
+          : oneLine(capitalise(approvalRequest(input.pendingTool, input.pendingToolView)) + (input.pendingAsk ? `: ${input.pendingAsk}` : ''), MAX_LEN),
       tone: 'waiting',
     };
   }

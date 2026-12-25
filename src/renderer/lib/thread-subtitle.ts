@@ -9,6 +9,7 @@ import {
   sessionSubtitle,
   pendingPermissionTool,
   pendingPermissionView,
+  pendingAsk,
   lastTextSnippet,
   firstPromptSnippet,
   type SessionSubtitle,
@@ -34,7 +35,7 @@ export function threadSubtitle(session: { id: string; status: SessionStatus }): 
   const firstPrompt = quiet && !lastText ? ((loaded ? firstPromptSnippet(msgs) : null) ?? (preview?.firstPrompt || null)) : null;
   const pendingToolView = pendingTool ? pendingPermissionView(msgs) : undefined;
   const cutOff = !isRunning && threadCutOff(session.id) !== null;
-  return sessionSubtitle({ isRunning, activity: messageStore.getActivity(session.id), pendingTool, pendingToolView, cutOff, backgroundAgents, failed, lastText, firstPrompt });
+  return sessionSubtitle({ isRunning, activity: messageStore.getActivity(session.id), pendingTool, pendingToolView, pendingAsk: pendingTool ? pendingAsk(msgs) : null, cutOff, backgroundAgents, failed, lastText, firstPrompt });
 }
 
 /** The subtitle's colour: blue while working, amber while it waits on you,
