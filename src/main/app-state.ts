@@ -103,7 +103,12 @@ export interface AppState {
    *  closing with threads working, or shown the notice the first time the
    *  window went to the tray (close-to-tray.ts). Absent until then. */
   trayIntroduced?: boolean;
+  /** What the user said about a project's own agent settings, by repository
+   *  and then by the fingerprint of what they run (project-trust.ts). */
+  projectTrust?: Record<string, Record<string, ProjectTrustAnswer>>;
 }
+
+export type ProjectTrustAnswer = 'use' | 'without';
 
 export interface DailySpend {
   day: string;
@@ -228,6 +233,7 @@ const appStateSchema = z.object({
   }).optional().catch(undefined),
   skillSchedules: skillSchedulesSchema.optional().catch(undefined),
   trayIntroduced: z.boolean().optional().catch(undefined),
+  projectTrust: z.record(z.string(), z.record(z.string(), z.enum(['use', 'without'])).catch({})).optional().catch(undefined),
 }) satisfies z.ZodType<AppState, unknown>;
 
 /** Normalize a raw object into a valid AppState. Never throws. */
@@ -677,6 +683,24 @@ export function saveSkillSuggestionCache(repoPath: string, cache: SkillSuggestio
   change((state) => {
     state.skillSuggestions = { ...(state.skillSuggestions ?? {}), [repoPath]: cache };
   }, 0, `skillSuggestions:${repoPath}`);
+}
+
+/** The answers for one project's own agent settings, by fingerprint. None
+ *  while the file can't be read, so the user is asked. */
+export function loadProjectTrust(key: string): Record<string, ProjectTrustAnswer> {
+  return pick((state) => state.projectTrust?.[key] ?? {});
+}
+
+/** Branches can each have their own settings, so a project keeps this many. */
+const TRUST_ANSWERS_KEPT = 50;
+
+/** Saved straight away: the user is asked once. */
+export function saveProjectTrust(key: string, fingerprint: string, answer: ProjectTrustAnswer): void {
+  change((state) => {
+    const { [fingerprint]: _old, ...others } = state.projectTrust?.[key] ?? {};
+    const kept = [...Object.entries(others), [fingerprint, answer] as const].slice(-TRUST_ANSWERS_KEPT);
+    state.projectTrust = { ...(state.projectTrust ?? {}), [key]: Object.fromEntries(kept) };
+  }, 0, `projectTrust:${key}:${fingerprint}`);
 }
 
 export function loadPrerequisiteCache(): PrerequisiteCache | null {

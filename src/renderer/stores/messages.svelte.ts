@@ -181,6 +181,8 @@ export interface ChatQuestionMessage {
   requestId: string;
   toolUseId: string;
   questions: QuestionItem[];
+  /** Only the answers offered will do: no typed one. */
+  choicesOnly?: boolean;
   resolved: boolean;
   response?: string;
   /** Exact labels that were selected, for accurate resolved-state rendering */
@@ -2823,6 +2825,7 @@ class MessageStore {
         requestId: event.requestId,
         toolUseId: event.toolUseId,
         questions,
+        ...(toolViewOf(event).choicesOnly ? { choicesOnly: true } : {}),
         resolved: false,
       });
     } else {

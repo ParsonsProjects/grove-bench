@@ -329,6 +329,8 @@ This env var tells Claude Code to reset the working directory back to the projec
 
 When creating a worktree, the app generates a `.claude/settings.local.json` file with Grove's commit attribution settings and the project's `.mcp.json` approvals. It has no deny rules.
 
+A project's own Claude Code files can run things without asking (hooks, `.mcp.json` servers, plugins, `apiKeyHelper`, allow rules), and the Agent SDK loads them with no folder trust question. Grove scans for them before a thread starts and asks once per project (`project-trust.ts`). Without a yes the thread loads only the user's settings.
+
 Earlier versions also denied `Read(../../**)` and `Edit(../../**)`, meant to keep Claude's file tools out of other worktrees and the main checkout. Neither rule did that: in tests with the agent SDK 0.3.281, Read, Grep and Write still reached the main checkout. Worse, Claude Code read `Read(../../**)` as covering the worktree itself (it sits two levels below the `worktrees` folder), so Grep and Glob searches there found no files. Before each start in a worktree, Grove removes those two rules from its settings file and keeps the rest.
 
 Rules that would work need absolute paths (`Edit(//c/path/to/repo/**)`). Grove doesn't write them: in the modes that ask, Layer 3 already asks before edits outside the worktree, and a deny rule would refuse even edits the user wants to approve.

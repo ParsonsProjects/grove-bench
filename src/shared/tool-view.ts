@@ -73,6 +73,8 @@ export interface ToolView {
   mcp?: { server: string; tool: string };
   /** For 'question': what is asked, and the answers offered. */
   questions?: ToolQuestion[];
+  /** Only the answers offered will do: no typed one. */
+  choicesOnly?: boolean;
   /** For 'agent': the kind of sub-agent, and the task it was given. */
   agentType?: string;
   prompt?: string;

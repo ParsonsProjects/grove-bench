@@ -105,9 +105,15 @@ export interface ManagedSession {
   /** The linkNote the last prompt carried, to say again if a Stop drops that
    *  prompt before the agent has it. */
   turnLinkNote?: string | null;
-  /** The linked projects changed while a turn ran (linked during it):
-   *  the agent restarts to take them once the turn ends. */
+  /** The linked projects, or the project's own agent settings, changed
+   *  while a turn ran: the agent restarts to take them once the turn ends. */
   restartAfterTurn?: boolean;
+  /** Set while a start waits for the user to say whether to use the
+   *  project's own agent settings; resolves once they have, or won't. */
+  askingProjectSettings?: Promise<void>;
+  /** The settings asked about without an answer (stopped, or nobody there):
+   *  this thread runs without them and isn't asked again. */
+  unansweredProjectSettings?: string;
   /** Fully custom system prompt — overrides the adapter's default entirely. */
   customSystemPrompt: string | null;
   /** If set, only these tools are allowed — everything else is auto-denied. */
