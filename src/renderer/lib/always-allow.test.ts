@@ -31,6 +31,10 @@ describe('alwaysAllowLabel', () => {
     expect(alwaysAllowLabel('mcp__grove-preview__preview_click').label).toBe('Always allow preview click');
   });
 
+  it("names Monitor, whose approval doesn't cover other commands", () => {
+    expect(alwaysAllowLabel('Monitor', 'bash').label).toBe('Always allow Monitor');
+  });
+
   it('falls back to the raw tool name', () => {
     expect(alwaysAllowLabel('Task').label).toBe('Always allow Task');
     expect(alwaysAllowLabel('mcp__broken').label).toBe('Always allow mcp__broken');

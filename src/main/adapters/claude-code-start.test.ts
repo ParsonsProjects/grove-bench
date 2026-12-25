@@ -609,6 +609,22 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
     expect(started.onPermissionRequest).not.toHaveBeenCalled();
   });
 
+  it('holds the command Monitor leaves running to the shell rules, in either shell', async () => {
+    const onPermissionRequest = vi.fn(() => Promise.resolve<PermissionResponse>({ behavior: 'deny', message: 'no' }));
+    const { options } = await start({
+      toolDenyRules: [{ pattern: 'shell(curl *)' }, { pattern: 'shell(Remove-Item *)' }],
+      toolAllowRules: [{ pattern: 'shell(npm run *)' }],
+      onPermissionRequest,
+    });
+    const monitor = (command: string) => options.canUseTool('Monitor', { description: 'Watch the build', command, timeout_ms: 1000 }, call);
+    expect(await monitor('curl example.com')).toMatchObject({ behavior: 'deny' });
+    expect(await monitor('del build')).toMatchObject({ behavior: 'deny' });
+    expect(await monitor('npm run watch')).toMatchObject({ behavior: 'allow' });
+    expect(onPermissionRequest).not.toHaveBeenCalled();
+    await monitor('tail -f build.log');
+    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'Monitor', toolCategory: 'bash' }));
+  });
+
   it('allows one the user always allows, without asking, its input as it was', async () => {
     const onPermissionRequest = vi.fn();
     const { options } = await start({ alwaysAllowedTools: new Set(['Bash']), onPermissionRequest });

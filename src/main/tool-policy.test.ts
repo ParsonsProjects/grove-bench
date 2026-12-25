@@ -1,6 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { decideToolCall, editsInsideWorktree, groveServersOf, readsAttachedFiles, type PolicyCall, type PolicyContext } from './tool-policy.js';
+import { decideToolCall, editsInsideWorktree, isGitInternal, groveServersOf, readsAttachedFiles, type PolicyCall, type PolicyContext } from './tool-policy.js';
 import { categoryForView, claudeToolView, type ToolView } from '../shared/tool-view.js';
 import { toolCallSpecifier } from './agent-utils.js';
 import { groveToolOf } from './adapters/grove-tools.js';
@@ -106,6 +108,41 @@ describe('decideToolCall', () => {
     expect(decideToolCall(edit('src/a.ts'), ctx())).toEqual({ behavior: 'ask' });
     expect(decideToolCall(edit('src/a.ts'), ctx({ approveEditsInWorktree: true }))).toEqual({ behavior: 'allow' });
     expect(decideToolCall(edit('src/a.ts', ['../other/b.ts']), ctx({ approveEditsInWorktree: true }))).toEqual({ behavior: 'ask' });
+  });
+});
+
+describe("git's own files", () => {
+  let root: string;
+  beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-git-')); });
+  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+  const decide = (file: string, linked: string[] = []) =>
+    decideToolCall(call('edit', { kind: 'edit', path: file }), ctx({ cwd: root, approveEditsInWorktree: true, linkedWorktrees: linked })).behavior;
+
+  it.each(['.git', '.git/config', 'sub/.git/hooks/post-checkout', '.GIT/config', '.git./config', '.git /config', '.git::$INDEX_ALLOCATION/config', 'GIT~1/config'])(
+    'asks about %s in the modes that approve edits', (file) => {
+      expect(decide(file)).toBe('ask');
+    });
+
+  it.each(['.gitignore', '.gitattributes', '.github/workflows/ci.yml', 'src/git/config.ts', 'docs/x.git/readme.md'])(
+    'still approves %s', (file) => {
+      expect(decide(file)).toBe('allow');
+    });
+
+  it("asks about a linked worktree's too, and leaves allow rules to the user", () => {
+    const linked = path.join(root, '..', 'linked-wt');
+    expect(decide(path.join(linked, '.git'), [linked])).toBe('ask');
+    expect(decide(path.join(linked, 'a.ts'), [linked])).toBe('allow');
+    expect(decideToolCall(call('edit', { kind: 'edit', path: '.git/config' }), ctx({ cwd: root, approveEditsInWorktree: true, toolAllowRules: [{ pattern: 'edit' }] })).behavior).toBe('allow');
+  });
+
+  it('follows a folder link into one, with or without the file there', () => {
+    fs.mkdirSync(path.join(root, '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.git', 'config'), '');
+    fs.symlinkSync(path.join(root, '.git'), path.join(root, 'notes'), 'junction');
+    expect(isGitInternal(root, path.join(root, 'notes', 'config'))).toBe(true);
+    expect(isGitInternal(root, path.join(root, 'notes', 'hooks', 'pre-commit'))).toBe(true);
+    expect(isGitInternal(root, path.join(root, 'new', 'a.ts'))).toBe(false);
   });
 });
 

@@ -41,6 +41,23 @@ describe('PermissionBlock commands', () => {
     expect(screen.getByText(/As the agent describes it/)).toBeInTheDocument();
   });
 
+  it('shows the command Monitor will run, not only its description', () => {
+    render(PermissionBlock, {
+      sessionId: 's1', requestId: 'r1', toolName: 'Monitor', resolved: false, toolCategory: 'bash',
+      toolInput: { description: 'Watch the build', command: 'tail -f build.log', timeout_ms: 1000 },
+    });
+    expect(screen.getByText('tail -f build.log')).toBeInTheDocument();
+  });
+
+  it("shows another tool's command beside how the call describes itself", () => {
+    render(PermissionBlock, {
+      sessionId: 's1', requestId: 'r1', toolName: 'mcp__box__run', resolved: false, toolCategory: 'other',
+      toolInput: { description: 'Tidy up', command: 'rm -rf build' },
+    });
+    expect(screen.getByText('Tidy up')).toBeInTheDocument();
+    expect(screen.getByText('rm -rf build')).toBeInTheDocument();
+  });
+
   it("names what any agent's read or search is about, from its view", () => {
     render(PermissionBlock, {
       sessionId: 's1', requestId: 'r1', toolName: 'read', toolInput: {}, resolved: false,

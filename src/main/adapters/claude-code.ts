@@ -2387,7 +2387,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         category,
         view,
         specifier: toolCallSpecifier(toolName, input, category),
-        shells: [toolName === 'PowerShell' ? 'powershell' : 'bash'],
+        // Monitor doesn't say which shell runs its command, so rules read
+        // it as both: a deny in either denies, an allow needs both.
+        shells: toolName === 'Monitor' ? ['bash', 'powershell'] : [toolName === 'PowerShell' ? 'powershell' : 'bash'],
       }, {
         cwd: config.cwd,
         attachmentsDir: config.attachmentsDir,

@@ -70,6 +70,7 @@ import { replaceMisspelling, addWordToDictionary } from './spellcheck.js';
 import crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { pathExists } from './fs-utils.js';
+import { isMarkdownFile } from '../shared/attachments.js';
 import * as path from 'node:path';
 import { EventEmitter } from 'node:events';
 
@@ -251,13 +252,17 @@ function newSessionId(requested: unknown): string {
 }
 
 /** Open a file in VS Code, then Cursor (launchEditor handles Windows .cmd
- *  shims), then the OS default opener, which goes straight to the OS
- *  (ShellExecute on Windows) with no cmd.exe parsing of the path. False
- *  when none could. */
+ *  shims). With neither, a Markdown file goes to its default app and any
+ *  other shows in its folder: Windows runs a script it's asked to open, and
+ *  the path came from the agent or the project. False when the file is
+ *  gone. */
 async function openInEditor(file: string, line: unknown): Promise<boolean> {
   if (await launchEditor('code', file, line)) return true;
   if (await launchEditor('cursor', file, line)) return true;
-  return (await shell.openPath(file)) === '';
+  if (isMarkdownFile(file) && (await shell.openPath(file)) === '') return true;
+  if (!(await pathExists(file))) return false;
+  shell.showItemInFolder(file);
+  return true;
 }
 
 export function registerHandlers() {
@@ -1524,7 +1529,7 @@ export function registerHandlers() {
   ipcMain.handle(IPC.SKILLS_OPEN, async (_event, sessionId: string, fallbackPath: string, skillPath: unknown) => {
     const { root, dirs, skillPath: file } = await skillEditTarget(sessionId, fallbackPath, skillPath);
     const target = (await readSkillFile(root, dirs, file)).path;
-    if (!(await openInEditor(target, undefined))) throw new Error('Could not open SKILL.md. Install the VS Code or Cursor CLI.');
+    if (!(await openInEditor(target, undefined))) throw new Error('Could not open SKILL.md: it is gone.');
   });
 
   /** Where Share and Link work for a thread: its project root, and Claude
@@ -1735,7 +1740,7 @@ export function registerHandlers() {
       throw new Error('Path traversal not allowed');
     }
 
-    if (!(await openInEditor(resolved, line))) throw new Error('Could not open file. Install the VS Code or Cursor CLI.');
+    if (!(await openInEditor(resolved, line))) throw new Error('Could not open the file: it is gone.');
   });
 
   // ─── External links & process cleanup ───

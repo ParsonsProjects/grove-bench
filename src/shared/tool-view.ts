@@ -172,6 +172,14 @@ export function claudeToolView(toolName: string, toolInput: unknown): ToolView {
     case 'Bash':
     case 'PowerShell':
       return { kind: 'shell', command: typeof input.command === 'string' ? input.command : '' };
+    case 'Monitor': {
+      // A command left running, whose output lines the agent is told of: as
+      // much a shell command as Bash's. Or a WebSocket it listens to.
+      const command = str(input, 'command');
+      if (command) return { kind: 'shell', command };
+      const ws = (input.ws && typeof input.ws === 'object') ? input.ws as Record<string, unknown> : {};
+      return { kind: 'other', url: str(ws, 'url'), summary: str(input, 'description')?.slice(0, 120) };
+    }
     case 'WebFetch':
       return { kind: 'fetch', url: str(input, 'url') };
     case 'WebSearch':

@@ -9,8 +9,10 @@
  * The order: the thread's allowed tools, the user's deny and allow rules,
  * reads of the files the user attached, Grove's own tools, then the agent's
  * own checks (`guard`, Claude's sandbox), "always allow", and edits inside the
- * worktree in Edit and Read-safe modes for agents whose edits Grove approves.
+ * worktree (but not its git files) in Edit and Read-safe modes for agents
+ * whose edits Grove approves.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import type { ToolCategory, ToolRule } from '../shared/types.js';
 import type { ToolView } from '../shared/tool-view.js';
@@ -46,7 +48,7 @@ export interface PolicyContext {
    *  memory, follow-up and Preview looking tools run without a prompt. */
   groveServers?: ReadonlySet<GroveServerName>;
   /** Approve edits whose every path is inside `cwd`, or inside one of
-   *  `linkedWorktrees`: Edit and Read-safe modes, for agents whose modes
+   *  `linkedWorktrees`, and not in a git folder: Edit and Read-safe modes, for agents whose modes
    *  Grove applies itself (ACP). Claude Code applies its own. */
   approveEditsInWorktree?: boolean;
   /** The thread's linked projects' worktrees (AdapterConfig.linkedWorktrees). */
@@ -138,13 +140,48 @@ export function readsAttachedFiles(view: ToolView, cwd: string, attachmentsDir: 
   return paths.length > 0 && paths.every((p) => isPathInside(attachmentsDir, path.resolve(cwd, p)));
 }
 
+/** Whether `name` is what git calls its folder (or a worktree's file), in any
+ *  spelling Windows opens it by: other case, a trailing dot or space, a
+ *  stream (`.git::$INDEX_ALLOCATION`), its short name. */
+function isGitName(name: string): boolean {
+  return /^(?:\.git|git~\d+)$/i.test(name.split(':')[0].replace(/[. ]+$/, ''));
+}
+
+const namesGitFolder = (rel: string) => rel.split(/[\\/]/).some(isGitName);
+
+/** Where a write to `file` lands, links followed. The file may not exist
+ *  yet, nor what a link points at. */
+function realTarget(file: string, links = 0): string {
+  try {
+    return fs.realpathSync.native(file);
+  } catch { /* not there: go by its folder, or by where its link points */ }
+  const parent = path.dirname(file);
+  if (parent === file || links > 40) return file;
+  const here = path.join(realTarget(parent, links), path.basename(file));
+  try {
+    return realTarget(path.resolve(path.dirname(here), fs.readlinkSync(here)), links + 1);
+  } catch {
+    return here;
+  }
+}
+
+/** Whether a path in `root` is git's own: `.git` itself or anything under
+ *  one, by name or through a link. Its config and hooks hold commands that
+ *  git runs, Grove's own `git status` included. */
+export function isGitInternal(root: string, file: string): boolean {
+  return namesGitFolder(path.relative(root, file))
+    || namesGitFolder(path.relative(realTarget(root), realTarget(file)));
+}
+
 /** Whether every path an edit names is inside the worktree, or one of the
- *  thread's linked worktrees (none named: no). */
+ *  thread's linked worktrees, and none is git's own (none named: no). Claude
+ *  Code asks about git's files itself; for other agents Grove has to. */
 export function editsInsideWorktree(view: ToolView, cwd: string, linkedWorktrees: readonly string[] = []): boolean {
   const paths = pathsOf(view);
   return paths.length > 0 && paths.every((p) => {
     const resolved = path.resolve(cwd, p);
-    return isPathInside(cwd, resolved) || linkedWorktrees.some((w) => isPathInside(w, resolved));
+    const root = [cwd, ...linkedWorktrees].find((w) => isPathInside(w, resolved));
+    return root !== undefined && !isGitInternal(root, resolved);
   });
 }
 

@@ -75,6 +75,9 @@
   /** A command the agent only titled (it sent no command text, as Gemini CLI
    *  does): shown as its own description, not as the command. */
   let describedCommand = $derived(isBashTool && !bashCommand ? (view.summary ?? '') : '');
+  /** The command another kind of tool is given, such as an MCP server's:
+   *  shown even when the call describes itself some other way. */
+  let otherCommand = $derived(!isBashTool && !isEditTool && typeof input?.command === 'string' ? input.command : '');
   let fetchUrl = $derived(isWebFetch ? (view.url ?? String(input?.url ?? '')) : '');
   /** A large edit waits for "Show edit", as in the thread (quickEditDiff);
    *  the decision buttons work either way. */
@@ -272,7 +275,8 @@
         title={`${filePath}\nOpen in editor`}
       >{@render fileName(filePath)}</button>
     {:else if !isBashTool}
-      {@const target = viewTarget || summarizeInput(toolInput)}
+      {@const about = viewTarget || summarizeInput(toolInput)}
+      {@const target = otherCommand && otherCommand.startsWith(about) ? '' : about}
       {#if target && target === view.path}
         <span class="text-muted-foreground min-w-0 flex-1 flex" title={target}>{@render fileName(target)}</span>
       {:else}
@@ -301,6 +305,8 @@
   {:else if describedCommand}
     {@render commandText(describedCommand)}
     <div class="text-caption text-muted-foreground mt-0.5">As the agent describes it. It didn't send the exact command.</div>
+  {:else if otherCommand}
+    {@render commandText(otherCommand)}
   {/if}
 
   <!-- URL preview for WebFetch -->

@@ -1747,18 +1747,31 @@ describe('file handlers', () => {
     expect(git.revertFile).not.toHaveBeenCalled();
   });
 
-  it('FILE_OPEN_IN_EDITOR tries VS Code, then Cursor, then the OS opener', async () => {
-    vi.mocked(launchEditor).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
-    await invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', 'src/a.ts', 12);
+  it('FILE_OPEN_IN_EDITOR tries VS Code, then Cursor, then shows the file in its folder without running it', async () => {
+    write('src/a.bat', 'echo hi');
+    vi.mocked(launchEditor).mockResolvedValue(false);
+    await invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', 'src/a.bat', 12);
 
-    const resolved = path.join(wt, 'src', 'a.ts');
+    const resolved = path.join(wt, 'src', 'a.bat');
     expect(launchEditor).toHaveBeenNthCalledWith(1, 'code', resolved, 12);
     expect(launchEditor).toHaveBeenNthCalledWith(2, 'cursor', resolved, 12);
-    expect(shell.openPath).toHaveBeenCalledWith(resolved);
+    expect(shell.showItemInFolder).toHaveBeenCalledWith(resolved);
+    expect(shell.openPath).not.toHaveBeenCalled();
 
+    await expect(invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', 'src/gone.ts')).rejects.toThrow('Could not open the file: it is gone');
+  });
+
+  it('FILE_OPEN_IN_EDITOR opens Markdown in its default app when there is no editor, or shows it without one', async () => {
+    write('notes.md', '# Notes');
+    const resolved = path.join(wt, 'notes.md');
     vi.mocked(launchEditor).mockResolvedValue(false);
+    await invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', 'notes.md');
+    expect(shell.openPath).toHaveBeenCalledWith(resolved);
+    expect(shell.showItemInFolder).not.toHaveBeenCalled();
+
     vi.mocked(shell.openPath).mockResolvedValue('No application is associated');
-    await expect(invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', 'src/a.ts')).rejects.toThrow('Could not open file');
+    await invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', 'notes.md');
+    expect(shell.showItemInFolder).toHaveBeenCalledWith(resolved);
   });
 
   it('FILE_OPEN_IN_EDITOR stops at the first editor that opens', async () => {
