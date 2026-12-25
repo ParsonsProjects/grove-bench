@@ -40,6 +40,7 @@
   import StatusBarLastTurn from './StatusBarLastTurn.svelte';
   import LazyImageLightbox from './LazyImageLightbox.svelte';
   import { ThreadImages, type ShownImage } from '$lib/thread-images.svelte.js';
+  import { errorMessage } from '../../shared/error-message.js';
 
   let { sessionId }: { sessionId: string } = $props();
 
@@ -140,7 +141,7 @@
     try {
       await backgroundTaskStore.stop(sessionId, taskId);
     } catch (err) {
-      bgTaskStopError = err instanceof Error ? err.message : String(err);
+      bgTaskStopError = errorMessage(err);
     }
   }
 

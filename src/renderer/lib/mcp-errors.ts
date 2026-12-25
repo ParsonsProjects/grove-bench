@@ -8,16 +8,11 @@
  * with the terse `Server status: needs-auth`. Neither is useful on its own.
  */
 
-import { errorMessage } from '../../shared/error-message.js';
+import { errorMessage, stripIpcErrorPrefix } from '../../shared/error-message.js';
 
-const IPC_PREFIX = /^Error invoking remote method '[^']*':\s*(?:\w*Error:\s*)?/;
+export { stripIpcErrorPrefix };
 
 export type McpAction = 'reconnect' | 'enable' | 'disable';
-
-/** Strip Electron's "Error invoking remote method" wrapper from a message. */
-export function stripIpcErrorPrefix(message: string): string {
-  return message.replace(IPC_PREFIX, '').trim();
-}
 
 /** What to show for an error from an IPC call: its message without
  *  Electron's wrapper, or `fallback` when that leaves nothing (an empty

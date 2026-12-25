@@ -33,6 +33,7 @@
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import * as Command from '$lib/components/ui/command/index.js';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
+  import { errorMessage } from '../../shared/error-message.js';
 
   let textEl = $state<HTMLTextAreaElement | null>(null);
 
@@ -63,7 +64,7 @@
       await prerequisitesStore.checkSignIn(agentId);
       if (store.prerequisites?.agents[agentId]?.authenticated === false) signInError = `${agentName} still isn't signed in.`;
     } catch (e) {
-      signInError = e instanceof Error ? e.message : String(e);
+      signInError = errorMessage(e);
     }
   }
 
