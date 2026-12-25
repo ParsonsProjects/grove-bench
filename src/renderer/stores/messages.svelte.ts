@@ -4,6 +4,7 @@ import { attachedFilesFromSent, type SentBlock } from '../../shared/prompt-text.
 import { userMessageLabel } from '../lib/message-label.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { notifyOs } from '../lib/os-notify.js';
+import { nextOpening } from './dock.svelte.js';
 import { checkpointStore } from './checkpoints.svelte.js';
 import { backgroundTaskStore } from './backgroundTask.svelte.js';
 import { threadItemsStore } from './threadItems.svelte.js';
@@ -523,6 +524,10 @@ class MessageStore {
 
   /** Active tab per session (survives component remount) */
   activeTabBySession = $state<Record<string, 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview'>>({});
+  /** When each thread's tab was last opened, for the dock (nextOpening). */
+  private tabOpeningBySession = $state<Record<string, number>>({});
+  /** Threads whose open tab sits beside the chat (WorkspacePane). */
+  private besideBySession = $state<Record<string, boolean>>({});
 
   /** Activity view mode per session. Unset = the global default
    *  (settings.defaultActivityView). Not persisted across restarts. */
@@ -1192,6 +1197,29 @@ class MessageStore {
 
   setActiveTab(sessionId: string, tab: 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview') {
     this.activeTabBySession[sessionId] = tab;
+    // Over the dock's other panels, as whatever was opened last is.
+    if (tab !== 'activity') this.tabOpeningBySession[sessionId] = nextOpening();
+  }
+
+  /** The opening its tab last had in the dock (nextOpening). */
+  getTabOpening(sessionId: string): number {
+    return this.tabOpeningBySession[sessionId] ?? 0;
+  }
+
+  /** WorkspacePane says whether the open tab sits beside the chat, or in its
+   *  place because there's no room for both. */
+  setBeside(sessionId: string, beside: boolean) {
+    if ((this.besideBySession[sessionId] ?? false) !== beside) this.besideBySession[sessionId] = beside;
+  }
+
+  /** Whether the chat is in view: no tab is open, or it's beside the chat. */
+  isThreadShown(sessionId: string): boolean {
+    return this.getActiveTab(sessionId) === 'activity' || (this.besideBySession[sessionId] ?? false);
+  }
+
+  /** Bring the chat into view. A tab beside it stays open; one covering it closes. */
+  showThread(sessionId: string) {
+    if (!this.isThreadShown(sessionId)) this.setActiveTab(sessionId, 'activity');
   }
 
   getViewMode(sessionId: string): import('../lib/message-view.js').MessageViewMode {
@@ -3139,14 +3167,14 @@ class MessageStore {
       } else {
         this.setDraft(sessionId, rewindMsg.text);
       }
-      this.setActiveTab(sessionId, 'activity');
+      this.showThread(sessionId);
     } else if (this._replayBuffer === null && this.sideEffects) {
       // A live rewind to a message in a history page not loaded yet: every
       // loaded message comes after it, and main has cut them all. Show the
       // now shorter history from its end instead.
       const text = checkpointStore.getCheckpoints(sessionId).find((c) => c.uuid === event.toMessageId)?.text;
       if (text) this.replacePrompt(sessionId, text);
-      this.setActiveTab(sessionId, 'activity');
+      this.showThread(sessionId);
       void this.reloadHistoryTail(sessionId);
     }
     this.isRunning[sessionId] = false;

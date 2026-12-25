@@ -15,7 +15,7 @@ import { imageSrc } from './thread-images.svelte.js';
 
 /** Show the message an event made in the Thread tab, as a search hit does. */
 export function showInThread(sessionId: string, eventIndex: number): void {
-  messageStore.setActiveTab(sessionId, 'activity');
+  messageStore.showThread(sessionId);
   messageStore.requestJump(sessionId, { eventIndex, uuid: null, bookmarkId: '' });
 }
 

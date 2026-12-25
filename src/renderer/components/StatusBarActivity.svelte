@@ -156,7 +156,7 @@
 
   function showThread() {
     open = false;
-    messageStore.setActiveTab(sessionId, 'activity');
+    messageStore.showThread(sessionId);
   }
 </script>
 

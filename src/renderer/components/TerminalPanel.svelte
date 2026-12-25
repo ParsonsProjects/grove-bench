@@ -129,7 +129,7 @@
     // The prompt editor is not mounted while the Terminal tab is showing, so
     // go through the draft as well as the live insert request.
     messageStore.appendToPrompt(sessionId, context);
-    messageStore.setActiveTab(sessionId, 'activity');
+    messageStore.showThread(sessionId);
   }
 
   onMount(async () => {

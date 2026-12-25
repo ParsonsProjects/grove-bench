@@ -1,0 +1,155 @@
+<script lang="ts">
+  /**
+   * The line above a thread: its name and project, then what opens beside it
+   * (Changes, Terminal, Preview) and the menu with everything else about it.
+   * Pressing the one that's open closes it.
+   */
+  import { messageStore } from '../stores/messages.svelte.js';
+  import { store } from '../stores/sessions.svelte.js';
+  import { settingsStore } from '../stores/settings.svelte.js';
+  import { goalStore } from '../stores/goals.svelte.js';
+  import { agentsStore } from '../stores/agents.svelte.js';
+  import { gitStatusStore } from '../stores/gitStatus.svelte.js';
+  import { terminalStore } from '../stores/terminal.svelte.js';
+  import { previewStore } from '../stores/preview.svelte.js';
+  import { threadActionsStore } from '../stores/threadActions.svelte.js';
+  import { threadLabel } from '../lib/thread-label.js';
+  import type { WorkspaceTab } from '../lib/keyboard-shortcuts.js';
+  import ThreadViewSelect from './ThreadViewSelect.svelte';
+  import StatusBarPopover from './StatusBarPopover.svelte';
+  import FileDiffIcon from '@lucide/svelte/icons/file-diff';
+  import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
+  import GlobeIcon from '@lucide/svelte/icons/globe';
+  import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Badge } from '$lib/components/ui/badge/index.js';
+  import { Pulse } from '$lib/components/ui/pulse/index.js';
+  import { menuItem, menuSeparator } from '$lib/components/ui/menu/index.js';
+
+  let { sessionId, showing, covered = false, onopen }: {
+    sessionId: string;
+    /** The tab on show beside or over the thread, or null. */
+    showing: WorkspaceTab | null;
+    /** The chat is under that tab, so the header offers the way back. */
+    covered?: boolean;
+    onopen: (tab: WorkspaceTab) => void;
+  } = $props();
+
+  let session = $derived(store.sessions.find((s) => s.id === sessionId));
+  let title = $derived(session ? threadLabel(session) : '');
+  let project = $derived(session ? store.repoDisplayName(session.repoPath) : '');
+  let changed = $derived(gitStatusStore.getStatus(sessionId).entries.length);
+  let terminalRunning = $derived(terminalStore.isAlive(sessionId));
+  let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
+  let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
+  let agentName = $derived(agentsStore.get(session?.agentType ?? agentsStore.defaultId)?.displayName ?? null);
+  let goalHidden = $derived(settingsStore.current.showConversationGoal && goalStore.get(sessionId).hidden);
+  let needsInput = $derived(messageStore.needsInput(sessionId));
+  let isRunning = $derived(messageStore.getIsRunning(sessionId));
+  let changesOpen = $derived(showing === 'changes' || showing === 'checkpoints');
+
+  let menuOpen = $state(false);
+  let actions = $derived(menuOpen ? threadActionsStore.for(sessionId) : []);
+
+  // Another thread opened over this one: its menu is for this one.
+  $effect(() => { if (store.activeSessionId !== sessionId) menuOpen = false; });
+
+  function run(action: () => void) {
+    menuOpen = false;
+    action();
+  }
+</script>
+
+<header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
+  <h1 class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
+  <span class="text-xs text-muted-foreground truncate shrink-[3] min-w-0" title={session?.repoPath}>{project}</span>
+  <span class="flex-1"></span>
+  <div class="flex items-center gap-0.5 shrink-0">
+    {#if covered}
+      <!-- What the chat is up to, while it can't be seen. -->
+      <Button variant="quiet" size="sm" class="px-2 gap-1.5" onclick={() => messageStore.setActiveTab(sessionId, 'activity')} title="Back to the thread (Alt+1)">
+        Thread
+        {#if needsInput}<Pulse tone="attention" size="sm" />{:else if isRunning}<Pulse size="sm" />{/if}
+      </Button>
+    {/if}
+    <Button
+      variant="quiet"
+      size="sm"
+      class="px-2 gap-1.5 {changesOpen ? 'bg-accent text-foreground' : ''}"
+      onclick={() => onopen('changes')}
+      aria-pressed={changesOpen}
+      aria-label={changed ? `Changes, ${changed} file${changed === 1 ? '' : 's'}` : 'Changes'}
+      title="Changes (Alt+2). By turn: Alt+3"
+    >
+      <FileDiffIcon />
+      {#if changed}<Badge tone="muted" count>{changed}</Badge>{/if}
+    </Button>
+    <Button
+      variant="quiet"
+      size="sm"
+      class="relative px-2 {showing === 'terminal' ? 'bg-accent text-foreground' : ''}"
+      onclick={() => onopen('terminal')}
+      aria-pressed={showing === 'terminal'}
+      aria-label={terminalRunning ? 'Terminal, running' : 'Terminal'}
+      title="Terminal (Alt+4)"
+    >
+      <SquareTerminalIcon />
+      {#if terminalRunning}<span class="absolute top-1 right-1 size-1.5 bg-status-working" aria-hidden="true"></span>{/if}
+    </Button>
+    <Button
+      variant="quiet"
+      size="sm"
+      class="relative px-2 {showing === 'preview' ? 'bg-accent text-foreground' : ''}"
+      onclick={() => onopen('preview')}
+      aria-pressed={showing === 'preview'}
+      aria-label={previewUnseen ? 'Preview, the agent used the browser' : 'Preview'}
+      title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
+    >
+      <GlobeIcon />
+      {#if previewUnseen}
+        <span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>
+      {:else if previewLoading}
+        <Pulse size="xs" class="absolute top-1 right-1" />
+      {/if}
+    </Button>
+    <StatusBarPopover bind:open={menuOpen} side="below" align="right" surface="list" panelClass="w-72 max-h-[70vh] overflow-y-auto" label="About this thread" testid="thread-menu">
+      {#snippet trigger()}
+        <Button
+          variant="quiet"
+          size="sm"
+          class="px-2 {menuOpen ? 'bg-accent text-foreground' : ''}"
+          onclick={() => { menuOpen = !menuOpen; }}
+          aria-expanded={menuOpen}
+          aria-haspopup="dialog"
+          aria-label="About this thread"
+          title="About this thread, and what you can do with it"
+          data-popover-trigger
+        >
+          <EllipsisIcon />
+        </Button>
+      {/snippet}
+      <dl class="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 px-2 py-1.5 text-xs">
+        <dt class="text-muted-foreground">Project</dt>
+        <dd class="truncate" title={session?.repoPath}>{project}</dd>
+        {#if session?.branch}
+          <dt class="text-muted-foreground">Branch</dt>
+          <dd class="break-all">{session.branch}</dd>
+        {/if}
+        {#if agentName}
+          <dt class="text-muted-foreground">Agent</dt>
+          <dd class="truncate">{agentName}</dd>
+        {/if}
+        <dt class="text-muted-foreground self-center">View</dt>
+        <dd class="-ml-1 flex py-0.5"><ThreadViewSelect {sessionId} /></dd>
+      </dl>
+      {#if goalHidden}
+        <div class={menuSeparator}></div>
+        <button type="button" class={menuItem()} onclick={() => run(() => void goalStore.setHidden(sessionId, false))}>Show the thread goal</button>
+      {/if}
+      {#each actions as item, i (item.label)}
+        {#if item.separator || i === 0}<div class={menuSeparator}></div>{/if}
+        <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} onclick={() => run(item.action)}>{item.label}</button>
+      {/each}
+    </StatusBarPopover>
+  </div>
+</header>

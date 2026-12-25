@@ -52,7 +52,7 @@
   let streamingText = $derived(messageStore.getStreamingText(sessionId));
   // Nor does a hidden pane draw its live reply (re-parsed on every flush);
   // shown again, it draws what has arrived so far.
-  let paneShown = $derived(threadOpen && messageStore.getActiveTab(sessionId) === 'activity');
+  let paneShown = $derived(threadOpen && messageStore.isThreadShown(sessionId));
   let streamingThinking = $derived(messageStore.getStreamingThinking(sessionId));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let activity = $derived(messageStore.getActivity(sessionId));
@@ -909,9 +909,9 @@
   function handleSearchKeydown(e: KeyboardEvent) {
     // Inactive session panes stay mounted (hidden via CSS); only the active
     // session should toggle its search bar on Ctrl/Cmd+F, and only while its
-    // Activity tab is showing (other tabs hide this pane the same way).
+    // chat is in view (a tab with no room beside it hides this pane the same way).
     if (!threadOpen) return;
-    if (messageStore.getActiveTab(sessionId) !== 'activity') return;
+    if (!messageStore.isThreadShown(sessionId)) return;
     if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
       e.preventDefault();
       searchOpen = !searchOpen;

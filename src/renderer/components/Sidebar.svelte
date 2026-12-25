@@ -15,6 +15,7 @@
   import { groupStore } from '../stores/groups.svelte.js';
   import { todoStore } from '../stores/todo.svelte.js';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
+  import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import WandSparklesIcon from '@lucide/svelte/icons/wand-sparkles';
   import ListTodoIcon from '@lucide/svelte/icons/list-todo';
@@ -180,13 +181,9 @@
     contextMenu = { x: e.clientX, y: e.clientY, sessionId };
   }
 
-  interface MenuItem {
-    label: string;
-    icon: 'rename' | 'folder' | 'export' | 'destroy' | 'add' | 'close' | 'ungroup' | 'todo' | 'unread' | 'read' | 'link';
-    action: () => void;
-    variant?: 'destructive';
-    separator?: boolean;
-  }
+  type MenuItem = ThreadAction;
+  // The same actions in the open thread's own menu (ThreadHeader).
+  onMount(() => threadActionsStore.provide(getContextMenuItems));
 
   function getContextMenuItems(sessionId: string): MenuItem[] {
     const session = store.sessions.find(s => s.id === sessionId);

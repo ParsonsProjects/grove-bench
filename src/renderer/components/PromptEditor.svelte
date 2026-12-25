@@ -291,7 +291,7 @@
       userResized = false;
       if (textarea) textarea.style.height = '';
       // Sending from the Changes tab returns to Activity so the response shows.
-      messageStore.setActiveTab(sessionId, 'activity');
+      messageStore.showThread(sessionId);
       return;
     }
 
@@ -349,7 +349,7 @@
     if (textarea) textarea.style.height = '';
     // Sending from the Changes tab returns to Activity so the response shows
     // (no-op when already on Activity).
-    messageStore.setActiveTab(sessionId, 'activity');
+    messageStore.showThread(sessionId);
   }
 
   /** Put the suggested prompt in the box, to send as it is or edit first. */

@@ -44,7 +44,8 @@
   // Open in Changes (from an edit in the thread): the file it named, a way
   // back while the tab stays open, and a note when the file isn't there.
   let request = $derived(changesFocusStore.requested[sessionId] ?? null);
-  let fromThread = $derived(!!changesFocusStore.fromThread[sessionId]);
+  /** Beside the thread there is nothing to go back to. */
+  let fromThread = $derived(!!changesFocusStore.fromThread[sessionId] && !messageStore.isThreadShown(sessionId));
   let notFound = $derived(changesFocusStore.notFound[sessionId] ?? null);
   $effect(() => {
     if (!tabActive) untrack(() => changesFocusStore.forget(sessionId));

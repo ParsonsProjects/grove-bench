@@ -1,6 +1,6 @@
 /**
- * The dock: a column on the right of a thread, between its tab bar and its
- * bottom bar (the status bar and message box), where the Focus panel, a
+ * The dock: a column on the right of a thread, the full height of its pane,
+ * where the thread's work (Changes, Terminal, Preview), the Focus panel, a
  * subagent's thread, Bookmarks and Follow-ups open beside the thread
  * instead of over it. The message box and the thread stay in reach while you read.
  *
@@ -10,12 +10,15 @@
  * last had (nextOpening), so there is no second record to keep in step.
  * Where each panel docks is SideDock's business.
  */
-export type DockPanel = 'focus' | 'subagent' | 'bookmarks' | 'followups';
+export type DockPanel = 'work' | 'focus' | 'subagent' | 'bookmarks' | 'followups';
 
 /** The narrowest a docked panel gets, and the room it always leaves the
  *  thread beside it (px). */
 export const DOCK_MIN_WIDTH = 256;
 export const DOCK_THREAD_MIN_WIDTH = 320;
+/** The narrowest pane that fits a thread with its work beside it (px).
+ *  Narrower, the work covers the thread. */
+export const WORK_BESIDE_MIN_WIDTH = 720;
 
 let openings = 0;
 
@@ -39,6 +42,10 @@ export function lastOpened(present: readonly { panel: DockPanel; opening: number
 class DockStore {
   /** Widths a panel was dragged to (px), kept until the app restarts. */
   widths = $state<Partial<Record<DockPanel, number>>>({});
+
+  /** Changes, Terminal and Preview over the thread instead of beside it, for
+   *  a long diff. Until the app restarts, for every thread. */
+  workFull = $state(false);
 
   setWidth(panel: DockPanel, px: number): void {
     this.widths = { ...this.widths, [panel]: px };

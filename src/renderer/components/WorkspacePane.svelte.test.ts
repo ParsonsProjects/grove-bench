@@ -10,6 +10,7 @@ import { messageStore } from '../stores/messages.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
+import { dockStore } from '../stores/dock.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 
 const agents = { 'claude-code': { available: true, authenticated: true } };
@@ -76,7 +77,7 @@ describe('WorkspacePane in a conversation without git', () => {
     store.prerequisites = { git: { available: true, meetsMinimum: true }, agents };
     messageStore.setActiveTab('n1', 'checkpoints');
     render(WorkspacePane, { sessionId: 'n1' });
-    await screen.findByText('Checkpoints needs git');
+    await screen.findByText('Going back a turn needs git');
     expect(screen.getByText(/This thread runs without git, so no checkpoints are saved/)).toBeInTheDocument();
     // One on Checkpoints, one on the hidden Changes tab.
     expect(screen.getAllByRole('img', { name: 'Ready' })).toHaveLength(2);
@@ -86,13 +87,18 @@ describe('WorkspacePane in a conversation without git', () => {
     expect(document.querySelectorAll('[data-scenery="watering-can"]')).toHaveLength(1);
   });
 
-  it('calls the chat tab Thread, and points back to it from other tabs', async () => {
+  it('offers the way back to the thread while a tab covers it', async () => {
     store.prerequisites = { git: { available: true, meetsMinimum: true }, agents };
     messageStore.setActiveTab('n1', 'checkpoints');
     render(WorkspacePane, { sessionId: 'n1' });
-    expect(await screen.findByRole('button', { name: /^Thread\s+Alt\+1/ })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Activity/ })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Switch to Thread to send messages (Alt+1)' })).toBeInTheDocument();
+    const back = await screen.findByTitle('Back to the thread (Alt+1)');
+    expect(document.querySelector('[data-thread]')).toHaveClass('hidden');
+    // The message box stays, whatever is open.
+    expect(document.querySelector('textarea')).toBeInTheDocument();
+
+    await fireEvent.click(back);
+    expect(document.querySelector('[data-thread]')).not.toHaveClass('hidden');
+    expect(screen.queryByTitle('Back to the thread (Alt+1)')).toBeNull();
   });
 });
 
@@ -105,17 +111,10 @@ describe('WorkspacePane thread view picker', () => {
     messageStore.setActiveTab('n1', 'activity');
   });
 
-  it('sits on the Thread tab only while it is open', async () => {
-    render(WorkspacePane, { sessionId: 'n1' });
-    expect(await screen.findByRole('combobox', { name: /^Thread view: / })).toBeInTheDocument();
-
-    messageStore.setActiveTab('n1', 'changes');
-    await waitFor(() => expect(screen.queryByRole('combobox', { name: /^Thread view: / })).toBeNull());
-  });
-
-  it('switches the view from its list', async () => {
+  it('switches the view from the thread\'s menu', async () => {
     messageStore.setViewMode('n1', 'summary');
     render(WorkspacePane, { sessionId: 'n1' });
+    await fireEvent.click(screen.getByRole('button', { name: 'About this thread' }));
     const trigger = await screen.findByRole('combobox', { name: /^Thread view: Summary/ });
 
     // jsdom has no pointer capture, so pick from the keyboard.
@@ -152,7 +151,7 @@ describe('WorkspacePane reading column', () => {
     await waitFor(() => expect(composerInColumn()).toBe(false));
   });
 
-  it('keeps the message box full width on other tabs', async () => {
+  it('keeps the message box full width under a tab that covers the thread', async () => {
     messageStore.setViewMode('n1', 'focus');
     render(WorkspacePane, { sessionId: 'n1' });
     await waitFor(() => expect(composerInColumn()).toBe(true));
@@ -161,15 +160,15 @@ describe('WorkspacePane reading column', () => {
     await waitFor(() => expect(composerInColumn()).toBe(false));
   });
 
-  it('keeps it full width while a panel is docked beside the thread, which it runs under too', async () => {
+  it('keeps it lined up while a panel is docked beside the thread, as it stays in the thread\'s column', async () => {
     messageStore.setViewMode('n1', 'summary');
     render(WorkspacePane, { sessionId: 'n1' });
     await waitFor(() => expect(composerInColumn()).toBe(true));
 
     markdownPreviewStore.show('# Notes', 'notes.md', 'n1');
-    await waitFor(() => expect(composerInColumn()).toBe(false));
+    await waitFor(() => expect(document.querySelector('[data-dock="focus"]')).not.toBeNull());
+    expect(composerInColumn()).toBe(true);
     markdownPreviewStore.close();
-    await waitFor(() => expect(composerInColumn()).toBe(true));
   });
 });
 
@@ -187,6 +186,87 @@ describe('WorkspacePane tabs', () => {
     messageStore.setActiveTab(SID, 'changes');
 
     expect(await screen.findByText(/No changes on this branch/)).toBeInTheDocument();
+  });
+});
+
+describe('WorkspacePane with room for both', () => {
+  /** Widths reported to the pane, as a window resize would. */
+  let resize: ((width: number) => void) | undefined;
+  beforeEach(() => {
+    store.sessions = [{ id: SID, branch: 'feat', displayName: 'Fix the login', repoPath: '/repo', status: 'running' }] as never;
+    store.activeSessionId = SID;
+    gitStatusStore.statusBySession = { [SID]: { entries: [] } };
+    messageStore.messagesBySession = { [SID]: [] };
+    dockStore.workFull = false;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private cb: () => void) {}
+      observe(el: HTMLElement) {
+        if (!el.classList.contains('grid')) return;
+        resize = (width) => { Object.defineProperty(el, 'clientWidth', { value: width, configurable: true }); this.cb(); flushSync(); };
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); dockStore.workFull = false; markdownPreviewStore.close(); });
+
+  const thread = () => document.querySelector('[data-thread]');
+  const dock = () => document.querySelector('[data-dock]');
+
+  it('opens Changes beside the thread, and over it once the window is too narrow, without mounting it again', async () => {
+    render(WorkspacePane, { sessionId: SID });
+    resize!(1100);
+    await fireEvent.click(screen.getByRole('button', { name: 'Changes' }));
+    await screen.findByText(/No changes on this branch/);
+    expect(dock()).toHaveAttribute('data-dock', 'work');
+    expect(thread()).not.toHaveClass('hidden');
+    expect(messageStore.isThreadShown(SID)).toBe(true);
+
+    const mounted = dock();
+    resize!(500);
+    expect(thread()).toHaveClass('hidden');
+    expect(messageStore.isThreadShown(SID)).toBe(false);
+    expect(dock()).toBe(mounted);
+  });
+
+  it('closes with the button that opened it, and with Alt+1', async () => {
+    render(WorkspacePane, { sessionId: SID });
+    resize!(1100);
+    const opener = () => screen.getByRole('button', { name: 'Changes', pressed: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Changes' }));
+    await fireEvent.click(opener());
+    expect(messageStore.getActiveTab(SID)).toBe('activity');
+
+    await fireEvent.keyDown(window, { key: '3', altKey: true });
+    expect(messageStore.getActiveTab(SID)).toBe('checkpoints');
+    expect(opener()).toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: '1', altKey: true });
+    expect(messageStore.getActiveTab(SID)).toBe('activity');
+  });
+
+  it('keeps Changes open when a message is sent beside it, and goes back to the thread when it covers it', async () => {
+    render(WorkspacePane, { sessionId: SID });
+    resize!(1100);
+    messageStore.setActiveTab(SID, 'changes');
+    flushSync();
+    messageStore.showThread(SID);
+    expect(messageStore.getActiveTab(SID)).toBe('changes');
+
+    dockStore.workFull = true;
+    flushSync();
+    expect(thread()).toHaveClass('hidden');
+    messageStore.showThread(SID);
+    expect(messageStore.getActiveTab(SID)).toBe('activity');
+  });
+
+  it('brings Changes back over a panel opened after it', async () => {
+    render(WorkspacePane, { sessionId: SID });
+    resize!(1100);
+    await fireEvent.keyDown(window, { key: '2', altKey: true });
+    markdownPreviewStore.show('# Notes', 'notes.md', SID);
+    await waitFor(() => expect(dock()).toHaveAttribute('data-dock', 'focus'));
+    await fireEvent.keyDown(window, { key: '2', altKey: true });
+    await waitFor(() => expect(dock()).toHaveAttribute('data-dock', 'work'));
   });
 });
 
@@ -409,9 +489,10 @@ describe('WorkspacePane taking the turn state from main', () => {
     expect(messageStore.hasPendingPermission(SID)).toBe(true);
   });
 
-  it("marks the Thread tab amber for a question, as for a permission prompt", async () => {
+  it("marks the way back to a covered thread amber for a question, as for a permission prompt", async () => {
+    messageStore.setActiveTab(SID, 'terminal');
     await load([prompt, toolUse, asked], { midTurn: true, pendingPromptIds: ['perm-1'], agentLive: true });
-    const mark = () => screen.getByTitle('Thread (Alt+1)').querySelector('.bg-status-attention');
+    const mark = () => screen.getByTitle('Back to the thread (Alt+1)').querySelector('.bg-status-attention');
     await waitFor(() => expect(mark()).not.toBeNull());
 
     messageStore.messagesBySession = { [SID]: [{ kind: 'question', id: 'q1', requestId: 'r1', toolUseId: 'tu1', questions: [], resolved: false }] };

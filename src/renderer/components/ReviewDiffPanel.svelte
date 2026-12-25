@@ -657,7 +657,7 @@
       messageStore.submitMessage(sessionId, { displayText: prompt, outgoing: prompt });
       reviewStore.clearComments(reviewKey);
       composer = null;
-      messageStore.setActiveTab(sessionId, 'activity');
+      messageStore.showThread(sessionId);
     } finally {
       sendingReview = false;
     }
@@ -868,14 +868,17 @@
   </div>
 {/snippet}
 
-<div class="flex-1 flex overflow-hidden">
+<!-- Beside a thread the panel can be 350px wide: the file list then sits over
+     the diff instead of taking half its width. -->
+<div class="@container flex-1 flex overflow-hidden">
+<div class="flex-1 min-w-0 flex overflow-hidden {collapsed ? '' : 'flex-col @2xl:flex-row'}">
   <!-- Left: File sidebar -->
   <!-- Rows are buttons, each read out as it gets focus. The arrow keys work
        from anywhere in the list, and after a click on its empty space. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={fileListEl}
-    class="{collapsed ? 'w-9' : 'w-56'} flex flex-col border-r border-border bg-sidebar shrink-0 overflow-hidden focus:outline-none focus-visible:ring-1 focus-visible:ring-primary focus-visible:ring-inset"
+    class="{collapsed ? 'w-9 border-r' : 'w-full max-h-2/5 border-b @2xl:w-56 @2xl:max-h-none @2xl:border-b-0 @2xl:border-r'} flex flex-col border-border bg-sidebar shrink-0 overflow-hidden focus:outline-none focus-visible:ring-1 focus-visible:ring-primary focus-visible:ring-inset"
     role="group"
     aria-label="Changed files"
     tabindex="-1"
@@ -1046,7 +1049,7 @@
   </div>
 
   <!-- Right: Diff viewer -->
-  <div class="flex-1 flex flex-col overflow-hidden">
+  <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
     {#if selectedEntry}
       {@const key = fileKey(selectedEntry)}
       {@const diffResult = fileDiffs[key]}
@@ -1257,6 +1260,7 @@
       {@render emptyPane('Select a file to view changes', undefined, undefined)}
     {/if}
   </div>
+</div>
 </div>
 
 <!-- Text-selection actions (Bookmark / To prompt) over the diff content -->
