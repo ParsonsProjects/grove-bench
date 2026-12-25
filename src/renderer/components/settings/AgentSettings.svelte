@@ -225,6 +225,12 @@
   let acpName = $state('');
   let acpCommand = $state('');
   let acpArgs = $state('');
+  /** Put an agent picked from the registry in the form. */
+  function fillAcpAgent(agent: { name: string; command: string; args: string[] }) {
+    acpName = agent.name;
+    acpCommand = agent.command;
+    acpArgs = joinArgs(agent.args);
+  }
   function addAcpAgent() {
     const command = acpCommand.trim();
     if (!command) return;
@@ -581,6 +587,6 @@
       />
       <Button variant="subtle-primary" onclick={addAcpAgent} disabled={!acpCommand.trim()} title={acpCommand.trim() ? undefined : 'Type its command first'}>Add</Button>
     </div>
-    <RegistryAgents onUse={(a) => { acpName = a.name; acpCommand = a.command; acpArgs = joinArgs(a.args); }} />
+    <RegistryAgents onUse={fillAcpAgent} />
   </div>
 </SettingsGroup>
