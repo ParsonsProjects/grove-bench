@@ -40,6 +40,15 @@ afterEach(() => {
 });
 
 describe('MarkdownBlock copy buttons', () => {
+  it.each([false, true])('gives lists that reach 100 room for their numbers (streaming: %s)', (streaming) => {
+    const list = (from: number, count: number) => Array.from({ length: count }, (_, i) => `${from + i}. step`).join('\n');
+    const long = (content: string) => render(MarkdownBlock, { content, streaming }).container.querySelector('ol')!.hasAttribute('data-long');
+    expect(long(list(1, 99))).toBe(false);
+    expect(long(list(1, 100))).toBe(true);
+    expect(long(list(98, 2))).toBe(false);
+    expect(long(list(99, 2))).toBe(true);
+  });
+
   it('copies the code the block shows', async () => {
     const { container } = render(MarkdownBlock, { content: '```\nnpm install\n```' });
     await fireEvent.click(container.querySelector('button.code-copy-btn')!);

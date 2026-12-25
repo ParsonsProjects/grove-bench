@@ -45,6 +45,16 @@
     },
   };
 
+  /** List renderer: marks a list whose numbers reach three digits, which need
+   *  more room (see the `ol` styles). */
+  const listRenderer = {
+    list(this: Renderer, token: Tokens.List) {
+      const html = Renderer.prototype.list.call(this, token) as string;
+      const last = token.ordered ? Number(token.start || 1) + token.items.length - 1 : 0;
+      return last >= 100 ? html.replace(/^<ol/, '<ol data-long') : html;
+    },
+  };
+
   function escapeAttr(text: string): string {
     return escapeHtml(text).replace(/"/g, '&quot;');
   }
@@ -75,12 +85,12 @@
     },
   };
 
-  // One-time setup: configured marked instances with custom code, table, image and link renderers
+  // One-time setup: configured marked instances with custom code, table, list, image and link renderers
   const markedInstance = new Marked({ gfm: true, breaks: true });
-  markedInstance.use({ renderer: { ...codeRenderer(true), ...tableRenderer, ...imageRenderer, ...linkRenderer } });
+  markedInstance.use({ renderer: { ...codeRenderer(true), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
 
   const markedStreaming = new Marked({ gfm: true, breaks: true });
-  markedStreaming.use({ renderer: { ...codeRenderer(false), ...tableRenderer, ...imageRenderer, ...linkRenderer } });
+  markedStreaming.use({ renderer: { ...codeRenderer(false), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
 
   /** Raw HTML a reply can't use: a form would navigate the app window, and
    *  the rest would let it draw outside its own message, over a permission
@@ -264,6 +274,10 @@
     margin: 0.4em 0;
     padding-left: 1.5em;
   }
+  /* A list's numbers are drawn in its padding, and "contain" above cuts off
+     what doesn't fit there. */
+  .markdown-content :global(ol) { padding-left: 2.5em; }
+  .markdown-content :global(ol[data-long]) { padding-left: 4em; }
   /* Tailwind's base styles turn list markers off; lists here need them. */
   .markdown-content :global(ul) { list-style: disc; }
   .markdown-content :global(ul ul) { list-style: circle; }
