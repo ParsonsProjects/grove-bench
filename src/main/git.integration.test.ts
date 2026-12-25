@@ -77,6 +77,28 @@ describe('a local base behind origin', () => {
   });
 });
 
+describe('branchCommits after a squash merge', () => {
+  it('leaves out what the merged PR held, and lists only what came after', async () => {
+    run('checkout', '-q', '-b', 'grove/feat');
+    commit('m1.txt', 'mine 1');
+    const head = commit('m2.txt', 'mine 2');
+    // main has the same work, as one commit of its own.
+    run('checkout', '-q', 'main');
+    run('merge', '-q', '--squash', 'grove/feat');
+    run('commit', '-qm', 'Mine (#1)');
+    run('checkout', '-q', 'grove/feat');
+    const subjects = async (merged?: string[]) => (await branchCommits(repo, 'main', { merged })).map((c) => c.subject);
+
+    expect(await subjects()).toEqual(['mine 2', 'mine 1']);
+    expect(await subjects([head])).toEqual([]);
+
+    commit('m3.txt', 'mine 3');
+    expect(await subjects([head])).toEqual(['mine 3']);
+    // A commit this copy never fetched, and something that isn't one, change nothing.
+    expect(await subjects(['0'.repeat(39) + '1', '--all'])).toEqual(['mine 3', 'mine 2', 'mine 1']);
+  });
+});
+
 describe('branchCommits that can\'t list them', () => {
   it('says the base is missing when the repository has no such branch', async () => {
     await expect(branchCommits(repo, 'develop')).rejects.toBeInstanceOf(MissingBaseError);

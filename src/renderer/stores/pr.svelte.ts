@@ -124,6 +124,14 @@ interface PushError {
   afterFetch: number;
 }
 
+/** A PR action of the branch popup (PrStore.runPrAction). */
+interface PrActionState {
+  busy: { label: string; doing: string } | null;
+  error: string | null;
+  /** What a finished action wants said (a branch kept, a copy not pulled). */
+  note: string | null;
+}
+
 /** What the branch's icon shows and says (PrStore.branchShip). */
 export interface BranchShip {
   track: ShipTrack;
@@ -314,6 +322,7 @@ class PrStore {
       pr,
       pushFailed: !!this.getPushError(sessionId),
       canCreatePr: this.canCreatePr(sessionId),
+      branch: sessionStore.sessions.find((s) => s.id === sessionId)?.branch,
     });
     // Before the sync status comes in, getSync's empty default would read
     // as "not pushed yet". A PR's own push step doesn't lean on it.
@@ -599,6 +608,34 @@ class PrStore {
   actionOptionsBySession = $state<Record<string, { key: string; options: PrActionOptions }>>({});
   /** The PR number whose branch the popup deleted, until a fetch says so. */
   branchDeletedBySession = $state<Record<string, number>>({});
+
+  /** The popup's PR action under way in each thread, and what the last one
+   *  came to. Here, not in the popup, which can close (or show another
+   *  step) before GitHub answers. */
+  prActionBySession = $state<Record<string, PrActionState>>({});
+
+  /** Run a PR action for the popup, one at a time per thread. `label` names
+   *  it in an error; `doing` is what its button says meanwhile. */
+  async runPrAction(sessionId: string, label: string, doing: string, run: () => Promise<string | null | undefined | void>): Promise<boolean> {
+    if (this.prActionBySession[sessionId]?.busy) return false;
+    const settle = (state: PrActionState) => { this.prActionBySession = { ...this.prActionBySession, [sessionId]: state }; };
+    settle({ busy: { label, doing }, error: null, note: null });
+    try {
+      const note = (await run()) ?? null;
+      settle({ busy: null, error: null, note });
+      return true;
+    } catch (e) {
+      settle({ busy: null, error: prActionError(e, label), note: null });
+      return false;
+    }
+  }
+
+  /** Drop what the last PR action came to, once it has been read. */
+  clearPrAction(sessionId: string): void {
+    if (this.prActionBySession[sessionId]?.busy) return;
+    const { [sessionId]: _drop, ...rest } = this.prActionBySession;
+    this.prActionBySession = rest;
+  }
 
   /** What the popup may offer for the thread's PR, once asked for
    *  (loadActionOptions); null before, or for a PR in another state. */
@@ -1120,6 +1157,8 @@ class PrStore {
     this.fetchFailedBySession = restFailed;
     const { [sessionId]: _o, ...restOptions } = this.actionOptionsBySession;
     this.actionOptionsBySession = restOptions;
+    const { [sessionId]: _ac, ...restActions } = this.prActionBySession;
+    this.prActionBySession = restActions;
     const { [sessionId]: _d, ...restDeleted } = this.branchDeletedBySession;
     this.branchDeletedBySession = restDeleted;
     for (const runId of Object.keys(this.rerunsBySession[sessionId] ?? {})) this.setRerunMark(sessionId, runId, undefined);

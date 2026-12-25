@@ -149,6 +149,17 @@ describe('shipTrack next', () => {
     expect(next({ pushFailed: true, pr: pr({ checks: failing }) })).toEqual({ next: 'act: Push failed [retry-push]', marked: true });
   });
 
+  it('says why a push would be refused, rather than offer it, when origin has commits too', () => {
+    const sync = { upstream: 'origin/feat', ahead: 2, behind: 1 };
+    const refused = { next: "act: GitHub has 1 commit this branch doesn't", marked: true };
+    expect(next({ sync, branch: 'feat', pr: pr() })).toEqual(refused);
+    expect(next({ sync, branch: 'feat', pr: pr(), pushFailed: true })).toEqual(refused);
+    expect(track({ sync, branch: 'feat', pr: pr() }).steps[0]).toMatchObject({ state: 'attention', detail: '2 commits to push, 1 to pull first' });
+
+    // A new branch still following origin/main: its push makes its own copy.
+    expect(next({ sync: { ...sync, upstream: 'origin/main' }, branch: 'feat', pr: pr() })).toEqual({ next: 'act: 2 commits not pushed [push]', marked: true });
+  });
+
   it('offers a PR, by the agent, once pushed or with commits waiting; before that only shows the way', () => {
     expect(next({ canCreatePr: true })).toEqual({ next: 'act: No PR yet [create-pr]', marked: true });
     expect(next({ canCreatePr: true, sync: { upstream: null, ahead: 0, behind: 0 } })).toEqual({ next: 'wait: Not pushed yet [create-pr]', marked: false });

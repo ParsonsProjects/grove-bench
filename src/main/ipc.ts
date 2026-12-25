@@ -2059,11 +2059,12 @@ export function registerHandlers() {
     return squashSince(worktree.path, base.trim(), typeof message === 'string' ? message : '');
   });
 
-  ipcMain.handle(IPC.GIT_BRANCH_COMMITS, async (_event, sessionId: string, base: string, opts?: { timeout?: unknown }): Promise<BranchCommitsResult> => {
+  ipcMain.handle(IPC.GIT_BRANCH_COMMITS, async (_event, sessionId: string, base: string, opts?: { timeout?: unknown; merged?: unknown }): Promise<BranchCommitsResult> => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) return { commits: [] };
     try {
-      return { commits: await branchCommits(worktree.path, base, { timeout: requestedTimeout(opts?.timeout) }) };
+      const merged = Array.isArray(opts?.merged) ? opts.merged.filter((sha) => typeof sha === 'string') : [];
+      return { commits: await branchCommits(worktree.path, base, { timeout: requestedTimeout(opts?.timeout), ...(merged.length > 0 ? { merged } : {}) }) };
     } catch (e) {
       // Answered, not thrown: the delete dialogs say they couldn't check.
       if (e instanceof MissingBaseError) return { commits: [], error: e.message, missingBase: true };

@@ -865,6 +865,63 @@ describe('StatusBar PR', () => {
     expect(await within(nextNotice()).findByRole('alert')).toHaveTextContent(/^Head branch was modified/);
   });
 
+  it('says Merging… while it merges, and keeps a failure for a popup closed meanwhile', async () => {
+    let fail!: (e: Error) => void;
+    vi.mocked(window.groveBench.mergePr).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean', headSha: 'abc1234' }));
+    await openBranch();
+    await fireEvent.click(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' }));
+    // Enter pressed twice must not merge.
+    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Cancel' })).toHaveFocus());
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    expect(await within(nextNotice()).findByRole('button', { name: 'Merging…' })).toBeDisabled();
+
+    await fireEvent.click(lozenge());
+    await waitFor(() => expect(screen.queryByTestId('next')).toBeNull());
+    await openBranch();
+    expect(within(nextNotice()).getByRole('button', { name: 'Merging…' })).toBeDisabled();
+    await fireEvent.click(lozenge());
+    await waitFor(() => expect(screen.queryByTestId('next')).toBeNull());
+
+    try {
+      fail(new Error('Head branch was modified.'));
+      await waitFor(() => expect(store.error).toBe('#42: Head branch was modified.'));
+      await openBranch();
+      expect(within(nextNotice()).getByRole('alert')).toHaveTextContent('Head branch was modified.');
+      expect(within(nextNotice()).getByRole('button', { name: 'Squash and merge' })).toBeEnabled();
+    } finally {
+      store.clearError();
+    }
+  });
+
+  it('offers no push GitHub would refuse, and says what to do instead', async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 2, behind: 1 });
+    await renderWithPrs(pr());
+    await openBranch();
+    await waitFor(() => expect(within(nextNotice()).getByText("GitHub has 1 commit this branch doesn't")).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /^Push/ })).toBeNull();
+    expect(screen.getByText('2 to push · 1 to pull')).toBeInTheDocument();
+  });
+
+  it('keeps the Create PR dialog open until GitHub answers, so a failure is seen', async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    let fail!: (e: Error) => void;
+    vi.mocked(window.groveBench.createPr).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    render(StatusBar, { props: { sessionId: ACTIVE } });
+    await openBranch();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Create PR manually…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Create Pull Request' });
+    await fireEvent.input(within(dialog).getByLabelText('Title'), { target: { value: 'My PR' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create PR' }));
+
+    expect(await within(dialog).findByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await fireEvent.keyDown(dialog, { key: 'Escape' });
+    fail(new Error('No commits between main and feat-a'));
+    expect(await within(dialog).findByText('No commits between main and feat-a')).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create Pull Request' })).toBeNull());
+  });
+
   it("opens the PR on GitHub when the next step can't be taken here", async () => {
     vi.mocked(window.groveBench.getPrActionOptions).mockResolvedValue({ ...OPTIONS, canUpdateBranch: false });
     await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'behind' }));
@@ -1103,6 +1160,7 @@ describe('StatusBar PR', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Push' }));
     expect(await screen.findByTestId('push-error')).toHaveTextContent('rejected: non-fast-forward');
     expect(within(nextNotice()).getByText('Push failed')).toBeInTheDocument();
+    expect(nextNotice()).toHaveClass('border-destructive');
 
     // The agent (or a terminal) pushed it; the next poll sees nothing to push.
     vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });

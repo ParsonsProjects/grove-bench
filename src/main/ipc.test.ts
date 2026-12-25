@@ -1902,6 +1902,10 @@ describe('git handlers', () => {
     expect(await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'main', { timeout: 15_000 })).toEqual({ commits: [{ subject: 's', body: '' }] });
     expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000 });
 
+    vi.mocked(git.branchCommits).mockResolvedValueOnce([]);
+    await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'main', { merged: ['abc', 7] });
+    expect(git.branchCommits).toHaveBeenLastCalledWith(wt, 'main', { timeout: undefined, merged: ['abc'] });
+
     vi.mocked(git.branchCommits).mockRejectedValueOnce(new git.MissingBaseError('develop'));
     expect(await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'develop')).toEqual({ commits: [], error: 'No branch named develop', missingBase: true });
 

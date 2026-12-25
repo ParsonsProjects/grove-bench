@@ -45,6 +45,7 @@
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
+  import { NoBaseBranch, unmergedCommits, type UnmergedCommits } from '../lib/unmerged-commits.js';
   import { unsavedFileCount } from '../lib/unsaved-files.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { Label } from '$lib/components/ui/label/index.js';
@@ -502,11 +503,11 @@
           let answer: { count: number; base: string; linked: number } | null;
           try {
             const base = await baseFor(s.repoPath);
-            const result = await withTimeout(window.groveBench.getBranchCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS);
+            const { count } = await withTimeout(unmergedCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS);
             // Its linked projects' branches go too: one that can't be
             // checked makes the whole answer unknown.
             const linked = await linkedUnmerged(s);
-            answer = result.error || linked === null ? null : { count: result.commits.length, base, linked };
+            answer = linked === null ? null : { count, base, linked };
           } catch {
             answer = null;
           }
@@ -708,7 +709,7 @@
    *  with uncommitted changes in its worktree, and commits on its branch
    *  that its base branch doesn't have. Null while unknown. */
   let destroyUncommitted = $state<number | null>(null);
-  let destroyUnmerged = $state<{ count: number; base: string } | null>(null);
+  let destroyUnmerged = $state<(UnmergedCommits & { base: string }) | null>(null);
   /** Delete waits for both checks, so a quick click can't skip a warning. */
   let destroyChecking = $state(false);
   /** Checks that failed or ran out of time. Each says so, and Delete then
@@ -772,15 +773,15 @@
         if (current()) destroyUncommitted = unsavedFileCount(status.entries, agentsStore.generatedFiles());
       })
       .catch(failed('uncommitted'));
-    const unmerged = withTimeout(resolveBaseBranch(session.repoPath).then(async (base) => ({ base, result: await window.groveBench.getBranchCommits(id, base, timeout) })), DELETE_CHECK_GIVE_UP_MS)
-      .then(({ base, result }) => {
-        if (!current()) return;
-        if (result.error) {
-          if (result.missingBase) destroyMissingBase = base;
-          throw new Error(result.error);
-        }
-        destroyUnmerged = { count: result.commits.length, base };
-      })
+    const unmerged = withTimeout(resolveBaseBranch(session.repoPath).then(async (base) => {
+      try {
+        return { base, ...(await unmergedCommits(id, base, timeout)) };
+      } catch (e) {
+        if (e instanceof NoBaseBranch && current()) destroyMissingBase = base;
+        throw e;
+      }
+    }), DELETE_CHECK_GIVE_UP_MS)
+      .then((answer) => { if (current()) destroyUnmerged = answer; })
       .catch(failed('unmerged'));
     // Linked projects' worktrees go too. A link that can't be read counts
     // as a failed check: it may hold changes.
@@ -955,9 +956,9 @@
       const answers = await mapLimit(oneSessionPerBranch, REMOVE_CHECK_CONCURRENCY, (s) =>
         base === null
           ? Promise.resolve(unknown)
-          : withTimeout(window.groveBench.getBranchCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS)
-            .then((r) => (r.error ? { count: null, missingBase: !!r.missingBase } : { count: r.commits.length, missingBase: false }))
-            .catch(() => unknown),
+          : withTimeout(unmergedCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS)
+            .then(({ count }) => ({ count, missingBase: false }))
+            .catch((e: unknown) => ({ ...unknown, missingBase: e instanceof NoBaseBranch })),
       );
       // Their linked projects' branches go with theirs (when Grove made them).
       const linked = await mapLimit(worktreeSessions.filter((s) => s.linkedRepos?.length), REMOVE_CHECK_CONCURRENCY, (s) => linkedUnmerged(s));
@@ -2187,6 +2188,10 @@
             {destroyUnmerged.count} {destroyUnmerged.count === 1 ? 'commit' : 'commits'} on {branch}
             {destroyUnmerged.count === 1 ? "isn't" : "aren't"} on {destroyUnmerged.base} yet. Unless you've pushed
             {destroyUnmerged.count === 1 ? 'it' : 'them'}, deleting the branch can lose {destroyUnmerged.count === 1 ? 'it' : 'them'}.
+          </p>
+        {:else if deleteBranchOnDestroy && destroyUnmerged?.mergedIn}
+          <p class="text-xs text-muted-foreground mt-2" role="status">
+            Everything on {branch} was merged into {destroyUnmerged.base} in #{destroyUnmerged.mergedIn}.
           </p>
         {/if}
         {#if destroyCheckFailed.linked}

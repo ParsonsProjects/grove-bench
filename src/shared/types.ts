@@ -2024,7 +2024,7 @@ export interface GroveBenchAPI {
   /** Commits on the thread's branch that `base` doesn't have. Check `error`
    *  before reading an empty list as none. `timeout`: kill each git command
    *  after this many ms. */
-  getBranchCommits(sessionId: string, base: string, opts?: { timeout?: number }): Promise<BranchCommitsResult>;
+  getBranchCommits(sessionId: string, base: string, opts?: { timeout?: number; merged?: string[] }): Promise<BranchCommitsResult>;
   /** Commits on `ref` (a branch name or commit) that aren't on `base`, newest first, with ids. */
   gitLogCommits(sessionId: string, ref: string, base: string): Promise<CommitEntry[]>;
   /** Rebase the session branch onto another branch. Conflicts are aborted and reported. */

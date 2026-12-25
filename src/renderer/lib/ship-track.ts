@@ -80,12 +80,22 @@ export interface ShipTrackInput {
   pushFailed: boolean;
   /** A PR can be created from here (gh is available and none exists). */
   canCreatePr: boolean;
+  /** The thread's branch, as pushes go to origin's branch of that name. */
+  branch?: string;
+}
+
+/** Both sides have commits the other lacks, so git refuses a push. Only
+ *  against the branch's own copy on origin: a new branch can follow the one
+ *  it was made from (origin/main), and its first push makes its own. */
+function pushRefused({ sync, branch }: Pick<ShipTrackInput, 'sync' | 'branch'>): boolean {
+  return sync.ahead > 0 && sync.behind > 0 && !!branch && sync.upstream === `origin/${branch}`;
 }
 
 /** "1 commit", "2 commits". */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-export function shipTrack({ sync, pr, pushFailed, canCreatePr }: ShipTrackInput): ShipTrack {
+export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput): ShipTrack {
+  const refused = pushRefused({ sync, branch });
   const open = pr?.state === 'OPEN' || (!!pr && !pr.state);
   const pushed = !!sync.upstream && sync.ahead === 0 && !pushFailed;
 
@@ -94,6 +104,8 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr }: ShipTrackInput)
   // nothing to push: neither gets the green mark for pushing.
   const push: ShipStep = pushFailed
     ? { id: 'push', label: 'Push', state: 'failed', detail: 'push failed' }
+    : refused
+      ? { id: 'push', label: 'Push', state: 'attention', detail: `${plural(sync.ahead, 'commit')} to push, ${sync.behind} to pull first` }
     : sync.ahead > 0
       ? { id: 'push', label: 'Push', state: 'next', detail: `${plural(sync.ahead, 'commit')} to push` }
       : !sync.upstream
@@ -149,7 +161,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr }: ShipTrackInput)
       : !pr?.isDraft && [push, prStep, checksStep, review].every((s) => s.state === 'done') ? 'done'
       : 'todo',
   };
-  const next = nextStep({ sync, pr, pushFailed, canCreatePr }, open, pushed);
+  const next = nextStep({ sync, pr, pushFailed, canCreatePr, branch }, open, pushed);
   // The green mark: something to do now, or a PR GitHub says is ready that
   // you merge (Grove doesn't). Not for one someone else opened, such as a PR
   // you watch to another repository: its author or a maintainer merges it.
@@ -171,8 +183,17 @@ export function prShipTrack(pr: PrInfo): ShipTrack {
   return shipTrack({ sync: { upstream: null, ahead: 0, behind: 0 }, pr, pushFailed: false, canCreatePr: false });
 }
 
-function nextStep({ sync, pr, pushFailed, canCreatePr }: ShipTrackInput, open: boolean, pushed: boolean): ShipNext | null {
+function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput, open: boolean, pushed: boolean): ShipNext | null {
   const base = pr?.baseRefName ?? 'the base branch';
+  // No button: which of the two is right depends on how it got here.
+  if (pushRefused({ sync, branch })) {
+    return {
+      step: 'push',
+      headline: `GitHub has ${plural(sync.behind, 'commit')} this branch doesn't`,
+      detail: `Git refuses a push until ${sync.behind === 1 ? "it's" : "they're"} pulled in. If you rewrote the branch (a rebase or an amend), force push it instead. Do either in the Terminal tab, or ask the agent.`,
+      tone: 'act',
+    };
+  }
   if (pushFailed) return { step: 'push', headline: 'Push failed', detail: 'The error is below.', action: 'retry-push', tone: 'act' };
 
   if (!open) {
