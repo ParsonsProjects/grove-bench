@@ -38,7 +38,7 @@ These answer the open thread's first unanswered prompt, while the Thread tab sho
 | Shortcut | Action |
 |----------|--------|
 | `A` | Allow a permission, or approve a plan |
-| `Shift+A` | The third button: **Allow all commands**, **Always allow** and the like |
+| `Shift+A` | The "always" button, where there is one: **Allow all commands**, **Always allow** and the like |
 | `D` | Deny a permission, or keep planning |
 | `1` to `9` | Pick that option of a question and send it (a single question with one option to pick) |
 

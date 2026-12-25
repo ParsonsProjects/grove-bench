@@ -83,6 +83,10 @@
   let shownDiff = $derived(!quickDiff || editHeldBack ? null : fullEditDiff(view, filePath, editCompared ? null : quickDiff.diff));
   let diffLines = $derived(shownDiff?.lines ?? []);
   let alwaysAllow = $derived(alwaysAllowLabel(toolName, toolCategory));
+  /** "Allow all edits" switches to Edit mode. A thread whose mode accepts
+   *  edits already only asks about ones that mode doesn't cover (outside the
+   *  worktree), so there the button would change nothing, or the mode. */
+  let offersAlways = $derived(toolCategory !== 'edit' || !['acceptEdits', 'readSafe', 'auto'].includes(messageStore.getMode(sessionId)));
   /** What a call other than an edit or command is about, from the view, so
    *  any agent's reads, searches and fetches name their target. */
   let viewTarget = $derived(toolViewSummary(view));
@@ -219,7 +223,7 @@
       : key !== 'a' ? null
       // Shift, not a key next to A: "always" is hard to take back.
       : !e.shiftKey ? approve
-      : isExitPlanMode ? null : approveAlways;
+      : isExitPlanMode || !offersAlways ? null : approveAlways;
     if (!answer) return;
     e.preventDefault();
     if (keyGuard.accept()) void answer();
@@ -396,9 +400,11 @@
         <Button variant="outline-success" size="sm" onclick={approve} disabled={submitting} aria-keyshortcuts={keysLive ? 'A' : undefined}>
           Allow{#if keysLive}<Kbd keys="A" aria-hidden="true" />{/if}
         </Button>
-        <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title} aria-keyshortcuts={keysLive ? 'Shift+A' : undefined}>
-          {alwaysAllow.label}{#if keysLive}<Kbd keys="Shift+A" aria-hidden="true" />{/if}
-        </Button>
+        {#if offersAlways}
+          <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title} aria-keyshortcuts={keysLive ? 'Shift+A' : undefined}>
+            {alwaysAllow.label}{#if keysLive}<Kbd keys="Shift+A" aria-hidden="true" />{/if}
+          </Button>
+        {/if}
         <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting} aria-keyshortcuts={keysLive ? 'D' : undefined}>
           Deny{#if keysLive}<Kbd keys="D" aria-hidden="true" />{/if}
         </Button>

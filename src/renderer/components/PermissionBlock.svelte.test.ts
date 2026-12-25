@@ -124,6 +124,21 @@ describe('PermissionBlock always-allow button', () => {
     expect(button).toHaveAttribute('title', expect.stringContaining('every shell command'));
     expect(screen.queryByRole('button', { name: 'Always Allow' })).toBeNull();
   });
+
+  it("offers \"Allow all edits\" only where the thread's mode doesn't accept edits yet", () => {
+    const edit = { sessionId: 's-mode', requestId: 'r1', toolName: 'Write', toolInput: {}, toolCategory: 'edit' as const, resolved: false };
+    for (const [mode, offered] of [['default', true], ['plan', true], ['acceptEdits', false], ['readSafe', false], ['auto', false]] as const) {
+      messageStore.modeBySession['s-mode'] = mode;
+      render(PermissionBlock, edit);
+      expect(screen.queryByRole('button', { name: /Allow all edits/ }) !== null, mode).toBe(offered);
+      expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+      cleanup();
+      render(PermissionBlock, { ...props, sessionId: 's-mode', resolved: false });
+      expect(screen.getByRole('button', { name: 'Allow all commands' }), mode).toBeInTheDocument();
+      cleanup();
+    }
+    delete messageStore.modeBySession['s-mode'];
+  });
 });
 
 describe('PermissionBlock edit preview', () => {
@@ -309,6 +324,19 @@ describe('PermissionBlock keys', () => {
     expect(resolve).not.toHaveBeenCalled();
     await fireEvent.keyDown(window, { key: 'd' });
     expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'deny', { message: undefined });
+  });
+
+  it('have no key for always where the button is not offered', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockResolvedValue(true);
+    vi.spyOn(messageStore, 'getMode').mockReturnValue('readSafe');
+    openThread('r1');
+    render(PermissionBlock, { ...props, toolName: 'Edit', toolCategory: 'edit', resolved: false });
+    settle();
+    expect(screen.queryByRole('button', { name: /Allow all edits/ })).toBeNull();
+    await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+    expect(resolve).not.toHaveBeenCalled();
+    await fireEvent.keyDown(window, { key: 'a' });
+    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'allow');
   });
 
   it("take one press each: a second one doesn't answer the next prompt before you can read it", async () => {

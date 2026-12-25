@@ -82,14 +82,21 @@
   const markedStreaming = new Marked({ gfm: true, breaks: true });
   markedStreaming.use({ renderer: { ...codeRenderer(false), ...tableRenderer, ...imageRenderer, ...linkRenderer } });
 
+  /** Raw HTML a reply can't use: a form would navigate the app window, and
+   *  the rest would let it draw outside its own message, over a permission
+   *  prompt or in place of its command. */
+  const SANITIZE = {
+    FORBID_TAGS: ['form', 'style', 'dialog'],
+    FORBID_ATTR: ['style', 'popover', 'popovertarget', 'popovertargetaction'],
+  };
+
   export function renderMarkdown(content: string, opts: { highlight?: boolean } = {}): string {
     const instance = opts.highlight === false ? markedStreaming : markedInstance;
     try {
       const raw = instance.parse(content) as string;
-      // No forms: submitting one would navigate the app window.
-      return DOMPurify.sanitize(raw, { FORBID_TAGS: ['form'] });
+      return DOMPurify.sanitize(raw, SANITIZE);
     } catch {
-      return DOMPurify.sanitize(content);
+      return DOMPurify.sanitize(content, SANITIZE);
     }
   }
 </script>
@@ -236,6 +243,9 @@
   .markdown-content {
     line-height: 1.6;
     word-wrap: break-word;
+    /* Nothing in a reply shows outside its own box, whatever classes (the
+       app's `fixed`) or SVG its HTML uses. */
+    contain: paint;
   }
   .markdown-content :global(p) {
     margin: 0.4em 0;
