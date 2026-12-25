@@ -116,6 +116,11 @@ describe('Ctrl+G and the logo', () => {
     expect(boardStore.open).toBe(false);
     goHomeOrNeedsMe();
     expect(store.activeSessionId).toBe('b');
+    // On through the rest, then round again.
+    goHomeOrNeedsMe();
+    expect(store.activeSessionId).toBe('c');
+    goHomeOrNeedsMe();
+    expect(store.activeSessionId).toBe('a');
   });
 
   it('go to the landing with nothing in Needs me, or on another view', () => {

@@ -46,8 +46,8 @@ export function openFromNeedsMe(id: string): void {
   store.clearNeedsAttention(id);
 }
 
-/** The thread to open after the one just answered: the next in `before`
- *  (Needs me's order when the answer was given) that still needs you, else
+/** The thread to open after `sessionId`, such as one just answered: the
+ *  next in `before` (Needs me's order when the answer was given) that still needs you, else
  *  the first in the list now. Null when nothing else is left. */
 export function nextAfter(sessionId: string, before: readonly string[], now: readonly string[]): string | null {
   const listed = new Set(now);
@@ -72,14 +72,16 @@ export function openNextAfterAnswer(sessionId: string, requestId: string, before
   if (next) openFromNeedsMe(next);
 }
 
-/** The title bar logo and Ctrl+G. On Needs me: its first thread other than
- *  the one open. Otherwise, or with nothing in it, the landing (goHome). */
+/** The title bar logo and Ctrl+G. On Needs me: the thread after the one
+ *  open, back to the top at the end, so pressing it again goes through them
+ *  all; the first with none of them open. Otherwise, or with nothing in it, the landing (goHome). */
 export function goHomeOrNeedsMe(): void {
   if (onNeedsMe()) {
-    const first = needsMeOrder().find((id) => id !== store.activeSessionId);
-    if (first) {
+    const order = needsMeOrder();
+    const next = nextAfter(store.activeSessionId ?? '', order, order);
+    if (next) {
       boardStore.close();
-      openFromNeedsMe(first);
+      openFromNeedsMe(next);
       return;
     }
   }

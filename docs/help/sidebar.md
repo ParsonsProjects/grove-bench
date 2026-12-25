@@ -21,7 +21,7 @@ With the sidebar on **Needs me**, threads come to you one after another:
 
 - A thread you open from it shows the Thread tab in **Focus**, so you see what it is waiting for and not every tool call. If you picked a view for that thread since Grove Bench started, it keeps that one. **Detailed** and **Summary** are one click away, next to the tab's name
 - Answer its prompt (**Allow**, **Deny**, a question's option), with a click or a key (see [Answering from the keyboard](thread-tab.md#answering-from-the-keyboard)), and the next thread in the list opens. With nothing else in the list, you stay on the thread. A thread with a second prompt waiting stays open until you answer that one too. **Keep planning** on a plan, with nothing typed, also leaves you on the thread, so you can say what to change
-- `Ctrl+G`, or the tree logo in the title bar, opens the first thread in the list (the next one if that is the thread open). With nothing in it, you go back to **Pick a thread** as usual
+- `Ctrl+G`, or the tree logo in the title bar, opens the first thread in the list, or the one after the thread you have open. Press it again to go through them all. With nothing in it, you go back to **Pick a thread** as usual
 
 An answer can't be taken back once the agent has it, so the answered thread's row leaves the list as it starts working, and the one now open is highlighted. On any other view, answering leaves you on the thread and `Ctrl+G` goes to **Pick a thread**. Grove Bench adds **Error** to a saved **Needs me** view that still has the filter it first came with; one you changed stays as you left it.
 
