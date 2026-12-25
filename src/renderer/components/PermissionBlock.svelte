@@ -49,6 +49,11 @@
     planText?: string;
   } = $props();
 
+  /** Instant visual feedback while waiting for the authoritative
+   *  permission_resolved event from main. Purely cosmetic. */
+  let pendingDecision = $state<'allow' | 'deny' | null>(null);
+  // Resolved once the authoritative event arrives, or optimistically while waiting
+  let isResolved = $derived(resolved || pendingDecision !== null);
   /** The plan or details, opened or closed by hand. */
   let toggled = $state<boolean | null>(null);
   /** A plan shows until it's answered: Approve sits right under it. */
@@ -56,9 +61,6 @@
   let sideBySide = $state(false);
   let replyText = $state('');
   let submitting = $state(false);
-  /** Instant visual feedback while waiting for the authoritative
-   *  permission_resolved event from main. Purely cosmetic. */
-  let pendingDecision = $state<'allow' | 'deny' | null>(null);
 
   let input = $derived(toolInput as Record<string, unknown>);
   let view = $derived(toolViewOf({ toolName, toolInput, toolView }));
@@ -207,8 +209,6 @@
     return parts.join('\n\n');
   });
 
-  // Resolved once the authoritative event arrives, or optimistically while waiting
-  let isResolved = $derived(resolved || pendingDecision !== null);
   // Prefer the authoritative decision from the store, fall back to what we clicked
   let effectiveDecision = $derived(decision ?? pendingDecision);
 
