@@ -62,33 +62,48 @@ None of this is tested with users. It's judgment from the code and the brand kit
 - Should the queue order by time left, or by project, so you switch context less?
 - Is a timeline worth it for a thread that runs one long turn?
 
-## Round 2: the three as one app, with twenty threads
+## Round 3: one app, five ways to finish
 
-**Open it:** `round-2.html`, the same way as `index.html` (e.g. `round-2.html#timeline-paper`). Twenty sample threads across four projects: 13 need you, 4 are working and 3 are quiet.
+**Open it:** `round-3.html`, the same way as `index.html` (e.g. `round-3.html#timeline-paper`). It replaces round 2, which joined the three directions but ended nearly every thread in a pull request.
 
 | Part | Its job | How you get there |
 |---|---|---|
 | Queue | Home. The next thing that needs you | `Q` |
 | Timeline | What happened while you were away, and all twenty threads on one screen | `T`, or "See what happened" |
-| Review desk | One thread: its changes, its conversation, its PR | "Review changes" in either view, or `/` to find any thread |
+| Review desk | One thread: read the result, then decide | "Review changes", "Read the answer", or `/` to find any thread |
 
-`Esc` goes back to where you came from. On the desk, `J` goes to the next card.
+What a thread can end in depends on where it worked. The choices are the same in every view, and their keys never move:
 
-What changed to make twenty work:
+| Thread | In the sample | Choices |
+|---|---|---|
+| Its own branch, no PR | 9 | Open a PR, merge into main, mark as done |
+| A branch with a PR | 3 | The app's next step for the PR (`ship-track.ts`) |
+| Your own checkout | 3 | Commit on main, undo everything, mark as done |
+| A plain folder, no git | 2 | Mark as done |
+| Changed nothing | 3 | Mark as done, or go ahead with what the answer suggests |
 
-- **The desk's folders are gone.** They were full at ten. The finder (`/`) and "Next in the queue" replace them.
-- **The queue has an order switch.** Time left (the default), or Project, which finishes one project before the next. Under 5 minutes left always goes first.
-- **The grove names only the threads at work.** Quiet ones share a corner.
-- **The timeline's panel opens when you pick a lane,** so all twenty lanes fit at 1440 x 900. It can show only the ones that need you.
-- **Failed checks and requested changes are cards too,** with the app's own next step (`ship-track.ts`).
+- **The PR track only shows once there is a PR.**
+- **The green choice follows what you did last in that project.** The order stays put, so a key never changes meaning.
+- **A result stays in the queue until you decide.** Without a PR, finished work is easy to forget.
+- **Merging and undoing ask first,** and say what else they touch, such as another thread's uncommitted edits.
+- **Agents waiting come before results.** The list splits into "Agents waiting" and "Yours to decide".
+
+What the app doesn't do yet, and this would need:
+
+- **Merge into main** without a PR. Today the help says to run `git merge` yourself (`docs/help/getting-started.md`).
+- **Mark as done** as a state saved with the thread, and the last choice saved per project.
+- **Undo everything** exists as a rewind in the Checkpoints tab, but that also takes the turns out of the thread. Here the conversation stays.
+- **Go ahead** needs the agent to say what it suggests in a form the app can read. A plain reply works today.
+- **File previews in a plain folder.** The Changes tab needs git, so this would build on "Files made" in the Thread tab.
 
 Still weak:
 
+- 15 of the 20 sample threads need you, partly because results no longer leave by themselves. There is no way to mark several as done at once.
+- A command that times out after 30 minutes is still denied. No layout fixes that.
 - The grove fits nine working agents at 1440 wide and six at 1100. Past that it scrolls sideways.
-- Below 1440 x 900 the timeline scrolls.
-- With twenty threads and a 30 minute timeout, a long break still means requests denied while you were out. The queue makes that visible but doesn't solve it. A longer timeout, or none, may matter more than any layout.
+- The timeline scrolls below 1440 x 900.
 
 Open questions:
 
-- Which order did you keep: Time left or Project?
-- Should a denied-by-timeout request come back as a card, so you can allow it late?
+- Is "Mark as done" worth a keypress for every answer, or should reading one be enough?
+- Should merging into main also push?
