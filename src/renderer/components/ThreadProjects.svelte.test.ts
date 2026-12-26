@@ -95,7 +95,7 @@ describe('The projects in a thread', () => {
     groveBench().getLinkedStatus.mockResolvedValue([status()]);
     await openProjects();
     await waitFor(() => expect(row('billing').textContent).toContain('to push'));
-    await fireEvent.click(screen.getByRole('button', { name: 'billing: PR' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'billing: Branch' }));
     expect(messageStore.getActiveTab(SID)).toBe('pr');
     expect(linkedStore.shown(SID)).toBe('/code/billing');
     expect(screen.queryByTestId('thread-projects')).toBeNull();
@@ -139,7 +139,7 @@ describe('The projects in a thread', () => {
     groveBench().getLinkedStatus.mockResolvedValue([status({ missing: true, branch: null, uncommitted: null, sync: null })]);
     await openProjects();
     await waitFor(() => expect(row('billing').textContent).toContain('gone'));
-    expect(screen.queryByRole('button', { name: 'billing: PR' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'billing: Branch' })).toBeNull();
   });
 });
 
@@ -193,7 +193,7 @@ describe('Removing a project from a thread', () => {
   });
 });
 
-describe("The PR tab for a linked project", () => {
+describe("The Branch tab for a linked project", () => {
   async function openLinkedPr(over: Partial<PrInfo> = {}) {
     withLinkedPr(over);
     groveBench().getLinkedStatus.mockResolvedValue([status()]);
@@ -208,7 +208,7 @@ describe("The PR tab for a linked project", () => {
     vi.mocked(window.groveBench.sendMessage).mockClear();
     await openLinkedPr();
     // Its worktree stays on its branch.
-    expect(screen.queryByRole('button', { name: 'Switch branch…' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /switch branch/ })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Fix with agent' }));
     const [to, prompt] = vi.mocked(window.groveBench.sendMessage).mock.calls[0];
     expect(to).toBe(SID);

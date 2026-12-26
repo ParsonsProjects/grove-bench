@@ -1,8 +1,9 @@
 <script lang="ts">
   /**
-   * One project's branch and pull request in the PR tab, read from top to
-   * bottom. The PR and its branch, with Switch branch (the branch picker) and
-   * a ⋯ menu for what is rarely needed; its checks (PrChecks); its comments,
+   * One project's branch and pull request in the Branch tab, read from top to
+   * bottom. The branch, which is also where you switch it (the branch
+   * picker), with what there is to push and pull; then its PR, with a ⋯ menu
+   * for what is rarely needed; the PR's checks (PrChecks); its comments,
    * to read and hand to the agent (PrComments); its other PRs. The next step
    * and its one main action stay in view at the foot (PrFoot).
    *
@@ -38,6 +39,8 @@
   import type { ShipStepId } from '../lib/ship-track.js';
   import type { AskAction } from './PrFoot.svelte';
   import DropdownMenu, { type DropdownItem } from './DropdownMenu.svelte';
+  import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
+  import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
 
   let { id }: {
@@ -71,7 +74,10 @@
   }
   /** The primary PR: what the tab, alerts, and automation follow. */
   let prInfo = $derived(prStore.getPr(id));
+  let intoText = $derived(!prInfo?.baseRefName ? '' : `${prInfo.state === 'MERGED' ? 'merged' : 'merges'} into ${prInfo.baseRefName}`);
   let gitSync = $derived(prStore.getSync(id));
+  /** The PR's own branch, when it isn't the one checked out. */
+  let otherHead = $derived(prInfo?.headRefName && prInfo.headRefName !== branch ? prInfo.headRefName : null);
   /** A PR can be made. After a merge, only once there is something to put in
    *  a new one. */
   let showCreatePr = $derived(prStore.canCreatePr(id) && (prInfo?.state !== 'MERGED' || gitSync.ahead > 0 || prStore.uncommittedIn(id) > 0));
@@ -274,56 +280,36 @@
   });
 </script>
 
-{#snippet more()}
-  {#if prMenuItems.length > 0}
-    <DropdownMenu label="More actions" items={prMenuItems} align="right" disabled={!!menuBusy}><EllipsisIcon /></DropdownMenu>
-  {/if}
-{/snippet}
-
 <div class="flex min-h-0 flex-1 flex-col">
-  <!-- With no PR there is little above the foot, so it follows on rather
-       than sit at the far end of an empty tab. -->
-  <div class="min-h-0 overflow-y-auto {prInfo ? 'flex-1' : ''}">
+  <!-- Stays put while the rest scrolls, and outside the scroller, which
+       would cut its list of branches off. -->
+  <div class="shrink-0 border-b border-border">
   <!-- At full width the text would run too long to read. -->
-  <div class="mx-auto max-w-3xl {prInfo ? 'pb-4' : ''}">
-  <div class="flex flex-col gap-2 px-4 pt-4 pb-3">
-    {#if prInfo}
-      <div class="flex items-start gap-2 min-w-0">
-        <h2 class="min-w-0 text-sm font-medium text-foreground break-words"><span class="text-muted-foreground">#{prInfo.number}</span> {#if prInfo.title}<span>{prInfo.title}</span>{/if}</h2>
-        <Badge tone={PR_TONE[prWord]} class="mt-0.5 shrink-0">{prWord}</Badge>
-        <span class="ml-auto flex shrink-0 items-center gap-1">
-          {@render more()}
-          <Button
-            variant="external"
-            size="icon-2xs"
-            onclick={() => window.groveBench.openExternal(prInfo.url)}
-            title="Open #{prInfo.number} on GitHub"
-            aria-label="Open #{prInfo.number} on GitHub"
-          >
-            <ExternalLink />
-          </Button>
-        </span>
-      </div>
-    {/if}
-    <div class="flex items-center gap-1 min-w-0 text-muted-foreground">
-      <!-- The PR's own head: it may be another branch than the thread's
-           (a PR the agent opened from a second branch, or one watched). -->
-      <span class="truncate {prInfo ? '' : 'text-sm font-medium text-foreground'}" title={prInfo?.headRefName ?? branch}>{prInfo?.headRefName ?? (branch || (isLinked && !linked ? 'Reading…' : 'no branch'))}</span>
-      {#if prInfo?.baseRefName}<span class="shrink-0">→ {prInfo.baseRefName}</span>{/if}
-      <span class="ml-auto flex shrink-0 items-center gap-1 pl-2">
+  <div class="mx-auto flex max-w-3xl flex-col gap-2 px-4 py-3" data-testid="branch-block">
+    <div class="flex min-w-0 items-center gap-2">
+      {#if isLinked}
         <!-- A linked project's worktree stays on its branch, unless the agent
              moves it. -->
-        {#if !isLinked}
-        <StatusBarPopover bind:open={branchPickerOpen} side="below" align="right" surface="none" panelClass="">
+        <span class="flex min-w-0 items-center gap-1.5 text-sm font-medium"><GitBranchIcon class="size-3.5 shrink-0 text-muted-foreground" /><span class="truncate" title={branch}>{branch || (linked ? 'no branch' : 'Reading…')}</span></span>
+      {:else}
+        <StatusBarPopover bind:open={branchPickerOpen} side="below" align="left" surface="none" panelClass="" class="min-w-0">
           {#snippet trigger()}
+            <!-- Not dimmed while it can't be pressed: it is also what says
+                 which branch this is. -->
             <Button
-              variant="quiet"
-              size="2xs"
+              variant="subtle"
+              size="sm"
+              class="max-w-full min-w-0 text-foreground disabled:opacity-100 disabled:hover:text-foreground"
               onclick={() => (branchPickerOpen = !branchPickerOpen)}
               disabled={working}
-              title={working ? 'Switch branches once the agent finishes' : 'Switch to another branch, or create one'}
+              aria-label="{branch || 'No branch'}: switch branch"
+              aria-expanded={branchPickerOpen}
+              title="{branch || 'No branch'}. {working ? 'Switch branches once the agent finishes' : 'Switch to another branch, or create one'}"
+              data-popover-trigger
             >
-              Switch branch…
+              <GitBranchIcon class="text-muted-foreground" />
+              <span class="truncate">{branch || 'no branch'}</span>
+              <ChevronDownIcon class={working ? 'opacity-40' : ''} />
             </Button>
           {/snippet}
           <BranchPicker
@@ -334,21 +320,65 @@
             onclose={() => (branchPickerOpen = false)}
           />
         </StatusBarPopover>
+      {/if}
+      {#if syncText}
+        <span class="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground">
+          {syncText}
+          {#if gitSync.ahead > 0 && track.next?.step !== 'push'}
+            <Button size="2xs" variant="subtle" onclick={doPush} disabled={pushing} title="Push this branch's commits to its upstream">
+              {pushing ? 'Pushing…' : 'Push'}
+            </Button>
+          {/if}
+        </span>
+      {/if}
+    </div>
+    {#if linked?.missing}
+      <p class="text-status-attention">This thread's worktree of {store.repoDisplayName(linked.repoPath)} is gone. The next start-up tidy drops it.</p>
+    {/if}
+    {#if operation}
+      <!-- Noticed here from any tab, finished or aborted in the Changes
+           tab (GitOperationNotice). -->
+      <button
+        class="text-left text-status-attention hover:underline"
+        title="Open the Changes tab to finish or abort it"
+        onclick={openChanges}
+      >
+        {operationTitle(operation)} stopped part way: finish or abort it in the Changes tab
+      </button>
+    {/if}
+  </div>
+  </div>
+
+  <!-- With no PR there is little above the foot, so it follows on rather
+       than sit at the far end of an empty tab. -->
+  <div class="min-h-0 overflow-y-auto {prInfo ? 'flex-1' : ''}">
+  <div class="mx-auto max-w-3xl {prInfo ? 'pb-4' : ''}">
+  {#if prInfo}
+  <div class="flex flex-col gap-2 px-4 py-3" data-testid="pr-block">
+    <div class="flex items-start gap-2 min-w-0">
+      <h2 class="min-w-0 text-sm font-medium text-foreground break-words"><span class="text-muted-foreground">#{prInfo.number}</span> {#if prInfo.title}<span>{prInfo.title}</span>{/if}</h2>
+      <Badge tone={PR_TONE[prWord]} class="mt-0.5 shrink-0">{prWord}</Badge>
+      <span class="ml-auto flex shrink-0 items-center gap-1">
+        {#if prMenuItems.length > 0}
+          <DropdownMenu label="More actions" items={prMenuItems} align="right" disabled={!!menuBusy}><EllipsisIcon /></DropdownMenu>
         {/if}
-        {#if !prInfo}{@render more()}{/if}
+        <Button
+          variant="external"
+          size="icon-2xs"
+          onclick={() => window.groveBench.openExternal(prInfo.url)}
+          title="Open #{prInfo.number} on GitHub"
+          aria-label="Open #{prInfo.number} on GitHub"
+        >
+          <ExternalLink />
+        </Button>
       </span>
     </div>
-    {#if syncText}
-      <div class="flex items-center gap-2 text-muted-foreground">
-        <span>{syncText}</span>
-        {#if gitSync.ahead > 0 && track.next?.step !== 'push'}
-          <Button size="2xs" variant="subtle" class="ml-auto" onclick={doPush} disabled={pushing} title="Push this branch's commits to its upstream">
-            {pushing ? 'Pushing…' : 'Push'}
-          </Button>
-        {/if}
-      </div>
+    {#if prInfo.baseRefName || otherHead}
+      <!-- Its head may be another branch than the one checked out: a PR the
+           agent opened from a second branch, or one followed. -->
+      <p class="truncate text-muted-foreground" data-testid="pr-branches">{otherHead ? `From ${otherHead}` : ''}{otherHead && intoText ? ', ' : ''}{otherHead ? intoText : intoText.replace(/^./, (c) => c.toUpperCase())}</p>
     {/if}
-    {#if showReview && prInfo}
+    {#if showReview}
       <div class="flex items-start gap-2 text-muted-foreground" data-testid="step-review">
         <span class="flex h-4 items-center"><ShipDot state={stepState('review')} /></span>
         <p>Review: {#if showDecision}<span class="text-foreground">{reviewText}</span>{/if}{#each prInfo.reviewers ?? [] as r, i (r.login)}{@const said = reviewWords(r)}{showDecision || i > 0 ? ' · ' : ''}{r.login} <span class={said.tone}>{said.text}</span>{/each}{#if prInfo.requestedReviewers?.length && track.next?.step !== 'review'}{' · '}asked of {prInfo.requestedReviewers.join(', ')}{/if}</p>
@@ -367,28 +397,15 @@
     {:else if menuNote}
       <p class="text-muted-foreground" role="status">{menuNote}</p>
     {/if}
-    {#if linked?.missing}
-      <p class="text-status-attention">This thread's worktree of {store.repoDisplayName(linked.repoPath)} is gone. The next start-up tidy drops it.</p>
-    {/if}
-    {#if operation}
-      <!-- Noticed here from any tab, finished or aborted in the Changes
-           tab (GitOperationNotice). -->
-      <button
-        class="text-left text-status-attention hover:underline"
-        title="Open the Changes tab to finish or abort it"
-        onclick={openChanges}
-      >
-        {operationTitle(operation)} stopped part way: finish or abort it in the Changes tab
-      </button>
-    {/if}
   </div>
+  {/if}
 
   {#if prInfo}
     <PrChecks {id} {prInfo} state={stepState('checks')} offerFix={track.next?.action !== 'fix-ci'} onfix={() => ask('fix-ci')} />
     <PrComments {id} {prInfo} offerAll={track.next?.action !== 'address-reviews'} sending={preparing} onsend={(thread: PrCommentThread) => asked(prStore.sendComments(id, thread.comments))} onsendall={() => ask('address-reviews')} />
     {#if otherPrs.length > 0}<PrOthers {id} prs={otherPrs} />{/if}
   {:else}
-    <p class="border-t border-border px-4 py-3 text-muted-foreground">
+    <p class="px-4 py-3 text-muted-foreground">
       {#if noGh}
         Pull requests need the GitHub CLI (gh), installed and signed in. Then this tab can open one and follow its checks and comments.
       {:else}

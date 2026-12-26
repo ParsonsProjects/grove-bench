@@ -24,7 +24,7 @@ B. Grove doesn't know about B, so:
 - Grove shows B's branch, uncommitted changes, ahead/behind and PR status,
   and B's changed files with their diffs in the Changes tab. The Changes tab is
   read-only for B. (At first Grove didn't push or open PRs in B either. Since
-  December 2026 the PR tab does, as it does for the thread's own project.)
+  December 2026 the Branch tab does, as it does for the thread's own project.)
 - Deleting the thread deletes B's worktree too, with the same checks as the
   thread's own worktree.
 - Every agent: Claude Code and the ACP agents.
@@ -157,7 +157,7 @@ linked?: LinkedCheckout[];
 ### Part way through
 
 - "Link a project…" in the thread row's menu (`getContextMenuItems`,
-  `Sidebar.svelte`) and in the PR tab's ⋯ menu
+  `Sidebar.svelte`) and in the Branch tab's ⋯ menu
   (now `PrButton.svelte`).
 - Allowed only while the agent is idle. During a turn it waits for the turn
   to end.
@@ -237,7 +237,7 @@ writing elsewhere. So this is best effort:
 - **Renderer.** A `linkedStore`, refreshed on the same schedule as `prStore`
   (every 60 s, every 5 min when idle, at the end of a turn, on window focus).
 - **Status bar.** One compact item per linked project next to
-  the branch's (since moved into the PR tab): the project name, the branch, ±N changes, ↑N ↓N and the
+  the branch's (since moved into the Branch tab): the project name, the branch, ±N changes, ↑N ↓N and the
   PR badge. Clicking it opens a popup with the same rows as the PR's popup had,
   plus Open folder and Unlink. (Now behind the project's name in the thread's
   header: see What was built.)
@@ -388,7 +388,7 @@ All four phases, with these differences from the plan above:
   linked rename in `worktree-manager.ts`; `planLinks` and
   `GIT_LINKED_STATUS` in `ipc.ts`; `linked-projects.ts` (folders, deny
   roots, instruction files); `linkedProjectsPrompt` in `session-config.ts`;
-  `ThreadProjects` (the header), `ProjectSwitch` (Changes and the PR tab) in
+  `ThreadProjects` (the header), `ProjectSwitch` (Changes and the Branch tab) in
   the renderer, with `linkedStore`.
 
 ## Decisions

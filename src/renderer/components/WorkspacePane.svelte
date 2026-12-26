@@ -117,7 +117,7 @@
 
   let changesActive = $derived(activeTab === 'changes' || activeTab === 'checkpoints');
   const TAB_NAMES: Record<WorkspaceTab, string> = {
-    activity: 'panel', changes: 'Changes', checkpoints: 'Changes', plan: 'panel', terminal: 'Terminal', preview: 'Preview', pr: 'PR',
+    activity: 'panel', changes: 'Changes', checkpoints: 'Changes', plan: 'panel', terminal: 'Terminal', preview: 'Preview', pr: 'Branch',
   };
 
   /** The header's buttons: open it, bring it back over another panel, or
@@ -366,9 +366,9 @@
       onclick={() => switchTab('pr')}
       class={tabTrigger({ active: activeTab === 'pr' })}
       aria-current={activeTab === 'pr' ? 'true' : undefined}
-      title="PR (Alt+6): push the branch, open a pull request, and follow it to merged"
+      title="Branch (Alt+6): switch or push the branch, open a pull request, and follow it to merged"
     >
-      PR
+      Branch
       {#if prToDo}<span class="inline-block size-1.5 bg-primary" title="Something to do"></span>{/if}
     </button>
     <button
@@ -443,9 +443,9 @@
   {#if activeTab === 'pr'}
     <div class="flex-1 overflow-hidden flex flex-col">
       {#if noGit}
-        {@render noGitNote('changes', 'PR', 'there is no branch to push or open a pull request from.')}
+        {@render noGitNote('changes', 'Branch', 'there is no branch to push or open a pull request from.')}
       {:else}
-        <LazyTab load={loadPrPanel} tab="PR">
+        <LazyTab load={loadPrPanel} tab="Branch">
           {#snippet children(PrPanel)}<PrPanel {sessionId} />{/snippet}
         </LazyTab>
       {/if}

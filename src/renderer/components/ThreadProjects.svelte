@@ -97,7 +97,7 @@
 {#if linked.length === 0 && !canAdd}
   <span class="text-xs text-muted-foreground truncate shrink-[3] min-w-0" title={session?.repoPath}>{project}</span>
 {:else}
-  <StatusBarPopover bind:open side="below" align="left" surface="list" panelClass="w-96 max-h-[70vh] overflow-y-auto" class="-ml-1.5 min-w-20 shrink-[2]" label="Projects in this thread" testid="thread-projects">
+  <StatusBarPopover bind:open side="below" align="left" surface="list" panelClass="w-md max-h-[70vh] overflow-y-auto" class="-ml-1.5 min-w-20 shrink-[2]" label="Projects in this thread" testid="thread-projects">
     {#snippet trigger()}
       <Button
         variant="quiet"
@@ -134,7 +134,7 @@
           <div class="flex shrink-0 items-center gap-1">
             {#if !row.missing}
               <Button size="2xs" variant="subtle" onclick={() => go(row, 'changes')} aria-label="{name}: Changes" title="What this thread changed in {name}">Changes</Button>
-              <Button size="2xs" variant="subtle" onclick={() => go(row, 'pr')} aria-label="{name}: PR" title="Push {name}, and follow its pull request">PR</Button>
+              <Button size="2xs" variant="subtle" onclick={() => go(row, 'pr')} aria-label="{name}: Branch" title="Push the branch in {name}, and follow its pull request">Branch</Button>
             {/if}
             <DropdownMenu label="More for {name}" align="right" items={rowMenu(row)}><EllipsisIcon /></DropdownMenu>
           </div>

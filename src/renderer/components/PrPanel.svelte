@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The PR tab, beside the thread like Changes: for one of the thread's
+   * The Branch tab, beside the thread like Changes: for one of the thread's
    * projects, its branch and pull request, from first push to merged
    * (PrCheckout). A thread that works in more than one picks which here.
    */
@@ -16,7 +16,7 @@
   let id = $derived(checkoutId(sessionId, linkedStore.shown(sessionId)));
 </script>
 
-<div class="flex h-full flex-col text-xs" role="region" aria-label="Pull request" data-testid="pr-panel">
+<div class="flex h-full flex-col text-xs" role="region" aria-label="Branch" data-testid="pr-panel">
   {#if hasLinked}
     <div class="flex shrink-0 items-center border-b border-border px-4 py-1 text-muted-foreground">
       <ProjectSwitch {sessionId} testid="pr-project-switch" />

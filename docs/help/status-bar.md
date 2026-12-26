@@ -77,11 +77,11 @@ The **Last turn** row says how long the last turn took. With an API key sign-in 
 
 ## What next?
 
-Once the agent has finished, a row above the message box offers what usually comes next: **Look at N changed files**, which opens Changes beside the thread, and the branch's next step, such as **Create a pull request…**, which opens the PR tab below. It goes while the agent works or waits for you.
+Once the agent has finished, a row above the message box offers what usually comes next: **Look at N changed files**, which opens Changes beside the thread, and the branch's next step, such as **Create a pull request…**, which opens the Branch tab below. It goes while the agent works or waits for you.
 
 ## Branch
 
-The **PR** button at the top of the thread shows how far its branch has got on its way to merged, by the icon's shape:
+The **Branch** button at the top of the thread shows how far its branch has got on its way to merged, by the icon's shape:
 
 | Icon | Meaning |
 |------|---------|
@@ -103,15 +103,17 @@ Its colour says what matters most right now:
 | Grey | The PR was closed without merging |
 | Plain | A step is still to come, such as a push or a review |
 
-A small green square on the button means the PR tab has something for you to do now: commits to push, a PR to open, a failed push or check, changes requested, conflicts or a branch behind its base, or a PR that GitHub says is ready to merge (unless auto-merge will merge it). The icon pulses while there is PR activity you haven't looked at, and dims when the last fetch from GitHub failed, so it may be out of date. If a merge or rebase stopped part way, its word (for example **rebasing 1/2**) shows in amber beside the icon. Hovering the button says all of it in words, with the branch's name. In a thread that works in [more than one project](#linked-projects), it speaks for all of them. The thread's row in the sidebar has the same icon.
+A small green square on the button means the Branch tab has something for you to do now: commits to push, a PR to open, a failed push or check, changes requested, conflicts or a branch behind its base, or a PR that GitHub says is ready to merge (unless auto-merge will merge it). The icon pulses while there is PR activity you haven't looked at, and dims when the last fetch from GitHub failed, so it may be out of date. If a merge or rebase stopped part way, its word (for example **rebasing 1/2**) shows in amber beside the icon. Hovering the button says all of it in words, with the branch's name. In a thread that works in [more than one project](#linked-projects), it speaks for all of them. The thread's row in the sidebar has the same icon.
 
-### The PR tab
+### The Branch tab
 
-Click the **PR** button, or press `Alt+6`, to open the PR tab beside the thread. It's where you push the branch, open a pull request, answer its reviews and follow it to merged. Click again to close it.
+Click the **Branch** button, or press `Alt+6`, to open the Branch tab beside the thread. It's where you switch and push the branch, open a pull request, answer its reviews and follow it to merged. Click again to close it.
 
-At the top are the pull request's number, title and state, with **⋯** for its other actions and ↗ to open it on GitHub. Under them are the branch and the branch it merges into, with **Switch branch…** to [change branch](#switching-branch), then what there is to push and pull, and how the review stands: who reviewed and how, and whom a review is asked of. A line about merging shows only when GitHub says something the next step doesn't: conflicts with the base branch, behind it, or auto-merge on.
+At the top is the branch. Click it to [change branch](#switching-branch). Beside it is what there is to push and pull.
 
-In a thread that works in more than one project, the **Project** switch over all of this picks whose pull request the tab is about. See [Linked projects](#linked-projects).
+Under it is the branch's pull request, once there is one: its number, title and state, with **⋯** for its other actions and ↗ to open it on GitHub. Then the branch it merges into, and how the review stands: who reviewed and how, and whom a review is asked of. A pull request from another branch than the one checked out says which. A line about merging shows only when GitHub says something the next step doesn't: conflicts with the base branch, behind it, or auto-merge on.
+
+In a thread that works in more than one project, the **Project** switch over all of this picks whose branch the tab is about. See [Linked projects](#linked-projects).
 
 At the foot, always in view, is the one thing to do now, and why, with the tab's one main button: **Push N commits**, **Create PR with agent** (or **Create PR manually…**), **Fix with agent**, **Send comments to agent**, **Retry push**, or one of the PR actions below. When GitHub has commits your branch doesn't as well as the other way round, git would refuse a push, so it says so in an amber box, with **Sort it out with agent** instead. The agent merges GitHub's commits in and pushes, and asks you first if it would take a force push. Without the GitHub CLI (`gh`), the tab says it needs it.
 
@@ -157,16 +159,16 @@ Between them are the checks and the comments. A dot says how each check stands:
 
 Each part offers its own action, in grey, only when it isn't the next step, so nothing is offered twice: with commits to push next, **Checks** still has **Fix with agent**. Leaving the tab clears the **new** marks. When an auto turn gives up and needs you, a note at the foot says so until you dismiss it. Other PRs in this thread are listed under the comments, with **Follow** to follow one of them instead.
 
-If a push fails, from here or from the Changes tab, the error shows in the PR tab: copy it, or **Dismiss** it, or **Retry push**. It also goes away by itself once nothing is left to push. A merge or rebase stopped part way has a line that opens the Changes tab, where you finish or abort it.
+If a push fails, from here or from the Changes tab, the error shows in the Branch tab: copy it, or **Dismiss** it, or **Retry push**. It also goes away by itself once nothing is left to push. A merge or rebase stopped part way has a line that opens the Changes tab, where you finish or abort it.
 
 ### Switching branch
 
-Type to filter local and remote branches, then click one or press `Enter`. If the name you type doesn't exist yet, **Create branch** makes it from the current commit and switches to it.
+Click the branch at the top of the Branch tab. Type to filter local and remote branches, then click one or press `Enter`. If the name you type doesn't exist yet, **Create branch** makes it from the current commit and switches to it.
 
 - A branch that only exists on the remote gets a local branch that tracks it.
 - Switching is refused while the checkout has uncommitted changes or untracked files, so commit, stash or remove them first. Creating a new branch is still allowed: no files change, so your uncommitted work comes along.
 - A branch can only be checked out in one place. A branch in use by another worktree (your project folder included) can't be picked.
-- **Switch branch…** can't be clicked while the agent is working, a background agent included. Switch once it's done.
+- The branch can't be clicked while the agent is working, a background agent included. Switch once it's done.
 - Threads that share a checkout move together. For a direct thread that checkout is your project folder, so your editor sees the switch too.
 - Closing a thread with "Also delete the branch" never deletes the project's default branch, even if the thread switched onto it.
 
@@ -176,8 +178,8 @@ One thread can work in more than one of your projects: pick them with **Also wor
 
 The project's name beside the thread's title is where they live. With more than one, it reads **api +1**. Click it to see each project with what is left to do there: files not committed, what there is to push and pull, and its pull request. The branch shows too when it isn't the thread's own branch name.
 
-- **Changes** and **PR** open that project in the tab. Both tabs have a **Project** switch at the top as well, and they stay on the same project.
-- In the PR tab a linked project works as the thread's own does: push, open a pull request, read its checks and comments, and merge. **Fix with agent** and the others go to this thread's agent, which is told which project it is about. Two things stay with the thread's own project: switching branch, and marking the thread as done after a merge.
+- **Changes** and **Branch** open that project in the tab. Both tabs have a **Project** switch at the top as well, and they stay on the same project.
+- In the Branch tab a linked project works as the thread's own does: push, open a pull request, read its checks and comments, and merge. **Fix with agent** and the others go to this thread's agent, which is told which project it is about. Two things stay with the thread's own project: switching branch, and marking the thread as done after a merge.
 - **Add a project…** has the thread work in another project from now on. It's also in the thread's menu in the sidebar. The thread's branch name is used there too: an existing branch of that name is continued if nothing has it checked out, otherwise it's made from that project's default branch.
 - **⋯** has **Open folder**, and **Remove from this thread…** for a linked project. Removing deletes the thread's copy of that project, and its branch too if you tick that and the thread made it. It warns first about uncommitted changes there and, with the branch, about commits not on the default branch yet.
 

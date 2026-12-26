@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * The thread header's PR button: one icon for where the branch is on its
+   * The thread header's Branch button: one icon for where the branch is on its
    * way to merged (ShipIcon, as on the sidebar's row), and a green mark when
-   * the PR tab has something for you to do, in any of the thread's projects.
+   * the Branch tab has something for you to do, in any of the thread's projects.
    * It opens that tab, and says the rest in its tooltip: the branch, its
    * checks, automatic turns, and what is left in linked projects.
    *
@@ -16,7 +16,7 @@
   import { store } from '../stores/sessions.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
-  import GitPullRequestIcon from '@lucide/svelte/icons/git-pull-request';
+  import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import ShipIcon from './ShipIcon.svelte';
 
   let { sessionId, open, onopen }: {
@@ -76,7 +76,7 @@
   let repoName = $derived(session?.repoPath ? store.repoDisplayName(session.repoPath) : '');
   /** The icon is shape and colour only: the tooltip says it in words. */
   let title = $derived.by(() => {
-    if (session?.noGit) return 'PR (Alt+6)';
+    if (session?.noGit) return 'Branch (Alt+6)';
     const parts = [`${repoName ? `${repoName} / ` : ''}${sessionBranch || 'no branch'}${ship.summary ? `: ${ship.summary}` : ''}`];
     if (operation) parts.push(`${operationTitle(operation)} stopped part way`);
     if (alert) parts.push('new PR activity');
@@ -86,11 +86,11 @@
     if (prInfo?.state === 'OPEN' && auto.length > 0) parts.push(`auto: ${auto.join(' + ')}`);
     if (otherPrCount > 0) parts.push(`+${otherPrCount} more PR${otherPrCount === 1 ? '' : 's'} in this thread`);
     parts.push(...linked.flatMap((l) => (l.ship.track.actionable && l.ship.track.next ? [`${l.name}: ${l.ship.track.next.headline}`] : [])));
-    return `PR (Alt+6). ${parts.join(', ')}`;
+    return `Branch (Alt+6). ${parts.join(', ')}`;
   });
   let label = $derived(
-    session?.noGit ? 'PR'
-      : `PR${ship.summary ? `, ${ship.summary}` : ''}${toDo ? ', something to do' : ''}${operation ? `, ${operationTitle(operation)} stopped part way` : ''}`,
+    session?.noGit ? 'Branch'
+      : `Branch${ship.summary ? `, ${ship.summary}` : ''}${toDo ? ', something to do' : ''}${operation ? `, ${operationTitle(operation)} stopped part way` : ''}`,
   );
 </script>
 
@@ -105,7 +105,7 @@
   data-testid="pr-button"
 >
   {#if session?.noGit}
-    <GitPullRequestIcon />
+    <GitBranchIcon />
   {:else}
     <!-- Dimmed when the last GitHub fetch failed, so it may be old; pulsing
          while there is PR activity you haven't looked at. -->

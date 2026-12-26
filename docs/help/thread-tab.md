@@ -5,7 +5,7 @@ The thread is where you work with your agent: its messages, tool calls and permi
 Its header has the thread's name and project, then:
 
 - **Done**: close the thread and go to the next one that needs you (see [Closed threads](sidebar.md#closed-threads))
-- **Changes** (`Alt+2`), [**PR**](status-bar.md#the-pr-tab) (`Alt+6`), **Terminal** (`Alt+4`) and **Preview** (`Alt+5`): open them in a panel beside the thread. Click the same button, the panel's **✕** or press `Alt+1` to close it. Drag its edge to change its width, or use its full-width button to give it the whole pane. In a narrow window it covers the thread, and a **Thread** button takes you back; the message box stays either way
+- **Changes** (`Alt+2`), [**Branch**](status-bar.md#the-branch-tab) (`Alt+6`), **Terminal** (`Alt+4`) and **Preview** (`Alt+5`): open them in a panel beside the thread. Click the same button, the panel's **✕** or press `Alt+1` to close it. Drag its edge to change its width, or use its full-width button to give it the whole pane. In a narrow window it covers the thread, and a **Thread** button takes you back; the message box stays either way
 - **⋯**: the thread's project, branch and agent, its [view](#controls), its MCP servers and skills, and everything on its [context menu](sidebar.md#context-menu)
 
 ## Thread Goal

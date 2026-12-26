@@ -44,7 +44,7 @@ function renderButton() {
   });
 }
 
-describe('The PR button and the PR tab', () => {
+describe('The Branch button and tab', () => {
   const PR_URL = 'https://github.com/o/r/pull/42';
   /** What setup.ts's getPrActionOptions answers, to change one field of. */
   const OPTIONS: PrActionOptions = {
@@ -119,7 +119,7 @@ describe('The PR button and the PR tab', () => {
     await fireEvent.click(button());
     expect(messageStore.getActiveTab(ACTIVE)).toBe('pr');
     mounted = render(PrPanel, { props: { sessionId: ACTIVE } });
-    return screen.getByRole('region', { name: 'Pull request' });
+    return screen.getByRole('region', { name: 'Branch' });
   }
   /** Press it again, which leaves the tab. */
   async function closeBranch() {
@@ -177,7 +177,7 @@ describe('The PR button and the PR tab', () => {
 
     expect(within(panel).getByRole('heading', { name: '#42 Fix token refresh' })).toBeInTheDocument();
     expect(within(panel).getByText('feat-a')).toBeInTheDocument();
-    expect(within(panel).getByText('→ main')).toBeInTheDocument();
+    expect(within(panel).getByText('Merges into main')).toBeInTheDocument();
     await waitFor(() => expect(words(nextNotice())).toBe('Waiting for a review It needs an approving review to merge into main. Asked of bob. Turn on auto-merge (squash)'));
     expect(words(row('checks'))).toBe('Checks 2 passed Fix automatically when checks fail');
     expect(words(row('review'))).toBe('Review: approval needed');
@@ -703,8 +703,8 @@ describe('The PR button and the PR tab', () => {
   it('names the PR\'s own head branch, which may not be the thread\'s', async () => {
     await renderWithPrs(pr({ number: 70, headRefName: 'feat-b', baseRefName: 'release' }));
     const panel = await openBranch();
-    expect(within(panel).getByText('feat-b')).toBeInTheDocument();
-    expect(within(panel).getByText('→ release')).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'feat-a: switch branch' })).toBeInTheDocument();
+    expect(within(panel).getByText('From feat-b, merges into release')).toBeInTheDocument();
   });
 
   it('shows conflicts even with auto-merge on', async () => {
@@ -773,10 +773,22 @@ describe('The PR button and the PR tab', () => {
     expect(manual.getAttribute('title')).toMatch(/once the agent finishes its turn/);
   });
 
+  it('leads with the branch, before there is a PR and over it once there is one', async () => {
+    renderButton();
+    await openBranch();
+    expect(within(screen.getByTestId('branch-block')).getByText('feat-a')).toBeInTheDocument();
+    expect(screen.queryByTestId('pr-block')).toBeNull();
+
+    vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr()]);
+    await prStore.refresh(ACTIVE, true);
+    const block = await screen.findByTestId('pr-block');
+    expect(screen.getByTestId('branch-block').compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('switches branch from a list under its button', async () => {
     renderButton();
     await openBranch();
-    const button = screen.getByRole('button', { name: 'Switch branch…' });
+    const button = screen.getByRole('button', { name: 'feat-a: switch branch' });
     await fireEvent.click(button);
     expect(screen.getByPlaceholderText('Switch to a branch, or type a new name')).toBeInTheDocument();
 
@@ -789,9 +801,9 @@ describe('The PR button and the PR tab', () => {
     try {
       renderButton();
       await openBranch();
-      const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Switch branch…' });
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: 'feat-a: switch branch' });
       expect(button.disabled).toBe(true);
-      expect(button.getAttribute('title')).toBe('Switch branches once the agent finishes');
+      expect(button.getAttribute('title')).toBe('feat-a. Switch branches once the agent finishes');
     } finally {
       backgroundTaskStore.destroy(ACTIVE);
     }
