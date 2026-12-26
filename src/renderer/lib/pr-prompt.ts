@@ -77,14 +77,18 @@ export function buildFixCiPrompt(pr: Pick<PrInfo, 'number' | 'url' | 'failingChe
 
 const MAX_COMMENTS_IN_PROMPT = 30;
 const MAX_COMMENT_CHARS = 500;
+/** A few comments picked out are worth reading in full. */
+const FEW_COMMENTS = 5;
+const MAX_CHARS_OF_FEW = 4000;
 
 /** The turn sent to address review feedback on the branch's PR. */
 export function buildAddressReviewsPrompt(prNumber: number, branch: string, comments: PrReviewComment[]): string {
   const shown = comments.slice(0, MAX_COMMENTS_IN_PROMPT);
+  const maxChars = shown.length <= FEW_COMMENTS ? MAX_CHARS_OF_FEW : MAX_COMMENT_CHARS;
   let hasUntrusted = false;
   const bullets = shown.map((c) => {
     const where = c.path ? `${c.path}${c.line ? `:${c.line}` : ''} — ` : '';
-    const body = c.body.length > MAX_COMMENT_CHARS ? `${c.body.slice(0, MAX_COMMENT_CHARS)}…` : c.body;
+    const body = c.body.length > maxChars ? `${c.body.slice(0, maxChars)}…` : c.body;
     const trusted = isTrustedAssociation(c.authorAssociation);
     if (!trusted) hasUntrusted = true;
     return `- ${where}${c.author}${trusted ? '' : ' [external]'}: ${body.replace(/\s*\n\s*/g, ' ')}`;

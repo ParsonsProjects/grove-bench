@@ -157,7 +157,7 @@ linked?: LinkedCheckout[];
 
 - "Link a project…" in the thread row's menu (`getContextMenuItems`,
   `Sidebar.svelte`) and in the PR tab's ⋯ menu
-  (`StatusBarBranch.svelte`).
+  (now `PrButton.svelte`).
 - Allowed only while the agent is idle. During a turn it waits for the turn
   to end.
 - Steps: make B's worktree, restart with `stopQuery(id, beforeRestart)` with
@@ -236,8 +236,8 @@ writing elsewhere. So this is best effort:
 - **Renderer.** A `linkedStore`, refreshed on the same schedule as `prStore`
   (every 60 s, every 5 min when idle, at the end of a turn, on window focus).
 - **Status bar.** One compact item per linked project next to
-  `StatusBarBranch`: the project name, the branch, ±N changes, ↑N ↓N and the
-  PR badge. Clicking it opens a popup with the same rows as `PrSteps`,
+  the branch's (since moved into the PR tab): the project name, the branch, ±N changes, ↑N ↓N and the
+  PR badge. Clicking it opens a popup with the same rows as the PR's popup had,
   plus Open folder and Unlink.
 - **Sidebar.** A thread row with links gets a small link icon. Its tooltip
   names the linked projects.
@@ -376,7 +376,7 @@ All four phases, with these differences from the plan above:
   linked rename in `worktree-manager.ts`; `planLinks` and
   `GIT_LINKED_STATUS` in `ipc.ts`; `linked-projects.ts` (folders, deny
   roots, instruction files); `linkedProjectsPrompt` in `session-config.ts`;
-  `StatusBarLinked` and `StatusBarLinkedItem` in the renderer, with
+  `PrLinked` and `PrLinkedItem` (in the PR tab) in the renderer, with
   `linkedStore`.
 
 ## Decisions

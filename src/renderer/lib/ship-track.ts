@@ -1,10 +1,10 @@
 import type { GitSyncStatus, PrInfo } from '../../shared/types.js';
 
 /**
- * The branch lozenge's ship track: where a thread's branch is on its way to
+ * A branch's ship track: where a thread's branch is on its way to
  * merged, as five steps (push, PR, checks, review, merge), each named with
- * a dot in the PR tab. `stage` sums them up as the lozenge's one
- * icon. `actionable` puts the green mark on the lozenge: there is something
+ * a dot in the PR tab. `stage` sums them up as the PR button's one
+ * icon. `actionable` puts the green mark on the PR button: there is something
  * in the PR tab for you to do now.
  */
 
@@ -24,7 +24,7 @@ export interface ShipStep {
   detail: string;
 }
 
-/** The lozenge's icon shape, how far the branch has got: a branch until
+/** The PR button's icon shape, how far the branch has got: a branch until
  *  there is a PR, then the PR as it stands. */
 export type ShipStageIcon = 'branch' | 'draft' | 'pr' | 'merged' | 'closed';
 
@@ -48,7 +48,7 @@ export type ShipAction = 'retry-push' | 'push' | 'create-pr' | 'fix-ci' | 'addre
   | 'merge' | 'mark-ready' | 'auto-merge' | 'disable-auto-merge' | 'update-branch' | 'tidy';
 
 /** The one thing to do now, for the PR tab. act: something
- *  for you to do (the lozenge's green mark). wait: nothing to do but wait.
+ *  for you to do (the PR button's green mark). wait: nothing to do but wait.
  *  done: finished, or ready for you to finish on GitHub. */
 export interface ShipNext {
   step: ShipStepId;
@@ -68,7 +68,7 @@ export interface ShipTrack {
   /** Null when there's nothing to say: no PR, and none can be made here. */
   next: ShipNext | null;
   actionable: boolean;
-  /** The steps in one line, for the lozenge's tooltip and screen readers. */
+  /** The steps in one line, for the PR button's tooltip and screen readers. */
   summary: string;
 }
 
@@ -176,7 +176,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
 }
 
 /** A PR's own track, apart from the thread's branch, for the PR tab's list
- *  of a thread's other PRs: coloured by the same rule as the lozenge's icon.
+ *  of a thread's other PRs: coloured by the same rule as the PR button's icon.
  *  Their branch's push state isn't fetched, so it counts as done and says
  *  nothing. */
 export function prShipTrack(pr: PrInfo): ShipTrack {
@@ -194,7 +194,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
       tone: 'act',
     };
   }
-  if (pushFailed) return { step: 'push', headline: 'Push failed', detail: 'The error is below.', action: 'retry-push', tone: 'act' };
+  if (pushFailed) return { step: 'push', headline: 'Push failed', detail: 'The error is above.', action: 'retry-push', tone: 'act' };
 
   if (!open) {
     if (canCreatePr && (sync.ahead > 0 || (!pr && pushed))) {

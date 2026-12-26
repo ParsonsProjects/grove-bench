@@ -99,14 +99,21 @@
     FORBID_TAGS: ['form', 'style', 'dialog'],
     FORBID_ATTR: ['style', 'popover', 'popovertarget', 'popovertargetaction'],
   };
+  /** For text a stranger may have written: nothing in it loads by itself. */
+  const SANITIZE_NO_MEDIA = {
+    ...SANITIZE,
+    FORBID_TAGS: [...SANITIZE.FORBID_TAGS, 'img', 'image', 'picture', 'source', 'video', 'audio', 'track', 'svg', 'math', 'input'],
+    FORBID_ATTR: [...SANITIZE.FORBID_ATTR, 'src', 'srcset', 'poster', 'background'],
+  };
 
-  export function renderMarkdown(content: string, opts: { highlight?: boolean } = {}): string {
+  export function renderMarkdown(content: string, opts: { highlight?: boolean; media?: boolean } = {}): string {
+    const sanitize = opts.media === false ? SANITIZE_NO_MEDIA : SANITIZE;
     const instance = opts.highlight === false ? markedStreaming : markedInstance;
     try {
       const raw = instance.parse(content) as string;
-      return DOMPurify.sanitize(raw, SANITIZE);
+      return DOMPurify.sanitize(raw, sanitize);
     } catch {
-      return DOMPurify.sanitize(content, SANITIZE);
+      return DOMPurify.sanitize(content, sanitize);
     }
   }
 </script>
@@ -119,10 +126,12 @@
    *  `sessionId`: the thread the text is in. Images and links that name a
    *  file in its worktree show and open it; without one they do nothing.
    *  `baseDir`: the folder relative ones are read from, for a Markdown file
-   *  from the worktree (its own folder); the worktree's when empty. */
-  let { content, streaming = false, sessionId, baseDir = '' }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string } = $props();
+   *  from the worktree (its own folder); the worktree's when empty.
+   *  `media` off: pictures, video and sound are left out, so showing it
+   *  loads nothing (a PR comment, which anyone may write). */
+  let { content, streaming = false, sessionId, baseDir = '', media = true }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean } = $props();
 
-  let html = $derived(streaming ? '' : renderMarkdown(content));
+  let html = $derived(streaming ? '' : renderMarkdown(content, { media }));
   let streamParts = $derived(streaming ? splitStreamingMarkdown(content) : null);
   let container: HTMLDivElement;
 

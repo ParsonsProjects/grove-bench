@@ -135,7 +135,7 @@ Use the user-facing words in any new UI text, help page or doc. See `docs/projec
 - **Sidebar** (`Sidebar.svelte`): an inbox. `ProjectTiles` over it filter the list, the board and new threads to one project (`pickedProject.svelte.ts`); `ViewBar` picks the saved view, with Filter and Display in its menu. Opening the board folds the sidebar to its rail
 - **A thread** (`WorkspacePane.svelte`): `ThreadHeader` (Done, Changes, PR, Terminal, Preview, and a ⋯ menu with the view, MCP, skills and the sidebar row's actions), the chat, then the message box (`PromptEditor`, with `WhatNext` above it and `StatusBar` as its foot)
 - **Beside it** (`SideDock.svelte`): one panel at a time, for Changes, PR, Terminal and Preview or for the Focus panel, a subagent and bookmarks. Under 760px, or at full width, it covers the chat
-- **The PR tab** (`PrPanel.svelte`): the branch and its pull request, from push to merged. The branch lozenge in the message box's foot (`StatusBarBranch`) opens it and keeps it polled
+- **The PR tab** (`PrPanel.svelte`): the branch and its pull request, from push to merged. The checks (`PrChecks`), the comments to read and send to the agent (`PrComments`) and linked projects (`PrLinked`) scroll; the next step stays at the foot (`PrFoot`). The header's `PrButton` opens it and keeps it polled
 - **A new thread** (`DraftPane.svelte`): the same layout, empty. The message box's foot has the agent's settings (`DraftAgentControl`) and where it runs (`DraftWhere`)
 - Popups that hold settings are a line each (`PopupRow.svelte`), never columns
 - A row's actions (close, rename, export...) live in `Sidebar.svelte`, which hands them to the header through `threadActions.svelte.ts`

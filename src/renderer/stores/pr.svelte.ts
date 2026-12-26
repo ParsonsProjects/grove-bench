@@ -8,6 +8,7 @@ import { buildFixCiPrompt, buildAddressReviewsPrompt } from '../lib/pr-prompt.js
 import { notifyOs } from '../lib/os-notify.js';
 import { detectPrEvents, newPrWatchState, isTrustedAssociation } from '../lib/pr-watch.js';
 import type { PrWatchState, PrWatchEvent } from '../lib/pr-watch.js';
+import { threadsToSend } from '../lib/pr-comments.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
@@ -132,6 +133,30 @@ interface PrActionState {
   note: string | null;
 }
 
+/** The review comments of a session's PR (PrStore.loadComments). */
+interface PrCommentsState {
+  prNumber: number;
+  /** What the PR stood at when they were read (commentsKey). */
+  key: string;
+  readAt: number;
+  loading: boolean;
+  /** Null until they have been read once. */
+  list: PrReviewComment[] | null;
+  /** The last read failed: list may be old. */
+  failed: boolean;
+}
+
+/** Changes when there may be other comments to read, or lines they no
+ *  longer point at. */
+function commentsKey(pr: PrInfo): string {
+  return [pr.number, pr.headSha, ...(pr.commentSignature ?? [])].join(':');
+}
+
+/** Comments read this recently aren't read again as the PR tab opens. A
+ *  thread resolved on GitHub changes nothing in the PR's own data, so they
+ *  are after that. */
+const COMMENTS_FRESH_MS = 30_000;
+
 /** What the branch's icon shows and says (PrStore.branchShip). */
 export interface BranchShip {
   track: ShipTrack;
@@ -229,6 +254,11 @@ class PrStore {
    *  failed jobs replaced by new ones, or no longer failing (or
    *  RERUN_MARK_MS has passed). */
   rerunsBySession = $state<Record<string, Record<string, RerunMark>>>({});
+  /** The PR tab's review comments per session, as last read: for which PR,
+   *  and at what point (commentsKey). */
+  private commentsBySession = $state<Record<string, PrCommentsState>>({});
+  /** Comments the agent has been sent, by id. Kept while the app runs. */
+  private sentComments = $state<Record<string, readonly string[]>>({});
   private rerunTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** Auto toggles read from storage but not changed since. Kept outside the
@@ -313,7 +343,7 @@ class PrStore {
     return noOpenPr && !!branch && sessionStore.prerequisites?.gh?.available === true;
   }
 
-  /** The branch's icon and its words, for the status bar's branch lozenge
+  /** The branch's icon and its words, for the header's PR button
    *  and the sidebar's thread rows: worked out here once, so the two agree. */
   branchShip(sessionId: string): BranchShip {
     const pr = this.getPr(sessionId);
@@ -863,7 +893,52 @@ class PrStore {
     return true;
   }
 
+  /** The primary PR's review comments, as last read. */
+  getComments(sessionId: string): PrCommentsState | null {
+    const state = this.commentsBySession[sessionId];
+    return state && state.prNumber === this.getPr(sessionId)?.number ? state : null;
+  }
+
+  /** Read the primary PR's review comments for the PR tab, unless what is
+   *  there is fresh. A failure keeps the last ones. */
+  async loadComments(sessionId: string, force = false): Promise<void> {
+    const pr = this.getPr(sessionId);
+    if (!pr) return;
+    const key = commentsKey(pr);
+    const had = this.getComments(sessionId);
+    if (!force && had?.key === key && (had.loading || Date.now() - had.readAt < COMMENTS_FRESH_MS)) return;
+    const readAt = Date.now();
+    const state = { prNumber: pr.number, key, readAt, list: had?.list ?? null };
+    this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, loading: true, failed: false } };
+    const settle = (next: Pick<PrCommentsState, 'list' | 'failed'>) => {
+      // A newer read, or another PR's, or the thread is gone.
+      const now = this.commentsBySession[sessionId];
+      if (now?.readAt !== readAt || now.key !== key) return;
+      this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, ...next, loading: false } };
+    };
+    try {
+      settle({ list: await window.groveBench.getPrReviewComments(sessionId, pr.number), failed: false });
+    } catch {
+      settle({ list: state.list, failed: true });
+    }
+  }
+
+  getSentComments(sessionId: string): readonly string[] {
+    return this.sentComments[sessionId] ?? [];
+  }
+
+  /** Send a turn asking the agent to address these comments. Returns false
+   *  when the session can't take a turn right now. */
+  sendComments(sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId)): boolean {
+    if (!pr || comments.length === 0 || !this.sessionIdle(sessionId)) return false;
+    this.sendTurn(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments));
+    this.sentComments = { ...this.sentComments, [sessionId]: [...new Set([...this.getSentComments(sessionId), ...comments.map((c) => c.id)])] };
+    return true;
+  }
+
   /** Fetch the PR's review feedback and send a turn asking the agent to address it.
+   *  Threads resolved on GitHub are left out, and by hand so are those sent
+   *  already, while there are others.
    *  trustedOnly (used by auto mode) drops comments from non-collaborators.
    *  Returns why nothing was sent so callers can surface it instead of failing silently. */
   async addressReviewsWithAgent(sessionId: string, opts: { trustedOnly?: boolean } = {}): Promise<'sent' | 'empty' | 'busy'> {
@@ -878,10 +953,12 @@ class PrStore {
       if (left > 0) this.reviewFetches.set(sessionId, left);
       else this.reviewFetches.delete(sessionId);
     }
-    const comments = opts.trustedOnly ? all.filter((c) => isTrustedAssociation(c.authorAssociation)) : all;
+    const comments = opts.trustedOnly
+      ? all.filter((c) => !c.resolved && isTrustedAssociation(c.authorAssociation))
+      : threadsToSend(all, new Set(this.getSentComments(sessionId))).flatMap((t) => t.comments);
     if (comments.length === 0) return 'empty';
-    if (!this.sessionIdle(sessionId)) return 'busy'; // may have changed during the fetch
-    this.sendTurn(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments));
+    // May have changed during the fetch.
+    if (!this.sendComments(sessionId, comments, pr)) return 'busy';
     this.clearAlerts(sessionId, 'new_comments');
     this.dropPending(sessionId, 'comments');
     return 'sent';
@@ -1141,6 +1218,10 @@ class PrStore {
     // A review fetch in flight takes its own count back (reviewFetches),
     // and finds its thread gone (autoAddressReviews).
     this.dropPending(sessionId);
+    const { [sessionId]: _cm, ...restComments } = this.commentsBySession;
+    this.commentsBySession = restComments;
+    const { [sessionId]: _sc, ...restSent } = this.sentComments;
+    this.sentComments = restSent;
     const { [sessionId]: _p, ...restPrs } = this.prsBySession;
     this.prsBySession = restPrs;
     const { [sessionId]: _pri, ...restPrimary } = this.primaryBySession;

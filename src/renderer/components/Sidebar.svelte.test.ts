@@ -433,7 +433,7 @@ describe('Sidebar session rows', () => {
     expect(screen.getByRole('group', { name: 'Filter threads' })).toHaveTextContent('Working 0');
   });
 
-  it("shows the status bar's branch icon, its shape and colour by the same rule", async () => {
+  it("shows the header's PR icon, its shape and colour by the same rule", async () => {
     const icon = () => screen.getByRole('img', { name: /^Worktree/ });
     const svg = () => icon().querySelector('svg')!;
     render(Sidebar);
@@ -477,7 +477,7 @@ describe('Sidebar session rows', () => {
       expect(svg()).toHaveClass('text-green-500');
 
       // Dimmed after a failed GitHub fetch and pulsing for unseen activity,
-      // as the lozenge's icon is.
+      // as the header's icon is.
       expect(icon()).not.toHaveClass('opacity-50');
       expect(icon()).not.toHaveClass('animate-pulse');
       prStore.fetchFailedBySession = { s1: true };

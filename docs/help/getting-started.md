@@ -78,7 +78,7 @@ When the agent is done, its work sits on the thread's own branch, in a separate 
 3. **Open a pull request or merge**:
    - **Create PR with agent** or **Create PR manually…**, in the [PR tab](status-bar.md#the-pr-tab) (`Alt+6`), pushes the branch and opens a pull request. It shows when the GitHub CLI (`gh`) is installed and signed in.
    - Without it, **& Push** next to **Commit** pushes the branch so you can open a pull request on your git host's website.
-   - To merge without a pull request, run `git merge <branch>` in your project folder. The branch name is at the foot of the message box.
+   - To merge without a pull request, run `git merge <branch>` in your project folder. The branch name is in the PR tab.
 4. **Tidy up**: right-click the thread and choose **Close Thread** (or click **Done** in the thread) to stop its agent and take it out of the **Open** view, or **Delete Thread** to remove its copy of the project.
 
 A thread that works in the **Project folder** changes your files in place, so there is nothing to merge. The same goes for every thread in a project used without git.

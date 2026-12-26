@@ -884,6 +884,17 @@ export interface PrInfo {
    *  them): queued, running, or a required status not reported yet. Absent
    *  when none. */
   runningChecks?: string[];
+  /** The checks that passed or were skipped. Absent when none. */
+  passedChecks?: PrPassedCheck[];
+}
+
+/** A check that doesn't hold the PR up. */
+export interface PrPassedCheck {
+  name: string;
+  /** How long it ran, when GitHub says. */
+  seconds?: number;
+  /** It didn't run (its conditions weren't met), which counts as passing. */
+  skipped?: true;
 }
 
 /** How a PR merges into its base: one squashed commit, a merge commit, or
@@ -1012,6 +1023,18 @@ export interface PrReviewComment {
   path?: string;
   line?: number;
   body: string;
+  /** When it was written (ISO), and its page on GitHub. */
+  createdAt?: string;
+  url?: string;
+  /** For a reply on a line of code: the id of the comment that started it. */
+  replyTo?: string;
+  /** Written by the gh account: you, or the agent for you. */
+  mine?: true;
+  /** Its thread was marked resolved on GitHub. Only on comments on a line of
+   *  code: GitHub has nothing like it for the others. */
+  resolved?: true;
+  /** The line it was on has changed since. */
+  outdated?: true;
 }
 
 export interface PrCreateOpts {
@@ -1029,7 +1052,7 @@ export interface GitSyncStatus {
 }
 
 /** A thread's linked project as git sees it now (git:linkedStatus): for its
- *  status bar item and the delete checks. Each null is "couldn't tell". */
+ *  block in the PR tab and the delete checks. Each null is "couldn't tell". */
 export interface LinkedProjectStatus {
   repoPath: string;
   /** The thread's worktree of it. */

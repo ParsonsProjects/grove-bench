@@ -1471,9 +1471,9 @@
         <!-- Line 1 is the conversation's name, so it gets the width; the project goes on line 2. -->
         <div class="w-full flex items-center gap-2 min-w-0">
           {@render statusMark(session, isDestroying, repoColor)}
-          <!-- The status bar's icon (ShipIcon): its shape how far the branch
+          <!-- The header's PR icon (ShipIcon): its shape how far the branch
                has got, its colour the step that matters most, dimmed and
-               pulsing as there. Grey like the lozenge's text when nothing
+               pulsing as there. Grey like the header's when nothing
                stands out. Worktree or direct is in the tooltip. No git: no
                branch, so a folder. size-4 beside text-sm (docs/ui-kit.md). -->
           {#if session.noGit}

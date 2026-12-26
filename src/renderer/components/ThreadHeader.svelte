@@ -9,7 +9,6 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import { goalStore } from '../stores/goals.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
-  import { prStore } from '../stores/pr.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
@@ -18,13 +17,13 @@
   import { hasAgentReply } from '../lib/message-view.js';
   import { threadLabel } from '../lib/thread-label.js';
   import type { WorkspaceTab } from '../lib/keyboard-shortcuts.js';
+  import PrButton from './PrButton.svelte';
   import ThreadViewSelect from './ThreadViewSelect.svelte';
   import StatusBarMcp from './StatusBarMcp.svelte';
   import StatusBarSkills from './StatusBarSkills.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
   import CheckIcon from '@lucide/svelte/icons/check';
   import FileDiffIcon from '@lucide/svelte/icons/file-diff';
-  import GitPullRequestIcon from '@lucide/svelte/icons/git-pull-request';
   import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
   import GlobeIcon from '@lucide/svelte/icons/globe';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
@@ -46,7 +45,6 @@
   let title = $derived(session ? threadLabel(session) : '');
   let project = $derived(session ? store.repoDisplayName(session.repoPath) : '');
   let changed = $derived(gitStatusStore.getStatus(sessionId).entries.length);
-  let prToDo = $derived(!session?.noGit && prStore.branchShip(sessionId).track.actionable);
   let terminalRunning = $derived(terminalStore.isAlive(sessionId));
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
@@ -143,18 +141,7 @@
       <FileDiffIcon />
       {#if changed}<Badge tone="muted" count>{changed}</Badge>{/if}
     </Button>
-    <Button
-      variant="quiet"
-      size="sm"
-      class="relative px-2 {showing === 'pr' ? 'bg-accent text-foreground' : ''}"
-      onclick={() => onopen('pr')}
-      aria-pressed={showing === 'pr'}
-      aria-label={prToDo ? 'PR, something to do' : 'PR'}
-      title="PR (Alt+6): push the branch, open a pull request, and follow it to merged"
-    >
-      <GitPullRequestIcon />
-      {#if prToDo}<span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>{/if}
-    </Button>
+    <PrButton {sessionId} open={showing === 'pr'} onopen={() => onopen('pr')} />
     <Button
       variant="quiet"
       size="sm"

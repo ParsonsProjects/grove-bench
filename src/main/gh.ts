@@ -1,6 +1,6 @@
 import { isReadOnly } from './process-host.js';
 import { runInAgentHost } from './process-host-run.js';
-import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrInfo, PrMergeState, PrReviewComment, PrReviewer, PrReviewEvent } from '../shared/types.js';
+import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewer, PrReviewEvent } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
 import { CI_RERUN_UNANSWERED, tailCiLog, type CiLogTail } from '../shared/ci-log.js';
@@ -459,6 +459,7 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
   const { runs: failingRuns, others: otherFailingChecks } = splitFailing(checks, data.url);
   // The checks summarize counts as pending: neither passed nor failed.
   const runningChecks = checks.filter((item) => { const v = checkVerdict(item); return !PASSED_VERDICTS.has(v) && !FAILED_VERDICTS.has(v); }).map(checkName);
+  const passedChecks = passedChecksOf(checks);
   const mergeState = mergeStateOf(data.mergeStateStatus);
   const reviewers = reviewersOf(data.reviews, [data.author?.login, selfLogin]);
   const requestedReviewers = requestedReviewersOf(data.reviewRequests);
@@ -485,6 +486,7 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
     ...(reviewers.length > 0 ? { reviewers } : {}),
     ...(requestedReviewers.length > 0 ? { requestedReviewers } : {}),
     ...(runningChecks.length > 0 ? { runningChecks } : {}),
+    ...(passedChecks.length > 0 ? { passedChecks } : {}),
   };
 }
 
@@ -609,6 +611,17 @@ export async function prsForBranches(repoPath: string, branches: string[], selfL
   return sortPrs([...byNumber.values()]);
 }
 
+/** The checks that passed, or were skipped, in latestChecks' order. */
+function passedChecksOf(checks: CheckRow[]): PrPassedCheck[] {
+  return checks.filter((item) => PASSED_VERDICTS.has(checkVerdict(item))).map((item) => {
+    const seconds = secondsBetween(item.startedAt, item.completedAt);
+    return {
+      name: checkName(item),
+      ...(checkVerdict(item) === 'SKIPPED' ? { skipped: true as const } : seconds !== undefined ? { seconds } : {}),
+    };
+  });
+}
+
 /** The fields of a GitHub REST review, review comment or issue comment that
  *  prReviewComments reads. GitHub's own JSON, so trusted to have these types. */
 interface GhApiComment {
@@ -620,23 +633,66 @@ interface GhApiComment {
   path?: string;
   line?: number | null;
   original_line?: number | null;
+  in_reply_to_id?: number;
+  html_url?: string;
+  created_at?: string;
+  /** A review's, in place of created_at. */
+  submitted_at?: string;
+}
+
+const THREADS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) { nodes { isResolved comments(first: 1) { nodes { databaseId } } } }
+    }
+  }
+}`;
+
+/** The first comment of each review thread marked resolved, by id. REST
+ *  doesn't say which are. Empty when GitHub doesn't answer: the comments are
+ *  then all shown as open, which loses nothing. */
+async function resolvedThreads(repoPath: string, prNumber: number): Promise<Set<number>> {
+  try {
+    const answer: unknown = JSON.parse(await ghOnline([
+      'api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-F', `number=${prNumber}`, '-f', `query=${THREADS_QUERY}`,
+    ], repoPath));
+    const threads = at(answer, 'data', 'repository', 'pullRequest', 'reviewThreads', 'nodes');
+    if (!Array.isArray(threads)) return new Set();
+    return new Set((threads as unknown[]).flatMap((thread) => {
+      const first = at(thread, 'comments', 'nodes');
+      const id = Array.isArray(first) ? at(first[0], 'databaseId') : undefined;
+      return at(thread, 'isResolved') === true && typeof id === 'number' ? [id] : [];
+    }));
+  } catch {
+    return new Set();
+  }
 }
 
 /** Inline review comments, submitted review bodies, and PR conversation comments,
- *  flattened for prompting. Conversation comments must be included: new-feedback
+ *  flattened, for the PR tab and for prompting. Conversation comments must be included: new-feedback
  *  detection (commentSignature) counts them, so an alert can fire for a plain PR
  *  comment with no review activity at all.
  *  Capped at the first 100 items per endpoint; the prompt tells the agent how to
  *  fetch the rest when more exist.
+ *  Throws when a list can't be read, rather than pass off part of the
+ *  feedback as all of it. selfLogin marks the gh account's own (`mine`).
  *  gh substitutes {owner}/{repo} from the repo's origin remote. */
-export async function prReviewComments(repoPath: string, prNumber: number): Promise<PrReviewComment[]> {
+export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null): Promise<PrReviewComment[]> {
   const fetchList = (endpoint: string) => ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?per_page=100`], repoPath)
-    .then((s): unknown => JSON.parse(s)).catch(() => []);
-  const [inline, reviews, conversation] = await Promise.all([
+    .then((s): unknown => JSON.parse(s));
+  const [inline, reviews, conversation, resolved] = await Promise.all([
     fetchList(`pulls/${prNumber}/comments`),
     fetchList(`pulls/${prNumber}/reviews`),
     fetchList(`issues/${prNumber}/comments`),
+    resolvedThreads(repoPath, prNumber),
   ]);
+  const common = (c: GhApiComment) => ({
+    author: c.user?.login ?? 'unknown',
+    authorAssociation: c.author_association ?? 'NONE',
+    ...((c.created_at ?? c.submitted_at) ? { createdAt: c.created_at ?? c.submitted_at } : {}),
+    ...(c.html_url ? { url: c.html_url } : {}),
+    ...(selfLogin && c.user?.login === selfLogin ? { mine: true as const } : {}),
+  });
 
   const result: PrReviewComment[] = [];
   if (Array.isArray(reviews)) {
@@ -644,8 +700,7 @@ export async function prReviewComments(repoPath: string, prNumber: number): Prom
       if (!r.body?.trim() || String(r.state).toUpperCase() === 'PENDING') continue;
       result.push({
         id: `review-${r.id}`,
-        author: r.user?.login ?? 'unknown',
-        authorAssociation: r.author_association ?? 'NONE',
+        ...common(r),
         body: r.body,
       });
     }
@@ -655,10 +710,13 @@ export async function prReviewComments(repoPath: string, prNumber: number): Prom
       if (!c.body?.trim()) continue;
       result.push({
         id: `comment-${c.id}`,
-        author: c.user?.login ?? 'unknown',
-        authorAssociation: c.author_association ?? 'NONE',
+        ...common(c),
         path: c.path,
         line: c.line ?? c.original_line ?? undefined,
+        ...(c.in_reply_to_id ? { replyTo: `comment-${c.in_reply_to_id}` } : {}),
+        ...(resolved.has(c.in_reply_to_id ?? c.id ?? 0) ? { resolved: true as const } : {}),
+        // GitHub drops the line once the code under it has changed.
+        ...(c.line === null && c.original_line ? { outdated: true as const } : {}),
         body: c.body,
       });
     }
@@ -668,8 +726,7 @@ export async function prReviewComments(repoPath: string, prNumber: number): Prom
       if (!c.body?.trim()) continue;
       result.push({
         id: `discussion-${c.id}`,
-        author: c.user?.login ?? 'unknown',
-        authorAssociation: c.author_association ?? 'NONE',
+        ...common(c),
         body: c.body,
       });
     }

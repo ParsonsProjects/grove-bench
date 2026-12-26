@@ -7,8 +7,8 @@ const POLL_MS = 60_000;
 
 /**
  * The state of each thread's linked projects (git:linkedStatus,
- * docs/linked-projects-plan.md): what the status bar's linked items show.
- * Read when the bar shows the thread, then every minute, at the end of each
+ * docs/linked-projects-plan.md): what the PR tab lists (PrLinked).
+ * Read while the thread's header is up (PrButton): at once, then every minute, at the end of each
  * turn and when the window comes back into focus.
  */
 class LinkedStore {

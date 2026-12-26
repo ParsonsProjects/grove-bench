@@ -2265,7 +2265,7 @@ export function registerHandlers() {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) return [];
     try {
-      return await prReviewComments(worktree.repoPath, prNumber);
+      return await prReviewComments(worktree.repoPath, prNumber, await ghLogin().catch(() => null));
     } catch (e) {
       rethrowGhFailure(e);
     }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { timeAgo } from '../lib/time-ago.js';
   import { tick, untrack } from 'svelte';
   import { memoryStore } from '../stores/memory.svelte.js';
   import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
@@ -268,18 +269,6 @@
     return `${(bytes / 1024).toFixed(1)} KB`;
   }
 
-  function relativeTime(iso: string | null | undefined): string {
-    if (!iso) return '';
-    const ms = Date.now() - Date.parse(iso);
-    if (Number.isNaN(ms) || ms < 0) return '';
-    const mins = Math.floor(ms / 60_000);
-    if (mins < 1) return 'just now';
-    if (mins < 60) return `${mins}m ago`;
-    const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours}h ago`;
-    return `${Math.floor(hours / 24)}d ago`;
-  }
-
   // Re-select all matches whenever the dialog opens or the cutoff changes
   $effect(() => {
     if (showPrune) {
@@ -357,7 +346,7 @@
           </span>
           {#if memoryStore.stats.lastCompactedAt}
             <span class="text-muted-foreground">
-              Last compacted {relativeTime(memoryStore.stats.lastCompactedAt)}
+              Last compacted {timeAgo(memoryStore.stats.lastCompactedAt)}
             </span>
           {/if}
         </div>

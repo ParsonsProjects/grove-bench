@@ -1,12 +1,15 @@
 <script lang="ts">
   /**
-   * The PR tab, beside the thread like Changes: the pull request and its
-   * branch, with Switch (the branch picker) and a ⋯ menu for what is rarely
-   * needed; a failed push's error; then PrSteps (the next step with the one
-   * main action, and a line each for the checks and the review). Push is on
-   * the branch's line when it isn't the next step. Before there is a PR it
-   * is where the branch is pushed, switched and turned into one.
-   * StatusBarBranch, the button that opens it, keeps it polled.
+   * The PR tab, beside the thread like Changes: a pull request from its
+   * first push to merged, read from top to bottom. The PR and its branch,
+   * with Switch (the branch picker) and a ⋯ menu for what is rarely needed;
+   * its checks (PrChecks); its comments, to read and hand to the agent
+   * (PrComments); the thread's other PRs and linked projects. The next step
+   * and its one main action stay in view at the foot (PrFoot).
+   *
+   * Before there is a PR it is where the branch is pushed, switched and
+   * turned into one. PrButton, which opens it, keeps it polled. Leaving it
+   * counts as having looked, so the "new" marks clear (markAlertsSeen).
    */
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { operationTitle } from '../lib/git-operation.js';
@@ -19,13 +22,20 @@
   import { resolveBaseBranch } from '../lib/base-branch.js';
   import { lazyComponent } from '../lib/lazy-component.js';
   import { Button } from '$lib/components/ui/button/index.js';
-  import { menuSeparator } from '$lib/components/ui/menu/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import BranchPicker from './BranchPicker.svelte';
-  import CopyButton from './CopyButton.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
-  import PrSteps from './PrSteps.svelte';
+  import PrChecks from './PrChecks.svelte';
+  import PrComments from './PrComments.svelte';
+  import PrFoot from './PrFoot.svelte';
+  import PrLinked from './PrLinked.svelte';
+  import PrOthers from './PrOthers.svelte';
+  import type { PrCommentThread } from '../lib/pr-comments.js';
+  import { prStateWord } from '../lib/linked-summary.js';
+  import type { PrReviewer } from '../../shared/types.js';
+  import ShipDot from './ShipDot.svelte';
+  import type { ShipStepId } from '../lib/ship-track.js';
   import DropdownMenu, { type DropdownItem } from './DropdownMenu.svelte';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
 
@@ -48,8 +58,8 @@
     messageStore.setActiveTab(sessionId, 'changes');
     void gitStatusStore.refresh(sessionId);
   }
-  /** The agent path to creating a PR needs a live, idle session. */
-  let canAgentCreatePr = $derived(session?.status === 'running' && !isRunning);
+  /** Turns sent from here need a live, idle session. */
+  let canAgent = $derived(session?.status === 'running' && !isRunning);
 
   /** The primary PR: what the tab, alerts, and automation follow. */
   let prInfo = $derived(prStore.getPr(sessionId));
@@ -102,12 +112,8 @@
 
   /** The PR's state on its badge: neutral while open (green is for acting
    *  and finishing), purple once merged, as merged PRs are. */
-  let prBadge = $derived<{ tone: 'neutral' | 'muted' | 'accent'; label: string }>(
-    prInfo?.state === 'MERGED' ? { tone: 'accent', label: 'merged' }
-      : prInfo?.state === 'CLOSED' ? { tone: 'muted', label: 'closed' }
-      : prInfo?.isDraft ? { tone: 'muted', label: 'draft' }
-      : { tone: 'neutral', label: 'open' },
-  );
+  const PR_TONE = { merged: 'accent', closed: 'muted', draft: 'muted', open: 'neutral' } as const;
+  let prWord = $derived(prInfo ? prStateWord(prInfo) : 'open');
   /** The branch against origin, said on its line only when the next step
    *  doesn't say it. */
   let syncText = $derived.by((): string | null => {
@@ -117,6 +123,75 @@
     if (ahead > 0 || behind > 0) return [ahead > 0 && `${ahead} to push`, behind > 0 && `${behind} to pull`].filter(Boolean).join(' · ');
     return track.next ? null : upstream ? 'Up to date with origin' : 'Not pushed yet';
   });
+
+  // ── How it stands with reviewers and merging, under the branch ──
+  let prOpen = $derived(prInfo?.state === 'OPEN');
+  let reviewText = $derived(
+    prInfo?.reviewDecision === 'APPROVED' ? 'approved'
+      : prInfo?.reviewDecision === 'CHANGES_REQUESTED' ? 'changes requested'
+      : prInfo?.reviewDecision === 'REVIEW_REQUIRED' ? 'approval needed'
+      : 'not required',
+  );
+  /** Nobody asked, nobody reviewed, none needed: nothing to say. */
+  let showReview = $derived(!!prInfo && (!!prInfo.reviewDecision || !!prInfo.reviewers?.length || !!prInfo.requestedReviewers?.length));
+  /** One reviewer's latest review, in words and its colour. */
+  function reviewWords(r: PrReviewer): { text: string; tone: string } {
+    if (r.state === 'approved') return { text: 'approved', tone: 'text-green-400' };
+    if (r.state === 'changes_requested') return { text: 'requested changes', tone: 'text-status-attention' };
+    return { text: 'commented', tone: 'text-muted-foreground' };
+  }
+  /** What GitHub says about merging, when the next step is something else
+   *  and doesn't say it: a conflict to come back to, or that it can merge
+   *  even so. */
+  let mergeText = $derived.by((): string | null => {
+    if (!prInfo || !prOpen || prInfo.isDraft || track.next?.step === 'merge') return null;
+    const base = prInfo.baseRefName ?? 'the base branch';
+    if (prInfo.mergeState === 'dirty') return `conflicts with ${base}`;
+    if (prInfo.mergeState === 'behind') return `behind ${base}`;
+    if (prInfo.autoMerge) return 'auto-merge is on';
+    return prInfo.mergeState === 'unstable' && (prInfo.checks?.failed ?? 0) > 0 ? "can, the failed checks aren't required" : null;
+  });
+  const stepState = (id: ShipStepId) => track.steps.find((step) => step.id === id)?.state ?? 'todo';
+  let otherPrs = $derived(prInfo ? prStore.getPrs(sessionId).filter((p) => p.number !== prInfo.number) : []);
+
+  // Mounted only while the tab is open. Leaving it, or its thread, counts
+  // as having looked.
+  $effect(() => {
+    if (store.activeSessionId === sessionId) return () => prStore.markAlertsSeen(sessionId);
+  });
+
+  // ── Turns for the agent ──
+  /** Why one couldn't be sent. Said at the foot. */
+  let notice = $state<string | null>(null);
+  let addressing = $state(false);
+  const BUSY = 'The agent is busy: try again when it goes idle';
+
+  function fixCi() {
+    notice = null;
+    if (prStore.fixCiWithAgent(sessionId)) messageStore.showThread(sessionId);
+    else notice = BUSY;
+  }
+
+  function sendThread(thread: PrCommentThread) {
+    notice = null;
+    if (prStore.sendComments(sessionId, thread.comments)) messageStore.showThread(sessionId);
+    else notice = BUSY;
+  }
+
+  async function sendAllComments() {
+    if (addressing) return;
+    addressing = true;
+    notice = null;
+    try {
+      const result = await prStore.addressReviewsWithAgent(sessionId);
+      if (result === 'sent') messageStore.showThread(sessionId);
+      else notice = result === 'empty' ? 'No open comments found on the PR' : BUSY;
+    } catch {
+      notice = 'Could not read the comments: check gh auth';
+    } finally {
+      addressing = false;
+    }
+  }
 
   // ── Creating a PR ──
   let createPrOpen = $state(false);
@@ -211,13 +286,17 @@
   {/if}
 {/snippet}
 
-<div class="h-full overflow-y-auto pb-3 text-xs" role="region" aria-label="Pull request" data-testid="pr-panel">
-  <div class="flex flex-col gap-1.5 px-3 pt-3 pb-1.5">
+<div class="flex h-full flex-col text-xs" role="region" aria-label="Pull request" data-testid="pr-panel">
+  <!-- With no PR there is little above the foot, so it follows on rather
+       than sit at the far end of an empty tab. -->
+  <div class="min-h-0 overflow-y-auto {prInfo ? 'flex-1' : ''}">
+  <!-- At full width the text would run too long to read. -->
+  <div class="mx-auto max-w-3xl {prInfo ? 'pb-4' : ''}">
+  <div class="flex flex-col gap-2 px-4 pt-4 pb-3">
     {#if prInfo}
-      <div class="flex items-center gap-2 min-w-0">
-        <span class="font-medium text-foreground shrink-0">#{prInfo.number}</span>
-        {#if prInfo.title}<span class="truncate text-foreground" title={prInfo.title}>{prInfo.title}</span>{/if}
-        <Badge tone={prBadge.tone} class="shrink-0">{prBadge.label}</Badge>
+      <div class="flex items-start gap-2 min-w-0">
+        <h2 class="min-w-0 text-sm font-medium text-foreground break-words"><span class="text-muted-foreground">#{prInfo.number}</span> {#if prInfo.title}<span>{prInfo.title}</span>{/if}</h2>
+        <Badge tone={PR_TONE[prWord]} class="mt-0.5 shrink-0">{prWord}</Badge>
         <span class="ml-auto flex shrink-0 items-center gap-1">
           {@render more()}
           <Button
@@ -235,7 +314,7 @@
     <div class="flex items-center gap-1 min-w-0 text-muted-foreground">
       <!-- The PR's own head: it may be another branch than the thread's
            (a PR the agent opened from a second branch, or one watched). -->
-      <span class="truncate {prInfo ? '' : 'font-medium text-foreground'}" title={prInfo?.headRefName ?? sessionBranch}>{prInfo?.headRefName ?? (sessionBranch || 'no branch')}</span>
+      <span class="truncate {prInfo ? '' : 'text-sm font-medium text-foreground'}" title={prInfo?.headRefName ?? sessionBranch}>{prInfo?.headRefName ?? (sessionBranch || 'no branch')}</span>
       {#if prInfo?.baseRefName}<span class="shrink-0">→ {prInfo.baseRefName}</span>{/if}
       <span class="ml-auto flex shrink-0 items-center gap-1 pl-2">
         <StatusBarPopover bind:open={branchPickerOpen} side="below" align="right" surface="none" panelClass="">
@@ -272,6 +351,18 @@
         {/if}
       </div>
     {/if}
+    {#if showReview && prInfo}
+      <div class="flex items-start gap-2 text-muted-foreground" data-testid="step-review">
+        <span class="flex h-4 items-center"><ShipDot state={stepState('review')} /></span>
+        <p>Review: <span class="text-foreground">{reviewText}</span>{#each prInfo.reviewers ?? [] as r (r.login)}{@const said = reviewWords(r)}{' · '}{r.login} <span class={said.tone}>{said.text}</span>{/each}{#if prInfo.requestedReviewers?.length && track.next?.step !== 'review'}{' · '}asked of {prInfo.requestedReviewers.join(', ')}{/if}</p>
+      </div>
+    {/if}
+    {#if mergeText}
+      <div class="flex items-center gap-2 text-muted-foreground" data-testid="step-merge">
+        <ShipDot state={stepState('merge')} />
+        <p>Merge: <span class="text-foreground">{mergeText}</span></p>
+      </div>
+    {/if}
     {#if menuBusy}
       <p class="text-muted-foreground" role="status">{menuBusy}…</p>
     {:else if menuError}
@@ -291,43 +382,44 @@
       </button>
     {/if}
   </div>
-  <div class={menuSeparator}></div>
-  {#if noGh}
-    <p class="px-3 py-2 text-muted-foreground">Pull requests need the GitHub CLI (gh), installed and signed in. Then this tab can open one and follow its checks and reviews.</p>
-  {/if}
 
-  <PrSteps
+  {#if prInfo}
+    <PrChecks {sessionId} {prInfo} state={stepState('checks')} {canAgent} offerFix={track.next?.action !== 'fix-ci'} onfix={fixCi} />
+    <PrComments {sessionId} {prInfo} {canAgent} offerAll={track.next?.action !== 'address-reviews'} sending={addressing} onsend={sendThread} onsendall={sendAllComments} />
+    {#if otherPrs.length > 0}<PrOthers {sessionId} prs={otherPrs} />{/if}
+  {:else}
+    <p class="border-t border-border px-4 py-3 text-muted-foreground">
+      {#if noGh}
+        Pull requests need the GitHub CLI (gh), installed and signed in. Then this tab can open one and follow its checks and comments.
+      {:else}
+        Once there is a pull request, its checks and comments show here.
+      {/if}
+    </p>
+  {/if}
+  <PrLinked {sessionId} />
+  </div>
+  </div>
+
+  <PrFoot
     {sessionId}
     {track}
     {prInfo}
     sync={gitSync}
-    {canAgentCreatePr}
+    {canAgent}
     {pushing}
     {retrying}
+    pushError={pushError || retrying ? shownPushError : null}
     {showCreatePr}
     {preparingPrTurn}
     {isRunning}
+    {addressing}
+    {notice}
     onpush={doPush}
     onretrypush={retryPush}
     oncreatepr={createPr}
+    onfix={fixCi}
+    onaddress={sendAllComments}
   />
-
-  {#if pushError || retrying}
-    <div class="border-t border-border px-3 pt-2 pb-1" data-testid="push-error">
-      <pre class="font-mono text-caption text-red-400 whitespace-pre-wrap break-words max-h-40 overflow-y-auto mb-1">{shownPushError}</pre>
-      <div class="flex items-center justify-end gap-1">
-        <CopyButton text={shownPushError} class="size-5 shrink-0" />
-        <Button
-          variant="quiet"
-          size="2xs"
-          onclick={() => prStore.dismissPushError(sessionId)}
-          disabled={retrying}
-        >
-          Dismiss
-        </Button>
-      </div>
-    </div>
-  {/if}
 </div>
 
 {#if createPrOpen}

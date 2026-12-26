@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
    * The foot of the message box: one line of lozenges, each a word or two
-   * that opens a popup with the detail (lib/lozenge.ts). The agent's
-   * settings, the branch and its way to merged, what the agent is doing,
-   * and the context meter. (MCP and Skills are in the thread's own menu,
-   * ThreadHeader.) Each part is its own component (StatusBar*.svelte), and
+   * that opens a popup with the detail (lib/lozenge.ts): the agent's
+   * settings, what the agent is doing, and the context meter. (The branch
+   * and its PR are the header's PR button and tab; MCP and Skills are in the
+   * thread's own menu: ThreadHeader.) Each part is its own component (StatusBar*.svelte), and
    * every popup in it is
    * a StatusBarPopover, so they all open, close and take Escape the same
    * way. This file lays the parts out and owns what they share: the model
@@ -19,8 +19,6 @@
   import SessionControlsPopover from './SessionControlsPopover.svelte';
   import ContextGrove from './ContextGrove.svelte';
   import StatusBarActivity from './StatusBarActivity.svelte';
-  import StatusBarBranch from './StatusBarBranch.svelte';
-  import StatusBarLinked from './StatusBarLinked.svelte';
   import StatusBarContext from './StatusBarContext.svelte';
 
   let { sessionId }: { sessionId: string } = $props();
@@ -89,13 +87,11 @@
   <ContextGrove seed={sessionId} percent={usedPercent} animate={store.activeSessionId === sessionId} class="absolute inset-x-0 top-0" />
 {/if}
 <!-- Beside an open panel in a small window this row is about 200px wide.
-     Everything stays; narrow, the parts shrink instead: the model and the
-     branch name are cut shorter (the branch as short as it takes), the
-     activity keeps only its square and the context only its number. -->
+     Everything stays; narrow, the parts shrink instead: the model's name is
+     cut shorter, the activity keeps only its square and the context only
+     its number. -->
 <div data-status-bar class="@container flex items-center gap-1.5 min-w-0 text-xs text-muted-foreground">
   <SessionControlsPopover {sessionId} {modelOptions} />
-  <StatusBarBranch {sessionId} />
-  <StatusBarLinked {sessionId} />
   <StatusBarActivity {sessionId} />
   <span class="flex-1"></span>
   <StatusBarContext {sessionId} {contextWindow} />

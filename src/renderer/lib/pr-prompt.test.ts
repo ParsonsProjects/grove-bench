@@ -96,6 +96,11 @@ describe('buildAddressReviewsPrompt()', () => {
     expect(prompt).toContain('bob: Overall looks fine');
   });
 
+  it('gives a few comments picked out in full', () => {
+    const body = 'x'.repeat(3000);
+    expect(buildAddressReviewsPrompt(1, 'b', [comment({ body })])).toContain(body);
+  });
+
   it('truncates long bodies and caps the comment count', () => {
     const many = Array.from({ length: 40 }, (_, i) => comment({ id: `c${i}`, body: 'x'.repeat(600) }));
     const prompt = buildAddressReviewsPrompt(1, 'b', many);
