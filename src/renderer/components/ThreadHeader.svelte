@@ -2,7 +2,7 @@
   /**
    * The line above a thread: its name and its projects (ThreadProjects), then Done, what opens beside it
    * (Changes, Branch, Terminal, Preview, and Files once it has some) and the menu with everything else about it.
-   * Pressing the one that's open closes it.
+   * While one of those is open its panel has them all as tabs, so the buttons here go and leave the name their room.
    */
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
@@ -35,11 +35,11 @@
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { menuItem, menuSeparator } from '$lib/components/ui/menu/index.js';
 
-  let { sessionId, showing, covered = false, onopen }: {
+  let { sessionId, workOpen, covered = false, onopen }: {
     sessionId: string;
-    /** The tab on show beside or over the thread, or null. */
-    showing: WorkspaceTab | null;
-    /** The chat is under that tab, so the header offers the way back. */
+    /** Its work is on show beside or over the thread, with tabs of its own. */
+    workOpen: boolean;
+    /** The chat is under that work, so the header offers the way back. */
     covered?: boolean;
     onopen: (tab: WorkspaceTab) => void;
   } = $props();
@@ -65,7 +65,6 @@
   let replied = $derived(hasAgentReply(messageStore.getMessages(sessionId)));
   let needsInput = $derived(messageStore.needsInput(sessionId));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
-  let changesOpen = $derived(showing === 'changes' || showing === 'checkpoints');
 
   let menuOpen = $state(false);
   let actions = $derived(menuOpen ? threadActionsStore.for(sessionId) : []);
@@ -109,8 +108,7 @@
 <header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
   <h1 class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
   <ThreadProjects {sessionId} />
-  <span class="flex-1"></span>
-  <div class="flex items-center gap-0.5 shrink-0">
+  <div class="ml-auto flex items-center gap-0.5 shrink-0">
     {#if covered}
       <!-- What the chat is up to, while it can't be seen. -->
       <Button variant="quiet" size="sm" class="px-2 gap-1.5" onclick={() => messageStore.setActiveTab(sessionId, 'activity')} title="Back to the thread (Alt+1)">
@@ -133,61 +131,60 @@
     >
       <CheckIcon />Done
     </Button>
-    <Button
-      variant="quiet"
-      size="sm"
-      class="px-2 gap-1.5 {changesOpen ? 'bg-accent text-foreground' : ''}"
-      onclick={() => onopen('changes')}
-      aria-pressed={changesOpen}
-      aria-label={changed ? `Changes, ${changed} file${changed === 1 ? '' : 's'}` : 'Changes'}
-      title="Changes (Alt+2). By turn: Alt+3"
-    >
-      <FileDiffIcon />
-      {#if changed}<Badge tone="muted" count>{changed}</Badge>{/if}
-    </Button>
-    <PrButton {sessionId} open={showing === 'pr'} onopen={() => onopen('pr')} />
-    <Button
-      variant="quiet"
-      size="sm"
-      class="relative px-2 {showing === 'terminal' ? 'bg-accent text-foreground' : ''}"
-      onclick={() => onopen('terminal')}
-      aria-pressed={showing === 'terminal'}
-      aria-label={terminalRunning ? 'Terminal, running' : 'Terminal'}
-      title="Terminal (Alt+4)"
-    >
-      <SquareTerminalIcon />
-      {#if terminalRunning}<span class="absolute top-1 right-1 size-1.5 bg-status-working" aria-hidden="true"></span>{/if}
-    </Button>
-    <Button
-      variant="quiet"
-      size="sm"
-      class="relative px-2 {showing === 'preview' ? 'bg-accent text-foreground' : ''}"
-      onclick={() => onopen('preview')}
-      aria-pressed={showing === 'preview'}
-      aria-label={previewUnseen ? 'Preview, the agent used the browser' : 'Preview'}
-      title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
-    >
-      <GlobeIcon />
-      {#if previewUnseen}
-        <span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>
-      {:else if previewLoading}
-        <Pulse size="xs" class="absolute top-1 right-1" />
-      {/if}
-    </Button>
-    {#if fileCount || showing === 'files'}
-      <!-- Only once the thread has some: many never do. -->
+    <!-- Hidden, not gone: PrButton keeps the thread's PRs read. -->
+    <div class="{workOpen ? 'hidden' : 'flex'} items-center gap-0.5" data-open-work>
       <Button
         variant="quiet"
         size="sm"
-        class="px-2 {showing === 'files' ? 'bg-accent text-foreground' : ''}"
-        onclick={() => onopen('files')}
-        aria-pressed={showing === 'files'}
-        aria-label={fileCount ? `Files, ${fileCount}` : 'Files'}
-        title="Files (Alt+7): what you attached, what the agent made, and images from its tools"
+        class="px-2 gap-1.5"
+        onclick={() => onopen('changes')}
+        aria-label={changed ? `Changes, ${changed} file${changed === 1 ? '' : 's'}` : 'Changes'}
+        title="Changes (Alt+2). By turn: Alt+3"
       >
-        <FolderIcon />
+        <FileDiffIcon />
+        {#if changed}<Badge tone="muted" count>{changed}</Badge>{/if}
       </Button>
-    {/if}
+      <PrButton {sessionId} onopen={() => onopen('pr')} />
+      <Button
+        variant="quiet"
+        size="sm"
+        class="relative px-2"
+        onclick={() => onopen('terminal')}
+        aria-label={terminalRunning ? 'Terminal, running' : 'Terminal'}
+        title="Terminal (Alt+4)"
+      >
+        <SquareTerminalIcon />
+        {#if terminalRunning}<span class="absolute top-1 right-1 size-1.5 bg-status-working" aria-hidden="true"></span>{/if}
+      </Button>
+      <Button
+        variant="quiet"
+        size="sm"
+        class="relative px-2"
+        onclick={() => onopen('preview')}
+        aria-label={previewUnseen ? 'Preview, the agent used the browser' : 'Preview'}
+        title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
+      >
+        <GlobeIcon />
+        {#if previewUnseen}
+          <span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>
+        {:else if previewLoading}
+          <Pulse size="xs" class="absolute top-1 right-1" />
+        {/if}
+      </Button>
+      {#if fileCount}
+        <!-- Only once the thread has some: many never do. -->
+        <Button
+          variant="quiet"
+          size="sm"
+          class="px-2"
+          onclick={() => onopen('files')}
+          aria-label="Files, {fileCount}"
+          title="Files (Alt+7): what you attached, what the agent made, and images from its tools"
+        >
+          <FolderIcon />
+        </Button>
+      {/if}
+    </div>
     <StatusBarPopover bind:open={menuOpen} side="below" align="right" surface="list" panelClass="w-72 max-h-[70vh] overflow-y-auto" label="About this thread" testid="thread-menu">
       {#snippet trigger()}
         <Button

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
@@ -80,8 +80,10 @@
    *  checkpoint, so those tabs say why instead of loading. */
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   let noGit = $derived(!!session?.noGit);
-  let prToDo = $derived(!noGit && prStore.branchShip(sessionId).track.actionable);
-
+  /** Its branch, and those of its linked projects, as the header's button. */
+  let ships = $derived(noGit ? [] : prStore.checkouts(sessionId).map((id) => prStore.branchShip(id)));
+  let prToDo = $derived(ships.some((s) => s.track.actionable));
+  let prAlert = $derived(ships.some((s) => s.alert) && activeTab !== 'pr');
 
   // TerminalPanel spawns a shell process and an xterm instance on mount. Every
   // live session's pane is mounted at once, so defer that until the Terminal
@@ -142,13 +144,26 @@
     activity: 'panel', changes: 'Changes', checkpoints: 'Changes', plan: 'panel', terminal: 'Terminal', preview: 'Preview', pr: 'Branch', files: 'Files',
   };
 
-  /** The header's buttons: open it, bring it back over another panel, or
-   *  close it when it's what is showing. */
-  function toggleTab(tab: WorkspaceTab) {
-    const on = dockShowing === 'work' && (tab === 'changes' ? changesActive : tab === activeTab);
-    if (on) switchTab('activity');
-    else if (tab === activeTab) messageStore.setActiveTab(sessionId, tab);
+  /** Open it, or bring it back over another panel. */
+  function openTab(tab: WorkspaceTab) {
+    if (tab === activeTab && tab !== 'activity' && dockShowing !== 'work') messageStore.setActiveTab(sessionId, tab);
     else switchTab(tab);
+  }
+
+  /** The header's buttons, which go as the panel's tabs come, and come back
+   *  as it closes: the keyboard goes with them. */
+  async function openFromHeader(tab: WorkspaceTab) {
+    openTab(tab);
+    await tick();
+    const at = document.activeElement;
+    if (at === document.body || at?.closest('[data-open-work]')) tabStrip?.querySelector<HTMLElement>('[aria-current]')?.focus();
+  }
+  async function closeWork() {
+    const was = TAB_NAMES[activeTab];
+    switchTab('activity');
+    await tick();
+    // None for Files while the thread has no files.
+    paneEl?.querySelector<HTMLElement>(`[data-open-work] button[aria-label^="${was}"]`)?.focus();
   }
 
   function switchTab(tab: WorkspaceTab) {
@@ -171,9 +186,7 @@
     const tab = parseTabShortcut(e);
     if (!tab) return;
     e.preventDefault();
-    // Open under another panel: bring it to the front.
-    if (tab === activeTab && tab !== 'activity' && dockShowing !== 'work') messageStore.setActiveTab(sessionId, tab);
-    else switchTab(tab);
+    openTab(tab);
   }
 
   // Reactively unlock the input whenever the session reaches 'running' (or 'error')
@@ -395,7 +408,7 @@
         title="Branch (Alt+6): switch or push the branch, open a pull request, and follow it to merged"
       >
         Branch
-        {#if prToDo}<span class="inline-block size-1.5 bg-primary" title="Something to do"></span>{/if}
+        {#if prToDo || prAlert}<span class="inline-block size-1.5 bg-primary {prAlert ? 'animate-pulse' : ''}" title={prAlert ? 'New PR activity' : 'Something to do'}></span>{/if}
       </button>
       <button
         onclick={() => switchTab('terminal')}
@@ -442,7 +455,7 @@
         {#if dockStore.workFull}<Minimize2Icon />{:else}<Maximize2Icon />{/if}
       </Button>
     {/if}
-    <Button variant="quiet" size="icon-xs" class="self-center" onclick={() => switchTab('activity')} title="Close (Alt+1)" aria-label="Close {TAB_NAMES[activeTab]}">
+    <Button variant="quiet" size="icon-xs" class="self-center" onclick={closeWork} title="Close (Alt+1)" aria-label="Close {TAB_NAMES[activeTab]}">
       <XIcon />
     </Button>
   </div>
@@ -516,7 +529,7 @@
      chat, in its cell: only its place in the grid changes, so a terminal or
      a page stays mounted as the window is resized. -->
 <div class="grid h-full bg-background grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]" bind:this={paneEl}>
-  <ThreadHeader {sessionId} showing={dockShowing === 'work' ? activeTab : null} {covered} onopen={toggleTab} />
+  <ThreadHeader {sessionId} workOpen={dockShowing === 'work'} {covered} onopen={openFromHeader} />
   <div class="col-start-1 row-start-2 min-h-0 min-w-0 overflow-hidden flex flex-col {covered ? 'hidden' : ''}" data-thread>
     <ConversationGoal {sessionId} column={readingColumn} />
     <OutputPanel {sessionId} />

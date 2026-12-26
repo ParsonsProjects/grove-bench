@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import { IDLE_TURN, mockGroveBench } from '../__mocks__/setup.js';
 import type { ThreadTurnState } from '../../shared/types.js';
@@ -8,7 +8,9 @@ import WorkspacePane from './WorkspacePane.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
+import { linkedStore } from '../stores/linked.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
+import { checkoutId } from '../../shared/checkout-id.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { dockStore } from '../stores/dock.svelte.js';
@@ -239,17 +241,24 @@ describe('WorkspacePane with room for both', () => {
     expect(screen.getByRole('button', { name: 'Close Files' })).toBeInTheDocument();
   });
 
-  it('closes with the button that opened it, and with Alt+1', async () => {
+  it("has the header's buttons go while its tabs are open, the keyboard with them, and closes with Alt+1", async () => {
     render(WorkspacePane, { sessionId: SID });
     resize!(1100);
-    const opener = () => screen.getByRole('button', { name: 'Changes', pressed: true });
-    await fireEvent.click(screen.getByRole('button', { name: 'Changes' }));
-    await fireEvent.click(opener());
+    const buttons = document.querySelector<HTMLElement>('[data-open-work]')!;
+    const inHeader = within(buttons).getByRole('button', { name: 'Preview' });
+    inHeader.focus();
+    await fireEvent.click(inHeader);
+    expect(messageStore.getActiveTab(SID)).toBe('preview');
+    expect(buttons).toHaveClass('hidden');
+    await waitFor(() => expect(document.querySelector('[data-work-tabs] [aria-current]')).toHaveFocus());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close Preview' }));
     expect(messageStore.getActiveTab(SID)).toBe('activity');
+    expect(buttons).not.toHaveClass('hidden');
+    await waitFor(() => expect(inHeader).toHaveFocus());
 
     await fireEvent.keyDown(window, { key: '3', altKey: true });
     expect(messageStore.getActiveTab(SID)).toBe('checkpoints');
-    expect(opener()).toBeInTheDocument();
     await fireEvent.keyDown(window, { key: '1', altKey: true });
     expect(messageStore.getActiveTab(SID)).toBe('activity');
   });
@@ -267,6 +276,31 @@ describe('WorkspacePane with room for both', () => {
     expect(thread()).toHaveClass('hidden');
     messageStore.showThread(SID);
     expect(messageStore.getActiveTab(SID)).toBe('activity');
+  });
+
+  it('marks the Branch tab for a linked project with something to do, and new PR activity', async () => {
+    const PR = { number: 7, url: 'https://github.com/o/api/pull/7', state: 'OPEN' as const, title: 't', headRefName: 'feat', checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'] };
+    store.repos = ['/repo', '/api'];
+    store.sessions = store.sessions.map((s) => ({ ...s, linkedRepos: ['/api'] }));
+    const linked = checkoutId(SID, '/api');
+    mockGroveBench.getPrs.mockImplementation(async (id: string) => (id === linked ? [PR] : []));
+    mockGroveBench.getLinkedStatus.mockResolvedValue([{ repoPath: '/api', path: '/wt/api', branch: 'feat', uncommitted: 0, sync: { upstream: 'origin/feat', ahead: 0, behind: 0 }, base: 'main', unmerged: 1 }]);
+    try {
+      render(WorkspacePane, { sessionId: SID });
+      resize!(1100);
+      messageStore.setActiveTab(SID, 'changes');
+      await linkedStore.refresh(SID);
+      await prStore.refresh(linked, true);
+      const tab = await waitFor(() => document.querySelector('[data-work-tabs] button:nth-child(2)')!);
+      await waitFor(() => expect(within(tab as HTMLElement).getByTitle('Something to do')).toBeInTheDocument());
+      prStore.alertsBySession = { [linked]: [{ kind: 'new_comments', count: 1, id: 1, prNumber: 7 }] };
+      expect(await within(tab as HTMLElement).findByTitle('New PR activity')).toHaveClass('animate-pulse');
+    } finally {
+      mockGroveBench.getPrs.mockResolvedValue([]);
+      mockGroveBench.getLinkedStatus.mockResolvedValue([]);
+      linkedStore.forget(SID);
+      prStore.clear(SID);
+    }
   });
 
   it('brings Changes back over a panel opened after it', async () => {

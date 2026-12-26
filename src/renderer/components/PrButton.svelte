@@ -6,8 +6,8 @@
    * It opens that tab, and says the rest in its tooltip: the branch, its
    * checks, automatic turns, and what is left in linked projects.
    *
-   * Every thread's header stays mounted, so this is also what keeps the PRs
-   * read, whether or not the tab is open.
+   * Every thread's header stays mounted, and this in it while hidden (the
+   * work's own tabs are open), so this is also what keeps the PRs read.
    */
   import { untrack } from 'svelte';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
@@ -19,11 +19,8 @@
   import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import ShipIcon from './ShipIcon.svelte';
 
-  let { sessionId, open, onopen }: {
+  let { sessionId, onopen }: {
     sessionId: string;
-    /** The PR tab is on show. */
-    open: boolean;
-    /** Opens the tab, or closes it when it's open. */
     onopen: () => void;
   } = $props();
 
@@ -69,7 +66,8 @@
   /** The same icon and words as the sidebar's row for this thread. */
   let ship = $derived(prStore.branchShip(sessionId));
   let track = $derived(ship.track);
-  /** The linked projects' branches, for what is left to do in them. */
+  /** The linked projects' branches, for what is left to do in them. The
+   *  Branch tab's mark (WorkspacePane) counts them too. */
   let linked = $derived(checkouts.slice(1).map((id) => ({ name: store.repoDisplayName(prStore.repoOf(id)), ship: prStore.branchShip(id) })));
   let toDo = $derived(track.actionable || linked.some((l) => l.ship.track.actionable));
   let alert = $derived(ship.alert || linked.some((l) => l.ship.alert));
@@ -97,9 +95,8 @@
 <Button
   variant="quiet"
   size="sm"
-  class="relative px-2 gap-1.5 {open ? 'bg-accent text-foreground' : ''}"
+  class="relative px-2 gap-1.5"
   onclick={onopen}
-  aria-pressed={open}
   aria-label={label}
   {title}
   data-testid="pr-button"
@@ -109,7 +106,7 @@
   {:else}
     <!-- Dimmed when the last GitHub fetch failed, so it may be old; pulsing
          while there is PR activity you haven't looked at. -->
-    <ShipIcon stage={track.stage} stale={ship.stale} alert={alert && !open} iconClass="size-4" data-testid="ship-icon" />
+    <ShipIcon stage={track.stage} stale={ship.stale} {alert} iconClass="size-4" data-testid="ship-icon" />
     {#if operation}<span class="text-xs text-status-attention">{operationShort(operation)}</span>{/if}
     {#if toDo}<span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>{/if}
   {/if}

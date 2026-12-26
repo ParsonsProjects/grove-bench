@@ -63,7 +63,7 @@ function withLinkedPr(over: Partial<PrInfo> = {}) {
 
 /** With the header's PR button, which reads their pull requests. */
 async function openProjects() {
-  render(PrButton, { sessionId: SID, open: false, onopen: () => {} });
+  render(PrButton, { sessionId: SID, onopen: () => {} });
   render(ThreadProjects, { sessionId: SID });
   await fireEvent.click(screen.getByTestId('thread-project-button'));
 }

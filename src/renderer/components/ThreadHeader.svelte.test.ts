@@ -46,7 +46,7 @@ afterEach(() => {
   settingsStore.current = { ...settingsStore.current, disabledSkills: [] };
 });
 
-const props = (over = {}) => ({ sessionId: 't1', showing: null, onopen: vi.fn(), ...over });
+const props = (over = {}) => ({ sessionId: 't1', workOpen: false, onopen: vi.fn(), ...over });
 /** Open the ⋯ menu, and read it. */
 async function openMenu() {
   await fireEvent.click(screen.getByRole('button', { name: 'About this thread' }));
@@ -59,25 +59,26 @@ describe('ThreadHeader', () => {
     thread('claude-code');
     store.sessions[0].displayName = 'Fix the login';
     const onopen = vi.fn();
-    render(ThreadHeader, props({ onopen, showing: 'checkpoints' }));
+    const { rerender } = render(ThreadHeader, props({ onopen }));
     expect(screen.getByRole('heading', { name: 'Fix the login' })).toBeInTheDocument();
-    // By turn is a part of Changes, so its button is the one that's on.
-    expect(screen.getByRole('button', { name: 'Changes', pressed: true })).toBeInTheDocument();
     for (const [name, tab] of [['Changes', 'changes'], ['Terminal', 'terminal'], ['Preview', 'preview']]) {
       await fireEvent.click(screen.getByRole('button', { name }));
       expect(onopen).toHaveBeenLastCalledWith(tab);
     }
+
+    // The work's own tabs are open: those buttons go, and the rest stay.
+    // PrButton is only hidden, as it keeps the PRs read.
+    await rerender({ workOpen: true });
+    expect(screen.getByTestId('pr-button').closest('[data-open-work]')).toHaveClass('hidden');
+    expect(screen.getByRole('button', { name: 'Terminal' }).closest('[data-open-work]')).toHaveClass('hidden');
+    for (const name of ['Done', 'About this thread']) expect(screen.getByRole('button', { name }).closest('[data-open-work]')).toBeNull();
   });
 
-  it('has a Files button once the thread has files, or while the tab is open', async () => {
+  it('has a Files button once the thread has files', async () => {
     thread('claude-code');
     const onopen = vi.fn();
-    const { rerender } = render(ThreadHeader, props({ onopen }));
+    render(ThreadHeader, props({ onopen }));
     expect(screen.queryByRole('button', { name: /^Files/ })).toBeNull();
-    await rerender({ showing: 'files' });
-    expect(screen.getByRole('button', { name: 'Files', pressed: true })).toBeInTheDocument();
-
-    await rerender({ showing: null });
     mockGroveBench.getThreadItems.mockResolvedValueOnce({
       tasks: [], tasksEventIndex: null, files: [{ kind: 'made', made: { path: 'out/report.pdf', kind: 'pdf', size: 1 }, eventIndex: 0 }],
     });
@@ -271,7 +272,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it('opens the servers in a drawer, and closes it on Escape', async () => {
     useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
 
     await openMcp();
 
@@ -287,7 +288,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it('closes when another thread opens', async () => {
     useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     await openMcp();
     expect(screen.getByRole('dialog', { name: 'MCP servers' })).toBeInTheDocument();
 
@@ -301,7 +302,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
     useAgent({ controls: { ...NONE, list: true, reconnect: true, signIn: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'cloudflare', status: 'needs-auth' }] };
     vi.mocked(window.groveBench.authenticateMcpServer).mockResolvedValueOnce({ authUrl: 'https://example.com/oauth', callbackExpected: true });
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     await openMcp();
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await screen.findByRole('button', { name: 'Waiting...' });
@@ -317,7 +318,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it('offers no controls for an agent without MCP support', async () => {
     useAgent();
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
 
     await openMcp();
 
@@ -329,7 +330,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it("uses the agent's own words for Disconnect", async () => {
     useAgent({ controls: { ...NONE, list: true, toggle: true }, disconnectHint: 'Off until this thread restarts' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
 
     await openMcp();
 
@@ -340,7 +341,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it('counts the servers main lists as the agent starts, before it reports them', async () => {
     // Main asks the agent and sends its live status (AGENT_MCP_STATUS).
     useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     messageStore.updateMcpServers(ID, [{ name: 'docs', status: 'connected' }]);
 
     await openMenu();
@@ -350,7 +351,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it('makes Reconnect green only for a server that failed', async () => {
     useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'failed' }, { name: 'search', status: 'connected' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
 
     await openMcp();
 
@@ -365,7 +366,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
     useAgent({ controls: { ...NONE, list: true, reconnect: true, signIn: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'claude.ai Cloudflare', status: 'needs-auth' }] };
     vi.mocked(window.groveBench.authenticateMcpServer).mockResolvedValueOnce({ authUrl: 'https://claude.ai/connect', callbackExpected: false });
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
 
     await openMcp();
     expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
@@ -381,7 +382,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
     useAgent({ controls: { ...NONE, list: true, reconnect: true, signIn: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'cloudflare', status: 'needs-auth' }] };
     vi.mocked(window.groveBench.authenticateMcpServer).mockResolvedValueOnce({ authUrl: 'https://example.com/oauth', callbackExpected: true });
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
 
     await openMcp();
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
@@ -393,7 +394,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it('shows Refresh working while it checks', async () => {
     useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'docs', status: 'connected' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     await openMcp();
 
     let answer!: (servers: import('../../shared/types.js').McpServerInfo[]) => void;
@@ -408,7 +409,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it('Refresh reconnects the servers that are down before checking again', async () => {
     useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'needs-auth' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     await openMcp();
     vi.mocked(window.groveBench.listMcpServers).mockClear();
 
@@ -423,7 +424,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it('Refresh only checks again when the agent cannot reconnect', async () => {
     useAgent({ controls: { ...NONE, list: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'failed' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     await openMcp();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
@@ -436,7 +437,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
     useAgent({ controls: { ...NONE, list: true, reconnect: true, signIn: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'claude.ai Linear', status: 'needs-auth' }] };
     vi.mocked(window.groveBench.authenticateMcpServer).mockResolvedValueOnce({ authUrl: 'https://claude.ai/connect', callbackExpected: false });
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     await openMcp();
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await screen.findByText(/then click Reconnect/);
@@ -452,7 +453,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
     useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'failed' }] };
     vi.mocked(window.groveBench.listMcpServers).mockResolvedValue([{ name: 'linear', status: 'failed' }]);
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     await openMcp();
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' }));
@@ -466,7 +467,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
     useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
     // Only the last known status says connected; the live list can't be read.
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'connected' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     await openMcp();
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' }));
@@ -479,7 +480,7 @@ describe('ThreadHeader MCP controls follow the agent', () => {
   it('shows the status a reconnect in another thread sent for this one', async () => {
     useAgent({ controls: { ...NONE, list: true, reconnect: true }, disconnectHint: '' });
     messageStore.systemInfoBySession[ID] = { tools: [], agents: [], skills: [], slashCommands: [], mcpServers: [{ name: 'linear', status: 'needs-auth' }] };
-    render(ThreadHeader, { props: { sessionId: ID, showing: null, onopen: () => {} } });
+    render(ThreadHeader, { props: { sessionId: ID, workOpen: false, onopen: () => {} } });
     await openMcp();
     await screen.findByText('needs-auth');
 

@@ -33,17 +33,7 @@ afterEach(() => {
 /** The header's PR button, which opens the tab or closes it as
  *  WorkspacePane does. */
 function renderButton() {
-  const showing = () => messageStore.getActiveTab(ACTIVE) === 'pr';
-  const { rerender } = render(PrButton, {
-    props: {
-      sessionId: ACTIVE,
-      open: showing(),
-      onopen: () => {
-        messageStore.setActiveTab(ACTIVE, showing() ? 'activity' : 'pr');
-        void rerender({ open: showing() });
-      },
-    },
-  });
+  render(PrButton, { props: { sessionId: ACTIVE, onopen: () => messageStore.setActiveTab(ACTIVE, 'pr') } });
 }
 
 describe('The Branch button and tab', () => {
@@ -123,10 +113,9 @@ describe('The Branch button and tab', () => {
     mounted = render(PrPanel, { props: { sessionId: ACTIVE } });
     return screen.getByRole('region', { name: 'Branch' });
   }
-  /** Press it again, which leaves the tab. */
+  /** Leave the tab, as the panel's ✕ does. */
   async function closeBranch() {
-    await fireEvent.click(button());
-    expect(messageStore.getActiveTab(ACTIVE)).toBe('activity');
+    messageStore.setActiveTab(ACTIVE, 'activity');
     mounted?.unmount();
     await tick();
   }
@@ -833,15 +822,6 @@ describe('The Branch button and tab', () => {
     expect(branch.getAttribute('title')).toContain('auto: fix CI');
   });
 
-  it('opens and closes the PR tab', async () => {
-    const branch = await renderWithPrs(pr());
-    expect(branch).toHaveAttribute('aria-pressed', 'false');
-    await openBranch();
-    expect(branch).toHaveAttribute('aria-pressed', 'true');
-    await closeBranch();
-    expect(branch).toHaveAttribute('aria-pressed', 'false');
-  });
-
   it('says what is missing without the GitHub CLI', async () => {
     store.prerequisites = { gh: { available: false } } as any;
     renderButton();
@@ -910,8 +890,6 @@ describe('The Branch button and tab', () => {
     await waitFor(() => expect(within(branch).getByTestId('ship-icon')).toHaveClass('animate-pulse'));
     await openBranch();
     expect(screen.getByText('2 new')).toBeTruthy();
-    // It's being looked at, so nothing calls for that.
-    expect(within(branch).getByTestId('ship-icon')).not.toHaveClass('animate-pulse');
 
     await closeBranch();
 
