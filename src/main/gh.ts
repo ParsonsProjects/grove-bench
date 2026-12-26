@@ -189,7 +189,7 @@ export function resetGhLoginCacheForTests(): void {
 }
 
 const PR_BASE_FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author';
-/** What the branch popup shows of merging and reviewing. Fields a gh too
+/** What the PR tab shows of merging and reviewing. Fields a gh too
  *  old to know them would refuse the whole call over ("Unknown JSON
  *  field"), so prFields drops them once one has. */
 const PR_MERGE_FIELDS = 'mergeStateStatus,autoMergeRequest,reviewRequests';

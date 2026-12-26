@@ -3,12 +3,10 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import WhatNext from './WhatNext.svelte';
-import StatusBarBranch from './StatusBarBranch.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
-import { threadActionsStore } from '../stores/threadActions.svelte.js';
 
 const ID = 's1';
 const reply = { kind: 'text', id: 't', text: 'All done' };
@@ -24,7 +22,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  threadActionsStore.branchPopup = null;
   gitStatusStore.statusBySession = {};
   messageStore.setIsRunning(ID, false);
   messageStore.destroyAllSessions();
@@ -67,13 +64,13 @@ describe('WhatNext', () => {
     expect(shown()).toBeNull();
   });
 
-  it("offers the branch's next step, which opens its popup", async () => {
+  it("offers the branch's next step, which opens the PR tab", async () => {
     next('push');
     render(WhatNext, { sessionId: ID });
-    render(StatusBarBranch, { sessionId: ID });
     await fireEvent.click(screen.getByRole('button', { name: 'Push…' }));
-    expect(await screen.findByTestId('branch-popup')).toBeInTheDocument();
-    expect(threadActionsStore.branchPopup).toBeNull();
+    expect(messageStore.getActiveTab(ID)).toBe('pr');
+    // It's on show there now.
+    expect(screen.queryByRole('button', { name: 'Push…' })).toBeNull();
   });
 
   it.each([['auto-merge', false], ['tidy', true]] as const)('leaves out %s, which needs nothing from you or is what Done is for', (action, actionable) => {

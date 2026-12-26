@@ -898,7 +898,7 @@ export interface PrRef {
   url: string;
 }
 
-/** What the branch popup may offer for a PR (pr-actions.ts): the
+/** What the PR tab may offer for a PR (pr-actions.ts): the
  *  repository's merge settings, and what the gh account may do to it. */
 export interface PrActionOptions {
   /** The merge methods the repository allows, in MERGE_METHODS order. */
@@ -925,7 +925,7 @@ export interface PrActionOptions {
   stackedPrs: number;
 }
 
-/** A merge the user confirmed in the branch popup. */
+/** A merge the user confirmed in the PR tab. */
 export interface PrMergeRequest extends PrRef {
   method: MergeMethod;
   /** The head commit the confirm showed: GitHub refuses the merge if the
@@ -2062,9 +2062,9 @@ export interface GroveBenchAPI {
    *  offline or rate limited, or when gh can't list them. */
   listReviewRequests(repoPath: string): Promise<ReviewRequest[]>;
   createPr(sessionId: string, opts: PrCreateOpts): Promise<PrInfo>;
-  // PR actions from the branch popup (pr-actions.ts). Each throws with
+  // PR actions from the PR tab (pr-actions.ts). Each throws with
   // GitHub's reason when it refuses.
-  /** What the popup may offer for one of the thread's PRs, from `head`. */
+  /** What the PR tab may offer for one of the thread's PRs, from `head`. */
   getPrActionOptions(sessionId: string, pr: PrRef, head: string): Promise<PrActionOptions>;
   /** Merge it; `head` is its branch, deleted on GitHub after if asked. */
   mergePr(sessionId: string, req: PrMergeRequest, head?: string): Promise<PrActionResult>;

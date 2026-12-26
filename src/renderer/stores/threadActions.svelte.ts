@@ -23,8 +23,6 @@ class ThreadActionsStore {
   private provided = $state.raw<Provided | null>(null);
   /** The thread last marked done, while Undo is offered (DoneToast). */
   finished = $state.raw<{ id: string; label: string } | null>(null);
-  /** A thread whose branch popup should open (StatusBarBranch takes it). */
-  branchPopup = $state<string | null>(null);
 
   /** Returns what takes them away again. */
   provide(actions: Provided): () => void {
@@ -38,12 +36,6 @@ class ThreadActionsStore {
 
   finish(sessionId: string) {
     this.provided?.finish(sessionId);
-  }
-
-  /** From a button outside the popup: after that click has gone by, as a
-   *  click outside an open popup closes it. */
-  openBranchPopup(sessionId: string) {
-    setTimeout(() => { this.branchPopup = sessionId; });
   }
 }
 

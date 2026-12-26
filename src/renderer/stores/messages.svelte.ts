@@ -523,7 +523,7 @@ class MessageStore {
 
 
   /** Active tab per session (survives component remount) */
-  activeTabBySession = $state<Record<string, 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview'>>({});
+  activeTabBySession = $state<Record<string, import('../lib/keyboard-shortcuts.js').WorkspaceTab>>({});
   /** When each thread's tab was last opened, for the dock (nextOpening). */
   private tabOpeningBySession = $state<Record<string, number>>({});
   /** Threads whose open tab sits beside the chat (WorkspacePane). */
@@ -1191,11 +1191,11 @@ class MessageStore {
     return this.activityBySession[sessionId] ?? { activity: 'idle' as const };
   }
 
-  getActiveTab(sessionId: string): 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview' {
+  getActiveTab(sessionId: string): import('../lib/keyboard-shortcuts.js').WorkspaceTab {
     return this.activeTabBySession[sessionId] ?? 'activity';
   }
 
-  setActiveTab(sessionId: string, tab: 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview') {
+  setActiveTab(sessionId: string, tab: import('../lib/keyboard-shortcuts.js').WorkspaceTab) {
     this.activeTabBySession[sessionId] = tab;
     // Over the dock's other panels, as whatever was opened last is.
     if (tab !== 'activity') this.tabOpeningBySession[sessionId] = nextOpening();

@@ -15,6 +15,7 @@
 | `Alt+3` | Open Changes by turn, to look at or go back to a checkpoint |
 | `Alt+4` | Open Terminal |
 | `Alt+5` | Open Preview |
+| `Alt+6` | Open PR, to push the branch and follow its pull request |
 
 ## Search & Navigation
 

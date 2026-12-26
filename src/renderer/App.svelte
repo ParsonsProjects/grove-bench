@@ -784,7 +784,7 @@
   {/await}
 {/if}
 
-<!-- Work in Another Project, from a thread row's menu or the branch popup. -->
+<!-- Work in Another Project, from a thread row's menu or the PR tab. -->
 {#if linkedStore.linkDialogFor}
   {@const linkFor = linkedStore.linkDialogFor}
   {#await loadLinkProjectDialog() then LinkProjectDialog}

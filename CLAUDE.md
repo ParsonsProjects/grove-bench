@@ -49,7 +49,7 @@ src/
     freeze-log.ts      # Main-process stalls, slow window frames (100 ms+), process launches, timed work, GC pauses, agent output, process CPU
     perf-*.ts          # performance.log, step timings (new/resume/wake), health line, traces
     git-status-parser.ts
-    pr-actions.ts      # PR actions from the branch popup: merge (or bypass), auto-merge, ready/draft, close/reopen, update branch, delete branch
+    pr-actions.ts      # PR actions from the PR tab: merge (or bypass), auto-merge, ready/draft, close/reopen, update branch, delete branch
     preview.ts         # Preview tab: your page (WebContentsView) + the agent's (offscreen)
     preview-*.ts       # Preview URL rules, console log, network log, in-page scripts, keys, DevTools calls (eval, emulation)
     attachments.ts     # Attached files and images tools return, served over grove-attachment://
@@ -123,7 +123,7 @@ npm run test:renderer  # Tests for renderer only
 User-facing names and internal names differ on purpose:
 
 - **Thread** (UI, help, docs) = `AgentSession` / `session:*` IPC / `sessions` store in code. It was called Conversation before, and some code names still say so (`ConversationGoal`, `showConversationGoal`, `getConversationGroups`); keep them so saved settings keep working. Keep "session" internally: it also names the provider's own resumable session (`providerSessionId`). Text sent to the model (prompts, tool descriptions) may still say "conversation".
-- **The thread** (UI, help, docs) = the `'activity'` workspace tab in code (`WorkspaceTab`, `setActiveTab`): the chat, with Changes, Terminal and Preview opening beside it. Its view modes are `ActivityViewMode` / `defaultActivityView`. It was called Activity, then the Thread tab; the code names stay so saved settings keep working.
+- **The thread** (UI, help, docs) = the `'activity'` workspace tab in code (`WorkspaceTab`, `setActiveTab`): the chat, with Changes, PR, Terminal and Preview opening beside it. Its view modes are `ActivityViewMode` / `defaultActivityView`. It was called Activity, then the Thread tab; the code names stay so saved settings keep working.
 - **By turn** (UI, help, docs) = the `'checkpoints'` workspace tab in code, shown as a half of Changes. "Checkpoint" still names the snapshot itself.
 - **The message box's foot** = `StatusBar*.svelte`. It was a bar of its own before, and code comments may still say "status bar"; UI text says "message box".
 - **Project** (UI, help, docs) = `repoPath` in code. Keep "repo" internally: `'project'` is already a Claude Code config scope (`'project' | 'user' | 'local'`) for MCP servers, skills and plugins.
@@ -133,8 +133,11 @@ Use the user-facing words in any new UI text, help page or doc. See `docs/projec
 ## Layout
 
 - **Sidebar** (`Sidebar.svelte`): an inbox. `ProjectTiles` over it filter the list, the board and new threads to one project (`pickedProject.svelte.ts`); `ViewBar` picks the saved view, with Filter and Display in its menu. Opening the board folds the sidebar to its rail
-- **A thread** (`WorkspacePane.svelte`): `ThreadHeader` (Done, Changes, Terminal, Preview, and a ⋯ menu with the view, MCP, skills and the sidebar row's actions), the chat, then the message box (`PromptEditor`, with `WhatNext` above it and `StatusBar` as its foot)
-- **Beside it** (`SideDock.svelte`): one panel at a time, for Changes, Terminal and Preview or for the Focus panel, a subagent and bookmarks. Under 760px, or at full width, it covers the chat
+- **A thread** (`WorkspacePane.svelte`): `ThreadHeader` (Done, Changes, PR, Terminal, Preview, and a ⋯ menu with the view, MCP, skills and the sidebar row's actions), the chat, then the message box (`PromptEditor`, with `WhatNext` above it and `StatusBar` as its foot)
+- **Beside it** (`SideDock.svelte`): one panel at a time, for Changes, PR, Terminal and Preview or for the Focus panel, a subagent and bookmarks. Under 760px, or at full width, it covers the chat
+- **The PR tab** (`PrPanel.svelte`): the branch and its pull request, from push to merged. The branch lozenge in the message box's foot (`StatusBarBranch`) opens it and keeps it polled
+- **A new thread** (`DraftPane.svelte`): the same layout, empty. The message box's foot has the agent's settings (`DraftAgentControl`) and where it runs (`DraftWhere`)
+- Popups that hold settings are a line each (`PopupRow.svelte`), never columns
 - A row's actions (close, rename, export...) live in `Sidebar.svelte`, which hands them to the header through `threadActions.svelte.ts`
 
 ## Architecture Notes

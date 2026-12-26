@@ -4,7 +4,7 @@
    * project the open thread also works in from now on. Main makes a
    * worktree of it on the thread's branch name and restarts the agent on
    * the same conversation to take the folder, so it is refused mid-turn.
-   * Opened from the thread row's menu and the branch popup
+   * Opened from the thread row's menu and the PR tab
    * (linkedStore.openLinkDialog); mounted in App.
    */
   import * as Dialog from '$lib/components/ui/dialog/index.js';

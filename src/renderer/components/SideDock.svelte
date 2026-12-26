@@ -8,7 +8,7 @@
 <script lang="ts">
   /**
    * The dock beside a thread (stores/dock.svelte): the thread's work
-   * (Changes, Terminal, Preview: WorkspacePane gives it as `work`), the Focus
+   * (Changes, PR, Terminal, Preview: WorkspacePane gives it as `work`), the Focus
    * panel, a subagent's thread, Bookmarks or Follow-ups. The thread and its
    * message box stay beside it and usable while you read. With no room for
    * both, `cover` puts the work over the thread. The Focus panel and a subagent's thread dock in the

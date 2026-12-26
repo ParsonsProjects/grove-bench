@@ -5,6 +5,7 @@
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { checkpointStore } from '../stores/checkpoints.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { prStore } from '../stores/pr.svelte.js';
   import OutputPanel from './OutputPanel.svelte';
   import StatusBar from './StatusBar.svelte';
   import ConversationGoal from './ConversationGoal.svelte';
@@ -73,6 +74,7 @@
    *  checkpoint, so those tabs say why instead of loading. */
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   let noGit = $derived(!!session?.noGit);
+  let prToDo = $derived(!noGit && prStore.branchShip(sessionId).track.actionable);
 
 
   // TerminalPanel spawns a shell process and an xterm instance on mount. Every
@@ -91,6 +93,7 @@
   // their code stays out of startup.
   const loadChangesPanel = lazyComponent(() => import('./ChangesReviewPanel.svelte'));
   const loadCheckpointsPanel = lazyComponent(() => import('./CheckpointsPanel.svelte'));
+  const loadPrPanel = lazyComponent(() => import('./PrPanel.svelte'));
   let workMounted = $state(false);
   let changesMounted = $state(false);
   let checkpointsMounted = $state(false);
@@ -114,7 +117,7 @@
 
   let changesActive = $derived(activeTab === 'changes' || activeTab === 'checkpoints');
   const TAB_NAMES: Record<WorkspaceTab, string> = {
-    activity: 'panel', changes: 'Changes', checkpoints: 'Changes', plan: 'panel', terminal: 'Terminal', preview: 'Preview',
+    activity: 'panel', changes: 'Changes', checkpoints: 'Changes', plan: 'panel', terminal: 'Terminal', preview: 'Preview', pr: 'PR',
   };
 
   /** The header's buttons: open it, bring it back over another panel, or
@@ -360,6 +363,15 @@
       {#if hasChanges}<Badge tone="muted" count>{gitStatus.entries.length}</Badge>{/if}
     </button>
     <button
+      onclick={() => switchTab('pr')}
+      class={tabTrigger({ active: activeTab === 'pr' })}
+      aria-current={activeTab === 'pr' ? 'true' : undefined}
+      title="PR (Alt+6): push the branch, open a pull request, and follow it to merged"
+    >
+      PR
+      {#if prToDo}<span class="inline-block size-1.5 bg-primary" title="Something to do"></span>{/if}
+    </button>
+    <button
       onclick={() => switchTab('terminal')}
       class={tabTrigger({ active: activeTab === 'terminal' })}
       aria-current={activeTab === 'terminal' ? 'true' : undefined}
@@ -426,6 +438,19 @@
       </LazyTab>
     {/if}
   </div>
+  <!-- Mounted only while it's open: its data is in prStore, and leaving it
+       counts as having looked. -->
+  {#if activeTab === 'pr'}
+    <div class="flex-1 overflow-hidden flex flex-col">
+      {#if noGit}
+        {@render noGitNote('changes', 'PR', 'there is no branch to push or open a pull request from.')}
+      {:else}
+        <LazyTab load={loadPrPanel} tab="PR">
+          {#snippet children(PrPanel)}<PrPanel {sessionId} />{/snippet}
+        </LazyTab>
+      {/if}
+    </div>
+  {/if}
   <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'terminal' ? '' : 'hidden'}">
     {#if terminalMounted}
       <LazyTab load={loadTerminalPanel} tab="Terminal">
@@ -453,7 +478,7 @@
     <OutputPanel {sessionId} />
   </div>
   <div class="col-start-1 row-start-3 min-w-0">
-    <!-- Stays while Changes, Terminal or Preview covers the chat: sending
+    <!-- Stays while Changes, PR, Terminal or Preview covers the chat: sending
          from there brings the chat back (PromptEditor), so the reply shows. -->
     <PromptEditor {sessionId} column={readingColumn && !covered}>
       {#snippet above()}<WhatNext {sessionId} />{/snippet}

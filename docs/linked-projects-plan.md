@@ -145,7 +145,7 @@ linked?: LinkedCheckout[];
 
 ### When the thread starts
 
-- The draft's options (`DraftOptions.svelte`) get an "Also work in" control
+- The draft's Where it runs popup (`DraftWhere.svelte`) get an "Also work in" control
   that lists the git projects other than A. It shows the branch B will get,
   and any conflict (the branch is checked out somewhere).
 - `CreateSessionOpts` gains `linkedRepos?: string[]`. `startNewSession`
@@ -156,7 +156,7 @@ linked?: LinkedCheckout[];
 ### Part way through
 
 - "Link a project…" in the thread row's menu (`getContextMenuItems`,
-  `Sidebar.svelte`) and in the status bar branch popup
+  `Sidebar.svelte`) and in the PR tab's ⋯ menu
   (`StatusBarBranch.svelte`).
 - Allowed only while the agent is idle. During a turn it waits for the turn
   to end.
@@ -237,7 +237,7 @@ writing elsewhere. So this is best effort:
   (every 60 s, every 5 min when idle, at the end of a turn, on window focus).
 - **Status bar.** One compact item per linked project next to
   `StatusBarBranch`: the project name, the branch, ±N changes, ↑N ↓N and the
-  PR badge. Clicking it opens a popup with the same rows as `StatusBarSteps`,
+  PR badge. Clicking it opens a popup with the same rows as `PrSteps`,
   plus Open folder and Unlink.
 - **Sidebar.** A thread row with links gets a small link icon. Its tooltip
   names the linked projects.
@@ -366,7 +366,7 @@ All four phases, with these differences from the plan above:
   message (not ahead of a slash command) and restarts the agent with
   `stopQuery`. Unlinking keeps the link when the worktree can't be removed.
   Entry points: Work in Another Project… in the thread row's menu and the
-  branch popup (`LinkProjectDialog`), Unlink… in the linked project's
+  PR tab (`LinkProjectDialog`), Unlink… in the linked project's
   popup.
 - **An ACP agent that can't reopen threads isn't refused.** Whether it can
   is only known once it has started (its `initialize` answer), and every

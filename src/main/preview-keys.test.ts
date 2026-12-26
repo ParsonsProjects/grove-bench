@@ -46,7 +46,7 @@ describe('previewKeyAction', () => {
   });
 
   it('leaves normal typing and editing keys to the page', () => {
-    for (const k of [key('a'), key('c', { control: true }), key('v', { control: true }), key('z', { control: true }), key('6', { alt: true }), key('Enter')]) {
+    for (const k of [key('a'), key('c', { control: true }), key('v', { control: true }), key('z', { control: true }), key('7', { alt: true }), key('Enter')]) {
       expect(previewKeyAction(k)).toBeNull();
     }
   });

@@ -2277,7 +2277,7 @@ export function registerHandlers() {
     return submitPrReview(worktree.path, worktree.repoPath, parsePrReviewSubmit(review));
   });
 
-  // Shown in the branch popup, so in the UI's words.
+  // Shown in the PR tab, so in the UI's words.
   const THREAD_FOLDER_GONE = 'This thread\'s worktree isn\'t there any more';
 
   // A failed Actions job's log, and a rerun of a run's failed jobs. prJobLog
@@ -2304,7 +2304,7 @@ export function registerHandlers() {
     return prCreate(worktree.repoPath, worktree.branch, opts);
   });
 
-  // ─── PR actions from the branch popup (pr-actions.ts) ───
+  // ─── PR actions from the PR tab (pr-actions.ts) ───
 
   /** The thread's project folder, for a PR action. */
   function prRepo(sessionId: string): { repoPath: string; worktree: WorktreeInfo } {

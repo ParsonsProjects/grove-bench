@@ -75,7 +75,7 @@
     return s.sync.upstream ? 'Up to date with origin' : 'Not pushed yet';
   });
 
-  /** The PR's state on its badge, as the branch popup shows it. */
+  /** The PR's state on its badge, as the PR tab shows it. */
   let badge = $derived.by((): { tone: 'neutral' | 'muted' | 'accent'; label: string } | null => {
     const pr = s.pr;
     if (!pr) return null;

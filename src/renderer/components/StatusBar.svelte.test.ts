@@ -4,6 +4,7 @@ import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-li
 import { tick } from 'svelte';
 
 import StatusBar from './StatusBar.svelte';
+import PrPanel from './PrPanel.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
@@ -262,7 +263,7 @@ describe('StatusBar context actions', () => {
   });
 });
 
-describe('StatusBar PR', () => {
+describe('The branch lozenge and the PR tab', () => {
   const PR_URL = 'https://github.com/o/r/pull/42';
   /** What setup.ts's getPrActionOptions answers, to change one field of. */
   const OPTIONS: PrActionOptions = {
@@ -286,7 +287,7 @@ describe('StatusBar PR', () => {
     };
   }
 
-  // The PR popover flies in and out. jsdom has no Web Animations, so each
+  // The branch picker flies in and out. jsdom has no Web Animations, so each
   // animation here finishes at once.
   const realAnimate = Element.prototype.animate;
 
@@ -313,6 +314,7 @@ describe('StatusBar PR', () => {
     vi.mocked(window.groveBench.setPrOpen).mockReset();
     vi.mocked(window.groveBench.updatePrBranch).mockReset();
     prStore.clear(ACTIVE);
+    messageStore.activeTabBySession = {};
     store.prerequisites = null;
     messageStore.isRunning = {};
     Element.prototype.animate = realAnimate;
@@ -330,10 +332,21 @@ describe('StatusBar PR', () => {
     return lozenge();
   }
 
-  /** Open the branch popup. */
+  /** Press the lozenge, and draw the PR tab it opens (WorkspacePane mounts
+   *  it only while that tab is open). */
+  let mounted: ReturnType<typeof render> | null = null;
   async function openBranch() {
     await fireEvent.click(lozenge());
-    return screen.getByRole('dialog', { name: 'Branch' });
+    expect(messageStore.getActiveTab(ACTIVE)).toBe('pr');
+    mounted = render(PrPanel, { props: { sessionId: ACTIVE } });
+    return screen.getByRole('region', { name: 'Pull request' });
+  }
+  /** Press it again, which leaves the tab. */
+  async function closeBranch() {
+    await fireEvent.click(lozenge());
+    expect(messageStore.getActiveTab(ACTIVE)).toBe('activity');
+    mounted?.unmount();
+    await tick();
   }
 
   it('says where the branch is in words, not just with the icon', async () => {
@@ -377,38 +390,43 @@ describe('StatusBar PR', () => {
 
   /** Text with its white space folded, as it reads. */
   const words = (el: Element) => el.textContent?.replace(/\s+/g, ' ').trim();
-  /** The popup's Next notice, and a step's row. */
+  /** The tab's next step, and a line under it. */
   const nextNotice = () => screen.getByTestId('next');
   const row = (step: 'checks' | 'review' | 'merge') => screen.getByTestId(`step-${step}`);
 
-  it('shows the PR and where it goes, then the next step, then a row per step', async () => {
+  it('shows the PR and where it goes, then the next step, then a line each for checks and review', async () => {
     await renderWithPrs(pr({ reviewDecision: 'REVIEW_REQUIRED', requestedReviewers: ['bob'] }));
-    const popup = await openBranch();
+    const panel = await openBranch();
 
-    expect(within(popup).getByText('#42')).toBeInTheDocument();
-    expect(within(popup).getByText('Fix token refresh')).toBeInTheDocument();
-    expect(within(popup).getByText('feat-a')).toBeInTheDocument();
-    expect(within(popup).getByText('→ main')).toBeInTheDocument();
-    expect(words(nextNotice())).toBe('Waiting for a review It needs an approving review to merge into main. Asked of bob. Turn on auto-merge (squash)');
-    const steps = within(within(popup).getByRole('list', { name: 'Steps to merged' })).getAllByRole('listitem');
-    expect(steps.map(words)).toEqual([
-      // No upstream read yet, but a PR stands on the pushed branch.
-      'Pushed',
-      '2 checks passed Fix automatically when checks fail',
-      'No approving review yet Asked of bob Address new comments automatically',
-      "GitHub hasn't said yet whether it can merge",
-    ]);
+    expect(within(panel).getByText('#42')).toBeInTheDocument();
+    expect(within(panel).getByText('Fix token refresh')).toBeInTheDocument();
+    expect(within(panel).getByText('feat-a')).toBeInTheDocument();
+    expect(within(panel).getByText('→ main')).toBeInTheDocument();
+    await waitFor(() => expect(words(nextNotice())).toBe('Waiting for a review It needs an approving review to merge into main. Asked of bob. Turn on auto-merge (squash)'));
+    expect(words(row('checks'))).toBe('Checks 2 passed Fix automatically when checks fail');
+    expect(words(row('review'))).toBe('Review none yet Asked of bob Address new comments automatically');
+    // GitHub hasn't said anything about merging, so neither does the tab.
+    expect(screen.queryByTestId('step-merge')).toBeNull();
+  });
+
+  it('folds the checks and the review away, leaving how they stand', async () => {
+    await renderWithPrs(pr({ reviewDecision: 'APPROVED' }));
+    await openBranch();
+    await fireEvent.click(within(row('checks')).getByRole('button', { name: /^Checks/ }));
+    await fireEvent.click(within(row('review')).getByRole('button', { name: /^Review/ }));
+    expect(words(row('checks'))).toBe('Checks 2 passed');
+    expect(words(row('review'))).toBe('Review approved');
   });
 
   it('says each check and review once, on its step', async () => {
     await renderWithPrs(pr({ reviewDecision: 'APPROVED' }));
-    const popup = await openBranch();
-    expect(within(popup).getAllByText(/passed/)).toHaveLength(1);
-    expect(within(popup).getAllByText(/approved/i)).toHaveLength(1);
-    expect(within(popup).queryByText('Reviews')).toBeNull();
+    const panel = await openBranch();
+    expect(within(panel).getAllByText(/passed/)).toHaveLength(1);
+    expect(within(panel).getAllByText(/approved/i)).toHaveLength(1);
+    expect(within(panel).queryByText('Reviews')).toBeNull();
   });
 
-  it('makes fixing failed checks the next step, with the failures and their "new" chip on the Checks row', async () => {
+  it('makes fixing failed checks the next step, with the failures and their "new" chip on the Checks line', async () => {
     const fix = vi.spyOn(prStore, 'fixCiWithAgent').mockReturnValue(true);
     await renderWithPrs(pr({ checks: { total: 3, passed: 1, failed: 2, pending: 0 }, failingChecks: ['e2e', 'lint'] }));
     prStore.alertsBySession = { [ACTIVE]: [{ kind: 'ci_failed', checks: ['e2e'], id: 1, prNumber: 42 }] };
@@ -416,20 +434,34 @@ describe('StatusBar PR', () => {
 
     expect(within(nextNotice()).getByText('2 of 3 checks failed')).toBeInTheDocument();
     expect(within(row('checks')).getByText('e2e, lint')).toBeInTheDocument();
-    expect(within(row('checks')).getByRole('button', { name: 'new' })).toBeInTheDocument();
+    expect(within(row('checks')).getByText('new')).toBeInTheDocument();
     // Offered once: in the Next notice, not again on the row.
     expect(screen.getAllByRole('button', { name: 'Fix with agent' })).toHaveLength(1);
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Fix with agent' }));
     expect(fix).toHaveBeenCalledWith(ACTIVE);
-    expect(screen.queryByRole('dialog', { name: 'Branch' })).toBeNull();
+    // Covering the chat here, so it makes way for the turn it sent.
+    expect(messageStore.getActiveTab(ACTIVE)).toBe('activity');
+  });
+
+  it('stays open beside the chat when it sends the agent a turn', async () => {
+    vi.spyOn(prStore, 'fixCiWithAgent').mockReturnValue(true);
+    messageStore.setBeside(ACTIVE, true);
+    try {
+      await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'] }));
+      await openBranch();
+      await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Fix with agent' }));
+      expect(messageStore.getActiveTab(ACTIVE)).toBe('pr');
+    } finally {
+      messageStore.setBeside(ACTIVE, false);
+    }
   });
 
   it('says when the agent is too busy to fix them', async () => {
     vi.spyOn(prStore, 'fixCiWithAgent').mockReturnValue(false);
     await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'] }));
-    const popup = await openBranch();
+    const panel = await openBranch();
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Fix with agent' }));
-    expect(within(popup).getByText('The agent is busy: try again when it goes idle')).toBeInTheDocument();
+    expect(within(panel).getByText('The agent is busy: try again when it goes idle')).toBeInTheDocument();
   });
 
   it('sends the fix when "Fix automatically" is ticked while checks are already failing', async () => {
@@ -444,7 +476,7 @@ describe('StatusBar PR', () => {
     expect(within(row('checks')).getByRole('checkbox')).toBeChecked();
   });
 
-  it('offers the fix on the Checks row, in grey, while pushing is next', async () => {
+  it('offers the fix on the Checks line, in grey, while pushing is next', async () => {
     vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 1, behind: 0 });
     await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'] }));
     await openBranch();
@@ -467,8 +499,6 @@ describe('StatusBar PR', () => {
 
     await fireEvent.click(within(checksRow).getByRole('button', { name: 'log' }));
     await waitFor(() => expect(markdownPreviewStore.open).toBe(true));
-    // Out of the way, so Escape and clicks reach the log.
-    expect(screen.queryByRole('dialog', { name: 'Branch' })).toBeNull();
     expect(window.groveBench.getPrJobLog).toHaveBeenCalledWith(ACTIVE, 'o/r', '901');
     expect(markdownPreviewStore.title).toBe('CI / e2e: end of log');
     expect(markdownPreviewStore.content).toBe('build\n##[error]boom\ndone');
@@ -484,12 +514,12 @@ describe('StatusBar PR', () => {
     expect(within(job).queryByRole('button', { name: 'log' })).toBeNull();
   });
 
-  it('says on the Checks row when a log can\'t be read', async () => {
+  it('says on the Checks line when a log can\'t be read', async () => {
     vi.mocked(window.groveBench.getPrJobLog).mockRejectedValueOnce(new Error("Error invoking remote method 'pr:jobLog': Error: GitHub has no log for this job any more."));
     await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'], failingRuns: [ciRun] }));
-    const popup = await openBranch();
+    const panel = await openBranch();
     await fireEvent.click(within(row('checks')).getByRole('button', { name: 'log' }));
-    await waitFor(() => expect(within(popup).getByText('GitHub has no log for this job any more.')).toBeInTheDocument());
+    await waitFor(() => expect(within(panel).getByText('GitHub has no log for this job any more.')).toBeInTheDocument());
   });
 
   it('asks GitHub to rerun a run\'s failed jobs, then says so until the run goes again', async () => {
@@ -509,7 +539,7 @@ describe('StatusBar PR', () => {
 
   it('holds the rerun while other jobs of the run still go, and says why a rerun failed', async () => {
     await renderWithPrs(pr({ checks: { total: 2, passed: 0, failed: 1, pending: 1 }, failingChecks: ['e2e'], failingRuns: [{ ...ciRun, pending: true }] }));
-    const popup = await openBranch();
+    const panel = await openBranch();
     const button = within(row('checks')).getByRole('button', { name: 'rerun' });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute('title', expect.stringContaining('Wait for this run to finish'));
@@ -519,18 +549,18 @@ describe('StatusBar PR', () => {
     vi.mocked(window.groveBench.rerunPrFailedJobs).mockRejectedValueOnce(new Error("Error invoking remote method 'pr:rerunFailed': Error: GitHub refused the rerun: HTTP 403: Must have admin rights to Repository."));
     await waitFor(() => expect(within(row('checks')).getByRole('button', { name: 'rerun' })).toBeEnabled());
     await fireEvent.click(within(row('checks')).getByRole('button', { name: 'rerun' }));
-    await waitFor(() => expect(within(popup).getByText(/Must have admin rights/)).toBeInTheDocument());
+    await waitFor(() => expect(within(panel).getByText(/Must have admin rights/)).toBeInTheDocument());
     expect(within(row('checks')).getByRole('button', { name: 'rerun' })).toBeEnabled();
   });
 
-  it('makes answering requested changes the next step, naming who asked, with the new comments on the Review row', async () => {
+  it('makes answering requested changes the next step, naming who asked, with the new comments on the Review line', async () => {
     await renderWithPrs(pr({ reviewDecision: 'CHANGES_REQUESTED', reviewers: [{ login: 'alice', state: 'changes_requested' }, { login: 'bob', state: 'approved' }] }));
     prStore.alertsBySession = { [ACTIVE]: [{ kind: 'new_comments', count: 2, id: 2, prNumber: 42 }] };
     await openBranch();
 
     expect(words(nextNotice())).toBe('Changes requested From alice. Address with agent');
     expect(words(within(row('review')).getByText(/requested changes/).parentElement!)).toBe('alice requested changes · bob approved');
-    expect(within(row('review')).getByRole('button', { name: '2 new' })).toBeInTheDocument();
+    expect(within(row('review')).getByText('2 new')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Address with agent' })).toHaveLength(1);
   });
 
@@ -539,11 +569,12 @@ describe('StatusBar PR', () => {
     await waitFor(() => expect(lozenge().querySelector('.bg-primary')).not.toBeNull());
     await openBranch();
     expect(within(nextNotice()).getByText('Ready to merge')).toBeInTheDocument();
-    expect(within(row('merge')).getByText('Nothing stops the merge')).toBeInTheDocument();
-    await waitFor(() => expect(within(nextNotice()).getByRole('checkbox', { name: 'Delete the branch after merging' })).toBeChecked());
+    // Said once: no Merge line beside it.
+    expect(screen.queryByTestId('step-merge')).toBeNull();
 
-    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    await fireEvent.click(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' }));
     expect(within(nextNotice()).getByText('Squash and merge #42 into main?')).toBeInTheDocument();
+    expect(within(nextNotice()).getByRole('checkbox', { name: 'Delete the branch after merging' })).toBeChecked();
     expect(window.groveBench.mergePr).not.toHaveBeenCalled();
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
     await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(ACTIVE, { number: 42, url: PR_URL, method: 'squash', headSha: 'abc1234', deleteBranch: true }, 'feat-a'));
@@ -587,7 +618,7 @@ describe('StatusBar PR', () => {
     expect(await within(nextNotice()).findByRole('alert')).toHaveTextContent(/^Head branch was modified/);
   });
 
-  it('says Merging… while it merges, and keeps a failure for a popup closed meanwhile', async () => {
+  it('says Merging… while it merges, and keeps a failure for a tab closed meanwhile', async () => {
     let fail!: (e: Error) => void;
     vi.mocked(window.groveBench.mergePr).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
     await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean', headSha: 'abc1234' }));
@@ -598,12 +629,11 @@ describe('StatusBar PR', () => {
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
     expect(await within(nextNotice()).findByRole('button', { name: 'Merging…' })).toBeDisabled();
 
-    await fireEvent.click(lozenge());
-    await waitFor(() => expect(screen.queryByTestId('next')).toBeNull());
+    await closeBranch();
+    expect(screen.queryByTestId('next')).toBeNull();
     await openBranch();
     expect(within(nextNotice()).getByRole('button', { name: 'Merging…' })).toBeDisabled();
-    await fireEvent.click(lozenge());
-    await waitFor(() => expect(screen.queryByTestId('next')).toBeNull());
+    await closeBranch();
 
     try {
       fail(new Error('Head branch was modified.'));
@@ -623,6 +653,14 @@ describe('StatusBar PR', () => {
     await waitFor(() => expect(within(nextNotice()).getByText("GitHub has 1 commit this branch doesn't")).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: /^Push/ })).toBeNull();
     expect(screen.getByText('2 to push · 1 to pull')).toBeInTheDocument();
+  });
+
+  it('offers a push once when it is next, with what there is to pull from a branch of another name', async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/main', ahead: 2, behind: 1 });
+    await renderWithPrs(pr());
+    await openBranch();
+    expect(await screen.findByText('2 to push · 1 to pull')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /^Push/ })).toHaveLength(1);
   });
 
   it('keeps the Create PR dialog open until GitHub answers, so a failure is seen', async () => {
@@ -665,43 +703,43 @@ describe('StatusBar PR', () => {
 
   it('has the other PR actions in its ⋯ menu', async () => {
     await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean' }));
-    const popup = await openBranch();
-    await fireEvent.click(within(popup).getByRole('button', { name: 'More PR actions' }));
-    const menu = within(popup).getByRole('menu', { name: 'More PR actions' });
+    const panel = await openBranch();
+    await fireEvent.click(within(panel).getByRole('button', { name: 'More actions' }));
+    const menu = within(panel).getByRole('menu', { name: 'More actions' });
     expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent?.trim().split('  ')[0])).toEqual(
       expect.arrayContaining([expect.stringContaining('Mark as draft'), expect.stringContaining('Close PR')]),
     );
     await fireEvent.click(within(menu).getByRole('menuitem', { name: /Close PR/ }));
     await waitFor(() => expect(window.groveBench.setPrOpen).toHaveBeenCalledWith(ACTIVE, { number: 42, url: PR_URL }, false));
-    // The popup stays, to say how it went.
-    expect(popup.isConnected).toBe(true);
+    // It says how it went there.
+    expect(panel.isConnected).toBe(true);
   });
 
-  it("says in the popup what the ⋯ menu's Update branch did to the thread's copy", async () => {
+  it("says what the ⋯ menu's Update branch did to the thread's copy", async () => {
     vi.mocked(window.groveBench.getPrActionOptions).mockResolvedValue({ ...OPTIONS, canUpdateBranch: true });
     vi.mocked(window.groveBench.updatePrBranch).mockResolvedValue({ pulled: false, skipped: 'busy' });
     await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean' }));
-    const popup = await openBranch();
+    const panel = await openBranch();
     await waitFor(() => expect(prStore.getActionOptions(ACTIVE)).not.toBeNull());
-    await fireEvent.click(within(popup).getByRole('button', { name: 'More PR actions' }));
-    await fireEvent.click(within(popup).getByRole('menuitem', { name: /Update branch/ }));
-    await waitFor(() => expect(within(popup).getAllByRole('status').some((el) => /An agent is working in the thread/.test(el.textContent ?? ''))).toBe(true));
+    await fireEvent.click(within(panel).getByRole('button', { name: 'More actions' }));
+    await fireEvent.click(within(panel).getByRole('menuitem', { name: /Update branch/ }));
+    await waitFor(() => expect(within(panel).getAllByRole('status').some((el) => /An agent is working in the thread/.test(el.textContent ?? ''))).toBe(true));
   });
 
-  it('closes a menu in the popup on Escape, and leaves the popup open', async () => {
+  it('closes its ⋯ menu on Escape, handing focus back', async () => {
     await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean' }));
-    const popup = await openBranch();
-    const more = within(popup).getByRole('button', { name: 'More PR actions' });
+    const panel = await openBranch();
+    const more = within(panel).getByRole('button', { name: 'More actions' });
     await fireEvent.click(more);
-    expect(within(popup).getByRole('menu', { name: 'More PR actions' })).toBeInTheDocument();
+    expect(within(panel).getByRole('menu', { name: 'More actions' })).toBeInTheDocument();
 
     const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
     window.dispatchEvent(escape);
 
-    // Marked handled, so the popup leaves it alone however the listeners run.
+    // Marked handled, so nothing else takes it too.
     expect(escape.defaultPrevented).toBe(true);
-    await waitFor(() => expect(within(popup).queryByRole('menu')).toBeNull());
-    expect(popup.isConnected).toBe(true);
+    await waitFor(() => expect(within(panel).queryByRole('menu')).toBeNull());
+    expect(panel.isConnected).toBe(true);
     expect(document.activeElement).toBe(more);
   });
 
@@ -714,19 +752,18 @@ describe('StatusBar PR', () => {
 
   it('names the PR\'s own head branch, which may not be the thread\'s', async () => {
     await renderWithPrs(pr({ number: 70, headRefName: 'feat-b', baseRefName: 'release' }));
-    const popup = await openBranch();
-    expect(within(popup).getByText('feat-b')).toBeInTheDocument();
-    expect(within(popup).getByText('→ release')).toBeInTheDocument();
+    const panel = await openBranch();
+    expect(within(panel).getByText('feat-b')).toBeInTheDocument();
+    expect(within(panel).getByText('→ release')).toBeInTheDocument();
   });
 
-  it('shows conflicts on the Merge row even with auto-merge on', async () => {
+  it('shows conflicts even with auto-merge on', async () => {
     await renderWithPrs(pr({ mergeState: 'dirty', autoMerge: true }));
     await openBranch();
     expect(words(nextNotice())).toMatch(/^Conflicts with main/);
-    expect(within(row('merge')).getByText('Conflicts with main')).toBeInTheDocument();
   });
 
-  it('keeps Create PR in reach on the PR row while something else is next', async () => {
+  it('keeps Create PR in reach while something else is next', async () => {
     vi.mocked(window.groveBench.push).mockRejectedValue(new Error('rejected: non-fast-forward'));
     render(StatusBar, { props: { sessionId: ACTIVE } });
     await prStore.push(ACTIVE).catch(() => {});
@@ -757,17 +794,21 @@ describe('StatusBar PR', () => {
     expect(branch.getAttribute('title')).toContain('auto: fix CI');
   });
 
-  it('closes the popup on Escape and hands focus back to the lozenge', async () => {
+  it('opens and closes the PR tab', async () => {
     const branch = await renderWithPrs(pr());
+    expect(branch).toHaveAttribute('aria-expanded', 'false');
     await openBranch();
-    expect(branch.getAttribute('aria-expanded')).toBe('true');
-    screen.getByRole('button', { name: 'Open #42 on GitHub' }).focus();
+    expect(branch).toHaveAttribute('aria-expanded', 'true');
+    await closeBranch();
+    expect(branch).toHaveAttribute('aria-expanded', 'false');
+  });
 
-    await fireEvent.keyDown(window, { key: 'Escape' });
-
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open #42 on GitHub' })).toBeNull());
-    expect(branch.getAttribute('aria-expanded')).toBe('false');
-    expect(document.activeElement).toBe(branch);
+  it('says what is missing without the GitHub CLI', async () => {
+    store.prerequisites = { gh: { available: false } } as any;
+    render(StatusBar, { props: { sessionId: ACTIVE } });
+    const panel = await openBranch();
+    expect(within(panel).getByText(/need the GitHub CLI/)).toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: /Create PR/ })).toBeNull();
   });
 
   it('offers to create a PR with the agent or by hand, and waits for the turn to end', async () => {
@@ -782,18 +823,15 @@ describe('StatusBar PR', () => {
     expect(manual.getAttribute('title')).toMatch(/once the agent finishes its turn/);
   });
 
-  it('switches branch from the popup, in its place', async () => {
+  it('switches branch from a list under its button', async () => {
     render(StatusBar, { props: { sessionId: ACTIVE } });
     await openBranch();
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch branch…' }));
-
-    expect(screen.queryByRole('dialog', { name: 'Branch' })).toBeNull();
+    const button = screen.getByRole('button', { name: 'Switch branch…' });
+    await fireEvent.click(button);
     expect(screen.getByPlaceholderText('Switch to a branch, or type a new name')).toBeInTheDocument();
 
-    // A click on the lozenge puts the picker away rather than open the popup.
-    await fireEvent.click(lozenge());
+    await fireEvent.click(button);
     await waitFor(() => expect(screen.queryByPlaceholderText('Switch to a branch, or type a new name')).toBeNull());
-    expect(screen.queryByRole('dialog', { name: 'Branch' })).toBeNull();
   });
 
   it('waits for a background agent before switching branch', async () => {
@@ -809,7 +847,7 @@ describe('StatusBar PR', () => {
     }
   });
 
-  it('clears the "new" chips once the popup is closed, but keeps a needs-human note', async () => {
+  it('clears the "new" chips once the tab is left, but keeps a needs-human note', async () => {
     const branch = await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, reviewDecision: 'CHANGES_REQUESTED' }));
     prStore.alertsBySession = {
       [ACTIVE]: [
@@ -818,19 +856,22 @@ describe('StatusBar PR', () => {
         { kind: 'needs_human', reason: 'Auto-fix gave up', id: 3, prNumber: 42 },
       ],
     };
-    await fireEvent.click(branch);
+    await waitFor(() => expect(within(branch).getByTestId('ship-icon')).toHaveClass('animate-pulse'));
+    await openBranch();
     expect(screen.getByText('2 new')).toBeTruthy();
+    // It's being looked at, so nothing calls for that.
+    expect(within(branch).getByTestId('ship-icon')).not.toHaveClass('animate-pulse');
 
-    await fireEvent.click(branch);
+    await closeBranch();
 
     expect(prStore.getAlerts(ACTIVE)).toMatchObject([{ kind: 'needs_human' }]);
   });
 
   it('says why "review required" holds the PR up', async () => {
     await renderWithPrs(pr({ reviewDecision: 'REVIEW_REQUIRED' }));
-    const popup = await openBranch();
-    // Once: in the Next notice, not again on the Review row.
-    expect(within(popup).getAllByText('It needs an approving review to merge into main.')).toHaveLength(1);
+    const panel = await openBranch();
+    // Once: in the Next notice, not again on the Review line.
+    expect(within(panel).getAllByText('It needs an approving review to merge into main.')).toHaveLength(1);
     expect(within(nextNotice()).getByText('It needs an approving review to merge into main.')).toBeInTheDocument();
   });
 
@@ -861,7 +902,7 @@ describe('StatusBar PR', () => {
     await openBranch();
     // Folded until asked for.
     expect(screen.queryByText('#70')).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: '2 other PRs in this thread' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Other PRs/ }));
     const other = screen.getByText('#70').closest('div')!;
     expect(other.querySelector('span')!.className).toContain('bg-amber-500');
     expect(words(other)).toBe('#70 open: Stacked watch');
@@ -870,7 +911,7 @@ describe('StatusBar PR', () => {
     expect(closed.querySelector('span')!.className).toContain('bg-muted-foreground/50');
   });
 
-  it('pushes from the popup, and drops a failed push once nothing is left to push', async () => {
+  it('pushes from the PR tab, and drops a failed push once nothing is left to push', async () => {
     vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 2, behind: 0 });
     vi.mocked(window.groveBench.push).mockRejectedValue(new Error('rejected: non-fast-forward'));
     render(StatusBar, { props: { sessionId: ACTIVE } });
@@ -882,7 +923,7 @@ describe('StatusBar PR', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Push' }));
     expect(await screen.findByTestId('push-error')).toHaveTextContent('rejected: non-fast-forward');
     expect(within(nextNotice()).getByText('Push failed')).toBeInTheDocument();
-    expect(nextNotice()).toHaveClass('border-destructive');
+    expect(nextNotice().className).toContain('border-destructive');
 
     // The agent (or a terminal) pushed it; the next poll sees nothing to push.
     vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
@@ -892,7 +933,7 @@ describe('StatusBar PR', () => {
     expect(lozenge().getAttribute('title')).not.toContain('push failed');
   });
 
-  it('shows a push that failed in the Changes tab, with the error in the popup', async () => {
+  it('shows a push that failed in the Changes tab, with the error in the PR tab', async () => {
     vi.mocked(window.groveBench.push).mockRejectedValue(new Error('rejected: non-fast-forward'));
     render(StatusBar, { props: { sessionId: ACTIVE } });
     // The Changes tab's "& Push" goes through the same store call.
@@ -909,7 +950,7 @@ describe('StatusBar PR', () => {
     expect(lozenge().getAttribute('title')).not.toContain('push failed');
   });
 
-  it('retries a failed push from its popup: the new error on failure, gone on success', async () => {
+  it('retries a failed push from the PR tab: the new error on failure, gone on success', async () => {
     vi.mocked(window.groveBench.push).mockRejectedValueOnce(new Error('rejected: non-fast-forward'));
     render(StatusBar, { props: { sessionId: ACTIVE } });
     await prStore.push(ACTIVE).catch(() => {});
@@ -1336,7 +1377,7 @@ describe('StatusBar last turn', () => {
 describe('StatusBar: a merge or rebase stopped part way', () => {
   afterEach(() => gitStatusStore.clear(ACTIVE));
 
-  it('shows it on the branch lozenge, and opens the Changes tab from the popup to finish it', async () => {
+  it('shows it on the branch lozenge, and the PR tab opens Changes to finish it', async () => {
     const refresh = vi.spyOn(gitStatusStore, 'refresh').mockResolvedValue(undefined);
     gitStatusStore.statusBySession = { ...gitStatusStore.statusBySession, [ACTIVE]: { entries: [], operation: { kind: 'rebase', branch: 'feat-a', incoming: 'main', step: 1, total: 2 } } };
     render(StatusBar, { props: { sessionId: ACTIVE } });
@@ -1344,11 +1385,10 @@ describe('StatusBar: a merge or rebase stopped part way', () => {
     const lozenge = screen.getByTestId('branch');
     expect(lozenge).toHaveTextContent('rebasing 1/2');
     expect(lozenge.title).toContain('Rebasing feat-a onto main, step 1 of 2 stopped part way');
-    await fireEvent.click(lozenge);
-    await fireEvent.click(within(screen.getByRole('dialog', { name: 'Branch' })).getByRole('button', { name: /stopped part way/ }));
+    render(PrPanel, { props: { sessionId: ACTIVE } });
+    await fireEvent.click(screen.getByRole('button', { name: /finish or abort it in the Changes tab/ }));
     expect(messageStore.getActiveTab(ACTIVE)).toBe('changes');
     expect(refresh).toHaveBeenCalledWith(ACTIVE);
-    expect(screen.queryByRole('dialog', { name: 'Branch' })).toBeNull();
     refresh.mockRestore();
   });
 

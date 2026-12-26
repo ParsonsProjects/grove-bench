@@ -5,7 +5,7 @@ The thread is where you work with your agent: its messages, tool calls and permi
 Its header has the thread's name and project, then:
 
 - **Done**: close the thread and go to the next one that needs you (see [Closed threads](sidebar.md#closed-threads))
-- **Changes** (`Alt+2`), **Terminal** (`Alt+4`) and **Preview** (`Alt+5`): open them in a panel beside the thread. Click the same button, the panel's **✕** or press `Alt+1` to close it. Drag its edge to change its width, or use its full-width button to give it the whole pane. In a narrow window it covers the thread, and a **Thread** button takes you back; the message box stays either way
+- **Changes** (`Alt+2`), [**PR**](status-bar.md#the-pr-tab) (`Alt+6`), **Terminal** (`Alt+4`) and **Preview** (`Alt+5`): open them in a panel beside the thread. Click the same button, the panel's **✕** or press `Alt+1` to close it. Drag its edge to change its width, or use its full-width button to give it the whole pane. In a narrow window it covers the thread, and a **Thread** button takes you back; the message box stays either way
 - **⋯**: the thread's project, branch and agent, its [view](#controls), its MCP servers and skills, and everything on its [context menu](sidebar.md#context-menu)
 
 ## Thread Goal
@@ -40,7 +40,7 @@ When a response shows an image saved in the thread's worktree (for example `![Ho
 
 Document-like responses — plans, reports, audits, anything with multiple headings, a table, or several code blocks — show a **Focus** button on hover. It opens the response rendered in the Focus panel, which is easier to read than the chat column (especially in Summary view). Plan-approval prompts have the same button so you can review a proposed plan before approving.
 
-The Focus panel, a subagent's thread and your bookmarks open docked on the right, in the same place as Changes, Terminal and Preview, so the message box and the thread stay usable while you read: type, send and scroll as normal. Drag the panel's left edge to make it wider or narrower. To close it, click **×**, or click in the panel and press `Esc`; `Esc` in the message box leaves it open. The Focus panel and a subagent's thread stay with their thread: switch to another thread and back, and the panel is still open where you left it. If you open one panel while another is open, the new one shows; close it and the one before comes back.
+The Focus panel, a subagent's thread and your bookmarks open docked on the right, in the same place as Changes, PR, Terminal and Preview, so the message box and the thread stay usable while you read: type, send and scroll as normal. Drag the panel's left edge to make it wider or narrower. To close it, click **×**, or click in the panel and press `Esc`; `Esc` in the message box leaves it open. The Focus panel and a subagent's thread stay with their thread: switch to another thread and back, and the panel is still open where you left it. If you open one panel while another is open, the new one shows; close it and the one before comes back.
 
 ### Tool Calls
 When the agent uses tools (editing files, running commands, reading files), each action is shown as a collapsible block. Click to expand and see full details including inputs and outputs.

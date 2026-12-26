@@ -63,6 +63,14 @@ async function openPopover() {
   return screen.getByRole('dialog', { name: 'Agent settings' });
 }
 
+/** Unfold one of its lines (the model's is open already). */
+const unfold = (line: string) => fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${line}\\b`), expanded: false }));
+/** Press Codex in the Agent line. */
+async function pickCodex() {
+  await unfold('Agent');
+  await fireEvent.click(screen.getByRole('button', { name: /Codex/ }));
+}
+
 describe('SessionControlsPopover', () => {
   it('opens when the plan usage alert asks to show this thread\'s usage, and only for this thread', async () => {
     render(SessionControlsPopover, { props: { sessionId: SID, modelOptions: MODELS } });
@@ -72,6 +80,7 @@ describe('SessionControlsPopover', () => {
 
     planAlertStore.usageRequest = SID;
     expect(await screen.findByRole('dialog', { name: 'Agent settings' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Plan usage/ })).toHaveAttribute('aria-expanded', 'true');
     expect(planAlertStore.usageRequest).toBeNull();
     planAlertStore.reset();
   });
@@ -109,20 +118,30 @@ describe('SessionControlsPopover', () => {
     expect(screen.getByTitle(/Agent settings/).getAttribute('title')).toContain(long);
   });
 
-  it('opens a column per setting: agent, model, and each declared control', async () => {
+  it('has a line per setting, saying what it is on, with the models listed', async () => {
     const dialog = await openPopover();
 
-    for (const heading of ['Agent', 'Model', 'Mode', 'Thinking', 'Speed']) {
-      expect(dialog).toHaveTextContent(heading);
-    }
+    expect(within(dialog).getByRole('button', { name: /^Model Opus 5/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(within(dialog).getByRole('button', { name: /^Haiku 4.5/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Mode .*Ask/ })).toHaveAttribute('aria-expanded', 'false');
+    expect(within(dialog).getByRole('button', { name: /^Agent Claude Agent/ })).toHaveAttribute('aria-expanded', 'false');
+    // A setting with a few short choices has them on its line.
+    expect(within(screen.getByRole('radiogroup', { name: 'Thinking' })).getByRole('radio', { name: 'High' })).toBeChecked();
+    expect(within(screen.getByRole('radiogroup', { name: 'Speed' })).getByRole('radio', { name: 'Standard' })).toBeChecked();
+  });
+
+  it('folds one line as another opens', async () => {
+    await openPopover();
+    await unfold('Agent');
+    expect(screen.queryByRole('button', { name: /^Haiku 4.5/ })).toBeNull();
     // The current agent is marked; others offer to switch to them
-    expect(screen.getByRole('button', { name: 'Claude Agent' })).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('button', { name: 'Claude Agent' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: /Codex/ })).toHaveAttribute('title', expect.stringContaining('Switch this thread to Codex'));
   });
 
   it('asks before switching, saying what the transcript is and where it goes', async () => {
     await openPopover();
-    await fireEvent.click(screen.getByRole('button', { name: /Codex/ }));
+    await pickCodex();
     const ask = screen.getByRole('group', { name: 'Switch agent' });
     expect(ask).toHaveTextContent('Switch this thread to Codex?');
     expect(ask).toHaveTextContent("That transcript goes to Codex's provider.");
@@ -135,14 +154,14 @@ describe('SessionControlsPopover', () => {
   it('says why a switch was refused', async () => {
     mockGroveBench.switchAgent.mockRejectedValueOnce(new Error("Error invoking remote method 'agent:switch': Error: Codex isn't signed in. Sign in (Settings > Agents), then switch."));
     await openPopover();
-    await fireEvent.click(screen.getByRole('button', { name: /Codex/ }));
+    await pickCodex();
     await fireEvent.click(screen.getByRole('button', { name: 'Switch and send the transcript' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/^Codex isn't signed in/);
   });
 
   it('can switch without the transcript', async () => {
     await openPopover();
-    await fireEvent.click(screen.getByRole('button', { name: /Codex/ }));
+    await pickCodex();
     await fireEvent.click(screen.getByRole('button', { name: 'Switch without it' }));
     expect(mockGroveBench.switchAgent).toHaveBeenCalledWith(SID, 'codex', false);
   });
@@ -151,7 +170,7 @@ describe('SessionControlsPopover', () => {
     store.repos = ['/repo'];
     store.activeSessionId = SID;
     await openPopover();
-    await fireEvent.click(screen.getByRole('button', { name: /Codex/ }));
+    await pickCodex();
     await fireEvent.click(screen.getByRole('button', { name: /New thread instead/ }));
 
     expect(draftStore.draft).toMatchObject({ repoPath: '/repo', agentId: 'codex' });
@@ -174,23 +193,27 @@ describe('SessionControlsPopover', () => {
 
     it('is offered for a new conversation only once turned on, marked Alpha', async () => {
       let dialog = await openPopover();
+      await unfold('Agent');
       expect(within(dialog).queryByRole('button', { name: /OpenCode/ })).not.toBeInTheDocument();
       cleanup();
 
       settingsStore.current = { ...settingsStore.current, enabledAlphaAgents: ['opencode'] };
       dialog = await openPopover();
+      await unfold('Agent');
       expect(within(dialog).getByRole('button', { name: /OpenCode/ })).toHaveTextContent('Alpha');
     });
 
     it('still shows as the agent of a conversation that runs on it', async () => {
       store.sessions = [{ ...store.sessions[0], agentType: 'opencode' }];
       const dialog = await openPopover();
-      expect(within(dialog).getByRole('button', { name: /OpenCode/ })).toHaveAttribute('aria-current', 'true');
+      await unfold('Agent');
+      expect(within(dialog).getByRole('button', { name: /^OpenCode/ })).toHaveAttribute('aria-pressed', 'true');
     });
   });
 
   it('divides grouped options from the provider\'s own with the group as a heading', async () => {
     const dialog = await openPopover();
+    await unfold('Mode');
     const heading = within(dialog).getByText('Grove Bench');
     expect(heading).toHaveAttribute('title', 'Not a Claude Agent option');
     // The heading sits between the provider's modes and the grouped one.
@@ -205,7 +228,7 @@ describe('SessionControlsPopover', () => {
   it('selecting a control option goes through the store and IPC', async () => {
     await openPopover();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Fast' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Fast' }));
 
     expect(messageStore.getControlValue(SID, 'speed')).toBe('fast');
     expect(mockGroveBench.setControl).toHaveBeenCalledWith(SID, 'speed', 'fast');
@@ -214,6 +237,7 @@ describe('SessionControlsPopover', () => {
   it('selecting a mode routes through setMode, not setControl', async () => {
     await openPopover();
 
+    await unfold('Mode');
     await fireEvent.click(screen.getByRole('button', { name: 'Plan' }));
 
     expect(messageStore.getMode(SID)).toBe('plan');
@@ -224,7 +248,7 @@ describe('SessionControlsPopover', () => {
   it('selecting a model switches it optimistically and over IPC', async () => {
     await openPopover();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Haiku 4.5' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Haiku 4.5/ }));
 
     expect(messageStore.getModel(SID)).toBe('claude-haiku-4-5-20251001');
     expect(mockGroveBench.setModel).toHaveBeenCalledWith(SID, 'claude-haiku-4-5-20251001');
@@ -233,8 +257,8 @@ describe('SessionControlsPopover', () => {
   it('re-selecting the current option is a no-op', async () => {
     await openPopover();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Standard' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Opus 5' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Standard' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Opus 5/ }));
 
     expect(mockGroveBench.setControl).not.toHaveBeenCalled();
     expect(mockGroveBench.setModel).not.toHaveBeenCalled();
@@ -255,6 +279,10 @@ describe('SessionControlsPopover', () => {
     const dialog = await openPopover();
     const usage = dialog.querySelector('[data-testid="usage"]')!;
 
+    // Folded, it says the limit that is nearest.
+    expect(usage).toHaveTextContent(/5-hour.*42%/);
+    expect(usage).not.toHaveTextContent('18%');
+    await unfold('Plan usage');
     expect(usage).toHaveTextContent('max plan');
     expect(usage).toHaveTextContent('5-hour');
     expect(usage).toHaveTextContent('42%');
@@ -272,6 +300,7 @@ describe('SessionControlsPopover', () => {
     usageStore.byProvider['claude-code'] = { available: false, plan: null, windows: [], fetchedAt: Date.now() };
 
     const dialog = await openPopover();
+    await unfold('Plan usage');
 
     expect(dialog.querySelector('[data-testid="usage"]')).toHaveTextContent(/isn't reported/);
   });
@@ -287,6 +316,7 @@ describe('SessionControlsPopover', () => {
     store.sessions = [{ id: SID, branch: 'feat-x', repoPath: '/repo', status: 'running', agentType: 'gemini-cli' }] as any;
 
     const dialog = await openPopover();
+    await unfold('Plan usage');
 
     await waitFor(() => expect(dialog.querySelector('[data-testid="usage"]')).toHaveTextContent("Gemini CLI doesn't report plan usage."));
   });
@@ -306,6 +336,7 @@ describe('SessionControlsPopover', () => {
 
     const dialog = await openPopover();
     const usage = dialog.querySelector('[data-testid="usage"]')!;
+    await unfold('Plan usage');
 
     expect(usage).not.toHaveTextContent('90%');
     expect(usage).toHaveTextContent(/5-hour\s*reset/);
@@ -314,7 +345,7 @@ describe('SessionControlsPopover', () => {
 
   it('applies a choice without closing, and has no Done button', async () => {
     const dialog = await openPopover();
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Haiku 4.5' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: /^Haiku 4.5/ }));
     expect(mockGroveBench.setModel).toHaveBeenCalledWith(SID, 'claude-haiku-4-5-20251001');
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();

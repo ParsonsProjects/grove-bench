@@ -124,7 +124,7 @@ interface PushError {
   afterFetch: number;
 }
 
-/** A PR action of the branch popup (PrStore.runPrAction). */
+/** A PR action of the PR tab (PrStore.runPrAction). */
 interface PrActionState {
   busy: { label: string; doing: string } | null;
   error: string | null;
@@ -602,19 +602,19 @@ class PrStore {
 
   // ─── PR actions (pr-actions.ts in main) ───
 
-  /** What the branch popup may offer for each thread's PR, and the PR state
+  /** What the PR tab may offer for each thread's PR, and the PR state
    *  it was asked for (actionKey): GitHub's answers change with it, as
    *  auto-merge can't be turned on for a PR that can already merge. */
   actionOptionsBySession = $state<Record<string, { key: string; options: PrActionOptions }>>({});
-  /** The PR number whose branch the popup deleted, until a fetch says so. */
+  /** The PR number whose branch the PR tab deleted, until a fetch says so. */
   branchDeletedBySession = $state<Record<string, number>>({});
 
-  /** The popup's PR action under way in each thread, and what the last one
-   *  came to. Here, not in the popup, which can close (or show another
+  /** The PR tab's action under way in each thread, and what the last one
+   *  came to. Here, not in the PR tab, which can close (or show another
    *  step) before GitHub answers. */
   prActionBySession = $state<Record<string, PrActionState>>({});
 
-  /** Run a PR action for the popup, one at a time per thread. `label` names
+  /** Run a PR action for the PR tab, one at a time per thread. `label` names
    *  it in an error; `doing` is what its button says meanwhile. */
   async runPrAction(sessionId: string, label: string, doing: string, run: () => Promise<string | null | undefined | void>): Promise<boolean> {
     if (this.prActionBySession[sessionId]?.busy) return false;
@@ -637,7 +637,7 @@ class PrStore {
     this.prActionBySession = rest;
   }
 
-  /** What the popup may offer for the thread's PR, once asked for
+  /** What the PR tab may offer for the thread's PR, once asked for
    *  (loadActionOptions); null before, or for a PR in another state. */
   getActionOptions(sessionId: string): PrActionOptions | null {
     const pr = this.getPr(sessionId);
@@ -645,14 +645,14 @@ class PrStore {
     return pr && entry?.key === actionKey(pr) ? entry.options : null;
   }
 
-  /** Ask GitHub what the popup may offer for the thread's PR, unless it
-   *  already said for this state of it. Quietly gives up: the popup then
+  /** Ask GitHub what the PR tab may offer for the thread's PR, unless it
+   *  already said for this state of it. Quietly gives up: the PR tab then
    *  offers only what needs no answer. */
   async loadActionOptions(sessionId: string): Promise<void> {
     const pr = this.getPr(sessionId);
     if (!pr?.headRefName || (pr.state !== 'OPEN' && pr.state !== 'MERGED')) return;
     const key = actionKey(pr);
-    // Asked once: the popup's header and its Next notice both ask as it opens.
+    // Asked once: the PR tab's header and its next step both ask as it opens.
     if (this.actionOptionsBySession[sessionId]?.key === key || this.optionsAsked.get(sessionId) === key) return;
     this.optionsAsked.set(sessionId, key);
     try {
@@ -672,7 +672,7 @@ class PrStore {
     return allowed?.[0] ?? 'squash';
   }
 
-  /** Merge the thread's PR, as the popup's confirm said: `headSha` is the
+  /** Merge the thread's PR, as the PR tab's confirm said: `headSha` is the
    *  commit the confirm showed, so GitHub refuses if the branch has moved
    *  since. Then refetch. Throws GitHub's reason when it refuses. */
   async mergePr(sessionId: string, opts: { method: MergeMethod; headSha: string; admin?: boolean; deleteBranch?: boolean }): Promise<PrActionResult> {
@@ -697,7 +697,7 @@ class PrStore {
     return result;
   }
 
-  /** Whether the popup deleted the PR's branch (its options may say it can
+  /** Whether the PR tab deleted the PR's branch (its options may say it can
    *  still be deleted until GitHub's next answer). */
   branchDeleted(sessionId: string): boolean {
     const pr = this.getPr(sessionId);

@@ -1,6 +1,6 @@
 /**
  * The dock: a column on the right of a thread, the full height of its pane,
- * where the thread's work (Changes, Terminal, Preview), the Focus panel, a
+ * where the thread's work (Changes, PR, Terminal, Preview), the Focus panel, a
  * subagent's thread, Bookmarks and Follow-ups open beside the thread
  * instead of over it. The message box and the thread stay in reach while you read.
  *
@@ -43,7 +43,7 @@ class DockStore {
   /** Widths a panel was dragged to (px), kept until the app restarts. */
   widths = $state<Partial<Record<DockPanel, number>>>({});
 
-  /** Changes, Terminal and Preview over the thread instead of beside it, for
+  /** Changes, PR, Terminal and Preview over the thread instead of beside it, for
    *  a long diff. Until the app restarts, for every thread. */
   workFull = $state(false);
 

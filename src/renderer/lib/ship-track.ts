@@ -3,9 +3,9 @@ import type { GitSyncStatus, PrInfo } from '../../shared/types.js';
 /**
  * The branch lozenge's ship track: where a thread's branch is on its way to
  * merged, as five steps (push, PR, checks, review, merge), each named with
- * a dot in the lozenge's popup. `stage` sums them up as the lozenge's one
+ * a dot in the PR tab. `stage` sums them up as the lozenge's one
  * icon. `actionable` puts the green mark on the lozenge: there is something
- * in the popup for you to do now.
+ * in the PR tab for you to do now.
  */
 
 export type ShipStepId = 'push' | 'pr' | 'checks' | 'review' | 'merge';
@@ -19,7 +19,7 @@ export interface ShipStep {
   id: ShipStepId;
   label: string;
   state: ShipStepState;
-  /** What the step stands at, in words, for the popup. Empty when there's
+  /** What the step stands at, in words, for the PR tab. Empty when there's
    *  nothing to say yet. */
   detail: string;
 }
@@ -42,12 +42,12 @@ export interface ShipStage {
 /** What the Next notice offers: an action this app takes, a page on
  *  GitHub, or nothing while waiting. The PR actions (merge, mark ready,
  *  auto-merge, update the branch, tidy up after a merge) run gh in the
- *  project (pr-actions.ts); the popup offers each only where GitHub says
+ *  project (pr-actions.ts); the PR tab offers each only where GitHub says
  *  this account may (PrActionOptions). */
 export type ShipAction = 'retry-push' | 'push' | 'create-pr' | 'fix-ci' | 'address-reviews' | 'open-pr'
   | 'merge' | 'mark-ready' | 'auto-merge' | 'disable-auto-merge' | 'update-branch' | 'tidy';
 
-/** The one thing to do now, for the popup's Next notice. act: something
+/** The one thing to do now, for the PR tab. act: something
  *  for you to do (the lozenge's green mark). wait: nothing to do but wait.
  *  done: finished, or ready for you to finish on GitHub. */
 export interface ShipNext {
@@ -57,7 +57,7 @@ export interface ShipNext {
   action?: ShipAction;
   tone: 'act' | 'wait' | 'done';
   /** What merging now would skip, in words, when it waits on the base
-   *  branch's rules: the popup offers Merge anyway to an account that may
+   *  branch's rules: the PR tab offers Merge anyway to an account that may
    *  bypass them, and its confirm lists these. */
   skips?: string[];
 }
@@ -175,7 +175,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
   return { steps, stage, next, actionable, summary: summary || 'nothing to push yet' };
 }
 
-/** A PR's own track, apart from the thread's branch, for the popup's list
+/** A PR's own track, apart from the thread's branch, for the PR tab's list
  *  of a thread's other PRs: coloured by the same rule as the lozenge's icon.
  *  Their branch's push state isn't fetched, so it counts as done and says
  *  nothing. */

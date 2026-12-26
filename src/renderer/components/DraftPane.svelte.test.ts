@@ -67,41 +67,11 @@ afterEach(() => {
 });
 
 describe('DraftPane', () => {
-  it('focuses the message box and explains what starting will do', async () => {
+  it('focuses the message box, and says where the thread will run', async () => {
     render(DraftPane);
     const box = screen.getByLabelText('First message');
     await waitFor(() => expect(box).toHaveFocus());
-    expect(screen.getByText(/new branch from main, in a separate copy/)).toBeInTheDocument();
-  });
-
-  it('says in words which mode the conversation will start in, when it is not the default', async () => {
-    mockGroveBench.getAdapterControls.mockResolvedValue([
-      { id: 'permissionMode', label: 'Mode', default: 'default', options: [
-        { value: 'default', label: 'Ask', description: 'Check with you before each edit or command' },
-        { value: 'auto', label: 'Auto', description: 'Approve or block each action instead of asking' },
-      ] },
-    ]);
-    draftStore.discard();
-    draftStore.open('/repo/one');
-    await settle();
-    render(DraftPane);
-    await waitFor(() => expect(draftStore.descriptors).toHaveLength(1));
-    // The default needs no warning: the Agent settings button shows it.
-    expect(screen.queryByText(/Mode: Ask/)).toBeNull();
-    draftStore.setControl('permissionMode', 'auto');
-    expect(await screen.findByText(/Approve or block each action instead of asking\./)).toHaveTextContent('Mode: Auto.');
-  });
-
-  it('asks for a ticket ID only while the branch is to be named from the message', async () => {
-    render(DraftPane);
-    const box = screen.getByLabelText<HTMLTextAreaElement>('First message');
-    expect(box.placeholder).toBe('What should the agent work on? Include a ticket ID to put it in the branch name. Enter to start.');
-    draftStore.setStart({ kind: 'new', branchName: 'fix/login', baseBranch: 'main' });
-    await settle();
-    expect(box.placeholder).toBe('What should the agent work on? Enter to start.');
-    draftStore.setStart({ kind: 'folder' });
-    await settle();
-    expect(box.placeholder).toBe('What should the agent work on? Enter to start.');
+    expect(screen.getByRole('button', { name: 'Where this thread runs: one, new branch' })).toHaveAttribute('title', expect.stringContaining('new branch from main, in a separate copy'));
   });
 
   it('starts on Enter and sends the message', async () => {
@@ -127,22 +97,6 @@ describe('DraftPane', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Start' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('already exists');
     expect(draftStore.draft).not.toBeNull();
-  });
-
-  it('brings a failed start into view, under the box where it may be scrolled away', async () => {
-    // jsdom has no scrollIntoView.
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
-    try {
-      createSessionMock().mockRejectedValue(new Error('Branch "x" already exists'));
-      render(DraftPane);
-      await fireEvent.click(screen.getByRole('button', { name: 'Start' }));
-      const alert = await screen.findByRole('alert');
-      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' }));
-      expect(scrollIntoView.mock.contexts.at(-1)).toContainElement(alert);
-    } finally {
-      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
   });
 
   it('discards the draft, keeping one with a message to undo', async () => {
@@ -190,7 +144,7 @@ describe('DraftPane skills', () => {
   it("lists the agent's skills on /, and Enter starts the message with the one picked", async () => {
     render(DraftPane);
     const box = screen.getByLabelText<HTMLTextAreaElement>('First message');
-    await waitFor(() => expect(box.placeholder).toMatch(/Type \/ for a skill\./));
+    await waitFor(() => expect(box.placeholder).toMatch(/\(\/ skills\)$/));
     await fireEvent.input(box, { target: { value: '/' } });
     expect(await screen.findByText('/triage')).toBeInTheDocument();
     expect(screen.getByText('/release-notes')).toBeInTheDocument();
@@ -231,68 +185,34 @@ describe('DraftPane skills', () => {
   it("doesn't say it's looking again once it knows there are none", async () => {
     mockGroveBench.listAgentSkills.mockResolvedValueOnce([]).mockReturnValueOnce(new Promise(() => {}));
     render(DraftPane);
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Skills\s*0/ })).toBeInTheDocument());
+    await waitFor(() => expect(mockGroveBench.listAgentSkills).toHaveBeenCalled());
+    await settle();
     await fireEvent.input(screen.getByLabelText('First message'), { target: { value: '/' } });
     expect(await screen.findByText('Claude Agent has no skills in this project.')).toBeInTheDocument();
     expect(screen.queryByText('Looking for skills…')).toBeNull();
-    expect(screen.getByRole('button', { name: /^Skills\s*0/ })).not.toHaveAttribute('aria-busy');
   });
 
-  it('says so when the agent has no skills', async () => {
-    mockGroveBench.listAgentSkills.mockResolvedValue([]);
-    render(DraftPane);
-    await fireEvent.input(screen.getByLabelText('First message'), { target: { value: '/' } });
-    expect(await screen.findByText('Claude Agent has no skills in this project.')).toBeInTheDocument();
-    // The button stays, at 0, so the row doesn't shift once the list is in.
-    expect(screen.getByRole('button', { name: /^Skills\s*0/ })).toHaveAttribute('title', 'The agent has no skills in this project');
-  });
-
-  it('holds the Skills button in place while it looks, and says so in both menus', async () => {
+  it('says it is looking until the skills are in', async () => {
     let answer!: (list: typeof skills) => void;
     mockGroveBench.listAgentSkills.mockReturnValue(new Promise((r) => { answer = r; }));
     render(DraftPane);
-    const button = await screen.findByRole('button', { name: /^Skills\s*Loading/ });
-    expect(button).toHaveAttribute('aria-busy', 'true');
     await fireEvent.input(screen.getByLabelText('First message'), { target: { value: '/' } });
     expect(await screen.findByText('Looking for skills…')).toBeInTheDocument();
-    await fireEvent.input(screen.getByLabelText('First message'), { target: { value: '' } });
-    await fireEvent.click(button);
-    expect(within(await screen.findByRole('menu', { name: 'Skills' })).getByText('Looking for skills…')).toBeInTheDocument();
     answer(skills);
-    expect(await screen.findByRole('menuitemradio', { name: /triage/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Skills\s*2/ })).not.toHaveAttribute('aria-busy');
+    expect(await screen.findByText('/triage')).toBeInTheDocument();
   });
 
-  it('picks a skill from the Skills button too, shows it, and can take it off', async () => {
+  it('adds a skill to a message already written, from a / typed before it', async () => {
     render(DraftPane);
-    const box = screen.getByLabelText('First message');
+    const box = screen.getByLabelText<HTMLTextAreaElement>('First message');
     await fireEvent.input(box, { target: { value: 'Fix the login bug' } });
-    await fireEvent.click(await screen.findByRole('button', { name: /^Skills\s*2/ }));
-    await fireEvent.click(screen.getByRole('menuitemradio', { name: /triage/ }));
+    box.value = '/tri Fix the login bug';
+    box.setSelectionRange(4, 4);
+    await fireEvent.input(box);
+    expect(await screen.findByText('/triage')).toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 'Enter' });
     expect(draftStore.draft?.text).toBe('Use the `triage` skill for this task.\n\nFix the login bug');
-    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Skills' })).toBeNull());
-    await waitFor(() => expect(box).toHaveFocus());
-
-    await fireEvent.click(screen.getByRole('button', { name: /Skill\s*triage/ }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'No skill' }));
-    expect(draftStore.draft?.text).toBe('Fix the login bug');
-  });
-
-  it('moves through the Skills menu with the arrow keys, and Escape goes back to the button', async () => {
-    render(DraftPane);
-    const button = await screen.findByRole('button', { name: /^Skills\s*2/ });
-    await fireEvent.click(button);
-    const items = screen.getAllByRole('menuitemradio');
-    await waitFor(() => expect(items[0]).toHaveFocus());
-    await fireEvent.keyDown(items[0], { key: 'ArrowDown' });
-    expect(items[1]).toHaveFocus();
-    await fireEvent.keyDown(items[1], { key: 'ArrowDown' });
-    expect(items[0]).toHaveFocus();
-    await fireEvent.keyDown(items[0], { key: 'End' });
-    expect(items[1]).toHaveFocus();
-    await fireEvent.keyDown(items[1], { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Skills' })).toBeNull());
-    expect(button).toHaveFocus();
+    expect(createSessionMock()).not.toHaveBeenCalled();
   });
 });
 
@@ -330,6 +250,29 @@ describe('DraftPane drag and drop', () => {
     await fireEvent.dragOver(box, dropped(notes()));
     await fireEvent.dragLeave(box, { relatedTarget: null });
     expect(screen.queryByText('Drop files to attach')).not.toBeInTheDocument();
+  });
+
+  it('attaches files picked with the paperclip, and pasted images', async () => {
+    const { container } = render(DraftPane);
+    const input = container.querySelector<HTMLInputElement>('input[type=file]')!;
+    const press = vi.spyOn(input, 'click').mockImplementation(() => {});
+    await fireEvent.click(screen.getByRole('button', { name: 'Attach files' }));
+    expect(press).toHaveBeenCalled();
+    await fireEvent.change(input, { target: { files: [notes()] } });
+    expect(await screen.findByText('notes.md')).toBeInTheDocument();
+
+    const shot = () => new File(['png'], 'image.png', { type: 'image/png' });
+    const paste = () => {
+      const file = shot();
+      return fireEvent.paste(screen.getByLabelText('First message'), {
+        clipboardData: { files: [file], items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }], getData: () => '' },
+      });
+    };
+    // Prevented, so nothing is typed too. A second one is not taken for the first.
+    expect(await paste()).toBe(false);
+    await waitFor(() => expect(draftStore.draft?.attachments).toHaveLength(2));
+    await paste();
+    await waitFor(() => expect(draftStore.draft?.attachments).toHaveLength(3));
   });
 
   it('removes a dropped file', async () => {
@@ -616,10 +559,8 @@ describe('DraftPane git identity heads-up', () => {
     render(DraftPane);
     await settle();
     expect(mockGroveBench.hasGitIdentity).not.toHaveBeenCalled();
-    expect(screen.getByText(/project folder itself, without git, so its edits land in place/)).toBeInTheDocument();
-    expect(screen.getByText(/can't be rewound\. Nothing is created until you send\./)).toBeInTheDocument();
-    // Nothing is named from the message, so no ticket ID is asked for.
-    expect(screen.getByLabelText<HTMLTextAreaElement>('First message').placeholder).not.toMatch(/ticket ID/);
+    const where = screen.getByRole('button', { name: 'Where this thread runs: one, project folder' });
+    expect(where).toHaveAttribute('title', expect.stringMatching(/project folder itself, without git, so its edits land in place and can't be rewound\./));
     store.setFolderProject('/repo/one', false);
     mockGroveBench.repoKind.mockResolvedValue('git');
   });
@@ -639,7 +580,7 @@ describe('DraftPane larger editor', () => {
     const editor = await openEditor();
     const big = within(editor).getByRole('textbox');
     expect(big).toHaveValue('Fix the login');
-    expect(big).toHaveAttribute('placeholder', 'What should the agent work on? Include a ticket ID to put it in the branch name. Ctrl+Enter to start.');
+    expect(big).toHaveAttribute('placeholder', 'What should the agent work on?');
 
     await fireEvent.input(big, { target: { value: 'Fix the login\nand add a test' } });
     expect(draftStore.draft?.text).toBe('Fix the login\nand add a test');
@@ -729,23 +670,22 @@ describe('DraftPane larger editor', () => {
 });
 
 describe('DraftPane layout', () => {
-  // jsdom can't lay out: the width picks the strip or the column in CSS
-  // (draft-narrow / draft-wide), so these check what CSS works on.
-  it('has one set of options, before the message box, with Skills and Start after it', () => {
+  it('is an empty thread: its name and project, then the message box with its settings under it', () => {
     render(DraftPane);
-    const options = screen.getAllByRole('group', { name: 'Thread options' });
-    expect(options).toHaveLength(1);
+    expect(screen.getByRole('heading', { name: 'New thread' })).toBeInTheDocument();
+    expect(screen.getByTitle('/repo/one')).toHaveTextContent('one');
     const box = screen.getByLabelText('First message');
-    expect(options[0].compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    for (const name of [/^Skills/, 'Start']) {
+    for (const name of ['Attach files', /^Agent settings/, /^Where this thread runs/, 'Start']) {
       expect(box.compareDocumentPosition(screen.getByRole('button', { name })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
   });
 
-  it('measures the pane with room kept for the scrollbar, so one showing cannot flip the layout', () => {
+  it('names the group it joins, and can leave it', async () => {
+    draftStore.open('/repo/one', { group: { newGroupName: 'Auth rework' } });
     render(DraftPane);
-    const pane = screen.getByRole('group', { name: 'Thread options' }).closest('.overflow-y-auto');
-    expect(pane).toHaveClass('@container/draft', '[scrollbar-gutter:stable]');
+    expect(screen.getByTitle('Starts the group Auth rework')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: "Don't add to Auth rework" }));
+    expect(screen.queryByText('Auth rework')).toBeNull();
   });
 });
 

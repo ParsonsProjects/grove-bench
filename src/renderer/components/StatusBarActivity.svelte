@@ -185,7 +185,7 @@
     >
       <Pulse tone={now.dot} size="xs" motion={now.dot === 'working' || now.dot === 'attention' ? 'pulse' : 'none'} />
       <!-- Nothing to say while it waits for you to type: only the square. -->
-      {#if now.word !== 'Ready'}<span class="truncate {now.wordClass} {needsInput ? '' : 'hidden @md:inline'}">{now.word}</span>{/if}
+      {#if now.word !== 'Ready'}<span class="truncate {now.wordClass} hidden {needsInput ? '@xs:inline' : '@md:inline'}">{now.word}</span>{/if}
       {#if rateMark}<span class={lozengeMark({ tone: 'warning' })}></span>{/if}
     </button>
   {/snippet}

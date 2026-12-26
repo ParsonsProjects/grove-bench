@@ -1737,7 +1737,7 @@ export class WorktreeManager {
 
   /**
    * Bring a thread's checkout up to date once its PR's branch was updated
-   * on GitHub (Update branch, in the branch popup). `from` is where the
+   * on GitHub (Update branch, in the PR tab). `from` is where the
    * branch was on origin before.
    *
    * GitHub can move the branch a moment after gh returns, so this waits for

@@ -764,7 +764,7 @@
   /** Bumped per request so a slow check from an earlier open is dropped. */
   let destroyGeneration = 0;
 
-  // Asked from outside the sidebar (the branch popup, once its PR merged):
+  // Asked from outside the sidebar (the PR tab, once its PR merged):
   // the same confirmation, with its checks for unsaved work.
   $effect(() => {
     const id = store.destroyRequest;

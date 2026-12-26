@@ -90,8 +90,8 @@
 {/if}
 <!-- Beside an open panel in a small window this row is about 200px wide.
      Everything stays; narrow, the parts shrink instead: the model and the
-     branch name are cut shorter, the activity keeps only its square and the
-     context only its number. -->
+     branch name are cut shorter (the branch as short as it takes), the
+     activity keeps only its square and the context only its number. -->
 <div data-status-bar class="@container flex items-center gap-1.5 min-w-0 text-xs text-muted-foreground">
   <SessionControlsPopover {sessionId} {modelOptions} />
   <StatusBarBranch {sessionId} />
