@@ -59,6 +59,23 @@ describe('FilesPanel', () => {
     expect(mockGroveBench.openWorktreeFile).toHaveBeenCalledWith(SID, 'out/report.pdf');
   });
 
+  it('opens the location of every file but attached text, which has no file of its own', async () => {
+    const panel = await openPanel();
+    const names = within(panel).getAllByRole('button', { name: /^Open the location of/ }).map((b) => b.getAttribute('aria-label'));
+    expect(names).toEqual(['spec.pdf', 'mock.png', 'out/report.pdf', 'Image from Screenshot'].map((n) => `Open the location of ${n}`));
+
+    await fireEvent.click(within(panel).getByRole('button', { name: 'Open the location of spec.pdf' }));
+    expect(mockGroveBench.showAttachedFileInFolder).toHaveBeenCalledWith(SID, 'c.pdf');
+    await fireEvent.click(within(panel).getByRole('button', { name: 'Open the location of mock.png' }));
+    expect(mockGroveBench.showImageInFolder).toHaveBeenCalledWith(SID, { kind: 'stored', file: 'a.png' });
+
+    mockGroveBench.showWorktreeFileInFolder.mockResolvedValueOnce(false);
+    await fireEvent.click(within(panel).getByRole('button', { name: 'Open the location of out/report.pdf' }));
+    expect(mockGroveBench.showWorktreeFileInFolder).toHaveBeenCalledWith(SID, 'out/report.pdf');
+    await waitFor(() => expect(within(panel).getByTitle('out/report.pdf is no longer available')).toBeDisabled());
+    expect(within(panel).queryByRole('button', { name: 'Open the location of out/report.pdf' })).toBeNull();
+  });
+
   it('marks a file that is gone', async () => {
     mockGroveBench.openAttachedFile.mockResolvedValueOnce(false);
     const panel = await openPanel();

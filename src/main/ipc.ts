@@ -30,8 +30,8 @@ import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, gh
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
-import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showImageInFolder } from './attachments.js';
-import { locateChangedFile, openWorktreeFile } from './worktree-files.js';
+import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showAttachedFileInFolder, showImageInFolder } from './attachments.js';
+import { locateChangedFile, openWorktreeFile, showWorktreeFileInFolder } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
@@ -1361,6 +1361,8 @@ export function registerHandlers() {
   // reach outside the conversation's attachments folder.
   ipcMain.handle(IPC.ATTACHMENT_OPEN, (_event, sessionId: unknown, file: unknown) =>
     typeof sessionId === 'string' && typeof file === 'string' ? openAttachedFile(sessionId, file) : false);
+  ipcMain.handle(IPC.ATTACHMENT_SHOW_IN_FOLDER, (_event, sessionId: unknown, file: unknown) =>
+    typeof sessionId === 'string' && typeof file === 'string' ? showAttachedFileInFolder(sessionId, file) : false);
   // Checked the same way: only a stored name in the conversation's own folder.
   ipcMain.handle(IPC.ATTACHMENT_READ, (_event, sessionId: unknown, file: unknown) =>
     typeof sessionId === 'string' && typeof file === 'string' ? readAttachedFile(sessionId, file) : null);
@@ -1369,6 +1371,11 @@ export function registerHandlers() {
     const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
     if (!worktree || typeof filePath !== 'string') return { kind: 'missing' };
     return openWorktreeFile(worktree.path, filePath);
+  });
+
+  ipcMain.handle(IPC.WORKTREE_FILE_SHOW_IN_FOLDER, (_event, sessionId: unknown, filePath: unknown) => {
+    const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
+    return worktree && typeof filePath === 'string' ? showWorktreeFileInFolder(worktree.path, filePath) : false;
   });
 
   ipcMain.handle(IPC.WORKTREE_FILE_LOCATE, (_event, sessionId: unknown, filePath: unknown): ChangedFileLocation | null => {

@@ -926,6 +926,8 @@ const api: Record<string, unknown> = {
   },
   downloadImage: async (_sessionId: string, _source: unknown, name?: string) => name?.split(/[\\/]/).pop() || 'image.png',
   showImageInFolder: async () => true,
+  showAttachedFileInFolder: async () => true,
+  showWorktreeFileInFolder: async () => true,
   switchAgent: async () => {},
   // Mirrors the Claude Code adapter's declared controls (for Opus 5.5, the
   // default model) so the status bar

@@ -192,15 +192,30 @@ export async function saveFiles(sessionId: string, files: FileAttachment[]): Pro
   return saved.filter((s): s is SavedFile => s !== null);
 }
 
+/** Where a saved attachment is, or null when the name isn't a stored one or
+ *  the file is gone. */
+function savedFile(sessionId: string, file: string): string | null {
+  const folder = attachmentsFolder(sessionId);
+  if (!folder || !STORED_RE.test(file)) return null;
+  const filePath = path.join(folder, file);
+  return fs.existsSync(filePath) ? filePath : null;
+}
+
 /** Open a saved file attachment in its default app when it's a PDF or audio,
  *  which open in a viewer. Anything else (an .exe, a script) is only shown in
  *  its folder, so a click in the thread never runs it. False when it isn't there. */
 export async function openAttachedFile(sessionId: string, file: string): Promise<boolean> {
-  const folder = attachmentsFolder(sessionId);
-  if (!folder || !STORED_RE.test(file)) return false;
-  const filePath = path.join(folder, file);
-  if (!fs.existsSync(filePath)) return false;
+  const filePath = savedFile(sessionId, file);
+  if (!filePath) return false;
   if (knownMediaType(file) && (await shell.openPath(filePath)) === '') return true;
+  shell.showItemInFolder(filePath);
+  return true;
+}
+
+/** Show a saved file attachment in its folder. False when it isn't there. */
+export function showAttachedFileInFolder(sessionId: string, file: string): boolean {
+  const filePath = savedFile(sessionId, file);
+  if (!filePath) return false;
   shell.showItemInFolder(filePath);
   return true;
 }

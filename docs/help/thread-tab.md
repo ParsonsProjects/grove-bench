@@ -67,7 +67,9 @@ The **Files** tab beside the thread (`Alt+7`) lists every file that came into it
 - **Made by the agent**: what each turn's **Files made** list shows.
 - **From tools**: images a tool returned, such as a screenshot.
 
-Click a file to open it the way it opens from the thread: an image full size, with arrows to step through the others listed; a text file in the Focus panel (Markdown rendered, anything else with line numbers); a web page in the Preview tab; and PDFs, media and documents in their default app. Close the Focus panel to get back to the list. Right-click an image to [download it or open its location](#viewing-images). The target button at the end of a row goes to the message the file came with. If that message is hidden in Focus view, the thread switches to Detailed to show it; in Summary, the turn it's in opens.
+Click a file to open it the way it opens from the thread: an image full size, with arrows to step through the others listed; a text file in the Focus panel (Markdown rendered, anything else with line numbers); a web page in the Preview tab; and PDFs, media and documents in their default app. Close the Focus panel to get back to the list. Right-click an image to [download it](#viewing-images).
+
+The folder button on a row shows the file in File Explorer: the agent's own file for one it made, and Grove's saved copy, which has a name of its own, for one you attached or a tool returned. A text file you attached doesn't have the button, as its text went inside your message and there is no file to show. The target button goes to the message the file came with. If that message is hidden in Focus view, the thread switches to Detailed to show it; in Summary, the turn it's in opens.
 
 A file that came in more than once is listed once, at the latest message. One that is gone (a rewind took its message, or the agent deleted it) is greyed out once you try to open it. Code the agent edits isn't listed here: it's in [Changes](changes-tab.md). A subagent's screenshots stay in its thread.
 

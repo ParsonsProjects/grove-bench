@@ -1835,12 +1835,17 @@ export interface GroveBenchAPI {
   /** Open a file attached to a message (PDFs and audio in their default app),
    *  or show it in its folder for other types. False when it's gone. */
   openAttachedFile(sessionId: string, file: string): Promise<boolean>;
+  /** Show a file attached to a message (Grove's saved copy) in its folder.
+   *  False when it's gone. */
+  showAttachedFileInFolder(sessionId: string, file: string): Promise<boolean>;
   /** A saved attachment's content (base64), to attach it again. Null when
    *  it's gone. */
   readAttachedFile(sessionId: string, file: string): Promise<string | null>;
   /** Open a file in the conversation's worktree that the agent made or
    *  linked to (main/worktree-files.ts). */
   openWorktreeFile(sessionId: string, filePath: string): Promise<OpenWorktreeFileResult>;
+  /** Show a file in the thread's worktree in its folder. False when it's gone. */
+  showWorktreeFileInFolder(sessionId: string, filePath: string): Promise<boolean>;
   /** Which of the thread's projects a file an edit named is in, and its path
    *  there ("open in Changes"). Null outside them all, or without git. */
   locateChangedFile(sessionId: string, filePath: string): Promise<ChangedFileLocation | null>;
@@ -2963,8 +2968,10 @@ export const IPC = {
   SESSION_DISMISS_CUT_OFF: 'session:dismissCutOff',
   AGENT_STEER: 'agent:steer',
   ATTACHMENT_OPEN: 'attachment:open',
+  ATTACHMENT_SHOW_IN_FOLDER: 'attachment:showInFolder',
   ATTACHMENT_READ: 'attachment:read',
   WORKTREE_FILE_OPEN: 'worktree:openFile',
+  WORKTREE_FILE_SHOW_IN_FOLDER: 'worktree:showFileInFolder',
   WORKTREE_FILE_LOCATE: 'worktree:locateFile',
   IMAGE_DOWNLOAD: 'image:download',
   IMAGE_SHOW_IN_FOLDER: 'image:showInFolder',

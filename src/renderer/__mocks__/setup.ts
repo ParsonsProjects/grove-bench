@@ -176,6 +176,8 @@ const mockGroveBench = {
     Promise.resolve({ path: filePath.replace(/\\/g, '/') })),
   downloadImage: vi.fn((): Promise<string | null> => Promise.resolve('image.png')),
   showImageInFolder: vi.fn(() => Promise.resolve(true)),
+  showAttachedFileInFolder: vi.fn(() => Promise.resolve(true)),
+  showWorktreeFileInFolder: vi.fn(() => Promise.resolve(true)),
   notify: vi.fn(),
   testNotification: vi.fn().mockResolvedValue('sent'),
   getSettings: vi.fn(),

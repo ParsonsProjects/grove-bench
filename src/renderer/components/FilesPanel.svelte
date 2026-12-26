@@ -5,10 +5,11 @@
    * attached, the ones the agent made, and images tools returned. A click
    * opens the file as its chip in the thread does (an image full size, a text
    * file in the Focus panel, a web page in the Preview tab, the rest in their
-   * default app); the button beside it shows the message it came with. The
-   * lightbox steps through every image listed, and an image's menu saves it
-   * to Downloads or shows it in its folder.
+   * default app). The buttons beside it show it in its folder and show the
+   * message it came with. The lightbox steps through every image listed, and
+   * an image's menu saves it to Downloads.
    */
+  import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
   import LocateFixedIcon from '@lucide/svelte/icons/locate-fixed';
   import { Button } from '$lib/components/ui/button/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
@@ -18,7 +19,7 @@
   import {
     attachedTextContent, showAttachedText, showInThread, threadFileImage, threadFileName, threadFileSize, threadImageSrc,
   } from '$lib/thread-files.js';
-  import { shownImage, ThreadImages, type ShownImage } from '$lib/thread-images.svelte.js';
+  import { imageSource, shownImage, ThreadImages, type ShownImage } from '$lib/thread-images.svelte.js';
   import { threadItemsStore } from '../stores/threadItems.svelte.js';
   import LazyImageLightbox from './LazyImageLightbox.svelte';
   import { threadFileKey, type ThreadFile } from '../../shared/thread-items.js';
@@ -88,6 +89,23 @@
     }
   }
 
+  /** Show a file in its folder: Grove's saved copy of one you attached or a
+   *  tool returned, the agent's own file for one it made. An attached text
+   *  file went inside its message, so it has no file to show. */
+  async function openLocation(f: ThreadFile) {
+    const image = threadFileImage(f);
+    const source = image && imageSource(image);
+    try {
+      const shown = source ? await window.groveBench.showImageInFolder(sessionId, source)
+        : f.kind === 'file' ? await window.groveBench.showAttachedFileInFolder(sessionId, f.file.file)
+        : f.kind === 'made' ? await window.groveBench.showWorktreeFileInFolder(sessionId, f.made.path)
+        : true;
+      if (!shown) missing[threadFileKey(f)] = true;
+    } catch (err) {
+      console.warn(`Could not open the location of ${threadFileName(f)}:`, err);
+    }
+  }
+
   function openMenu(e: MouseEvent, f: ThreadFile) {
     const image = shown(f);
     if (image) lightbox.openMenu(e, image);
@@ -149,15 +167,28 @@
                 {/if}
               </span>
             </button>
-            <Button
-              variant="quiet"
-              size="icon-xs"
-              onclick={() => showInThread(sessionId, f.eventIndex)}
-              title="Show the message it came with"
-              aria-label="Show {name} in the thread"
-            >
-              <LocateFixedIcon />
-            </Button>
+            <span class="flex shrink-0 items-center">
+              {#if f.kind !== 'text' && !gone}
+                <Button
+                  variant="quiet"
+                  size="icon-xs"
+                  onclick={() => openLocation(f)}
+                  title="Open file location"
+                  aria-label="Open the location of {name}"
+                >
+                  <FolderOpenIcon />
+                </Button>
+              {/if}
+              <Button
+                variant="quiet"
+                size="icon-xs"
+                onclick={() => showInThread(sessionId, f.eventIndex)}
+                title="Show the message it came with"
+                aria-label="Show {name} in the thread"
+              >
+                <LocateFixedIcon />
+              </Button>
+            </span>
           </li>
         {/each}
       </ul>
