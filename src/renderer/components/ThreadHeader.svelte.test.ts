@@ -5,6 +5,7 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 
 import ThreadHeader from './ThreadHeader.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
+import { goalStore } from '../stores/goals.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
@@ -86,6 +87,45 @@ describe('ThreadHeader', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     remove();
     expect(threadActionsStore.for('t1')).toEqual([]);
+  });
+
+  it('offers a goal in its menu when there is none on show', async () => {
+    const before = settingsStore.current.showConversationGoal;
+    const none = { text: null, source: null, hidden: false };
+    const items = async () => {
+      const menu = await openMenu();
+      const names = within(menu).getAllByRole('button').map((b) => b.textContent?.trim()).filter((n) => /goal/i.test(n ?? ''));
+      await fireEvent.click(screen.getByRole('button', { name: 'About this thread' }));
+      return names;
+    };
+    try {
+      thread('claude-code');
+      goalStore.goals = { t1: none };
+      settingsStore.current = { ...settingsStore.current, showConversationGoal: false };
+      render(ThreadHeader, props({ covered: true }));
+      expect(await items()).toEqual([]);
+
+      settingsStore.current = { ...settingsStore.current, showConversationGoal: true };
+      expect(await items()).toEqual(['Add a goal…']);
+      messageStore.messagesBySession = { t1: [{ kind: 'text', id: 'x', text: 'Done.', uuid: 'a' }] };
+      expect(await items()).toEqual(['Add a goal…', 'Write a goal from the thread']);
+      goalStore.goals = { t1: { text: 'Ship it', source: 'auto', hidden: true } };
+      expect(await items()).toEqual(['Show the thread goal']);
+      goalStore.goals = { t1: { text: 'Ship it', source: 'auto', hidden: false } };
+      expect(await items()).toEqual([]);
+
+      // Over the chat, so it comes back when something covers it.
+      goalStore.goals = { t1: none };
+      messageStore.setActiveTab('t1', 'changes');
+      await openMenu();
+      await fireEvent.click(screen.getByRole('button', { name: 'Add a goal…' }));
+      expect(goalStore.editRequest).toBe('t1');
+      expect(messageStore.getActiveTab('t1')).toBe('activity');
+    } finally {
+      goalStore.goals = {};
+      goalStore.editRequest = null;
+      settingsStore.current = { ...settingsStore.current, showConversationGoal: before };
+    }
   });
 
   it('opens the Skills drawer on This thread from its menu', async () => {

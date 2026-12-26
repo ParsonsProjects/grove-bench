@@ -12,9 +12,11 @@ Its header has the thread's name and project, then:
 
 A box at the top of the thread says what the thread is trying to get done. The agent writes it once, after its first reply, using its background model. A long goal is cut off after two lines; click it to see all of it. Hovering the thread in the sidebar shows the goal too.
 
-- **Edit** (pencil): type your own goal and press `Enter` (`Esc` cancels). A goal you typed is never replaced automatically. Clear the text to remove it.
+- **Edit** (pencil): type your own goal and press `Enter` (`Esc` cancels). A goal you typed is never replaced automatically. Clear the text to remove it, and the box goes with it.
 - **Refresh**: write a new goal from the thread so far, for when the work has moved on. This replaces the current goal, including one you typed, and costs one model call.
 - **Hide** (✕): close the box for this thread, which also takes the goal out of its sidebar tooltip. **Show the thread goal** in the thread's **⋯** menu brings it back.
+
+A thread with no goal has no box. To give it one, open its **⋯** menu and choose **Add a goal…** to type it, or **Write a goal from the thread** to have the agent write it (one model call).
 
 Goals are off until you tick **Show the thread goal** in **Settings > Tending**. Untick it to turn them off again; no goals are written while it is off.
 

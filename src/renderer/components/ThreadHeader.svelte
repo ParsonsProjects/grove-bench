@@ -14,6 +14,7 @@
   import { previewStore } from '../stores/preview.svelte.js';
   import { threadActionsStore } from '../stores/threadActions.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
+  import { hasAgentReply } from '../lib/message-view.js';
   import { threadLabel } from '../lib/thread-label.js';
   import type { WorkspaceTab } from '../lib/keyboard-shortcuts.js';
   import ThreadViewSelect from './ThreadViewSelect.svelte';
@@ -47,7 +48,16 @@
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
   let agentName = $derived(agentsStore.get(session?.agentType ?? agentsStore.defaultId)?.displayName ?? null);
-  let goalHidden = $derived(settingsStore.current.showConversationGoal && goalStore.get(sessionId).hidden);
+  let goal = $derived(goalStore.get(sessionId));
+  // What the menu offers for the goal: only what its card can't, as with a
+  // goal on show the card has its own buttons.
+  let goalOffer = $derived(
+    !settingsStore.current.showConversationGoal || !goalStore.isLoaded(sessionId) || goalStore.isGenerating(sessionId) ? null
+    : !goal.text ? 'add' as const
+    : goal.hidden ? 'show' as const
+    : null,
+  );
+  let replied = $derived(hasAgentReply(messageStore.getMessages(sessionId)));
   let needsInput = $derived(messageStore.needsInput(sessionId));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let changesOpen = $derived(showing === 'changes' || showing === 'checkpoints');
@@ -75,6 +85,14 @@
   function run(action: () => void) {
     menuOpen = false;
     action();
+  }
+
+  /** The goal's card is over the chat, so bring that back if it's covered. */
+  function runGoal(action: () => void) {
+    run(() => {
+      if (covered) messageStore.setActiveTab(sessionId, 'activity');
+      action();
+    });
   }
 </script>
 
@@ -198,9 +216,16 @@
           </button>
         {/if}
       {/if}
-      {#if goalHidden}
+      {#if goalOffer}
         <div class={menuSeparator}></div>
-        <button type="button" class={menuItem()} onclick={() => run(() => void goalStore.setHidden(sessionId, false))}>Show the thread goal</button>
+        {#if goalOffer === 'show'}
+          <button type="button" class={menuItem()} onclick={() => runGoal(() => void goalStore.setHidden(sessionId, false))}>Show the thread goal</button>
+        {:else}
+          <button type="button" class={menuItem()} onclick={() => runGoal(() => { goalStore.editRequest = sessionId; })}>Add a goal…</button>
+          {#if replied}
+            <button type="button" class={menuItem()} onclick={() => runGoal(() => void goalStore.refresh(sessionId))} title="Written by the agent from the thread so far (one background model call)">Write a goal from the thread</button>
+          {/if}
+        {/if}
       {/if}
       {#each actions as item, i (item.label)}
         {#if item.separator || i === 0}<div class={menuSeparator}></div>{/if}

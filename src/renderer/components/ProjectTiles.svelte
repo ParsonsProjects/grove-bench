@@ -11,6 +11,7 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
+  import { tileName } from '../lib/tile-name.js';
   import { addProject } from '../lib/add-project.js';
   import { triageForSprite } from '../lib/session-triage.js';
   import { sessionSpriteState } from '../lib/session-sprite-state.js';
@@ -39,7 +40,7 @@
     return hex.length === 7 && 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) < 90;
   }
 
-  const tile = 'relative flex w-12 shrink-0 flex-col items-center gap-1 px-0.5 pt-1.5 pb-1 transition-colors';
+  const tile = 'relative flex shrink-0 flex-col items-center gap-1 px-0.5 pt-1.5 pb-1 transition-colors';
   const look = (on: boolean) => (on ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground');
 </script>
 
@@ -47,7 +48,7 @@
   <div class="flex overflow-x-auto {className}" role="group" aria-label="Projects" data-project-tiles>
     <button
       type="button"
-      class="{tile} {look(picked === null)}"
+      class="{tile} w-10 {look(picked === null)}"
       aria-pressed={picked === null}
       onclick={() => pickedProjectStore.pick(null)}
       title="Threads in every project"
@@ -62,7 +63,7 @@
       {@const color = getRepoColor(store.repos, repo, settingsStore.current.repoColors) ?? ''}
       <button
         type="button"
-        class="{tile} {look(picked === repo)}"
+        class="{tile} w-14 {look(picked === repo)}"
         aria-pressed={picked === repo}
         aria-label={count ? `${name}, ${count} need${count === 1 ? 's' : ''} you` : name}
         onclick={() => pickedProjectStore.pick(picked === repo ? null : repo)}
@@ -75,13 +76,16 @@
           style="background-color: {color}"
           aria-hidden="true"
         >{name.charAt(0).toUpperCase()}</span>
-        <span class="w-full truncate text-center text-micro">{name}</span>
+        <!-- The whole name is in the button's label and its tooltip. -->
+        <span class="w-full text-center text-micro leading-3 whitespace-pre" data-tile-name>
+          {#each tileName(name) as line, i (i)}<span class="block truncate">{line}</span>{/each}
+        </span>
         {#if count}
           <span class="absolute top-0.5 right-1 min-w-3.5 bg-status-attention px-0.5 text-center text-micro leading-3.5 font-bold text-background" aria-hidden="true">{count}</span>
         {/if}
       </button>
     {/each}
-    <button type="button" class="{tile} {look(false)}" onclick={addProject} title="Add a project" aria-label="Add a project" data-project-tile="add">
+    <button type="button" class="{tile} w-10 {look(false)}" onclick={addProject} title="Add a project" aria-label="Add a project" data-project-tile="add">
       <span class="flex size-6 items-center justify-center border border-dashed border-muted-foreground/60"><PlusIcon class="size-3" aria-hidden="true" /></span>
       <span class="text-micro">Add</span>
     </button>
