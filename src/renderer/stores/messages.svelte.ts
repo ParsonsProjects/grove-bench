@@ -3541,6 +3541,7 @@ class MessageStore {
     for (const record of this.perSessionRecords()) for (const id of Object.keys(record)) ids.add(id);
     for (const map of this.perSessionMaps()) for (const id of map.keys()) ids.add(id);
     for (const id of this.cleanups.keys()) ids.add(id);
+    for (const record of [backgroundTaskStore.tasksBySession, backgroundTaskStore.shellsBySession]) for (const id of Object.keys(record)) ids.add(id);
     for (const id of ids) this.destroySession(id);
   }
 

@@ -247,7 +247,8 @@
           {/if}
         {/if}
       {/if}
-      {#each actions as item, i (item.label)}
+      <!-- By place: two groups can share a name, and so their actions. -->
+      {#each actions as item, i (i)}
         {#if item.separator || i === 0}<div class={menuSeparator}></div>{/if}
         <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} onclick={() => run(item.action)}>{item.label}</button>
       {/each}

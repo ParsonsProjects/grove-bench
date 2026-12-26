@@ -95,9 +95,9 @@ describe('The Branch button and tab', () => {
     vi.mocked(window.groveBench.setPrOpen).mockReset();
     vi.mocked(window.groveBench.updatePrBranch).mockReset();
     prStore.clear(ACTIVE);
-    messageStore.activeTabBySession = {};
+    // CI runs the tests in any order, so nothing a turn was about stays.
+    messageStore.destroyAllSessions();
     store.prerequisites = null;
-    messageStore.isRunning = {};
     Element.prototype.animate = realAnimate;
   });
 
@@ -364,6 +364,22 @@ describe('The Branch button and tab', () => {
     expect(within(row('checks')).getByRole('button', { name: 'Rerun failed jobs' })).toBeEnabled();
   });
 
+  it('still says a push is under way when you leave the tab and come back', async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 1, behind: 0 });
+    let done!: () => void;
+    vi.mocked(window.groveBench.push).mockImplementation(() => new Promise<void>((resolve) => { done = resolve; }));
+    await renderWithPrs(pr());
+    await openBranch();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Push 1 commit' }));
+
+    await closeBranch();
+    await openBranch();
+    expect(screen.getByRole('button', { name: 'Pushing…' })).toBeDisabled();
+    done();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Pushing…' })).toBeNull());
+    expect(window.groveBench.push).toHaveBeenCalledOnce();
+  });
+
   it('makes answering requested changes the next step, naming who asked, with the new comments counted over them', async () => {
     await renderWithPrs(pr({ reviewDecision: 'CHANGES_REQUESTED', reviewers: [{ login: 'alice', state: 'changes_requested' }, { login: 'bob', state: 'approved' }] }));
     prStore.alertsBySession = { [ACTIVE]: [{ kind: 'new_comments', count: 2, id: 2, prNumber: 42 }] };
@@ -391,6 +407,28 @@ describe('The Branch button and tab', () => {
       ]);
     });
     afterEach(() => vi.mocked(window.groveBench.getPrReviewComments).mockReset().mockResolvedValue([]));
+
+    it('sends them once when you leave the tab and come back while they are being read', async () => {
+      await renderWithPrs(pr({ reviewDecision: 'CHANGES_REQUESTED', reviewers: [{ login: 'alice', state: 'changes_requested' }] }));
+      await openBranch();
+      await waitFor(() => expect(cards()).toHaveLength(2));
+      const list = await window.groveBench.getPrReviewComments(ACTIVE, 42);
+      let answer!: () => void;
+      vi.mocked(window.groveBench.getPrReviewComments).mockImplementation(() => new Promise((resolve) => { answer = () => resolve(list); }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Send comments to agent' }));
+
+      await closeBranch();
+      await openBranch();
+      expect(screen.getByRole('button', { name: 'Reading…' })).toBeDisabled();
+
+      // Sent while you look at your changes, it doesn't take you off them.
+      await closeBranch();
+      messageStore.setActiveTab(ACTIVE, 'changes');
+      answer();
+      await waitFor(() => expect(window.groveBench.sendMessage).toHaveBeenCalledOnce());
+      await tick();
+      expect(messageStore.getActiveTab(ACTIVE)).toBe('changes');
+    });
 
     it('shows open threads with their replies, and resolved ones when asked', async () => {
       await renderWithPrs(pr());

@@ -108,6 +108,19 @@ describe('ThreadHeader', () => {
     expect(threadActionsStore.for('t1')).toEqual([]);
   });
 
+  it('opens its menu when two actions share a name, as with two groups called New group', async () => {
+    thread('claude-code');
+    const add = { label: 'Add to New group', icon: 'folder' as const, action: vi.fn() };
+    const remove = threadActionsStore.provide({ items: () => [add, { ...add }], finish: vi.fn() });
+    try {
+      render(ThreadHeader, props());
+      await openMenu();
+      expect(await screen.findAllByRole('button', { name: 'Add to New group' })).toHaveLength(2);
+    } finally {
+      remove();
+    }
+  });
+
   it('offers a goal in its menu when there is none on show', async () => {
     const before = settingsStore.current.showConversationGoal;
     const none = { text: null, source: null, hidden: false };

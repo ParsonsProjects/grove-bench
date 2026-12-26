@@ -411,6 +411,17 @@ describe('SessionFinder and the keyboard', () => {
     }
   });
 
+  it('lists the pages of two projects whose folders share a name', async () => {
+    store.repos = ['/work/api', '/client/api'];
+    try {
+      render(SessionFinder, { onclose: vi.fn() });
+      await typeQuery('mem');
+      expect([...document.querySelectorAll('[data-finder-page]')].map((p) => p.textContent?.trim().replace(/\s+/g, ' '))).toEqual(['Memory api', 'Memory api']);
+    } finally {
+      store.repos = [];
+    }
+  });
+
   it('counts the pages when the arrows move on to the threads', async () => {
     store.repos = ['/repo-a'];
     store.sessions = [{ id: 'm', branch: 'mem', repoPath: '/repo-a', status: 'running', displayName: 'Memory leak' }] as any;

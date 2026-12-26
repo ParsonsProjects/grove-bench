@@ -714,6 +714,26 @@ class PrStore {
     for (const id of this.checkouts(threadId)) void this.refresh(id, force);
   }
 
+  /** What the Branch tab started and is waiting for, by checkout: a push, or
+   *  an ask to the agent whose comments or base branch are being read. Here,
+   *  not in the tab, which can close and open again meanwhile. */
+  private underWay = $state<Record<string, true>>({});
+
+  isUnderWay(id: string, what: 'push' | 'ask'): boolean {
+    return !!this.underWay[`${what} ${id}`];
+  }
+
+  /** Run one of those, unless the same one is under way: then undefined. */
+  async runOnce<T>(id: string, what: 'push' | 'ask', run: () => Promise<T>): Promise<T | undefined> {
+    if (this.isUnderWay(id, what)) return undefined;
+    this.underWay[`${what} ${id}`] = true;
+    try {
+      return await run();
+    } finally {
+      delete this.underWay[`${what} ${id}`];
+    }
+  }
+
   /** Push the session branch to origin (sets upstream on first push). A
    *  failure is kept for the status bar (see getPushError) and rethrown. */
   async push(sessionId: string): Promise<void> {

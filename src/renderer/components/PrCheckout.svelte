@@ -86,20 +86,16 @@
   let noGh = $derived(!prInfo && store.prerequisites?.gh?.available === false);
 
   // ── Push ──
-  let pushing = $state(false);
+  let pushing = $derived(prStore.isUnderWay(id, 'push'));
   /** The last failed push from here or the Changes tab. The store drops it
    *  once nothing is left to push or the branch changes. */
   let pushError = $derived(prStore.getPushError(id));
 
   async function doPush() {
-    if (pushing) return;
-    pushing = true;
     try {
-      await prStore.push(id);
+      await prStore.runOnce(id, 'push', () => prStore.push(id));
     } catch {
       // Kept in prStore and shown as "push failed".
-    } finally {
-      pushing = false;
     }
   }
 
@@ -184,40 +180,33 @@
   let notice = $state<string | null>(null);
   const NOT_RUNNING = "The thread's agent isn't running, so it can't be asked";
 
-  /** Sent: back to the thread, to see it work. Queued: the button and the
+  /** Sent: back to the thread, to see it work, unless you have gone to
+   *  another tab since. Queued: the button and the
    *  queue over the message box say so, and you can go on here. */
   function asked(result: 'sent' | 'queued' | false) {
     notice = result === false ? NOT_RUNNING : null;
-    if (result === 'sent') messageStore.showThread(sessionId);
+    if (result === 'sent' && messageStore.getActiveTab(sessionId) === 'pr') messageStore.showThread(sessionId);
   }
 
   /** The comments are being read again to send, or the base branch looked
    *  up, so a double click can't ask twice. */
-  let preparing = $state(false);
+  let preparing = $derived(prStore.isUnderWay(id, 'ask'));
 
   async function sendAllComments() {
     if (preparing) return;
-    preparing = true;
     notice = null;
     try {
-      const result = await prStore.addressReviewsWithAgent(id);
+      const result = await prStore.runOnce(id, 'ask', () => prStore.addressReviewsWithAgent(id));
       if (result === 'empty') notice = 'No comments left to send on the PR';
-      else asked(result === 'busy' ? false : result);
+      else if (result) asked(result === 'busy' ? false : result);
     } catch {
       notice = 'Could not read the comments: check gh auth';
-    } finally {
-      preparing = false;
     }
   }
 
   async function createPrWithAgent() {
-    if (preparing) return;
-    preparing = true;
-    try {
-      asked(await prStore.createPrWithAgent(id));
-    } finally {
-      preparing = false;
-    }
+    const result = await prStore.runOnce(id, 'ask', () => prStore.createPrWithAgent(id));
+    if (result !== undefined) asked(result);
   }
 
   function ask(what: AskAction) {

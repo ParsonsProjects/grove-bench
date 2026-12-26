@@ -115,7 +115,7 @@
   {#if failingRuns.length + otherFailing.length + running.length + passed.length > 0}
     <ul class="flex flex-col gap-1.5">
       {#each failingRuns as run (run.runId)}
-        {#each run.jobs as job (job.id ?? job.name)}
+        {#each run.jobs as job, i (job.id ?? i)}
           <li class={line} data-testid="failed-job">
             <ShipDot state="failed" />
             <span class="min-w-0 truncate" title="{run.workflow ?? 'Actions'} / {job.name}, GitHub Actions run {run.runId}">{run.workflow ?? 'Actions'} / <span class="text-red-400">{job.name}</span></span>

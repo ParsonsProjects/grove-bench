@@ -280,7 +280,8 @@
       {:else}
         {#if pageResults.length > 0}
           <SectionLabel class="px-3 pt-2 pb-1">Go to</SectionLabel>
-          {#each pageResults as page, i (page.label + page.project)}
+          <!-- By place: two projects' folders can share a name. -->
+          {#each pageResults as page, i (i)}
             <button
               tabindex="-1"
               class="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 transition-colors
