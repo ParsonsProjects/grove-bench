@@ -58,4 +58,8 @@ describe('commentMarkdown', () => {
     expect(commentMarkdown('![](https://x.example/a.png)')).toBe('[image](https://x.example/a.png)');
     expect(commentMarkdown('<img width="3" src="https://x.example/b.png" alt="b">')).toBe('<a href="https://x.example/b.png">image</a>');
   });
+
+  it('drops a hidden note that only shows once another is taken out', () => {
+    expect(commentMarkdown('a<!-<!-- x -->- hidden -->b')).toBe('ab');
+  });
 });
