@@ -45,7 +45,7 @@ export interface ShipStage {
  *  project (pr-actions.ts); the PR tab offers each only where GitHub says
  *  this account may (PrActionOptions). */
 export type ShipAction = 'retry-push' | 'push' | 'create-pr' | 'fix-ci' | 'address-reviews' | 'open-pr'
-  | 'merge' | 'mark-ready' | 'auto-merge' | 'disable-auto-merge' | 'update-branch' | 'tidy';
+  | 'catch-up' | 'resolve-conflicts' | 'merge' | 'mark-ready' | 'auto-merge' | 'disable-auto-merge' | 'update-branch' | 'tidy';
 
 /** The one thing to do now, for the PR tab. act: something
  *  for you to do (the PR button's green mark). wait: nothing to do but wait.
@@ -185,12 +185,14 @@ export function prShipTrack(pr: PrInfo): ShipTrack {
 
 function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput, open: boolean, pushed: boolean): ShipNext | null {
   const base = pr?.baseRefName ?? 'the base branch';
-  // No button: which of the two is right depends on how it got here.
+  // Which of the two is right depends on how it got here, so the agent looks
+  // first, and asks before a force push (buildCatchUpPrompt).
   if (pushRefused({ sync, branch })) {
     return {
       step: 'push',
       headline: `GitHub has ${plural(sync.behind, 'commit')} this branch doesn't`,
-      detail: `Git refuses a push until ${sync.behind === 1 ? "it's" : "they're"} pulled in. If you rewrote the branch (a rebase or an amend), force push it instead. Do either in the Terminal tab, or ask the agent.`,
+      detail: `Git refuses a push until ${sync.behind === 1 ? "it's" : "they're"} pulled in. The agent can do that. If the branch was rewritten (a rebase or an amend), it needs a force push instead, and the agent asks you first.`,
+      action: 'catch-up',
       tone: 'act',
     };
   }
@@ -208,7 +210,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
     }
     if (sync.ahead > 0) return { step: 'push', headline: `${plural(sync.ahead, 'commit')} not pushed`, action: 'push', tone: 'act' };
     if (pr?.state === 'MERGED') {
-      return { step: 'merge', headline: `Merged into ${pr.baseRefName ?? 'its base'}`, detail: 'Close the thread when you\'re done with it, and delete the branch if it\'s still on GitHub.', action: 'tidy', tone: 'done' };
+      return { step: 'merge', headline: `Merged into ${pr.baseRefName ?? 'its base'}`, action: 'tidy', tone: 'done' };
     }
     if (pr?.state === 'CLOSED') {
       return { step: 'merge', headline: `#${pr.number} closed without merging`, ...(canCreatePr ? { detail: 'Open a new PR for more work on this branch.', action: 'create-pr' as const } : {}), tone: 'wait' };
@@ -235,7 +237,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
     return { step: 'review', headline: 'Changes requested', ...(from.length ? { detail: `From ${from.join(', ')}.` } : {}), action: 'address-reviews', tone: 'act' };
   }
   if (pr!.mergeState === 'dirty') {
-    return { step: 'merge', headline: `Conflicts with ${base}`, detail: `Merge ${base} into the branch and resolve them, then push.`, action: 'open-pr', tone: 'act' };
+    return { step: 'merge', headline: `Conflicts with ${base}`, detail: `The agent can merge ${base} into the branch, resolve them and push.`, action: 'resolve-conflicts', tone: 'act' };
   }
   if (pr!.isDraft) return { step: 'pr', headline: 'Draft PR', detail: 'Mark it ready when the work is done. GitHub then asks its reviewers, and it can be merged.', action: 'mark-ready', tone: 'wait' };
   if (pr!.mergeState === 'behind') {

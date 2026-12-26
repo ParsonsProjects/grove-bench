@@ -206,7 +206,7 @@
     ];
     // Another project to work in, through a worktree of its own.
     if (linkedStore.canLink(sessionId)) {
-      items.push({ label: 'Work in Another Project…', icon: 'link', action: () => linkedStore.openLinkDialog(sessionId) });
+      items.push({ label: 'Add a Project…', icon: 'link', action: () => linkedStore.openLinkDialog(sessionId) });
     }
     // Close Conversation stops a live session (it was called Stop, then Mark
     // Completed) but keeps it resumable from Ctrl+R; not shown for

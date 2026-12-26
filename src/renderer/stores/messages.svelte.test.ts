@@ -2915,6 +2915,44 @@ describe('outgoing message queue', () => {
     expect(msg.attachments).toEqual([{ name: 'spec.pdf', mediaType: 'application/pdf', size: 4 }]);
   });
 
+  describe('a message the app wrote (submitAbout)', () => {
+    const told: string[][] = [];
+    beforeEach(() => { told.length = 0; messageStore.setAboutListener((about) => told.push([...about])); });
+    afterEach(() => messageStore.setAboutListener(() => {}));
+
+    it('goes at once when the agent is free, and is what it works on until the turn ends', () => {
+      expect(messageStore.submitAbout(SID, 'fix it', ['fix'])).toBe('sent');
+      expect(messageStore.aboutState(SID, 'fix')).toBe('working');
+      expect(told).toEqual([['fix']]);
+      messageStore.ingestEvent(SID, result);
+      expect(messageStore.aboutState(SID, 'fix')).toBeNull();
+      // A turn of your own next isn't about it.
+      messageStore.submitMessage(SID, { displayText: 'hi', outgoing: 'hi' });
+      expect(messageStore.aboutState(SID, 'fix')).toBeNull();
+    });
+
+    it('waits in the queue while it works, and keeps what it is about when merged', () => {
+      messageStore.setIsRunning(SID, true);
+      expect(messageStore.submitAbout(SID, 'one', ['a'])).toBe('queued');
+      messageStore.submitAbout(SID, 'two', ['b']);
+      expect(messageStore.aboutState(SID, 'a')).toBe('queued');
+      expect(told).toEqual([]);
+
+      expect(messageStore.mergeQueue(SID)).toBe(true);
+      messageStore.ingestEvent(SID, result);
+      expect([messageStore.aboutState(SID, 'a'), messageStore.aboutState(SID, 'b')]).toEqual(['working', 'working']);
+      expect(told).toEqual([['a', 'b']]);
+    });
+
+    it('is asked about no more once taken out of the queue', () => {
+      messageStore.setIsRunning(SID, true);
+      messageStore.submitAbout(SID, 'one', ['a']);
+      messageStore.removeQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+      expect(messageStore.aboutState(SID, 'a')).toBeNull();
+      expect(told).toEqual([]);
+    });
+  });
+
   it('queues (and does not send) while a turn is running', () => {
     messageStore.submitMessage(SID, { displayText: 'first', outgoing: 'first' });
     mockGroveBench.sendMessage.mockClear();

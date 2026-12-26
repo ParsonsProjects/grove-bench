@@ -21,6 +21,7 @@ import { prStore } from '../stores/pr.svelte.js';
 import { linkedStore } from '../stores/linked.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 import { changesFocusStore } from '../stores/changesFocus.svelte.js';
+import { checkoutId } from '../../shared/checkout-id.js';
 import type { GitStatusEntry } from '../../shared/types.js';
 
 // Counts syntax-highlight calls; otherwise the real module. The real
@@ -1389,12 +1390,12 @@ describe('ChangesReviewPanel with linked projects', () => {
     await fireEvent.click(within(await view.findByTestId('changes-project-switch')).getByText('billing'));
     await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'main', linkedRepo: LINKED }));
 
-    // The status, with the branch's PR into develop, arrives after the first read.
+    // The branch's PR into develop arrives after the first read.
     mockGroveBench.getLinkedStatus.mockResolvedValue([{
       repoPath: LINKED, path: '/wt/billing', branch: 'fix-login', uncommitted: 0, sync: null, base: 'main', unmerged: 0,
-      pr: { number: 9, url: 'u', state: 'OPEN', headRefName: 'fix-login', baseRefName: 'develop' },
     }]);
     await linkedStore.refresh(SID);
+    prStore.prsBySession = { [checkoutId(SID, LINKED)]: [{ number: 9, url: 'u', state: 'OPEN', headRefName: 'fix-login', baseRefName: 'develop' }] };
     await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'develop', linkedRepo: LINKED }));
     mockGroveBench.getLinkedStatus.mockReset();
     mockGroveBench.getLinkedStatus.mockResolvedValue([]);
@@ -1542,7 +1543,7 @@ describe('ChangesReviewPanel — opened at a file from the thread', () => {
 
     messageStore.setActiveTab(SID, 'checkpoints');
     await tick();
-    expect(SID in changesFocusStore.fromThread).toBe(false);
+    expect(SID in changesFocusStore.from).toBe(false);
   });
 
   it('offers no way back when opened from its tab', async () => {

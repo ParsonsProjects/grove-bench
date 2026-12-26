@@ -634,10 +634,26 @@ interface GhApiComment {
   line?: number | null;
   original_line?: number | null;
   in_reply_to_id?: number;
+  start_line?: number | null;
+  original_start_line?: number | null;
+  diff_hunk?: string;
   html_url?: string;
   created_at?: string;
   /** A review's, in place of created_at. */
   submitted_at?: string;
+}
+
+/** The code a comment is on, from the diff GitHub sends with it, which ends
+ *  at the comment's line: that line and a few before it. */
+const HUNK_LINES = 4;
+const MAX_HUNK_LINES = 12;
+function hunkOf(c: GhApiComment): string | undefined {
+  if (!c.diff_hunk) return undefined;
+  const start = c.start_line ?? c.original_start_line;
+  const end = c.start_line ? c.line : c.original_line;
+  const covers = start && end ? end - start + 1 : 1;
+  const lines = c.diff_hunk.split('\n').filter((l) => !l.startsWith('@@'));
+  return lines.slice(-Math.min(Math.max(covers, HUNK_LINES), MAX_HUNK_LINES)).join('\n') || undefined;
 }
 
 const THREADS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
@@ -708,11 +724,13 @@ export async function prReviewComments(repoPath: string, prNumber: number, selfL
   if (Array.isArray(inline)) {
     for (const c of inline as GhApiComment[]) {
       if (!c.body?.trim()) continue;
+      const hunk = c.in_reply_to_id ? undefined : hunkOf(c);
       result.push({
         id: `comment-${c.id}`,
         ...common(c),
         path: c.path,
         line: c.line ?? c.original_line ?? undefined,
+        ...(hunk ? { hunk } : {}),
         ...(c.in_reply_to_id ? { replyTo: `comment-${c.in_reply_to_id}` } : {}),
         ...(resolved.has(c.in_reply_to_id ?? c.id ?? 0) ? { resolved: true as const } : {}),
         // GitHub drops the line once the code under it has changed.

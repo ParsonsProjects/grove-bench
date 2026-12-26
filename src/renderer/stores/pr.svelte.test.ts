@@ -336,7 +336,7 @@ describe('multiple PRs per session', () => {
     ]);
     expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
     expect(mockGroveBench.getPrReviewComments).toHaveBeenCalledWith(SID, 52);
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, expect.stringContaining('PR #52 for this branch (feat/x-part-2)'));
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, expect.stringContaining('PR #52 for this branch (feat/x-part-2)'), undefined, undefined);
   });
 
   it('makes a PR created from the app the primary, ahead of any pick', async () => {
@@ -889,7 +889,7 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     expect(turns()).toHaveLength(1); // busy: queued
     free();
     await refreshWith(failing('sha-3'));
-    expect(prStore.fixCiWithAgent(SID)).toBe(true); // by hand, before the wait is over
+    expect(prStore.fixCiWithAgent(SID)).toBe('sent'); // by hand, before the wait is over
     free();
     await settle();
     expect(turns()).toHaveLength(2);

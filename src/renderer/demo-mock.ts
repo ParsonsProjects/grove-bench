@@ -36,6 +36,8 @@ const CLAUDE_MODE_OPTIONS = [
 
 const REPO_A = 'C:/dev/grove-bench';
 const REPO_B = 'C:/dev/api-service';
+/** The project thread s-oauth also works in, as prStore names it. */
+const LINKED_OAUTH = `s-oauth::${REPO_A}`;
 
 /** Work the demo threads' agents left for later threads. */
 const demoFollowUps: FollowUp[] = [
@@ -802,16 +804,21 @@ const api: Record<string, unknown> = {
       { number: 42, url: 'https://github.com/example/api-service/pull/42', state: 'OPEN', title: 'Fix OAuth token refresh', reviewDecision: 'REVIEW_REQUIRED', checks: { total: 3, passed: 2, failed: 1, pending: 0 }, failingChecks: ['e2e'], failingRuns: [{ repo: 'example/api-service', runId: '9120', workflow: 'CI', jobs: [{ id: '30111', name: 'e2e', seconds: 252 }] }], passedChecks: [{ name: 'lint', seconds: 22 }, { name: 'unit', seconds: 100 }], reviewers: [{ login: 'maya', state: 'commented' }], requestedReviewers: ['sam'], commentSignature: ['r:1', 'c:2'], mergeState: 'blocked', headSha: 'b2c3d4e', headRefName: 'claude/fix-oauth-refresh', baseRefName: 'main' },
       { number: 38, url: 'https://github.com/example/api-service/pull/38', state: 'MERGED', title: 'OAuth: add refresh token storage', reviewDecision: 'APPROVED', checks: { total: 3, passed: 3, failed: 0, pending: 0 }, failingChecks: [], headSha: 'a1b2c3d', headRefName: 'claude/fix-oauth-refresh', baseRefName: 'main' },
     ]
+    : id === LINKED_OAUTH ? [
+      { number: 17, url: 'https://github.com/example/grove-bench/pull/17', state: 'OPEN', title: 'Show a banner while a dropped session signs in again', reviewDecision: 'APPROVED', checks: { total: 2, passed: 2, failed: 0, pending: 0 }, failingChecks: [], passedChecks: [{ name: 'lint', seconds: 31 }, { name: 'test', seconds: 140 }], reviewers: [{ login: 'sam', state: 'approved' }], commentSignature: ['c:1'], mergeState: 'clean', headSha: 'c3d4e5f', headRefName: 'claude/fix-oauth-refresh', baseRefName: 'main' },
+    ]
     : [],
-  getPrReviewComments: async () => [
+  getPrReviewComments: async (id: string) => id === LINKED_OAUTH ? [
+    { id: 'discussion-1', author: 'sam', authorAssociation: 'MEMBER', createdAt: new Date(now - 20 * min).toISOString(), url: 'https://github.com/example/grove-bench/pull/17', body: 'Works for me. Could the banner go away by itself once the session is back?' },
+  ] : [
     { id: 'review-1', author: 'maya', authorAssociation: 'MEMBER', createdAt: new Date(now - 50 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'Good find. Two things before this goes in, both on the lines below.' },
-    { id: 'comment-2', author: 'maya', authorAssociation: 'MEMBER', path: 'src/auth/refresh.ts', line: 42, createdAt: new Date(now - 48 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'This can still rotate twice if two requests land together. Could the second one wait on the first?\n\n```ts\nif (inFlight) return inFlight;\n```' },
+    { id: 'comment-2', author: 'maya', authorAssociation: 'MEMBER', path: 'src/auth/refresh.ts', line: 42, hunk: '   const current = await store.read(sessionId);\n-  return rotate(current);\n+  if (current.expiresAt > Date.now()) return current;\n+  return rotate(current);', createdAt: new Date(now - 48 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'This can still rotate twice if two requests land together. Could the second one wait on the first?\n\n```ts\nif (inFlight) return inFlight;\n```' },
     { id: 'comment-3', author: 'demo', authorAssociation: 'OWNER', mine: true as const, replyTo: 'comment-2', path: 'src/auth/refresh.ts', line: 42, createdAt: new Date(now - 30 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'Good point, will do.' },
-    { id: 'comment-4', author: 'maya', authorAssociation: 'MEMBER', path: 'src/auth/session.ts', line: 18, resolved: true as const, createdAt: new Date(now - 47 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'Typo: `expriy`.' },
+    { id: 'comment-4', author: 'maya', authorAssociation: 'MEMBER', path: 'src/auth/session.ts', line: 18, hunk: '+  const expriy = token.expiresAt;', resolved: true as const, createdAt: new Date(now - 47 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'Typo: `expriy`.' },
   ],
   getLinkedStatus: async (id: string) => id !== 's-oauth' ? [] : [{
     repoPath: REPO_A, path: 'C:/Users/demo/.grove-bench/wt/a3/s-oauth', branch: 'claude/fix-oauth-refresh', uncommitted: 1,
-    sync: { ahead: 0, behind: 0, upstream: null }, base: 'main', unmerged: 2, pr: null,
+    sync: { ahead: 0, behind: 0, upstream: 'origin/claude/fix-oauth-refresh' }, base: 'main', unmerged: 2,
   }],
   linkProject: async (_sessionId: string, repoPath: string) => ({ link: { repoPath, path: repoPath, branch: 'main' } }),
   unlinkProject: async () => {},

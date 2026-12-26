@@ -724,6 +724,18 @@ describe('prReviewComments()', () => {
     ]);
   });
 
+  it('gives a comment the end of the code it is on, and a reply none', async () => {
+    const hunk = ['@@ -1,20 +1,20 @@ function a()', ...Array.from({ length: 20 }, (_, i) => ` line ${i}`), '+changed'].join('\n');
+    mockRun.mockImplementation(async (_cmd, args) => printed(args[1]?.includes('pulls/42/comments')
+      ? JSON.stringify([{ id: 1, body: 'a', path: 'a.ts', diff_hunk: hunk }, { id: 2, body: 'b', path: 'a.ts', diff_hunk: hunk, in_reply_to_id: 1 }]) : '[]'));
+    const [first, reply] = await prReviewComments('/repo', 42);
+    const lines = first.hunk!.split('\n');
+    expect(lines.at(-1)).toBe('+changed');
+    expect(lines.length).toBeLessThanOrEqual(12);
+    expect(first.hunk).not.toContain('@@');
+    expect(reply.hunk).toBeUndefined();
+  });
+
   it("throws when a list can't be read, rather than pass off the rest as all of it", async () => {
     mockRun.mockResolvedValueOnce(printed('[]')).mockRejectedValue(new Error('gh api failed'));
     await expect(prReviewComments('/repo', 42)).rejects.toThrow('gh api failed');

@@ -7,6 +7,7 @@ import { logger } from './logger.js';
 import { removeDirectory, removeDirectoryWithRetry, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
 import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, ThreadContextUsage, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
+import { parseCheckoutId } from '../shared/checkout-id.js';
 import { adapterRegistry } from './adapters/index.js';
 import type { AutoNameDecision, DisplayNameSource, DisplayNameState } from './session-auto-name.js';
 import type { SavedThreadLimits } from './session-limits.js';
@@ -1722,10 +1723,18 @@ export class WorktreeManager {
     });
   }
 
+  /** Where a checkout id (shared/checkout-id.ts) points: the thread's own
+   *  worktree, or that of one of its linked projects. */
+  private checkout(id: string): { path: string; repoPath: string } | undefined {
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    const info = this.worktrees.get(threadId);
+    return linkedRepo === null ? info : info?.linked?.find((l) => l.repoPath === linkedRepo);
+  }
+
   /** The commit `branch` points at on origin, from the thread's checkout;
    *  null when it isn't there or origin can't be reached. */
   async remoteHead(id: string, branch: string): Promise<string | null> {
-    const info = this.worktrees.get(id);
+    const info = this.checkout(id);
     if (!info) return null;
     try {
       const out = await git(['ls-remote', 'origin', `refs/heads/${branch}`], info.path, { timeout: FETCH_TIMEOUT_MS });
@@ -1748,6 +1757,8 @@ export class WorktreeManager {
    * fast-forwards, and a rebase update, whose commits are all new, moves the
    * branch to GitHub's with `reset --keep`, which keeps uncommitted changes
    * and stops rather than overwrite them.
+   *
+   * `id` names one of the thread's checkouts (shared/checkout-id.ts).
    */
   async catchUpWithRemote(id: string, opts: {
     branch: string;
@@ -1758,7 +1769,7 @@ export class WorktreeManager {
     waitMs?: number;
     pollMs?: number;
   }): Promise<PrUpdateResult> {
-    const info = this.worktrees.get(id);
+    const info = this.checkout(id);
     if (!info) return { pulled: false, skipped: 'other-branch' };
     const deadline = Date.now() + (opts.waitMs ?? 15_000);
     let to: string | null;
@@ -1772,8 +1783,12 @@ export class WorktreeManager {
 
     return this.withRepoLock(info.repoPath, async (): Promise<PrUpdateResult> => {
       const cwd = info.path;
-      if (this.worktrees.get(id) !== info) return { pulled: false, skipped: 'other-branch' };
-      if ((await this.checkoutSharers(id)).some((s) => opts.isBusy(s))) return { pulled: false, skipped: 'busy' };
+      // The thread or the link may have gone while GitHub was working.
+      if (this.checkout(id)?.path !== cwd) return { pulled: false, skipped: 'other-branch' };
+      // A linked project's worktree is the thread's alone.
+      const { threadId, linkedRepo } = parseCheckoutId(id);
+      const sharers = linkedRepo === null ? await this.checkoutSharers(id) : [threadId];
+      if (sharers.some((s) => opts.isBusy(s))) return { pulled: false, skipped: 'busy' };
       if ((await currentBranch(cwd)) !== opts.branch) return { pulled: false, skipped: 'other-branch' };
       try {
         const head = (await git(['rev-parse', 'HEAD'], cwd)).trim().toLowerCase();

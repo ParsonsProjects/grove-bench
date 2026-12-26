@@ -2,7 +2,7 @@
   /**
    * The thread's other PRs, in the PR tab: a replaced PR on the same branch,
    * a stacked PR into another base, or one the agent opened from a second
-   * branch. Only one PR is followed at a time; "watch" swaps it.
+   * branch. Only one PR is followed at a time; Follow swaps it.
    */
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import { prStore } from '../stores/pr.svelte.js';
@@ -12,7 +12,7 @@
   import ShipDot from './ShipDot.svelte';
   import PrSection from './PrSection.svelte';
 
-  let { sessionId, prs }: { sessionId: string; prs: PrInfo[] } = $props();
+  let { id, prs }: { id: string; prs: PrInfo[] } = $props();
 </script>
 
 <PrSection label="Other PRs in this thread" testid="other-prs">
@@ -28,10 +28,11 @@
       <Button
         variant="link"
         size="inline"
-        onclick={() => prStore.setPrimary(sessionId, other.number)}
+        onclick={() => prStore.setPrimary(id, other.number)}
+        aria-label="Follow #{other.number}"
         title="Follow this PR instead: this tab, alerts and automatic turns switch to it"
       >
-        watch
+        Follow
       </Button>
       <Button variant="external" size="icon-2xs" onclick={() => window.groveBench.openExternal(other.url)} title="Open #{other.number} on GitHub" aria-label="Open #{other.number} on GitHub">
         <ExternalLink />

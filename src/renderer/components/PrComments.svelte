@@ -1,8 +1,10 @@
 <script lang="ts">
   /**
    * The PR tab's comments, to read here and hand to the agent: one thread at
-   * a time, or all that are open. Those on a line of code name it, with their
-   * replies; resolved ones wait behind a button. Read as the tab opens and
+   * a time, or all that are left. Those on a line of code show it, with their
+   * replies. Resolved ones wait behind a button, and so do those you dismiss:
+   * GitHub can only resolve a comment on code, so without that a remark on
+   * the PR as a whole would stay for good. Read as the tab opens and
    * when the PR gets new ones (prStore.loadComments).
    *
    * Anyone may comment on a public PR: their Markdown is shown with nothing
@@ -16,57 +18,83 @@
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-  import { commentMarkdown, commentThreads, moreOnGitHub, threadSent, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
+  import { commentMarkdown, commentThreads, moreOnGitHub, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
   import { isTrustedAssociation } from '../lib/pr-watch.js';
   import { timeAgo } from '../lib/time-ago.js';
   import type { PrInfo } from '../../shared/types.js';
+  import { parseCheckoutId } from '../../shared/checkout-id.js';
+  import AgentAsk from './AgentAsk.svelte';
   import MarkdownBlock from './MarkdownBlock.svelte';
   import PrSection from './PrSection.svelte';
 
-  let { sessionId, prInfo, canAgent, offerAll, sending, onsend, onsendall }: {
-    sessionId: string;
+  let { id, prInfo, offerAll, sending, onsend, onsendall }: {
+    /** The checkout (shared/checkout-id.ts). */
+    id: string;
     prInfo: PrInfo;
-    /** The agent can take a turn now. */
-    canAgent: boolean;
     /** Answering them isn't the next step, so sending all is offered here. */
     offerAll: boolean;
+    /** They are being read again, to send. */
     sending: boolean;
     onsend: (thread: PrCommentThread) => void;
     onsendall: () => void;
   } = $props();
 
   let prOpen = $derived(prInfo.state === 'OPEN');
-  let auto = $derived(prStore.getAuto(sessionId));
-  let fresh = $derived(prStore.getAlerts(sessionId).find((a) => a.kind === 'new_comments'));
+  let auto = $derived(prStore.getAuto(id));
+  let fresh = $derived(prStore.getAlerts(id).find((a) => a.kind === 'new_comments'));
 
   $effect(() => {
     void prInfo;
-    untrack(() => void prStore.loadComments(sessionId));
+    untrack(() => void prStore.loadComments(id));
   });
 
-  let read = $derived(prStore.getComments(sessionId));
+  let read = $derived(prStore.getComments(id));
   let list = $derived(read?.list ?? []);
   let threads = $derived(commentThreads(list));
-  let open = $derived(threads.filter((t) => !t.resolved));
-  let resolved = $derived(threads.filter((t) => t.resolved));
-  let sent = $derived(new Set(prStore.getSentComments(sessionId)));
-  let toSend = $derived(threadsToSend(list, sent));
-  let showResolved = $state(false);
+  let dismissed = $derived(new Set(prStore.getDismissedComments(id)));
+  let isDismissed = $derived((t: PrCommentThread) => !t.resolved && threadMarked(t, dismissed));
+  let open = $derived(threads.filter((t) => !t.resolved && !isDismissed(t)));
+  let settled = $derived(threads.filter((t) => t.resolved || isDismissed(t)));
+  let dismissedCount = $derived(settled.filter(isDismissed).length);
+  let settledText = $derived([
+    settled.length > dismissedCount && `${settled.length - dismissedCount} resolved`,
+    dismissedCount > 0 && `${dismissedCount} dismissed`,
+  ].filter(Boolean).join(', '));
+  let sent = $derived(new Set(prStore.getSentComments(id)));
+  /** Sent, or queued to be. */
+  let handled = $derived(prStore.handledComments(id, list));
+  let toSend = $derived(threadsToSend(list, handled, dismissed));
+  let showSettled = $state(false);
+
+  /** How far a thread has got with the agent: any of it waiting says so. */
+  function askedOf(thread: PrCommentThread): 'queued' | 'working' | null {
+    const states = thread.comments.map((c) => prStore.askState(id, `comment:${c.id}`));
+    return states.includes('queued') ? 'queued' : states.includes('working') ? 'working' : null;
+  }
 
   let standing = $derived(
     read?.list == null ? (read?.failed ? "couldn't be read" : 'reading…')
-      : open.length > 0 ? `${open.length} open`
-      : resolved.length > 0 ? 'all resolved'
+      : open.length > 0 ? `${open.length} unresolved`
+      : settled.length > 0 ? 'none left'
       : 'none yet',
   );
+
+  function showInChanges(path: string) {
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    changesFocusStore.open(threadId, { path, ...(linkedRepo ? { linkedRepo } : {}) });
+  }
+
+  /** The replies of others go with it, so a new one brings it back. */
+  function dismiss(thread: PrCommentThread, on: boolean) {
+    prStore.setDismissed(id, thread.comments.map((c) => c.id), on);
+  }
 
   /** A long comment shows its start until asked for the rest. */
   const isLong = (body: string) => body.length > 700 || body.split('\n').length > 14;
   let unfolded = $state<Record<string, boolean>>({});
 
-  const AGENT_BUSY = 'The agent must be idle and running';
   let sendAllLabel = $derived(
-    open.every((t) => threadSent(t, sent)) ? 'Send all again'
+    open.every((t) => threadMarked(t, handled)) ? 'Send all again'
       : toSend.length < open.length ? `Send the other ${toSend.length}`
       : 'Send all to agent',
   );
@@ -77,7 +105,10 @@
 {/snippet}
 
 {#snippet card(thread: PrCommentThread)}
-  {@const wasSent = threadSent(thread, sent)}
+  {@const wasSent = threadMarked(thread, sent)}
+  {@const asked = askedOf(thread)}
+  {@const first = thread.comments[0]}
+  {@const which = `${first.author}'s comment${thread.path ? ` on ${thread.path}` : ''}`}
   <li class="flex flex-col gap-2 border border-border bg-card/40 px-3 py-2" data-testid="pr-comment">
     {#if thread.path}
       <div class="flex min-w-0 items-center gap-2 text-caption">
@@ -85,11 +116,15 @@
           variant="link"
           size="inline"
           class="min-w-0 justify-start truncate"
-          onclick={() => changesFocusStore.open(sessionId, { path: thread.path! })}
+          onclick={() => showInChanges(thread.path!)}
           title="Show {thread.path} in Changes"
         >{thread.path}{thread.line ? `:${thread.line}` : ''}</Button>
         {#if thread.outdated}<Badge tone="muted" class="shrink-0" title="The line it was on has changed since">outdated</Badge>{/if}
       </div>
+      {#if first.hunk}
+        <!-- As GitHub shows it: the line it is on is the last one. -->
+        <pre class="overflow-x-auto border border-border bg-background py-1 font-mono text-caption leading-relaxed" data-testid="comment-code" aria-label="The code it is on">{#each first.hunk.split('\n') as text, n (n)}<span class="block w-max min-w-full px-2 {text.startsWith('+') ? 'bg-green-500/10 text-foreground' : text.startsWith('-') ? 'bg-red-500/10 text-foreground' : 'text-muted-foreground'}">{text || ' '}</span>{/each}</pre>
+      {/if}
     {/if}
     {#each thread.comments as c, i (c.id)}
       {@const long = isLong(c.body)}
@@ -116,10 +151,13 @@
     {/each}
     {#if prOpen && !thread.resolved}
       <div class="flex items-center gap-2">
-        <Button size="2xs" variant="subtle" onclick={() => onsend(thread)} disabled={!canAgent || sending} title={canAgent ? 'Send a turn asking the agent to address this' : AGENT_BUSY}>
-          {wasSent ? 'Send again' : 'Send to agent'}
-        </Button>
-        {#if wasSent}<span class="text-caption text-muted-foreground">sent to the agent</span>{/if}
+        <AgentAsk {id} size="2xs" variant="subtle" label={wasSent ? 'Send again' : 'Send to agent'} title="Ask the agent to answer this" name={which} {asked} disabled={sending} onclick={() => onsend(thread)} />
+        {#if isDismissed(thread)}
+          <Button size="2xs" variant="quiet" onclick={() => dismiss(thread, false)} aria-label="Bring back: {which}">Bring back</Button>
+        {:else}
+          <Button size="2xs" variant="quiet" onclick={() => dismiss(thread, true)} aria-label="Dismiss: {which}" title="Put it away here. Nothing changes on GitHub, and it comes back if anyone else replies">Dismiss</Button>
+        {/if}
+        {#if wasSent && !asked}<span class="text-caption text-muted-foreground">sent to the agent</span>{/if}
       </div>
     {/if}
   </li>
@@ -129,7 +167,7 @@
   {#if read?.failed}
     <p class="text-amber-500" role="status">
       Couldn't read the comments{read.list ? ', so these may be old' : ''}.
-      <Button variant="link" size="inline" onclick={() => void prStore.loadComments(sessionId, true)}>Try again</Button>
+      <Button variant="link" size="inline" onclick={() => void prStore.loadComments(id, true)}>Try again</Button>
     </p>
   {/if}
   {#if open.length > 0}
@@ -138,25 +176,23 @@
   {#if moreOnGitHub(list)}
     <p class="text-muted-foreground">There are more than fit here. The rest are on GitHub.</p>
   {/if}
+  {#if settled.length > 0}
+    <Button variant="link" size="inline" class="self-start" aria-expanded={showSettled} onclick={() => { showSettled = !showSettled; }}>
+      {showSettled ? 'Hide' : 'Show'} {settledText}
+    </Button>
+    {#if showSettled}
+      <ul class="flex flex-col gap-2 opacity-70">{#each settled as thread (thread.id)}{@render card(thread)}{/each}</ul>
+    {/if}
+  {/if}
   {#if prOpen}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground">
       {#if offerAll && open.length > 1}
-        <Button size="xs" variant="subtle" onclick={onsendall} disabled={!canAgent || sending} title={canAgent ? 'Send a turn asking the agent to address the open comments' : AGENT_BUSY}>
-          {sending ? 'Fetching…' : sendAllLabel}
-        </Button>
+        <AgentAsk {id} variant="subtle" label={sending ? 'Reading…' : sendAllLabel} title="Ask the agent to answer the comments that are left" asked={prStore.commentsAskState(id)} disabled={sending} onclick={onsendall} />
       {/if}
       <label class="flex cursor-pointer items-center gap-1.5 hover:text-foreground" title="When repository collaborators leave new review feedback, send a turn to address it. A busy thread gets it once it is free">
-        <Checkbox class="size-3.5" checked={auto.addressReviews} onCheckedChange={(v) => prStore.setAuto(sessionId, { addressReviews: v === true })} />
-        Address new comments automatically
+        <Checkbox class="size-3.5" checked={auto.addressReviews} onCheckedChange={(v) => prStore.setAuto(id, { addressReviews: v === true })} />
+        Send new comments automatically
       </label>
     </div>
-  {/if}
-  {#if resolved.length > 0}
-    <Button variant="link" size="inline" class="self-start" aria-expanded={showResolved} onclick={() => { showResolved = !showResolved; }}>
-      {showResolved ? 'Hide' : 'Show'} {resolved.length} resolved
-    </Button>
-    {#if showResolved}
-      <ul class="flex flex-col gap-2 opacity-70">{#each resolved as thread (thread.id)}{@render card(thread)}{/each}</ul>
-    {/if}
   {/if}
 </PrSection>

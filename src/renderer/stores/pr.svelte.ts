@@ -4,11 +4,14 @@ import { errorMessage } from '../../shared/error-message.js';
 import { messageStore } from './messages.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
-import { buildFixCiPrompt, buildAddressReviewsPrompt } from '../lib/pr-prompt.js';
+import { linkedStore } from './linked.svelte.js';
+import { buildAddressReviewsPrompt, buildCatchUpPrompt, buildConflictsPrompt, buildCreatePrPrompt, buildFixCiPrompt, inLinkedProject } from '../lib/pr-prompt.js';
+import { resolveBaseBranch } from '../lib/base-branch.js';
+import { checkoutId, parseCheckoutId, threadOf } from '../../shared/checkout-id.js';
 import { notifyOs } from '../lib/os-notify.js';
 import { detectPrEvents, newPrWatchState, isTrustedAssociation } from '../lib/pr-watch.js';
 import type { PrWatchState, PrWatchEvent } from '../lib/pr-watch.js';
-import { threadsToSend } from '../lib/pr-comments.js';
+import { commentThreads, threadMarked, threadsToSend } from '../lib/pr-comments.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
@@ -115,6 +118,41 @@ function persistAuto(sessionId: string, auto: PrAutoConfig): void {
   } catch { /* best-effort */ }
 }
 
+/** What has been done with a PR's comments here: sent to the agent, or
+ *  dismissed. Kept per checkout in localStorage, so a restart keeps them. */
+interface CommentMarks {
+  sent: readonly string[];
+  dismissed: readonly string[];
+}
+const NO_MARKS: CommentMarks = { sent: [], dismissed: [] };
+const MARKS_STORAGE_PREFIX = 'grove-bench:pr-comments:';
+/** The newest of each kept. */
+const MAX_MARKS = 1000;
+
+function loadMarks(id: string): CommentMarks {
+  try {
+    const saved = JSON.parse(localStorage.getItem(MARKS_STORAGE_PREFIX + id) ?? 'null') as Partial<Record<keyof CommentMarks, unknown>> | null;
+    const ids = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+    return saved ? { sent: ids(saved.sent), dismissed: ids(saved.dismissed) } : NO_MARKS;
+  } catch {
+    return NO_MARKS;
+  }
+}
+
+function persistMarks(id: string, marks: CommentMarks): void {
+  try {
+    if (marks.sent.length + marks.dismissed.length === 0) localStorage.removeItem(MARKS_STORAGE_PREFIX + id);
+    else localStorage.setItem(MARKS_STORAGE_PREFIX + id, JSON.stringify(marks));
+  } catch { /* best-effort */ }
+}
+
+/** The turns the PR tab asks the agent for. A PR's name its number, as a
+ *  checkout can have several. */
+export type AgentAsk = 'create-pr' | 'catch-up' | `fix-ci:${number}` | `conflicts:${number}` | `comment:${string}`;
+
+/** An ask as the queue carries it (QueuedMessage.about). */
+const aboutTag = (id: string, ask: AgentAsk) => `${id}\n${ask}`;
+
 /** A failed push, and the branch it was pushing. The error only applies
  *  while the conversation is still on that branch. */
 interface PushError {
@@ -168,10 +206,16 @@ export interface BranchShip {
   alert: boolean;
 }
 
-/** PR + branch-sync state per session. Polls all sessions once App starts the
+/** PR + branch-sync state per checkout: a thread's own project under the
+ *  thread's id, and each project linked to it under a checkout id
+ *  (shared/checkout-id.ts). What belongs to the thread (its agent, queue and
+ *  notifications) goes by threadOf(id).
+ *
+ *  Polls all sessions once App starts the
  *  global sweep; detects new CI failures / review feedback and either surfaces
  *  an alert or (when auto mode is on) sends a fix turn to the session's agent,
- *  then or, if the agent is busy, once it is free (PendingAuto).
+ *  then or, if the agent is busy, once it is free (PendingAuto). A turn you
+ *  ask for in the PR tab goes through the thread's queue like a message.
  *
  *  A session can have several PRs: one replaced by another on the same
  *  branch, stacked PRs from one branch into different bases, or a PR the
@@ -257,8 +301,10 @@ class PrStore {
   /** The PR tab's review comments per session, as last read: for which PR,
    *  and at what point (commentsKey). */
   private commentsBySession = $state<Record<string, PrCommentsState>>({});
-  /** Comments the agent has been sent, by id. Kept while the app runs. */
-  private sentComments = $state<Record<string, readonly string[]>>({});
+  /** Comments sent or dismissed, once changed or read (marksOf). */
+  private marksBySession = $state<Record<string, CommentMarks>>({});
+  /** Those read from storage but not changed since: like loadedAuto. */
+  private loadedMarks = new Map<string, CommentMarks>();
   private rerunTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** Auto toggles read from storage but not changed since. Kept outside the
@@ -293,6 +339,58 @@ class PrStore {
   private nextAlertId = 1;
   private boardShowing = false;
 
+  constructor() {
+    messageStore.setAboutListener((about) => {
+      for (const tag of about) {
+        const [id, ask] = tag.split('\n') as [string, AgentAsk];
+        this.onAsked(id, ask);
+      }
+    });
+  }
+
+  /** The thread's checkouts: its own project's, then its linked ones'. */
+  checkouts(threadId: string): string[] {
+    const linked = sessionStore.sessions.find((s) => s.id === threadId)?.linkedRepos ?? [];
+    return [threadId, ...linked.map((repo) => checkoutId(threadId, repo))];
+  }
+
+  /** The branch checked out there; '' while that isn't known. */
+  branchOf(id: string): string {
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    if (linkedRepo === null) return sessionStore.sessions.find((s) => s.id === threadId)?.branch ?? '';
+    return this.linkedStatus(id)?.branch ?? '';
+  }
+
+  /** The project's folder. */
+  repoOf(id: string): string {
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    return linkedRepo ?? sessionStore.sessions.find((s) => s.id === threadId)?.repoPath ?? '';
+  }
+
+  /** Files changed there and not committed. */
+  uncommittedIn(id: string): number {
+    return parseCheckoutId(id).linkedRepo === null
+      ? gitStatusStore.getStatus(id).entries.length
+      : this.linkedStatus(id)?.uncommitted ?? 0;
+  }
+
+  private linkedStatus(id: string) {
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    return linkedStore.get(threadId).find((l) => l.repoPath === linkedRepo);
+  }
+
+  /** The files there changed on disk, so what shows them reads them again. */
+  private filesChanged(id: string): void {
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    if (linkedRepo === null) gitStatusStore.scheduleRefresh(threadId, 0);
+    else void linkedStore.refresh(threadId);
+  }
+
+  /** The PR Changes compares the thread's own branch with has another base. */
+  private prBaseChanged(id: string): void {
+    if (parseCheckoutId(id).linkedRepo === null) gitStatusStore.prBaseChanged(id);
+  }
+
   /** Every PR tied to the session, primary first. */
   getPrs(sessionId: string): PrInfo[] {
     return this.prsBySession[sessionId] ?? [];
@@ -313,7 +411,7 @@ class PrStore {
    *  Changes tab's Branch view shows, and so the one it can review. A PR from
    *  another branch the thread used isn't. The primary wins when it fits. */
   reviewablePr(sessionId: string): PrInfo | null {
-    const branch = sessionStore.sessions.find((s) => s.id === sessionId)?.branch;
+    const branch = this.branchOf(sessionId);
     // PR data from before headRefName was read can't be checked: allow it.
     const fits = (pr: PrInfo) => pr.state === 'OPEN' && (!pr.headRefName || pr.headRefName === branch);
     const primary = this.getPr(sessionId);
@@ -338,7 +436,7 @@ class PrStore {
    *  branch, and none of its PRs is open (none yet, or the last one was
    *  merged or closed, so more work on the branch needs a new one). */
   canCreatePr(sessionId: string): boolean {
-    const branch = sessionStore.sessions.find((s) => s.id === sessionId)?.branch;
+    const branch = this.branchOf(sessionId);
     const noOpenPr = !this.getPrs(sessionId).some((p) => p.state === 'OPEN' || !p.state);
     return noOpenPr && !!branch && sessionStore.prerequisites?.gh?.available === true;
   }
@@ -352,7 +450,7 @@ class PrStore {
       pr,
       pushFailed: !!this.getPushError(sessionId),
       canCreatePr: this.canCreatePr(sessionId),
-      branch: sessionStore.sessions.find((s) => s.id === sessionId)?.branch,
+      branch: this.branchOf(sessionId),
     });
     // Before the sync status comes in, getSync's empty default would read
     // as "not pushed yet". A PR's own push step doesn't lean on it.
@@ -428,7 +526,7 @@ class PrStore {
   getPushError(sessionId: string): string {
     const err = this.pushErrorBySession[sessionId];
     if (!err) return '';
-    const branch = sessionStore.sessions.find((s) => s.id === sessionId)?.branch ?? '';
+    const branch = this.branchOf(sessionId);
     return err.branch === branch ? err.message : '';
   }
 
@@ -461,7 +559,7 @@ class PrStore {
 
     // The poll also catches a branch switch made outside the app while no
     // agent turn was running (e.g. in a terminal).
-    void sessionStore.syncBranch(sessionId);
+    if (sessionId === threadOf(sessionId)) void sessionStore.syncBranch(sessionId);
 
     // The two fetches are independent: a gh failure (offline, auth, timeout)
     // must not discard a fresh local sync count, and vice versa. Whatever
@@ -485,7 +583,7 @@ class PrStore {
       const baseBefore = this.reviewablePr(sessionId)?.baseRefName;
       this.prsBySession = { ...this.prsBySession, [sessionId]: pr.value };
       this.pruneReruns(sessionId);
-      if (this.reviewablePr(sessionId)?.baseRefName !== baseBefore) gitStatusStore.prBaseChanged(sessionId);
+      if (this.reviewablePr(sessionId)?.baseRefName !== baseBefore) this.prBaseChanged(sessionId);
     }
     const failed = pr.status === 'rejected';
     if (failed !== (this.fetchFailedBySession[sessionId] ?? false)) {
@@ -506,20 +604,23 @@ class PrStore {
     this.viewingId = sessionId;
     if (!sessionId) return;
     this.lastViewed.set(sessionId, now);
-    if (now - (this.lastFetch.get(sessionId) ?? 0) >= POLL_MS) void this.refresh(sessionId, true);
+    for (const id of this.checkouts(sessionId)) {
+      if (now - (this.lastFetch.get(id) ?? 0) >= POLL_MS) void this.refresh(id, true);
+    }
   }
 
   /** Refreshed on every sweep: the conversation on screen, one viewed
    *  recently, or one with PR automation on (it acts on CI and reviews as
    *  they land). The rest wait for IDLE_POLL_MS between refreshes. */
   private pollsEverySweep(sessionId: string, now: number): boolean {
-    if (sessionId === this.viewingId) return true;
+    const threadId = threadOf(sessionId);
+    if (threadId === this.viewingId) return true;
     // The board shows every thread's PR, and its Review and Done columns
     // follow them; threads without one have nothing to move them.
     if (this.boardShowing && this.getPrs(sessionId).length > 0) return true;
     const auto = this.getAuto(sessionId);
     if (auto.fixCi || auto.addressReviews) return true;
-    const viewed = this.lastViewed.get(sessionId);
+    const viewed = this.lastViewed.get(threadId);
     return viewed !== undefined && now - viewed < RECENT_VIEW_MS;
   }
 
@@ -589,7 +690,7 @@ class PrStore {
       if (!checksPaused()) {
         let refreshed = false;
         let slow = false;
-        for (const id of this.getPolledSessionIds()) {
+        for (const id of this.getPolledSessionIds().flatMap((threadId) => this.checkouts(threadId))) {
           const now = Date.now();
           if (!this.pollsEverySweep(id, now) && now - (this.lastFetch.get(id) ?? 0) < IDLE_POLL_MS) continue;
           await withTimeout(this.refresh(id, true), SWEEP_REFRESH_TIMEOUT_MS);
@@ -607,18 +708,16 @@ class PrStore {
     }
   }
 
-  /** Fetch when a status bar mounts — throttled, so rapid tab switching
-   *  doesn't spawn a gh process per switch. Returns an unwatch fn (no-op —
-   *  ongoing polling is global). */
-  watch(sessionId: string): () => void {
-    void this.refresh(sessionId);
-    return () => {};
+  /** Refresh every checkout of a thread. Throttled unless forced, so rapid
+   *  tab switching doesn't spawn a gh process per switch. */
+  refreshThread(threadId: string, force = false): void {
+    for (const id of this.checkouts(threadId)) void this.refresh(id, force);
   }
 
   /** Push the session branch to origin (sets upstream on first push). A
    *  failure is kept for the status bar (see getPushError) and rethrown. */
   async push(sessionId: string): Promise<void> {
-    const branch = sessionStore.sessions.find((s) => s.id === sessionId)?.branch ?? '';
+    const branch = this.branchOf(sessionId);
     this.dismissPushError(sessionId);
     try {
       await window.groveBench.push(sessionId);
@@ -760,7 +859,7 @@ class PrStore {
     if (!pr.headRefName) throw new Error('The PR\'s branch isn\'t known');
     const busy = sessionStore.sessions.filter((s) => threadWorking(s.id)).map((s) => s.id);
     const result = await window.groveBench.updatePrBranch(sessionId, prRef(pr), rebase, pr.headRefName, busy);
-    if (result.pulled) gitStatusStore.scheduleRefresh(sessionId, 0);
+    if (result.pulled) this.filesChanged(sessionId);
     await this.refresh(sessionId, true);
     return result;
   }
@@ -769,10 +868,6 @@ class PrStore {
     const pr = this.getPr(sessionId);
     if (!pr) throw new Error('This thread has no PR');
     return pr;
-  }
-
-  private repoOf(sessionId: string): string {
-    return sessionStore.sessions.find((s) => s.id === sessionId)?.repoPath ?? '';
   }
 
   /** Push the branch and open a PR via the gh CLI (manual dialog path). */
@@ -784,7 +879,7 @@ class PrStore {
     this.prsBySession = { ...this.prsBySession, [sessionId]: [pr, ...rest] };
     const { [sessionId]: _chosen, ...restPrimary } = this.primaryBySession;
     this.primaryBySession = restPrimary;
-    gitStatusStore.prBaseChanged(sessionId);
+    this.prBaseChanged(sessionId);
     void this.refresh(sessionId, true);
     return pr;
   }
@@ -817,7 +912,7 @@ class PrStore {
     // Ends in words, so a job named like a file ("lint.ts") isn't
     // highlighted as that kind of code.
     const title = `${run.workflow ? `${run.workflow} / ` : ''}${job.name}: end of log`;
-    markdownPreviewStore.showCode(log.text || '(The log is empty)', title, sessionId, log.errorLine ? { start: log.errorLine, end: log.errorLine } : undefined);
+    markdownPreviewStore.showCode(log.text || '(The log is empty)', title, threadOf(sessionId), log.errorLine ? { start: log.errorLine, end: log.errorLine } : undefined);
   }
 
   /** Where a rerun of the run's failed jobs stands, as far as this app knows. */
@@ -881,16 +976,62 @@ class PrStore {
 
   // ── Agent actions ──
 
-  /** Send a turn asking the agent to fix the PR's failing checks.
-   *  Returns false when the session can't take a turn right now. */
-  fixCiWithAgent(sessionId: string): boolean {
+  // Each is a message in the thread: sent now, or queued while the agent
+  // works. False when it isn't running, so can't be asked anything.
+
+  /** Whether the agent can be asked: now, or once its turn ends. */
+  canAsk(id: string): boolean {
+    const status = sessionStore.sessions.find((s) => s.id === threadOf(id))?.status;
+    return status === 'running' || status === 'sleeping' || status === 'starting';
+  }
+
+  /** How far an ask has got: queued, being worked on, or neither. */
+  askState(id: string, ask: AgentAsk): 'queued' | 'working' | null {
+    return messageStore.aboutState(threadOf(id), aboutTag(id, ask));
+  }
+
+  private ask(id: string, prompt: string, asks: AgentAsk[]): 'sent' | 'queued' | false {
+    if (!this.canAsk(id)) return false;
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    const text = linkedRepo === null ? prompt : inLinkedProject(prompt, sessionStore.repoDisplayName(linkedRepo), this.linkedStatus(id)?.path);
+    return messageStore.submitAbout(threadId, text, asks.map((a) => aboutTag(id, a)));
+  }
+
+  /** The agent has an ask (messageStore.setAboutListener). */
+  private onAsked(id: string, ask: AgentAsk): void {
+    if (ask.startsWith('comment:')) {
+      const marks = this.marksOf(id);
+      this.setMarks(id, { ...marks, sent: [...marks.sent, ask.slice('comment:'.length)] });
+    } else if (ask === `fix-ci:${this.getPr(id)?.number}`) {
+      this.clearAlerts(id, 'ci_failed');
+      // Asked for now, by hand or by auto mode: a waiting one would repeat it.
+      this.dropPending(id, 'fix');
+    }
+  }
+
+  /** Ask the agent to fix the PR's failing checks. */
+  fixCiWithAgent(sessionId: string): 'sent' | 'queued' | false {
     const pr = this.getPr(sessionId);
-    if (!pr || !this.sessionIdle(sessionId)) return false;
-    this.sendTurn(sessionId, buildFixCiPrompt(pr, this.branchOfPr(sessionId, pr)));
-    this.clearAlerts(sessionId, 'ci_failed');
-    // Asked for now, by hand or by auto mode: a queued one would repeat it.
-    this.dropPending(sessionId, 'fix');
-    return true;
+    return !!pr && this.ask(sessionId, buildFixCiPrompt(pr, this.branchOfPr(sessionId, pr)), [`fix-ci:${pr.number}`]);
+  }
+
+  /** Ask the agent to merge the PR's base branch in and sort out the
+   *  conflicts. */
+  resolveConflictsWithAgent(id: string): 'sent' | 'queued' | false {
+    const pr = this.getPr(id);
+    return !!pr && this.ask(id, buildConflictsPrompt(pr, this.branchOfPr(id, pr)), [`conflicts:${pr.number}`]);
+  }
+
+  /** Ask the agent to bring in what origin's copy of the branch has and this
+   *  one lacks, so it can be pushed. */
+  catchUpWithAgent(id: string): 'sent' | 'queued' | false {
+    return this.ask(id, buildCatchUpPrompt(this.branchOf(id), this.getSync(id)), ['catch-up']);
+  }
+
+  /** Ask the agent to commit, push and open a PR. */
+  async createPrWithAgent(id: string): Promise<'sent' | 'queued' | false> {
+    const base = await resolveBaseBranch(this.repoOf(id));
+    return this.ask(id, buildCreatePrPrompt(this.branchOf(id), base), ['create-pr']);
   }
 
   /** The primary PR's review comments, as last read. */
@@ -923,27 +1064,57 @@ class PrStore {
     }
   }
 
-  getSentComments(sessionId: string): readonly string[] {
-    return this.sentComments[sessionId] ?? [];
+  private marksOf(id: string): CommentMarks {
+    const live = this.marksBySession[id];
+    if (live) return live;
+    let saved = this.loadedMarks.get(id);
+    if (!saved) {
+      saved = loadMarks(id);
+      this.loadedMarks.set(id, saved);
+    }
+    return saved;
   }
 
-  /** Send a turn asking the agent to address these comments. Returns false
-   *  when the session can't take a turn right now. */
-  sendComments(sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId)): boolean {
-    if (!pr || comments.length === 0 || !this.sessionIdle(sessionId)) return false;
-    this.sendTurn(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments));
-    this.sentComments = { ...this.sentComments, [sessionId]: [...new Set([...this.getSentComments(sessionId), ...comments.map((c) => c.id)])] };
-    return true;
+  private setMarks(id: string, marks: CommentMarks): void {
+    const newest = (ids: readonly string[]) => [...new Set(ids)].slice(-MAX_MARKS);
+    const next = { sent: newest(marks.sent), dismissed: newest(marks.dismissed) };
+    this.marksBySession = { ...this.marksBySession, [id]: next };
+    persistMarks(id, next);
+  }
+
+  /** Comments the agent has been sent, by id. */
+  getSentComments(sessionId: string): readonly string[] {
+    return this.marksOf(sessionId).sent;
+  }
+
+  /** Comments you dismissed, by id: GitHub can only resolve those on a line
+   *  of code. Only Grove knows. */
+  getDismissedComments(id: string): readonly string[] {
+    return this.marksOf(id).dismissed;
+  }
+
+  setDismissed(id: string, commentIds: readonly string[], dismissed: boolean): void {
+    const marks = this.marksOf(id);
+    const others = marks.dismissed.filter((c) => !commentIds.includes(c));
+    this.setMarks(id, { ...marks, dismissed: dismissed ? [...others, ...commentIds] : others });
+  }
+
+  /** Ask the agent to address these comments. */
+  sendComments(sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId)): 'sent' | 'queued' | false {
+    if (!pr || comments.length === 0) return false;
+    return this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments), comments.map((c) => `comment:${c.id}` as const));
   }
 
   /** Fetch the PR's review feedback and send a turn asking the agent to address it.
-   *  Threads resolved on GitHub are left out, and by hand so are those sent
-   *  already, while there are others.
-   *  trustedOnly (used by auto mode) drops comments from non-collaborators.
+   *  Threads resolved on GitHub or dismissed are left out, and by hand so are
+   *  those sent or queued already, while there are others.
+   *  auto (auto mode) drops comments from non-collaborators, and sends only
+   *  while the agent is idle: it waits on its own terms (PendingAuto).
    *  Returns why nothing was sent so callers can surface it instead of failing silently. */
-  async addressReviewsWithAgent(sessionId: string, opts: { trustedOnly?: boolean } = {}): Promise<'sent' | 'empty' | 'busy'> {
+  async addressReviewsWithAgent(sessionId: string, opts: { auto?: boolean } = {}): Promise<'sent' | 'queued' | 'empty' | 'busy'> {
     const pr = this.getPr(sessionId);
-    if (!pr || !this.sessionIdle(sessionId)) return 'busy';
+    const canGo = () => (opts.auto ? this.sessionIdle(sessionId) : this.canAsk(sessionId));
+    if (!pr || !canGo()) return 'busy';
     this.reviewFetches.set(sessionId, (this.reviewFetches.get(sessionId) ?? 0) + 1);
     let all: PrReviewComment[];
     try {
@@ -953,15 +1124,34 @@ class PrStore {
       if (left > 0) this.reviewFetches.set(sessionId, left);
       else this.reviewFetches.delete(sessionId);
     }
-    const comments = opts.trustedOnly
-      ? all.filter((c) => !c.resolved && isTrustedAssociation(c.authorAssociation))
-      : threadsToSend(all, new Set(this.getSentComments(sessionId))).flatMap((t) => t.comments);
+    const dismissed = new Set(this.getDismissedComments(sessionId));
+    const comments = opts.auto
+      ? all.filter((c) => !c.resolved && !dismissed.has(c.id) && isTrustedAssociation(c.authorAssociation))
+      : threadsToSend(all, this.handledComments(sessionId, all), dismissed).flatMap((t) => t.comments);
     if (comments.length === 0) return 'empty';
     // May have changed during the fetch.
-    if (!this.sendComments(sessionId, comments, pr)) return 'busy';
+    const went = canGo() && this.sendComments(sessionId, comments, pr);
+    if (!went) return 'busy';
     this.clearAlerts(sessionId, 'new_comments');
     this.dropPending(sessionId, 'comments');
-    return 'sent';
+    return went;
+  }
+
+  /** How far the comments as a whole have got, once none is left to send:
+   *  waiting, being answered, or neither. */
+  commentsAskState(id: string): 'queued' | 'working' | null {
+    const list = this.getComments(id)?.list ?? [];
+    const threads = commentThreads(list).filter((t) => !t.resolved && !threadMarked(t, new Set(this.getDismissedComments(id))));
+    const handled = this.handledComments(id, list);
+    if (threads.some((t) => !threadMarked(t, handled))) return null;
+    const states = threads.flatMap((t) => t.comments.map((c) => this.askState(id, `comment:${c.id}`)));
+    return states.includes('queued') ? 'queued' : states.includes('working') ? 'working' : null;
+  }
+
+  /** Of these comments, those the agent has been sent or has queued. */
+  handledComments(id: string, comments: readonly PrReviewComment[]): Set<string> {
+    const sent = new Set(this.getSentComments(id));
+    return new Set(comments.filter((c) => sent.has(c.id) || this.askState(id, `comment:${c.id}`) === 'queued').map((c) => c.id));
   }
 
   // ── Detection + auto policy ──
@@ -1042,7 +1232,9 @@ class PrStore {
       });
       return 'gave_up';
     }
-    if (messageStore.isRateLimited(sessionId) || !this.fixCiWithAgent(sessionId)) return 'wait';
+    // One you queued goes first; should it not help, this has another go.
+    if (messageStore.isRateLimited(threadOf(sessionId)) || !this.sessionIdle(sessionId) || this.askState(sessionId, `fix-ci:${prNumber}`)) return 'wait';
+    if (!this.fixCiWithAgent(sessionId)) return 'wait';
     this.autoFixAttempts.set(sessionId, { prNumber, attempts: attempts + 1 });
     return 'sent';
   }
@@ -1054,19 +1246,19 @@ class PrStore {
    *  nothing went out now: waiting, none from a collaborator, or the fetch
    *  failed. */
   private autoAddressReviews(sessionId: string, prNumber: number, notSent?: () => void): void {
-    if (messageStore.isRateLimited(sessionId) || this.reviewFetches.has(sessionId)) {
+    if (messageStore.isRateLimited(threadOf(sessionId)) || this.reviewFetches.has(sessionId)) {
       this.queueAuto(sessionId, prNumber, { comments: true });
       notSent?.();
       return;
     }
-    // Deleted while the comments were fetched (forgetConversation removes
-    // it, then clears this store): nothing to queue or alert for.
-    const gone = () => !sessionStore.sessions.some((s) => s.id === sessionId);
-    this.addressReviewsWithAgent(sessionId, { trustedOnly: true }).then((result) => {
+    // Deleted or unlinked while the comments were fetched (the store is
+    // cleared then): nothing to queue or alert for.
+    const gone = () => !sessionStore.sessions.some((s) => s.id === threadOf(sessionId)) || !this.checkouts(threadOf(sessionId)).includes(sessionId);
+    this.addressReviewsWithAgent(sessionId, { auto: true }).then((result) => {
       if (gone()) return;
       if (result === 'busy') this.queueAuto(sessionId, prNumber, { comments: true });
       else if (result === 'empty') this.dropPending(sessionId, 'comments');
-      if (result !== 'sent') notSent?.();
+      if (result === 'busy' || result === 'empty') notSent?.();
     }).catch(() => {
       if (gone()) return;
       // Left to the alert: retrying each poll would call gh for nothing
@@ -1079,7 +1271,7 @@ class PrStore {
   // ── Auto turns waiting for the thread to be free ──
 
   private queueAuto(sessionId: string, prNumber: number, part: { fixSha: string } | { comments: true }): void {
-    const stops = messageStore.userStopCount(sessionId);
+    const stops = messageStore.userStopCount(threadOf(sessionId));
     const prev = this.pendingAuto.get(sessionId);
     // Another PR's, or from before a Stop: replaced, not added to.
     const kept = prev?.prNumber === prNumber && prev.stops === stops ? prev : { prNumber, stops };
@@ -1107,7 +1299,7 @@ class PrStore {
     const pending = this.pendingAuto.get(sessionId);
     if (!pending) return;
     // The user pressed Stop since: they took over, and ask again if they want it.
-    if (pending.stops !== messageStore.userStopCount(sessionId) || pr.number !== pending.prNumber || pr.state !== 'OPEN') {
+    if (pending.stops !== messageStore.userStopCount(threadOf(sessionId)) || pr.number !== pending.prNumber || pr.state !== 'OPEN') {
       this.dropPending(sessionId);
       return;
     }
@@ -1119,12 +1311,12 @@ class PrStore {
 
     const left = this.pendingAuto.get(sessionId);
     if (!left || this.reviewFetches.has(sessionId)) return;
-    if (!this.sessionIdle(sessionId) || messageStore.isRateLimited(sessionId)) {
+    if (!this.sessionIdle(sessionId) || messageStore.isRateLimited(threadOf(sessionId))) {
       left.free = undefined;
       this.clearSettleTimer(sessionId);
       return;
     }
-    const turn = messageStore.turnCount(sessionId);
+    const turn = messageStore.turnCount(threadOf(sessionId));
     if (left.free?.turn !== turn) {
       // Seen free for the first time, or again after a turn no fetch saw.
       left.free = { turn, settled: false };
@@ -1149,7 +1341,7 @@ class PrStore {
       this.settleTimers.delete(sessionId);
       const free = this.pendingAuto.get(sessionId)?.free;
       if (!free) return;
-      if (free.turn === messageStore.turnCount(sessionId)) free.settled = true;
+      if (free.turn === messageStore.turnCount(threadOf(sessionId))) free.settled = true;
       if (checksPaused()) return;
       void this.refresh(sessionId, true);
     }, AUTO_SETTLE_MS));
@@ -1169,10 +1361,11 @@ class PrStore {
     };
     // Surface beyond the status-bar chip: flash the sidebar row for background
     // sessions, and raise a desktop notification while the window is unfocused.
-    if (sessionStore.activeSessionId !== sessionId) {
-      sessionStore.markNeedsAttention(sessionId);
+    const { threadId, linkedRepo } = parseCheckoutId(sessionId);
+    if (sessionStore.activeSessionId !== threadId) {
+      sessionStore.markNeedsAttention(threadId);
     }
-    notifyOs('pr_alert', sessionId, prAlertBody(alert));
+    notifyOs('pr_alert', threadId, `${linkedRepo === null ? '' : `${sessionStore.repoDisplayName(linkedRepo)}: `}${prAlertBody(alert)}`);
   }
 
   /** Drop alerts of one kind on the primary PR (the one just acted on). */
@@ -1184,33 +1377,34 @@ class PrStore {
     };
   }
 
-  private sendTurn(sessionId: string, prompt: string): void {
-    messageStore.addUserMessage(sessionId, prompt);
-    window.groveBench.sendMessage(sessionId, prompt);
-    sessionStore.updateLastActive(sessionId);
-  }
-
   /** Running, or asleep (a message wakes it): its PR is watched, and it can
    *  take a turn once idle. */
   private isLive(sessionId: string): boolean {
-    const status = sessionStore.sessions.find((s) => s.id === sessionId)?.status;
+    const status = sessionStore.sessions.find((s) => s.id === threadOf(sessionId))?.status;
     return status === 'running' || status === 'sleeping';
   }
 
   /** Idle and able to take a turn. A sleeping session qualifies: the auto
    *  turn's message wakes it. */
   private sessionIdle(sessionId: string): boolean {
-    return !messageStore.getIsRunning(sessionId) && this.isLive(sessionId);
+    return !messageStore.getIsRunning(threadOf(sessionId)) && this.isLive(sessionId);
   }
 
   /** The PR's own head branch — it may not be the session's recorded branch
    *  when the agent opened the PR from another branch — falling back to the
    *  session branch for PR data that predates headRefName. */
   private branchOfPr(sessionId: string, pr: PrInfo): string {
-    return pr.headRefName || (sessionStore.sessions.find((s) => s.id === sessionId)?.branch ?? '');
+    return pr.headRefName || this.branchOf(sessionId);
   }
 
-  clear(sessionId: string): void {
+  /** Drop what is kept for a deleted thread, its linked projects included. */
+  clear(threadId: string): void {
+    const known = [...this.lastFetch.keys(), ...this.loadedAuto.keys(), ...this.loadedMarks.keys(), ...Object.keys(this.marksBySession), ...savedCheckouts()];
+    for (const id of new Set([threadId, ...known.filter((k) => threadOf(k) === threadId)])) this.clearCheckout(id);
+  }
+
+  /** Drop what is kept for one checkout: a project no longer linked. */
+  clearCheckout(sessionId: string): void {
     this.lastFetch.delete(sessionId);
     this.lastViewed.delete(sessionId);
     this.watchStates.delete(sessionId);
@@ -1220,8 +1414,10 @@ class PrStore {
     this.dropPending(sessionId);
     const { [sessionId]: _cm, ...restComments } = this.commentsBySession;
     this.commentsBySession = restComments;
-    const { [sessionId]: _sc, ...restSent } = this.sentComments;
-    this.sentComments = restSent;
+    const { [sessionId]: _m, ...restMarks } = this.marksBySession;
+    this.marksBySession = restMarks;
+    this.loadedMarks.delete(sessionId);
+    persistMarks(sessionId, NO_MARKS);
     const { [sessionId]: _p, ...restPrs } = this.prsBySession;
     this.prsBySession = restPrs;
     const { [sessionId]: _pri, ...restPrimary } = this.primaryBySession;
@@ -1246,6 +1442,17 @@ class PrStore {
     const { [sessionId]: _r, ...restReruns } = this.rerunsBySession;
     this.rerunsBySession = restReruns;
     this.dismissPushError(sessionId);
+  }
+}
+
+/** The checkouts something is saved for in localStorage, seen this run or
+ *  not. */
+function savedCheckouts(): string[] {
+  try {
+    return Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '').flatMap((key) =>
+      [AUTO_STORAGE_PREFIX, MARKS_STORAGE_PREFIX].filter((prefix) => key.startsWith(prefix)).map((prefix) => key.slice(prefix.length)));
+  } catch {
+    return [];
   }
 }
 

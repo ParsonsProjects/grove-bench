@@ -151,7 +151,7 @@ describe('shipTrack next', () => {
 
   it('says why a push would be refused, rather than offer it, when origin has commits too', () => {
     const sync = { upstream: 'origin/feat', ahead: 2, behind: 1 };
-    const refused = { next: "act: GitHub has 1 commit this branch doesn't", marked: true };
+    const refused = { next: "act: GitHub has 1 commit this branch doesn't [catch-up]", marked: true };
     expect(next({ sync, branch: 'feat', pr: pr() })).toEqual(refused);
     expect(next({ sync, branch: 'feat', pr: pr(), pushFailed: true })).toEqual(refused);
     expect(track({ sync, branch: 'feat', pr: pr() }).steps[0]).toMatchObject({ state: 'attention', detail: '2 commits to push, 1 to pull first' });
@@ -179,7 +179,7 @@ describe('shipTrack next', () => {
   });
 
   it('calls for conflicts and a branch behind its base, but only waits on a draft, running checks or a review', () => {
-    expect(next({ pr: pr({ checks: green, mergeState: 'dirty', baseRefName: 'main' }) })).toEqual({ next: 'act: Conflicts with main [open-pr]', marked: true });
+    expect(next({ pr: pr({ checks: green, mergeState: 'dirty', baseRefName: 'main' }) })).toEqual({ next: 'act: Conflicts with main [resolve-conflicts]', marked: true });
     expect(next({ pr: pr({ checks: green, mergeState: 'behind', baseRefName: 'main' }) })).toEqual({ next: 'act: Behind main [update-branch]', marked: true });
     expect(next({ pr: pr({ checks: green, isDraft: true, mergeState: 'draft' }) })).toEqual({ next: 'wait: Draft PR [mark-ready]', marked: false });
     expect(next({ pr: pr({ checks: running }) })).toEqual({ next: 'wait: Checks running [auto-merge]', marked: false });

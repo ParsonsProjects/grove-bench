@@ -1,4 +1,4 @@
-import type { FailingRun, OpenPrSummary, PrInfo, PrReviewComment } from '../../shared/types.js';
+import type { FailingRun, GitSyncStatus, OpenPrSummary, PrInfo, PrReviewComment } from '../../shared/types.js';
 import { ghRepoArg, parsePrUrl } from '../../shared/github-links.js';
 import { isTrustedAssociation } from './pr-watch.js';
 
@@ -10,6 +10,38 @@ export function buildCreatePrPrompt(branch: string, baseBranch: string): string 
     '- Push the branch to origin with upstream tracking.',
     "- Create the PR with `gh pr create`, writing a concise title and a description that summarizes all of the branch's changes.",
     '- If a PR already exists for this branch, just push and share its URL.',
+  ].join('\n');
+}
+
+/** A prompt about a project linked to the thread: says first which one it
+ *  is, as "this branch" would otherwise be read as the thread's own. */
+export function inLinkedProject(prompt: string, name: string, path: string | undefined): string {
+  return `This is about ${name}, the other project you work in here${path ? `, at ${path}` : ''}. Run git and gh there.\n\n${prompt}`;
+}
+
+/** The turn sent to bring the PR's base branch in and resolve the
+ *  conflicts. A merge, not a rebase, which would need a force push. */
+export function buildConflictsPrompt(pr: Pick<PrInfo, 'number' | 'baseRefName'>, branch: string): string {
+  const base = pr.baseRefName ?? 'its base branch';
+  return [
+    `PR #${pr.number} for this branch (${branch}) conflicts with ${base}. Resolve the conflicts.`,
+    '- If there are uncommitted changes, commit them first with a well-written message.',
+    `- Fetch origin and merge \`origin/${base}\` into the branch. Don't rebase: that would need a force push.`,
+    '- Resolve each conflict so that both sides keep what they set out to do. If you can\'t tell which side is right, ask me instead of guessing.',
+    '- Run the relevant tests, commit the merge and push.',
+    '- Then say which files conflicted and how you resolved each.',
+  ].join('\n');
+}
+
+/** The turn sent when origin's copy of the branch has commits this one
+ *  lacks. Which way round it goes depends on how it got there, and one of the
+ *  answers throws commits away, so that one is asked first. */
+export function buildCatchUpPrompt(branch: string, sync: Pick<GitSyncStatus, 'ahead' | 'behind'>): string {
+  return [
+    `Git would refuse to push this branch (${branch}): origin's copy has ${sync.behind} commit${sync.behind === 1 ? '' : 's'} it doesn't, and it has ${sync.ahead} of its own.`,
+    '- Fetch origin and compare the two sides.',
+    "- If origin has new work, merge it in, resolve any conflicts, run the relevant tests and push.",
+    "- If origin only has older copies of commits that were rewritten here (a rebase or an amend), a force push would replace them. Don't do it yet: tell me which commits would go, and wait for my answer.",
   ].join('\n');
 }
 

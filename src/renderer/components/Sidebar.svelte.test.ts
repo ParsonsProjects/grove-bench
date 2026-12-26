@@ -263,7 +263,7 @@ describe('Sidebar session rows', () => {
     expect(screen.getByTitle(/^Created /)).toHaveClass(`${focusRule}:invisible`);
   });
 
-  it('offers Work in Another Project for a live worktree thread while there is a git project to link', async () => {
+  it('offers Add a Project for a live worktree thread while there is a git project to link', async () => {
     store.repos = ['/repo-a', '/repo-b'];
     store.sessions = [
       { id: 's1', branch: 'feat-x', repoPath: '/repo-a', status: 'running', displayName: 'Sidebar revamp' },
@@ -271,12 +271,12 @@ describe('Sidebar session rows', () => {
     ] as any;
     render(Sidebar);
     await fireEvent.contextMenu(screen.getByText('Sidebar revamp'));
-    await fireEvent.click(screen.getByText('Work in Another Project…'));
+    await fireEvent.click(screen.getByText('Add a Project…'));
     expect(linkedStore.linkDialogFor).toBe('s1');
     linkedStore.linkDialogFor = null;
 
     await fireEvent.contextMenu(screen.getByText('In the folder'));
-    expect(screen.queryByText('Work in Another Project…')).toBeNull();
+    expect(screen.queryByText('Add a Project…')).toBeNull();
     store.repos = [];
   });
 
@@ -2082,7 +2082,7 @@ describe('Sidebar delete conversation', () => {
 
   it("warns about uncommitted files in a linked project's worktree, which goes with it", async () => {
     mockGroveBench.getLinkedStatus.mockResolvedValueOnce([{
-      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 2, sync: null, base: 'main', unmerged: 1, pr: null,
+      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 2, sync: null, base: 'main', unmerged: 1,
     }]);
     store.repos = ['/repo-a', '/repo-b'];
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
@@ -2099,7 +2099,7 @@ describe('Sidebar delete conversation', () => {
 
   it("asks for Delete anyway, once the branch is to go, when a linked branch's commits can't be checked", async () => {
     mockGroveBench.getLinkedStatus.mockResolvedValueOnce([{
-      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 0, sync: null, base: null, unmerged: null, pr: null,
+      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 0, sync: null, base: null, unmerged: null,
     }]);
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
     store.activeSessionId = null;

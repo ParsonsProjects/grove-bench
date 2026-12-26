@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PrReviewComment } from '../../shared/types.js';
-import { commentMarkdown, commentThreads, moreOnGitHub, threadSent, threadsToSend } from './pr-comments.js';
+import { commentMarkdown, commentThreads, moreOnGitHub, threadMarked, threadsToSend } from './pr-comments.js';
 
 const comment = (id: string, over: Partial<PrReviewComment> = {}): PrReviewComment => ({ id, author: 'alice', authorAssociation: 'MEMBER', body: id, ...over });
 
@@ -28,19 +28,21 @@ describe('what has been sent', () => {
     comment('comment-3'),
     comment('comment-4', { resolved: true }),
   ];
-  const left = (...sent: string[]) => threadsToSend(list, new Set(sent)).map((t) => t.id);
+  const left = (...sent: string[]) => threadsToSend(list, new Set(sent), new Set()).map((t) => t.id);
 
   it("counts a thread as sent whatever you replied, until someone else does", () => {
     const [thread] = commentThreads(list.slice(0, 2));
-    expect(threadSent(thread, new Set(['comment-1']))).toBe(true);
+    expect(threadMarked(thread, new Set(['comment-1']))).toBe(true);
     const [answered] = commentThreads([...list.slice(0, 2), comment('comment-9', { replyTo: 'comment-1' })]);
-    expect(threadSent(answered, new Set(['comment-1']))).toBe(false);
+    expect(threadMarked(answered, new Set(['comment-1']))).toBe(false);
   });
 
   it('sends the open threads not sent yet, or all of them again', () => {
     expect(left()).toEqual(['comment-1', 'comment-3']);
     expect(left('comment-1')).toEqual(['comment-3']);
     expect(left('comment-1', 'comment-3')).toEqual(['comment-1', 'comment-3']);
+    // Never a dismissed one.
+    expect(threadsToSend(list, new Set(), new Set(['comment-1'])).map((t) => t.id)).toEqual(['comment-3']);
   });
 });
 

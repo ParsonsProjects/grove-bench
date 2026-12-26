@@ -16,6 +16,8 @@
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
+  import ProjectSwitch from './ProjectSwitch.svelte';
+  import { linkedStore } from '../stores/linked.svelte.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
@@ -32,20 +34,21 @@
 
   // ── Which project's changes: the thread's own, or a linked project's
   // (read only, LinkedChangesPanel; docs/linked-projects-plan.md) ──
-  /** The switch's value for the thread's own project: not a folder path,
-   *  and not empty, which the radio group reads as none picked. */
-  const OWN_PROJECT = ':own';
   let threadEntry = $derived(sessionStore.sessions.find((s) => s.id === sessionId));
   let linkedRepos = $derived(threadEntry?.linkedRepos ?? []);
-  let shownRepo = $state(OWN_PROJECT);
-  /** The linked project shown, or null for the thread's own. */
-  let shownLinked = $derived(shownRepo !== OWN_PROJECT && linkedRepos.includes(shownRepo) ? shownRepo : null);
+  /** The linked project shown, or null for the thread's own. Shared with the
+   *  PR tab. */
+  let shownLinked = $derived(linkedStore.shown(sessionId));
   let tabActive = $derived(sessionStore.activeSessionId === sessionId && messageStore.getActiveTab(sessionId) === 'changes');
   // Open in Changes (from an edit in the thread): the file it named, a way
   // back while the tab stays open, and a note when the file isn't there.
   let request = $derived(changesFocusStore.requested[sessionId] ?? null);
-  /** Beside the thread there is nothing to go back to. */
-  let fromThread = $derived(!!changesFocusStore.fromThread[sessionId] && !messageStore.isThreadShown(sessionId));
+  /** Where to offer the way back to. Beside the thread there is no need to
+   *  go back to it. */
+  let backTo = $derived.by(() => {
+    const from = changesFocusStore.from[sessionId];
+    return from === 'activity' && messageStore.isThreadShown(sessionId) ? undefined : from;
+  });
   let notFound = $derived(changesFocusStore.notFound[sessionId] ?? null);
   $effect(() => {
     if (!tabActive) untrack(() => changesFocusStore.forget(sessionId));
@@ -57,17 +60,9 @@
     if (!r) return;
     untrack(() => {
       if (r.repo !== null && !linkedRepos.includes(r.repo)) changesFocusStore.missing(sessionId);
-      else shownRepo = r.repo ?? OWN_PROJECT;
+      else linkedStore.show(sessionId, r.repo);
     });
   });
-  /** Picked by hand: a file still being looked for in another project
-   *  shouldn't pull the tab back to it. */
-  function pickProject(repo: string) {
-    if (repo === shownRepo) return;
-    shownRepo = repo;
-    changesFocusStore.found(sessionId);
-  }
-
   /** The request whose file the thread's own list has been read for since
    *  it was made, so an older list (from before the edit) never decides. */
   let readFor = $state<number | null>(null);
@@ -590,35 +585,19 @@
 <!-- The project switch, and while opened from an edit in the thread, the
      way back and what became of the file. Above the list, so it shows with
      no file selected and for a linked project too. -->
-{#if linkedRepos.length > 0 || fromThread || notFound}
+{#if linkedRepos.length > 0 || backTo || notFound}
   <div class="flex items-center gap-2 px-2 py-1 border-b border-border shrink-0 min-w-0 text-xs text-muted-foreground">
-    {#if linkedRepos.length > 0}
-      <div class="flex items-center gap-2 min-w-0" data-testid="changes-project-switch">
-        <span class="shrink-0">Project</span>
-        <Segmented.Root
-          bind:value={() => shownLinked ?? OWN_PROJECT, (v) => pickProject(v as string)}
-          aria-label="Project"
-          class="min-w-0"
-        >
-          <Segmented.Item value={OWN_PROJECT} title="{threadEntry?.repoPath ?? ''}: this thread's own project" class="min-w-0">
-            <span class="truncate">{sessionStore.repoDisplayName(threadEntry?.repoPath ?? '')}</span>
-          </Segmented.Item>
-          {#each linkedRepos as repo (repo)}
-            <Segmented.Item value={repo} title="{repo}: also worked in by this thread, read only here" class="min-w-0">
-              <span class="truncate">{sessionStore.repoDisplayName(repo)}</span>
-            </Segmented.Item>
-          {/each}
-        </Segmented.Root>
-      </div>
-    {/if}
+    <!-- Picked by hand: a file still being looked for in another project
+         shouldn't pull the tab back to it. -->
+    <ProjectSwitch {sessionId} onpick={() => changesFocusStore.found(sessionId)} linkedNote="also worked in by this thread, read only here" testid="changes-project-switch" />
     {#if notFound}
       <span class="truncate min-w-0" role="status" title="It has no changes now: the edit may have been undone, or git ignores the file.">
         {notFound.split('/').pop()} isn't among these changes
       </span>
     {/if}
-    {#if fromThread}
-      <Button size="xs" variant="quiet" class="ml-auto shrink-0" onclick={() => changesFocusStore.back(sessionId)} title="Back to the thread, where you opened this file (Alt+1)">
-        ‹ Back to the thread
+    {#if backTo}
+      <Button size="xs" variant="quiet" class="ml-auto shrink-0" onclick={() => changesFocusStore.back(sessionId)} title={backTo === 'pr' ? 'Back to the comments, where you opened this file (Alt+6)' : 'Back to the thread, where you opened this file (Alt+1)'}>
+        ‹ Back to {backTo === 'pr' ? 'the PR' : 'the thread'}
       </Button>
     {/if}
   </div>

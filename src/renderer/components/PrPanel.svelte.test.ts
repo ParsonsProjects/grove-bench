@@ -208,7 +208,7 @@ describe('The PR button and the PR tab', () => {
   });
 
   it('makes fixing failed checks the next step, with the failures and their "new" chip under Checks', async () => {
-    const fix = vi.spyOn(prStore, 'fixCiWithAgent').mockReturnValue(true);
+    const fix = vi.spyOn(prStore, 'fixCiWithAgent').mockReturnValue('sent');
     await renderWithPrs(pr({ checks: { total: 3, passed: 1, failed: 2, pending: 0 }, failingChecks: ['e2e', 'lint'] }));
     prStore.alertsBySession = { [ACTIVE]: [{ kind: 'ci_failed', checks: ['e2e'], id: 1, prNumber: 42 }] };
     await openBranch();
@@ -225,7 +225,7 @@ describe('The PR button and the PR tab', () => {
   });
 
   it('stays open beside the chat when it sends the agent a turn', async () => {
-    vi.spyOn(prStore, 'fixCiWithAgent').mockReturnValue(true);
+    vi.spyOn(prStore, 'fixCiWithAgent').mockReturnValue('sent');
     messageStore.setBeside(ACTIVE, true);
     try {
       await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'] }));
@@ -237,12 +237,42 @@ describe('The PR button and the PR tab', () => {
     }
   });
 
-  it('says when the agent is too busy to fix them', async () => {
-    vi.spyOn(prStore, 'fixCiWithAgent').mockReturnValue(false);
+  it('queues the fix while the agent works, says so, and stays open', async () => {
+    vi.mocked(window.groveBench.sendMessage).mockClear();
+    messageStore.setIsRunning(ACTIVE, true);
     await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'] }));
-    const panel = await openBranch();
+    await openBranch();
+    const fix = within(nextNotice()).getByRole('button', { name: 'Fix with agent' });
+    expect(fix).toHaveAttribute('title', expect.stringContaining('it goes in the queue'));
+    await fireEvent.click(fix);
+
+    expect(window.groveBench.sendMessage).not.toHaveBeenCalled();
+    expect(messageStore.getQueue(ACTIVE)).toHaveLength(1);
+    expect(messageStore.getActiveTab(ACTIVE)).toBe('pr');
+    expect(within(nextNotice()).getByRole('button', { name: 'Queued' })).toBeDisabled();
+
+    // Taken out of the queue, it can be asked for again.
+    messageStore.removeQueuedMessage(ACTIVE, messageStore.getQueue(ACTIVE)[0].id);
+    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Fix with agent' })).toBeEnabled());
+
+    // Its turn comes: the agent is on it, until that turn ends.
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Fix with agent' }));
-    expect(within(panel).getByText('The agent is busy: try again when it goes idle')).toBeInTheDocument();
+    messageStore.setIsRunning(ACTIVE, false);
+    messageStore.flushQueue(ACTIVE);
+    expect(window.groveBench.sendMessage).toHaveBeenCalledTimes(1);
+    messageStore.setIsRunning(ACTIVE, true);
+    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'The agent is on it' })).toBeDisabled());
+    messageStore.setIsRunning(ACTIVE, false);
+    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Fix with agent' })).toBeEnabled());
+  });
+
+  it("can't ask an agent that isn't running, and says why", async () => {
+    store.sessions = store.sessions.map((s) => ({ ...s, status: 'stopped' as const }));
+    await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'] }));
+    await openBranch();
+    const fix = within(nextNotice()).getByRole('button', { name: 'Fix with agent' });
+    expect(fix).toBeDisabled();
+    expect(fix).toHaveAttribute('title', expect.stringContaining("isn't running"));
   });
 
   it('sends the fix when "Fix automatically" is ticked while checks are already failing', async () => {
@@ -253,7 +283,7 @@ describe('The PR button and the PR tab', () => {
 
     await fireEvent.click(within(row('checks')).getByRole('checkbox'));
 
-    expect(window.groveBench.sendMessage).toHaveBeenCalledWith(ACTIVE, expect.stringContaining('CI is failing on PR #42'));
+    expect(window.groveBench.sendMessage).toHaveBeenCalledWith(ACTIVE, expect.stringContaining('CI is failing on PR #42'), undefined, undefined);
     expect(within(row('checks')).getByRole('checkbox')).toBeChecked();
   });
 
@@ -274,11 +304,11 @@ describe('The PR button and the PR tab', () => {
     await openBranch();
 
     const checksRow = row('checks');
-    expect(words(within(checksRow).getByTestId('failed-job'))).toBe('CI / e2e log rerun');
+    expect(words(within(checksRow).getByTestId('failed-job'))).toBe('CI / e2e Log');
     expect(within(checksRow).getByText('codecov')).toBeInTheDocument();
     expect(within(checksRow).queryByText('e2e, codecov')).toBeNull();
 
-    await fireEvent.click(within(checksRow).getByRole('button', { name: 'log' }));
+    await fireEvent.click(within(checksRow).getByRole('button', { name: 'Log of e2e' }));
     await waitFor(() => expect(markdownPreviewStore.open).toBe(true));
     expect(window.groveBench.getPrJobLog).toHaveBeenCalledWith(ACTIVE, 'o/r', '901');
     expect(markdownPreviewStore.title).toBe('CI / e2e: end of log');
@@ -291,15 +321,15 @@ describe('The PR button and the PR tab', () => {
     await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['build'], failingRuns: [{ ...ciRun, jobs: [{ name: 'build' }] }] }));
     await openBranch();
     const job = within(row('checks')).getByTestId('failed-job');
-    expect(words(job)).toBe('CI / build rerun');
-    expect(within(job).queryByRole('button', { name: 'log' })).toBeNull();
+    expect(words(job)).toBe('CI / build');
+    expect(within(job).queryByRole('button')).toBeNull();
   });
 
   it('says under Checks when a log can\'t be read', async () => {
     vi.mocked(window.groveBench.getPrJobLog).mockRejectedValueOnce(new Error("Error invoking remote method 'pr:jobLog': Error: GitHub has no log for this job any more."));
     await renderWithPrs(pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'], failingRuns: [ciRun] }));
     const panel = await openBranch();
-    await fireEvent.click(within(row('checks')).getByRole('button', { name: 'log' }));
+    await fireEvent.click(within(row('checks')).getByRole('button', { name: 'Log of e2e' }));
     await waitFor(() => expect(within(panel).getByText('GitHub has no log for this job any more.')).toBeInTheDocument());
   });
 
@@ -308,9 +338,9 @@ describe('The PR button and the PR tab', () => {
     await renderWithPrs(failing);
     await openBranch();
 
-    await fireEvent.click(within(row('checks')).getByRole('button', { name: 'rerun' }));
+    await fireEvent.click(within(row('checks')).getByRole('button', { name: 'Rerun failed jobs' }));
     expect(window.groveBench.rerunPrFailedJobs).toHaveBeenCalledWith(ACTIVE, 'o/r', '900');
-    await waitFor(() => expect(within(row('checks')).getByRole('button', { name: 'rerun requested' })).toBeDisabled());
+    await waitFor(() => expect(within(row('checks')).getByRole('button', { name: 'Rerun requested' })).toBeDisabled());
 
     // GitHub has started it: the run is going, so the mark goes.
     vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ checks: { total: 1, passed: 0, failed: 0, pending: 1 } })]);
@@ -321,17 +351,17 @@ describe('The PR button and the PR tab', () => {
   it('holds the rerun while other jobs of the run still go, and says why a rerun failed', async () => {
     await renderWithPrs(pr({ checks: { total: 2, passed: 0, failed: 1, pending: 1 }, failingChecks: ['e2e'], failingRuns: [{ ...ciRun, pending: true }] }));
     const panel = await openBranch();
-    const button = within(row('checks')).getByRole('button', { name: 'rerun' });
+    const button = within(row('checks')).getByRole('button', { name: 'Rerun failed jobs' });
     expect(button).toBeDisabled();
-    expect(button).toHaveAttribute('title', expect.stringContaining('Wait for this run to finish'));
+    expect(button).toHaveAttribute('title', expect.stringContaining('Wait for the run to finish'));
 
     vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ checks: { total: 2, passed: 1, failed: 1, pending: 0 }, failingChecks: ['e2e'], failingRuns: [ciRun] })]);
     await prStore.refresh(ACTIVE, true);
     vi.mocked(window.groveBench.rerunPrFailedJobs).mockRejectedValueOnce(new Error("Error invoking remote method 'pr:rerunFailed': Error: GitHub refused the rerun: HTTP 403: Must have admin rights to Repository."));
-    await waitFor(() => expect(within(row('checks')).getByRole('button', { name: 'rerun' })).toBeEnabled());
-    await fireEvent.click(within(row('checks')).getByRole('button', { name: 'rerun' }));
+    await waitFor(() => expect(within(row('checks')).getByRole('button', { name: 'Rerun failed jobs' })).toBeEnabled());
+    await fireEvent.click(within(row('checks')).getByRole('button', { name: 'Rerun failed jobs' }));
     await waitFor(() => expect(within(panel).getByText(/Must have admin rights/)).toBeInTheDocument());
-    expect(within(row('checks')).getByRole('button', { name: 'rerun' })).toBeEnabled();
+    expect(within(row('checks')).getByRole('button', { name: 'Rerun failed jobs' })).toBeEnabled();
   });
 
   it('makes answering requested changes the next step, naming who asked, with the new comments counted over them', async () => {
@@ -340,7 +370,7 @@ describe('The PR button and the PR tab', () => {
     await openBranch();
 
     expect(words(nextNotice())).toBe('Changes requested From alice. Send comments to agent');
-    expect(words(row('review'))).toBe('Review: changes requested · alice requested changes · bob approved');
+    expect(words(row('review'))).toBe('Review: alice requested changes · bob approved');
     expect(within(screen.getByTestId('pr-comments')).getByText('2 new')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Send comments to agent' })).toHaveLength(1);
   });
@@ -366,7 +396,7 @@ describe('The PR button and the PR tab', () => {
       await renderWithPrs(pr());
       await openBranch();
       await waitFor(() => expect(cards()).toHaveLength(2));
-      expect(within(comments()).getByText('2 open')).toBeInTheDocument();
+      expect(within(comments()).getByText('2 unresolved')).toBeInTheDocument();
       expect(words(cards()[0])).toContain('Rename this');
       expect(words(cards()[0])).toContain('You Will do');
       expect(within(cards()[0]).getByText('this').tagName).toBe('STRONG');
@@ -376,7 +406,7 @@ describe('The PR button and the PR tab', () => {
 
       await fireEvent.click(within(comments()).getByRole('button', { name: 'Show 1 resolved' }));
       expect(within(cards()[2]).getByText('Typo')).toBeInTheDocument();
-      expect(within(cards()[2]).queryByRole('button', { name: 'Send to agent' })).toBeNull();
+      expect(within(cards()[2]).queryByRole('button', { name: /^Send to agent/ })).toBeNull();
     });
 
     it('opens the file a comment is on in Changes', async () => {
@@ -393,21 +423,71 @@ describe('The PR button and the PR tab', () => {
         await renderWithPrs(pr());
         await openBranch();
         await waitFor(() => expect(cards()).toHaveLength(2));
-        await fireEvent.click(within(cards()[0]).getByRole('button', { name: 'Send to agent' }));
+        await fireEvent.click(within(cards()[0]).getByRole('button', { name: "Send to agent: alice's comment on src/a.ts" }));
         expect(sentText()).toContain('src/a.ts:12');
         expect(sentText()).toContain('Will do');
         expect(sentText()).not.toContain('changelog');
-        expect(within(cards()[0]).getByRole('button', { name: 'Send again' })).toBeInTheDocument();
+        expect(within(cards()[0]).getByRole('button', { name: /^The agent is on it/ })).toBeDisabled();
 
         messageStore.isRunning = {};
+        expect(await within(cards()[0]).findByRole('button', { name: /^Send again/ })).toBeEnabled();
         await fireEvent.click(await within(comments()).findByRole('button', { name: 'Send the other 1' }));
         await waitFor(() => expect(sentText()).toContain('changelog'));
         expect(sentText()).not.toContain('src/a.ts:12');
         expect(sentText()).not.toContain('Typo');
-        expect(within(comments()).getByRole('button', { name: 'Send all again' })).toBeInTheDocument();
+        messageStore.isRunning = {};
+        expect(await within(comments()).findByRole('button', { name: 'Send all again' })).toBeInTheDocument();
       } finally {
         messageStore.setBeside(ACTIVE, false);
       }
+    });
+
+    it('queues comments while the agent works, and leaves them out of the rest', async () => {
+      messageStore.setIsRunning(ACTIVE, true);
+      await renderWithPrs(pr());
+      await openBranch();
+      await waitFor(() => expect(cards()).toHaveLength(2));
+      await fireEvent.click(within(cards()[0]).getByRole('button', { name: /^Send to agent/ }));
+      expect(within(cards()[0]).getByRole('button', { name: /^Queued/ })).toBeDisabled();
+      // Not sent yet, should the app close or the message be taken back.
+      expect(prStore.getSentComments(ACTIVE)).toEqual([]);
+
+      await fireEvent.click(within(comments()).getByRole('button', { name: 'Send the other 1' }));
+      await waitFor(() => expect(messageStore.getQueue(ACTIVE)).toHaveLength(2));
+      expect(messageStore.getQueue(ACTIVE)[1].outgoing).not.toContain('src/a.ts:12');
+      expect(await within(comments()).findByRole('button', { name: 'Queued' })).toBeDisabled();
+
+      messageStore.setIsRunning(ACTIVE, false);
+      messageStore.mergeQueue(ACTIVE);
+      messageStore.flushQueue(ACTIVE);
+      expect([...prStore.getSentComments(ACTIVE)].sort()).toEqual(['comment-1', 'comment-2', 'discussion-3']);
+    });
+
+    it('puts a dismissed comment away until someone else replies', async () => {
+      await renderWithPrs(pr());
+      await openBranch();
+      await waitFor(() => expect(cards()).toHaveLength(2));
+      await fireEvent.click(within(comments()).getByRole('button', { name: "Dismiss: stranger's comment" }));
+      expect(cards()).toHaveLength(1);
+      expect(within(comments()).getByText('1 unresolved')).toBeInTheDocument();
+      await fireEvent.click(within(comments()).getByRole('button', { name: 'Show 1 resolved, 1 dismissed' }));
+      await fireEvent.click(within(comments()).getByRole('button', { name: "Bring back: stranger's comment" }));
+      expect(within(comments()).getByText('2 unresolved')).toBeInTheDocument();
+
+      // A thread on code: your own reply leaves it away, another's brings it back.
+      await fireEvent.click(within(comments()).getByRole('button', { name: /^Dismiss: alice/ }));
+      expect(within(comments()).getByText('1 unresolved')).toBeInTheDocument();
+      const list = await window.groveBench.getPrReviewComments(ACTIVE, 42);
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue([...list, comment({ id: 'comment-5', replyTo: 'comment-1', body: 'Still there' })]);
+      await prStore.loadComments(ACTIVE, true);
+      await waitFor(() => expect(within(comments()).getByText('2 unresolved')).toBeInTheDocument());
+    });
+
+    it('shows the code a comment is on', async () => {
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue([comment({ hunk: ' const a = 1;\n+const b = 2;' })]);
+      await renderWithPrs(pr());
+      await openBranch();
+      expect((await screen.findByTestId('comment-code')).textContent).toBe(' const a = 1;+const b = 2;');
     });
 
     it("says when they can't be read, rather than that there are none, and tries again", async () => {
@@ -641,7 +721,7 @@ describe('The PR button and the PR tab', () => {
     expect(within(nextNotice()).getByRole('button', { name: 'Retry push' })).toBeInTheDocument();
     const prRow = screen.getByTestId('step-pr');
     expect(within(prRow).getByRole('button', { name: 'Create PR with agent' })).toBeInTheDocument();
-    expect(within(prRow).getByRole('button', { name: 'manually…' })).toBeInTheDocument();
+    expect(within(prRow).getByRole('button', { name: 'Create PR manually…' })).toBeInTheDocument();
   });
 
   it('does not mark a ready PR someone else opened: its author merges it', async () => {
@@ -681,13 +761,13 @@ describe('The PR button and the PR tab', () => {
     expect(within(panel).queryByRole('button', { name: /Create PR/ })).toBeNull();
   });
 
-  it('offers to create a PR with the agent or by hand, and waits for the turn to end', async () => {
+  it('offers to create a PR with the agent, in its turn, or by hand once the turn ends', async () => {
     messageStore.isRunning = { [ACTIVE]: true };
     renderButton();
     await waitFor(() => expect(button()).toBeTruthy());
     await openBranch();
 
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Create PR with agent' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Create PR with agent' }).disabled).toBe(false);
     const manual = screen.getByRole<HTMLButtonElement>('button', { name: 'Create PR manually…' });
     expect(manual.disabled).toBe(true);
     expect(manual.getAttribute('title')).toMatch(/once the agent finishes its turn/);
@@ -772,7 +852,7 @@ describe('The PR button and the PR tab', () => {
     await openBranch();
     const other = screen.getByText('#70').closest('div')!;
     expect(other.querySelector('span')!.className).toContain('bg-amber-500');
-    expect(words(other)).toBe('#70 open: Stacked watch');
+    expect(words(other)).toBe('#70 open: Stacked Follow');
     expect(other.querySelector('[title]')).toHaveAttribute('title', expect.stringContaining('(PR #70 open, changes requested)'));
     const closed = screen.getByText('#60').closest('div')!;
     expect(closed.querySelector('span')!.className).toContain('bg-muted-foreground/50');

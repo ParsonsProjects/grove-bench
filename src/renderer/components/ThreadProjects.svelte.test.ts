@@ -1,0 +1,239 @@
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+
+import PrButton from './PrButton.svelte';
+import PrPanel from './PrPanel.svelte';
+import ThreadProjects from './ThreadProjects.svelte';
+import { store } from '../stores/sessions.svelte.js';
+import { linkedStore } from '../stores/linked.svelte.js';
+import { messageStore } from '../stores/messages.svelte.js';
+import { prStore } from '../stores/pr.svelte.js';
+import { checkoutId } from '../../shared/checkout-id.js';
+import type { GroveBenchAPI, LinkedProjectStatus, PrInfo } from '../../shared/types.js';
+
+const SID = 'linked-bar-session';
+/** The linked project, as the PR store and main name it. */
+const LINKED = checkoutId(SID, '/code/billing');
+const groveBench = () => (window as any).groveBench as {
+  getLinkedStatus: Mock<GroveBenchAPI['getLinkedStatus']>;
+  openSessionFolder: Mock<GroveBenchAPI['openSessionFolder']>;
+  unlinkProject: Mock<GroveBenchAPI['unlinkProject']>;
+};
+
+const status = (extra: Partial<LinkedProjectStatus> = {}): LinkedProjectStatus => ({
+  repoPath: '/code/billing',
+  path: '/wt/hash/linked-bar-session',
+  branch: 'fix-login',
+  uncommitted: 3,
+  sync: { upstream: 'origin/fix-login', ahead: 2, behind: 0 },
+  base: 'main',
+  unmerged: 4,
+  ...extra,
+});
+
+beforeEach(() => {
+  store.repos = ['/code/app', '/code/billing'];
+  store.sessions = [{ id: SID, branch: 'fix-login', repoPath: '/code/app', status: 'running', linkedRepos: ['/code/billing'] }];
+  groveBench().getLinkedStatus.mockReset();
+  groveBench().openSessionFolder.mockClear();
+});
+
+afterEach(() => {
+  cleanup();
+  linkedStore.forget(SID);
+  prStore.clear(SID);
+  messageStore.destroySession(SID);
+  vi.mocked(window.groveBench.getPrs).mockReset();
+  vi.mocked(window.groveBench.getGitSyncStatus).mockReset();
+  store.sessions = [];
+  store.repos = [];
+});
+
+const PR: PrInfo = {
+  number: 42, url: 'https://github.com/o/billing/pull/42', state: 'OPEN', title: 'Fix login', headRefName: 'fix-login', baseRefName: 'main',
+  headSha: 'abc1234', reviewDecision: '', checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'],
+};
+
+/** Billing has PR #42; the thread's own project has none. */
+function withLinkedPr(over: Partial<PrInfo> = {}) {
+  vi.mocked(window.groveBench.getPrs).mockImplementation(async (id) => (id === LINKED ? [{ ...PR, ...over }] : []));
+  vi.mocked(window.groveBench.getGitSyncStatus).mockImplementation(async (id) => ({ upstream: 'origin/fix-login', ahead: id === LINKED ? 0 : 1, behind: 0 }));
+}
+
+/** With the header's PR button, which reads their pull requests. */
+async function openProjects() {
+  render(PrButton, { sessionId: SID, open: false, onopen: () => {} });
+  render(ThreadProjects, { sessionId: SID });
+  await fireEvent.click(screen.getByTestId('thread-project-button'));
+}
+const row = (name: string) => screen.getAllByTestId('thread-project').find((r) => within(r).queryByText(name))!;
+
+describe('The projects in a thread', () => {
+  it('lists its own project and the linked ones, with what is left to do in each', async () => {
+    withLinkedPr();
+    groveBench().getLinkedStatus.mockResolvedValue([status()]);
+    await openProjects();
+
+    expect(screen.getByTestId('thread-project-button').textContent).toMatch(/app\s*\+1/);
+    expect(within(row('app')).getByText('this thread')).toBeInTheDocument();
+    await waitFor(() => expect(row('app').textContent).toContain('1 to push · no PR yet'));
+    await waitFor(() => expect(row('billing').textContent).toContain('3 files not committed · 2 to push · PR #42 open'));
+    // The thread's own branch name goes without saying.
+    expect(screen.queryByTestId('linked-branch')).toBeNull();
+    // The header's PR button speaks for all of them.
+    expect(screen.getByTestId('pr-button').title).toContain('billing: 1 of 1 check failed');
+  });
+
+  it('names the branch when the linked worktree has another one checked out', async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status({ branch: 'hotfix' })]);
+    await openProjects();
+    expect(await screen.findByTestId('linked-branch')).toHaveTextContent('hotfix');
+  });
+
+  it("opens a project's changes and PR, one choice for both tabs", async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status()]);
+    await openProjects();
+    await waitFor(() => expect(row('billing').textContent).toContain('to push'));
+    await fireEvent.click(screen.getByRole('button', { name: 'billing: PR' }));
+    expect(messageStore.getActiveTab(SID)).toBe('pr');
+    expect(linkedStore.shown(SID)).toBe('/code/billing');
+    expect(screen.queryByTestId('thread-projects')).toBeNull();
+
+    await fireEvent.click(screen.getByTestId('thread-project-button'));
+    await fireEvent.click(screen.getByRole('button', { name: 'app: Changes' }));
+    expect(messageStore.getActiveTab(SID)).toBe('changes');
+    expect(linkedStore.shown(SID)).toBeNull();
+  });
+
+  it('adds a project from the same place, and is only a name when there is none to add', async () => {
+    store.sessions = [{ ...store.sessions[0], linkedRepos: undefined }];
+    await openProjects();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add a project…' }));
+    expect(linkedStore.linkDialogFor).toBe(SID);
+    expect(groveBench().getLinkedStatus).not.toHaveBeenCalled();
+
+    cleanup();
+    store.repos = ['/code/app'];
+    render(ThreadProjects, { sessionId: SID });
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByText('app')).toBeInTheDocument();
+  });
+
+  it("drops a link main doesn't have, once the thread is set up", async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([]);
+    await openProjects();
+    await waitFor(() => expect(store.sessions[0].linkedRepos).toBeUndefined());
+  });
+
+  it("keeps the links of a thread still being set up, which main hasn't made yet", async () => {
+    store.sessions = [{ ...store.sessions[0], status: 'starting' }];
+    groveBench().getLinkedStatus.mockResolvedValue([]);
+    await openProjects();
+    await waitFor(() => expect(groveBench().getLinkedStatus).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.sessions[0].linkedRepos).toEqual(['/code/billing']);
+  });
+
+  it('says when a worktree is gone, and offers nothing it can\'t open', async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status({ missing: true, branch: null, uncommitted: null, sync: null })]);
+    await openProjects();
+    await waitFor(() => expect(row('billing').textContent).toContain('gone'));
+    expect(screen.queryByRole('button', { name: 'billing: PR' })).toBeNull();
+  });
+});
+
+describe('Removing a project from a thread', () => {
+  async function askRemove() {
+    await waitFor(() => expect(row('billing').textContent).toContain('not committed'));
+    await fireEvent.click(screen.getByRole('button', { name: 'More for billing' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: /Remove from this thread/ }));
+  }
+
+  it('checks again, warns about uncommitted files and unmerged commits, then removes it', async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status()]);
+    groveBench().unlinkProject.mockClear();
+    await openProjects();
+    await askRemove();
+
+    expect(await screen.findByTestId('remove-uncommitted')).toHaveTextContent('3 files have uncommitted changes there that will be lost.');
+    await fireEvent.click(screen.getByLabelText('Also delete the branch in billing, if this thread made it'));
+    expect(screen.getByText(/4 commits on fix-login/)).toBeInTheDocument();
+
+    groveBench().getLinkedStatus.mockResolvedValue([]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(groveBench().unlinkProject).toHaveBeenCalledWith(SID, '/code/billing', true));
+    await waitFor(() => expect(store.sessions[0].linkedRepos).toBeUndefined());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Remove billing/ })).toBeNull());
+  });
+
+  it("drops a status read that started before it, so the project doesn't come back", async () => {
+    let answerOld!: (v: LinkedProjectStatus[]) => void;
+    groveBench().getLinkedStatus.mockResolvedValueOnce([status()]);
+    await linkedStore.refresh(SID);
+    // A poll that is slow to answer, started before the project went.
+    groveBench().getLinkedStatus.mockImplementationOnce(() => new Promise((r) => { answerOld = r; }));
+    void linkedStore.refresh(SID);
+    groveBench().getLinkedStatus.mockResolvedValue([]);
+    await linkedStore.unlink(SID, '/code/billing', false);
+    answerOld([status()]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(linkedStore.get(SID)).toEqual([]);
+  });
+
+  it('keeps it and says why when main refuses', async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status()]);
+    groveBench().unlinkProject.mockRejectedValueOnce(new Error('Wait for the turn to end.'));
+    await openProjects();
+    await askRemove();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove' })).toBeEnabled());
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByText('Wait for the turn to end.')).toBeInTheDocument();
+    expect(store.sessions[0].linkedRepos).toEqual(['/code/billing']);
+  });
+});
+
+describe("The PR tab for a linked project", () => {
+  async function openLinkedPr(over: Partial<PrInfo> = {}) {
+    withLinkedPr(over);
+    groveBench().getLinkedStatus.mockResolvedValue([status()]);
+    await linkedStore.refresh(SID);
+    prStore.refreshThread(SID, true);
+    render(PrPanel, { sessionId: SID });
+    await fireEvent.click(within(screen.getByTestId('pr-project-switch')).getByRole('radio', { name: 'billing' }));
+    return screen.findByRole('heading', { name: '#42 Fix login' });
+  }
+
+  it("shows its PR, and asks the thread's agent about it by name and folder", async () => {
+    vi.mocked(window.groveBench.sendMessage).mockClear();
+    await openLinkedPr();
+    // Its worktree stays on its branch.
+    expect(screen.queryByRole('button', { name: 'Switch branch…' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Fix with agent' }));
+    const [to, prompt] = vi.mocked(window.groveBench.sendMessage).mock.calls[0];
+    expect(to).toBe(SID);
+    expect(prompt).toContain('This is about billing, the other project you work in here, at /wt/hash/linked-bar-session.');
+    expect(prompt).toContain('CI is failing on PR #42');
+  });
+
+  it('merges it there, and leaves the thread to its own project', async () => {
+    vi.mocked(window.groveBench.mergePr).mockClear();
+    await openLinkedPr({ checks: { total: 1, passed: 1, failed: 0, pending: 0 }, failingChecks: [], mergeState: 'clean' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Squash and merge' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Squash and merge' }));
+    await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(LINKED, expect.objectContaining({ number: 42, headSha: 'abc1234' }), 'fix-login'));
+    cleanup();
+    await openLinkedPr({ state: 'MERGED' });
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete thread…' })).toBeNull();
+  });
+
+  it('forgets what it kept for a linked project with the thread', () => {
+    prStore.setAuto(LINKED, { fixCi: true });
+    prStore.setDismissed(LINKED, ['comment-1'], true);
+    prStore.clear(SID);
+    expect(prStore.getAuto(LINKED).fixCi).toBe(false);
+    expect(prStore.getDismissedComments(LINKED)).toEqual([]);
+    expect(Object.keys(localStorage).filter((k) => k.includes(SID))).toEqual([]);
+  });
+});

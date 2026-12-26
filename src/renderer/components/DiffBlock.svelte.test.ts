@@ -230,7 +230,7 @@ describe('DiffBlock: open in Changes', () => {
     expect(mockGroveBench.locateChangedFile).toHaveBeenCalledWith('s1', 'src/server.ts');
     await vi.waitFor(() => expect(messageStore.getActiveTab('s1')).toBe('changes'));
     expect(changesFocusStore.requested.s1).toMatchObject({ repo: null, path: 'src/server.ts' });
-    expect(changesFocusStore.fromThread.s1).toBe(true);
+    expect(changesFocusStore.from.s1).toBe('activity');
   });
 
   it('opens a linked project at its file', async () => {

@@ -1,8 +1,9 @@
 <script lang="ts">
   /**
-   * The PR tab's checks: each failed one with its log and a rerun, then the
-   * running ones, then the ones that passed (behind a button when there are
-   * many). Fixing them is here too, in grey, while something else is next.
+   * The PR tab's checks: each failed one with its log, then the running ones,
+   * then the ones that passed (behind a button when there are many). Under
+   * them, a rerun of the failed jobs, and fixing them, in grey, while
+   * something else is next.
    */
   import { untrack } from 'svelte';
   import { prStore } from '../stores/pr.svelte.js';
@@ -13,14 +14,14 @@
   import type { ShipStepState } from '../lib/ship-track.js';
   import { errorMessage } from '../../shared/error-message.js';
   import ShipDot from './ShipDot.svelte';
+  import AgentAsk from './AgentAsk.svelte';
   import PrSection from './PrSection.svelte';
 
-  let { sessionId, prInfo, state: standing, canAgent, offerFix, onfix }: {
-    sessionId: string;
+  let { id, prInfo, state: standing, offerFix, onfix }: {
+    /** The checkout (shared/checkout-id.ts). */
+    id: string;
     prInfo: PrInfo;
     state: ShipStepState;
-    /** The agent can take a turn now. */
-    canAgent: boolean;
     /** Fixing them isn't the next step, so it is offered here. */
     offerFix: boolean;
     onfix: () => void;
@@ -28,10 +29,10 @@
 
   let prOpen = $derived(prInfo.state === 'OPEN');
   let checks = $derived(prInfo.checks);
-  let auto = $derived(prStore.getAuto(sessionId));
-  let isNew = $derived(prStore.getAlerts(sessionId).some((a) => a.kind === 'ci_failed'));
-  /** The failed GitHub Actions jobs, by run: each with its log, each run
-   *  with a rerun. */
+  let auto = $derived(prStore.getAuto(id));
+  let isNew = $derived(prStore.getAlerts(id).some((a) => a.kind === 'ci_failed'));
+  /** The failed GitHub Actions jobs, by run. GitHub reruns a run's failed
+   *  jobs together, never one of them. */
   let failingRuns = $derived(prInfo.failingRuns ?? []);
   /** Failing checks with no Actions job here to show: other CI services',
    *  whose logs are with the service that ran them. Without failing runs,
@@ -66,7 +67,7 @@
     loadingLog = job.id;
     error = null;
     try {
-      await prStore.openJobLog(sessionId, run, job);
+      await prStore.openJobLog(id, run, job);
     } catch (e) {
       error = errorMessage(e, 'Could not read the log');
     } finally {
@@ -74,19 +75,26 @@
     }
   }
 
-  async function rerun(run: FailingRun) {
-    error = null;
-    try {
-      await prStore.rerunFailedJobs(sessionId, run);
-    } catch (e) {
-      error = errorMessage(e, 'Rerun failed');
-    }
-  }
+  // ── Rerun: every run's failed jobs, in one go ──
+  /** Those GitHub would take: finished, and not asked for already. */
+  let canRerun = $derived(failingRuns.filter((run) => !run.pending && !prStore.getRerun(id, run.runId)));
+  let rerunAsked = $derived(failingRuns.map((run) => prStore.getRerun(id, run.runId)).filter((asked) => asked !== undefined));
+  let rerunText = $derived(
+    canRerun.length > 0 || rerunAsked.length === 0 ? 'Rerun failed jobs'
+      : rerunAsked.includes('requesting') ? 'Asking GitHub…'
+      : 'Rerun requested',
+  );
+  let rerunTitle = $derived(
+    canRerun.length > 0 ? 'Rerun the failed GitHub Actions jobs, and the jobs that need them'
+      : rerunAsked.length > 0 ? 'The checks show it once GitHub starts it'
+      : 'Wait for the run to finish: GitHub reruns failed jobs only once every job in it is done',
+  );
 
-  function rerunTitle(run: FailingRun, asked: 'requesting' | 'requested' | undefined): string {
-    if (asked === 'requested') return 'Rerun requested. The checks show it once GitHub starts it';
-    if (run.pending) return 'Wait for this run to finish: GitHub reruns failed jobs only once every job in it is done';
-    return 'Rerun this run\'s failed jobs, and the jobs that need them, on GitHub';
+  async function rerun() {
+    error = null;
+    const results = await Promise.allSettled(canRerun.map((run) => prStore.rerunFailedJobs(id, run)));
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) error = errorMessage(failed.reason, 'Rerun failed');
   }
 
   function duration(seconds: number | undefined): string {
@@ -107,21 +115,15 @@
   {#if failingRuns.length + otherFailing.length + running.length + passed.length > 0}
     <ul class="flex flex-col gap-1.5">
       {#each failingRuns as run (run.runId)}
-        {@const asked = prStore.getRerun(sessionId, run.runId)}
-        {#each run.jobs as job, i (job.id ?? job.name)}
+        {#each run.jobs as job (job.id ?? job.name)}
           <li class={line} data-testid="failed-job">
             <ShipDot state="failed" />
             <span class="min-w-0 truncate" title="{run.workflow ?? 'Actions'} / {job.name}, GitHub Actions run {run.runId}">{run.workflow ?? 'Actions'} / <span class="text-red-400">{job.name}</span></span>
             {#if job.seconds !== undefined}<span class="shrink-0 text-caption text-muted-foreground">{duration(job.seconds)}</span>{/if}
             <span class="ml-auto flex shrink-0 items-center gap-1">
               {#if job.id}
-                <Button variant="subtle" size="2xs" onclick={() => openLog(run, job)} disabled={loadingLog !== null} title="Read the end of this job's log">
-                  {loadingLog === job.id ? 'loading…' : 'log'}
-                </Button>
-              {/if}
-              {#if i === 0 && prOpen}
-                <Button variant="subtle" size="2xs" onclick={() => rerun(run)} disabled={run.pending || asked !== undefined} title={rerunTitle(run, asked)}>
-                  {asked === 'requesting' ? 'asking…' : asked === 'requested' ? 'rerun requested' : 'rerun'}
+                <Button variant="subtle" size="2xs" onclick={() => openLog(run, job)} disabled={loadingLog !== null} title="Read the end of this job's log" aria-label="Log of {job.name}">
+                  {loadingLog === job.id ? 'Loading…' : 'Log'}
                 </Button>
               {/if}
             </span>
@@ -163,12 +165,13 @@
   {#if prOpen}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground">
       {#if offerFix && (checks?.failed ?? 0) > 0}
-        <Button size="xs" variant="subtle" onclick={onfix} disabled={!canAgent} title={canAgent ? 'Send a turn asking the agent to read the CI logs and fix the failures' : 'The agent must be idle and running'}>
-          Fix with agent
-        </Button>
+        <AgentAsk {id} variant="subtle" label="Fix with agent" title="Ask the agent to read the CI logs and fix the failures" asked={prStore.askState(id, `fix-ci:${prInfo.number}`)} onclick={onfix} />
+      {/if}
+      {#if failingRuns.length > 0}
+        <Button size="xs" variant="subtle" onclick={rerun} disabled={canRerun.length === 0} title={rerunTitle}>{rerunText}</Button>
       {/if}
       <label class="flex cursor-pointer items-center gap-1.5 hover:text-foreground" title="Send a fix turn when CI fails, and straight away if it is failing now. A busy thread gets it once it is free. After 2 tries without CI going green, it asks for you: tick it again for 2 more. git push and gh may need to be allowed">
-        <Checkbox class="size-3.5" checked={auto.fixCi} onCheckedChange={(v) => prStore.setAuto(sessionId, { fixCi: v === true })} />
+        <Checkbox class="size-3.5" checked={auto.fixCi} onCheckedChange={(v) => prStore.setAuto(id, { fixCi: v === true })} />
         Fix automatically when checks fail
       </label>
     </div>

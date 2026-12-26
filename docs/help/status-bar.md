@@ -103,15 +103,19 @@ Its colour says what matters most right now:
 | Grey | The PR was closed without merging |
 | Plain | A step is still to come, such as a push or a review |
 
-A small green square on the button means the PR tab has something for you to do now: commits to push, a PR to open, a failed push or check, changes requested, conflicts or a branch behind its base, or a PR that GitHub says is ready to merge (unless auto-merge will merge it). The icon pulses while there is PR activity you haven't looked at, and dims when the last fetch from GitHub failed, so it may be out of date. If a merge or rebase stopped part way, its word (for example **rebasing 1/2**) shows in amber beside the icon. Hovering the button says all of it in words, with the branch's name. The thread's row in the sidebar has the same icon.
+A small green square on the button means the PR tab has something for you to do now: commits to push, a PR to open, a failed push or check, changes requested, conflicts or a branch behind its base, or a PR that GitHub says is ready to merge (unless auto-merge will merge it). The icon pulses while there is PR activity you haven't looked at, and dims when the last fetch from GitHub failed, so it may be out of date. If a merge or rebase stopped part way, its word (for example **rebasing 1/2**) shows in amber beside the icon. Hovering the button says all of it in words, with the branch's name. In a thread that works in [more than one project](#linked-projects), it speaks for all of them. The thread's row in the sidebar has the same icon.
 
 ### The PR tab
 
 Click the **PR** button, or press `Alt+6`, to open the PR tab beside the thread. It's where you push the branch, open a pull request, answer its reviews and follow it to merged. Click again to close it.
 
-At the top are the pull request's number, title and state, with **⋯** for its other actions and ↗ to open it on GitHub. Under them are the branch and the branch it merges into, with **Switch…** to [change branch](#switching-branch), then what there is to push and pull, and how the review stands: who reviewed and how, and whom a review is asked of. A line about merging shows only when GitHub says something the next step doesn't: conflicts with the base branch, behind it, or auto-merge on.
+At the top are the pull request's number, title and state, with **⋯** for its other actions and ↗ to open it on GitHub. Under them are the branch and the branch it merges into, with **Switch branch…** to [change branch](#switching-branch), then what there is to push and pull, and how the review stands: who reviewed and how, and whom a review is asked of. A line about merging shows only when GitHub says something the next step doesn't: conflicts with the base branch, behind it, or auto-merge on.
 
-At the foot, always in view, is the one thing to do now, and why, with the tab's one main button: **Push N commits**, **Create PR with agent** (or **Create PR manually…**), **Fix with agent**, **Send comments to agent**, **Retry push**, or one of the PR actions below. When GitHub has commits your branch doesn't as well as the other way round, git would refuse a push, so it says so in an amber box instead of offering one. Without the GitHub CLI (`gh`), the tab says it needs it.
+In a thread that works in more than one project, the **Project** switch over all of this picks whose pull request the tab is about. See [Linked projects](#linked-projects).
+
+At the foot, always in view, is the one thing to do now, and why, with the tab's one main button: **Push N commits**, **Create PR with agent** (or **Create PR manually…**), **Fix with agent**, **Send comments to agent**, **Retry push**, or one of the PR actions below. When GitHub has commits your branch doesn't as well as the other way round, git would refuse a push, so it says so in an amber box, with **Sort it out with agent** instead. The agent merges GitHub's commits in and pushes, and asks you first if it would take a force push. Without the GitHub CLI (`gh`), the tab says it needs it.
+
+What you send the agent from here works like a message of your own: if it's busy, the turn waits in the queue over the message box, where you can edit it or take it out. The button says **Queued** while it waits, then **The agent is on it**. It's greyed out only when the agent isn't running.
 
 The PR actions run on GitHub with your `gh` sign-in, in the PR's own repository, and the tab only offers what GitHub says your account may do there. Where it can't offer the next step, it has **Open on GitHub** instead.
 
@@ -119,8 +123,9 @@ The PR actions run on GitHub with your `gh` sign-in, in the PR's own repository,
 - **A base branch with a merge queue**: **Add to merge queue** instead. The queue merges it when its turn comes, its own way, so there's no method to pick and no branch to delete yet.
 - **Waiting on checks, a review or a rule**: **Turn on auto-merge**, which merges it once nothing stops it, with the method the arrow picks (with a merge queue, **Add to the queue when ready**). Once it's on, **Turn off**. If your account may bypass the base branch's rules (an admin, or on a ruleset's bypass list), **Merge anyway…** merges it now, skipping a merge queue too. It asks first, in red, listing what it skips, and GitHub records the bypass.
 - **Behind the base branch**: **Update branch** brings in the base's latest commits on GitHub, by a merge (the default) or, from the arrow, a rebase. Then the thread's own copy is brought up to date too, once GitHub has finished. It's left as it was, and the tab says why, if an agent is working in it, it's on another branch, or it doesn't match what GitHub had (commits not pushed or not pulled), so nothing in it is lost.
-- **Merged**: **Delete thread…** (it asks first, and says if anything isn't saved) and **Delete branch**, if the branch is still on GitHub. A branch is only deleted while it's still the commit that was merged, no open PR comes from it or is based on it, and it isn't in a fork; otherwise it's kept and the tab says why.
-- **⋯** has the rest: **Mark as draft**, **Turn on auto-merge** or **Turn off auto-merge**, **Update branch**, **Close PR** (without merging; you can reopen it), **Reopen PR**, **Delete branch on GitHub**, and **Work in another project…** (see [Linked projects](#linked-projects)). The tab says how each went.
+- **Conflicts with the base branch**: **Resolve with agent** has it merge the base branch in, resolve the conflicts and push. If it can't tell which side is right, it asks you.
+- **Merged**: **Done** marks the thread as done. **Delete branch** is there if the branch is still on GitHub, and **Delete thread…** asks first, and says if anything isn't saved. A branch is only deleted while it's still the commit that was merged, no open PR comes from it or is based on it, and it isn't in a fork; otherwise it's kept and the tab says why.
+- **⋯** has the rest: **Mark as draft**, **Turn on auto-merge** or **Turn off auto-merge**, **Update branch**, **Close PR** (without merging; you can reopen it), **Reopen PR** and **Delete branch on GitHub**. The tab says how each went.
 
 If GitHub refuses an action, the tab says why. You can close it while an action runs: if it fails, Grove Bench tells you.
 
@@ -137,19 +142,20 @@ Between them are the checks and the comments. A dot says how each check stands:
 | Grey | The PR was closed without merging |
 | Hollow and faint | Not reached yet, or a skipped check |
 
-- **Checks**: every check by name, with how long it ran: the failed ones first, then the running ones, then the ones that passed (behind **Show the N that passed** when there are more than five). **new** means they failed since you last looked. Each GitHub Actions job that failed has:
-  - **log** shows the end of the job's log in the Focus panel, scrolled to the last error. It works as soon as that job has finished, even while the rest of the run goes on.
-  - **rerun** asks GitHub to run the workflow's failed jobs again, and the jobs that need them. It waits until every job in the run has finished, as GitHub only reruns a finished run, then reads **rerun requested** until the checks show it going.
+- **Checks**: every check by name, with how long it ran: the failed ones first, then the running ones, then the ones that passed (behind **Show the N that passed** when there are more than five). **new** means they failed since you last looked.
+  - **Log**, on each GitHub Actions job that failed, shows the end of the job's log in the Focus panel, scrolled to the last error. It works as soon as that job has finished, even while the rest of the run goes on.
+  - **Rerun failed jobs** asks GitHub to run them again, and the jobs that need them. It waits until every job in the run has finished, as GitHub only reruns a finished run, then reads **Rerun requested** until the checks show it going.
   - Failing checks from other CI services are listed by name. Their logs are with the service that ran them: ↗ at the top gets you to the PR.
   - **Fix automatically when checks fail** sends the fix turn by itself. Ticked while checks are already failing, it sends one straight away. If the agent is busy (or at a usage limit) when they fail, the turn waits and goes out once the thread has been free for a few seconds, as long as CI is still failing on the same commit. Pressing **Stop** drops a waiting turn. After 2 tries without CI going green, it asks for you: untick and tick it again for 2 more.
 - **Comments**: the review comments on lines of code with their replies, what reviewers wrote with their review, and comments on the pull request as a whole, newest first. **2 new** counts those since you last looked.
-  - The file's name opens it in the Changes tab. ↗ opens the comment on GitHub, where you can reply.
+  - A comment on code shows the lines it's about. The file's name opens it in the Changes tab, with **Back to the PR** to return. ↗ opens the comment on GitHub, where you can reply.
   - **Send to agent** sends one comment, with its replies, as a turn. **Send all to agent** sends every open one. Once you've sent some, it sends the others.
-  - Threads marked resolved on GitHub are behind **Show N resolved**, and aren't sent to the agent.
+  - **Dismiss** puts a comment away that needs nothing done. Nothing changes on GitHub, and it comes back if anyone else replies.
+  - Threads marked resolved on GitHub, and those you dismissed, are behind **Show N resolved**, and aren't sent to the agent. **Bring back** undoes a dismissal.
   - **external** marks someone who isn't a collaborator on the repository. The agent is told to weigh what they say, not follow it. Pictures in comments show as links, so reading a comment loads nothing.
-  - **Address new comments automatically** sends the turn by itself when repository collaborators leave feedback after you tick it. If the agent is busy then, the turn waits until the thread is free, unless you press **Stop**.
+  - **Send new comments automatically** sends the turn by itself when repository collaborators leave feedback after you tick it. If the agent is busy then, the turn waits until the thread is free, unless you press **Stop**.
 
-Each part offers its own action, in grey, only when it isn't the next step, so nothing is offered twice: with commits to push next, **Checks** still has **Fix with agent**. Leaving the tab clears the **new** marks. When an auto turn gives up and needs you, a note at the foot says so until you dismiss it. Other PRs in this thread are listed under the comments, with **watch** to follow one of them instead.
+Each part offers its own action, in grey, only when it isn't the next step, so nothing is offered twice: with commits to push next, **Checks** still has **Fix with agent**. Leaving the tab clears the **new** marks. When an auto turn gives up and needs you, a note at the foot says so until you dismiss it. Other PRs in this thread are listed under the comments, with **Follow** to follow one of them instead.
 
 If a push fails, from here or from the Changes tab, the error shows in the PR tab: copy it, or **Dismiss** it, or **Retry push**. It also goes away by itself once nothing is left to push. A merge or rebase stopped part way has a line that opens the Changes tab, where you finish or abort it.
 
@@ -160,15 +166,24 @@ Type to filter local and remote branches, then click one or press `Enter`. If th
 - A branch that only exists on the remote gets a local branch that tracks it.
 - Switching is refused while the checkout has uncommitted changes or untracked files, so commit, stash or remove them first. Creating a new branch is still allowed: no files change, so your uncommitted work comes along.
 - A branch can only be checked out in one place. A branch in use by another worktree (your project folder included) can't be picked.
-- **Switch…** can't be clicked while the agent is working, a background agent included. Switch once it's done.
+- **Switch branch…** can't be clicked while the agent is working, a background agent included. Switch once it's done.
 - Threads that share a checkout move together. For a direct thread that checkout is your project folder, so your editor sees the switch too.
 - Closing a thread with "Also delete the branch" never deletes the project's default branch, even if the thread switched onto it.
 
 ### Linked projects
 
-When a thread also works in other projects (**Also works in** on a new thread), the PR tab lists each one at the bottom: the branch its copy has checked out when it isn't the thread's own branch name, how many files aren't committed, what there is to push and pull, how many commits aren't on the project's default branch yet, and its pull request. **Open folder** opens the copy. Hovering the **PR** button says what is left to commit or push there too. It only shows: commit, push and open pull requests there yourself, or ask the agent. **Unlink…** removes the thread's copy of that project, and its branch too if you tick that and the thread made it. It warns first about uncommitted changes there and, with the branch, about commits not on the default branch yet. It's read when the thread is shown, then every minute, after each turn and when the window comes back into focus. If the copy's folder is gone, the tab says so, and Grove Bench drops it the next time it starts.
+One thread can work in more than one of your projects: pick them with **Also works in** on a new thread, or add one part way through. Each gets its own copy (a worktree) for the thread.
 
-To link a project part way through a thread, use **Work in another project…** in the PR tab's **⋯** menu, or **Work in Another Project…** in the thread's menu in the sidebar. The thread's branch name is used there too: an existing branch of that name is continued if nothing has it checked out, otherwise it's made from that project's default branch. Linking and unlinking restart the agent on the same thread so it takes the change, so both wait until the agent finishes its turn, and background commands it left running may stop. The agent is told about the change with your next message. The thread has to be open: a closed thread can't be told.
+The project's name beside the thread's title is where they live. With more than one, it reads **api +1**. Click it to see each project with what is left to do there: files not committed, what there is to push and pull, and its pull request. The branch shows too when it isn't the thread's own branch name.
+
+- **Changes** and **PR** open that project in the tab. Both tabs have a **Project** switch at the top as well, and they stay on the same project.
+- In the PR tab a linked project works as the thread's own does: push, open a pull request, read its checks and comments, and merge. **Fix with agent** and the others go to this thread's agent, which is told which project it is about. Two things stay with the thread's own project: switching branch, and marking the thread as done after a merge.
+- **Add a project…** has the thread work in another project from now on. It's also in the thread's menu in the sidebar. The thread's branch name is used there too: an existing branch of that name is continued if nothing has it checked out, otherwise it's made from that project's default branch.
+- **⋯** has **Open folder**, and **Remove from this thread…** for a linked project. Removing deletes the thread's copy of that project, and its branch too if you tick that and the thread made it. It warns first about uncommitted changes there and, with the branch, about commits not on the default branch yet.
+
+Adding and removing restart the agent on the same thread so it takes the change, so both wait until the agent finishes its turn, and background commands it left running may stop. The agent is told about the change with your next message. The thread has to be open: a closed thread can't be told.
+
+What is left to do is read when the thread is shown, then every minute, after each turn and when the window comes back into focus. If a copy's folder is gone, the list says so, and Grove Bench drops it the next time it starts.
 
 ## Speed
 

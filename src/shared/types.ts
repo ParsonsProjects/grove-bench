@@ -1022,6 +1022,9 @@ export interface PrReviewComment {
   /** File the comment is anchored to (absent for review bodies / conversation comments). */
   path?: string;
   line?: number;
+  /** The lines of the diff it is on, the last one its own, each with its
+   *  +, - or space. Not on replies. */
+  hunk?: string;
   body: string;
   /** When it was written (ISO), and its page on GitHub. */
   createdAt?: string;
@@ -1068,9 +1071,6 @@ export interface LinkedProjectStatus {
   base: string | null;
   /** Commits on the branch that `base` doesn't have. */
   unmerged: number | null;
-  /** The branch's pull request: only when asked for (`pr`), and null when
-   *  there is none or GitHub couldn't be asked. */
-  pr: PrInfo | null;
 }
 
 /** One commit on the session branch that isn't on the base branch. */
@@ -2040,10 +2040,9 @@ export interface GroveBenchAPI {
   push(sessionId: string): Promise<void>;
   getGitSyncStatus(sessionId: string): Promise<GitSyncStatus>;
   /** The thread's linked projects as git sees them now, in the order they
-   *  were linked. `pr`: also look up each branch's pull request (GitHub).
-   *  `timeout`: kill each git command after this many ms (a check the user
-   *  waits on). */
-  getLinkedStatus(sessionId: string, opts?: { pr?: boolean; timeout?: number }): Promise<LinkedProjectStatus[]>;
+   *  were linked. `timeout`: kill each git command after this many ms (a
+   *  check the user waits on). */
+  getLinkedStatus(sessionId: string, opts?: { timeout?: number }): Promise<LinkedProjectStatus[]>;
   /** Commits on the thread's branch that `base` doesn't have. Check `error`
    *  before reading an empty list as none. `timeout`: kill each git command
    *  after this many ms. */

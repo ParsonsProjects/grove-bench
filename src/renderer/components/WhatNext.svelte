@@ -9,6 +9,8 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
+  import { linkedStore } from '../stores/linked.svelte.js';
+  import { parseCheckoutId } from '../../shared/checkout-id.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { threadWorking } from '../lib/thread-working.js';
   import { hasAgentReply } from '../lib/message-view.js';
@@ -28,6 +30,8 @@
     'fix-ci': 'Fix the checks…',
     'address-reviews': 'Answer the review…',
     'open-pr': 'Sort out the pull request…',
+    'resolve-conflicts': 'Resolve the conflicts…',
+    'catch-up': 'Sort out the push…',
     'merge': 'Merge…',
     'mark-ready': 'Mark ready for review…',
     'update-branch': 'Update the branch…',
@@ -42,8 +46,24 @@
   );
   let files = $derived(gitStatusStore.getStatus(sessionId).entries.length);
   let looking = $derived(['changes', 'checkpoints'].includes(messageStore.getActiveTab(sessionId)));
-  let track = $derived(session?.noGit ? null : prStore.branchShip(sessionId).track);
-  let step = $derived(track?.actionable && track.next?.action && messageStore.getActiveTab(sessionId) !== 'pr' ? STEP[track.next.action] : undefined);
+  /** The first of the thread's projects with a step to take, its own first. */
+  let next = $derived.by(() => {
+    if (session?.noGit || messageStore.getActiveTab(sessionId) === 'pr') return null;
+    for (const id of prStore.checkouts(sessionId)) {
+      const track = prStore.branchShip(id).track;
+      const text = track.actionable && track.next?.action ? STEP[track.next.action] : undefined;
+      if (!text) continue;
+      const { linkedRepo } = parseCheckoutId(id);
+      const project = linkedRepo ? store.repoDisplayName(linkedRepo) : null;
+      return { linkedRepo, text: project ? `${project}: ${text}` : text, headline: track.next?.headline };
+    }
+    return null;
+  });
+
+  function openPr(linkedRepo: string | null) {
+    linkedStore.show(sessionId, linkedRepo);
+    messageStore.setActiveTab(sessionId, 'pr');
+  }
 
   function lookAtChanges() {
     messageStore.setActiveTab(sessionId, 'changes');
@@ -51,14 +71,15 @@
   }
 </script>
 
-{#if idle && ((files > 0 && !looking) || step)}
+{#if idle && ((files > 0 && !looking) || next)}
   <div class="flex flex-wrap items-center gap-2 px-4 pt-3 text-xs text-muted-foreground" data-testid="what-next">
     <span>What next?</span>
     {#if files > 0 && !looking}
       <Button variant="subtle" size="xs" onclick={lookAtChanges}><FileDiffIcon />Look at {files} changed file{files === 1 ? '' : 's'}</Button>
     {/if}
-    {#if step}
-      <Button variant="subtle-primary" size="xs" onclick={() => messageStore.setActiveTab(sessionId, 'pr')} title={track?.next?.headline}><GitBranchIcon />{step}</Button>
+    {#if next}
+      {@const { linkedRepo, text, headline } = next}
+      <Button variant="subtle-primary" size="xs" onclick={() => openPr(linkedRepo)} title={headline}><GitBranchIcon />{text}</Button>
     {/if}
   </div>
 {/if}

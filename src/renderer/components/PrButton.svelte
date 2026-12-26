@@ -2,20 +2,19 @@
   /**
    * The thread header's PR button: one icon for where the branch is on its
    * way to merged (ShipIcon, as on the sidebar's row), and a green mark when
-   * the PR tab has something for you to do. It opens that tab, and says the
-   * rest in its tooltip: the branch, its checks, automatic turns, and what is
-   * left in linked projects.
+   * the PR tab has something for you to do, in any of the thread's projects.
+   * It opens that tab, and says the rest in its tooltip: the branch, its
+   * checks, automatic turns, and what is left in linked projects.
    *
-   * Every thread's header stays mounted, so this is also what keeps the PR
-   * and the linked projects read, whether or not the tab is open.
+   * Every thread's header stays mounted, so this is also what keeps the PRs
+   * read, whether or not the tab is open.
    */
+  import { untrack } from 'svelte';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { operationShort, operationTitle } from '../lib/git-operation.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
-  import { linkedStore } from '../stores/linked.svelte.js';
-  import { linkedToDo } from '../lib/linked-summary.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import GitPullRequestIcon from '@lucide/svelte/icons/git-pull-request';
   import ShipIcon from './ShipIcon.svelte';
@@ -37,21 +36,19 @@
   let prInfo = $derived(prStore.getPr(sessionId));
 
   // ── Polling ──
-  // Poll PR + branch sync status while the header is mounted
-  $effect(() => prStore.watch(sessionId));
-
-  let linkedRepos = $derived(session?.linkedRepos ?? []);
+  // At once, and as a project is linked. From then on prStore polls them.
+  let checkouts = $derived(prStore.checkouts(sessionId));
+  let checkoutKey = $derived(checkouts.join('\n'));
   $effect(() => {
-    if (linkedRepos.length === 0) return;
-    return linkedStore.watch(sessionId);
+    void checkoutKey;
+    untrack(() => prStore.refreshThread(sessionId));
   });
 
   // Re-fetch PR info when a turn finishes (agent may have committed/pushed/created a PR)
   let prevRunning = $state(false);
   $effect(() => {
     if (prevRunning && !isRunning) {
-      void prStore.refresh(sessionId, true);
-      if (linkedRepos.length > 0) void linkedStore.refresh(sessionId);
+      prStore.refreshThread(sessionId, true);
     }
     prevRunning = isRunning;
   });
@@ -72,26 +69,28 @@
   /** The same icon and words as the sidebar's row for this thread. */
   let ship = $derived(prStore.branchShip(sessionId));
   let track = $derived(ship.track);
+  /** The linked projects' branches, for what is left to do in them. */
+  let linked = $derived(checkouts.slice(1).map((id) => ({ name: store.repoDisplayName(prStore.repoOf(id)), ship: prStore.branchShip(id) })));
+  let toDo = $derived(track.actionable || linked.some((l) => l.ship.track.actionable));
+  let alert = $derived(ship.alert || linked.some((l) => l.ship.alert));
   let repoName = $derived(session?.repoPath ? store.repoDisplayName(session.repoPath) : '');
   /** The icon is shape and colour only: the tooltip says it in words. */
   let title = $derived.by(() => {
     if (session?.noGit) return 'PR (Alt+6)';
     const parts = [`${repoName ? `${repoName} / ` : ''}${sessionBranch || 'no branch'}${ship.summary ? `: ${ship.summary}` : ''}`];
     if (operation) parts.push(`${operationTitle(operation)} stopped part way`);
-    if (ship.alert) parts.push('new PR activity');
+    if (alert) parts.push('new PR activity');
     if (ship.stale) parts.push('may be out of date, the last GitHub fetch failed');
     // Saved across restarts, so say when it is on rather than leave it hidden.
     const auto = [prAuto.fixCi && 'fix CI', prAuto.addressReviews && 'address reviews'].filter(Boolean);
     if (prInfo?.state === 'OPEN' && auto.length > 0) parts.push(`auto: ${auto.join(' + ')}`);
     if (otherPrCount > 0) parts.push(`+${otherPrCount} more PR${otherPrCount === 1 ? '' : 's'} in this thread`);
-    if (linkedRepos.length > 0) {
-      parts.push(...linkedStore.get(sessionId).flatMap((l) => linkedToDo(store.repoDisplayName(l.repoPath), l) ?? []));
-    }
+    parts.push(...linked.flatMap((l) => (l.ship.track.actionable && l.ship.track.next ? [`${l.name}: ${l.ship.track.next.headline}`] : [])));
     return `PR (Alt+6). ${parts.join(', ')}`;
   });
   let label = $derived(
     session?.noGit ? 'PR'
-      : `PR${ship.summary ? `, ${ship.summary}` : ''}${track.actionable ? ', something to do' : ''}${operation ? `, ${operationTitle(operation)} stopped part way` : ''}`,
+      : `PR${ship.summary ? `, ${ship.summary}` : ''}${toDo ? ', something to do' : ''}${operation ? `, ${operationTitle(operation)} stopped part way` : ''}`,
   );
 </script>
 
@@ -110,8 +109,8 @@
   {:else}
     <!-- Dimmed when the last GitHub fetch failed, so it may be old; pulsing
          while there is PR activity you haven't looked at. -->
-    <ShipIcon stage={track.stage} stale={ship.stale} alert={ship.alert && !open} iconClass="size-4" data-testid="ship-icon" />
+    <ShipIcon stage={track.stage} stale={ship.stale} alert={alert && !open} iconClass="size-4" data-testid="ship-icon" />
     {#if operation}<span class="text-xs text-status-attention">{operationShort(operation)}</span>{/if}
-    {#if track.actionable}<span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>{/if}
+    {#if toDo}<span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>{/if}
   {/if}
 </Button>

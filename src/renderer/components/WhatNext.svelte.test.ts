@@ -7,6 +7,8 @@ import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
+import { linkedStore } from '../stores/linked.svelte.js';
+import { checkoutId } from '../../shared/checkout-id.js';
 
 const ID = 's1';
 const reply = { kind: 'text', id: 't', text: 'All done' };
@@ -77,5 +79,20 @@ describe('WhatNext', () => {
     next(action, actionable);
     render(WhatNext, { sessionId: ID });
     expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Look at 2 changed files']);
+  });
+
+  it("offers a linked project's next step by name, and opens the PR tab on it", async () => {
+    store.sessions = [{ ...store.sessions[0], linkedRepos: ['/code/billing'] }];
+    const linked = checkoutId(ID, '/code/billing');
+    const nothing = prStore.branchShip(ID);
+    vi.spyOn(prStore, 'branchShip').mockImplementation((id) => (id !== linked ? nothing : {
+      ...nothing,
+      track: { steps: [], stage: { icon: 'branch', state: 'todo' }, summary: '', actionable: true, next: { step: 'push', headline: '1 commit not pushed', action: 'push', tone: 'act' } },
+    } as never));
+    render(WhatNext, { sessionId: ID });
+    await fireEvent.click(screen.getByRole('button', { name: 'billing: Push…' }));
+    expect(messageStore.getActiveTab(ID)).toBe('pr');
+    expect(linkedStore.shown(ID)).toBe('/code/billing');
+    linkedStore.forget(ID);
   });
 });

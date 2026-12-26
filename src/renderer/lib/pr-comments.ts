@@ -33,18 +33,19 @@ export function commentThreads(comments: readonly PrReviewComment[]): PrCommentT
   return [...byId.values()].sort((a, b) => last(b).localeCompare(last(a)));
 }
 
-/** Whether the agent has been sent all of a thread that is there to answer:
- *  its own replies since don't count. */
-export function threadSent(thread: PrCommentThread, sent: ReadonlySet<string>): boolean {
+/** Whether all of a thread that is there to answer has been marked (sent to
+ *  the agent, or dismissed): replies of your own since don't count, and a new
+ *  one from anyone else brings it back. */
+export function threadMarked(thread: PrCommentThread, sent: ReadonlySet<string>): boolean {
   const theirs = thread.comments.filter((c) => !c.mine);
   return (theirs.length > 0 ? theirs : thread.comments).every((c) => sent.has(c.id));
 }
 
-/** The open threads to send for "all": those not sent yet, or every one when
- *  they all have been. */
-export function threadsToSend(comments: readonly PrReviewComment[], sent: ReadonlySet<string>): PrCommentThread[] {
-  const open = commentThreads(comments).filter((t) => !t.resolved);
-  const left = open.filter((t) => !threadSent(t, sent));
+/** The threads to send for "all": neither resolved nor dismissed, and not
+ *  sent yet, or every one when they all have been. */
+export function threadsToSend(comments: readonly PrReviewComment[], sent: ReadonlySet<string>, dismissed: ReadonlySet<string>): PrCommentThread[] {
+  const open = commentThreads(comments).filter((t) => !t.resolved && !threadMarked(t, dismissed));
+  const left = open.filter((t) => !threadMarked(t, sent));
   return left.length > 0 ? left : open;
 }
 
