@@ -656,32 +656,42 @@ function hunkOf(c: GhApiComment): string | undefined {
   return lines.slice(-Math.min(Math.max(covers, HUNK_LINES), MAX_HUNK_LINES)).join('\n') || undefined;
 }
 
-const THREADS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+/** 100 threads a page, GitHub's most. */
+const MAX_THREAD_PAGES = 10;
+const THREADS_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100) { nodes { isResolved comments(first: 1) { nodes { databaseId } } } }
+      reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 1) { nodes { databaseId } } } }
     }
   }
 }`;
 
 /** The first comment of each review thread marked resolved, by id. REST
- *  doesn't say which are. Empty when GitHub doesn't answer: the comments are
- *  then all shown as open, which loses nothing. */
+ *  doesn't say which are. Those on a page GitHub doesn't answer for are left
+ *  out: their comments show as open, which loses nothing. */
 async function resolvedThreads(repoPath: string, prNumber: number): Promise<Set<number>> {
+  const resolved = new Set<number>();
+  let after: string | null = null;
   try {
-    const answer: unknown = JSON.parse(await ghOnline([
-      'api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-F', `number=${prNumber}`, '-f', `query=${THREADS_QUERY}`,
-    ], repoPath));
-    const threads = at(answer, 'data', 'repository', 'pullRequest', 'reviewThreads', 'nodes');
-    if (!Array.isArray(threads)) return new Set();
-    return new Set((threads as unknown[]).flatMap((thread) => {
-      const first = at(thread, 'comments', 'nodes');
-      const id = Array.isArray(first) ? at(first[0], 'databaseId') : undefined;
-      return at(thread, 'isResolved') === true && typeof id === 'number' ? [id] : [];
-    }));
-  } catch {
-    return new Set();
-  }
+    for (let page = 0; page < MAX_THREAD_PAGES; page++) {
+      const answer: unknown = JSON.parse(await ghOnline([
+        'api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-F', `number=${prNumber}`,
+        ...(after ? ['-f', `after=${after}`] : []), '-f', `query=${THREADS_QUERY}`,
+      ], repoPath));
+      const list = at(answer, 'data', 'repository', 'pullRequest', 'reviewThreads');
+      const threads = at(list, 'nodes');
+      if (!Array.isArray(threads)) break;
+      for (const thread of threads as unknown[]) {
+        const first = at(thread, 'comments', 'nodes');
+        const id = Array.isArray(first) ? at(first[0], 'databaseId') : undefined;
+        if (at(thread, 'isResolved') === true && typeof id === 'number') resolved.add(id);
+      }
+      const next = at(list, 'pageInfo', 'endCursor');
+      if (at(list, 'pageInfo', 'hasNextPage') !== true || typeof next !== 'string') break;
+      after = next;
+    }
+  } catch { /* what was read so far */ }
+  return resolved;
 }
 
 /** Inline review comments, submitted review bodies, and PR conversation comments,

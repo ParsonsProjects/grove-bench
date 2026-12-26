@@ -339,6 +339,19 @@ describe('multiple PRs per session', () => {
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, expect.stringContaining('PR #52 for this branch (feat/x-part-2)'), undefined, undefined);
   });
 
+  it('has comments to send again when the agent never got them', async () => {
+    messageStore.destroySession(SID); // free, whatever a test before left running
+    setStatus('running');
+    await refreshWith(open());
+    mockGroveBench.getPrReviewComments.mockResolvedValue([{ id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' }]);
+    expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
+    expect(prStore.getSentComments(SID)).toEqual(['r1']);
+    messageStore.ingestEvent(SID, { type: 'process_exit' });
+    messageStore.ingestEvent(SID, { type: 'error', message: 'Message not delivered', undelivered: true });
+    expect(prStore.getSentComments(SID)).toEqual([]);
+    messageStore.destroySession(SID);
+  });
+
   it('makes a PR created from the app the primary, ahead of any pick', async () => {
     setStatus('running');
     await refreshWith(open(), merged());

@@ -19,10 +19,10 @@
   import { threadWorking } from '../lib/thread-working.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
-  import { prStore, prActionError, updateBranchNote } from '../stores/pr.svelte.js';
+  import { onDestroy } from 'svelte';
+  import { prStore, updateBranchNote } from '../stores/pr.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { parseCheckoutId } from '../../shared/checkout-id.js';
-  import { lazyComponent } from '../lib/lazy-component.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import ExternalLink from '@lucide/svelte/icons/external-link';
@@ -52,9 +52,6 @@
   let parts = $derived(parseCheckoutId(id));
   let sessionId = $derived(parts.threadId);
   let isLinked = $derived(parts.linkedRepo !== null);
-
-  // The dialog loads when first opened.
-  const loadCreatePrDialog = lazyComponent(() => import('./CreatePrDialog.svelte'));
 
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   let branch = $derived(prStore.branchOf(id));
@@ -217,8 +214,6 @@
     else void createPrWithAgent();
   }
 
-  let createPrOpen = $state(false);
-
   // ── The ⋯ menu: the PR actions that aren't the next step (pr-actions.ts) ──
 
   $effect(() => {
@@ -226,24 +221,20 @@
   });
   let prOptions = $derived(prStore.getActionOptions(id));
 
-  /** The ⋯ menu's action under way, and what the last one came to. Shown
-   *  under the branch. */
-  let menuBusy = $state<string | null>(null);
-  let menuNote = $state<string | null>(null);
-  let menuError = $state<string | null>(null);
+  /** The ⋯ menu's action under way, and what the last one came to, kept in
+   *  prStore: the tab can close and open again meanwhile. Shown under the
+   *  branch. One at a time, with the next step's. */
+  let prActionState = $derived(prStore.prActionBySession[id]);
+  let menuAction = $derived(prActionState?.from === 'menu' ? prActionState : null);
 
-  async function prAction(label: string, run: () => Promise<string | null | undefined | void>) {
-    if (menuBusy) return;
-    menuBusy = label;
-    menuNote = null;
-    menuError = null;
-    try {
-      menuNote = (await run()) ?? null;
-    } catch (e) {
-      menuError = prActionError(e, label);
-    } finally {
-      menuBusy = null;
-    }
+  let closed = false;
+  onDestroy(() => {
+    closed = true;
+    prStore.clearPrAction(id, 'menu'); // read, unless it's still running
+  });
+
+  function prAction(label: string, run: () => Promise<string | null | undefined | void>) {
+    return prStore.runPrAction(id, { from: 'menu', label, doing: `${label}…`, left: () => closed }, run);
   }
 
   let prMenuItems = $derived.by((): DropdownItem[] => {
@@ -349,7 +340,7 @@
       <Badge tone={PR_TONE[prWord]} class="mt-0.5 shrink-0">{prWord}</Badge>
       <span class="ml-auto flex shrink-0 items-center gap-1">
         {#if prMenuItems.length > 0}
-          <DropdownMenu label="More actions" items={prMenuItems} align="right" disabled={!!menuBusy}><EllipsisIcon /></DropdownMenu>
+          <DropdownMenu label="More actions" items={prMenuItems} align="right" disabled={!!prActionState?.busy}><EllipsisIcon /></DropdownMenu>
         {/if}
         <Button
           variant="external"
@@ -379,12 +370,12 @@
         <p>Merge: <span class="text-foreground">{mergeText}</span></p>
       </div>
     {/if}
-    {#if menuBusy}
-      <p class="text-muted-foreground" role="status">{menuBusy}…</p>
-    {:else if menuError}
-      <p class="text-red-400" role="alert">{menuError}</p>
-    {:else if menuNote}
-      <p class="text-muted-foreground" role="status">{menuNote}</p>
+    {#if menuAction?.busy}
+      <p class="text-muted-foreground" role="status">{menuAction.busy.doing}</p>
+    {:else if menuAction?.error}
+      <p class="text-red-400" role="alert">{menuAction.error}</p>
+    {:else if menuAction?.note}
+      <p class="text-muted-foreground" role="status">{menuAction.note}</p>
     {/if}
   </div>
   {/if}
@@ -420,12 +411,6 @@
     onpush={doPush}
     onretrypush={retryPush}
     onask={ask}
-    oncreatepr={() => (createPrOpen = true)}
+    oncreatepr={() => (prStore.creatingPrFor = id)}
   />
 </div>
-
-{#if createPrOpen}
-  {#await loadCreatePrDialog() then CreatePrDialog}
-    <CreatePrDialog {id} onclose={() => createPrOpen = false} />
-  {/await}
-{/if}

@@ -4,9 +4,11 @@ import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-li
 import { tick } from 'svelte';
 
 import PrButton from './PrButton.svelte';
+import CreatePrDialog from './CreatePrDialog.svelte';
 import PrPanel from './PrPanel.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import { linkedStore } from '../stores/linked.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { changesFocusStore } from '../stores/changesFocus.svelte.js';
@@ -658,6 +660,9 @@ describe('The Branch button and tab', () => {
     renderButton();
     await openBranch();
     await fireEvent.click(await screen.findByRole('button', { name: 'Create PR manually…' }));
+    // The thread's pane draws it (WorkspacePane.svelte.test.ts).
+    expect(prStore.creatingPrFor).toBe(ACTIVE);
+    render(CreatePrDialog, { props: { id: ACTIVE, onclose: () => { cleanup(); } } });
     const dialog = await screen.findByRole('dialog', { name: 'Create Pull Request' });
     await fireEvent.input(within(dialog).getByLabelText('Title'), { target: { value: 'My PR' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Create PR' }));
@@ -712,6 +717,52 @@ describe('The Branch button and tab', () => {
     await fireEvent.click(within(panel).getByRole('button', { name: 'More actions' }));
     await fireEvent.click(within(panel).getByRole('menuitem', { name: /Update branch/ }));
     await waitFor(() => expect(within(panel).getAllByRole('status').some((el) => /An agent is working in the thread/.test(el.textContent ?? ''))).toBe(true));
+  });
+
+  it("says when a ⋯ menu action fails after the tab was left, and still when it opens again", async () => {
+    let fail!: (e: Error) => void;
+    vi.mocked(window.groveBench.setPrOpen).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean' }));
+    await openBranch();
+    await fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: /Close PR/ }));
+    await closeBranch();
+    await openBranch();
+    expect(within(screen.getByTestId('pr-block')).getByRole('status')).toHaveTextContent('Closing…');
+    expect(screen.getByRole('button', { name: 'More actions' })).toBeDisabled();
+    // One at a time: no merge while it closes.
+    expect(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' })).toBeDisabled();
+    await closeBranch();
+    try {
+      fail(new Error('HTTP 502'));
+      await waitFor(() => expect(store.error).toBe('#42: HTTP 502'));
+      await openBranch();
+      expect(within(screen.getByTestId('pr-block')).getByRole('alert')).toHaveTextContent('HTTP 502');
+      expect(within(nextNotice()).queryByRole('alert')).toBeNull();
+    } finally {
+      store.clearError();
+    }
+  });
+
+  it('says a merge failed when you went to a linked project meanwhile', async () => {
+    let fail!: (e: Error) => void;
+    vi.mocked(window.groveBench.mergePr).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    store.repos = ['/repo', '/api'];
+    store.sessions = store.sessions.map((s) => ({ ...s, linkedRepos: ['/api'] }));
+    try {
+      await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean', headSha: 'abc1234' }));
+      await openBranch();
+      await fireEvent.click(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' }));
+      await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+      linkedStore.show(ACTIVE, '/api');
+      await tick();
+      fail(new Error('Head branch was modified.'));
+      await waitFor(() => expect(store.error).toBe('#42: Head branch was modified.'));
+    } finally {
+      store.clearError();
+      linkedStore.show(ACTIVE, null);
+      store.repos = [];
+    }
   });
 
   it('closes its ⋯ menu on Escape, handing focus back', async () => {

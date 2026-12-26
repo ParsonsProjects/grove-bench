@@ -163,8 +163,13 @@ interface PushError {
   afterFetch: number;
 }
 
+type PrActionFrom = 'next' | 'menu';
+
 /** A PR action of the PR tab (PrStore.runPrAction). */
 interface PrActionState {
+  /** Where it was started, and so where it says how it went: the next step
+   *  at the tab's foot, or the ⋯ menu. */
+  from: PrActionFrom;
   busy: { label: string; doing: string } | null;
   error: string | null;
   /** What a finished action wants said (a branch kept, a copy not pulled). */
@@ -340,10 +345,11 @@ class PrStore {
   private boardShowing = false;
 
   constructor() {
-    messageStore.setAboutListener((about) => {
+    messageStore.setAboutListener((about, how) => {
       for (const tag of about) {
         const [id, ask] = tag.split('\n') as [string, AgentAsk];
-        this.onAsked(id, ask);
+        if (how === 'sent') this.onAsked(id, ask);
+        else this.onUndelivered(id, ask);
       }
     });
   }
@@ -714,6 +720,10 @@ class PrStore {
     for (const id of this.checkouts(threadId)) void this.refresh(id, force);
   }
 
+  /** The checkout whose Create PR dialog is open. Here, and drawn by the
+   *  thread's pane, so leaving the Branch tab keeps what is typed in it. */
+  creatingPrFor = $state<string | null>(null);
+
   /** What the Branch tab started and is waiting for, by checkout: a push, or
    *  an ask to the agent whose comments or base branch are being read. Here,
    *  not in the tab, which can close and open again meanwhile. */
@@ -763,25 +773,36 @@ class PrStore {
    *  step) before GitHub answers. */
   prActionBySession = $state<Record<string, PrActionState>>({});
 
-  /** Run a PR action for the PR tab, one at a time per thread. `label` names
-   *  it in an error; `doing` is what its button says meanwhile. */
-  async runPrAction(sessionId: string, label: string, doing: string, run: () => Promise<string | null | undefined | void>): Promise<boolean> {
+  /** Run a PR action for the PR tab, one at a time per checkout. `label`
+   *  names it in an error; `doing` is what the tab says meanwhile. `left`
+   *  says whether the tab was left by the time it ends: a failure is then
+   *  said in the app, and is still in the tab when it opens again. */
+  async runPrAction(
+    sessionId: string,
+    { from, label, doing, left }: { from: PrActionFrom; label: string; doing: string; left: () => boolean },
+    run: () => Promise<string | null | undefined | void>,
+  ): Promise<boolean> {
     if (this.prActionBySession[sessionId]?.busy) return false;
+    const number = this.getPr(sessionId)?.number;
     const settle = (state: PrActionState) => { this.prActionBySession = { ...this.prActionBySession, [sessionId]: state }; };
-    settle({ busy: { label, doing }, error: null, note: null });
+    settle({ from, busy: { label, doing }, error: null, note: null });
     try {
       const note = (await run()) ?? null;
-      settle({ busy: null, error: null, note });
+      settle({ from, busy: null, error: null, note });
       return true;
     } catch (e) {
-      settle({ busy: null, error: prActionError(e, label), note: null });
+      const error = prActionError(e, label);
+      settle({ from, busy: null, error, note: null });
+      if (left()) sessionStore.setError(`#${number}: ${error}`);
       return false;
     }
   }
 
-  /** Drop what the last PR action came to, once it has been read. */
-  clearPrAction(sessionId: string): void {
-    if (this.prActionBySession[sessionId]?.busy) return;
+  /** Drop what the last PR action started there came to, once it has been
+   *  read. */
+  clearPrAction(sessionId: string, from: PrActionFrom): void {
+    const last = this.prActionBySession[sessionId];
+    if (!last || last.busy || last.from !== from) return;
     const { [sessionId]: _drop, ...rest } = this.prActionBySession;
     this.prActionBySession = rest;
   }
@@ -1027,6 +1048,13 @@ class PrStore {
       // Asked for now, by hand or by auto mode: a waiting one would repeat it.
       this.dropPending(id, 'fix');
     }
+  }
+
+  /** The agent never got an ask: its comments are there to send again. */
+  private onUndelivered(id: string, ask: AgentAsk): void {
+    if (!ask.startsWith('comment:')) return;
+    const marks = this.marksOf(id);
+    this.setMarks(id, { ...marks, sent: marks.sent.filter((c) => c !== ask.slice('comment:'.length)) });
   }
 
   /** Ask the agent to fix the PR's failing checks. */
@@ -1425,6 +1453,7 @@ class PrStore {
 
   /** Drop what is kept for one checkout: a project no longer linked. */
   clearCheckout(sessionId: string): void {
+    if (this.creatingPrFor === sessionId) this.creatingPrFor = null;
     this.lastFetch.delete(sessionId);
     this.lastViewed.delete(sessionId);
     this.watchStates.delete(sessionId);

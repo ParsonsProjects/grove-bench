@@ -1334,7 +1334,7 @@ export function registerHandlers() {
     const notDelivered = (message: string) => {
       const channel = `${IPC.AGENT_EVENT}:${sessionId}`;
       if (event.sender.isDestroyed()) return;
-      event.sender.send(channel, { type: 'error', message });
+      event.sender.send(channel, { type: 'error', message, undelivered: true });
       event.sender.send(channel, { type: 'process_exit' });
     };
     sessionManager.sendMessage(sessionId, content, images, files, { continued }).then(

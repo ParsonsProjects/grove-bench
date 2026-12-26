@@ -36,6 +36,7 @@
   import Minimize2Icon from '@lucide/svelte/icons/minimize-2';
   import XIcon from '@lucide/svelte/icons/x';
   import { errorMessage } from '../../shared/error-message.js';
+  import { threadOf } from '../../shared/checkout-id.js';
 
   let { sessionId }: { sessionId: string } = $props();
 
@@ -43,6 +44,9 @@
   /** Summary and Focus read in one centred column (OutputPanel); the goal
    *  and the message box line up with it. Detailed uses the width. */
   let readingColumn = $derived(messageStore.getViewMode(sessionId) !== 'detailed');
+
+  /** The checkout of this thread whose Create PR dialog is open. */
+  let creatingPrFor = $derived(prStore.creatingPrFor && threadOf(prStore.creatingPrFor) === sessionId ? prStore.creatingPrFor : null);
 
   // ── Beside the chat, or over it ──
   let paneEl = $state<HTMLDivElement | null>(null);
@@ -112,6 +116,7 @@
   // Loaded when first needed: the Preview tab's first visit, the first rewind.
   const loadPreviewPanel = lazyComponent(() => import('./PreviewPanel.svelte'));
   const loadRewindDialog = lazyComponent(() => import('./RewindDialog.svelte'));
+  const loadCreatePrDialog = lazyComponent(() => import('./CreatePrDialog.svelte'));
   let rewindOpened = $state(false);
   $effect(() => { if (messageStore.rewindDialogOpen[sessionId]) rewindOpened = true; });
   $effect(() => {
@@ -336,6 +341,7 @@
   let destroyed = false;
   onDestroy(() => {
     destroyed = true;
+    if (prStore.creatingPrFor && threadOf(prStore.creatingPrFor) === sessionId) prStore.creatingPrFor = null;
     window.removeEventListener('keydown', handleKeydown);
     messageStore.unsubscribe(sessionId);
     // The thread was closed or deleted (its row stopped or gone): a prompt
@@ -534,6 +540,11 @@
     class={covered ? 'col-start-1 row-start-2' : 'col-start-2 row-start-1 row-span-3'}
     bind:showing={dockShowing}
   />
+  {#if creatingPrFor}
+    {#await loadCreatePrDialog() then CreatePrDialog}
+      <CreatePrDialog id={creatingPrFor} onclose={() => (prStore.creatingPrFor = null)} />
+    {/await}
+  {/if}
   {#if rewindOpened}
     {#await loadRewindDialog() then RewindDialog}
       <RewindDialog {sessionId} />

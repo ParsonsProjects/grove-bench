@@ -8,6 +8,7 @@ import WorkspacePane from './WorkspacePane.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
+import { prStore } from '../stores/pr.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { dockStore } from '../stores/dock.svelte.js';
@@ -276,6 +277,31 @@ describe('WorkspacePane with room for both', () => {
     await waitFor(() => expect(dock()).toHaveAttribute('data-dock', 'focus'));
     await fireEvent.keyDown(window, { key: '2', altKey: true });
     await waitFor(() => expect(dock()).toHaveAttribute('data-dock', 'work'));
+  });
+});
+
+describe('WorkspacePane creating a pull request', () => {
+  it('keeps the dialog, and what is typed in it, when the tab changes', async () => {
+    store.repos = ['/repo'];
+    store.sessions = [{ id: 'n1', branch: 'feat-a', repoPath: '/repo', status: 'running' }] as any;
+    store.prerequisites = { git: { available: true, meetsMinimum: true }, agents, gh: { available: true } };
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    messageStore.setActiveTab('n1', 'pr');
+    const { unmount } = render(WorkspacePane, { sessionId: 'n1' });
+    await prStore.refresh('n1', true);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Create PR manually…' }, { timeout: 5000 }));
+    const title = await screen.findByLabelText<HTMLInputElement>('Title', {}, { timeout: 5000 });
+    await waitFor(() => expect(title).toHaveValue('Feat a')); // filled in from the branch
+    await fireEvent.input(title, { target: { value: 'My PR' } });
+
+    await fireEvent.keyDown(title, { key: '1', altKey: true });
+    expect(messageStore.getActiveTab('n1')).toBe('activity');
+    expect(screen.getByLabelText('Title')).toHaveValue('My PR');
+
+    // Closing the thread drops it, so it isn't there when it opens again.
+    unmount();
+    expect(prStore.creatingPrFor).toBeNull();
+    prStore.clear('n1');
   });
 });
 

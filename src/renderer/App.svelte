@@ -56,6 +56,7 @@
   import type { AppErrorReport } from '../shared/types.js';
   import { isTempBranch } from '../shared/temp-branch.js';
   import { draftStore } from './stores/draft.svelte.js';
+  import { pickedProjectStore } from './stores/pickedProject.svelte.js';
   import { boardStore } from './stores/board.svelte.js';
   import DraftPane from './components/DraftPane.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -391,8 +392,8 @@
     }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === 'n') {
       e.preventDefault();
-      // A draft in the project of the conversation being looked at.
-      draftStore.open(store.activeSession?.repoPath ?? '');
+      // In the project picked in the tiles, else the open thread's, as New does.
+      draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? '');
     }
   }
 

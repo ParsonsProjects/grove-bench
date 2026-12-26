@@ -761,6 +761,20 @@ describe('prReviewComments()', () => {
     const query = mockRun.mock.calls.find(([, args]) => args.includes('graphql'))!;
     expect(query[1]).toEqual(expect.arrayContaining(['owner={owner}', 'repo={repo}', 'number=42']));
   });
+
+  it('reads past the first 100 threads for the resolved ones, and keeps those it has if a page fails', async () => {
+    const page = (id: number, endCursor: string | null) => JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: {
+      pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes: [{ isResolved: true, comments: { nodes: [{ databaseId: id }] } }],
+    } } } } });
+    mockRun.mockImplementation(async (_cmd, args) => {
+      if (args.includes('graphql')) {
+        if (args.includes('after=two')) throw new Error('timed out');
+        return printed(args.includes('after=one') ? page(2, 'two') : page(1, 'one'));
+      }
+      return printed(args[1].includes('pulls/42/comments') ? JSON.stringify([1, 2, 3].map((id) => ({ id, body: `c${id}`, path: 'a.ts', line: 3 }))) : '[]');
+    });
+    expect((await prReviewComments('/repo', 42)).map((c) => !!c.resolved)).toEqual([true, true, false]);
+  });
 });
 
 describe('prCreate()', () => {

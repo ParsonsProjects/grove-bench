@@ -1399,7 +1399,7 @@ describe('agent I/O', () => {
     await flush();
 
     const channel = `${IPC.AGENT_EVENT}:s1`;
-    expect(sender.send).toHaveBeenCalledWith(channel, expect.objectContaining({ type: 'error' }));
+    expect(sender.send).toHaveBeenCalledWith(channel, expect.objectContaining({ type: 'error', undelivered: true }));
     expect(sender.send).toHaveBeenCalledWith(channel, { type: 'process_exit' });
   });
 
@@ -1409,7 +1409,7 @@ describe('agent I/O', () => {
     await flush();
 
     const channel = `${IPC.AGENT_EVENT}:s1`;
-    expect(sender.send).toHaveBeenCalledWith(channel, { type: 'error', message: expect.stringMatching(/attachments were left out and nothing was typed/) });
+    expect(sender.send).toHaveBeenCalledWith(channel, { type: 'error', message: expect.stringMatching(/attachments were left out and nothing was typed/), undelivered: true });
     expect(sender.send).toHaveBeenCalledWith(channel, { type: 'process_exit' });
   });
 

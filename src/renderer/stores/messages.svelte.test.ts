@@ -2926,9 +2926,23 @@ describe('outgoing message queue', () => {
       expect(told).toEqual([['fix']]);
       messageStore.ingestEvent(SID, result);
       expect(messageStore.aboutState(SID, 'fix')).toBeNull();
+      // Nor is one the agent starts itself, as a background task ends.
+      messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'The build is done', uuid: 'later' });
+      expect(messageStore.getIsRunning(SID)).toBe(true);
+      expect(messageStore.aboutState(SID, 'fix')).toBeNull();
+      messageStore.ingestEvent(SID, result);
       // A turn of your own next isn't about it.
       messageStore.submitMessage(SID, { displayText: 'hi', outgoing: 'hi' });
       expect(messageStore.aboutState(SID, 'fix')).toBeNull();
+    });
+
+    it('says when it was not delivered, after the end of the turn it never started', () => {
+      messageStore.setAboutListener((about, how) => told.push([how, ...about]));
+      messageStore.submitAbout(SID, 'fix it', ['fix']);
+      messageStore.ingestEvent(SID, { type: 'process_exit' });
+      messageStore.ingestEvent(SID, { type: 'error', message: 'Message not delivered', undelivered: true });
+      messageStore.ingestEvent(SID, { type: 'process_exit' });
+      expect(told).toEqual([['sent', 'fix'], ['undelivered', 'fix']]);
     });
 
     it('waits in the queue while it works, and keeps what it is about when merged', () => {

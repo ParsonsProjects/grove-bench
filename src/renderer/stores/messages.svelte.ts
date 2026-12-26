@@ -1314,11 +1314,12 @@ class MessageStore {
 
   /** What the running turn is about, from the messages it was given. */
   private workingOnBySession = $state<Record<string, readonly string[]>>({});
-  /** Told what a message was about once the agent has it. One listener: the
-   *  PR store, which can't be imported here (it imports this one). */
-  private onAboutSent: ((about: readonly string[]) => void) | null = null;
-  setAboutListener(listener: (about: readonly string[]) => void) {
-    this.onAboutSent = listener;
+  /** Told what a message was about once it is sent, and again if it turns
+   *  out never to have reached the agent. One listener: the PR store, which
+   *  can't be imported here (it imports this one). */
+  private onAbout: ((about: readonly string[], how: 'sent' | 'undelivered') => void) | null = null;
+  setAboutListener(listener: (about: readonly string[], how: 'sent' | 'undelivered') => void) {
+    this.onAbout = listener;
   }
 
   /** How far a message about this has got: waiting in the queue, what the
@@ -1797,7 +1798,7 @@ class MessageStore {
   /** The agent has a message: the turn is about `all`, `added` just now. */
   private startedOn(sessionId: string, all: readonly string[], added: readonly string[] = all) {
     this.workingOnBySession[sessionId] = all;
-    if (added.length > 0) this.onAboutSent?.(added);
+    if (added.length > 0) this.onAbout?.(added, 'sent');
   }
 
   private dispatch(sessionId: string, item: Omit<QueuedMessage, 'id'>) {
@@ -2197,6 +2198,7 @@ class MessageStore {
     this.flushStreamingText(sessionId);
     this.streamingThinking[sessionId] = '';
     this.setIsRunning(sessionId, false);
+    delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
     this.activityBySession[sessionId] = { activity: 'idle' };
 
@@ -2406,6 +2408,11 @@ class MessageStore {
           text: event.message,
           ...(event.auth ? { auth: true } : {}),
         });
+        if (event.undelivered && this._replayBuffer === null) {
+          const about = this.workingOnBySession[sessionId] ?? [];
+          delete this.workingOnBySession[sessionId];
+          if (about.length > 0) this.onAbout?.(about, 'undelivered');
+        }
         // Main has flagged a refused key, or the agent turned the sign-in
         // down: re-check so a new conversation asks for credentials instead
         // of failing the same way. Live only, not when an old failure is
@@ -3055,6 +3062,8 @@ class MessageStore {
 
     this.flushStreamingText(sessionId);
     this.setIsRunning(sessionId, false);
+    // The agent may start the next turn itself, about something else.
+    if (this._replayBuffer === null) delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
     this.activityBySession[sessionId] = { activity: 'idle' };
     this.toolProgressBySession[sessionId] = {};

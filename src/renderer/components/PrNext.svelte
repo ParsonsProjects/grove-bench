@@ -60,11 +60,13 @@
    *  the tab can close and open again while GitHub works. */
   let action = $derived(prStore.prActionBySession[id]);
   let busy = $derived(!!action?.busy);
+  /** What the last one here came to. The ⋯ menu says its own. */
+  let came = $derived(action?.from === 'next' ? action : null);
   /** Why the confirm didn't open, or closed by itself. */
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
   /** What `label`'s button says while it runs. */
-  const doing = (label: string) => (action?.busy?.label === label ? action.busy.doing : null);
+  const doing = (label: string) => (action?.from === 'next' && action.busy?.label === label ? action.busy.doing : null);
   let working = $derived(threadWorking(sessionId));
 
   /** The base branch has a merge queue, and this merge goes through it (a
@@ -123,23 +125,18 @@
   let closed = false;
   onDestroy(() => {
     closed = true;
-    prStore.clearPrAction(id); // read, unless it's still running
+    prStore.clearPrAction(id, 'next'); // read, unless it's still running
   });
 
   async function act(label: string, doing: string, run: () => Promise<string | null | undefined | void>) {
     clearWords();
-    const number = prInfo.number;
-    if (await prStore.runPrAction(id, label, doing, run)) confirm = null;
-    // The tab was left meanwhile: a failure is said in the app, and is
-    // still here when it opens again.
-    const failed = prStore.prActionBySession[id]?.error;
-    if (closed && failed) store.setError(`#${number}: ${failed}`);
+    if (await prStore.runPrAction(id, { from: 'next', label, doing, left: () => closed }, run)) confirm = null;
   }
 
   function clearWords() {
     error = null;
     note = null;
-    prStore.clearPrAction(id);
+    prStore.clearPrAction(id, 'next');
   }
 
   let mergeButton = $state<HTMLElement | null>(null);
@@ -317,6 +314,6 @@
       <p>An agent is working in the thread, so its copy is left until you pull it.</p>
     {/if}
   {/if}
-  {#if error ?? action?.error}<p class="text-red-400" role="alert">{error ?? action?.error}</p>{/if}
-  {#if note ?? action?.note}<p role="status">{note ?? action?.note}</p>{/if}
+  {#if error ?? came?.error}<p class="text-red-400" role="alert">{error ?? came?.error}</p>{/if}
+  {#if note ?? came?.note}<p role="status">{note ?? came?.note}</p>{/if}
 </NextStep>

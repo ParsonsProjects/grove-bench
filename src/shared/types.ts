@@ -418,8 +418,9 @@ export type AgentEvent =
    *  doesn't remember the turns above, so a rewind can't fork from them. */
   | { type: 'status'; message: string; level?: 'warning'; newConversation?: true }
   /** `auth`: a sign-in failure, so the UI offers a way to fix it. `keyRejected`:
-   *  the provider refused the credentials outright (a bad or revoked key). */
-  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean }
+   *  the provider refused the credentials outright (a bad or revoked key).
+   *  `undelivered`: the last message never reached the agent (ipc.ts). */
+  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; undelivered?: boolean }
   | { type: 'process_exit'; exitCode?: number }
   /** The turn under way ended because Grove Bench stopped (cut-off.ts):
    *  written just before that turn's process_exit, by a quit (its `reason`),
