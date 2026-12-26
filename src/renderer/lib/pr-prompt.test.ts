@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildCreatePrPrompt, buildFixCiPrompt, buildAddressReviewsPrompt, buildReviewPrPrompt } from './pr-prompt.js';
+import { buildCatchUpPrompt, buildConflictsPrompt, inLinkedProject, buildCreatePrPrompt, buildFixCiPrompt, buildAddressReviewsPrompt, buildReviewPrPrompt } from './pr-prompt.js';
 import type { PrInfo, PrReviewComment } from '../../shared/types.js';
 
 describe('buildCreatePrPrompt()', () => {
@@ -15,6 +15,26 @@ describe('buildCreatePrPrompt()', () => {
     expect(prompt).toContain('upstream tracking');
     expect(prompt).toContain('gh pr create');
     expect(prompt).toContain('already exists');
+  });
+});
+
+describe('the other turns the PR tab asks for', () => {
+  it('merges the base in, never rebases, to resolve conflicts', () => {
+    const prompt = buildConflictsPrompt({ number: 7, baseRefName: 'develop' }, 'feat/thing');
+    expect(prompt).toContain('PR #7 for this branch (feat/thing) conflicts with develop');
+    expect(prompt).toContain('merge `origin/develop`');
+    expect(prompt).toContain("Don't rebase");
+  });
+
+  it('asks before a force push when origin has commits the branch lacks', () => {
+    const prompt = buildCatchUpPrompt('feat/thing', { ahead: 2, behind: 1 });
+    expect(prompt).toContain("has 1 commit it doesn't, and it has 2 of its own");
+    expect(prompt).toContain("Don't do it yet");
+  });
+
+  it('says which project it is about before anything else', () => {
+    expect(inLinkedProject('Fix it.', 'api', '/wt/api')).toBe('This is about api, the other project you work in here, at /wt/api. Run git and gh there.\n\nFix it.');
+    expect(inLinkedProject('Fix it.', 'api', undefined)).toContain('work in here. Run git');
   });
 });
 
@@ -94,6 +114,11 @@ describe('buildAddressReviewsPrompt()', () => {
     expect(prompt).toContain('PR #59');
     expect(prompt).toContain('src/a.ts:12 — alice: Rename this');
     expect(prompt).toContain('bob: Overall looks fine');
+  });
+
+  it('gives a few comments picked out in full', () => {
+    const body = 'x'.repeat(3000);
+    expect(buildAddressReviewsPrompt(1, 'b', [comment({ body })])).toContain(body);
   });
 
   it('truncates long bodies and caps the comment count', () => {

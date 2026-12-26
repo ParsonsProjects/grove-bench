@@ -49,6 +49,9 @@ async function openPopover() {
   return screen.getByRole('dialog', { name: 'Agent settings' });
 }
 
+/** Unfold one of its lines (the model's is open already). */
+const unfold = (line: string) => fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${line}\\b`), expanded: false }));
+
 describe('DraftAgentControl', () => {
   it('shows the plan usage the agent last reported, before anything has started', async () => {
     mockGroveBench.getCachedUsage.mockResolvedValue({
@@ -69,26 +72,18 @@ describe('DraftAgentControl', () => {
     expect(trigger).toHaveTextContent('Opus · Ask');
   });
 
-  it('says what the current mode does, and what a pointed-at option does', async () => {
-    const dialog = await openPopover();
-    expect(dialog).toHaveTextContent('Ask: Check with you first');
-    await fireEvent.mouseEnter(screen.getByRole('button', { name: 'Plan' }));
-    expect(dialog).toHaveTextContent('Plan: Plan without editing');
-    await fireEvent.mouseLeave(screen.getByRole('button', { name: 'Plan' }));
-    expect(dialog).toHaveTextContent('Ask: Check with you first');
-  });
-
-  it('forgets the pointed-at option when the popover closes', async () => {
+  it('says what each mode does, under it', async () => {
     await openPopover();
-    await fireEvent.mouseEnter(screen.getByRole('button', { name: 'Plan' }));
-    await fireEvent.keyDown(window, { key: 'Escape' });
-    await fireEvent.click(screen.getByTitle(/Agent settings/));
-    expect(screen.getByRole('dialog', { name: 'Agent settings' })).toHaveTextContent('Ask: Check with you first');
+    await unfold('Mode');
+    expect(screen.getByRole('button', { name: 'Ask' })).toHaveAccessibleDescription('Check with you first');
+    expect(screen.getByRole('button', { name: 'Plan' })).toHaveAccessibleDescription('Plan without editing');
   });
 
   it('lets any agent be picked, then shows that agent\'s models', async () => {
     await openPopover();
+    await unfold('Agent');
     await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await unfold('Model');
     await waitFor(() => expect(screen.getByRole('button', { name: 'GPT X' })).toBeInTheDocument());
     expect(draftStore.draft?.agentId).toBe('codex');
     expect(screen.queryByRole('button', { name: 'Opus' })).not.toBeInTheDocument();
@@ -97,12 +92,15 @@ describe('DraftAgentControl', () => {
   it('lists an alpha agent, marked Alpha, only once it is turned on', async () => {
     agentsStore.list = [...agentsStore.list, { id: 'opencode', displayName: 'OpenCode', capabilities: {}, stage: 'alpha' }];
     const dialog = await openPopover();
+    await unfold('Agent');
+    expect(screen.getByRole('button', { name: 'Codex' })).toBeInTheDocument();
     expect(dialog).not.toHaveTextContent('OpenCode');
     cleanup();
 
     settingsStore.current = { ...settingsStore.current, enabledAlphaAgents: ['opencode'] };
     try {
       await openPopover();
+      await unfold('Agent');
       const button = screen.getByRole('button', { name: /OpenCode/ });
       expect(button).toHaveTextContent('Alpha');
       expect(screen.getByRole('button', { name: 'Codex' })).not.toHaveTextContent('Alpha');
@@ -114,6 +112,7 @@ describe('DraftAgentControl', () => {
   it('picks a model and a mode', async () => {
     await openPopover();
     await fireEvent.click(screen.getByRole('button', { name: 'Haiku' }));
+    await unfold('Mode');
     await fireEvent.click(screen.getByRole('button', { name: 'Plan' }));
     expect(draftStore.draft).toMatchObject({ model: 'haiku', controls: { permissionMode: 'plan' } });
     expect(screen.getByTitle(/Agent settings/)).toHaveTextContent('Haiku · Plan');

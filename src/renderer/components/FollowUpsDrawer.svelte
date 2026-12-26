@@ -21,6 +21,7 @@
   import { draftStore } from '../stores/draft.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
+  import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { formatAge } from '../../shared/format-age.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
@@ -37,7 +38,9 @@
   import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
   import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
 
-  let projects = $derived(followUpsStore.byProject(store.repos));
+  /** The one picked in the sidebar's tiles comes first. */
+  let picked = $derived(pickedProjectStore.path);
+  let projects = $derived(followUpsStore.byProject(picked ? [picked, ...store.repos.filter((r) => r !== picked)] : store.repos));
   // The notice, which details, cards and done lists are open, the folded
   // projects and the scroll position live in the store: the drawer mounts
   // again each time it moves to another dock, and each time it opens.
@@ -383,7 +386,7 @@
         <Button
           variant="quiet"
           size="icon-2xs"
-          onclick={() => { followUpsStore.notice = null; followUpsStore.openAdd(store.activeSession?.repoPath ?? draftStore.draft?.repoPath ?? ''); }}
+          onclick={() => { followUpsStore.notice = null; followUpsStore.openAdd(picked ?? store.activeSession?.repoPath ?? draftStore.draft?.repoPath ?? ''); }}
           title="New follow-up: work for a later thread"
           aria-label="New follow-up"
         ><PlusIcon /></Button>

@@ -130,6 +130,7 @@ vi.mock('./session-goal.js', async (importOriginal) => ({
 import { ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import { execa } from 'execa';
 import { IPC } from '../shared/types.js';
+import { checkoutId } from '../shared/checkout-id.js';
 import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionPreview } from '../shared/types.js';
 import * as git from './git.js';
 import * as gh from './gh.js';
@@ -1398,7 +1399,7 @@ describe('agent I/O', () => {
     await flush();
 
     const channel = `${IPC.AGENT_EVENT}:s1`;
-    expect(sender.send).toHaveBeenCalledWith(channel, expect.objectContaining({ type: 'error' }));
+    expect(sender.send).toHaveBeenCalledWith(channel, expect.objectContaining({ type: 'error', undelivered: true }));
     expect(sender.send).toHaveBeenCalledWith(channel, { type: 'process_exit' });
   });
 
@@ -1408,7 +1409,7 @@ describe('agent I/O', () => {
     await flush();
 
     const channel = `${IPC.AGENT_EVENT}:s1`;
-    expect(sender.send).toHaveBeenCalledWith(channel, { type: 'error', message: expect.stringMatching(/attachments were left out and nothing was typed/) });
+    expect(sender.send).toHaveBeenCalledWith(channel, { type: 'error', message: expect.stringMatching(/attachments were left out and nothing was typed/), undelivered: true });
     expect(sender.send).toHaveBeenCalledWith(channel, { type: 'process_exit' });
   });
 
@@ -1962,23 +1963,22 @@ describe('git handlers', () => {
       ],
     });
 
-    it("reads each linked worktree's branch, changes, sync, unmerged commits and, when asked, its PR", async () => {
+    it("reads each linked worktree's branch, changes, sync, and unmerged commits", async () => {
       m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? linkedInfo() : undefined));
       vi.mocked(git.currentBranch).mockResolvedValue('feat');
       vi.mocked(git.git).mockResolvedValue(' M a.ts\0?? b.ts\0');
       vi.mocked(git.syncStatus).mockResolvedValue({ upstream: 'origin/feat', ahead: 1, behind: 0 });
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockResolvedValue([{ sha: 'a', subject: 'x' }, { sha: 'b', subject: 'y' }] as never);
-      vi.mocked(gh.ghLogin).mockResolvedValue('me');
-      vi.mocked(gh.prsForBranches).mockResolvedValue([{ number: 7, url: 'u', state: 'OPEN', headRefName: 'feat' }]);
 
-      const [b, c] = await invoke(IPC.GIT_LINKED_STATUS, 's1', { pr: true });
+      const [b, c] = await invoke(IPC.GIT_LINKED_STATUS, 's1');
 
       expect(b).toEqual({
         repoPath: '/b', path: wt, branch: 'feat', uncommitted: 2, sync: { upstream: 'origin/feat', ahead: 1, behind: 0 },
-        base: 'main', unmerged: 2, pr: { number: 7, url: 'u', state: 'OPEN', headRefName: 'feat' },
+        base: 'main', unmerged: 2,
       });
-      expect(gh.prsForBranches).toHaveBeenCalledWith('/b', ['feat'], 'me');
+      // Their PRs are the PR tab's to read (PR_LIST).
+      expect(gh.prsForBranches).not.toHaveBeenCalled();
       // Its folder is gone: said, nothing read.
       expect(c).toMatchObject({ repoPath: '/c', missing: true, branch: null, uncommitted: null });
     });
@@ -1999,7 +1999,7 @@ describe('git handlers', () => {
       expect(vi.mocked(git.git).mock.calls.some(([args, cwd, o]) => args[0] === 'status' && cwd === wt && (o as { timeout?: number })?.timeout === 15_000)).toBe(true);
     });
 
-    it("asks GitHub nothing unless asked, and reads what git can't as null", async () => {
+    it("reads what git can't as null", async () => {
       m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? linkedInfo() : undefined));
       vi.mocked(git.currentBranch).mockResolvedValue('feat');
       vi.mocked(git.git).mockRejectedValue(new Error('locked'));
@@ -2009,8 +2009,7 @@ describe('git handlers', () => {
 
       const [b] = await invoke(IPC.GIT_LINKED_STATUS, 's1');
 
-      expect(b).toMatchObject({ branch: 'feat', uncommitted: null, sync: null, unmerged: null, pr: null });
-      expect(gh.prsForBranches).not.toHaveBeenCalled();
+      expect(b).toMatchObject({ branch: 'feat', uncommitted: null, sync: null, unmerged: null });
       expect(await invoke(IPC.GIT_LINKED_STATUS, 'unknown')).toEqual([]);
     });
   });
@@ -2141,6 +2140,41 @@ describe('pull requests', () => {
       expect(prActions.prSetOpen).toHaveBeenCalledWith('/repo', TARGET, false);
       await expect(invoke(IPC.PR_SET_OPEN, 's1', { number: '42; rm', url: PR.url }, false)).rejects.toThrow('Not a PR the popup showed');
       await expect(invoke(IPC.PR_SET_OPEN, 's1', { number: 42, url: 'https://evil.example/x' }, false)).rejects.toThrow('Not a PR the popup showed');
+    });
+  });
+
+  describe("a linked project's PR", () => {
+    const LINKED = checkoutId('s1', '/b');
+    beforeEach(() => {
+      m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1'
+        ? { ...wtInfo(), linked: [{ repoPath: '/b', path: '/wt/b/s1', branch: 'feat-b' }] } : undefined));
+      vi.mocked(git.currentBranch).mockImplementation(async (cwd: string) => (cwd === '/wt/b/s1' ? 'feat-b' : 'feat'));
+      vi.mocked(git.recentCheckouts).mockResolvedValue([]);
+    });
+
+    it("reads and changes it in the linked project, on its own branch", async () => {
+      vi.mocked(gh.prsForBranches).mockResolvedValue([]);
+      await invoke(IPC.PR_LIST, LINKED);
+      expect(gh.prsForBranches).toHaveBeenCalledWith('/b', ['feat-b'], 'me');
+
+      const pr = { number: 9, url: 'https://github.com/acme/b/pull/9' };
+      const target = { number: 9, repo: { host: 'github.com', owner: 'acme', name: 'b' } };
+      vi.mocked(prActions.prMerge).mockResolvedValue({ merged: true, branchDeleted: true });
+      await invoke(IPC.PR_MERGE, LINKED, { ...pr, method: 'squash', headSha: 'abc1234', deleteBranch: true }, 'feat-b');
+      expect(prActions.prMerge).toHaveBeenCalledWith('/b', target, expect.anything(), 'feat-b');
+      // The thread's own branch isn't this checkout's to delete.
+      await expect(invoke(IPC.PR_DELETE_BRANCH, LINKED, pr, 'feat')).rejects.toThrow("That branch isn't one of this thread's");
+    });
+
+    it('pushes from its worktree', async () => {
+      await invoke(IPC.GIT_PUSH, LINKED);
+      expect(vi.mocked(git.push).mock.calls.at(-1)?.[0]).toBe('/wt/b/s1');
+    });
+
+    it('refuses a project the thread has no link to', async () => {
+      const other = checkoutId('s1', '/elsewhere');
+      await expect(invoke(IPC.PR_RERUN_FAILED, other, 'o/r', '1')).rejects.toThrow("worktree isn't there any more");
+      await expect(invoke(IPC.GIT_PUSH, other)).rejects.toThrow();
     });
   });
 

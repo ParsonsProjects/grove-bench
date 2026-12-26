@@ -1,18 +1,20 @@
-# Status Bar
+# Agent, Branch & Context
 
-The status bar sits at the bottom of the workspace, just above the prompt, and shows live information about the open thread.
+The foot of the message box shows live information about the open thread, as a row of small buttons beside **Attach** and **Send**. From the left: **Agent settings**, **Activity** and **Context**. Each opens a popup with the details. `Esc` or clicking outside closes a popup and puts the focus back on its button.
 
-It is one row of small buttons, each a word or two and a coloured dot, with the details in a popup you open by clicking it. From the left: **Agent settings**, **Activity** and **Branch**, then on the right **MCP · Skills** and **Context**. `Esc` or clicking outside closes a popup and puts the focus back on its button.
+The thread's MCP servers and skills are in its **⋯** menu, at the top right of the thread. When a server isn't connected, the thread's header says so with an **MCP** button of its own.
 
-In a narrow window the buttons shrink rather than disappear. The model name and the branch name are cut shorter (hover for them in full), **MCP · Skills** keeps only its dot, and **Context** keeps only its percentage. The list of keyboard shortcuts is under Keyboard Shortcuts in Help (`F1`).
+In a narrow window the buttons shrink rather than disappear. The model name is cut shorter (hover for it in full), **Activity** keeps only its square, and **Context** keeps only its percentage. The list of keyboard shortcuts is under Keyboard Shortcuts in Help (`F1`).
 
 ## Agent Settings
 
-The left side is a single **Agent settings** control, on one line: the model and the mode, then any control that is off its default, for example `Opus 5.5 · Ask · Low · Fast`. A long model name is cut short; hovering shows it in full, with the agent's name. Click it to open a popup with one column per setting: **Agent**, **Model**, and each control the provider declares for that model (Mode, Effort, Thinking, Speed). Pick an option in any column; the change applies immediately. A line under the columns says what the current mode does, or what any option you point at or tab to does. `Esc` or clicking outside closes the popup. Picking another agent asks how to switch. **Switch and send the transcript** hands this thread to it: it starts its own session in the same worktree, and with your next message it gets a short transcript of the thread so far (your messages, the replies and the list of files changed, without tool output), which goes to that agent's provider. **Switch without it** does the same with no transcript, so the new agent starts knowing nothing but your files. Either way the thread, the files and the checkpoints stay, the thread marks where the switch happened, the model, mode and controls change to the new agent's (the mode is kept when it offers it), and memory notes and other background work on the new agent only read what came after the switch. **New thread instead** starts a draft with that agent in the same project and leaves this one as it is. In a draft (see [Getting started](getting-started.md#starting-a-thread)) every column can still change, the agent included.
+A single **Agent settings** control, on one line: the model and the mode, then any control that is off its default, for example `Opus 5.5 · Ask · Low · Fast`. A long model name is cut short; hovering shows it in full, with the agent's name. Click it to open a popup with a line per setting, each saying what it's on: **Model**, then each control the provider declares for that model (Mode, Effort, Thinking, Speed), then **Agent** and **Plan usage**. The models are listed already. Click another line to unfold it, which folds the one before; a setting with two or three short choices has them on its line. Each mode says under it what it lets the agent do. A change applies immediately and the popup stays open.
+
+Picking another agent asks how to switch. **Switch and send the transcript** hands this thread to it: it starts its own session in the same worktree, and with your next message it gets a short transcript of the thread so far (your messages, the replies and the list of files changed, without tool output), which goes to that agent's provider. **Switch without it** does the same with no transcript, so the new agent starts knowing nothing but your files. Either way the thread, the files and the checkpoints stay, the thread marks where the switch happened, the model, mode and controls change to the new agent's (the mode is kept when it offers it), and memory notes and other background work on the new agent only read what came after the switch. **New thread instead** starts a draft with that agent in the same project and leaves this one as it is. In a draft (see [Getting started](getting-started.md#starting-a-thread)) every line can still change, the agent included.
 
 ### Usage
 
-Under the agent, the popup shows your **plan usage**: one bar per rate-limit window (for example 5-hour and Weekly, plus per-model weekly windows when your plan has them) with the percentage used and when it resets. Like the context meter, each bar is a row of pixel blocks, here 5% each, in the same colours. It refreshes when you open the popup and after each turn, and live rate-limit headers keep it current in between. Usage is per sign-in, so every thread on the same account shows the same numbers. API-key and third-party sign-ins have no plan limits, and the popup says so instead.
+The **Plan usage** line shows the limit you're nearest to. Click it for all of them: one bar per rate-limit window (for example 5-hour and Weekly, plus per-model weekly windows when your plan has them) with the percentage used and when it resets. Like the context meter, each bar is a row of pixel blocks, here 5% each, in the same colours. It refreshes when you open the popup and after each turn, and live rate-limit headers keep it current in between. Usage is per sign-in, so every thread on the same account shows the same numbers. API-key and third-party sign-ins have no plan limits, and the popup says so instead.
 
 ### Mode
 
@@ -26,7 +28,7 @@ The operating mode controls how much the agent may do without asking:
 | **Auto** | Cyan | Claude Code's native auto mode — a classifier model reviews each action instead of you. Read-only actions and in-worktree edits are approved; risky or out-of-scope actions (force push, `curl \| bash`, secrets, mass deletion) are blocked and shown as a status line rather than prompted. Not offered on models that don't support it (Haiku) |
 | **Read-safe** | Green | Grove's own mode — edits and recognised read-only commands (file reads, `git status`, `git log`, `ls`, `grep`, …) run without asking. Anything that writes, reaches outside the worktree, touches the network, isn't on the allowlist, or holds something the shell would fill in or run (`$HOME`, `<(...)`) still prompts. A sandbox confines writes to the worktree as a backstop |
 
-Pick a mode in the Agent settings popup, or press `Alt+M` to cycle through them. The first four are Claude Code's own modes. Read-safe is Grove Bench's, so it sits below a divider headed "Grove Bench" in the mode list and in Settings.
+Pick a mode in the Agent settings popup, or press `Alt+M` to cycle through them. The first four are Claude Code's own modes. Read-safe is Grove Bench's, so it sits under a line headed "Grove Bench" in the mode list and in Settings.
 
 Agents other than Claude Code (Gemini CLI, GitHub Copilot CLI, OpenCode and agents you add) get Ask, Edit and Read-safe. They have no OS sandbox, so in Read-safe the read-only check is the only thing between the agent and your files. In Edit and Read-safe they still ask before changing anything in a `.git` folder, since git can run what's in there. Their own modes show as a second column, named by the agent (for example Gemini CLI's **Agent mode**). A mode that runs tools without asking, such as Gemini CLI's **YOLO**, shows in red. When the agent changes its own mode, for example leaving Plan by itself, the badge follows.
 
@@ -36,13 +38,13 @@ The Mode, Effort, Thinking and Speed columns are declared by the agent provider 
 
 ## Activity
 
-Next to the agent settings, one word says what the agent is doing:
+One word says what the agent is doing. While it's ready there is only a small square, which still opens the popup:
 
 | Word | Meaning |
 |------|---------|
 | **Ready** | Waiting for your next message |
 | **Thinking** (purple), **Writing**, or a tool's name (yellow) | The agent is working on it; a blue square pulses beside the word |
-| **Needs you** (amber) | A permission prompt, a question or an MCP form is waiting for your answer in the Thread tab. It shows over whatever the agent was doing |
+| **Needs you** (amber) | A permission prompt, a question or an MCP form is waiting for your answer in the thread. It shows over whatever the agent was doing |
 | **Subagent** | Only a subagent's tools are still running, so the agent itself may be idle |
 | **Background** | A background task is still running |
 | **Compacting** | Project memory is being compacted |
@@ -51,31 +53,29 @@ Next to the agent settings, one word says what the agent is doing:
 
 The button keeps one width whatever the word, so the bar doesn't shift. A rate-limit warning puts a small amber mark on its corner.
 
-Click it for the details: what the agent is doing (with a running tool's command and how long it has taken), the rate limit and when it resets, the tools still running, the background tasks, and then the thread's **Tasks**, **Files** and **Last turn**. Under **Needs you**, **Show** opens the Thread tab. A subagent's tools show which subagent they run in (**in Explore**); click one to open that subagent's thread.
+Click it for the details: what the agent is doing (with a running tool's command and how long it has taken), the rate limit and when it resets, the tools still running, the background tasks, and then the thread's **Tasks**, **Files** and **Last turn**. Under **Needs you**, **Show** goes back to the thread. A subagent's tools show which subagent they run in (**in Explore**); click one to open that subagent's thread.
 
 ### Tasks and Files
 
-At the foot of the popup, two rows show what the thread holds besides its messages. Each shows only once there is something in it. Click one to see its list in the popup; **‹ Activity** goes back.
+At the foot of the popup, two rows show what the thread holds besides its messages. Each shows only once there is something in it. Click **Tasks** to see the list in the popup; **‹ Activity** goes back.
 
-**Tasks** is the agent's to-do list, for example `2 of 5 done` (cancelled tasks don't count). Done tasks are ticked and struck through, and the one in progress is in bold. **Show in thread** opens the Thread tab at the message that last changed the list. The list comes from Claude Code's to-do and task tools, the plan an ACP agent sends, and OpenCode's to-do tool. It is always the latest one, so a list from an earlier turn stays until the agent changes it.
+**Tasks** is the agent's to-do list, for example `2 of 5 done` (cancelled tasks don't count). Done tasks are ticked and struck through, and the one in progress is in bold. **Show in thread** goes to the message that last changed the list. The list comes from Claude Code's to-do and task tools, the plan an ACP agent sends, and OpenCode's to-do tool. It is always the latest one, so a list from an earlier turn stays until the agent changes it.
 
-**Files** counts the files that came into the thread. Its list is newest first, in three groups:
+**Files** counts the files that came into the thread. Click it to open them in the [Files tab](thread-tab.md#the-files-tab).
 
-- **You attached**: images, text files and other files you added to your messages.
-- **Made by the agent**: what each turn's **Files made** list shows.
-- **From tools**: images a tool returned, such as a screenshot.
-
-Click a file to open it the way its chip in the thread does: an image full size, a text file in the Focus panel (Markdown rendered, anything else with line numbers), a web page in the Preview tab, and PDFs, media and documents in their default app. The target button beside it opens the Thread tab at the message the file came with. If that message is hidden in Focus view, the thread switches to Detailed to show it; in Summary, the turn it's in opens. A file that is gone (a rewind took its message, or the agent deleted it) is greyed out once you try to open it.
-
-A file that came in more than once is listed once, at the latest message. A subagent's own to-do list and screenshots stay in its thread.
+A subagent's own to-do list and screenshots stay in its thread.
 
 ### Last turn
 
 The **Last turn** row says how long the last turn took. With an API key sign-in it also shows what the turn cost, estimated at list price (hover for the exact figure), with the thread's and today's totals and the tokens used. On a plan such as Pro or Max the cost is left out, because turns count toward the plan's limits rather than a bill; **Usage** in Agent settings shows how much of the plan you've used. **All usage** opens cost, tokens and time across every thread and model (see **The harvest** in [Settings](settings.md#the-harvest-usage)). **Limits & alerts** opens the settings for spending alerts.
 
+## What next?
+
+Once the agent has finished, a row above the message box offers what usually comes next: **Look at N changed files**, which opens Changes beside the thread, and the branch's next step, such as **Create a pull request…**, which opens the Branch tab below. It goes while the agent works or waits for you.
+
 ## Branch
 
-The **Branch** button shows one icon and the thread's branch. The icon's shape says how far the branch has got on its way to merged:
+The **Branch** button at the top of the thread shows how far its branch has got on its way to merged, by the icon's shape:
 
 | Icon | Meaning |
 |------|---------|
@@ -97,69 +97,93 @@ Its colour says what matters most right now:
 | Grey | The PR was closed without merging |
 | Plain | A step is still to come, such as a push or a review |
 
-A small green square at the end of the button means the popup has something for you to do now: commits to push, a PR to open, a failed push or check, changes requested, conflicts or a branch behind its base, or a PR that GitHub says is ready to merge (unless auto-merge will merge it). The icon pulses while there is PR activity you haven't looked at, and dims when the last fetch from GitHub failed, so it may be out of date. If a merge or rebase stopped part way, its word (for example **rebasing 1/2**) shows in amber beside the branch name. Hovering the button says all of it in words.
+A small green square on the button means the Branch tab has something for you to do now: commits to push, a PR to open, a failed push or check, changes requested, conflicts or a branch behind its base, or a PR that GitHub says is ready to merge (unless auto-merge will merge it). The icon pulses while there is PR activity you haven't looked at, and dims when the last fetch from GitHub failed, so it may be out of date. If a merge or rebase stopped part way, its word (for example **rebasing 1/2**) shows in amber beside the icon. Hovering the button says all of it in words, with the branch's name. In a thread that works in [more than one project](#linked-projects), it speaks for all of them. The thread's row in the sidebar has the same icon.
 
-Click it for the popup. At the top are the pull request's number, title and state, with **⋯** for its other actions and ↗ to open it on GitHub, and under them the project, the branch and the branch it merges into.
+### The Branch tab
 
-**Next** says the one thing to do now, why, and offers it as the popup's one main button: **Push N commits**, **Create PR with agent** (or **Create PR manually…**), **Fix with agent**, **Address with agent**, **Retry push**, or one of the PR actions below. It's green when there is something to do, red when a push failed, and blue while you can only wait, such as for checks or a review. When GitHub has commits your branch doesn't as well as the other way round, git would refuse a push, so **Next** says so in amber instead of offering one.
+Click the **Branch** button, or press `Alt+6`, to open the Branch tab beside the thread. It's where you switch and push the branch, open a pull request, answer its reviews and follow it to merged. Click again to close it.
 
-The PR actions run on GitHub with your `gh` sign-in, in the PR's own repository, and the popup only offers what GitHub says your account may do there. Where it can't offer the next step, **Next** has **Open on GitHub** instead.
+At the top is the branch. Click it to [change branch](#switching-branch). Beside it is what there is to push and pull.
 
-- **Ready to merge**: **Squash and merge**, **Merge** or **Rebase and merge**. The arrow beside it picks the method, greying out any the repository has turned off, and the popup remembers your choice for the project. **Delete the branch after merging** deletes it on GitHub; the thread keeps its own copy. It's ticked and locked when the repository deletes merged branches itself, and greyed when another open PR is based on the branch. The popup asks before it merges, and merges only the commit it showed: if anyone pushes meanwhile, GitHub refuses and nothing is merged, and if new commits show up while it's asking, it closes so you can look at them first.
+Under it is the branch's pull request, once there is one: its number, title and state, with **⋯** for its other actions and ↗ to open it on GitHub. Then the branch it merges into, and how the review stands: who reviewed and how, and whom a review is asked of. A pull request from another branch than the one checked out says which. A line about merging shows only when GitHub says something the next step doesn't: conflicts with the base branch, behind it, or auto-merge on.
+
+In a thread that works in more than one project, the **Project** switch over all of this picks whose branch the tab is about. See [Linked projects](#linked-projects).
+
+At the foot, always in view, is the one thing to do now, and why, with the tab's one main button: **Push N commits**, **Create PR with agent** (or **Create PR manually…**), **Fix with agent**, **Send comments to agent**, **Retry push**, or one of the PR actions below. When GitHub has commits your branch doesn't as well as the other way round, git would refuse a push, so it says so in an amber box, with **Sort it out with agent** instead. The agent merges GitHub's commits in and pushes, and asks you first if it would take a force push. Without the GitHub CLI (`gh`), the tab says it needs it.
+
+What you send the agent from here works like a message of your own: if it's busy, the turn waits in the queue over the message box, where you can edit it or take it out. The button says **Queued** while it waits, then **The agent is on it**. It's greyed out only when the agent isn't running.
+
+The PR actions run on GitHub with your `gh` sign-in, in the PR's own repository, and the tab only offers what GitHub says your account may do there. Where it can't offer the next step, it has **Open on GitHub** instead.
+
+- **Ready to merge**: **Squash and merge**, **Merge** or **Rebase and merge**. The arrow beside it picks the method, greying out any the repository has turned off, and Grove Bench remembers your choice for the project. It asks before it merges, with **Delete the branch after merging**, which deletes it on GitHub; the thread keeps its own copy. That's ticked and locked when the repository deletes merged branches itself, and greyed when another open PR is based on the branch. It merges only the commit it showed: if anyone pushes meanwhile, GitHub refuses and nothing is merged, and if new commits show up while it's asking, it closes the question so you can look at them first.
 - **A base branch with a merge queue**: **Add to merge queue** instead. The queue merges it when its turn comes, its own way, so there's no method to pick and no branch to delete yet.
 - **Waiting on checks, a review or a rule**: **Turn on auto-merge**, which merges it once nothing stops it, with the method the arrow picks (with a merge queue, **Add to the queue when ready**). Once it's on, **Turn off**. If your account may bypass the base branch's rules (an admin, or on a ruleset's bypass list), **Merge anyway…** merges it now, skipping a merge queue too. It asks first, in red, listing what it skips, and GitHub records the bypass.
-- **Behind the base branch**: **Update branch** brings in the base's latest commits on GitHub, by a merge (the default) or, from the arrow, a rebase. Then the thread's own copy is brought up to date too, once GitHub has finished. It's left as it was, and the popup says why, if an agent is working in it, it's on another branch, or it doesn't match what GitHub had (commits not pushed or not pulled), so nothing in it is lost.
-- **Merged**: **Delete thread…** (it asks first, and says if anything isn't saved) and **Delete branch**, if the branch is still on GitHub. A branch is only deleted while it's still the commit that was merged, no open PR comes from it or is based on it, and it isn't in a fork; otherwise it's kept and the popup says why.
-- **⋯** has the rest: **Mark as draft**, **Turn on auto-merge** or **Turn off auto-merge**, **Update branch**, **Close PR** (without merging; you can reopen it), **Reopen PR** and **Delete branch on GitHub**. The popup stays open to say how each went.
+- **Behind the base branch**: **Update branch** brings in the base's latest commits on GitHub, by a merge (the default) or, from the arrow, a rebase. Then the thread's own copy is brought up to date too, once GitHub has finished. It's left as it was, and the tab says why, if an agent is working in it, it's on another branch, or it doesn't match what GitHub had (commits not pushed or not pulled), so nothing in it is lost.
+- **Conflicts with the base branch**: **Resolve with agent** has it merge the base branch in, resolve the conflicts and push. If it can't tell which side is right, it asks you.
+- **Merged**: **Done** marks the thread as done. **Delete branch** is there if the branch is still on GitHub, and **Delete thread…** asks first, and says if anything isn't saved. A branch is only deleted while it's still the commit that was merged, no open PR comes from it or is based on it, and it isn't in a fork; otherwise it's kept and the tab says why.
+- **⋯** has the rest: **Mark as draft**, **Turn on auto-merge** or **Turn off auto-merge**, **Update branch**, **Close PR** (without merging; you can reopen it), **Reopen PR** and **Delete branch on GitHub**. The tab says how each went.
 
-If GitHub refuses an action, the popup says why. You can close it while an action runs: if it fails, Grove Bench tells you.
+If GitHub refuses an action, the tab says why. You can close it while an action runs: if it fails, Grove Bench tells you.
 
-Under it, a row per step, each with a dot and what it stands at:
+Between them are the checks and the comments. A dot says how each check stands:
 
 | Dot | Meaning |
 |-----|---------|
 | Green | Done |
-| Hollow and bright | The step to take now, such as commits to push |
+| Hollow and bright | The step to take now |
 | Blue pulsing | Running, such as checks |
-| Red | Failed: the push or a check |
+| Red | Failed, such as a check |
 | Amber | Waiting on you, such as changes requested |
 | Purple | Merged |
 | Grey | The PR was closed without merging |
-| Hollow and faint | Not reached yet |
+| Hollow and faint | Not reached yet, or a skipped check |
 
-- **The branch**: what there is to push to origin and to pull from it, or that it's up to date.
-- **Checks**: how many failed, are running or passed, a **new** chip when they failed since you last looked, and each GitHub Actions job that failed, with how long it ran:
-  - **log** shows the end of the job's log in the Focus panel, scrolled to the last error. It works as soon as that job has finished, even while the rest of the run goes on.
-  - **rerun** asks GitHub to run the workflow's failed jobs again, and the jobs that need them. It waits until every job in the run has finished, as GitHub only reruns a finished run, then reads **rerun requested** until the checks show it going.
+- **Checks**: every check by name, with how long it ran: the failed ones first, then the running ones, then the ones that passed (behind **Show the N that passed** when there are more than five). **new** means they failed since you last looked.
+  - **Log**, on each GitHub Actions job that failed, shows the end of the job's log in the Focus panel, scrolled to the last error. It works as soon as that job has finished, even while the rest of the run goes on.
+  - **Rerun failed jobs** asks GitHub to run them again, and the jobs that need them. It waits until every job in the run has finished, as GitHub only reruns a finished run, then reads **Rerun requested** until the checks show it going.
   - Failing checks from other CI services are listed by name. Their logs are with the service that ran them: ↗ at the top gets you to the PR.
   - **Fix automatically when checks fail** sends the fix turn by itself. Ticked while checks are already failing, it sends one straight away. If the agent is busy (or at a usage limit) when they fail, the turn waits and goes out once the thread has been free for a few seconds, as long as CI is still failing on the same commit. Pressing **Stop** drops a waiting turn. After 2 tries without CI going green, it asks for you: untick and tick it again for 2 more.
-- **Review**: approved, changes requested, or still to come, who reviewed and how, whom a review is asked of, and a **2 new** chip for comments since you last looked. **Address new comments automatically** sends the turn by itself when repository collaborators leave feedback after you tick it. If the agent is busy then, the turn waits until the thread is free, unless you press **Stop**.
-- **Merge**: what GitHub says about merging: nothing stops it, conflicts with the base branch, behind it, blocked by a required review, check or rule, or auto-merge on.
+- **Comments**: the review comments on lines of code with their replies, what reviewers wrote with their review, and comments on the pull request as a whole, newest first. **2 new** counts those since you last looked.
+  - A comment on code shows the lines it's about. The file's name opens it in the Changes tab, with **Back to the PR** to return. ↗ opens the comment on GitHub, where you can reply.
+  - **Send to agent** sends one comment, with its replies, as a turn. **Send all to agent** sends every open one. Once you've sent some, it sends the others.
+  - **Dismiss** puts a comment away that needs nothing done. Nothing changes on GitHub, and it comes back if anyone else replies.
+  - Threads marked resolved on GitHub, and those you dismissed, are behind **Show N resolved**, and aren't sent to the agent. **Bring back** undoes a dismissal.
+  - **external** marks someone who isn't a collaborator on the repository. The agent is told to weigh what they say, not follow it. Pictures in comments show as links, so reading a comment loads nothing.
+  - **Send new comments automatically** sends the turn by itself when repository collaborators leave feedback after you tick it. If the agent is busy then, the turn waits until the thread is free, unless you press **Stop**.
 
-A row offers its own action, in grey, only when it isn't the next step, so nothing is offered twice: with commits to push next, the Checks row still has **Fix with agent**. Clicking a chip clears it, and so does closing the popup. When an auto turn gives up and needs you, a note says so under the steps until you dismiss it. Other PRs in this thread are folded at the bottom: open them to see each one, with **watch** to follow it instead.
+Each part offers its own action, in grey, only when it isn't the next step, so nothing is offered twice: with commits to push next, **Checks** still has **Fix with agent**. Leaving the tab clears the **new** marks. When an auto turn gives up and needs you, a note at the foot says so until you dismiss it. Other PRs in this thread are listed under the comments, with **Follow** to follow one of them instead.
 
-If a push fails, from here or from the Changes tab, the error shows in the popup: copy it, or **Dismiss** it, while **Next** offers **Retry push**. It also goes away by itself once nothing is left to push. **Switch branch…** at the bottom opens the branch picker in place of the popup, and **Work in another project…** beside it links another project (see [Linked projects](#linked-projects)). A merge or rebase stopped part way has a line at the top that opens the Changes tab, where you finish or abort it.
+If a push fails, from here or from the Changes tab, the error shows in the Branch tab: copy it, or **Dismiss** it, or **Retry push**. It also goes away by itself once nothing is left to push. A merge or rebase stopped part way has a line that opens the Changes tab, where you finish or abort it.
 
 ### Switching branch
 
-Type to filter local and remote branches, then click one or press `Enter`. If the name you type doesn't exist yet, **Create branch** makes it from the current commit and switches to it.
+Click the branch at the top of the Branch tab. Type to filter local and remote branches, then click one or press `Enter`. If the name you type doesn't exist yet, **Create branch** makes it from the current commit and switches to it.
 
 - A branch that only exists on the remote gets a local branch that tracks it.
 - Switching is refused while the checkout has uncommitted changes or untracked files, so commit, stash or remove them first. Creating a new branch is still allowed: no files change, so your uncommitted work comes along.
 - A branch can only be checked out in one place. A branch in use by another worktree (your project folder included) can't be picked.
-- **Switch branch…** can't be clicked while the agent is working, a background agent included. Switch once it's done.
+- The branch can't be clicked while the agent is working, a background agent included. Switch once it's done.
 - Threads that share a checkout move together. For a direct thread that checkout is your project folder, so your editor sees the switch too.
 - Closing a thread with "Also delete the branch" never deletes the project's default branch, even if the thread switched onto it.
 
 ### Linked projects
 
-A thread that also works in other projects (**Also works in** on the draft) has one more button for each, after **Branch**: the project's name, the branch its copy has checked out when it isn't the thread's own branch name, `±` and the number of uncommitted files, `↑` and `↓` for commits to push and to pull, and the pull request's number when there is one. Its popup says the same in words, adds how many commits aren't on the project's default branch yet, and has **Open folder** for the copy. It only shows: commit, push and open pull requests there yourself, or ask the agent. **Unlink…** removes the thread's copy of that project, and its branch too if you tick that and the thread made it. It warns first about uncommitted changes there and, with the branch, about commits not on the default branch yet. It's read when the thread is shown, then every minute, after each turn and when the window comes back into focus. If the copy's folder is gone, the button says so, and Grove Bench drops it the next time it starts.
+One thread can work in more than one of your projects: pick them with **Also works in** on a new thread, or add one part way through. Each gets its own copy (a worktree) for the thread.
 
-To link a project part way through a thread, use **Work in another project…** in the branch popup, or **Work in Another Project…** in the thread's menu in the sidebar. The thread's branch name is used there too: an existing branch of that name is continued if nothing has it checked out, otherwise it's made from that project's default branch. Linking and unlinking restart the agent on the same thread so it takes the change, so both wait until the agent finishes its turn, and background commands it left running may stop. The agent is told about the change with your next message. The thread has to be open: a closed thread can't be told.
+The project's name beside the thread's title is where they live. With more than one, it reads **api +1**. Click it to see each project with what is left to do there: files not committed, what there is to push and pull, and its pull request. The branch shows too when it isn't the thread's own branch name.
+
+- **Changes** and **Branch** open that project in the tab. Both tabs have a **Project** switch at the top as well, and they stay on the same project.
+- In the Branch tab a linked project works as the thread's own does: push, open a pull request, read its checks and comments, and merge. **Fix with agent** and the others go to this thread's agent, which is told which project it is about. Two things stay with the thread's own project: switching branch, and marking the thread as done after a merge.
+- **Add a project…** has the thread work in another project from now on. It's also in the thread's menu in the sidebar. The thread's branch name is used there too: an existing branch of that name is continued if nothing has it checked out, otherwise it's made from that project's default branch.
+- **⋯** has **Open folder**, and **Remove from this thread…** for a linked project. Removing deletes the thread's copy of that project, and its branch too if you tick that and the thread made it. It warns first about uncommitted changes there and, with the branch, about commits not on the default branch yet.
+
+Adding and removing restart the agent on the same thread so it takes the change, so both wait until the agent finishes its turn, and background commands it left running may stop. The agent is told about the change with your next message. The thread has to be open: a closed thread can't be told.
+
+What is left to do is read when the thread is shown, then every minute, after each turn and when the window comes back into focus. If a copy's folder is gone, the list says so, and Grove Bench drops it the next time it starts.
 
 ## Speed
 
-On models that support it, a **Speed** column switches between **Standard** and **Fast** output. Fast keeps the same model but returns responses more quickly.
+On models that support it, a **Speed** line switches between **Standard** and **Fast** output. Fast keeps the same model but returns responses more quickly.
 
 ## Effort
 
@@ -184,11 +208,11 @@ On most models a **Thinking** control switches extended thinking **On** (the mod
 - Opus 5.5 and Fable 5 always think, so they show no Thinking control. Use a lower Effort to make them faster.
 - Haiku 4.5 has no Effort setting, so its Thinking control keeps fixed levels: **Off**, **Low**, **Medium**, and **High**.
 
-While the agent reasons, the status bar shows **Thinking** in purple next to the blue working square.
+While the agent reasons, **Activity** shows **Thinking** in purple next to the blue working square.
 
-## MCP and Skills
+## MCP servers and skills
 
-On the right, the **MCP · Skills** button counts the thread's MCP servers and skills, for example `MCP 3 · Skills 12`. When some servers aren't connected it shows how many are, for example `MCP 1/2`, and when some skills are turned off, how many are on (`Skills 10/12`). Its dot is the servers' health: green when every connection is healthy, amber when some are down but others are still connected, and red when none are connected. With no MCP servers, the dot is green while any skill is on. In a narrow bar only the dot shows. Click it for a menu with a row for each, which opens its drawer on the right.
+The thread's **⋯** menu (top right) has a row for each, with how many MCP servers are connected and how many skills are on. An **MCP 1/2** button shows in the thread's header only when something is wrong: amber when some servers are down but others are still connected, and red when none are connected. Click it to sign in or reconnect.
 
 ## MCP Servers
 
@@ -264,7 +288,7 @@ Click the bar for details and two actions:
 - **Summarise to free space** (`/compact`): replaces the earlier messages with a summary, so the agent has room to keep going. It keeps the gist, not every detail. Shown only for agents that can do it (Claude Agent, or an agent that lists a `compact` command)
 - **Start fresh…** (`/clear`): clears the thread and the agent's memory of it. It asks you to confirm first. Your files are not changed.
 
-With **Show grove characters** on (Settings → General (The grove)), a strip of pixel grove also runs along the top of the status bar. It starts with a few small plants and fills in as the thread uses its context window: grass and saplings first, then bushes and trees, until it is a full grove at 100%. Its leaves change with the bar's colour: summer green while there is plenty of room, then late summer, autumn, and rust when the context is nearly full. They turn a plant at a time in the run-up to each change, so by the time the bar changes colour the whole grove has. After `/compact` or `/clear` it thins out and turns green again. Each thread grows its own grove, with the plants in their own random places. In the open thread you can watch it happen: new plants sprout one after another and rise out of the ground (unless your system is set to reduce motion).
+With **Show grove characters** on (Settings → General (The grove)), a strip of pixel grove also runs along the top of the message box. It starts with a few small plants and fills in as the thread uses its context window: grass and saplings first, then bushes and trees, until it is a full grove at 100%. Its leaves change with the bar's colour: summer green while there is plenty of room, then late summer, autumn, and rust when the context is nearly full. They turn a plant at a time in the run-up to each change, so by the time the bar changes colour the whole grove has. After `/compact` or `/clear` it thins out and turns green again. Each thread grows its own grove, with the plants in their own random places. In the open thread you can watch it happen: new plants sprout one after another and rise out of the ground (unless your system is set to reduce motion).
 
 ## Rate Limiting
 
@@ -280,4 +304,4 @@ When the agent runs background tasks (subagents or long commands), the **Activit
 | Green | Task completed |
 | Red | Task failed |
 
-The square button beside a running task stops it, and **×** dismisses a finished one. Click a subagent's name in the list to open its thread, the same panel its line in the Thread tab opens.
+The square button beside a running task stops it, and **×** dismisses a finished one. Click a subagent's name in the list to open its thread, the same panel its line in the thread opens.

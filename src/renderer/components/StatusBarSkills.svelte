@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * The thread's skills, counted for the bar's MCP · Skills lozenge
-   * (StatusBarCapabilities, which opens the Skills drawer): how many the
+   * The thread's skills, counted for its menu (ThreadHeader, which opens
+   * the Skills drawer): how many the
    * thread's agent has, how many are on and how many suggestions wait
    * (Claude Code). Draws nothing itself.
    */

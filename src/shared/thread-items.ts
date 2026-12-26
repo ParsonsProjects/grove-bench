@@ -1,8 +1,8 @@
 /**
  * What a thread holds besides its messages: the agent's to-do list as it
  * stands now, and the files that came into the thread (the ones you
- * attached, images tools returned, files the agent made). The status bar's
- * Tasks and Files chips show them.
+ * attached, images tools returned, files the agent made). The message box's
+ * activity popup shows the tasks, and the Files tab the files.
  *
  * Main builds them from the whole event log, since the renderer only holds
  * the pages of history it has loaded and a to-do list can start long before

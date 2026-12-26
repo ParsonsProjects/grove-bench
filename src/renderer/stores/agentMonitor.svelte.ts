@@ -99,7 +99,7 @@ class AgentMonitorStore {
   /** Brings the thread up in the window, on its Thread tab, and closes the monitor. */
   openThread(threadId: string): void {
     store.activeSessionId = threadId;
-    messageStore.setActiveTab(threadId, 'activity');
+    messageStore.showThread(threadId);
     this.open = false;
   }
 

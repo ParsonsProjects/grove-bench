@@ -309,7 +309,7 @@
         setting="default-model"
         label="Default model"
         for="settings-{agent.id}-model"
-        description="New threads with this agent start on this model. Each thread can switch from the status bar."
+        description="New threads with this agent start on this model. Each thread can switch from its message box."
       >
         <Select.Root
           type="single"
@@ -361,7 +361,7 @@
               {#snippet help()}
                 {selected?.description ? selected.description.replace(/[.\s]*$/, '') + '.' : ''}
                 {#if controlShortcut(control)}
-                  Each thread can change it from the status bar ({controlShortcut(control)}).
+                  Each thread can change it from its message box ({controlShortcut(control)}).
                 {/if}
               {/snippet}
               <Select.Root type="single" {value} onValueChange={(v) => { if (v) settingsStore.setAdapterDefault(agent.id, control.id, v === control.default ? null : v); }}>

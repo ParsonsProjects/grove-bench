@@ -1,21 +1,22 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { checkpointStore } from '../stores/checkpoints.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { prStore } from '../stores/pr.svelte.js';
   import OutputPanel from './OutputPanel.svelte';
   import StatusBar from './StatusBar.svelte';
-  import ThreadViewSelect from './ThreadViewSelect.svelte';
   import ConversationGoal from './ConversationGoal.svelte';
-  import GoalFlagIcon from './GoalFlagIcon.svelte';
-  import { goalStore } from '../stores/goals.svelte.js';
   import PromptEditor from './PromptEditor.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
   import GitNotice from './GitNotice.svelte';
   import LazyTab from './LazyTab.svelte';
   import SideDock from './SideDock.svelte';
+  import WhatNext from './WhatNext.svelte';
+  import ThreadHeader from './ThreadHeader.svelte';
+  import { dockStore, WORK_BESIDE_MIN_WIDTH, type DockPanel } from '../stores/dock.svelte.js';
   import GroveEmptyState from './GroveEmptyState.svelte';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { conversationAgent } from '$lib/session-sprite-state.js';
@@ -23,53 +24,66 @@
   import type { AgentEvent } from '../../shared/types.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
+  import { threadItemsStore } from '../stores/threadItems.svelte.js';
   import { parseTabShortcut, type WorkspaceTab } from '$lib/keyboard-shortcuts.js';
   import { timeSteps, afterNextPaint } from '$lib/perf-timing.js';
   import { tabTrigger } from '$lib/components/ui/tabs/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
-  import { Kbd } from '$lib/components/ui/kbd/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import * as Segmented from '$lib/components/ui/segmented/index.js';
+  import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
+  import Minimize2Icon from '@lucide/svelte/icons/minimize-2';
+  import XIcon from '@lucide/svelte/icons/x';
   import { errorMessage } from '../../shared/error-message.js';
+  import { threadOf } from '../../shared/checkout-id.js';
 
   let { sessionId }: { sessionId: string } = $props();
-
-  // What the tab strip shows as it widens (measured in the demo, with
-  // badges on every tab): every label from 672px (about 650px needed), wider
-  // padding and the Thread view's hidden count from 768px, and the Alt+N
-  // hints from 1024px.
-  /** Inactive tabs show only their icon when the strip is narrow. sr-only,
-   *  not hidden, so screen readers still hear the tab's name. */
-  function tabLabelClass(tab: WorkspaceTab): string {
-    return activeTab === tab ? '' : 'sr-only @2xl:not-sr-only';
-  }
-  const TAB_HINT_CLASS = 'hidden @5xl:inline ml-1';
-  /** Wider padding once the strip has room (see above). */
-  const TAB_PAD_CLASS = '@3xl:px-4';
 
   let activeTab = $derived(messageStore.getActiveTab(sessionId));
   /** Summary and Focus read in one centred column (OutputPanel); the goal
    *  and the message box line up with it. Detailed uses the width. */
   let readingColumn = $derived(messageStore.getViewMode(sessionId) !== 'detailed');
-  /** A panel in the dock beside the thread: the message box runs under
-   *  both, so it can't line up with the thread's column and stays full width. */
-  let dockOpen = $state(false);
+
+  /** The checkout of this thread whose Create PR dialog is open. */
+  let creatingPrFor = $derived(prStore.creatingPrFor && threadOf(prStore.creatingPrFor) === sessionId ? prStore.creatingPrFor : null);
+
+  // ── Beside the chat, or over it ──
+  let paneEl = $state<HTMLDivElement | null>(null);
+  let paneWidth = $state(0);
+  $effect(() => {
+    const el = paneEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => { paneWidth = el.clientWidth; });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+  /** Room for the chat and its work side by side. A hidden pane has no
+   *  width: it keeps what it had. */
+  let roomy = $state(false);
+  $effect(() => { if (paneWidth > 0) roomy = paneWidth >= WORK_BESIDE_MIN_WIDTH; });
+  let beside = $derived(roomy && !dockStore.workFull);
+  /** What the dock shows: the work, or another panel opened after it. */
+  let dockShowing = $state<DockPanel | null>(null);
+  let covered = $derived(!beside && dockShowing === 'work');
+  $effect(() => { messageStore.setBeside(sessionId, beside || (dockShowing !== null && dockShowing !== 'work')); });
 
   let gitStatus = $derived(gitStatusStore.getStatus(sessionId));
   let hasChanges = $derived(gitStatus.entries.length > 0);
-  let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let terminalRunning = $derived(terminalStore.isAlive(sessionId));
   let checkpointCount = $derived(checkpointStore.getCheckpoints(sessionId).length);
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
-  let previewVisible = $derived(activeTab === 'preview' && store.activeSessionId === sessionId);
+  let previewVisible = $derived(activeTab === 'preview' && dockShowing === 'work' && store.activeSessionId === sessionId);
+  let fileCount = $derived(threadItemsStore.get(sessionId)?.files.length ?? 0);
   /** A conversation in a folder without git: nothing to diff, commit or
    *  checkpoint, so those tabs say why instead of loading. */
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   let noGit = $derived(!!session?.noGit);
-
-  // Derive whether there's an unresolved permission request
-  let needsInput = $derived(messageStore.needsInput(sessionId));
+  /** Its branch, and those of its linked projects, as the header's button. */
+  let ships = $derived(noGit ? [] : prStore.checkouts(sessionId).map((id) => prStore.branchShip(id)));
+  let prToDo = $derived(ships.some((s) => s.track.actionable));
+  let prAlert = $derived(ships.some((s) => s.alert) && activeTab !== 'pr');
 
   // TerminalPanel spawns a shell process and an xterm instance on mount. Every
   // live session's pane is mounted at once, so defer that until the Terminal
@@ -87,9 +101,13 @@
   // their code stays out of startup.
   const loadChangesPanel = lazyComponent(() => import('./ChangesReviewPanel.svelte'));
   const loadCheckpointsPanel = lazyComponent(() => import('./CheckpointsPanel.svelte'));
+  const loadPrPanel = lazyComponent(() => import('./PrPanel.svelte'));
+  const loadFilesPanel = lazyComponent(() => import('./FilesPanel.svelte'));
+  let workMounted = $state(false);
   let changesMounted = $state(false);
   let checkpointsMounted = $state(false);
   $effect(() => {
+    if (activeTab !== 'activity') workMounted = true;
     if (activeTab === 'changes') changesMounted = true;
     if (activeTab === 'checkpoints') checkpointsMounted = true;
   });
@@ -100,11 +118,53 @@
   // Loaded when first needed: the Preview tab's first visit, the first rewind.
   const loadPreviewPanel = lazyComponent(() => import('./PreviewPanel.svelte'));
   const loadRewindDialog = lazyComponent(() => import('./RewindDialog.svelte'));
+  const loadCreatePrDialog = lazyComponent(() => import('./CreatePrDialog.svelte'));
   let rewindOpened = $state(false);
   $effect(() => { if (messageStore.rewindDialogOpen[sessionId]) rewindOpened = true; });
   $effect(() => {
     if (activeTab === 'preview') previewMounted = true;
   });
+
+  let tabStrip = $state<HTMLDivElement | null>(null);
+  // The open tab stays in view, however it was opened (Alt+7, the header)
+  // and as the panel is made narrower.
+  $effect(() => {
+    const strip = tabStrip;
+    if (!strip || activeTab === 'activity') return;
+    const show = () => strip.querySelector('[aria-current]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    show();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(show);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  });
+
+  let changesActive = $derived(activeTab === 'changes' || activeTab === 'checkpoints');
+  const TAB_NAMES: Record<WorkspaceTab, string> = {
+    activity: 'panel', changes: 'Changes', checkpoints: 'Changes', plan: 'panel', terminal: 'Terminal', preview: 'Preview', pr: 'Branch', files: 'Files',
+  };
+
+  /** Open it, or bring it back over another panel. */
+  function openTab(tab: WorkspaceTab) {
+    if (tab === activeTab && tab !== 'activity' && dockShowing !== 'work') messageStore.setActiveTab(sessionId, tab);
+    else switchTab(tab);
+  }
+
+  /** The header's buttons, which go as the panel's tabs come, and come back
+   *  as it closes: the keyboard goes with them. */
+  async function openFromHeader(tab: WorkspaceTab) {
+    openTab(tab);
+    await tick();
+    const at = document.activeElement;
+    if (at === document.body || at?.closest('[data-open-work]')) tabStrip?.querySelector<HTMLElement>('[aria-current]')?.focus();
+  }
+  async function closeWork() {
+    const was = TAB_NAMES[activeTab];
+    switchTab('activity');
+    await tick();
+    // None for Files while the thread has no files.
+    paneEl?.querySelector<HTMLElement>(`[data-open-work] button[aria-label^="${was}"]`)?.focus();
+  }
 
   function switchTab(tab: WorkspaceTab) {
     if (tab === activeTab) return;
@@ -124,7 +184,9 @@
     // active session — otherwise Alt+<n> switches tabs on every session.
     if (store.activeSessionId !== sessionId) return;
     const tab = parseTabShortcut(e);
-    if (tab) { e.preventDefault(); switchTab(tab); }
+    if (!tab) return;
+    e.preventDefault();
+    openTab(tab);
   }
 
   // Reactively unlock the input whenever the session reaches 'running' (or 'error')
@@ -292,6 +354,7 @@
   let destroyed = false;
   onDestroy(() => {
     destroyed = true;
+    if (prStore.creatingPrFor && threadOf(prStore.creatingPrFor) === sessionId) prStore.creatingPrFor = null;
     window.removeEventListener('keydown', handleKeydown);
     messageStore.unsubscribe(sessionId);
     // The thread was closed or deleted (its row stopped or gone): a prompt
@@ -322,161 +385,178 @@
   </div>
 {/snippet}
 
-<div class="flex flex-col h-full bg-background">
-  <!-- Tab bar. The window can be 800px wide with the sidebar open, which
-       leaves about 480px here: narrow, only the open tab keeps its label
-       (the rest are icons, named for screen readers and in the tooltip),
-       and the Alt+N hints show only when everything fits. -->
-  <div class="@container flex items-stretch border-b border-border bg-card/50 shrink-0">
-    <!-- The Thread tab carries its view picker while it is the open tab, so
-         the wrapper draws the underline and the button inside it doesn't. -->
-    <div class="-mb-px flex items-stretch border-b-2 {activeTab === 'activity' ? 'border-primary' : 'border-transparent'}">
+{#snippet work()}
+  <!-- What's open beside the thread, or over it. Each part mounts on its
+       first visit and stays, hidden. -->
+  <div class="@container flex items-stretch border-b border-border bg-card/50 shrink-0 pr-1" data-work-tabs>
+    <!-- In a narrow panel the tabs scroll, so full width and close stay in
+         reach. The pixel under them is for the open tab's line. -->
+    <div class="-mb-px flex min-w-0 flex-1 overflow-x-auto pb-px [scrollbar-width:none]" bind:this={tabStrip} onwheel={(e) => { e.currentTarget.scrollLeft += e.deltaY; }}>
       <button
-        onclick={() => switchTab('activity')}
-        class={tabTrigger({
-          active: activeTab === 'activity',
-          class: `mb-0 border-b-0 ${activeTab === 'activity' ? 'pl-3 @3xl:pl-4 pr-1' : TAB_PAD_CLASS}`,
-        })}
-        title="Thread (Alt+1)"
+        onclick={() => switchTab('changes')}
+        class={tabTrigger({ active: changesActive })}
+        aria-current={changesActive ? 'true' : undefined}
+        title="Changes (Alt+2)"
       >
-        <!-- A pixel chat bubble: two lines of text, tail at the bottom left. -->
-        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 24 24" class="shrink-0"><path d="M4 4h16v2H4ZM2 6h2v16H2Zm18 0h2v10h-2ZM8 16h12v2H8Zm-2 2h2v2H6Zm-2 2h2v2H4ZM6 8h12v2H6Zm0 4h8v2H6Z"/></svg>
-        <span class={tabLabelClass('activity')}>Thread</span>
-        {#if needsInput}
-          <Pulse tone="attention" size="sm" />
-        {:else if isRunning}
-          <Pulse size="sm" />
-        {/if}
-        <Kbd keys="Alt+1" class={TAB_HINT_CLASS} />
+        Changes
+        {#if hasChanges}<Badge tone="muted" count>{gitStatus.entries.length}</Badge>{/if}
       </button>
-      {#if activeTab === 'activity'}
-        <ThreadViewSelect {sessionId} />
-        {#if settingsStore.current.showConversationGoal && goalStore.get(sessionId).hidden}
-          <!-- The goal bar was closed for this conversation: bring it back. -->
-          <Button
-            variant="quiet"
-            size="icon-2xs"
-            onclick={() => goalStore.setHidden(sessionId, false)}
-            class="self-center mr-2"
-            title="Show the thread goal"
-            aria-label="Show the thread goal"
-          >
-            <GoalFlagIcon />
-          </Button>
+      <button
+        onclick={() => switchTab('pr')}
+        class={tabTrigger({ active: activeTab === 'pr' })}
+        aria-current={activeTab === 'pr' ? 'true' : undefined}
+        title="Branch (Alt+6): switch or push the branch, open a pull request, and follow it to merged"
+      >
+        Branch
+        {#if prToDo || prAlert}<span class="inline-block size-1.5 bg-primary {prAlert ? 'animate-pulse' : ''}" title={prAlert ? 'New PR activity' : 'Something to do'}></span>{/if}
+      </button>
+      <button
+        onclick={() => switchTab('terminal')}
+        class={tabTrigger({ active: activeTab === 'terminal' })}
+        aria-current={activeTab === 'terminal' ? 'true' : undefined}
+        title="Terminal (Alt+4)"
+      >
+        Terminal
+        {#if terminalRunning}<Pulse size="xs" />{/if}
+      </button>
+      <button
+        onclick={() => switchTab('preview')}
+        class={tabTrigger({ active: activeTab === 'preview' })}
+        aria-current={activeTab === 'preview' ? 'true' : undefined}
+        title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
+      >
+        Preview
+        {#if previewUnseen}
+          <span class="inline-block size-1.5 bg-primary" title="The agent used the browser"></span>
+        {:else if previewLoading}
+          <Pulse size="xs" />
         {/if}
-      {/if}
+      </button>
+      <button
+        onclick={() => switchTab('files')}
+        class={tabTrigger({ active: activeTab === 'files' })}
+        aria-current={activeTab === 'files' ? 'true' : undefined}
+        title="Files (Alt+7): what you attached, what the agent made, and images from its tools"
+      >
+        Files
+        {#if fileCount}<Badge tone="muted" count>{fileCount}</Badge>{/if}
+      </button>
     </div>
-    <button
-      onclick={() => switchTab('changes')}
-      class={tabTrigger({ active: activeTab === 'changes', class: TAB_PAD_CLASS })}
-      title="Changes (Alt+2)"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 24 24" class="shrink-0"><path d="M16 19h2v2H4v-2h10v-2h2v2ZM6 15h8v2H4v2H2v-4h2V5h2v10ZM20 5h2v6h-2v8h-2V5H6V3h14v2Z"/></svg>
-      <span class={tabLabelClass('changes')}>Changes</span>
-      {#if hasChanges}
-        <Badge variant="solid" tone="primary" count>{gitStatus.entries.length}</Badge>
-      {/if}
-      <Kbd keys="Alt+2" class={TAB_HINT_CLASS} />
-    </button>
-    <button
-      onclick={() => switchTab('checkpoints')}
-      class={tabTrigger({ active: activeTab === 'checkpoints', class: TAB_PAD_CLASS })}
-      title="Checkpoints (Alt+3)"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" class="shrink-0"><circle cx="12" cy="12" r="10"/><polyline points="12,6 12,12 16,14"/></svg>
-      <span class={tabLabelClass('checkpoints')}>Checkpoints</span>
-      {#if checkpointCount > 0}
-        <Badge variant="solid" tone="muted" count>{checkpointCount}</Badge>
-      {/if}
-      <Kbd keys="Alt+3" class={TAB_HINT_CLASS} />
-    </button>
-    <button
-      onclick={() => switchTab('terminal')}
-      class={tabTrigger({ active: activeTab === 'terminal', class: TAB_PAD_CLASS })}
-      title="Terminal (Alt+4)"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" class="shrink-0"><polyline points="4,6 10,12 4,18"/><line x1="12" y1="18" x2="20" y2="18"/></svg>
-      <span class={tabLabelClass('terminal')}>Terminal</span>
-      {#if terminalRunning}
-        <Pulse size="sm" />
-      {/if}
-      <Kbd keys="Alt+4" class={TAB_HINT_CLASS} />
-    </button>
-    <button
-      onclick={() => switchTab('preview')}
-      class={tabTrigger({ active: activeTab === 'preview', class: TAB_PAD_CLASS })}
-      title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" class="shrink-0"><rect x="3" y="4" width="18" height="16"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="6" y1="6.5" x2="7" y2="6.5"/></svg>
-      <span class={tabLabelClass('preview')}>Preview</span>
-      {#if previewUnseen}
-        <span class="inline-block w-2 h-2 bg-primary" title="The agent used the browser"></span>
-      {:else if previewLoading}
-        <Pulse size="sm" />
-      {/if}
-      <Kbd keys="Alt+5" class={TAB_HINT_CLASS} />
-    </button>
-  </div>
-
-  <!-- Tab content, and the dock beside it (SideDock): the Focus panel, a
-       subagent's thread or Bookmarks open here, between the tab bar and the
-       bottom bar, which stays full width so the message box is in reach. -->
-  <div class="flex-1 min-h-0 flex">
-    <div class="flex-1 min-w-0 flex flex-col">
-      <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'activity' ? '' : 'hidden'}">
-        <ConversationGoal {sessionId} column={readingColumn} />
-        <OutputPanel {sessionId} />
-      </div>
-      <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'changes' ? '' : 'hidden'}">
-        <GitNotice />
-        {#if noGit}
-          {@render noGitNote('changes', 'Changes', 'there is nothing to compare the files against. The agent edits your files in place; check them in your editor or file explorer.')}
-        {:else if changesMounted}
-          <LazyTab load={loadChangesPanel} tab="Changes">
-            {#snippet children(ChangesReviewPanel)}<ChangesReviewPanel {sessionId} />{/snippet}
-          </LazyTab>
-        {/if}
-      </div>
-      <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'checkpoints' ? '' : 'hidden'}">
-        {#if noGit}
-          {@render noGitNote('checkpoints', 'Checkpoints', 'no checkpoints are saved and file edits can\'t be restored. You can still rewind the thread from a message in the Thread tab; files stay as they are.')}
-        {:else if checkpointsMounted}
-          <LazyTab load={loadCheckpointsPanel} tab="Checkpoints">
-            {#snippet children(CheckpointsPanel)}<CheckpointsPanel {sessionId} />{/snippet}
-          </LazyTab>
-        {/if}
-      </div>
-      <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'terminal' ? '' : 'hidden'}">
-        {#if terminalMounted}
-          <LazyTab load={loadTerminalPanel} tab="Terminal">
-            {#snippet children(TerminalPanel)}<TerminalPanel {sessionId} />{/snippet}
-          </LazyTab>
-        {/if}
-      </div>
-      <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'preview' ? '' : 'hidden'}">
-        {#if previewMounted}
-          <LazyTab load={loadPreviewPanel} tab="Preview">
-            {#snippet children(PreviewPanel)}<PreviewPanel {sessionId} active={previewVisible} />{/snippet}
-          </LazyTab>
-        {/if}
-      </div>
-    </div>
-    <SideDock {sessionId} shared={store.activeSessionId === sessionId} bind:open={dockOpen} />
-  </div>
-
-  <StatusBar {sessionId} />
-  {#if activeTab === 'activity' || activeTab === 'changes' || activeTab === 'preview'}
-    <!-- The Changes and Preview tabs share the prompt input; sending from them
-         jumps back to Activity (handled in PromptEditor) so the response is visible. -->
-    <PromptEditor {sessionId} column={activeTab === 'activity' && readingColumn && !dockOpen} />
-  {:else if activeTab === 'terminal'}
-    <!-- Terminal has its own input -->
-  {:else}
-    <div class="border-t border-border bg-card/50 px-4 py-2 shrink-0 text-xs">
-      <Button variant="quiet" size="inline" onclick={() => switchTab('activity')}>
-        Switch to Thread to send messages (Alt+1)
+    {#if roomy}
+      <Button
+        variant="quiet"
+        size="icon-xs"
+        class="self-center"
+        onclick={() => { dockStore.workFull = !dockStore.workFull; }}
+        aria-pressed={dockStore.workFull}
+        title={dockStore.workFull ? 'Back beside the thread' : 'Use the full width'}
+        aria-label={dockStore.workFull ? 'Back beside the thread' : 'Use the full width'}
+      >
+        {#if dockStore.workFull}<Minimize2Icon />{:else}<Maximize2Icon />{/if}
       </Button>
+    {/if}
+    <Button variant="quiet" size="icon-xs" class="self-center" onclick={closeWork} title="Close (Alt+1)" aria-label="Close {TAB_NAMES[activeTab]}">
+      <XIcon />
+    </Button>
+  </div>
+  {#if changesActive && !noGit}
+    <div class="flex items-center gap-2 px-3 py-1.5 border-b border-border shrink-0">
+      <Segmented.Root value={activeTab} onValueChange={(v) => { if (v) switchTab(v as WorkspaceTab); }} aria-label="Which changes">
+        <Segmented.Item value="changes" title="The changes as they stand now (Alt+2)">Overall</Segmented.Item>
+        <Segmented.Item value="checkpoints" title="What each turn changed, and going back to before one (Alt+3)">By turn{#if checkpointCount > 0}<span class="text-muted-foreground">{checkpointCount}</span>{/if}</Segmented.Item>
+      </Segmented.Root>
     </div>
+  {/if}
+  <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'changes' ? '' : 'hidden'}">
+    <GitNotice />
+    {#if noGit}
+      {@render noGitNote('changes', 'Changes', 'there is nothing to compare the files against. The agent edits your files in place; check them in your editor or file explorer.')}
+    {:else if changesMounted}
+      <LazyTab load={loadChangesPanel} tab="Changes">
+        {#snippet children(ChangesReviewPanel)}<ChangesReviewPanel {sessionId} />{/snippet}
+      </LazyTab>
+    {/if}
+  </div>
+  <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'checkpoints' ? '' : 'hidden'}">
+    {#if noGit}
+      {@render noGitNote('checkpoints', 'Going back a turn', 'no checkpoints are saved and file edits can\'t be restored. You can still rewind the thread from one of your messages; files stay as they are.')}
+    {:else if checkpointsMounted}
+      <LazyTab load={loadCheckpointsPanel} tab="Checkpoints">
+        {#snippet children(CheckpointsPanel)}<CheckpointsPanel {sessionId} />{/snippet}
+      </LazyTab>
+    {/if}
+  </div>
+  <!-- Mounted only while it's open: its data is in prStore, and leaving it
+       counts as having looked. -->
+  {#if activeTab === 'pr'}
+    <div class="flex-1 overflow-hidden flex flex-col">
+      {#if noGit}
+        {@render noGitNote('changes', 'Branch', 'there is no branch to push or open a pull request from.')}
+      {:else}
+        <LazyTab load={loadPrPanel} tab="Branch">
+          {#snippet children(PrPanel)}<PrPanel {sessionId} />{/snippet}
+        </LazyTab>
+      {/if}
+    </div>
+  {/if}
+  <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'terminal' ? '' : 'hidden'}">
+    {#if terminalMounted}
+      <LazyTab load={loadTerminalPanel} tab="Terminal">
+        {#snippet children(TerminalPanel)}<TerminalPanel {sessionId} />{/snippet}
+      </LazyTab>
+    {/if}
+  </div>
+  <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'preview' ? '' : 'hidden'}">
+    {#if previewMounted}
+      <LazyTab load={loadPreviewPanel} tab="Preview">
+        {#snippet children(PreviewPanel)}<PreviewPanel {sessionId} active={previewVisible} />{/snippet}
+      </LazyTab>
+    {/if}
+  </div>
+  <!-- As Branch: its data is in threadItemsStore. Opened again, it looks
+       again for files that were gone. -->
+  {#if activeTab === 'files'}
+    <div class="flex-1 overflow-hidden flex flex-col">
+      <LazyTab load={loadFilesPanel} tab="Files">
+        {#snippet children(FilesPanel)}<FilesPanel {sessionId} />{/snippet}
+      </LazyTab>
+    </div>
+  {/if}
+{/snippet}
+
+<!-- The thread's header, chat and message box in one column; the dock beside
+     it, the pane's full height. With no room for both, the work goes over the
+     chat, in its cell: only its place in the grid changes, so a terminal or
+     a page stays mounted as the window is resized. -->
+<div class="grid h-full bg-background grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]" bind:this={paneEl}>
+  <ThreadHeader {sessionId} workOpen={dockShowing === 'work'} {covered} onopen={openFromHeader} />
+  <div class="col-start-1 row-start-2 min-h-0 min-w-0 overflow-hidden flex flex-col {covered ? 'hidden' : ''}" data-thread>
+    <ConversationGoal {sessionId} column={readingColumn} />
+    <OutputPanel {sessionId} />
+  </div>
+  <div class="col-start-1 row-start-3 min-w-0">
+    <!-- Stays while Changes, PR, Terminal or Preview covers the chat: sending
+         from there brings the chat back (PromptEditor), so the reply shows. -->
+    <PromptEditor {sessionId} column={readingColumn && !covered}>
+      {#snippet above()}<WhatNext {sessionId} />{/snippet}
+      {#snippet foot()}<StatusBar {sessionId} />{/snippet}
+    </PromptEditor>
+  </div>
+  <SideDock
+    {sessionId}
+    shared={store.activeSessionId === sessionId}
+    work={workMounted ? work : undefined}
+    workOpen={activeTab !== 'activity'}
+    workOpening={messageStore.getTabOpening(sessionId)}
+    cover={!beside}
+    room={paneWidth}
+    class={covered ? 'col-start-1 row-start-2' : 'col-start-2 row-start-1 row-span-3'}
+    bind:showing={dockShowing}
+  />
+  {#if creatingPrFor}
+    {#await loadCreatePrDialog() then CreatePrDialog}
+      <CreatePrDialog id={creatingPrFor} onclose={() => (prStore.creatingPrFor = null)} />
+    {/await}
   {/if}
   {#if rewindOpened}
     {#await loadRewindDialog() then RewindDialog}

@@ -17,7 +17,7 @@ Where things live:
 
 ## The idea
 
-Each thread is an agent at its own bench in a grove, working under its own tree (a git worktree). The pixel art says that: the tree logo, the agents on benches, the grove that grows along the status bar.
+Each thread is an agent at its own bench in a grove, working under its own tree (a git worktree). The pixel art says that: the tree logo, the agents on benches, the grove that grows along the message box.
 
 Around the art, the app is a workbench. The chrome stays quiet so the work stands out, and colour is kept for things that mean something: what needs you, what is working, what changed.
 
@@ -106,9 +106,9 @@ Rules that follow from that:
 
 - **Green acts and finishes, blue is in progress or goes.** The main action of a view or a group is green (Send, Run on a skill, Retry after a failure), and so is anything that is done. A group's other actions stay grey so the green one stands out, and a toolbar of equal tools has no green. Something still happening is blue; so is a link that opens a web page or another app.
 - **Motion says it's live.** A blue square pulses while work is in progress and an amber one while something waits for you; a still square is a settled state. When the system asks for reduced motion the pulses stop and colour carries the meaning alone, which is why "working" and "done" must differ in colour, not only in motion ([WCAG 1.4.1, Use of Color](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)).
-- **The square is the state, the word is the kind.** In the status bar and the Thread tab the moving square is always blue while the agent works; the word after it is coloured by what it is doing (yellow for a tool, purple for thinking).
+- **The square is the state, the word is the kind.** In the thread and its message box the moving square is always blue while the agent works; the word after it is coloured by what it is doing (yellow for a tool, purple for thinking).
 - **Status colours only through the status tokens** (`bg-status-working`, `text-status-attention`, and so on), never `bg-primary` or a palette colour. Changing what a status looks like is then a one-line edit in `globals.css`.
-- **One colour per wait.** A permission, a question and an MCP form all wait for you, so they are all amber, in the sidebar and in the Thread tab. Once answered they go grey; an allowed permission keeps its green and a denied one its red.
+- **One colour per wait.** A permission, a question and an MCP form all wait for you, so they are all amber, in the sidebar and in the thread. Once answered they go grey; an allowed permission keeps its green and a denied one its red.
 - **Dark fills carry dark text.** In the dark theme, primary and destructive fills are bright, so their text is dark (canopy, cinder). White on leaf would be 2.5:1.
 - **Text keeps 4.5:1** (WCAG AA) against its background in both themes. The tests check the theme tokens. Fading text with opacity (`text-muted-foreground/50`) usually breaks this, so don't do it for anything people need to read.
 - **Paper's yellow is a mustard** (hue 95), not Tailwind's yellow-700, which has turned orange and is hard to tell from amber on a light background.
@@ -162,7 +162,7 @@ Grove Bench talks like a capable colleague: plain, direct and brief. It explains
 
 - **Say what happens.** Buttons name their result: "Create PR", "Stop and close", "Switch and send the transcript". Not "OK" or "Submit".
 - **Errors say what went wrong and how to fix it.** "settings.json is read-only. Check its permissions and try again." No apologies, no blame, no codes on their own.
-- **Use the user-facing names**: Thread, Thread tab, Project (see the Terminology section of CLAUDE.md). Code names like session and repo stay in the code.
+- **Use the user-facing names**: Thread, Project (see the Terminology section of CLAUDE.md). Code names like session and repo stay in the code.
 - **Plain words.** Write for a smart colleague who is busy. Short sentences. No hype, no exclamation marks, no emoji in the UI.
 - **Sentence case** for buttons, labels, menu items and headings.
 - **Spelling:** UI text and help pages mostly use American spelling (color, organize) today, and code comments mostly British (colour). Follow the file you're in.

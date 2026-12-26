@@ -204,8 +204,18 @@ describe('prStatus()', () => {
       reviewDecision: 'APPROVED',
       checks: { total: 1, passed: 1, failed: 0, pending: 0 },
       failingChecks: [],
+      passedChecks: [{ name: 'check' }],
       commentSignature: [],
     });
+  });
+
+  it('names the checks that passed, with how long they ran, and those skipped', async () => {
+    mockRun.mockResolvedValue(printed(JSON.stringify({ number: 1, url: 'u', state: 'OPEN', statusCheckRollup: [
+      { name: 'lint', conclusion: 'SUCCESS', startedAt: '2026-01-01T00:00:00Z', completedAt: '2026-01-01T00:00:22Z' },
+      { name: 'deploy', conclusion: 'SKIPPED', startedAt: '2026-01-01T00:00:00Z', completedAt: '2026-01-01T00:00:00Z' },
+      { name: 'e2e', conclusion: 'FAILURE' },
+    ] })));
+    expect((await prStatus('/repo', 'b'))?.passedChecks).toEqual([{ name: 'lint', seconds: 22 }, { name: 'deploy', skipped: true }]);
   });
 
   it('carries head SHA, failing check names, and the comment signature', async () => {
@@ -714,9 +724,56 @@ describe('prReviewComments()', () => {
     ]);
   });
 
-  it('returns empty when all api calls fail', async () => {
-    mockRun.mockRejectedValue(new Error('gh api failed'));
-    expect(await prReviewComments('/repo', 42)).toEqual([]);
+  it('gives a comment the end of the code it is on, and a reply none', async () => {
+    const hunk = ['@@ -1,20 +1,20 @@ function a()', ...Array.from({ length: 20 }, (_, i) => ` line ${i}`), '+changed'].join('\n');
+    mockRun.mockImplementation(async (_cmd, args) => printed(args[1]?.includes('pulls/42/comments')
+      ? JSON.stringify([{ id: 1, body: 'a', path: 'a.ts', diff_hunk: hunk }, { id: 2, body: 'b', path: 'a.ts', diff_hunk: hunk, in_reply_to_id: 1 }]) : '[]'));
+    const [first, reply] = await prReviewComments('/repo', 42);
+    const lines = first.hunk!.split('\n');
+    expect(lines.at(-1)).toBe('+changed');
+    expect(lines.length).toBeLessThanOrEqual(12);
+    expect(first.hunk).not.toContain('@@');
+    expect(reply.hunk).toBeUndefined();
+  });
+
+  it("throws when a list can't be read, rather than pass off the rest as all of it", async () => {
+    mockRun.mockResolvedValueOnce(printed('[]')).mockRejectedValue(new Error('gh api failed'));
+    await expect(prReviewComments('/repo', 42)).rejects.toThrow('gh api failed');
+  });
+
+  it('says which threads are resolved, which comments are replies, outdated or your own', async () => {
+    const c = (id: number, over = {}) => ({ id, body: `c${id}`, path: 'a.ts', line: 3, user: { login: 'bob' }, author_association: 'MEMBER', created_at: '2026-01-01T00:00:00Z', html_url: `https://github.com/o/r/pull/42#r${id}`, ...over });
+    mockRun.mockImplementation(async (_cmd, args) => printed(
+      args.includes('graphql') ? JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [
+        { isResolved: true, comments: { nodes: [{ databaseId: 1 }] } },
+        { isResolved: false, comments: { nodes: [{ databaseId: 3 }] } },
+      ] } } } } })
+        : args[1].includes('pulls/42/comments') ? JSON.stringify([c(1), c(2, { in_reply_to_id: 1, user: { login: 'me' } }), c(3, { line: null, original_line: 9 })])
+        : '[]',
+    ));
+    const base = { authorAssociation: 'MEMBER', path: 'a.ts', createdAt: '2026-01-01T00:00:00Z' };
+    expect(await prReviewComments('/repo', 42, 'me')).toEqual([
+      { ...base, id: 'comment-1', author: 'bob', line: 3, body: 'c1', url: 'https://github.com/o/r/pull/42#r1', resolved: true },
+      { ...base, id: 'comment-2', author: 'me', mine: true, line: 3, body: 'c2', url: 'https://github.com/o/r/pull/42#r2', replyTo: 'comment-1', resolved: true },
+      { ...base, id: 'comment-3', author: 'bob', line: 9, body: 'c3', url: 'https://github.com/o/r/pull/42#r3', outdated: true },
+    ]);
+    // The repository is gh's to fill in, as for the lists.
+    const query = mockRun.mock.calls.find(([, args]) => args.includes('graphql'))!;
+    expect(query[1]).toEqual(expect.arrayContaining(['owner={owner}', 'repo={repo}', 'number=42']));
+  });
+
+  it('reads past the first 100 threads for the resolved ones, and keeps those it has if a page fails', async () => {
+    const page = (id: number, endCursor: string | null) => JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: {
+      pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes: [{ isResolved: true, comments: { nodes: [{ databaseId: id }] } }],
+    } } } } });
+    mockRun.mockImplementation(async (_cmd, args) => {
+      if (args.includes('graphql')) {
+        if (args.includes('after=two')) throw new Error('timed out');
+        return printed(args.includes('after=one') ? page(2, 'two') : page(1, 'one'));
+      }
+      return printed(args[1].includes('pulls/42/comments') ? JSON.stringify([1, 2, 3].map((id) => ({ id, body: `c${id}`, path: 'a.ts', line: 3 }))) : '[]');
+    });
+    expect((await prReviewComments('/repo', 42)).map((c) => !!c.resolved)).toEqual([true, true, false]);
   });
 });
 

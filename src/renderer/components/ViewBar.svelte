@@ -36,6 +36,7 @@
     everything = 'This view lists every thread. Add a filter to narrow it.',
     layout = 'stack',
     menuExtra,
+    actions,
   }: {
     store: ViewsStore<V>;
     facts: ThreadFacts[];
@@ -53,6 +54,9 @@
     layout?: 'stack' | 'inline';
     /** More rows at the end of the views menu, given a way to close it. */
     menuExtra?: Snippet<[close: () => void]>;
+    /** Stacked: buttons after the view's name. Filter and Display are rows
+     *  in the views menu there, to leave them the room. */
+    actions?: Snippet;
   } = $props();
 
   const loadFilter = lazyComponent(() => import('./ViewFilters.svelte'));
@@ -67,6 +71,9 @@
   /** "All, By project and By group", for Reset starter views' hint. */
   let starterList = $derived(store.starterNames.reduce((text, name, i, all) =>
     i === 0 ? name : `${text}${i === all.length - 1 ? ' and ' : ', '}${name}`, ''));
+  /** The filters worth a chip: all of them on the board, and in the sidebar
+   *  those the view's name doesn't already say. */
+  let chips = $derived(inline || store.hasOwnFilters(view));
   let ruleCount = $derived(view.filters.filter((r) => r.values.length > 0).length);
 
   let menuOpen = $state(false);
@@ -182,6 +189,14 @@
     return `${FIELD_LABELS[rule.field]} ${rule.op === 'is' ? 'is' : 'is not'} ${values.join(', ')}`;
   }
 
+  /** From the views menu: opened once this click is over, as from a chip. */
+  function openFromMenu(which: 'filter' | 'display') {
+    menuOpen = false;
+    if (which === 'filter') { openFilter(); return; }
+    filterOpen = false;
+    setTimeout(() => { displayOpen = true; });
+  }
+
   /** From a chip, outside the popover: opened once this click is over, or
    *  the popover would take the click as one outside and close again. */
   function openFilter() {
@@ -200,14 +215,20 @@
     if (at < 0) return;
     await tick();
     const left = [...(chipList?.querySelectorAll<HTMLElement>('[data-filter-chip-remove]') ?? [])];
-    (left[Math.min(at, left.length - 1)] ?? filterButton)?.focus();
+    (left[Math.min(at, left.length - 1)] ?? filterButton ?? pickerButton)?.focus();
   }
 
   const inputClass = 'w-full text-xs bg-card border border-border px-2 py-1 text-foreground focus:outline-none focus:border-primary';
 </script>
 
+<!-- Stacked, Filter and Display open from the views menu, so Escape in one
+     gives focus back to the view's name. -->
+{#snippet focusToPicker()}
+  <span tabindex="-1" class="absolute size-0" onfocus={() => pickerButton?.focus()} data-popover-trigger></span>
+{/snippet}
+
 <div class={inline ? 'flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0' : 'px-3 pt-2 flex flex-col gap-1.5'} data-view-bar>
-  <div class="flex items-center gap-1 {inline ? 'w-64 max-w-full' : ''}">
+  <div class="flex items-center {inline ? 'gap-1' : 'gap-0.5'} {inline ? 'w-64 max-w-full' : ''}">
     <StatusBarPopover bind:open={menuOpen} side="below" surface="list" panelClass="w-64 max-h-[70vh] overflow-auto" class="min-w-0 flex-1" label="Views" testid="view-menu">
       {#snippet trigger()}
         <button
@@ -290,6 +311,15 @@
         <button type="button" class={menuItem()} onclick={() => { store.resetStarters(); void closeMenu(); }} data-menu-row title="Put {starterList} back as they came. Your own views stay">
           <RotateCcwIcon />Reset starter views
         </button>
+        {#if !inline}
+          <div class={menuSeparator}></div>
+          <button type="button" class={menuItem()} onclick={() => openFromMenu('filter')} onpointerenter={() => void loadFilter().catch(() => {})} data-menu-row>
+            <ListFilterIcon /><span class="flex-1">Filter</span>{#if ruleCount}<span class="text-caption text-muted-foreground" title="Filters on">{ruleCount}</span>{/if}
+          </button>
+          <button type="button" class={menuItem()} onclick={() => openFromMenu('display')} onpointerenter={() => void loadDisplay().catch(() => {})} title={displayTitle} data-menu-row>
+            <SlidersHorizontalIcon />Display
+          </button>
+        {/if}
         {#if menuExtra}
           <div class={menuSeparator}></div>
           {@render menuExtra(() => { menuOpen = false; })}
@@ -298,8 +328,9 @@
       {/if}
     </StatusBarPopover>
 
-    <StatusBarPopover bind:open={filterOpen} side="below" align={inline ? 'left' : 'right'} panelClass="w-72 max-h-[70vh] overflow-auto" label="Filter" testid="view-filter">
+    <StatusBarPopover bind:open={filterOpen} side="below" align="left" class={inline ? '' : 'order-first self-stretch'} panelClass="w-72 max-h-[70vh] overflow-auto" label="Filter" testid="view-filter">
       {#snippet trigger()}
+        {#if inline}
         <Button
           bind:ref={filterButton}
           variant="quiet"
@@ -316,6 +347,7 @@
           <ListFilterIcon />
           {#if ruleCount}<span class="absolute -top-0.5 -right-0.5 text-micro leading-none text-foreground">{ruleCount}</span>{/if}
         </Button>
+        {:else}{@render focusToPicker()}{/if}
       {/snippet}
       {#await loadFilter()}
         <p class="text-xs text-muted-foreground">Loading…</p>
@@ -326,8 +358,9 @@
       {/await}
     </StatusBarPopover>
 
-    <StatusBarPopover bind:open={displayOpen} side="below" align={inline ? 'left' : 'right'} panelClass={displayWidth} label="Display" testid="view-display">
+    <StatusBarPopover bind:open={displayOpen} side="below" align="left" class={inline ? '' : 'order-first self-stretch'} panelClass={displayWidth} label="Display" testid="view-display">
       {#snippet trigger()}
+        {#if inline}
         <Button
           variant="quiet"
           size="icon-2xs"
@@ -341,6 +374,7 @@
         >
           <SlidersHorizontalIcon />
         </Button>
+        {:else}{@render focusToPicker()}{/if}
       {/snippet}
       {#await loadDisplay()}
         <p class="text-xs text-muted-foreground">Loading…</p>
@@ -350,6 +384,7 @@
         <p class="text-xs text-destructive">Display could not load. Restart Grove Bench to try again.</p>
       {/await}
     </StatusBarPopover>
+    {@render actions?.()}
   </div>
 
   {#if changed}
@@ -374,7 +409,7 @@
     </div>
   {/if}
 
-  {#if ruleCount}
+  {#if ruleCount && chips}
     <div bind:this={chipList} class="flex flex-wrap gap-1 min-w-0 {inline ? '' : 'pl-2'}" role="list" aria-label="Filters">
       {#each view.filters as rule, i (i)}
         {#if rule.values.length}

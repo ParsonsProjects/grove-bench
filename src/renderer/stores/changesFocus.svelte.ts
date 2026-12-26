@@ -15,16 +15,16 @@ export interface ChangesRequest {
 
 /**
  * "Open in Changes" from an edit: the Changes tab opens at that file, with a
- * way back to the thread. Each request gets one look, at a list read after
+ * way back to where it was opened. Each request gets one look, at a list read after
  * it was made (and Branch, once, if Uncommitted lacks the file): then it is
  * done, found or not, so it never takes over a file picked later. Not saved.
  */
 class ChangesFocusStore {
   /** The file each thread's Changes tab is looking for, until it's done. */
   requested = $state<Record<string, ChangesRequest>>({});
-  /** Threads whose Changes tab was opened from the Thread tab, so it offers
-   *  Back to the thread until you leave it. */
-  fromThread = $state<Record<string, boolean>>({});
+  /** Where each thread's Changes tab was opened from, the thread or the PR
+   *  tab, so it offers the way back until you leave it. */
+  from = $state<Record<string, 'activity' | 'pr'>>({});
   /** The file the last request couldn't find, so the tab can say so. */
   notFound = $state<Record<string, string>>({});
   private nextId = 1;
@@ -35,7 +35,8 @@ class ChangesFocusStore {
     this.notFound = without(this.notFound, sessionId);
     // From a subagent's thread docked beside the Changes tab, there's no
     // thread to go back to.
-    if (messageStore.getActiveTab(sessionId) === 'activity') this.fromThread = { ...this.fromThread, [sessionId]: true };
+    const from = messageStore.getActiveTab(sessionId);
+    if (from === 'activity' || from === 'pr') this.from = { ...this.from, [sessionId]: from };
     messageStore.setActiveTab(sessionId, 'changes');
   }
 
@@ -58,16 +59,17 @@ class ChangesFocusStore {
     this.notFound = { ...this.notFound, [sessionId]: request.path };
   }
 
-  /** Back to the Thread tab, where the edit was. */
+  /** Back to where it was opened: the edit in the thread, or the comment. */
   back(sessionId: string): void {
+    const from = this.from[sessionId] ?? 'activity';
     this.forget(sessionId);
-    messageStore.setActiveTab(sessionId, 'activity');
+    messageStore.setActiveTab(sessionId, from);
   }
 
   /** The Changes tab was left: the request, the way back and the note go. */
   forget(sessionId: string): void {
     this.found(sessionId);
-    this.fromThread = without(this.fromThread, sessionId);
+    this.from = without(this.from, sessionId);
     this.notFound = without(this.notFound, sessionId);
   }
 }

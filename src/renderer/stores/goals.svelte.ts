@@ -26,6 +26,9 @@ class GoalStore {
   generating = $state<Record<string, boolean>>({});
   /** Why the last Refresh failed, until the next action on the goal. */
   errors = $state<Record<string, string>>({});
+  /** A conversation whose goal should open for typing (ConversationGoal
+   *  takes it). */
+  editRequest = $state<string | null>(null);
   private loading = new Set<string>();
   private autoInFlight = new Set<string>();
 
@@ -104,6 +107,7 @@ class GoalStore {
   async refresh(sessionId: string): Promise<void> {
     if (this.generating[sessionId]) return;
     this.clearError(sessionId);
+    if (this.get(sessionId).hidden) await this.setHidden(sessionId, false);
     this.generating[sessionId] = true;
     try {
       // A thread whose agent is gone asks which agent to use first.

@@ -982,6 +982,25 @@ describe('sidebar views', () => {
     }
   });
 
+  it('gives an untouched Open view its status headings once, when upgrading, and leaves one you changed', () => {
+    const [open, projects] = starterViews({ order: 'name', dir: 'asc' });
+    const flat = { ...open, groupBy: null };
+    const groupByAfter = (schemaVersion: number, view: unknown) => {
+      resetAppStateForTests();
+      useDisk({ schemaVersion, sidebarViews: { views: [view, projects], activeId: 'open' } });
+      return loadSidebarViews().views[0];
+    };
+    expect(groupByAfter(1, flat)).toEqual({ ...flat, groupBy: 'status' });
+    // Taken off again since: it stays off.
+    expect(groupByAfter(V, flat).groupBy).toBeNull();
+    for (const mineNow of [
+      { ...flat, name: 'Mine' }, { ...flat, filters: [] }, { ...flat, rows: { ...flat.rows, agent: true } }, { ...flat, id: 'copy' },
+    ]) {
+      expect(groupByAfter(1, mineNow)).toEqual(mineNow);
+    }
+    expect(upgradeAppState({ schemaVersion: 1, sidebarViews: 'junk' }).state.sidebarViews).toBeUndefined();
+  });
+
   it('ignores junk from the renderer, and a list with no usable view, keeping the saved one', () => {
     useDisk({ schemaVersion: V, sidebarViews: { views: [mine], activeId: 'mine' } });
     for (const junk of ['junk', null, [], {}, { views: [] }, { views: [{ name: 'no id' }], activeId: 'x' }]) {

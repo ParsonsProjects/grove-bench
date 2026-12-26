@@ -4,6 +4,7 @@ import { attachedFilesFromSent, type SentBlock } from '../../shared/prompt-text.
 import { userMessageLabel } from '../lib/message-label.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { notifyOs } from '../lib/os-notify.js';
+import { nextOpening } from './dock.svelte.js';
 import { checkpointStore } from './checkpoints.svelte.js';
 import { backgroundTaskStore } from './backgroundTask.svelte.js';
 import { threadItemsStore } from './threadItems.svelte.js';
@@ -306,6 +307,10 @@ export interface QueuedMessage {
   steerUuid?: string;
   /** Continue on a cut-off turn put it first in the queue (continueCutOff). */
   continued?: boolean;
+  /** For a message the app wrote (submitAbout): what it is about, so the
+   *  button that sent it can say how far it has got (aboutState). Kept when
+   *  it is edited or merged. */
+  about?: string[];
 }
 
 /** How long a steer waits before it goes to the agent, so Take back works:
@@ -321,6 +326,7 @@ export interface SteerItem {
   displayText: string;
   outgoing: string;
   typed?: { text: string; attachments: AttachedFile[] };
+  about?: string[];
   phase: 'holding' | 'sent';
   /** When a holding steer goes to the agent (epoch ms). */
   sendAt: number;
@@ -522,7 +528,11 @@ class MessageStore {
 
 
   /** Active tab per session (survives component remount) */
-  activeTabBySession = $state<Record<string, 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview'>>({});
+  activeTabBySession = $state<Record<string, import('../lib/keyboard-shortcuts.js').WorkspaceTab>>({});
+  /** When each thread's tab was last opened, for the dock (nextOpening). */
+  private tabOpeningBySession = $state<Record<string, number>>({});
+  /** Threads whose open tab sits beside the chat (WorkspacePane). */
+  private besideBySession = $state<Record<string, boolean>>({});
 
   /** Activity view mode per session. Unset = the global default
    *  (settings.defaultActivityView). Not persisted across restarts. */
@@ -1186,12 +1196,35 @@ class MessageStore {
     return this.activityBySession[sessionId] ?? { activity: 'idle' as const };
   }
 
-  getActiveTab(sessionId: string): 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview' {
+  getActiveTab(sessionId: string): import('../lib/keyboard-shortcuts.js').WorkspaceTab {
     return this.activeTabBySession[sessionId] ?? 'activity';
   }
 
-  setActiveTab(sessionId: string, tab: 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview') {
+  setActiveTab(sessionId: string, tab: import('../lib/keyboard-shortcuts.js').WorkspaceTab) {
     this.activeTabBySession[sessionId] = tab;
+    // Over the dock's other panels, as whatever was opened last is.
+    if (tab !== 'activity') this.tabOpeningBySession[sessionId] = nextOpening();
+  }
+
+  /** The opening its tab last had in the dock (nextOpening). */
+  getTabOpening(sessionId: string): number {
+    return this.tabOpeningBySession[sessionId] ?? 0;
+  }
+
+  /** WorkspacePane says whether the open tab sits beside the chat, or in its
+   *  place because there's no room for both. */
+  setBeside(sessionId: string, beside: boolean) {
+    if ((this.besideBySession[sessionId] ?? false) !== beside) this.besideBySession[sessionId] = beside;
+  }
+
+  /** Whether the chat is in view: no tab is open, or it's beside the chat. */
+  isThreadShown(sessionId: string): boolean {
+    return this.getActiveTab(sessionId) === 'activity' || (this.besideBySession[sessionId] ?? false);
+  }
+
+  /** Bring the chat into view. A tab beside it stays open; one covering it closes. */
+  showThread(sessionId: string) {
+    if (!this.isThreadShown(sessionId)) this.setActiveTab(sessionId, 'activity');
   }
 
   getViewMode(sessionId: string): import('../lib/message-view.js').MessageViewMode {
@@ -1266,6 +1299,37 @@ class MessageStore {
     return this.submitOrQueue(sessionId, { ...msg, isCommand: false });
   }
 
+  /** Send or queue a message the app wrote for the user (the PR tab's, say),
+   *  by the same rule as one they typed. `about` names what it is for. One
+   *  open in the box to edit is left as it is. */
+  submitAbout(sessionId: string, text: string, about: string[]): 'sent' | 'queued' {
+    const item: Omit<QueuedMessage, 'id'> = { displayText: text, outgoing: text, isCommand: false, about };
+    if (this.canSendNow(sessionId)) {
+      this.dispatch(sessionId, item);
+      return 'sent';
+    }
+    this.setQueue(sessionId, [...this.getQueue(sessionId), { ...item, id: nextId() }]);
+    return 'queued';
+  }
+
+  /** What the running turn is about, from the messages it was given. */
+  private workingOnBySession = $state<Record<string, readonly string[]>>({});
+  /** Told what a message was about once it is sent, and again if it turns
+   *  out never to have reached the agent. One listener: the PR store, which
+   *  can't be imported here (it imports this one). */
+  private onAbout: ((about: readonly string[], how: 'sent' | 'undelivered') => void) | null = null;
+  setAboutListener(listener: (about: readonly string[], how: 'sent' | 'undelivered') => void) {
+    this.onAbout = listener;
+  }
+
+  /** How far a message about this has got: waiting in the queue, what the
+   *  agent is working on now, or neither. */
+  aboutState(sessionId: string, about: string): 'queued' | 'working' | null {
+    const waiting = [...this.getQueue(sessionId), ...this.getSteers(sessionId)];
+    if (waiting.some((m) => m.about?.includes(about))) return 'queued';
+    return this.getIsRunning(sessionId) && this.workingOnBySession[sessionId]?.includes(about) ? 'working' : null;
+  }
+
   /** Submit a slash command. /rewind is client-side and always immediate;
    *  everything else follows the same send-or-queue rule as prompts. */
   submitCommand(sessionId: string, command: string): 'sent' | 'queued' {
@@ -1283,7 +1347,7 @@ class MessageStore {
     if (edit) {
       const queue = this.getQueue(sessionId);
       if (queue.some((m) => m.id === edit.id)) {
-        this.setQueue(sessionId, queue.map((m) => (m.id === edit.id ? { ...item, id: m.id } : m)));
+        this.setQueue(sessionId, queue.map((m) => (m.id === edit.id ? { ...item, id: m.id, ...(m.about && !item.isCommand ? { about: m.about } : {}) } : m)));
         this.closeQueuedEdit(sessionId);
         this.flushQueue(sessionId);
         return 'queued';
@@ -1402,6 +1466,7 @@ class MessageStore {
     const join = (parts: string[]) => parts.filter((p) => p.trim()).join('\n\n');
     const images = queue.flatMap((m) => m.images ?? []);
     const files = queue.flatMap((m) => m.files ?? []);
+    const about = [...new Set(queue.flatMap((m) => m.about ?? []))];
     const merged: QueuedMessage = {
       id: nextId(),
       displayText: join(queue.map((m) => m.displayText)),
@@ -1413,6 +1478,7 @@ class MessageStore {
         attachments: queue.flatMap((m) => m.typed?.attachments ?? []),
       },
       ...(queue.some((m) => m.notRead) ? { notRead: true } : {}),
+      ...(about.length > 0 ? { about } : {}),
     };
     this.offerQueueUndo(sessionId, `${queue.length} messages merged into one.`, [merged.id]);
     this.closeQueuedEdit(sessionId);
@@ -1503,7 +1569,7 @@ class MessageStore {
    *  Take back can use, then goes to the agent (handOverSteer). With no turn
    *  running, or a queued message open in the box, it is an ordinary message.
    *  The caller checks the agent can steer and that it is text only. */
-  submitSteer(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed'>): 'steering' | 'sent' | 'queued' {
+  submitSteer(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed' | 'about'>): 'steering' | 'sent' | 'queued' {
     if (this.queuedEditBySession[sessionId] || !this.getIsRunning(sessionId)) {
       return this.submitMessage(sessionId, msg);
     }
@@ -1513,6 +1579,7 @@ class MessageStore {
       displayText: msg.displayText,
       outgoing: msg.outgoing,
       ...(msg.typed ? { typed: msg.typed } : {}),
+      ...(msg.about ? { about: msg.about } : {}),
       phase: 'holding',
       sendAt: Date.now() + TAKE_BACK_MS,
     };
@@ -1537,7 +1604,7 @@ class MessageStore {
     if (this.queuedEditBySession[sessionId]?.id === id) this.closeQueuedEdit(sessionId);
     this.setQueue(sessionId, queue.filter((m) => m.id !== id));
     this.forgetInQueueUndo(sessionId, id);
-    this.submitSteer(sessionId, { displayText: item.displayText, outgoing: item.outgoing, ...(item.typed ? { typed: item.typed } : {}) });
+    this.submitSteer(sessionId, { displayText: item.displayText, outgoing: item.outgoing, ...(item.typed ? { typed: item.typed } : {}), ...(item.about ? { about: item.about } : {}) });
     return true;
   }
 
@@ -1593,6 +1660,7 @@ class MessageStore {
       displayText: s.displayText,
       outgoing: s.outgoing,
       ...(s.typed ? { typed: s.typed } : {}),
+      ...(s.about ? { about: s.about } : {}),
       ...(opts.notRead ? { notRead: true, steerUuid: s.id } : {}),
     }));
     this.setQueue(sessionId, [...items, ...this.getQueue(sessionId)]);
@@ -1609,6 +1677,9 @@ class MessageStore {
    *  one given back unread before). */
   private steerRead(sessionId: string, uuid: string) {
     const steers = this.getSteers(sessionId);
+    const about = steers.find((s) => s.id === uuid)?.about ?? this.getQueue(sessionId).find((m) => m.steerUuid === uuid)?.about;
+    // It joins the turn, so what that is about already still stands.
+    if (about) this.startedOn(sessionId, [...(this.workingOnBySession[sessionId] ?? []), ...about], about);
     if (steers.some((s) => s.id === uuid)) this.setSteers(sessionId, steers.filter((s) => s.id !== uuid));
     const queue = this.getQueue(sessionId);
     if (queue.some((m) => m.steerUuid === uuid)) this.setQueue(sessionId, queue.filter((m) => m.steerUuid !== uuid));
@@ -1724,7 +1795,14 @@ class MessageStore {
     this.queuePausedBySession = { ...this.queuePausedBySession, [sessionId]: true };
   }
 
+  /** The agent has a message: the turn is about `all`, `added` just now. */
+  private startedOn(sessionId: string, all: readonly string[], added: readonly string[] = all) {
+    this.workingOnBySession[sessionId] = all;
+    if (added.length > 0) this.onAbout?.(added, 'sent');
+  }
+
   private dispatch(sessionId: string, item: Omit<QueuedMessage, 'id'>) {
+    this.startedOn(sessionId, item.about ?? []);
     if (item.isCommand) {
       this.sendCommand(sessionId, item.outgoing);
       return;
@@ -2120,6 +2198,7 @@ class MessageStore {
     this.flushStreamingText(sessionId);
     this.streamingThinking[sessionId] = '';
     this.setIsRunning(sessionId, false);
+    delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
     this.activityBySession[sessionId] = { activity: 'idle' };
 
@@ -2175,7 +2254,7 @@ class MessageStore {
 
   /** Ingest a raw AgentEvent from the main process */
   ingestEvent(sessionId: string, event: AgentEvent) {
-    // Main holds the whole history the Tasks and Files chips are built
+    // Main holds the whole history the tasks and files are built
     // from: a live event may change them; a replayed one is already in.
     if (this.sideEffects && this._replayBuffer === null) threadItemsStore.noteEvent(sessionId, event);
     const parentToolUseId = subagentParent(event);
@@ -2329,6 +2408,11 @@ class MessageStore {
           text: event.message,
           ...(event.auth ? { auth: true } : {}),
         });
+        if (event.undelivered && this._replayBuffer === null) {
+          const about = this.workingOnBySession[sessionId] ?? [];
+          delete this.workingOnBySession[sessionId];
+          if (about.length > 0) this.onAbout?.(about, 'undelivered');
+        }
         // Main has flagged a refused key, or the agent turned the sign-in
         // down: re-check so a new conversation asks for credentials instead
         // of failing the same way. Live only, not when an old failure is
@@ -2978,6 +3062,8 @@ class MessageStore {
 
     this.flushStreamingText(sessionId);
     this.setIsRunning(sessionId, false);
+    // The agent may start the next turn itself, about something else.
+    if (this._replayBuffer === null) delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
     this.activityBySession[sessionId] = { activity: 'idle' };
     this.toolProgressBySession[sessionId] = {};
@@ -3139,14 +3225,14 @@ class MessageStore {
       } else {
         this.setDraft(sessionId, rewindMsg.text);
       }
-      this.setActiveTab(sessionId, 'activity');
+      this.showThread(sessionId);
     } else if (this._replayBuffer === null && this.sideEffects) {
       // A live rewind to a message in a history page not loaded yet: every
       // loaded message comes after it, and main has cut them all. Show the
       // now shorter history from its end instead.
       const text = checkpointStore.getCheckpoints(sessionId).find((c) => c.uuid === event.toMessageId)?.text;
       if (text) this.replacePrompt(sessionId, text);
-      this.setActiveTab(sessionId, 'activity');
+      this.showThread(sessionId);
       void this.reloadHistoryTail(sessionId);
     }
     this.isRunning[sessionId] = false;
@@ -3464,6 +3550,7 @@ class MessageStore {
     for (const record of this.perSessionRecords()) for (const id of Object.keys(record)) ids.add(id);
     for (const map of this.perSessionMaps()) for (const id of map.keys()) ids.add(id);
     for (const id of this.cleanups.keys()) ids.add(id);
+    for (const record of [backgroundTaskStore.tasksBySession, backgroundTaskStore.shellsBySession]) for (const id of Object.keys(record)) ids.add(id);
     for (const id of ids) this.destroySession(id);
   }
 
@@ -3479,7 +3566,7 @@ class MessageStore {
       this.activeTabBySession, this.viewModeBySession,
       this.draftBySession, this.attachmentsBySession, this.preservedEditHistory, this.paginationBySession,
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
-      this.queuedBySession, this.queuePausedBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession,
+      this.queuedBySession, this.queuePausedBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
       this.pendingMessageAfterClear, this.stoppingSession, this.awaitingResponse, this.userExplicitMode,
     ] as Record<string, unknown>[];

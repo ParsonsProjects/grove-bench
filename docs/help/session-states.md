@@ -1,6 +1,6 @@
 # Thread States & Colors
 
-Each thread displays a colored dot in the sidebar indicating its current state. The colors match the filter chips at the top of the sidebar, except that red threads count under **Needs you**:
+Each thread displays a colored dot in the sidebar indicating its current state. The colors match the headings of the sidebar's **Open** view, and its filter chips in other views, except that red threads count under **Needs you**:
 
 - **Amber**: needs you
 - **Blue**: working (starting up counts, and so does a background agent still running after the turn)
@@ -27,7 +27,7 @@ With **Show grove characters** on, a small pixel agent shows the state instead, 
 
 If your system is set to reduce motion, the dots stay still; the colour still tells you the state.
 
-The same colours carry through the app: blue is always something in progress, green something done (or a button that acts), amber something waiting for you. In the Thread tab, a permission, a question and an MCP form that wait for an answer are all amber, and turn grey once answered (an allowed permission turns green, a denied one red).
+The same colours carry through the app: blue is always something in progress, green something done (or a button that acts), amber something waiting for you. In the thread, a permission, a question and an MCP form that wait for an answer are all amber, and turn grey once answered (an allowed permission turns green, a denied one red).
 
 ## Background Commands
 
@@ -35,10 +35,10 @@ A blue terminal badge with a count, on the line under a thread's name, means its
 
 ## What to Do
 
-- **Amber**: Action required. Switch to this thread and answer the request in the Thread tab.
-- **Blue**: The agent is working. Wait for it to finish or check the Thread tab for details.
+- **Amber**: Action required. Switch to this thread and answer the request in the thread.
+- **Blue**: The agent is working. Wait for it to finish or check the thread for details.
 - **Green**: Open the thread to see what the agent did.
-- **Red**: Something went wrong. Check the Thread tab for error details, then send a message to carry on. If its agent couldn't start, you may need to restart the thread.
+- **Red**: Something went wrong. Check the thread for error details, then send a message to carry on. If its agent couldn't start, you may need to restart the thread.
 - **Light gray**: The agent is idle and ready for your next instruction.
 - **Hollow gray, sleeping**: The thread is asleep. Open it or send it a message and its agent starts again where it left off, with the same mode and "always allow" choices. Its terminal and anything running there were left alone. The agent's page in the Preview tab was closed; your page stays. Set how long a thread waits before sleeping in Settings → Background work (Tending).
 - **Hollow gray, closed**: You closed the thread. Its agent, background commands and terminal have been shut down, including any dev servers they started. Open it again (`Ctrl+R` finds it) and its agent starts again.

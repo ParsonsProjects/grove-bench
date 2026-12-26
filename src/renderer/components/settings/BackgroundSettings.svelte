@@ -51,13 +51,13 @@
   <CheckboxSetting
     setting="skill-suggestions"
     label="Suggest skills automatically"
-    description="After each finished turn, look for requests and commands you repeat and suggest skills for them. Costs a model call each time. The Suggest button in the status bar's Skills popover does the same on demand."
+    description="After each finished turn, look for requests and commands you repeat and suggest skills for them. Costs a model call each time. The Suggest button in the Skills drawer does the same on demand."
     bind:checked={settingsStore.draft.autoSkillSuggestions}
   />
   <CheckboxSetting
     setting="conversation-goal"
     label="Show the thread goal"
-    description="Pin a line at the top of the Thread tab saying what the thread is for, written after its first reply, and show it when you hover the thread in the sidebar. Costs one model call per thread, plus one each time you press Refresh. You can edit it or hide it per thread."
+    description="Pin a line at the top of the thread saying what the thread is for, written after its first reply, and show it when you hover the thread in the sidebar. Costs one model call per thread, plus one each time you press Refresh. You can edit it or hide it per thread."
     bind:checked={settingsStore.draft.showConversationGoal}
   />
   <NumberSetting

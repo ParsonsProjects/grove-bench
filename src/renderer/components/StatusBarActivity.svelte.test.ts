@@ -53,7 +53,7 @@ async function openPopup() {
 describe('StatusBarActivity', () => {
   it('says Ready when the agent is idle', () => {
     render(StatusBarActivity, { sessionId: ACTIVE });
-    expect(screen.getByTestId('activity').textContent?.trim()).toBe('Ready');
+    expect(screen.getByTestId('activity')).toHaveAccessibleName('Activity: Ready');
   });
 
   it('says Error after a turn that failed, until the next', async () => {
@@ -62,7 +62,7 @@ describe('StatusBarActivity', () => {
     render(StatusBarActivity, { sessionId: ACTIVE });
     expect(screen.getByTestId('activity').textContent?.trim()).toBe('Error');
     messageStore.messagesBySession = { [ACTIVE]: [{ kind: 'user', id: 'u1', text: 'go' }, failed, { kind: 'user', id: 'u2', text: 'again' }] } as never;
-    await vi.waitFor(() => expect(screen.getByTestId('activity').textContent?.trim()).toBe('Ready'));
+    await vi.waitFor(() => expect(screen.getByTestId('activity')).toHaveAccessibleName('Activity: Ready'));
   });
 
   it('loads the tasks and files of the open thread only', async () => {
@@ -91,7 +91,7 @@ describe('StatusBarActivity', () => {
   it('starts from the summary each time it opens', async () => {
     render(StatusBarActivity, { sessionId: ACTIVE });
     let popup = await openPopup();
-    await fireEvent.click(await within(popup).findByRole('button', { name: /Files/ }));
+    await fireEvent.click(await within(popup).findByRole('button', { name: /Tasks/ }));
     expect(within(popup).queryByTestId('activity-now')).toBeNull();
 
     await fireEvent.click(screen.getByTestId('activity'));
@@ -99,14 +99,12 @@ describe('StatusBarActivity', () => {
     expect(within(popup).getByTestId('activity-now')).toBeInTheDocument();
   });
 
-  it('shows an image from the file list full size, over the bar', async () => {
+  it('opens the Files tab from its row, and closes', async () => {
     render(StatusBarActivity, { sessionId: ACTIVE });
     const popup = await openPopup();
     await fireEvent.click(await within(popup).findByRole('button', { name: /Files/ }));
-    await fireEvent.click(within(popup).getByTitle(/^Open mock\.png/));
-
     expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
-    expect(await screen.findByRole('dialog', { name: 'mock.png' })).toBeInTheDocument();
+    expect(messageStore.getActiveTab(ACTIVE)).toBe('files');
   });
 
   it('leaves the rows out when the thread has no tasks or files', async () => {

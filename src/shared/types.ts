@@ -418,8 +418,9 @@ export type AgentEvent =
    *  doesn't remember the turns above, so a rewind can't fork from them. */
   | { type: 'status'; message: string; level?: 'warning'; newConversation?: true }
   /** `auth`: a sign-in failure, so the UI offers a way to fix it. `keyRejected`:
-   *  the provider refused the credentials outright (a bad or revoked key). */
-  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean }
+   *  the provider refused the credentials outright (a bad or revoked key).
+   *  `undelivered`: the last message never reached the agent (ipc.ts). */
+  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; undelivered?: boolean }
   | { type: 'process_exit'; exitCode?: number }
   /** The turn under way ended because Grove Bench stopped (cut-off.ts):
    *  written just before that turn's process_exit, by a quit (its `reason`),
@@ -884,6 +885,17 @@ export interface PrInfo {
    *  them): queued, running, or a required status not reported yet. Absent
    *  when none. */
   runningChecks?: string[];
+  /** The checks that passed or were skipped. Absent when none. */
+  passedChecks?: PrPassedCheck[];
+}
+
+/** A check that doesn't hold the PR up. */
+export interface PrPassedCheck {
+  name: string;
+  /** How long it ran, when GitHub says. */
+  seconds?: number;
+  /** It didn't run (its conditions weren't met), which counts as passing. */
+  skipped?: true;
 }
 
 /** How a PR merges into its base: one squashed commit, a merge commit, or
@@ -898,7 +910,7 @@ export interface PrRef {
   url: string;
 }
 
-/** What the branch popup may offer for a PR (pr-actions.ts): the
+/** What the PR tab may offer for a PR (pr-actions.ts): the
  *  repository's merge settings, and what the gh account may do to it. */
 export interface PrActionOptions {
   /** The merge methods the repository allows, in MERGE_METHODS order. */
@@ -925,7 +937,7 @@ export interface PrActionOptions {
   stackedPrs: number;
 }
 
-/** A merge the user confirmed in the branch popup. */
+/** A merge the user confirmed in the PR tab. */
 export interface PrMergeRequest extends PrRef {
   method: MergeMethod;
   /** The head commit the confirm showed: GitHub refuses the merge if the
@@ -1011,7 +1023,22 @@ export interface PrReviewComment {
   /** File the comment is anchored to (absent for review bodies / conversation comments). */
   path?: string;
   line?: number;
+  /** The lines of the diff it is on, the last one its own, each with its
+   *  +, - or space. Not on replies. */
+  hunk?: string;
   body: string;
+  /** When it was written (ISO), and its page on GitHub. */
+  createdAt?: string;
+  url?: string;
+  /** For a reply on a line of code: the id of the comment that started it. */
+  replyTo?: string;
+  /** Written by the gh account: you, or the agent for you. */
+  mine?: true;
+  /** Its thread was marked resolved on GitHub. Only on comments on a line of
+   *  code: GitHub has nothing like it for the others. */
+  resolved?: true;
+  /** The line it was on has changed since. */
+  outdated?: true;
 }
 
 export interface PrCreateOpts {
@@ -1029,7 +1056,7 @@ export interface GitSyncStatus {
 }
 
 /** A thread's linked project as git sees it now (git:linkedStatus): for its
- *  status bar item and the delete checks. Each null is "couldn't tell". */
+ *  block in the PR tab and the delete checks. Each null is "couldn't tell". */
 export interface LinkedProjectStatus {
   repoPath: string;
   /** The thread's worktree of it. */
@@ -1045,9 +1072,6 @@ export interface LinkedProjectStatus {
   base: string | null;
   /** Commits on the branch that `base` doesn't have. */
   unmerged: number | null;
-  /** The branch's pull request: only when asked for (`pr`), and null when
-   *  there is none or GitHub couldn't be asked. */
-  pr: PrInfo | null;
 }
 
 /** One commit on the session branch that isn't on the base branch. */
@@ -1812,12 +1836,17 @@ export interface GroveBenchAPI {
   /** Open a file attached to a message (PDFs and audio in their default app),
    *  or show it in its folder for other types. False when it's gone. */
   openAttachedFile(sessionId: string, file: string): Promise<boolean>;
+  /** Show a file attached to a message (Grove's saved copy) in its folder.
+   *  False when it's gone. */
+  showAttachedFileInFolder(sessionId: string, file: string): Promise<boolean>;
   /** A saved attachment's content (base64), to attach it again. Null when
    *  it's gone. */
   readAttachedFile(sessionId: string, file: string): Promise<string | null>;
   /** Open a file in the conversation's worktree that the agent made or
    *  linked to (main/worktree-files.ts). */
   openWorktreeFile(sessionId: string, filePath: string): Promise<OpenWorktreeFileResult>;
+  /** Show a file in the thread's worktree in its folder. False when it's gone. */
+  showWorktreeFileInFolder(sessionId: string, filePath: string): Promise<boolean>;
   /** Which of the thread's projects a file an edit named is in, and its path
    *  there ("open in Changes"). Null outside them all, or without git. */
   locateChangedFile(sessionId: string, filePath: string): Promise<ChangedFileLocation | null>;
@@ -2017,10 +2046,9 @@ export interface GroveBenchAPI {
   push(sessionId: string): Promise<void>;
   getGitSyncStatus(sessionId: string): Promise<GitSyncStatus>;
   /** The thread's linked projects as git sees them now, in the order they
-   *  were linked. `pr`: also look up each branch's pull request (GitHub).
-   *  `timeout`: kill each git command after this many ms (a check the user
-   *  waits on). */
-  getLinkedStatus(sessionId: string, opts?: { pr?: boolean; timeout?: number }): Promise<LinkedProjectStatus[]>;
+   *  were linked. `timeout`: kill each git command after this many ms (a
+   *  check the user waits on). */
+  getLinkedStatus(sessionId: string, opts?: { timeout?: number }): Promise<LinkedProjectStatus[]>;
   /** Commits on the thread's branch that `base` doesn't have. Check `error`
    *  before reading an empty list as none. `timeout`: kill each git command
    *  after this many ms. */
@@ -2062,9 +2090,9 @@ export interface GroveBenchAPI {
    *  offline or rate limited, or when gh can't list them. */
   listReviewRequests(repoPath: string): Promise<ReviewRequest[]>;
   createPr(sessionId: string, opts: PrCreateOpts): Promise<PrInfo>;
-  // PR actions from the branch popup (pr-actions.ts). Each throws with
+  // PR actions from the PR tab (pr-actions.ts). Each throws with
   // GitHub's reason when it refuses.
-  /** What the popup may offer for one of the thread's PRs, from `head`. */
+  /** What the PR tab may offer for one of the thread's PRs, from `head`. */
   getPrActionOptions(sessionId: string, pr: PrRef, head: string): Promise<PrActionOptions>;
   /** Merge it; `head` is its branch, deleted on GitHub after if asked. */
   mergePr(sessionId: string, req: PrMergeRequest, head?: string): Promise<PrActionResult>;
@@ -2520,7 +2548,7 @@ export interface GroveBenchSettings {
    *  starts up again.
    *  Each status gets its own pose as well as its colour. Default true. */
   groveCharacters: boolean;
-  /** Alpha: a List / Board switch in the sidebar. The board shows the open
+  /** Alpha: a board button in the sidebar. The board shows the open
    *  threads as cards in columns by stage (Working, Needs you, Review,
    *  Done), with optional lanes per project or group. Default false. */
   boardView: boolean;
@@ -2941,8 +2969,10 @@ export const IPC = {
   SESSION_DISMISS_CUT_OFF: 'session:dismissCutOff',
   AGENT_STEER: 'agent:steer',
   ATTACHMENT_OPEN: 'attachment:open',
+  ATTACHMENT_SHOW_IN_FOLDER: 'attachment:showInFolder',
   ATTACHMENT_READ: 'attachment:read',
   WORKTREE_FILE_OPEN: 'worktree:openFile',
+  WORKTREE_FILE_SHOW_IN_FOLDER: 'worktree:showFileInFolder',
   WORKTREE_FILE_LOCATE: 'worktree:locateFile',
   IMAGE_DOWNLOAD: 'image:download',
   IMAGE_SHOW_IN_FOLDER: 'image:showInFolder',

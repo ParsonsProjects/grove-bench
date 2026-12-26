@@ -8,6 +8,8 @@ import App from './App.svelte';
 import { store } from './stores/sessions.svelte.js';
 import { messageStore } from './stores/messages.svelte.js';
 import { settingsStore } from './stores/settings.svelte.js';
+import { draftStore } from './stores/draft.svelte.js';
+import { pickedProjectStore } from './stores/pickedProject.svelte.js';
 import { boardStore } from './stores/board.svelte.js';
 import { followUpsStore } from './stores/followUps.svelte.js';
 import { agentMonitorStore } from './stores/agentMonitor.svelte.js';
@@ -96,6 +98,27 @@ describe('App shortcuts', () => {
     expect(settingsStore.panelOpen).toBe(true);
     await fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     expect(settingsStore.panelOpen).toBe(false);
+  });
+
+  it('starts a new thread with Ctrl+N in the project picked in the tiles, else the open thread\'s', async () => {
+    mockGroveBench.listRepos.mockResolvedValue(['/repo', '/api']);
+    render(App);
+    await vi.waitFor(() => expect(store.repos).toEqual(['/repo', '/api']));
+    store.sessions = [{ id: 'a', branch: 'feat-a', repoPath: '/repo', status: 'running' }] as typeof store.sessions;
+    try {
+      for (const [picked, project] of [['/api', '/api'], [null, '/repo']] as const) {
+        store.activeSessionId = 'a';
+        flushSync();
+        pickedProjectStore.pick(picked);
+        await fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+        expect(draftStore.draft?.repoPath).toBe(project);
+        draftStore.discard();
+      }
+    } finally {
+      pickedProjectStore.pick(null);
+      draftStore.discard();
+      mockGroveBench.listRepos.mockResolvedValue([]);
+    }
   });
 
   it('opens and closes the agent monitor with Ctrl+Shift+A', async () => {

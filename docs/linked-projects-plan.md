@@ -22,8 +22,9 @@ B. Grove doesn't know about B, so:
 - B gets its own git worktree, made by Grove, on the same branch name as the
   thread.
 - Grove shows B's branch, uncommitted changes, ahead/behind and PR status,
-  and B's changed files with their diffs in the Changes tab. Read-only: Grove
-  doesn't stage, commit, push or open PRs in B.
+  and B's changed files with their diffs in the Changes tab. The Changes tab is
+  read-only for B. (At first Grove didn't push or open PRs in B either. Since
+  December 2026 the Branch tab does, as it does for the thread's own project.)
 - Deleting the thread deletes B's worktree too, with the same checks as the
   thread's own worktree.
 - Every agent: Claude Code and the ACP agents.
@@ -145,7 +146,7 @@ linked?: LinkedCheckout[];
 
 ### When the thread starts
 
-- The draft's options (`DraftOptions.svelte`) get an "Also work in" control
+- The draft's Where it runs popup (`DraftWhere.svelte`) get an "Also work in" control
   that lists the git projects other than A. It shows the branch B will get,
   and any conflict (the branch is checked out somewhere).
 - `CreateSessionOpts` gains `linkedRepos?: string[]`. `startNewSession`
@@ -156,8 +157,8 @@ linked?: LinkedCheckout[];
 ### Part way through
 
 - "Link a project…" in the thread row's menu (`getContextMenuItems`,
-  `Sidebar.svelte`) and in the status bar branch popup
-  (`StatusBarBranch.svelte`).
+  `Sidebar.svelte`) and in the Branch tab's ⋯ menu
+  (now `PrButton.svelte`).
 - Allowed only while the agent is idle. During a turn it waits for the turn
   to end.
 - Steps: make B's worktree, restart with `stopQuery(id, beforeRestart)` with
@@ -236,9 +237,10 @@ writing elsewhere. So this is best effort:
 - **Renderer.** A `linkedStore`, refreshed on the same schedule as `prStore`
   (every 60 s, every 5 min when idle, at the end of a turn, on window focus).
 - **Status bar.** One compact item per linked project next to
-  `StatusBarBranch`: the project name, the branch, ±N changes, ↑N ↓N and the
-  PR badge. Clicking it opens a popup with the same rows as `StatusBarSteps`,
-  plus Open folder and Unlink.
+  the branch's (since moved into the Branch tab): the project name, the branch, ±N changes, ↑N ↓N and the
+  PR badge. Clicking it opens a popup with the same rows as the PR's popup had,
+  plus Open folder and Unlink. (Now behind the project's name in the thread's
+  header: see What was built.)
 - **Sidebar.** A thread row with links gets a small link icon. Its tooltip
   names the linked projects.
 - **Changes tab.** A project switcher in the panel header, shown only when the
@@ -365,9 +367,19 @@ All four phases, with these differences from the plan above:
   own addition (`userAppendPrompt`), queues `linkChangeNote` for the next
   message (not ahead of a slash command) and restarts the agent with
   `stopQuery`. Unlinking keeps the link when the worktree can't be removed.
-  Entry points: Work in Another Project… in the thread row's menu and the
-  branch popup (`LinkProjectDialog`), Unlink… in the linked project's
-  popup.
+  Entry points: Add a project… behind the project's name in the thread's
+  header and in the thread row's menu (`LinkProjectDialog`), and Remove from
+  this thread… in the header's list (`RemoveProjectDialog`).
+- **B's pull request.** `prStore` and main's PR and push IPC take a checkout
+  id (`src/shared/checkout-id.ts`): the thread's id for A, that and B's
+  folder for B. Main resolves it to one of the thread's own links and
+  refuses any other folder. So B is polled, pushed, merged and commented on
+  by the same code as A. What belongs to the thread (its agent, the queue,
+  notifications) goes by the thread's id, and a turn about B starts by
+  saying which project it is and where (`inLinkedProject`). Not offered for
+  B: switching branch, as the thread keeps one branch name everywhere, and
+  Done or Delete thread after a merge, as A may have work left.
+  `git:linkedStatus` no longer looks up PRs.
 - **An ACP agent that can't reopen threads isn't refused.** Whether it can
   is only known once it has started (its `initialize` answer), and every
   ACP adapter reports `resume`. The restart starts it afresh and the thread
@@ -376,12 +388,12 @@ All four phases, with these differences from the plan above:
   linked rename in `worktree-manager.ts`; `planLinks` and
   `GIT_LINKED_STATUS` in `ipc.ts`; `linked-projects.ts` (folders, deny
   roots, instruction files); `linkedProjectsPrompt` in `session-config.ts`;
-  `StatusBarLinked` and `StatusBarLinkedItem` in the renderer, with
-  `linkedStore`.
+  `ThreadProjects` (the header), `ProjectSwitch` (Changes and the Branch tab) in
+  the renderer, with `linkedStore`.
 
 ## Decisions
 
-1. **B's changes:** the status bar shows the count, and the Changes tab shows
+1. **B's changes:** the header's list shows the count, and the Changes tab shows
    B's file list and diffs, read-only (phase 2).
 2. **Rewind:** resets A only, with a warning in the rewind dialog.
 3. **ACP agents without the capability:** linking is allowed, with a

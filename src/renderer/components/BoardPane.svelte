@@ -3,6 +3,7 @@
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
+  import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import AlphaBadge from './AlphaBadge.svelte';
   import BoardCard from './BoardCard.svelte';
@@ -14,6 +15,8 @@
   import { threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
   import { matchesView } from '../lib/thread-views.js';
   import { lazyComponent } from '../lib/lazy-component.js';
+  import ProjectTiles from './ProjectTiles.svelte';
+  import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import ViewBar from './ViewBar.svelte';
   import { followUpsStore } from '../stores/followUps.svelte.js';
   import { draftStore } from '../stores/draft.svelte.js';
@@ -47,8 +50,8 @@
    * order of the thread cards; follow-ups go highest priority first. A
    * thread's card opens it; a follow-up's Start thread opens the new thread
    * with it as the first message. Either closes the board. Shown in the main
-   * pane in place of a thread (App.svelte), from the sidebar's List / Board
-   * switch.
+   * pane in place of a thread (App.svelte), from the sidebar's board
+   * button.
    */
 
   /** What a column says when it has no card (with lanes off). */
@@ -110,12 +113,14 @@
     return () => clearInterval(timer);
   });
   const viewCtx = $derived(viewContext(now));
-  /** What the views know of each open thread: the Board shows no other. */
-  const facts = $derived(store.openConversations.map(threadFacts));
+  /** The open threads of the project picked in the tiles, or of all of them. */
+  const openThreads = $derived(store.openConversations.filter((s) => pickedProjectStore.includes(s)));
+  /** What the views know of each: the Board shows no other. */
+  const facts = $derived(openThreads.map(threadFacts));
   const factsById = $derived(new Map(facts.map((f) => [f.id, f])));
 
-  /** Every open thread with a stage, before the view's filters. */
-  const allThreads = $derived(sortBoardThreads(store.openConversations.flatMap((session): ThreadItem[] => {
+  /** Every one of them with a stage, before the view's filters. */
+  const allThreads = $derived(sortBoardThreads(openThreads.flatMap((session): ThreadItem[] => {
     const pr = prStore.getPr(session.id);
     const state = sessionSpriteState(session);
     const stage = boardStage(state, pr);
@@ -150,7 +155,7 @@
 
   const openThreadIds = $derived(new Set(store.openConversations.map((s) => s.id)));
 
-  const allFollowUps = $derived(boardFollowUps(followUpsStore.list, store.repos, (id) => openThreadIds.has(id)).map(
+  const allFollowUps = $derived(boardFollowUps(followUpsStore.list, pickedProjectStore.path ? [pickedProjectStore.path] : store.repos, (id) => openThreadIds.has(id)).map(
     ({ followUp, startedBefore }): FollowUpItem => ({
       kind: 'follow-up',
       id: `follow-up:${followUp.id}`,
@@ -230,6 +235,7 @@
   <!-- wrap: the text filter goes to a row of its own when the pane is too
        narrow for it beside the title. -->
   <PanelHeader wrap>
+    <Button variant="subtle" size="xs" class="shrink-0" onclick={() => boardStore.showList()} data-board-back><ArrowLeftIcon />Back to the list</Button>
     <!-- Not PanelHeader's title, which gives way first: the count does here. -->
     <span class="shrink-0 font-medium text-foreground">Board</span>
     <AlphaBadge />
@@ -249,6 +255,7 @@
       />
     {/snippet}
   </PanelHeader>
+  <ProjectTiles class="px-3 py-1.5 border-b border-border" />
   <!-- The Board view in use, its filters and changes: part of the header. -->
   <div class="px-3 py-1.5 border-b border-border" data-board-views>
     <ViewBar

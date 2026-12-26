@@ -1,11 +1,11 @@
 <script lang="ts">
   /**
-   * Work in Another Project (docs/linked-projects-plan.md): pick a git
+   * Add a project to a thread (docs/linked-projects-plan.md): pick a git
    * project the open thread also works in from now on. Main makes a
    * worktree of it on the thread's branch name and restarts the agent on
    * the same conversation to take the folder, so it is refused mid-turn.
-   * Opened from the thread row's menu and the branch popup
-   * (linkedStore.openLinkDialog); mounted in App.
+   * Opened from the projects in the thread's header and the thread row's
+   * menu (linkedStore.openLinkDialog); mounted in App.
    */
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -66,7 +66,7 @@
 <Dialog.Root open={true} onOpenChange={(o) => { if (!o && !linking) close(); }}>
   <Dialog.Content class="max-w-md">
     <Dialog.Header>
-      <Dialog.Title>Work in another project</Dialog.Title>
+      <Dialog.Title>Add a project to this thread</Dialog.Title>
       <Dialog.Description>
         The agent also works in the project you pick, through a worktree made for this thread on its branch name,
         <span class="text-foreground font-medium">{thread?.branch ?? ''}</span>. It's told where the worktree is,
@@ -83,7 +83,7 @@
       </Dialog.Footer>
     {:else}
       {#if options.length === 0}
-        <p class="text-sm text-muted-foreground">There's no other git project to link. Add one to Grove Bench first.</p>
+        <p class="text-sm text-muted-foreground">There's no other git project to add. Open one in Grove Bench first.</p>
       {:else}
         <div class="flex flex-col max-h-56 overflow-y-auto border border-border" role="listbox" aria-label="Projects">
           {#each options as repo (repo)}
@@ -112,7 +112,7 @@
       </ul>
 
       {#if isRunning}
-        <p class="text-xs text-amber-500" role="alert" data-testid="link-mid-turn">Link a project once the agent finishes this turn.</p>
+        <p class="text-xs text-amber-500" role="alert" data-testid="link-mid-turn">Add it once the agent finishes this turn.</p>
       {/if}
       {#if error}
         <p class="text-xs text-destructive" role="alert">{error}</p>
@@ -121,7 +121,7 @@
       <Dialog.Footer>
         <Button variant="secondary" onclick={close} disabled={linking}>Cancel</Button>
         <Button onclick={link} disabled={!picked || linking || isRunning} class="disabled:cursor-not-allowed">
-          {linking ? 'Linking…' : 'Link'}
+          {linking ? 'Adding…' : 'Add'}
         </Button>
       </Dialog.Footer>
     {/if}

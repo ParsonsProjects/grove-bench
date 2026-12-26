@@ -1,5 +1,5 @@
 /**
- * PR actions from the branch popup: merge (squash, merge commit or rebase,
+ * PR actions from the PR tab: merge (squash, merge commit or rebase,
  * or bypassing the base branch's rules where the account may), auto-merge
  * on and off, ready for review and back to draft, close and reopen, update
  * the branch from its base, and delete the branch on GitHub after a merge.
@@ -9,7 +9,7 @@
  * name spelled out. Left to gh, the folder's remotes (a fork clone's
  * upstream, say) or GH_HOST would choose.
  *
- * What the popup may offer comes from one GraphQL query (prActionOptions):
+ * What the PR tab may offer comes from one GraphQL query (prActionOptions):
  * the repository's merge settings, and what the account may do to the PR.
  * `gh pr view --json` has neither.
  *
@@ -116,7 +116,7 @@ export function parseActionOptions(json: unknown): PrActionOptions {
   };
 }
 
-/** What the popup may offer for PR `target`, whose branch is `head`. */
+/** What the PR tab may offer for PR `target`, whose branch is `head`. */
 export async function prActionOptions(repoPath: string, target: PrTarget, head: string): Promise<PrActionOptions> {
   return parseActionOptions(await graphql(repoPath, target, OPTIONS_QUERY, { head }));
 }

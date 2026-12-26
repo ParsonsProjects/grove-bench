@@ -98,7 +98,7 @@ function view(v: Pick<SidebarView, 'id' | 'name' | 'icon'> & Partial<SidebarView
  *  returns new objects. */
 export function starterViews(sort: StarterOrder = { order: 'lastActive', dir: 'desc' }): SidebarView[] {
   return [
-    view({ id: DEFAULT_VIEW_ID, name: 'Open', icon: 'inbox', ...sort, filters: [{ field: 'status', op: 'not', values: ['closed'] }] }),
+    view({ id: DEFAULT_VIEW_ID, name: 'Open', icon: 'inbox', ...sort, groupBy: 'status', filters: [{ field: 'status', op: 'not', values: ['closed'] }] }),
     view({ id: 'projects', name: 'Projects', icon: 'folder', ...sort, groupBy: 'project', thenBy: 'branch', showEmptyGroups: true }),
     view({ id: 'groups', name: 'Groups', icon: 'layers', ...sort, groupBy: 'group', filters: [{ field: 'group', op: 'not', values: [NO_GROUP] }] }),
     view({ id: NEEDS_ME_VIEW_ID, name: 'Needs me', icon: 'bell', groupBy: 'status', filters: [{ field: 'status', op: 'is', values: ['needs-you', 'unread', 'error'] }] }),
@@ -128,4 +128,23 @@ export function upgradeStarterViews(views: SidebarView[]): SidebarView[] {
     return { ...v, filters: [{ ...f, values: [...f.values, 'error'] }] };
   });
   return changed ? upgraded : views;
+}
+
+/**
+ * The Open view as it shipped before it had status headings (a flat list),
+ * given them. Run once, as an app-state migration, so taking the headings
+ * off again later sticks. A view you had changed is left alone, but for its
+ * order, which the old Name / Age toggle set.
+ */
+export function groupOpenView(views: unknown): unknown {
+  if (!Array.isArray(views)) return views;
+  const flat = { ...starterViews()[0], groupBy: null };
+  const same = (v: object, key: keyof SidebarView) => JSON.stringify((v as SidebarView)[key]) === JSON.stringify(flat[key]);
+  return views.map((v: unknown) => {
+    if (typeof v !== 'object' || v === null || (v as SidebarView).id !== DEFAULT_VIEW_ID) return v;
+    const keys: (keyof SidebarView)[] = ['name', 'icon', 'filters', 'match', 'groupBy', 'thenBy', 'showEmptyGroups'];
+    const rows = (v as SidebarView).rows ?? {};
+    const untouched = keys.every((k) => same(v, k)) && ROW_DETAILS.every((d) => rows[d] === DEFAULT_ROWS[d]);
+    return untouched ? { ...v, groupBy: 'status' } : v;
+  });
 }

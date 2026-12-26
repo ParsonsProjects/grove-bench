@@ -2,15 +2,15 @@
   /**
    * The activity lozenge: a dot and one word for what the agent is doing
    * (the tool's name, Thinking, Writing, Ready, or Needs you, which fills
-   * it amber). Its width is fixed, so the bar doesn't shift as the word
-   * changes. The square is the state and the word is the kind, as in the
+   * it amber), or only the dot while it is ready for you. It comes last on
+   * its side, so nothing shifts as the word changes. The square is the state and the word is the kind, as in the
    * Thread tab. A rate-limit warning puts an amber mark on its corner.
    *
    * Its popup holds the detail the bar used to show: the tools still
    * running (a subagent's open its thread), background tasks (with Stop),
-   * the rate limit and memory compaction, the agent's tasks and the
-   * thread's files (each a list of its own, with a way back), and how long
-   * the last turn took and what it cost (StatusBarLastTurn).
+   * the rate limit and memory compaction, the agent's tasks (a list of
+   * their own, with a way back), how many files the thread has (which opens
+   * the Files tab), and how long the last turn took and what it cost (StatusBarLastTurn).
    */
   import { messageStore, type ChatToolCallMessage, type PendingTool } from '../stores/messages.svelte.js';
   import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
@@ -36,10 +36,7 @@
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import StatusBarPopover from './StatusBarPopover.svelte';
   import StatusBarTasks from './StatusBarTasks.svelte';
-  import StatusBarFiles from './StatusBarFiles.svelte';
   import StatusBarLastTurn from './StatusBarLastTurn.svelte';
-  import LazyImageLightbox from './LazyImageLightbox.svelte';
-  import { ThreadImages, type ShownImage } from '$lib/thread-images.svelte.js';
   import { errorMessage } from '../../shared/error-message.js';
 
   let { sessionId }: { sessionId: string } = $props();
@@ -103,7 +100,7 @@
    *  for, then what it is doing, then work still going on without it. */
   let now = $derived.by((): Now => {
     if (needsInput) {
-      return { word: 'Needs you', wordClass: '', dot: 'attention', sentence: 'The agent is waiting for your answer in the Thread tab.' };
+      return { word: 'Needs you', wordClass: '', dot: 'attention', sentence: 'The agent is waiting for your answer in the thread.' };
     }
     if (isRunning) {
       if (activity.activity === 'thinking') return { word: 'Thinking', wordClass: 'text-purple-400', dot: 'working' };
@@ -126,11 +123,9 @@
   let rateMark = $derived(showRateLimit && now.word !== 'Rate limited');
 
   let open = $state(false);
-  /** The popup's page: the summary, or the tasks or files list. */
-  let view = $state<'summary' | 'tasks' | 'files'>('summary');
+  /** The popup's page: the summary, or the task list. */
+  let view = $state<'summary' | 'tasks'>('summary');
   $effect(() => { if (!open) view = 'summary'; });
-  /** An image from the files list, shown full size outside the popup. */
-  const lightbox = new ThreadImages();
 
   let lozengeTitle = $derived(
     `${now.word}${toolSeconds ? ` (${toolSeconds}s)` : ''}${rateMark ? ', rate limit warning' : ''}. Click for tools, background tasks, tasks, files and usage`,
@@ -154,9 +149,14 @@
     subagentPanelStore.show(sessionId, toolUseId);
   }
 
+  function openFiles() {
+    open = false;
+    messageStore.setActiveTab(sessionId, 'files');
+  }
+
   function showThread() {
     open = false;
-    messageStore.setActiveTab(sessionId, 'activity');
+    messageStore.showThread(sessionId);
   }
 </script>
 
@@ -176,15 +176,17 @@
   {#snippet trigger()}
     <button
       onclick={() => (open = !open)}
-      class={lozenge({ tone: needsInput ? 'attention' : 'default', open, class: 'w-24 @2xl:w-32' })}
+      class={lozenge({ tone: needsInput ? 'attention' : 'default', open, class: 'max-w-24 @xl:max-w-32' })}
+      aria-label="Activity: {now.word}"
       title={lozengeTitle}
       aria-haspopup="dialog"
       aria-expanded={open}
       data-testid="activity"
     >
       <Pulse tone={now.dot} size="xs" motion={now.dot === 'working' || now.dot === 'attention' ? 'pulse' : 'none'} />
-      <span class="truncate {now.wordClass}">{now.word}</span>
-      {#if rateMark}<span class={lozengeMark({ tone: 'warning' })}></span>{/if}
+      <!-- Nothing to say while it waits for you to type: only the square. -->
+      {#if now.word !== 'Ready'}<span class="truncate {now.wordClass} hidden {needsInput ? '@xs:inline' : '@md:inline'}">{now.word}</span>{/if}
+      {#if rateMark}<span class={lozengeMark}></span>{/if}
     </button>
   {/snippet}
 
@@ -193,11 +195,6 @@
       <ChevronLeftIcon class="size-3" />Activity
     </button>
     <StatusBarTasks {sessionId} {tasks} eventIndex={items?.tasksEventIndex ?? null} onjump={() => (open = false)} />
-  {:else if view === 'files' && files.length > 0}
-    <button class="flex items-center gap-0.5 mb-2 text-muted-foreground hover:text-foreground transition-colors" onclick={() => (view = 'summary')}>
-      <ChevronLeftIcon class="size-3" />Activity
-    </button>
-    <StatusBarFiles {sessionId} {files} onclose={() => (open = false)} onimage={(image: ShownImage) => lightbox.show([image], 0)} />
   {:else}
     <!-- What the agent is doing, in words. -->
     <div class="flex items-center gap-1.5 min-w-0" data-testid="activity-now">
@@ -359,7 +356,7 @@
           </button>
         {/if}
         {#if files.length > 0}
-          <button onclick={() => (view = 'files')} class={menuItem({ class: 'px-3 justify-between' })} title="Files you attached, the agent made, and tools returned">
+          <button onclick={openFiles} class={menuItem({ class: 'px-3 justify-between' })} title="Files you attached, the agent made, and tools returned (Alt+7)">
             <span class="text-muted-foreground">Files</span>
             <span class="flex items-center gap-1 text-foreground">{files.length} file{files.length === 1 ? '' : 's'}<ChevronRightIcon class="size-3 text-muted-foreground" /></span>
           </button>
@@ -374,7 +371,3 @@
     {/if}
   {/if}
 </StatusBarPopover>
-
-<!-- Outside the popup, which closes (and would take it along) on the
-     click that lands in the dialog. -->
-<LazyImageLightbox images={lightbox} />
