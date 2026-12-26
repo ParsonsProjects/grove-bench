@@ -5,7 +5,7 @@ The thread is where you work with your agent: its messages, tool calls and permi
 Its header has the thread's name and project, then:
 
 - **Done**: close the thread and go to the next one that needs you (see [Closed threads](sidebar.md#closed-threads))
-- **Changes** (`Alt+2`), [**Branch**](status-bar.md#the-branch-tab) (`Alt+6`), **Terminal** (`Alt+4`) and **Preview** (`Alt+5`): open them in a panel beside the thread. Click the same button, the panel's **✕** or press `Alt+1` to close it. Drag its edge to change its width, or use its full-width button to give it the whole pane. In a narrow window it covers the thread, and a **Thread** button takes you back; the message box stays either way
+- **Changes** (`Alt+2`), [**Branch**](status-bar.md#the-branch-tab) (`Alt+6`), **Terminal** (`Alt+4`), **Preview** (`Alt+5`) and [**Files**](#the-files-tab) (`Alt+7`; its button shows once the thread has files): open them in a panel beside the thread. Click the same button, the panel's **✕** or press `Alt+1` to close it. Drag its edge to change its width, or use its full-width button to give it the whole pane. In a narrow window it covers the thread, and a **Thread** button takes you back; the message box stays either way
 - **⋯**: the thread's project, branch and agent, its [view](#controls), its MCP servers and skills, and everything on its [context menu](sidebar.md#context-menu)
 
 ## Thread Goal
@@ -59,6 +59,17 @@ An edit that went through has **open in Changes** in its diff's header (in Summa
 When a turn creates or changes files in the worktree that are worth looking at, a **Files made** list appears just before the turn ends. It catches files made any way: a screenshot saved by a script the agent ran, a chart, a PDF or HTML report, a video from a test run. Images show as thumbnails; click one to see it full size. Other files are chips: click a web page to open it in the Preview tab, or a PDF, video, audio file, spreadsheet or document to open it in its default app. If a file is gone when you click it, its chip is greyed out.
 
 The list leaves out source code, files in dependency, cache and compiled output folders (such as `node_modules`, `dist` and `coverage`), web pages the agent edited rather than created, and files outside the worktree (such as a temp folder). It shows up to 24 files and counts the rest. Images are copied when the turn ends, so an older turn keeps showing the image as it was, even after the agent saves a new one with the same name.
+
+### The Files Tab
+The **Files** tab beside the thread (`Alt+7`) lists every file that came into it, newest first, in three groups:
+
+- **You attached**: images, text files and other files you added to your messages.
+- **Made by the agent**: what each turn's **Files made** list shows.
+- **From tools**: images a tool returned, such as a screenshot.
+
+Click a file to open it the way it opens from the thread: an image full size, with arrows to step through the others listed; a text file in the Focus panel (Markdown rendered, anything else with line numbers); a web page in the Preview tab; and PDFs, media and documents in their default app. Close the Focus panel to get back to the list. Right-click an image to [download it or open its location](#viewing-images). The target button at the end of a row goes to the message the file came with. If that message is hidden in Focus view, the thread switches to Detailed to show it; in Summary, the turn it's in opens.
+
+A file that came in more than once is listed once, at the latest message. One that is gone (a rewind took its message, or the agent deleted it) is greyed out once you try to open it. Code the agent edits isn't listed here: it's in [Changes](changes-tab.md). A subagent's screenshots stay in its thread.
 
 ### Subagents
 When the agent hands work to a subagent (the **Agent** tool), the thread shows one line for it in every view: the subagent's type, its task, how many tool calls it has made, and whether it is still running. The subagent's own messages and tool calls stay out of the thread, so its notes are never mistaken for the agent's reply. Screenshots and other images the subagent's tools returned show under its line. Click the line, or the subagent among the running tools or background tasks in the message box's **Activity** popup, to open the subagent's thread in a panel docked beside the thread: the prompt it was given, its notes, its tool calls and its report, with its own **Detailed**, **Summary** and **Focus** picker. A subagent that started another one shows it the same way, with a back arrow to return. Click **×**, or press `Esc` in the panel, to close it. In threads recorded before Grove kept subagents' threads, a subagent's work shows in the main thread as it did then, and its panel shows only its result.

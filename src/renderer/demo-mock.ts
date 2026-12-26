@@ -182,7 +182,7 @@ function demoGoal(id: string) {
   return { text, source: text ? 'auto' as const : null, hidden: false };
 }
 
-// The status bar's Tasks and Files for the working thread: a to-do list part
+// The activity popup's Tasks and the Files tab for the working thread: a to-do list part
 // done, and files of each kind (no images: grove-attachment:// doesn't load
 // in a plain browser).
 const THREAD_ITEMS: Record<string, ThreadItems> = {

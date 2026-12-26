@@ -195,7 +195,7 @@
       value="branch"
       class="flex-1 justify-center"
       title="Everything changed on the branch in {name} since it left its base branch, committed or not"
-    >Branch</Segmented.Item>
+    >All changes</Segmented.Item>
     <Segmented.Item
       value="working"
       class="flex-1 justify-center"

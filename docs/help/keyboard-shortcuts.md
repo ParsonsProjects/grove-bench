@@ -16,6 +16,7 @@
 | `Alt+4` | Open Terminal |
 | `Alt+5` | Open Preview |
 | `Alt+6` | Open Branch, to switch or push the branch, and follow its pull request |
+| `Alt+7` | Open Files, to see what came into the thread |
 
 ## Search & Navigation
 

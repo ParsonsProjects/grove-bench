@@ -3,13 +3,14 @@ import { parseTabShortcut, TAB_BY_KEY } from './keyboard-shortcuts.js';
 import { isGroveWindowShortcut } from '../../shared/grove-shortcuts.js';
 
 describe('parseTabShortcut', () => {
-  it('maps Alt+1..6 to the corresponding tab', () => {
+  it('maps Alt+1..7 to the corresponding tab', () => {
     expect(parseTabShortcut({ altKey: true, key: '1' })).toBe('activity');
     expect(parseTabShortcut({ altKey: true, key: '2' })).toBe('changes');
     expect(parseTabShortcut({ altKey: true, key: '3' })).toBe('checkpoints');
     expect(parseTabShortcut({ altKey: true, key: '4' })).toBe('terminal');
     expect(parseTabShortcut({ altKey: true, key: '5' })).toBe('preview');
     expect(parseTabShortcut({ altKey: true, key: '6' })).toBe('pr');
+    expect(parseTabShortcut({ altKey: true, key: '7' })).toBe('files');
   });
 
   it('returns null without the Alt modifier', () => {
@@ -17,7 +18,7 @@ describe('parseTabShortcut', () => {
   });
 
   it('returns null for unrelated keys', () => {
-    expect(parseTabShortcut({ altKey: true, key: '7' })).toBeNull();
+    expect(parseTabShortcut({ altKey: true, key: '8' })).toBeNull();
     expect(parseTabShortcut({ altKey: true, key: 'a' })).toBeNull();
   });
 });

@@ -7,6 +7,7 @@ import ThreadHeader from './ThreadHeader.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
+import { threadItemsStore } from '../stores/threadItems.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { threadActionsStore } from '../stores/threadActions.svelte.js';
@@ -66,6 +67,24 @@ describe('ThreadHeader', () => {
       await fireEvent.click(screen.getByRole('button', { name }));
       expect(onopen).toHaveBeenLastCalledWith(tab);
     }
+  });
+
+  it('has a Files button once the thread has files, or while the tab is open', async () => {
+    thread('claude-code');
+    const onopen = vi.fn();
+    const { rerender } = render(ThreadHeader, props({ onopen }));
+    expect(screen.queryByRole('button', { name: /^Files/ })).toBeNull();
+    await rerender({ showing: 'files' });
+    expect(screen.getByRole('button', { name: 'Files', pressed: true })).toBeInTheDocument();
+
+    await rerender({ showing: null });
+    mockGroveBench.getThreadItems.mockResolvedValueOnce({
+      tasks: [], tasksEventIndex: null, files: [{ kind: 'made', made: { path: 'out/report.pdf', kind: 'pdf', size: 1 }, eventIndex: 0 }],
+    });
+    await threadItemsStore.load('t1');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Files, 1' }));
+    expect(onopen).toHaveBeenLastCalledWith('files');
+    threadItemsStore.destroy('t1');
   });
 
   it('says on the button that the terminal is running', () => {

@@ -340,7 +340,7 @@
       value="branch"
       class="flex-1 justify-center"
       title="Everything changed on this branch since it left the base branch, committed or not (like a pull request)"
-    >Branch</Segmented.Item>
+    >All changes</Segmented.Item>
     <Segmented.Item
       value="working"
       class="flex-1 justify-center"

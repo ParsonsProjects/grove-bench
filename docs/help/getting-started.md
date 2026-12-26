@@ -73,7 +73,7 @@ You can monitor progress in the **Thread** tab and review file changes in the **
 
 When the agent is done, its work sits on the thread's own branch, in a separate copy of the project. To bring it into your main branch:
 
-1. **Review**: open the **Changes** tab (`Alt+2`). **Uncommitted** shows what isn't committed yet; **Branch** shows everything since the thread left its base branch.
+1. **Review**: open the **Changes** tab (`Alt+2`). **Uncommitted** shows what isn't committed yet; **All changes** shows everything since the thread left its base branch.
 2. **Commit**: stage files, write a message (or generate one) and click **Commit**. You can also ask the agent to commit for you.
 3. **Open a pull request or merge**:
    - **Create PR with agent** or **Create PR manually…**, in the [Branch tab](status-bar.md#the-branch-tab) (`Alt+6`), pushes the branch and opens a pull request. It shows when the GitHub CLI (`gh`) is installed and signed in.

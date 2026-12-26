@@ -229,6 +229,15 @@ describe('WorkspacePane with room for both', () => {
     expect(dock()).toBe(mounted);
   });
 
+  it('opens Files with Alt+7', async () => {
+    render(WorkspacePane, { sessionId: SID });
+    resize!(1100);
+    await fireEvent.keyDown(window, { key: '7', altKey: true });
+    expect(await screen.findByRole('region', { name: 'Files' })).toBeInTheDocument();
+    expect(await screen.findByText('No files yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close Files' })).toBeInTheDocument();
+  });
+
   it('closes with the button that opened it, and with Alt+1', async () => {
     render(WorkspacePane, { sessionId: SID });
     resize!(1100);

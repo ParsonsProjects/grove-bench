@@ -24,6 +24,7 @@
   import type { AgentEvent } from '../../shared/types.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
+  import { threadItemsStore } from '../stores/threadItems.svelte.js';
   import { parseTabShortcut, type WorkspaceTab } from '$lib/keyboard-shortcuts.js';
   import { timeSteps, afterNextPaint } from '$lib/perf-timing.js';
   import { tabTrigger } from '$lib/components/ui/tabs/index.js';
@@ -70,6 +71,7 @@
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
   let previewVisible = $derived(activeTab === 'preview' && dockShowing === 'work' && store.activeSessionId === sessionId);
+  let fileCount = $derived(threadItemsStore.get(sessionId)?.files.length ?? 0);
   /** A conversation in a folder without git: nothing to diff, commit or
    *  checkpoint, so those tabs say why instead of loading. */
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
@@ -94,6 +96,7 @@
   const loadChangesPanel = lazyComponent(() => import('./ChangesReviewPanel.svelte'));
   const loadCheckpointsPanel = lazyComponent(() => import('./CheckpointsPanel.svelte'));
   const loadPrPanel = lazyComponent(() => import('./PrPanel.svelte'));
+  const loadFilesPanel = lazyComponent(() => import('./FilesPanel.svelte'));
   let workMounted = $state(false);
   let changesMounted = $state(false);
   let checkpointsMounted = $state(false);
@@ -115,9 +118,23 @@
     if (activeTab === 'preview') previewMounted = true;
   });
 
+  let tabStrip = $state<HTMLDivElement | null>(null);
+  // The open tab stays in view, however it was opened (Alt+7, the header)
+  // and as the panel is made narrower.
+  $effect(() => {
+    const strip = tabStrip;
+    if (!strip || activeTab === 'activity') return;
+    const show = () => strip.querySelector('[aria-current]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    show();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(show);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  });
+
   let changesActive = $derived(activeTab === 'changes' || activeTab === 'checkpoints');
   const TAB_NAMES: Record<WorkspaceTab, string> = {
-    activity: 'panel', changes: 'Changes', checkpoints: 'Changes', plan: 'panel', terminal: 'Terminal', preview: 'Preview', pr: 'Branch',
+    activity: 'panel', changes: 'Changes', checkpoints: 'Changes', plan: 'panel', terminal: 'Terminal', preview: 'Preview', pr: 'Branch', files: 'Files',
   };
 
   /** The header's buttons: open it, bring it back over another panel, or
@@ -353,47 +370,59 @@
   <!-- What's open beside the thread, or over it. Each part mounts on its
        first visit and stays, hidden. -->
   <div class="@container flex items-stretch border-b border-border bg-card/50 shrink-0 pr-1" data-work-tabs>
-    <button
-      onclick={() => switchTab('changes')}
-      class={tabTrigger({ active: changesActive })}
-      aria-current={changesActive ? 'true' : undefined}
-      title="Changes (Alt+2)"
-    >
-      Changes
-      {#if hasChanges}<Badge tone="muted" count>{gitStatus.entries.length}</Badge>{/if}
-    </button>
-    <button
-      onclick={() => switchTab('pr')}
-      class={tabTrigger({ active: activeTab === 'pr' })}
-      aria-current={activeTab === 'pr' ? 'true' : undefined}
-      title="Branch (Alt+6): switch or push the branch, open a pull request, and follow it to merged"
-    >
-      Branch
-      {#if prToDo}<span class="inline-block size-1.5 bg-primary" title="Something to do"></span>{/if}
-    </button>
-    <button
-      onclick={() => switchTab('terminal')}
-      class={tabTrigger({ active: activeTab === 'terminal' })}
-      aria-current={activeTab === 'terminal' ? 'true' : undefined}
-      title="Terminal (Alt+4)"
-    >
-      Terminal
-      {#if terminalRunning}<Pulse size="xs" />{/if}
-    </button>
-    <button
-      onclick={() => switchTab('preview')}
-      class={tabTrigger({ active: activeTab === 'preview' })}
-      aria-current={activeTab === 'preview' ? 'true' : undefined}
-      title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
-    >
-      Preview
-      {#if previewUnseen}
-        <span class="inline-block size-1.5 bg-primary" title="The agent used the browser"></span>
-      {:else if previewLoading}
-        <Pulse size="xs" />
-      {/if}
-    </button>
-    <span class="flex-1"></span>
+    <!-- In a narrow panel the tabs scroll, so full width and close stay in
+         reach. The pixel under them is for the open tab's line. -->
+    <div class="-mb-px flex min-w-0 flex-1 overflow-x-auto pb-px [scrollbar-width:none]" bind:this={tabStrip} onwheel={(e) => { e.currentTarget.scrollLeft += e.deltaY; }}>
+      <button
+        onclick={() => switchTab('changes')}
+        class={tabTrigger({ active: changesActive })}
+        aria-current={changesActive ? 'true' : undefined}
+        title="Changes (Alt+2)"
+      >
+        Changes
+        {#if hasChanges}<Badge tone="muted" count>{gitStatus.entries.length}</Badge>{/if}
+      </button>
+      <button
+        onclick={() => switchTab('pr')}
+        class={tabTrigger({ active: activeTab === 'pr' })}
+        aria-current={activeTab === 'pr' ? 'true' : undefined}
+        title="Branch (Alt+6): switch or push the branch, open a pull request, and follow it to merged"
+      >
+        Branch
+        {#if prToDo}<span class="inline-block size-1.5 bg-primary" title="Something to do"></span>{/if}
+      </button>
+      <button
+        onclick={() => switchTab('terminal')}
+        class={tabTrigger({ active: activeTab === 'terminal' })}
+        aria-current={activeTab === 'terminal' ? 'true' : undefined}
+        title="Terminal (Alt+4)"
+      >
+        Terminal
+        {#if terminalRunning}<Pulse size="xs" />{/if}
+      </button>
+      <button
+        onclick={() => switchTab('preview')}
+        class={tabTrigger({ active: activeTab === 'preview' })}
+        aria-current={activeTab === 'preview' ? 'true' : undefined}
+        title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
+      >
+        Preview
+        {#if previewUnseen}
+          <span class="inline-block size-1.5 bg-primary" title="The agent used the browser"></span>
+        {:else if previewLoading}
+          <Pulse size="xs" />
+        {/if}
+      </button>
+      <button
+        onclick={() => switchTab('files')}
+        class={tabTrigger({ active: activeTab === 'files' })}
+        aria-current={activeTab === 'files' ? 'true' : undefined}
+        title="Files (Alt+7): what you attached, what the agent made, and images from its tools"
+      >
+        Files
+        {#if fileCount}<Badge tone="muted" count>{fileCount}</Badge>{/if}
+      </button>
+    </div>
     {#if roomy}
       <Button
         variant="quiet"
@@ -414,7 +443,7 @@
   {#if changesActive && !noGit}
     <div class="flex items-center gap-2 px-3 py-1.5 border-b border-border shrink-0">
       <Segmented.Root value={activeTab} onValueChange={(v) => { if (v) switchTab(v as WorkspaceTab); }} aria-label="Which changes">
-        <Segmented.Item value="changes" title="Everything changed (Alt+2)">All changes</Segmented.Item>
+        <Segmented.Item value="changes" title="The changes as they stand now (Alt+2)">Overall</Segmented.Item>
         <Segmented.Item value="checkpoints" title="What each turn changed, and going back to before one (Alt+3)">By turn{#if checkpointCount > 0}<span class="text-muted-foreground">{checkpointCount}</span>{/if}</Segmented.Item>
       </Segmented.Root>
     </div>
@@ -465,6 +494,15 @@
       </LazyTab>
     {/if}
   </div>
+  <!-- As Branch: its data is in threadItemsStore. Opened again, it looks
+       again for files that were gone. -->
+  {#if activeTab === 'files'}
+    <div class="flex-1 overflow-hidden flex flex-col">
+      <LazyTab load={loadFilesPanel} tab="Files">
+        {#snippet children(FilesPanel)}<FilesPanel {sessionId} />{/snippet}
+      </LazyTab>
+    </div>
+  {/if}
 {/snippet}
 
 <!-- The thread's header, chat and message box in one column; the dock beside

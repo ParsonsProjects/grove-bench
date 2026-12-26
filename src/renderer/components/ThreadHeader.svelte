@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * The line above a thread: its name and its projects (ThreadProjects), then Done, what opens beside it
-   * (Changes, PR, Terminal, Preview) and the menu with everything else about it.
+   * (Changes, Branch, Terminal, Preview, and Files once it has some) and the menu with everything else about it.
    * Pressing the one that's open closes it.
    */
   import { messageStore } from '../stores/messages.svelte.js';
@@ -12,6 +12,7 @@
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
+  import { threadItemsStore } from '../stores/threadItems.svelte.js';
   import { threadActionsStore } from '../stores/threadActions.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import { hasAgentReply } from '../lib/message-view.js';
@@ -27,6 +28,7 @@
   import FileDiffIcon from '@lucide/svelte/icons/file-diff';
   import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
   import GlobeIcon from '@lucide/svelte/icons/globe';
+  import FolderIcon from '@lucide/svelte/icons/folder';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -49,6 +51,7 @@
   let terminalRunning = $derived(terminalStore.isAlive(sessionId));
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
+  let fileCount = $derived(threadItemsStore.get(sessionId)?.files.length ?? 0);
   let agentName = $derived(agentsStore.get(session?.agentType ?? agentsStore.defaultId)?.displayName ?? null);
   let goal = $derived(goalStore.get(sessionId));
   // What the menu offers for the goal: only what its card can't, as with a
@@ -171,6 +174,20 @@
         <Pulse size="xs" class="absolute top-1 right-1" />
       {/if}
     </Button>
+    {#if fileCount || showing === 'files'}
+      <!-- Only once the thread has some: many never do. -->
+      <Button
+        variant="quiet"
+        size="sm"
+        class="px-2 {showing === 'files' ? 'bg-accent text-foreground' : ''}"
+        onclick={() => onopen('files')}
+        aria-pressed={showing === 'files'}
+        aria-label={fileCount ? `Files, ${fileCount}` : 'Files'}
+        title="Files (Alt+7): what you attached, what the agent made, and images from its tools"
+      >
+        <FolderIcon />
+      </Button>
+    {/if}
     <StatusBarPopover bind:open={menuOpen} side="below" align="right" surface="list" panelClass="w-72 max-h-[70vh] overflow-y-auto" label="About this thread" testid="thread-menu">
       {#snippet trigger()}
         <Button

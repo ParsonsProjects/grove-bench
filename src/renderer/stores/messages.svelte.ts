@@ -2252,7 +2252,7 @@ class MessageStore {
 
   /** Ingest a raw AgentEvent from the main process */
   ingestEvent(sessionId: string, event: AgentEvent) {
-    // Main holds the whole history the Tasks and Files chips are built
+    // Main holds the whole history the tasks and files are built
     // from: a live event may change them; a replayed one is already in.
     if (this.sideEffects && this._replayBuffer === null) threadItemsStore.noteEvent(sessionId, event);
     const parentToolUseId = subagentParent(event);

@@ -6,8 +6,8 @@ import type { AgentEvent } from '../../shared/types.js';
 export const REFRESH_DELAY_MS = 300;
 
 /**
- * Each thread's to-do list and files (shared/thread-items.ts), for the status
- * bar's Tasks and Files chips. Main builds them from the whole history, so
+ * Each thread's to-do list and files (shared/thread-items.ts), for the
+ * activity popup and the Files tab. Main builds them from the whole history, so
  * this only keeps the latest answer per thread, and asks again when a live
  * event may have changed it. A thread loads the first time its chips are on
  * screen, not when its hidden pane mounts.

@@ -57,19 +57,13 @@ Click it for the details: what the agent is doing (with a running tool's command
 
 ### Tasks and Files
 
-At the foot of the popup, two rows show what the thread holds besides its messages. Each shows only once there is something in it. Click one to see its list in the popup; **‹ Activity** goes back.
+At the foot of the popup, two rows show what the thread holds besides its messages. Each shows only once there is something in it. Click **Tasks** to see the list in the popup; **‹ Activity** goes back.
 
 **Tasks** is the agent's to-do list, for example `2 of 5 done` (cancelled tasks don't count). Done tasks are ticked and struck through, and the one in progress is in bold. **Show in thread** goes to the message that last changed the list. The list comes from Claude Code's to-do and task tools, the plan an ACP agent sends, and OpenCode's to-do tool. It is always the latest one, so a list from an earlier turn stays until the agent changes it.
 
-**Files** counts the files that came into the thread. Its list is newest first, in three groups:
+**Files** counts the files that came into the thread. Click it to open them in the [Files tab](thread-tab.md#the-files-tab).
 
-- **You attached**: images, text files and other files you added to your messages.
-- **Made by the agent**: what each turn's **Files made** list shows.
-- **From tools**: images a tool returned, such as a screenshot.
-
-Click a file to open it the way its chip in the thread does: an image full size, a text file in the Focus panel (Markdown rendered, anything else with line numbers), a web page in the Preview tab, and PDFs, media and documents in their default app. The target button beside it goes to the message the file came with. If that message is hidden in Focus view, the thread switches to Detailed to show it; in Summary, the turn it's in opens. A file that is gone (a rewind took its message, or the agent deleted it) is greyed out once you try to open it.
-
-A file that came in more than once is listed once, at the latest message. A subagent's own to-do list and screenshots stay in its thread.
+A subagent's own to-do list and screenshots stay in its thread.
 
 ### Last turn
 

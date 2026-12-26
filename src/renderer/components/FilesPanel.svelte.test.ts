@@ -6,9 +6,9 @@ import { messageStore } from '../stores/messages.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 import { buildContentBlock } from '../../shared/prompt-text.js';
 
-import StatusBarFiles from './StatusBarFiles.svelte';
+import FilesPanel from './FilesPanel.svelte';
+import { threadItemsStore } from '../stores/threadItems.svelte.js';
 import type { ThreadFile } from '../../shared/thread-items.js';
-import type { ShownImage } from '$lib/thread-images.svelte.js';
 
 const SID = 's1';
 const FILES: ThreadFile[] = [
@@ -23,19 +23,23 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   messageStore.destroyAllSessions();
+  threadItemsStore.destroy(SID);
   markdownPreviewStore.close();
 });
 
-/** The list, as the activity popup shows it. */
-function openPopover(props: { onclose?: () => void; onimage?: (image: ShownImage) => void } = {}) {
-  const { container } = render(StatusBarFiles, { sessionId: SID, files: FILES, onimage: () => {}, ...props });
-  return container;
+/** The tab, with these files in the thread. */
+async function openPanel(files: ThreadFile[] = FILES) {
+  mockGroveBench.getThreadItems.mockResolvedValueOnce({ tasks: [], tasksEventIndex: null, files });
+  render(FilesPanel, { sessionId: SID });
+  const panel = screen.getByRole('region', { name: 'Files' });
+  await waitFor(() => expect(within(panel).queryAllByRole('listitem').length || within(panel).queryByText('No files yet')).toBeTruthy());
+  return panel;
 }
 
-describe('StatusBarFiles', () => {
+describe('FilesPanel', () => {
   it('groups the files: yours, the agent\'s, then from tools', async () => {
-    const popover = openPopover();
-    const sections = within(popover).getAllByRole('list').map((list) => list.closest('section')!);
+    const panel = await openPanel();
+    const sections = within(panel).getAllByRole('list').map((list) => list.closest('section')!);
     expect(sections.map((s) => within(s).getAllByRole('listitem').map((li) => li.querySelector('.font-mono')?.textContent))).toEqual([
       ['spec.pdf', 'mock.png', 'notes.ts'],
       ['out/report.pdf'],
@@ -48,32 +52,37 @@ describe('StatusBarFiles', () => {
   });
 
   it('opens an attached file and a made one as their chips do', async () => {
-    const popover = openPopover();
-    await fireEvent.click(within(popover).getByTitle(/^Open spec\.pdf/));
+    const panel = await openPanel();
+    await fireEvent.click(within(panel).getByTitle(/^Open spec\.pdf/));
     expect(mockGroveBench.openAttachedFile).toHaveBeenCalledWith(SID, 'c.pdf');
-    await fireEvent.click(within(popover).getByTitle(/^Open out\/report\.pdf/));
+    await fireEvent.click(within(panel).getByTitle(/^Open out\/report\.pdf/));
     expect(mockGroveBench.openWorktreeFile).toHaveBeenCalledWith(SID, 'out/report.pdf');
   });
 
   it('marks a file that is gone', async () => {
     mockGroveBench.openAttachedFile.mockResolvedValueOnce(false);
-    const popover = openPopover();
-    await fireEvent.click(within(popover).getByTitle(/^Open spec\.pdf/));
-    await waitFor(() => expect(within(popover).getByTitle('spec.pdf is no longer available')).toBeDisabled());
+    const panel = await openPanel();
+    await fireEvent.click(within(panel).getByTitle(/^Open spec\.pdf/));
+    await waitFor(() => expect(within(panel).getByTitle('spec.pdf is no longer available')).toBeDisabled());
   });
 
-  it('hands an image to be shown full size, and closes', async () => {
-    const onimage = vi.fn();
-    const onclose = vi.fn();
-    const popover = openPopover({ onimage, onclose });
-    await fireEvent.click(within(popover).getByTitle(/^Open mock\.png/));
-    expect(onimage).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: SID,
-      src: `grove-attachment://image/${SID}/a.png`,
-      label: 'mock.png',
-      image: expect.objectContaining({ file: 'a.png' }),
-    }));
-    expect(onclose).toHaveBeenCalledOnce();
+  it('opens an image full size, stepping through every image listed', async () => {
+    const panel = await openPanel();
+    await fireEvent.click(within(panel).getByTitle(/^Open mock\.png/));
+    const dialog = await screen.findByRole('dialog', { name: /mock\.png/ });
+    expect(within(dialog).getByText(/1 of 2/)).toBeInTheDocument();
+  });
+
+  it("offers an image's own menu, to save it to Downloads", async () => {
+    const panel = await openPanel();
+    await fireEvent.contextMenu(within(panel).getByTitle(/^Open mock\.png/));
+    await fireEvent.click(await screen.findByText('Download'));
+    expect(mockGroveBench.downloadImage).toHaveBeenCalledWith(SID, { kind: 'stored', file: 'a.png' }, 'mock.png');
+  });
+
+  it('says what will be listed when there is nothing yet', async () => {
+    const panel = await openPanel([]);
+    expect(within(panel).getByText('No files yet')).toBeInTheDocument();
   });
 
   it('opens an attached text file in the Focus panel as numbered lines', async () => {
@@ -82,8 +91,8 @@ describe('StatusBarFiles', () => {
       totalCount: 10,
       startIndex: 2,
     } as never);
-    const popover = openPopover();
-    await fireEvent.click(within(popover).getByTitle(/^Open notes\.ts/));
+    const panel = await openPanel();
+    await fireEvent.click(within(panel).getByTitle(/^Open notes\.ts/));
     await waitFor(() => expect(markdownPreviewStore.open).toBe(true));
     expect(markdownPreviewStore).toMatchObject({ title: 'notes.ts', content: 'x()', code: { path: 'notes.ts', lines: null } });
   });
@@ -94,18 +103,23 @@ describe('StatusBarFiles', () => {
       totalCount: 10,
       startIndex: 2,
     } as never);
-    render(StatusBarFiles, { sessionId: SID, files: [{ kind: 'text', name: 'plan.md', size: 6, eventIndex: 2 }], onimage: () => {} });
+    await openPanel([{ kind: 'text', name: 'plan.md', size: 6, eventIndex: 2 }]);
     await fireEvent.click(screen.getByTitle(/^Open plan\.md/));
     await waitFor(() => expect(markdownPreviewStore.open).toBe(true));
     expect(markdownPreviewStore).toMatchObject({ title: 'plan.md', content: '# Plan', code: null });
   });
 
-  it('shows the message a file came with, and closes', async () => {
-    const onclose = vi.fn();
-    const popover = openPopover({ onclose });
-    await fireEvent.click(within(popover).getByRole('button', { name: 'Show out/report.pdf in the thread' }));
-    expect(onclose).toHaveBeenCalledOnce();
-    expect(messageStore.getActiveTab(SID)).toBe('activity');
+  it('shows the message a file came with, closing the tab only when it covers the thread', async () => {
+    messageStore.setActiveTab(SID, 'files');
+    messageStore.setBeside(SID, true);
+    const panel = await openPanel();
+    const jump = within(panel).getByRole('button', { name: 'Show out/report.pdf in the thread' });
+    await fireEvent.click(jump);
     expect(messageStore.pendingJumpBySession[SID]).toEqual({ eventIndex: 9, uuid: null, bookmarkId: '' });
+    expect(messageStore.getActiveTab(SID)).toBe('files');
+
+    messageStore.setBeside(SID, false);
+    await fireEvent.click(jump);
+    expect(messageStore.getActiveTab(SID)).toBe('activity');
   });
 });
