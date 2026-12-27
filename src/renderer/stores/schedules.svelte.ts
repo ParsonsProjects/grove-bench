@@ -132,7 +132,7 @@ class SchedulesStore {
         : !sessionStore.repos.includes(schedule.repoPath) ? 'its project was removed'
         : this.turnedOff(schedule) ? 'its skill is turned off'
         : this.failedReason(schedule) ?? this.waiting[schedule.id] ?? 'starting soon';
-      for (const followUp of followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps, this.chainedThreadIds)) {
+      for (const followUp of followUpsToStart(schedule, followUpsStore.list, this.unavailable, this.chainedThreadIds)) {
         queued.push({ schedule, followUp, reason });
       }
     }
@@ -288,7 +288,7 @@ class SchedulesStore {
     const schedule = this.list.find((s) => s.id === id);
     if (!schedule || schedule.paused || !sessionStore.repos.includes(schedule.repoPath) || this.turnedOff(schedule)) return null;
     if (this.heldAfterFailure(schedule)) return null;
-    const followUp = followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps, this.chainedThreadIds)[0];
+    const followUp = followUpsToStart(schedule, followUpsStore.list, this.unavailable, this.chainedThreadIds)[0];
     return followUp ? { schedule, followUp } : null;
   }
 
@@ -315,6 +315,12 @@ class SchedulesStore {
     if (open >= schedule.maxOpen) return open === 1 ? '1 thread from it is still open' : `${open} threads from it are still open`;
     const gate = await automationGate.checkThread(schedule.agentId, this.threadIds, this.pendingAgents);
     return gate.open ? null : gateReason(gate);
+  }
+
+  /** Follow-ups no automation takes now: started or failed this run, or in
+   *  your hands (a draft open on one, or its thread starting). */
+  private get unavailable(): Set<string> {
+    return new Set([...this.takenFollowUps, ...draftStore.followUpsInHand()]);
   }
 
   /** Run `fn` once the checks before it are done, and no other with it. */
@@ -396,10 +402,10 @@ class SchedulesStore {
   /** Run a schedule now (Run now) or because it is due, and note what
    *  happened. Returns whether a thread started. */
   async run(schedule: SkillSchedule, { scheduled = false } = {}): Promise<boolean> {
-    // The checks, and noting the run as starting, one start at a time. Run
-    // now isn't held by the gate, so it doesn't wait its turn: a follow-up
-    // check looks again after its own gate check (runFollowUps).
-    const go = scheduled ? await this.decide(() => this.mayRun(schedule, true)) : await this.mayRun(schedule, false);
+    // The checks, and noting the run as starting, one start at a time, Run
+    // now too: else it could pick a follow-up while a check that already
+    // picked one is asking the gate, and both would start.
+    const go = await this.decide(() => this.mayRun(schedule, scheduled));
     if (!go) return false;
     const { followUp } = go;
     try {
@@ -466,7 +472,7 @@ class SchedulesStore {
     // issues it found on GitHub): its next one, gate or not.
     const kind = scheduleTrigger(schedule).kind;
     const followUp = kind !== 'timing'
-      ? followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps, this.chainedThreadIds)[0]
+      ? followUpsToStart(schedule, followUpsStore.list, this.unavailable, this.chainedThreadIds)[0]
       : undefined;
     if (kind !== 'timing' && !followUp) {
       sessionStore.setError(kind === 'githubLabel'

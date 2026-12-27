@@ -445,6 +445,7 @@ class AgentSessionManager {
     // user's own addition.
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
+      sessionId: id,
       cwd,
       repoPath,
       userAppend: userAppendPrompt,
@@ -2411,6 +2412,7 @@ class AgentSessionManager {
    *  memory, follow-ups, caveman mode and the user's own addition. */
   private rebuildAppendPrompt(session: ManagedSession): void {
     const parts = appendedSystemPromptParts({
+      sessionId: session.id,
       cwd: session.worktreePath,
       repoPath: session.repoPath,
       userAppend: session.userAppendPrompt,

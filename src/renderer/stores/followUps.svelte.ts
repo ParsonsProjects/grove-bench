@@ -286,6 +286,12 @@ class FollowUpsStore {
     for (let attempt = 1; ; attempt++) {
       try {
         await window.groveBench.followUpStarted(id, sessionId, byAutomation);
+        // Here now, ahead of main's change: an automation checking meanwhile
+        // must see it started.
+        const found = this.list.find((f) => f.id === id);
+        if (found && !found.startedSessionIds?.includes(sessionId)) {
+          this.list = applyFollowUpsChange(this.list, { upserted: [{ ...found, startedSessionIds: [...(found.startedSessionIds ?? []), sessionId] }], removed: [] });
+        }
         return;
       } catch (e) {
         if (attempt < LOAD_ATTEMPTS) {

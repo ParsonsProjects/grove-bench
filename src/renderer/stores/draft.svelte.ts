@@ -139,6 +139,8 @@ const defaultStart = (repo: string, groupId?: string): DraftStart =>
     : newBranchStart(groupId ? groupStore.sharedBranch(groupId, repo) : '');
 
 class DraftStore {
+  /** Follow-ups whose thread is starting, until it is noted against them. */
+  private launchingFollowUps = new Set<string>();
   draft = $state<Draft | null>(null);
   error = $state('');
   /** Models and controls the draft's agent offers (controls for the model
@@ -728,6 +730,8 @@ class DraftStore {
       : null;
     const direct = d.start.kind === 'folder';
     const id = crypto.randomUUID().slice(0, 8);
+    // Held from automations until its thread is noted against it (started).
+    if (d.followUpId) this.launchingFollowUps.add(d.followUpId);
     // Name the row from the message straight away; the automatic name
     // replaces it after the first reply.
     const placeholderName = text ? deriveSessionName(text) : null;
@@ -764,6 +768,7 @@ class DraftStore {
       // heard of it, so there is nothing to reopen.
       if (!this.stillOpen(id)) {
         dropRow(id);
+        if (d.followUpId) this.launchingFollowUps.delete(d.followUpId);
         return null;
       }
       const opts = { ...this.buildOpts(d, baseBranch), id };
@@ -788,7 +793,10 @@ class DraftStore {
       // A group ungrouped while this ran is gone, and add() does nothing.
       if (d.groupId) groupStore.add(d.groupId, id);
       else if (d.newGroupName) groupStore.create(d.newGroupName, [id]);
-      if (d.followUpId) void followUpsStore.started(d.followUpId, id, { byAutomation: !!d.byAutomation });
+      if (d.followUpId) {
+        const followUpId = d.followUpId;
+        void followUpsStore.started(followUpId, id, { byAutomation: !!d.byAutomation }).finally(() => this.launchingFollowUps.delete(followUpId));
+      }
       // Main holds a prompt sent during setup until the agent is ready. Not
       // for a thread closed or deleted meanwhile: main closes that one once
       // it's up.
@@ -806,10 +814,20 @@ class DraftStore {
       // so the draft stays gone and nothing is reported.
       const dropped = !this.stillOpen(id);
       dropRow(id);
+      if (d.followUpId) this.launchingFollowUps.delete(d.followUpId);
       if (dropped) return null;
       refused(message, onScreen);
       return null;
     }
+  }
+
+  /** The follow-ups you have in hand: the one the draft is open on, and
+   *  those whose thread is still starting. Automations leave them, so one
+   *  isn't started twice (schedulesStore). */
+  followUpsInHand(): Set<string> {
+    const held = new Set(this.launchingFollowUps);
+    if (this.draft?.followUpId) held.add(this.draft.followUpId);
+    return held;
   }
 
   /** Whether the thread's row is still in the Threads list: not closed

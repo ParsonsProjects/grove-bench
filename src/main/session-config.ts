@@ -132,6 +132,9 @@ export interface AppendedPromptOptions {
   cavemanMode: Parameters<typeof getCavemanPrompt>[0];
   /** The thread's linked projects (docs/linked-projects-plan.md). */
   linked?: readonly LinkedProjectNote[];
+  /** The thread the prompt is for: an issue's title in its follow-ups marks
+   *  what its agent leaves (followUpsForSystemPrompt). */
+  sessionId?: string;
 }
 
 /** One named part of Grove's addition to the system prompt. */
@@ -167,7 +170,7 @@ export function appendedSystemPromptParts(opts: AppendedPromptOptions): Appended
   ].join('\n');
   const linkedPrompt = others ? linkedProjectsPrompt(opts.linked!) : null;
   const memoryPrompt = memory.getMemoryForSystemPrompt(opts.repoPath);
-  const followUpsPrompt = followUps.followUpsForSystemPrompt(opts.repoPath);
+  const followUpsPrompt = followUps.followUpsForSystemPrompt(opts.repoPath, Date.now(), opts.sessionId);
   const cavemanPrompt = getCavemanPrompt(opts.cavemanMode);
   const parts: Array<{ name: string; text: string | null }> = [
     { name: 'path rules', text: builtInPrompt },

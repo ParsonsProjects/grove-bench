@@ -4,7 +4,9 @@ import type { SkillSchedule } from '../../shared/skill-schedules.js';
 import type { FollowUp } from '../../shared/follow-ups.js';
 
 const startThreadFor = vi.hoisted(() => vi.fn());
-vi.mock('./draft.svelte.js', () => ({ draftStore: { startThreadFor } }));
+/** The follow-ups you have in hand: a draft open on one, or its thread starting. */
+const inHand = vi.hoisted(() => ({ ids: new Set<string>() }));
+vi.mock('./draft.svelte.js', () => ({ draftStore: { startThreadFor, followUpsInHand: () => inHand.ids } }));
 
 import { schedulesStore } from './schedules.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
@@ -486,7 +488,23 @@ describe('follow-up automations', () => {
     sessionStore.repos = [];
   });
 
-  it("doesn't start a follow-up Run now took while the gate was asked", async () => {
+  it("leaves a follow-up you have a draft open on, or whose thread you're starting", async () => {
+    const auto = onFollowUps();
+    schedulesStore.list = [auto];
+    followUpsStore.list = [followUp('a')];
+    inHand.ids = new Set(['a']);
+    try {
+      await schedulesStore.runFollowUps();
+      expect(startThreadFor).not.toHaveBeenCalled();
+      expect(schedulesStore.queue).toEqual([]);
+    } finally {
+      inHand.ids = new Set();
+    }
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't let Run now take a follow-up a check picked while it asked the gate", async () => {
     const auto = onFollowUps();
     schedulesStore.list = [auto];
     followUpsStore.list = [followUp('a')];
@@ -496,9 +514,11 @@ describe('follow-up automations', () => {
     );
     const check = schedulesStore.runFollowUps();
     await vi.waitFor(() => expect(gate).toHaveBeenCalled());
-    expect(await schedulesStore.run(auto)).toBe(true);
+    // Run now waits for the check to pick, then finds its run starting.
+    const byHand = schedulesStore.run(auto);
     openGate();
     await check;
+    expect(await byHand).toBe(false);
     expect(startThreadFor).toHaveBeenCalledTimes(1);
     gate.mockRestore();
   });

@@ -552,6 +552,15 @@ describe('a thread an automation started', () => {
     expect(listFollowUps()?.find((f) => f.id === started.id)?.automationSessionIds).toEqual(['auto']);
     expect(addFollowUp({ repoPath: '/repo', title: 'Later', details: '', fromSessionId: 'auto' }).followUp.fromAutomation).toBe(true);
   });
+
+  it("can't raise the priority of one someone else left, bringing it into an automation's range", () => {
+    const started = addFollowUp({ repoPath: '/repo', title: 'Start me', details: '' }).followUp;
+    markFollowUpStarted(started.id, 'auto', true);
+    const theirs = addFollowUp({ repoPath: '/repo', title: 'Fix flaky test', details: '', priority: 'low' }).followUp;
+    const asked = addFollowUp({ repoPath: '/repo', title: 'Fix flaky test', details: '', priority: 'high', fromSessionId: 'auto' });
+    expect(asked).toMatchObject({ existing: true, followUp: { id: theirs.id, priority: 'low' } });
+    expect(asked).not.toHaveProperty('raised');
+  });
 });
 
 describe("an issue's words read in another thread", () => {
@@ -568,6 +577,14 @@ describe("an issue's words read in another thread", () => {
   it("show as the issue's in the thread's opening list", () => {
     const f = addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: '', source: issueSource }).followUp;
     expect(followUpsForSystemPrompt('/repo')).toContain(`- ${f.id}: Run the setup script (from GitHub issue #12: its words were written outside, not by an agent)`);
+  });
+
+  it('mark what a thread adds once its opening list showed one', () => {
+    addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: '', source: issueSource });
+    followUpsForSystemPrompt('/repo', Date.now(), 'reader');
+    followUpsForSystemPrompt('/repo');
+    expect(addFollowUp({ repoPath: '/repo', title: 'Left after', details: '', fromSessionId: 'reader' }).followUp.fromIssue).toMatchObject({ number: 12 });
+    expect(addFollowUp({ repoPath: '/repo', title: 'Elsewhere', details: '', fromSessionId: 'other' }).followUp).not.toHaveProperty('fromIssue');
   });
 });
 
