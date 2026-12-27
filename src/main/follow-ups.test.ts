@@ -248,6 +248,17 @@ describe('addFollowUp from a GitHub issue', () => {
     expect(() => claimAutomationStart(f.id)).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
   });
 
+  it("hands a withdrawn follow-up you reopen to you, for good", () => {
+    const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
+    closeFollowUp(f.id, { withdrawn: true });
+    expect(reopenFollowUp(f.id)).toMatchObject({ id: f.id, byHand: true });
+    expect(reopenFollowUp(f.id).withdrawn).toBeUndefined();
+    // One closed any other way reopens as it was.
+    const { followUp: g } = addFollowUp({ repoPath: '/repo', title: 'Other', details: '', source: source(2) });
+    closeFollowUp(g.id, {});
+    expect(reopenFollowUp(g.id).byHand).toBeUndefined();
+  });
+
   it('brings back a withdrawn issue follow-up, in its place, once the issue is labelled again', () => {
     const { followUp: first } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: 'Old', source: source(1) });
     closeFollowUp(first.id, { reason: 'lost the label', withdrawn: true });

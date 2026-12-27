@@ -143,6 +143,10 @@ const defaultStart = (repo: string, groupId?: string): DraftStart =>
     ? { kind: 'folder' }
     : newBranchStart(groupId ? groupStore.sharedBranch(groupId, repo) : '');
 
+/** startThreadFor's error when the thread was closed or deleted while it
+ *  started: your choice, not a failure. */
+export const THREAD_CLOSED_WHILE_STARTING = 'it was closed while it started';
+
 class DraftStore {
   /** Follow-ups whose thread is starting, until it is noted against them. */
   private launchingFollowUps = new Set<string>();
@@ -710,7 +714,7 @@ class DraftStore {
     // screen where the asking thread was.
     const shown = sessionStore.activeSessionId;
     // Kept when the thread is closed while it starts, which launch() doesn't report.
-    let error = 'it was closed while it started';
+    let error = THREAD_CLOSED_WHILE_STARTING;
     const id = await this.launch(d, (message, onScreen) => {
       if (onScreen && shown && sessionStore.sessions.some((s) => s.id === shown)) {
         sessionStore.activeSessionId = shown;

@@ -170,6 +170,12 @@ describe('follow-up triggers', () => {
     expect(followUpsToStart(onLabel, [followUp({ id: 'before', createdAt: 200, source })], new Set()).map((f) => f.id)).toEqual(['before']);
   });
 
+  it("leave you a withdrawn issue's follow-up you reopened", () => {
+    const source = { kind: 'github' as const, key: 'acme/app#1', url: 'u', number: 1, author: 'a', labelledBy: 'm', automationId: 'gh' };
+    const onLabel = schedule({ id: 'gh', trigger: { kind: 'githubLabel', label: 'go' } });
+    expect(followUpsToStart(onLabel, [followUp({ source, byHand: true })], new Set())).toEqual([]);
+  });
+
   it('send the skill, the note, then the follow-up', () => {
     const text = followUpRunPrompt({ skill: 'fix-it', note: 'Keep it small.' }, followUp());
     expect(text.startsWith(`${skillRunPrompt({ skill: 'fix-it', note: 'Keep it small.' })}\n\nAdd the missing test\n\nIn parser.ts.`)).toBe(true);

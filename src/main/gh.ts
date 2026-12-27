@@ -1091,9 +1091,12 @@ export async function issueLabelledEvent(repoPath: string, repo: string, issue: 
         continue;
       }
       const labelName = at(node, 'label', 'name');
+      if (typeof labelName !== 'string' || labelName.toLowerCase() !== wanted) continue;
+      // The newest, whoever gave it: an account since deleted (no login) is
+      // named as GitHub's ghost, whom canTriage never vouches for, rather
+      // than an older label being credited to someone else.
       const login = at(node, 'actor', 'login');
-      if (typeof labelName !== 'string' || labelName.toLowerCase() !== wanted || typeof login !== 'string') continue;
-      const actor = at(node, 'actor', '__typename') === 'User' ? login : `${login}[bot]`;
+      const actor = typeof login !== 'string' ? 'ghost[bot]' : at(node, 'actor', '__typename') === 'User' ? login : `${login}[bot]`;
       return renamedAt === undefined ? { actor, at: when } : { actor, at: when, renamedAt };
     }
     const start = at(items, 'pageInfo', 'startCursor');

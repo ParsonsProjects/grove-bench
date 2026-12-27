@@ -127,7 +127,7 @@ function closeWithdrawn(schedule: SkillSchedule & { trigger: { kind: 'githubLabe
   const released: string[] = [];
   const still = new Set(issues.map((i) => `${i.repo}#${i.number}`));
   const waiting = (listFollowUps() ?? []).filter((f) => f.source?.automationId === schedule.id
-    && f.createdAt >= schedule.scheduledFrom && isFollowUpOpen(f) && !f.startedSessionIds?.length && !automationStartClaimed(f.id) && !still.has(f.source.key));
+    && f.createdAt >= schedule.scheduledFrom && isFollowUpOpen(f) && !f.startedSessionIds?.length && !automationStartClaimed(f.id) && !f.byHand && !still.has(f.source.key));
   for (const f of waiting) {
     try {
       closeFollowUp(f.id, { reason: `Issue #${f.source!.number} lost the label "${schedule.trigger.label}" or was closed on GitHub, so no thread starts it.`, withdrawn: true });
@@ -145,7 +145,12 @@ function closeWithdrawn(schedule: SkillSchedule & { trigger: { kind: 'githubLabe
 async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }, isCurrent: (schedule: SkillSchedule) => boolean): Promise<LabelPollUpdate> {
   const { label } = schedule.trigger;
   const update: LabelPollUpdate = { id: schedule.id, imported: [] };
-  const done = new Set(schedule.importedIssues ?? []);
+  // Added before, unless withdrawn since (its label came off): then it
+  // comes back once labelled again, even if forgetting it wasn't saved.
+  const withdrawn = new Set((listFollowUps() ?? [])
+    .filter((f) => f.withdrawn && !isFollowUpOpen(f) && f.source?.automationId === schedule.id)
+    .map((f) => f.source!.key));
+  const done = new Set((schedule.importedIssues ?? []).filter((key) => !withdrawn.has(key)));
   const triagers = new Map<string, boolean>();
   const notTriagers: string[] = [];
   const changed: string[] = [];

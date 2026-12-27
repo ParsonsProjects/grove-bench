@@ -1007,7 +1007,29 @@ class AcpQuery {
    *  moved straight back off one that skips asking. */
   private afterAgentChange(): void {
     if (!this.askFirst) return;
+    // Mid-turn, the agent may already be running tools in it: the turn is
+    // stopped first, so nothing more runs before it asks again.
+    const skipping = this.skippingAsk();
+    if (skipping && this.promptInFlight) {
+      this.emit({
+        type: 'status',
+        level: 'warning',
+        message: `${this.def.displayName} switched itself to ${skipping}, which runs tools without asking. This thread must ask first, so Grove Bench stopped the turn and set it back.`,
+      });
+      void this.interrupt().catch((e: unknown) => logger.warn(`[${this.def.id}] couldn't stop the turn:`, e));
+    }
     void this.enforceAsking().catch((e: unknown) => this.fail(e));
+  }
+
+  /** The label of the agent's own option now set that skips asking, if any. */
+  private skippingAsk(): string | undefined {
+    const values = this.controlValues();
+    for (const d of this.adapter.getControls()) {
+      if (d.id === CONTROL_IDS.permissionMode) continue;
+      const option = d.options.find((o) => o.value === values[d.id]);
+      if (option?.tone === 'danger') return option.label;
+    }
+    return undefined;
   }
 
   private fail(e: unknown): void {

@@ -346,4 +346,11 @@ describe('applyLabelPoll', () => {
     // Unchanged, it applies.
     expect(applyLabelPoll([polled], [{ id: 'a1', imported: ['r#2'] }], 50, [polled])[0].importedIssues).toEqual(['r#2']);
   });
+
+  it('still forgets what the poll withdrew when the automation changed while it ran, as those follow-ups are closed', () => {
+    const polled = base({ importedIssues: ['r#1', 'r#2'] });
+    const relabelled = { ...polled, trigger: { kind: 'githubLabel' as const, label: 'y' }, scheduledFrom: 40 };
+    const [next] = applyLabelPoll([relabelled], [{ id: 'a1', imported: ['r#3'], released: ['r#1'], outcome: { skipped: 'why' } }], 50, [polled]);
+    expect(next).toEqual({ ...relabelled, importedIssues: ['r#2'] });
+  });
 });

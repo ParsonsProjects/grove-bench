@@ -159,11 +159,17 @@ export function applyLabelPoll(schedules: SkillSchedule[], updates: readonly Lab
   return schedules.map((s) => {
     const update = byId.get(s.id);
     if (!update) return s;
-    if (polled && !samePoll(polled.find((p) => p.id === s.id), s)) return s;
+    const released = new Set(update.released);
+    const forget = (list: readonly string[] | undefined) => (list ?? []).filter((key) => !released.has(key));
+    // Changed since: only what the poll withdrew is still true (those
+    // follow-ups are closed whatever came of the rest).
+    if (polled && !samePoll(polled.find((p) => p.id === s.id), s)) {
+      return released.size > 0 && s.importedIssues ? { ...s, importedIssues: forget(s.importedIssues) } : s;
+    }
     let next: SkillSchedule = s;
-    if (update.imported.length > 0 || update.released?.length) {
-      const released = new Set(update.released);
-      const kept = (s.importedIssues ?? []).filter((key) => !released.has(key));
+    if (update.imported.length > 0 || released.size > 0) {
+      const added = new Set(update.imported);
+      const kept = forget(s.importedIssues).filter((key) => !added.has(key));
       next = { ...next, importedIssues: [...kept, ...update.imported].slice(-MAX_IMPORTED_ISSUES) };
     }
     if (update.outcome === null) {

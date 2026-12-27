@@ -238,7 +238,7 @@ export function followUpsToStart(
     ? (f: FollowUp) => f.createdAt >= schedule.scheduledFrom
       && !f.source && !f.fromAutomation && !(f.fromSessionId && chained.has(f.fromSessionId))
       && followUpPriorityRank(followUpPriority(f)) <= followUpPriorityRank(trigger.priority)
-    : (f: FollowUp) => f.source?.automationId === schedule.id;
+    : (f: FollowUp) => f.source?.automationId === schedule.id && !f.byHand;
   return byFollowUpPriority(followUps.filter((f) => f.repoPath === schedule.repoPath
     && isFollowUpOpen(f)
     && !f.startedSessionIds?.length

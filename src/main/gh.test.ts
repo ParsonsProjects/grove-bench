@@ -1083,6 +1083,14 @@ describe('the GitHub label trigger\'s reads', () => {
     expect(mockRun.mock.calls[1][1]).toEqual(expect.arrayContaining(['--hostname', 'github.example.com', 'before=c2']));
   });
 
+  it("never credits the label to an older giver when the newest one's account was deleted", async () => {
+    mockRun.mockResolvedValueOnce(timeline([
+      labeled('go', 'maintainer', '2026-12-01T00:00:00Z'),
+      { __typename: 'LabeledEvent', createdAt: '2026-12-09T00:00:00Z', label: { name: 'go' }, actor: null },
+    ]));
+    expect(await issueLabelledEvent('/repo', 'acme/app', 7, 'go')).toEqual({ actor: 'ghost[bot]', at: Date.parse('2026-12-09T00:00:00Z') });
+  });
+
   it("names a label a bot gave as GitHub's REST API does, so it's never taken for a person", async () => {
     mockRun.mockResolvedValueOnce(timeline([labeled('go', 'dependabot', '2026-12-09T00:00:00Z', 'Bot')]));
     expect((await issueLabelledEvent('/repo', 'acme/app', 7, 'go'))?.actor).toBe('dependabot[bot]');

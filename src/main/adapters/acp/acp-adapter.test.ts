@@ -215,7 +215,9 @@ describe('AcpAdapter', () => {
     handle.sendMessage({ text: 'which-mode' });
     expect((await until(handle, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: 'mode default' });
     handle.sendMessage({ text: 'self-mode' });
-    await until(handle, 'result');
+    const switched = await until(handle, 'result');
+    // Stopped, as it may already be running tools without asking.
+    expect(switched.find((e) => e.type === 'status')).toMatchObject({ level: 'warning', message: expect.stringContaining('switched itself to YOLO') });
     handle.sendMessage({ text: 'which-mode' });
     expect((await until(handle, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: 'mode default' });
     // Picked by you: kept.

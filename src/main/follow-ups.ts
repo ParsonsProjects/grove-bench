@@ -67,6 +67,7 @@ function validEntries(value: unknown): FollowUp[] {
       if (kept.source !== undefined && !isFollowUpSource(kept.source)) kept = without(kept, 'source');
       if (kept.fromAutomation !== undefined && kept.fromAutomation !== true) kept = without(kept, 'fromAutomation');
       if (kept.withdrawn !== undefined && kept.withdrawn !== true) kept = without(kept, 'withdrawn');
+      if (kept.byHand !== undefined && kept.byHand !== true) kept = without(kept, 'byHand');
       if (kept.automationSessionIds !== undefined && !(Array.isArray(kept.automationSessionIds) && kept.automationSessionIds.every(isString))) {
         kept = without(kept, 'automationSessionIds');
       }
@@ -391,7 +392,9 @@ export function closeFollowUp(
  *  wasn't finished). */
 export function reopenFollowUp(id: string): FollowUp {
   const list = forUpdate();
-  const open = opened(find(list, id));
+  const found = find(list, id);
+  // Withdrawn (its issue lost the label): yours from now on.
+  const open = found.withdrawn ? { ...opened(found), byHand: true as const } : opened(found);
   save(replace(list, open), [open]);
   return open;
 }

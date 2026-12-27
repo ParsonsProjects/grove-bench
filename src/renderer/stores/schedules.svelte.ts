@@ -7,7 +7,7 @@ import {
 import { FOLLOW_UP_ENDED_BEFORE_START, type FollowUp } from '../../shared/follow-ups.js';
 import { followUpsStore } from './followUps.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
-import { draftStore, type ThreadStart } from './draft.svelte.js';
+import { draftStore, THREAD_CLOSED_WHILE_STARTING, type ThreadStart } from './draft.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { automationGate, gateReason } from './automationGate.svelte.js';
@@ -355,6 +355,9 @@ class SchedulesStore {
         this.takenFollowUps.delete(f.id);
         return false;
       }
+      // You closed its thread as it started: not a failure, and it stays
+      // taken, so it isn't started again until Grove restarts.
+      if ('error' in result && result.error === THREAD_CLOSED_WHILE_STARTING) return false;
       if ('error' in result) {
         const what = f.source ? `issue #${f.source.number}` : `the follow-up "${f.title}"`;
         sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for ${what}: ${sentence(result.error)}`);
@@ -421,6 +424,8 @@ class SchedulesStore {
         ? await this.startRun({ ...schedule, followUpId: followUp.id }, !scheduled, followUpRunPrompt(schedule, followUp))
         : await this.startRun(schedule, !scheduled);
       this.launching.delete(schedule.id);
+      // You closed its thread as it started: nothing failed.
+      if ('error' in result && result.error === THREAD_CLOSED_WHILE_STARTING) return false;
       if ('error' in result) {
         sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
         // The follow-up waits again, for when the cause is fixed.

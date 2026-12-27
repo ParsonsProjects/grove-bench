@@ -104,6 +104,9 @@ export interface FollowUp {
   /** Closed because its GitHub issue lost the label, or was closed, before
    *  a thread started it: given the label again, it is brought back. */
   withdrawn?: true;
+  /** Reopened by you after it was withdrawn: its issue no longer has the
+   *  label, so only you start it, and the automation's polls leave it. */
+  byHand?: true;
   /** Set when a thread an automation started left it: no follow-up
    *  automation starts it, so one automation can't feed itself or another
    *  in a loop. Saved, so a restart or a long run doesn't forget it. */

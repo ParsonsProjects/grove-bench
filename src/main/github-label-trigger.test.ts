@@ -272,6 +272,8 @@ describe('pollGithubLabels', () => {
       { id: 'w9', repoPath: '/repo', title: 'Withdrawn', details: '', createdAt: SET_AT, source: src(9) },
       { id: 's7', repoPath: '/repo', title: 'Started', details: '', createdAt: SET_AT, source: src(7), startedSessionIds: ['t1'] },
       { id: 'o6', repoPath: '/repo', title: 'Another automation', details: '', createdAt: SET_AT, source: src(6, 'a2') },
+      // Reopened by you after it was withdrawn: yours.
+      { id: 'h4', repoPath: '/repo', title: 'Yours', details: '', createdAt: SET_AT, source: src(4), byHand: true },
       // Brought in under an earlier label: it still starts.
       { id: 'e5', repoPath: '/repo', title: 'Earlier label', details: '', createdAt: SET_AT - 1, source: src(5) },
     ]);
@@ -279,6 +281,16 @@ describe('pollGithubLabels', () => {
     await pollGithubLabels([automation({ importedIssues: ['acme/app#8'] })], NOW);
     expect(closeFollowUp).toHaveBeenCalledTimes(1);
     expect(closeFollowUp).toHaveBeenCalledWith('w9', { reason: expect.stringMatching(/^Issue #9 lost the label/), withdrawn: true });
+  });
+
+  it('adds a withdrawn issue again once it gets the label back, even when forgetting it was never saved', async () => {
+    const source = { kind: 'github' as const, key: 'acme/app#12', url: 'u', number: 12, author: 'o', labelledBy: 'm', automationId: 'a1' };
+    vi.mocked(listFollowUps).mockReturnValue([{ id: 'w12', repoPath: '/repo', title: 'T', details: '', createdAt: SET_AT, source, closedAt: SET_AT + 5, withdrawn: true }]);
+    vi.mocked(labelledIssues).mockResolvedValue({ issues: [issue(12)], complete: true });
+    vi.mocked(issueLabelledEvent).mockResolvedValue(labelled('maintainer', SET_AT + 10));
+    const [update] = await pollGithubLabels([automation({ importedIssues: ['acme/app#12'] })], NOW);
+    expect(update.imported).toEqual(['acme/app#12']);
+    expect(addFollowUp).toHaveBeenCalledTimes(1);
   });
 
   it('lets an issue whose follow-up was withdrawn be added again once it gets the label back', async () => {

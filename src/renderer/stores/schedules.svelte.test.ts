@@ -6,7 +6,7 @@ import { FOLLOW_UP_ENDED_BEFORE_START, type FollowUp } from '../../shared/follow
 const startThreadFor = vi.hoisted(() => vi.fn());
 /** The follow-ups you have in hand: a draft open on one, or its thread starting. */
 const inHand = vi.hoisted(() => ({ ids: new Set<string>() }));
-vi.mock('./draft.svelte.js', () => ({ draftStore: { startThreadFor, followUpsInHand: () => inHand.ids } }));
+vi.mock('./draft.svelte.js', () => ({ draftStore: { startThreadFor, followUpsInHand: () => inHand.ids }, THREAD_CLOSED_WHILE_STARTING: 'closed while it started' }));
 
 import { schedulesStore } from './schedules.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
@@ -289,6 +289,21 @@ describe('follow-up automations', () => {
     expect(startThreadFor.mock.calls[0][0].text).toContain('Fix b');
     expect(startThreadFor.mock.calls[1][0]).toMatchObject({ followUpId: 'a' });
     expect(schedulesStore.waiting).toEqual({ auto: '2 threads from it are still open' });
+  });
+
+  it("isn't held, and doesn't start it again, when you close its thread as it starts", async () => {
+    const setError = vi.spyOn(sessionStore, 'setError');
+    schedulesStore.list = [onFollowUps({ maxOpen: 10 })];
+    followUpsStore.list = [followUp('a'), followUp('b')];
+    startThreadFor.mockResolvedValueOnce({ error: 'closed while it started' }).mockResolvedValue({ id: 't1' });
+    await schedulesStore.runFollowUps();
+    expect(setError).not.toHaveBeenCalled();
+    // Not held: the next check starts the next one, and the closed one
+    // isn't tried again.
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor.mock.calls.map(([setup]) => setup.followUpId)).toEqual(['a', 'b']);
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor.mock.calls.filter(([setup]) => setup.followUpId === 'a')).toHaveLength(1);
   });
 
   it("isn't held as failed when main says its follow-up ended before the thread started", async () => {
