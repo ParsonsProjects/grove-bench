@@ -10,7 +10,6 @@
    */
   import StatusBarPopover from './StatusBarPopover.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
-  import { Badge } from '$lib/components/ui/badge/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import { formatResetTime } from '../lib/reset-time.js';
   import { threadLabel } from '../lib/thread-label.js';
@@ -107,12 +106,14 @@
 </script>
 
 {#if shown}
-  <StatusBarPopover bind:open panelClass="w-72" class="min-w-0" label="Automatic work">
+  <!-- A line of its own over the sidebar's foot: beside the foot's icons a
+       label had no room, and was cut to a dot at the narrowest width. -->
+  <StatusBarPopover bind:open panelClass="w-72" class="min-w-0 px-3 pt-1.5" label="Automatic work">
     {#snippet trigger()}
       <Button
         variant="quiet"
         size="xs"
-        class="max-w-full min-w-0 gap-1.5 {open ? 'bg-sidebar-accent text-foreground' : ''}"
+        class="w-full min-w-0 justify-start gap-1.5 {open ? 'bg-sidebar-accent text-foreground' : ''}"
         onclick={toggleOpen}
         title="{label}. Click for the limits and Pause"
         aria-label={label}
@@ -122,9 +123,7 @@
         data-testid="automations"
       >
         <span class="size-1.5 shrink-0 {gate.paused ? 'bg-muted-foreground/40' : running.length > 0 ? 'bg-status-working' : 'bg-green-500'}" aria-hidden="true"></span>
-        <span class="truncate min-w-0">{gate.paused ? 'Paused' : `Auto ${running.length}${gate.maxThreads > 0 ? `/${gate.maxThreads}` : ''}`}</span>
-        <!-- How many wait to start: the label says it in words. -->
-        {#if queue.length > 0}<Badge tone="muted" count aria-hidden="true">{queue.length > 99 ? '99+' : queue.length}</Badge>{/if}
+        <span class="truncate min-w-0">{gate.paused ? 'Auto paused' : `Auto ${running.length}${gate.maxThreads > 0 ? `/${gate.maxThreads}` : ''}`}{queue.length > 0 ? ` · ${queue.length} waiting` : ''}</span>
       </Button>
     {/snippet}
 

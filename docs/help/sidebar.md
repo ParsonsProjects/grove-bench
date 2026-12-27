@@ -6,7 +6,7 @@ The sidebar on the left is your inbox: every open thread, with what needs you fi
 - **Follow-ups**, **Memory** and **Skills**: what belongs to a project rather than to a thread (see [Follow-ups](follow-ups.md), [Project Memory](memory.md) and [Skills](status-bar.md#skills)). Skills opens on the open thread's skills, or on **Scheduled** when no thread is open. With a project picked, Memory opens on it, its follow-ups come first, and the number counts only its own
 - **The view in use**, then **Search threads** (`Ctrl+R`), the board (when it's on) and **New** (`Ctrl+N`)
 - **The threads**, and under them the pull requests [waiting for my review](#waiting-for-my-review)
-- At the foot, **how many threads are closed**: click it to list them, then [Automatic work](#automatic-work) while there is any, clean-up, settings and the button that folds the sidebar
+- At the foot, [Automatic work](#automatic-work) on a line of its own while there is any, then **how many threads are closed** (click it to list them), clean-up, settings and the button that folds the sidebar
 
 The list goes through a **view**: a saved way of filtering, grouping and ordering threads. You start with five views. **Open** is the live working set, under a heading for each status: **Needs you** first, then **Error**, **Working**, **Unread** and **Idle**. **Projects** lists each project (a folder, usually a git repository) with all of its threads, closed ones too. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you, with something new, or stopped with an error (see [Working through Needs me](#working-through-needs-me)), and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
 
@@ -157,14 +157,13 @@ Grove Bench also starts on the landing screen. The threads you had open are list
 ## At the foot
 
 - **N closed**: list the closed threads, by day. Open one to carry on with it, which goes back to your view; so does clicking the count again, or **Back**
-- **Auto 1/2** (while Grove has work to start by itself): see [Automatic work](#automatic-work)
 - **Clean up old threads** (broom icon) — Review and remove closed threads inactive past a chosen cutoff. Removal deletes the worktree (branches are kept unless you opt in). Threads with uncommitted changes are flagged and left unselected, so nothing with unsaved work is removed unless you explicitly tick it. **Select all** says how many it leaves out for that reason. Threads marked To do show **to do** and are left out the same way, by **Select all** and **Select merged** too. If you tick one yourself, the confirmation says so. When the GitHub CLI is available, each row also shows the state of the pull request on its branch (open, draft, merged, closed or none), and **Select merged** ticks only the threads whose PR has been merged. Running threads are never listed.
 - **Settings** (gear icon, or `Ctrl+,`): open application settings
 - **Fold** (panel icon): fold the sidebar down to its rail
 
 ## Automatic work
 
-When Grove has work to start by itself (a scheduled skill that isn't paused, or PR auto mode on a thread), the foot of the sidebar shows **Auto 1/2**: how many threads from automations are running, and the most at once. A thread counts while it works or waits on you. Its dot is blue while one runs and green while none does. After **Pause** it reads **Paused**, with a grey dot. A number beside it counts what waits to start. In a narrow sidebar only the dot and that number stay.
+When Grove has work to start by itself (a scheduled skill that isn't paused, or PR auto mode on a thread), a line over the sidebar's foot shows **Auto 1/2**: how many threads from automations are running, and the most at once. A thread counts while it works or waits on you. Its dot is blue while one runs and green while none does. After **Pause** it reads **Auto paused**, with a grey dot. It adds how many wait to start, for example **Auto 1/2 · 3 waiting**.
 
 Click it for:
 

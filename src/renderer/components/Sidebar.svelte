@@ -1920,8 +1920,11 @@
 
   <GroupNameDialog />
 
-  <!-- Bottom controls -->
-  <div class="px-3 py-2 border-t border-sidebar-border {collapsed ? 'hidden' : 'flex'} items-center gap-0.5">
+  <!-- Bottom controls: automatic work, app-wide, on a line of its own while
+       there is any to hold, then the row of buttons. -->
+  <div class="border-t border-sidebar-border {collapsed ? 'hidden' : ''}">
+  <SidebarAutomations />
+  <div class="px-3 py-2 flex items-center gap-0.5">
     <Button
       variant="quiet"
       size="xs"
@@ -1932,11 +1935,10 @@
       title={showClosed ? 'Back to the view' : 'List the closed threads'}
       data-closed-toggle
     >{closedCount} closed</Button>
-    <!-- Automatic work, app-wide: shown while there is any to hold. -->
-    <SidebarAutomations />
     {@render cleanupButton()}
     {@render settingsButton()}
     <PanelToggle panel="sidebar" label="sidebar" />
+  </div>
   </div>
 
   <!-- Resize handle: drag to adjust sidebar width (persisted) -->
