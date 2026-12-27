@@ -2,7 +2,7 @@
   import { PIXEL_TREE } from '../lib/pixel-tree.js';
   import UpdateNotification from './UpdateNotification.svelte';
   import AgentMonitorTrigger from './AgentMonitorTrigger.svelte';
-  import SidebarAutomations from './SidebarAutomations.svelte';
+  import TitleBarAutomations from './TitleBarAutomations.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
   import { helpStore } from '../stores/help.svelte.js';
   import { goHomeOrNeedsMe, onNeedsMe } from '../lib/needs-me.js';
@@ -184,7 +184,7 @@
     <UpdateNotification />
   </div>
   <div class="flex items-center h-full relative z-10">
-    <SidebarAutomations />
+    <TitleBarAutomations />
     <AgentMonitorTrigger />
     <button
       onclick={() => helpStore.show()}
