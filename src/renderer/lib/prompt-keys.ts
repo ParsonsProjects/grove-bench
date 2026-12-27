@@ -5,8 +5,8 @@ import { settingsStore } from '../stores/settings.svelte.js';
 
 /**
  * Single keys that answer the open thread's prompt (docs/inbox-plan.md,
- * Needs me): A allows, S allows always, D denies, 1 to 9 pick a question's
- * option. They must never fire while you type, so a key counts only when the
+ * Needs me): A allows, Shift+A allows always, D denies, 1 to 9 pick a
+ * question's option. They must never fire while you type, so a key counts only when the
  * cursor is outside text boxes, editors, the terminal and dialogs.
  */
 
@@ -22,6 +22,30 @@ export function isTypingTarget(target: EventTarget | null): boolean {
     return !['button', 'checkbox', 'radio', 'submit', 'reset', 'range', 'color'].includes(type);
   }
   return !!target.closest('.xterm, [role="textbox"], [role="dialog"], [role="menu"], [role="listbox"]');
+}
+
+/** How long a prompt must have been on screen before a key answers it. */
+export const PROMPT_KEY_GUARD_MS = 500;
+
+/** Holds a prompt's keys back until it has been in front of you for
+ *  PROMPT_KEY_GUARD_MS with no key pressed at it, so a second press of a key
+ *  meant for the last prompt never answers one you haven't read. */
+export class PromptKeyGuard {
+  private since = Infinity;
+
+  /** Call when the prompt starts or stops taking keys. */
+  setLive(live: boolean): void {
+    this.since = live ? performance.now() : Infinity;
+  }
+
+  /** Whether a key that would answer the prompt may, now. One that comes
+   *  too soon starts the wait again. */
+  accept(): boolean {
+    const now = performance.now();
+    if (now - this.since >= PROMPT_KEY_GUARD_MS) return true;
+    if (this.since !== Infinity) this.since = now;
+    return false;
+  }
 }
 
 /** The key, in lower case, when it is a bare key press a prompt may take:

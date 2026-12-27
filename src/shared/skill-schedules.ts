@@ -146,6 +146,12 @@ export function nextRunAt(timing: ScheduleTiming, anchor: number, after: number)
   }
 }
 
+/** Whether a trigger's runs may start in Auto mode. Not a GitHub label's:
+ *  an issue's words can come from anyone, and Auto mode asks you nothing. */
+export function allowsAutoMode(schedule: Pick<SkillScheduleFields, 'trigger'>): boolean {
+  return scheduleTrigger(schedule).kind !== 'githubLabel';
+}
+
 /** What starts the schedule's runs. */
 export function scheduleTrigger(schedule: Pick<SkillScheduleFields, 'trigger'>): AutomationTrigger {
   return schedule.trigger ?? { kind: 'timing' };
@@ -211,14 +217,15 @@ export function describeTrigger(schedule: Pick<SkillScheduleFields, 'trigger' | 
  * priority, then oldest): open ones in its project added since the trigger
  * was set, with no thread started from them yet and not in `taken` (started
  * this run, or failed to). A follow-up trigger takes those of its priority
- * or higher that no automation found outside Grove; a GitHub label trigger
- * takes the issues it found itself. Empty for a timing.
+ * or higher that no automation found outside Grove, and that no agent left
+ * while working on such an issue; a GitHub label trigger takes the issues it
+ * found itself. Empty for a timing.
  */
 export function followUpsToStart(schedule: SkillSchedule, followUps: readonly FollowUp[], taken: ReadonlySet<string>): FollowUp[] {
   const trigger = scheduleTrigger(schedule);
   if (trigger.kind === 'timing') return [];
   const ours = trigger.kind === 'followUp'
-    ? (f: FollowUp) => !f.source && followUpPriorityRank(followUpPriority(f)) <= followUpPriorityRank(trigger.priority)
+    ? (f: FollowUp) => !f.source && !f.fromIssue && followUpPriorityRank(followUpPriority(f)) <= followUpPriorityRank(trigger.priority)
     : (f: FollowUp) => f.source?.automationId === schedule.id;
   return byFollowUpPriority(followUps.filter((f) => f.repoPath === schedule.repoPath
     && isFollowUpOpen(f)

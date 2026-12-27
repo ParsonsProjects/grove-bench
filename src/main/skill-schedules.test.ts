@@ -37,6 +37,7 @@ import {
   startSkillScheduler, stopSkillScheduler, takeDue, applyLabelPoll,
 } from './skill-schedules.js';
 import { IPC } from '../shared/types.js';
+import { skillSchedulesSchema } from './skill-schedule-schema.js';
 
 const HOUR = 3_600_000;
 
@@ -123,6 +124,15 @@ describe('saveSchedule', () => {
     expect(relabelled).toMatchObject({ scheduledFrom: 5000, importedIssues: ['acme/app#1'] });
     expect(() => saveSchedule(input({ trigger: { kind: 'githubLabel', label: 'a,b' } }))).toThrow('Enter one label, without commas');
     expect(() => saveSchedule(input({ trigger: { kind: 'githubLabel', label: ' ' } }))).toThrow('Enter the label to watch for');
+  });
+
+  it("turns Auto into Ask for a GitHub label trigger only, so one saved with it can still be paused", () => {
+    const trigger = { kind: 'githubLabel', label: 'go' } as const;
+    const first = saveSchedule(input({ trigger, permissionMode: 'auto' }), 1000);
+    expect(first.permissionMode).toBe('default');
+    expect(saveSchedule({ ...input({ trigger, permissionMode: 'auto', paused: true }), id: first.id }, 2000)).toMatchObject({ paused: true, permissionMode: 'default' });
+    expect(saveSchedule(input({ permissionMode: 'auto' }), 1000).permissionMode).toBe('auto');
+    expect(skillSchedulesSchema.parse([{ ...first, permissionMode: 'auto' }])[0].permissionMode).toBe('default');
   });
 
   it("won't save over schedules it couldn't read", () => {

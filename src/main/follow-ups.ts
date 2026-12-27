@@ -19,10 +19,12 @@ import {
   followUpPriority,
   followUpPriorityRank,
   isFollowUpOpen,
+  isFollowUpIssue,
   isFollowUpPriority,
   isFollowUpSource,
   projectName,
   type FollowUp,
+  type FollowUpIssue,
   type FollowUpPriority,
   type FollowUpSource,
   type FollowUpsChange,
@@ -62,6 +64,7 @@ function validEntries(value: unknown): FollowUp[] {
       if (kept.doneBranch !== undefined && !isString(kept.doneBranch)) kept = without(kept, 'doneBranch');
       if (kept.closedBranch !== undefined && !isString(kept.closedBranch)) kept = without(kept, 'closedBranch');
       if (kept.source !== undefined && !isFollowUpSource(kept.source)) kept = without(kept, 'source');
+      if (kept.fromIssue !== undefined && !isFollowUpIssue(kept.fromIssue)) kept = without(kept, 'fromIssue');
       return kept;
     });
 }
@@ -182,6 +185,16 @@ export interface FollowUpInput {
   source?: FollowUpSource;
 }
 
+/** The GitHub issue `sessionId` works on: the one the follow-up it was
+ *  started from was found as, or was left while working on. */
+function issueBehind(list: readonly FollowUp[], sessionId: string): FollowUpIssue | undefined {
+  for (const f of list) {
+    const issue = f.source ?? f.fromIssue;
+    if (issue && f.startedSessionIds?.includes(sessionId)) return { url: issue.url, number: issue.number, author: issue.author };
+  }
+  return undefined;
+}
+
 /** Add a follow-up to its project. One with the same title that is still
  *  open is returned instead (`existing`), so an agent that asks twice
  *  doesn't list the work twice. An agent asking with a higher priority
@@ -231,6 +244,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
         ? 'Mark finished ones done, or close or delete some, first.'
         : 'Ask the user to clear some in the Follow-ups drawer, or mark finished ones done or close ones that aren\'t needed.'));
   }
+  const fromIssue = input.fromSessionId ? issueBehind(list, input.fromSessionId) : undefined;
   const followUp: FollowUp = {
     id: newId(list),
     repoPath: input.repoPath,
@@ -243,6 +257,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
     ...(input.fromBranch?.trim() ? { fromBranch: input.fromBranch.trim() } : {}),
     ...(input.fromRepoPath && input.fromRepoPath !== input.repoPath ? { fromRepoPath: input.fromRepoPath } : {}),
     ...(source ? { source: { ...source } } : {}),
+    ...(fromIssue ? { fromIssue } : {}),
   };
   save([...list, followUp], [followUp]);
   return { followUp, existing: false };

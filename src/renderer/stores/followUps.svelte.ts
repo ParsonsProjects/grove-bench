@@ -17,7 +17,7 @@ import {
 import { nextOpening } from './dock.svelte.js';
 
 /** How often, and how many times, to ask again while follow-ups.json can't
- *  be read (a passing lock, usually an antivirus scan). */
+ *  be read or saved (a passing lock, usually an antivirus scan). */
 const LOAD_RETRY_MS = 1000;
 const LOAD_ATTEMPTS = 5;
 
@@ -280,11 +280,21 @@ class FollowUpsStore {
 
   /** Note the thread started from it. Only shown in the drawer, so a
    *  failure is logged, not thrown. */
-  async started(id: string, sessionId: string): Promise<void> {
-    try {
-      await window.groveBench.followUpStarted(id, sessionId);
-    } catch (e) {
-      console.warn("[follow-ups] couldn't note the thread started from a follow-up:", e);
+  async started(id: string, sessionId: string, retryMs = LOAD_RETRY_MS): Promise<void> {
+    // Asked again while the file is locked: the note keeps an automation from
+    // starting it twice, and says when its thread works on a GitHub issue.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await window.groveBench.followUpStarted(id, sessionId);
+        return;
+      } catch (e) {
+        if (attempt < LOAD_ATTEMPTS) {
+          await new Promise((r) => setTimeout(r, retryMs));
+          continue;
+        }
+        console.warn("[follow-ups] couldn't note the thread started from a follow-up:", e);
+        return;
+      }
     }
   }
 

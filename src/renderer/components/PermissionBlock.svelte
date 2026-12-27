@@ -3,7 +3,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Confirm } from '$lib/components/ui/confirm/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
-  import { promptKey, promptKeysLive } from '../lib/prompt-keys.js';
+  import { PromptKeyGuard, promptKey, promptKeysLive } from '../lib/prompt-keys.js';
   import { openNextAfterAnswer, orderBeforeAnswer } from '../lib/needs-me.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import ClippedPreview from './ClippedPreview.svelte';
@@ -216,23 +216,24 @@
     isResolved ? (effectiveDecision === 'allow' ? 'allowed' : 'denied') : 'permission'
   );
 
-  /** A, S and D answer while this is the open thread's first prompt (A and
-   *  D on a plan). Its buttons show the keys meanwhile. */
+  /** A, Shift+A and D answer while this is the open thread's first prompt (A
+   *  and D on a plan), once it has been there a moment (PromptKeyGuard). Its buttons show the keys meanwhile. */
   let keysLive = $derived(!isResolved && !submitting && !confirmFresh && promptKeysLive(sessionId, requestId));
+
+  const keyGuard = new PromptKeyGuard();
+  $effect(() => keyGuard.setLive(keysLive));
 
   function handleWindowKeydown(e: KeyboardEvent) {
     if (!keysLive) return;
     const key = promptKey(e);
-    if (key === 'a') {
-      e.preventDefault();
-      void approve();
-    } else if (key === 's' && !isExitPlanMode && offersAlways) {
-      e.preventDefault();
-      void approveAlways();
-    } else if (key === 'd') {
-      e.preventDefault();
-      void deny();
-    }
+    const answer = key === 'd' ? () => deny()
+      : key !== 'a' ? null
+      // Shift, not a key next to A: "always" is hard to take back.
+      : !e.shiftKey ? approve
+      : isExitPlanMode || !offersAlways ? null : approveAlways;
+    if (!answer) return;
+    e.preventDefault();
+    if (keyGuard.accept()) void answer();
   }
 
   let labelColor = $derived(
@@ -440,8 +441,8 @@
           Allow{#if keysLive}<Kbd keys="A" aria-hidden="true" />{/if}
         </Button>
         {#if offersAlways}
-          <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title} aria-keyshortcuts={keysLive ? 'S' : undefined}>
-            {alwaysAllow.label}{#if keysLive}<Kbd keys="S" aria-hidden="true" />{/if}
+          <Button variant="outline-success" size="sm" onclick={approveAlways} disabled={submitting} title={alwaysAllow.title} aria-keyshortcuts={keysLive ? 'Shift+A' : undefined}>
+            {alwaysAllow.label}{#if keysLive}<Kbd keys="Shift+A" aria-hidden="true" />{/if}
           </Button>
         {/if}
         <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting} aria-keyshortcuts={keysLive ? 'D' : undefined}>

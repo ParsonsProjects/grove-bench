@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { PERMISSION_MODES } from '../shared/types.js';
 import { FOLLOW_UP_PRIORITIES } from '../shared/follow-ups.js';
-import { MAX_IMPORTED_ISSUES, MAX_LABEL_LENGTH, MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
+import { allowsAutoMode, MAX_IMPORTED_ISSUES, MAX_LABEL_LENGTH, MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
 
 /**
  * Checks for skill schedules, both as saved in app-state.json and as the
@@ -46,8 +46,15 @@ const fields = {
   paused: z.boolean(),
 };
 
+/** Auto mode becomes Ask where the trigger doesn't allow it (allowsAutoMode).
+ *  The form doesn't offer it: this is for one saved before that. */
+function withoutAutoForIssues<T extends Pick<SkillScheduleInput, 'trigger' | 'permissionMode'>>(schedule: T): T {
+  return schedule.permissionMode === 'auto' && !allowsAutoMode(schedule) ? { ...schedule, permissionMode: 'default' } : schedule;
+}
+
 /** What the schedule form sends: the fields, plus the id when editing. */
-export const scheduleInputSchema = z.object({ ...fields, id: z.string().min(1).optional() }) satisfies z.ZodType<SkillScheduleInput, unknown>;
+export const scheduleInputSchema = z.object({ ...fields, id: z.string().min(1).optional() })
+  .transform(withoutAutoForIssues) satisfies z.ZodType<SkillScheduleInput, unknown>;
 
 const outcomeSchema = z.object({
   at: z.number(),
@@ -64,7 +71,7 @@ const scheduleSchema = z.object({
   lastOutcome: outcomeSchema.optional(),
   importedIssues: z.array(z.string()).max(MAX_IMPORTED_ISSUES).optional().catch(undefined),
   sessionIds: z.array(z.string()).max(MAX_SCHEDULE_SESSIONS),
-});
+}).transform(withoutAutoForIssues);
 
 /** Keeps the well-formed schedules and drops the rest, so one bad entry
  *  doesn't lose them all. */
