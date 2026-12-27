@@ -2,6 +2,7 @@ import { NEEDS_ME_VIEW_ID } from '../../shared/sidebar-views.js';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { boardStore } from '../stores/board.svelte.js';
+import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
 import { sidebarViewsStore, threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
 import { layoutView, type ViewGroup } from './thread-views.js';
 import { goHome } from './go-home.js';
@@ -25,12 +26,15 @@ function flatten(groups: readonly ViewGroup[], out: string[]): void {
   }
 }
 
-/** The threads Needs me lists, top to bottom, each once. Empty when the
+/** The threads Needs me lists, top to bottom, each once: only the picked
+ *  project's, as the sidebar lists them, so the next thread never leaves it
+ *  (opening one from another project would go back to All). Empty when the
  *  view was deleted. */
 export function needsMeOrder(): string[] {
   const view = sidebarViewsStore.current(NEEDS_ME_VIEW_ID);
   if (!view) return [];
-  const layout = layoutView(view, store.sessions.map(threadFacts), viewContext(Date.now()));
+  const listed = store.sessions.filter((s) => pickedProjectStore.includes(s));
+  const layout = layoutView(view, listed.map(threadFacts), viewContext(Date.now()));
   const ids: string[] = [];
   if (layout.kind === 'flat') ids.push(...layout.threads.map((t) => t.id));
   else flatten(layout.groups, ids);

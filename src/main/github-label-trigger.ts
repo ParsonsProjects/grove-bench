@@ -65,7 +65,7 @@ function issueList(items: readonly string[]): string {
 }
 
 /** Ask GitHub for one automation's newly labelled issues and add them. */
-async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }): Promise<LabelPollUpdate> {
+async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }, isCurrent: (schedule: SkillSchedule) => boolean): Promise<LabelPollUpdate> {
   const { label } = schedule.trigger;
   const update: LabelPollUpdate = { id: schedule.id, imported: [] };
   const done = new Set(schedule.importedIssues ?? []);
@@ -102,6 +102,12 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
         passedOver.set(seen, issue.updatedAt);
         changed.push(`#${issue.number}`);
         continue;
+      }
+      // The gh calls take a while: if the automation's label changed or it
+      // was deleted meanwhile, what this poll found isn't asked for now.
+      if (!isCurrent(schedule)) {
+        logger.info(`[schedules] ${schedule.id} changed during its GitHub poll: what it found is dropped`);
+        return update;
       }
       try {
         addFollowUp({
@@ -145,13 +151,19 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
  * and tried again next minute. The updates to save; automations with
  * nothing to save are left out.
  */
-export async function pollGithubLabels(schedules: readonly SkillSchedule[], now: number): Promise<LabelPollUpdate[]> {
+export async function pollGithubLabels(
+  schedules: readonly SkillSchedule[],
+  now: number,
+  /** Whether a polled automation still stands as it was polled (the same
+   *  trigger, counted from the same time), asked before each issue is added. */
+  isCurrent: (schedule: SkillSchedule) => boolean = () => true,
+): Promise<LabelPollUpdate[]> {
   const updates: LabelPollUpdate[] = [];
   for (const schedule of dueForPoll(schedules, now)) {
     if (ghOffline() || ghRateLimited()) break;
     lastPolled.set(schedule.id, now);
     if (!waitsForLabel(schedule)) continue;
-    const update = await pollOne(schedule);
+    const update = await pollOne(schedule, isCurrent);
     if (update.imported.length > 0 || update.outcome !== undefined) updates.push(update);
   }
   return updates;

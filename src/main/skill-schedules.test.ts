@@ -93,6 +93,15 @@ describe('saveSchedule', () => {
     expect(saved.list).toEqual([]);
   });
 
+  it("saves a trigger whatever the hidden timing holds, as nothing reads it", () => {
+    const hidden = { ...input({ trigger: { kind: 'followUp', priority: 'high' } }), timing: { kind: 'every', hours: null } };
+    expect(saveSchedule(hidden as never, 1000)).toMatchObject({ trigger: { kind: 'followUp', priority: 'high' }, timing: { kind: 'every', hours: 4 } });
+    const kept = saveSchedule(input({ trigger: { kind: 'githubLabel', label: 'go' }, timing: { kind: 'daily', time: '09:30', weekdaysOnly: true } }), 1000);
+    expect(kept.timing).toEqual({ kind: 'daily', time: '09:30', weekdaysOnly: true });
+    // On the clock the timing is what runs it, so it is still checked.
+    expect(() => saveSchedule({ ...input({ trigger: { kind: 'timing' } }), timing: { kind: 'every', hours: null } })).toThrow('Enter how many hours apart');
+  });
+
   it('keeps a follow-up trigger, counting it from when it was set, and never runs it by the clock', () => {
     const first = saveSchedule(input(), 1000);
     const onFollowUps = saveSchedule({ ...input({ trigger: { kind: 'followUp', priority: 'high' } }), id: first.id }, 5000);
@@ -316,5 +325,13 @@ describe('applyLabelPoll', () => {
     expect(cleared.lastOutcome).toBeUndefined();
     const other = base({ id: 'b' });
     expect(applyLabelPoll([other], [{ id: 'a1', imported: ['r#3'] }], 70)).toEqual([other]);
+  });
+
+  it("leaves an automation whose label changed while the poll ran as it is", () => {
+    const polled = base();
+    const relabelled = base({ trigger: { kind: 'githubLabel', label: 'y' }, scheduledFrom: 40 });
+    expect(applyLabelPoll([relabelled], [{ id: 'a1', imported: ['r#2'], outcome: { skipped: 'why' } }], 50, [polled])).toEqual([relabelled]);
+    // Unchanged, it applies.
+    expect(applyLabelPoll([polled], [{ id: 'a1', imported: ['r#2'] }], 50, [polled])[0].importedIssues).toEqual(['r#2']);
   });
 });

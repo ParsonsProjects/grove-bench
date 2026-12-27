@@ -139,13 +139,22 @@ function expireUnanswered(now: number): boolean {
   return any;
 }
 
+/** Whether `current` is the automation `polled` was, with the same trigger
+ *  counted from the same time: a label poll's findings apply only then. */
+function samePoll(polled: SkillSchedule | undefined, current: SkillSchedule | undefined): boolean {
+  return !!polled && !!current && polled.scheduledFrom === current.scheduledFrom
+    && JSON.stringify(scheduleTrigger(polled)) === JSON.stringify(scheduleTrigger(current));
+}
+
 /** Save what a GitHub label poll found: the issues it added, and what to
- *  note (or take away). Exported for tests. */
-export function applyLabelPoll(schedules: SkillSchedule[], updates: readonly LabelPollUpdate[], now: number): SkillSchedule[] {
+ *  note (or take away). With `polled`, the schedules as the poll read them,
+ *  an automation changed since is left as it is. Exported for tests. */
+export function applyLabelPoll(schedules: SkillSchedule[], updates: readonly LabelPollUpdate[], now: number, polled?: readonly SkillSchedule[]): SkillSchedule[] {
   const byId = new Map(updates.map((u) => [u.id, u]));
   return schedules.map((s) => {
     const update = byId.get(s.id);
     if (!update) return s;
+    if (polled && !samePoll(polled.find((p) => p.id === s.id), s)) return s;
     let next: SkillSchedule = s;
     if (update.imported.length > 0) {
       next = { ...next, importedIssues: [...(s.importedIssues ?? []), ...update.imported].slice(-MAX_IMPORTED_ISSUES) };
@@ -169,9 +178,12 @@ async function pollLabels(win: BrowserWindow, schedules: SkillSchedule[], now: n
   if (polling) return;
   polling = true;
   try {
-    const updates = await inBackground(() => pollGithubLabels(schedules, now));
+    // Read afresh before each issue is added; a locked file counts as
+    // changed, and the next poll looks again.
+    const isCurrent = (polled: SkillSchedule) => samePoll(polled, loadSkillSchedules()?.find((s) => s.id === polled.id));
+    const updates = await inBackground(() => pollGithubLabels(schedules, now, isCurrent));
     if (updates.length === 0) return;
-    updateSkillSchedules((current) => applyLabelPoll(current, updates, Date.now()));
+    updateSkillSchedules((current) => applyLabelPoll(current, updates, Date.now(), schedules));
     // Null while the file is locked: the window hears at the next change.
     const saved = loadSkillSchedules();
     if (saved && !win.isDestroyed()) win.webContents.send(IPC.SKILL_SCHEDULES_CHANGED, saved);

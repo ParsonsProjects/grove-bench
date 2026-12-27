@@ -34,11 +34,15 @@ class SchedulesStore {
   private started = false;
   /** Scheduled runs, one after another (init). */
   private dueChain: Promise<void> = Promise.resolve();
-  /** Follow-ups a run was started for this session of the app, or failed to
-   *  start for: not tried again until Grove restarts, so a failing start
-   *  doesn't repeat every minute. */
+  /** Follow-ups a run was started for this session of the app. */
   // Reactive, so the queue (below) drops one as soon as it is taken.
   private takenFollowUps = new SvelteSet<string>();
+  /** Automations whose last start failed, with why and how they stood then
+   *  (failedStamp). Held until edited, Run now starts one, or Grove
+   *  restarts: the cause (an agent removed, a broken project) usually
+   *  lasts, so trying the next follow-up would fail too, and a failing
+   *  start doesn't repeat every minute. Its follow-ups stay waiting. */
+  private failed = new SvelteMap<string, { stamp: string; error: string }>();
   /** Threads each schedule started since the window opened. Its own
    *  sessionIds have them too once main has saved the run, which can fail or
    *  wait (a locked file): the limits must count them meanwhile. */
@@ -121,8 +125,8 @@ class SchedulesStore {
       const reason = schedule.paused ? 'its automation is paused'
         : !sessionStore.repos.includes(schedule.repoPath) ? 'its project was removed'
         : this.turnedOff(schedule) ? 'its skill is turned off'
-        : this.waiting[schedule.id] ?? 'starting soon';
-      for (const followUp of followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps)) {
+        : this.failedReason(schedule) ?? this.waiting[schedule.id] ?? 'starting soon';
+      for (const followUp of followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps, this.chainedThreadIds)) {
         queued.push({ schedule, followUp, reason });
       }
     }
@@ -162,6 +166,14 @@ class SchedulesStore {
    *  counts against its cap (automationGate). */
   get threadIds(): Set<string> {
     return new Set(this.list.flatMap((s) => this.idsOf(s)));
+  }
+
+  /** The threads automations started from a follow-up or an issue: the
+   *  follow-ups they leave wait for a person, so automations can't keep
+   *  starting each other (followUpsToStart). A timed run's follow-ups can
+   *  still start one: the clock, not a chain, starts those runs. */
+  get chainedThreadIds(): Set<string> {
+    return new Set(this.list.filter((s) => scheduleTrigger(s).kind !== 'timing').flatMap((s) => this.idsOf(s)));
   }
 
   /** Whether the schedule's skill is one Grove turned off for its agent
@@ -249,7 +261,7 @@ class SchedulesStore {
           break;
         }
         this.takenFollowUps.add(now.followUp.id);
-        await this.startFollowUp(now.schedule, now.followUp);
+        if (!await this.startFollowUp(now.schedule, now.followUp)) break;
       }
     }
     this.waiting = waiting;
@@ -261,8 +273,26 @@ class SchedulesStore {
   private nextFor(id: string): { schedule: SkillSchedule; followUp: FollowUp } | null {
     const schedule = this.list.find((s) => s.id === id);
     if (!schedule || schedule.paused || !sessionStore.repos.includes(schedule.repoPath) || this.turnedOff(schedule)) return null;
-    const followUp = followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps)[0];
+    if (this.heldAfterFailure(schedule)) return null;
+    const followUp = followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps, this.chainedThreadIds)[0];
     return followUp ? { schedule, followUp } : null;
+  }
+
+  /** What a start depends on: a change to any of these may fix a failure. */
+  private failedStamp(schedule: SkillSchedule): string {
+    const { agentId, repoPath, skill, start, permissionMode, note, trigger } = schedule;
+    return JSON.stringify({ agentId, repoPath, skill, start, permissionMode, note, trigger });
+  }
+
+  /** Why the automation's last start failed, while it is held for it. */
+  private heldAfterFailure(schedule: SkillSchedule): string | null {
+    const failed = this.failed.get(schedule.id);
+    return failed && failed.stamp === this.failedStamp(schedule) ? failed.error : null;
+  }
+
+  private failedReason(schedule: SkillSchedule): string | null {
+    const error = this.heldAfterFailure(schedule);
+    return error === null ? null : `its last start failed: ${sentence(error)} Edit it or use Run now to try again`;
   }
 
   /** Why the schedule can't start another thread now, or null. */
@@ -273,17 +303,23 @@ class SchedulesStore {
     return gate.open ? null : gateReason(gate);
   }
 
-  private async startFollowUp(schedule: SkillSchedule, f: FollowUp): Promise<void> {
+  /** Start a thread for the follow-up. False when it failed: the
+   *  automation is then held (failed) and the follow-up waits again. */
+  private async startFollowUp(schedule: SkillSchedule, f: FollowUp): Promise<boolean> {
     this.starting = { ...this.starting, [schedule.id]: 'schedule' };
     try {
       const result = await this.startRun({ ...schedule, followUpId: f.id }, false, followUpRunPrompt(schedule, f));
       if ('error' in result) {
         const what = f.source ? `issue #${f.source.number}` : `the follow-up "${f.title}"`;
         sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for ${what}: ${sentence(result.error)}`);
+        this.failed.set(schedule.id, { stamp: this.failedStamp(schedule), error: result.error });
+        this.takenFollowUps.delete(f.id);
         await this.record(schedule.id, { error: result.error });
-        return;
+        return false;
       }
+      this.failed.delete(schedule.id);
       await this.recordStarted(schedule.id, result.id);
+      return true;
     } finally {
       const { [schedule.id]: _, ...rest } = this.starting;
       this.starting = rest;
@@ -297,6 +333,7 @@ class SchedulesStore {
     if (this.followUpCheck) clearTimeout(this.followUpCheck);
     this.followUpCheck = null;
     this.takenFollowUps.clear();
+    this.failed.clear();
     this.startedHere.clear();
     this.waiting = {};
   }
@@ -361,7 +398,7 @@ class SchedulesStore {
     // issues it found on GitHub): its next one, gate or not.
     const kind = scheduleTrigger(schedule).kind;
     const followUp = kind !== 'timing'
-      ? followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps)[0]
+      ? followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps, this.chainedThreadIds)[0]
       : undefined;
     if (kind !== 'timing' && !followUp) {
       sessionStore.setError(kind === 'githubLabel'
@@ -377,9 +414,13 @@ class SchedulesStore {
         : await this.startRun(schedule, !scheduled);
       if ('error' in result) {
         sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
+        // The follow-up waits again, for when the cause is fixed.
+        if (followUp) this.takenFollowUps.delete(followUp.id);
         await this.record(schedule.id, { error: result.error });
         return false;
       }
+      // It started, so whatever failed before is fixed.
+      this.failed.delete(schedule.id);
       await this.recordStarted(schedule.id, result.id);
       return true;
     } finally {

@@ -82,6 +82,16 @@ describe('pollGithubLabels', () => {
     }]);
   });
 
+  it('adds nothing once the automation changed during the poll', async () => {
+    vi.mocked(labelledIssues).mockResolvedValue([issue(12), issue(13)]);
+    vi.mocked(issueLabelledEvent).mockResolvedValue(labelled('maintainer', SET_AT + 1000));
+    let checks = 0;
+    // Still as polled for the first issue; relabelled before the second.
+    const updates = await pollGithubLabels([automation()], NOW, () => ++checks === 1);
+    expect(addFollowUp).toHaveBeenCalledTimes(1);
+    expect(updates).toEqual([{ id: 'a1', imported: ['acme/app#12'] }]);
+  });
+
   it('never adds an issue it added before', async () => {
     vi.mocked(labelledIssues).mockResolvedValue([issue(12)]);
     expect(await pollGithubLabels([automation({ importedIssues: ['acme/app#12'] })], NOW)).toEqual([]);

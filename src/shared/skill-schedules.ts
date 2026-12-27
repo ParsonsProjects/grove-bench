@@ -217,15 +217,23 @@ export function describeTrigger(schedule: Pick<SkillScheduleFields, 'trigger' | 
  * priority, then oldest): open ones in its project added since the trigger
  * was set, with no thread started from them yet and not in `taken` (started
  * this run, or failed to). A follow-up trigger takes those of its priority
- * or higher that no automation found outside Grove, and that no agent left
- * while working on such an issue; a GitHub label trigger takes the issues it
- * found itself. Empty for a timing.
+ * or higher that no automation found outside Grove, that no agent left
+ * while working on such an issue, and that no thread from `chained` left
+ * (those threads that automations started from follow-ups or issues, so one
+ * run's follow-up never starts the next by itself: a person starts it);
+ * a GitHub label trigger takes the issues it found itself. Empty for a timing.
  */
-export function followUpsToStart(schedule: SkillSchedule, followUps: readonly FollowUp[], taken: ReadonlySet<string>): FollowUp[] {
+export function followUpsToStart(
+  schedule: SkillSchedule,
+  followUps: readonly FollowUp[],
+  taken: ReadonlySet<string>,
+  chained: ReadonlySet<string> = new Set(),
+): FollowUp[] {
   const trigger = scheduleTrigger(schedule);
   if (trigger.kind === 'timing') return [];
   const ours = trigger.kind === 'followUp'
-    ? (f: FollowUp) => !f.source && !f.fromIssue && followUpPriorityRank(followUpPriority(f)) <= followUpPriorityRank(trigger.priority)
+    ? (f: FollowUp) => !f.source && !f.fromIssue && !(f.fromSessionId && chained.has(f.fromSessionId))
+      && followUpPriorityRank(followUpPriority(f)) <= followUpPriorityRank(trigger.priority)
     : (f: FollowUp) => f.source?.automationId === schedule.id;
   return byFollowUpPriority(followUps.filter((f) => f.repoPath === schedule.repoPath
     && isFollowUpOpen(f)

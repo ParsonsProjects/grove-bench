@@ -5,6 +5,7 @@ import { sidebarViewsStore } from '../stores/sidebarViews.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore, type ChatMessage } from '../stores/messages.svelte.js';
 import { boardStore } from '../stores/board.svelte.js';
+import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
 import { goHomeOrNeedsMe, needsMeOrder, nextAfter, openFromNeedsMe, openNextAfterAnswer, openNextInNeedsMe, orderBeforeAnswer } from './needs-me.js';
 
 const permission = (requestId: string, resolved = false) => ({
@@ -34,10 +35,19 @@ afterEach(() => {
   messageStore.viewModeBySession = {};
   messageStore.activeTabBySession = {};
   boardStore.open = false;
+  pickedProjectStore.pick(null);
 });
 
 describe('the Needs me order', () => {
   it('lists the threads waiting on you and the failed ones, each once, and not the working one', () => {
+    expect(needsMeOrder()).toEqual(['a', 'b', 'c']);
+  });
+
+  it("keeps to the picked project, so the next thread doesn't leave it", () => {
+    store.repos = ['/a', '/b'];
+    store.sessions = [...store.sessions, { ...thread('e', 'error', 5), repoPath: '/b' }] as never;
+    expect(needsMeOrder()).toContain('e');
+    pickedProjectStore.pick('/a');
     expect(needsMeOrder()).toEqual(['a', 'b', 'c']);
   });
 

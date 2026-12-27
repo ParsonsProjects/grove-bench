@@ -52,9 +52,21 @@ function withoutAutoForIssues<T extends Pick<SkillScheduleInput, 'trigger' | 'pe
   return schedule.permissionMode === 'auto' && !allowsAutoMode(schedule) ? { ...schedule, permissionMode: 'default' } : schedule;
 }
 
+/** A trigger other than timing never reads the timing, and the form hides
+ *  it, so an unused timing it can't check doesn't block the save: it is
+ *  kept when well formed, else reset to this. */
+const UNUSED_TIMING = { kind: 'every', hours: 4 } as const;
+
+function withUsableTiming(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return raw;
+  const input = raw as { trigger?: { kind?: unknown }; timing?: unknown };
+  if (!input.trigger || input.trigger.kind === 'timing') return raw;
+  return timingSchema.safeParse(input.timing).success ? raw : { ...input, timing: UNUSED_TIMING };
+}
+
 /** What the schedule form sends: the fields, plus the id when editing. */
-export const scheduleInputSchema = z.object({ ...fields, id: z.string().min(1).optional() })
-  .transform(withoutAutoForIssues) satisfies z.ZodType<SkillScheduleInput, unknown>;
+export const scheduleInputSchema = z.preprocess(withUsableTiming, z.object({ ...fields, id: z.string().min(1).optional() })
+  .transform(withoutAutoForIssues)) satisfies z.ZodType<SkillScheduleInput, unknown>;
 
 const outcomeSchema = z.object({
   at: z.number(),

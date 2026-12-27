@@ -187,10 +187,18 @@ export interface FollowUpInput {
 
 /** The GitHub issue `sessionId` works on: the one the follow-up it was
  *  started from was found as, or was left while working on. */
+/** The follow-up each thread was started from, by thread, kept as soon as
+ *  the window says so (markFollowUpStarted), before it is saved: a locked
+ *  file makes the save wait, and the thread's first prompt (sent after) must
+ *  not find its follow-up's issue unknown meanwhile. In memory: once saved,
+ *  startedSessionIds says the same. */
+const startedFrom = new Map<string, string>();
+
 function issueBehind(list: readonly FollowUp[], sessionId: string): FollowUpIssue | undefined {
+  const pending = startedFrom.get(sessionId);
   for (const f of list) {
     const issue = f.source ?? f.fromIssue;
-    if (issue && f.startedSessionIds?.includes(sessionId)) return { url: issue.url, number: issue.number, author: issue.author };
+    if (issue && (f.id === pending || f.startedSessionIds?.includes(sessionId))) return { url: issue.url, number: issue.number, author: issue.author };
   }
   return undefined;
 }
@@ -221,9 +229,13 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
   const sameTitle = (f: FollowUp) => f.title.toLowerCase() === title.toLowerCase();
   const open = inProject.filter(isFollowUpOpen);
   const same = source ? undefined : open.find(sameTitle);
+  const fromIssue = input.fromSessionId ? issueBehind(list, input.fromSessionId) : undefined;
   if (same) {
     const wanted = isFollowUpPriority(input.priority) ? input.priority : undefined;
-    if (input.byUser || !wanted || followUpPriorityRank(wanted) >= followUpPriorityRank(followUpPriority(same))) {
+    // Not from a thread working on an issue: its words come from outside,
+    // and a higher priority could bring the follow-up into an automation's
+    // range without anyone choosing it.
+    if (input.byUser || fromIssue || !wanted || followUpPriorityRank(wanted) >= followUpPriorityRank(followUpPriority(same))) {
       return { followUp: same, existing: true };
     }
     const raised = { ...same, priority: wanted };
@@ -244,7 +256,6 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
         ? 'Mark finished ones done, or close or delete some, first.'
         : 'Ask the user to clear some in the Follow-ups drawer, or mark finished ones done or close ones that aren\'t needed.'));
   }
-  const fromIssue = input.fromSessionId ? issueBehind(list, input.fromSessionId) : undefined;
   const followUp: FollowUp = {
     id: newId(list),
     repoPath: input.repoPath,
@@ -372,6 +383,8 @@ export function setFollowUpPriority(id: string, priority: FollowUpPriority): Fol
 
 /** Note the thread you started from it, so the drawer can show it. */
 export function markFollowUpStarted(id: string, sessionId: string): void {
+  // First, so a save that waits on a locked file doesn't lose it.
+  startedFrom.set(sessionId, id.trim().toLowerCase());
   const list = forUpdate();
   const found = find(list, id);
   if (found.startedSessionIds?.includes(sessionId)) return;
@@ -544,4 +557,5 @@ export function followUpsForSystemPrompt(repoPath: string, now = Date.now()): st
 export function resetFollowUpsForTest(): void {
   cached = null;
   listeners.clear();
+  startedFrom.clear();
 }

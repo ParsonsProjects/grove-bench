@@ -271,14 +271,34 @@ describe('follow-up automations', () => {
     expect(schedulesStore.waiting).toEqual({ auto: '2 threads from it are still open' });
   });
 
-  it("doesn't start one twice, or one a failed start was for", async () => {
+  it("doesn't try again after a failed start until it is edited, and leaves the rest waiting", async () => {
+    const setError = vi.spyOn(sessionStore, 'setError');
+    sessionStore.repos = ['/repo'];
+    schedulesStore.list = [onFollowUps({ maxOpen: 10 })];
+    followUpsStore.list = [followUp('a'), followUp('b'), followUp('c')];
+    startThreadFor.mockResolvedValue({ error: 'its agent was removed' });
+    await schedulesStore.runFollowUps();
+    await schedulesStore.runFollowUps();
+    // One try, one toast: not one for each follow-up waiting.
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+    expect(setError).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('auto', { error: 'its agent was removed' });
+    expect(schedulesStore.queue.map((q) => q.followUp.id)).toEqual(['a', 'b', 'c']);
+    expect(schedulesStore.queue[0].reason).toBe('its last start failed: its agent was removed. Edit it or use Run now to try again');
+    // Fixed by an edit: all three start.
+    startThreadFor.mockImplementation(async () => ({ id: `t${startThreadFor.mock.calls.length}` }));
+    schedulesStore.list = [onFollowUps({ maxOpen: 10, agentId: 'gemini-cli', note: 'changed' })];
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor.mock.calls.slice(1).map(([setup]) => (setup as { followUpId: string }).followUpId)).toEqual(['a', 'b', 'c']);
+    sessionStore.repos = [];
+  });
+
+  it("doesn't start a follow-up twice", async () => {
     schedulesStore.list = [onFollowUps()];
     followUpsStore.list = [followUp('a')];
-    startThreadFor.mockResolvedValueOnce({ error: 'its project was removed' });
     await schedulesStore.runFollowUps();
     await schedulesStore.runFollowUps();
     expect(startThreadFor).toHaveBeenCalledTimes(1);
-    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('auto', { error: 'its project was removed' });
   });
 
   describe('while it works through what waits', () => {
@@ -349,6 +369,14 @@ describe('follow-up automations', () => {
     await schedulesStore.runFollowUps();
     expect(startThreadFor).not.toHaveBeenCalled();
     expect(schedulesStore.queue).toEqual([]);
+  });
+
+  it("leaves you a follow-up a thread from a follow-up or issue automation left, so they can't feed each other", async () => {
+    schedulesStore.list = [onFollowUps({ sessionIds: ['run1'] }), schedule({ id: 'timed', sessionIds: ['daily1'] })];
+    followUpsStore.list = [followUp('chain', { fromSessionId: 'run1' }), followUp('fromClock', { fromSessionId: 'daily1' })];
+    await schedulesStore.runFollowUps();
+    // A timed run's follow-up can still start one.
+    expect(startThreadFor.mock.calls.map(([setup]) => (setup as { followUpId: string }).followUpId)).toEqual(['fromClock']);
   });
 
   it("never starts an issue's thread in Auto mode, picked or the agent's default", async () => {
@@ -434,9 +462,8 @@ describe('follow-up automations', () => {
     await schedulesStore.runFollowUps();
     expect(schedulesStore.queue[0].reason).toBe('automations are paused');
     settingsStore.current = { ...settingsStore.current, automationsPaused: false };
-    startThreadFor.mockResolvedValueOnce({ error: 'no room on disk' });
     await schedulesStore.runFollowUps();
-    // b failed to start and a started: neither waits for this automation.
+    // Both started: neither waits for this automation.
     expect(schedulesStore.queue.filter((q) => q.schedule.id === 'auto')).toEqual([]);
     sessionStore.repos = [];
   });

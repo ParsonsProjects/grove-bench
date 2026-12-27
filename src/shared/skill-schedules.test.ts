@@ -155,6 +155,11 @@ describe('follow-up triggers', () => {
     expect(scheduleNextRun(onLabel)).toBeNull();
   });
 
+  it("leave a follow-up that a chained automation's thread left for a person", () => {
+    const list = [followUp({ id: 'mine', fromSessionId: 'person' }), followUp({ id: 'chain', fromSessionId: 'auto-run' })];
+    expect(followUpsToStart(onFollowUps(), list, new Set(), new Set(['auto-run'])).map((f) => f.id)).toEqual(['mine']);
+  });
+
   it('send the skill, the note, then the follow-up', () => {
     const text = followUpRunPrompt({ skill: 'fix-it', note: 'Keep it small.' }, followUp());
     expect(text.startsWith(`${skillRunPrompt({ skill: 'fix-it', note: 'Keep it small.' })}\n\nAdd the missing test\n\nIn parser.ts.`)).toBe(true);

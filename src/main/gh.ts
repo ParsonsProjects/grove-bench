@@ -1003,12 +1003,14 @@ export function repoOfIssueUrl(url: string): string | null {
  * Open issues in the project's repository with `label`, updated at or after
  * `since` (giving a label updates an issue), oldest first. GitHub's issues
  * list holds pull requests too, marked by `pull_request`: those are left
- * out. Read a page at a time, as prFilePatches does; past ISSUE_PAGES pages
- * the rest wait for the next poll. Throws gh's error.
+ * out. Read a page at a time, as prFilePatches does, most recently updated
+ * first, so a newly labelled issue is on the first page however many old
+ * ones are still open; past ISSUE_PAGES pages the rest wait for the next
+ * poll. Throws gh's error.
  */
 export async function labelledIssues(repoPath: string, label: string, since: number): Promise<LabelledIssue[]> {
   const issues: LabelledIssue[] = [];
-  const query = `labels=${encodeURIComponent(label)}&state=open&since=${new Date(since).toISOString()}&sort=created&direction=asc&per_page=100`;
+  const query = `labels=${encodeURIComponent(label)}&state=open&since=${new Date(since).toISOString()}&sort=updated&direction=desc&per_page=100`;
   for (let page = 1; page <= ISSUE_PAGES; page++) {
     const data = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/issues?${query}&page=${page}`], repoPath)) as unknown;
     if (!Array.isArray(data)) break;
@@ -1026,7 +1028,8 @@ export async function labelledIssues(repoPath: string, label: string, since: num
     }
     if (data.length < 100) break;
   }
-  return issues;
+  // Read newest first; added oldest first, so they start in the order made.
+  return issues.sort((a, b) => a.number - b.number);
 }
 
 /** When an issue last got a label, who gave it, and when its title last

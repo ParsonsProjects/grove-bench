@@ -239,6 +239,25 @@ describe('addFollowUp from a GitHub issue', () => {
     expect(addFollowUp({ repoPath: '/repo', title: 'Unrelated', details: '', fromSessionId: 'mine' }).followUp.fromIssue).toBeUndefined();
   });
 
+  it("marks what the issue's thread leaves even while its start couldn't be saved yet", () => {
+    const issue = { url: source(1).url, number: 1, author: source(1).author };
+    const { followUp: found } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
+    // follow-ups.json is locked as the window notes the thread it started.
+    mockWriteFileSync.mockImplementationOnce(() => { throw Object.assign(new Error('locked'), { code: 'EPERM' }); });
+    expect(() => markFollowUpStarted(found.id, 'early')).toThrow(/couldn't save/);
+    expect(addFollowUp({ repoPath: '/repo', title: 'From the issue', details: '', fromSessionId: 'early' }).followUp.fromIssue).toEqual(issue);
+  });
+
+  it("doesn't let the issue's thread raise a follow-up it names by title", () => {
+    const { followUp: found } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
+    markFollowUpStarted(found.id, 'on-issue');
+    const keys = addFollowUp({ repoPath: '/repo', title: 'Rotate deploy keys', details: '', priority: 'low' }).followUp;
+    const asked = addFollowUp({ repoPath: '/repo', title: 'rotate deploy keys', details: '', priority: 'high', fromSessionId: 'on-issue' });
+    expect(asked).toEqual({ followUp: keys, existing: true });
+    // Another thread still can.
+    expect(addFollowUp({ repoPath: '/repo', title: 'Rotate deploy keys', details: '', priority: 'high', fromSessionId: 'mine' }).raised).toBe(true);
+  });
+
   it('drops a damaged source from the file, keeping the follow-up', () => {
     disk = JSON.stringify([{ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1, source: { kind: 'github', key: 3 } }]);
     resetFollowUpsForTest();

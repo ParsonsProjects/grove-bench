@@ -1031,8 +1031,13 @@ describe('the GitHub label trigger\'s reads', () => {
     expect(found[0]).toEqual({ repo: 'acme/app', number: 1, title: 'Issue 1', body: 'Steps', url: 'https://github.com/acme/app/issues/1', author: 'outsider', updatedAt: '2026-12-20T10:00:00Z' });
     expect(found[1].body).toBe('');
     const [, args, opts] = mockRun.mock.calls[0];
-    expect(args[1]).toBe('repos/{owner}/{repo}/issues?labels=agent%20ready&state=open&since=2026-12-01T00:00:00.000Z&sort=created&direction=asc&per_page=100&page=1');
+    expect(args[1]).toBe('repos/{owner}/{repo}/issues?labels=agent%20ready&state=open&since=2026-12-01T00:00:00.000Z&sort=updated&direction=desc&per_page=100&page=1');
     expect(opts).toMatchObject({ cwd: '/repo' });
+  });
+
+  it('reads the most recently updated first and hands them back oldest first', async () => {
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify([issue(9), issue(2), issue(5)])));
+    expect((await labelledIssues('/repo', 'x', 0)).map((i) => i.number)).toEqual([2, 5, 9]);
   });
 
   it('reads the next page only when one is full', async () => {

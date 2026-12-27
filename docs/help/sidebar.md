@@ -27,7 +27,7 @@ The thread you have open is always listed, even when the view's filters leave it
 
 ### Working through Needs me
 
-With the sidebar on **Needs me**, threads come to you one after another:
+With the sidebar on **Needs me**, threads come to you one after another, from the project picked in the tiles when there is one:
 
 - A thread you open from it shows the Thread tab in **Focus**, so you see what it is waiting for and not every tool call. If you picked a view for that thread since Grove Bench started, it keeps that one. **Detailed** and **Summary** are in the thread's **⋯** menu
 - Answer its prompt (**Allow**, **Deny**, a question's option), with a click or a key (see [Answering from the keyboard](thread-tab.md#answering-from-the-keyboard)), and the next thread in the list opens. With nothing else in the list, you stay on the thread. A thread with a second prompt waiting stays open until you answer that one too. **Keep planning** on a plan, with nothing typed, also leaves you on the thread, so you can say what to change
