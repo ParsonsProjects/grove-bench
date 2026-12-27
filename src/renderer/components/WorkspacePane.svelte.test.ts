@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
@@ -37,6 +37,10 @@ afterEach(() => {
   messageStore.destroyAllSessions();
   gitStatusStore.statusBySession = {};
 });
+
+// A test can end while a tab it opened still loads its code (LazyTab). An
+// import left running when the file ends fails the whole run.
+afterAll(() => vi.dynamicImportSettled());
 
 describe('WorkspacePane in a conversation without git', () => {
   it('says why the Changes tab is empty, and loads no git status', async () => {
