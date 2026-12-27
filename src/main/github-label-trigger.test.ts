@@ -39,6 +39,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetGithubLabelTriggerForTests();
   vi.mocked(ghOffline).mockReturnValue(false);
+  // Clearing keeps what a test had it return.
+  vi.mocked(listFollowUps).mockReturnValue([]);
   vi.mocked(canTriage).mockImplementation(async (_repo, login) => login === 'maintainer');
   // As the list had it, never edited.
   vi.mocked(issueText).mockImplementation(async (_path, _repo, n) => ({ title: `Issue ${n}`, body: `Body ${n}`, editedAt: null }));
