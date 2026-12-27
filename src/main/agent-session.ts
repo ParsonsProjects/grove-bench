@@ -58,8 +58,9 @@ import { nextContextUsage, sameContextUsage } from './session-context-usage.js';
 import { contextBreakdownLines, promptPartSizes } from './token-usage-log.js';
 import {
   readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode,
-  askingValue, initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt,
+  initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt,
 } from './session-config.js';
+import { askingValue } from '../shared/ask-first.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
 
 // SDK teardown rejections (a query closed with control responses in flight)
@@ -777,6 +778,7 @@ class AgentSessionManager {
         : null,
       extraEnv: { ...gitIdentityEnv, ...(session.extraEnv ?? {}) },
       controls: session.controls,
+      ...(session.askFirst ? { askFirst: true } : {}),
       thinkingSummaries: currentSettings.showThinkingSummaries,
       promptSuggestions: currentSettings.promptSuggestions,
       // An agent that can't resume starts a new conversation each time; the

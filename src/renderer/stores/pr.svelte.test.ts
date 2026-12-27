@@ -42,7 +42,7 @@ beforeEach(async () => {
   sessionStore.activeSessionId = null;
   // What the automation gate reads before an automatic turn (app start).
   await automationGate.warm();
-  await usageStore.loadCached(usageStore.providerFor(SID));
+  await usageStore.loadCached(automationGate.accountOf(sessionStore.sessions.find((s) => s.id === SID)?.agentType));
 });
 
 describe('PR actions', () => {

@@ -1056,17 +1056,45 @@ describe('the GitHub label trigger\'s reads', () => {
     expect(complete).toBe(false);
   });
 
+  /** One page of an issue's label and title changes, oldest first, as GraphQL gives them. */
+  const timeline = (nodes: unknown[], startCursor: string | null = null) => printed(JSON.stringify({
+    data: { repository: { issue: { timelineItems: { pageInfo: { hasPreviousPage: !!startCursor, startCursor }, nodes } } } },
+  }));
+  const labeled = (name: string, login: string, createdAt: string, type = 'User') => ({ __typename: 'LabeledEvent', createdAt, label: { name }, actor: { __typename: type, login } });
+  const renamed = (createdAt: string) => ({ __typename: 'RenamedTitleEvent', createdAt });
+
   it('finds when the label was last given, and by whom, ignoring case and other labels', async () => {
-    mockRun.mockResolvedValueOnce(printed(JSON.stringify([
-      { event: 'labeled', label: { name: 'Agent-Ready' }, actor: { login: 'first' }, created_at: '2026-12-01T00:00:00Z' },
-      { event: 'unlabeled', label: { name: 'agent-ready' }, actor: { login: 'x' }, created_at: '2026-12-02T00:00:00Z' },
-      { event: 'labeled', label: { name: 'bug' }, actor: { login: 'y' }, created_at: '2026-12-04T00:00:00Z' },
-      { event: 'labeled', label: { name: 'agent-ready' }, actor: { login: 'maintainer' }, created_at: '2026-12-03T00:00:00Z' },
-    ])));
-    expect(await issueLabelledEvent('/repo', 7, 'agent-ready')).toEqual({ actor: 'maintainer', at: Date.parse('2026-12-03T00:00:00Z') });
-    expect(mockRun.mock.calls[0][1][1]).toBe('repos/{owner}/{repo}/issues/7/events?per_page=100&page=1');
-    mockRun.mockResolvedValueOnce(printed('[]'));
-    expect(await issueLabelledEvent('/repo', 7, 'agent-ready')).toBeNull();
+    mockRun.mockResolvedValueOnce(timeline([
+      labeled('Agent-Ready', 'first', '2026-12-01T00:00:00Z'),
+      labeled('agent-ready', 'maintainer', '2026-12-03T00:00:00Z'),
+      labeled('bug', 'y', '2026-12-04T00:00:00Z'),
+    ]));
+    expect(await issueLabelledEvent('/repo', 'acme/app', 7, 'agent-ready')).toEqual({ actor: 'maintainer', at: Date.parse('2026-12-03T00:00:00Z') });
+    expect(mockRun.mock.calls[0][1]).toEqual(expect.arrayContaining(['graphql', 'owner=acme', 'repo=app', 'number=7']));
+    mockRun.mockResolvedValueOnce(timeline([]));
+    expect(await issueLabelledEvent('/repo', 'acme/app', 7, 'agent-ready')).toBeNull();
+  });
+
+  it('reads back from the newest end, so a label given today is found on a long history', async () => {
+    mockRun.mockResolvedValueOnce(timeline([labeled('bug', 'y', '2026-12-10T00:00:00Z')], 'c2'))
+      .mockResolvedValueOnce(timeline([labeled('go', 'old', '2025-01-01T00:00:00Z'), labeled('go', 'm', '2026-12-09T00:00:00Z')], 'c1'));
+    expect(await issueLabelledEvent('/repo', 'acme/app', 7, 'go', 'github.example.com')).toEqual({ actor: 'm', at: Date.parse('2026-12-09T00:00:00Z') });
+    expect(mockRun).toHaveBeenCalledTimes(2);
+    expect(mockRun.mock.calls[1][1]).toEqual(expect.arrayContaining(['--hostname', 'github.example.com', 'before=c2']));
+  });
+
+  it("names a label a bot gave as GitHub's REST API does, so it's never taken for a person", async () => {
+    mockRun.mockResolvedValueOnce(timeline([labeled('go', 'dependabot', '2026-12-09T00:00:00Z', 'Bot')]));
+    expect((await issueLabelledEvent('/repo', 'acme/app', 7, 'go'))?.actor).toBe('dependabot[bot]');
+  });
+
+  it("says when an issue was renamed after it got the label, and fails when GitHub gave no timeline", async () => {
+    mockRun.mockResolvedValueOnce(timeline([renamed('2026-12-01T00:00:00Z'), labeled('go', 'm', '2026-12-02T00:00:00Z'), renamed('2026-12-03T00:00:00Z')]));
+    expect(await issueLabelledEvent('/repo', 'acme/app', 7, 'go')).toEqual({
+      actor: 'm', at: Date.parse('2026-12-02T00:00:00Z'), renamedAt: Date.parse('2026-12-03T00:00:00Z'),
+    });
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify({ data: { repository: null } })));
+    await expect(issueLabelledEvent('/repo', 'acme/app', 7, 'go')).rejects.toThrow("didn't give");
   });
 
   it('trusts triage and above, and no one GitHub won\'t vouch for', async () => {
@@ -1086,16 +1114,6 @@ describe('the GitHub label trigger\'s reads', () => {
     await expect(canTriage('/repo', 'owner')).rejects.toThrow('HTTP 502');
     mockRun.mockRejectedValueOnce(exited(1, 'gh: Must have push access to view collaborator permission. (HTTP 403)'));
     await expect(canTriage('/repo', 'owner')).rejects.toBeInstanceOf(TriageCheckRefused);
-  });
-
-  it('says when an issue was last renamed', async () => {
-    const event = (e: string, created_at: string) => ({ event: e, actor: { login: 'm' }, created_at, ...(e === 'labeled' ? { label: { name: 'go' } } : {}) });
-    mockRun.mockResolvedValueOnce(printed(JSON.stringify([
-      event('renamed', '2026-12-01T00:00:00Z'), event('labeled', '2026-12-02T00:00:00Z'), event('renamed', '2026-12-03T00:00:00Z'),
-    ])));
-    expect(await issueLabelledEvent('/repo', 7, 'go')).toEqual({
-      actor: 'm', at: Date.parse('2026-12-02T00:00:00Z'), renamedAt: Date.parse('2026-12-03T00:00:00Z'),
-    });
   });
 
   it("reads an issue's text with when it was last edited, and guesses nothing", async () => {

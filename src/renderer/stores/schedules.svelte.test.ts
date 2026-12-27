@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import type { SkillSchedule } from '../../shared/skill-schedules.js';
-import type { FollowUp } from '../../shared/follow-ups.js';
+import { FOLLOW_UP_ENDED_BEFORE_START, type FollowUp } from '../../shared/follow-ups.js';
 
 const startThreadFor = vi.hoisted(() => vi.fn());
 /** The follow-ups you have in hand: a draft open on one, or its thread starting. */
@@ -289,6 +289,18 @@ describe('follow-up automations', () => {
     expect(startThreadFor.mock.calls[0][0].text).toContain('Fix b');
     expect(startThreadFor.mock.calls[1][0]).toMatchObject({ followUpId: 'a' });
     expect(schedulesStore.waiting).toEqual({ auto: '2 threads from it are still open' });
+  });
+
+  it("isn't held as failed when main says its follow-up ended before the thread started", async () => {
+    const setError = vi.spyOn(sessionStore, 'setError');
+    schedulesStore.list = [onFollowUps({ maxOpen: 10 })];
+    followUpsStore.list = [followUp('a')];
+    startThreadFor.mockResolvedValue({ error: `Error invoking remote method: Error: ${FOLLOW_UP_ENDED_BEFORE_START}` });
+    await schedulesStore.runFollowUps();
+    expect(setError).not.toHaveBeenCalled();
+    // Not held: the next check tries it, or the next follow-up.
+    await schedulesStore.runFollowUps();
+    expect(startThreadFor).toHaveBeenCalledTimes(2);
   });
 
   it("doesn't try again after a failed start until it is edited, and leaves the rest waiting", async () => {

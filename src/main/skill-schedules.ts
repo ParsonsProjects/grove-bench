@@ -161,8 +161,10 @@ export function applyLabelPoll(schedules: SkillSchedule[], updates: readonly Lab
     if (!update) return s;
     if (polled && !samePoll(polled.find((p) => p.id === s.id), s)) return s;
     let next: SkillSchedule = s;
-    if (update.imported.length > 0) {
-      next = { ...next, importedIssues: [...(s.importedIssues ?? []), ...update.imported].slice(-MAX_IMPORTED_ISSUES) };
+    if (update.imported.length > 0 || update.released?.length) {
+      const released = new Set(update.released);
+      const kept = (s.importedIssues ?? []).filter((key) => !released.has(key));
+      next = { ...next, importedIssues: [...kept, ...update.imported].slice(-MAX_IMPORTED_ISSUES) };
     }
     if (update.outcome === null) {
       const { lastOutcome: _gone, ...rest } = next;

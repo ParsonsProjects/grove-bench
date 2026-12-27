@@ -28,4 +28,16 @@ describe('an automatic turn after a start', () => {
     await automationGate.warm();
     expect(automationGate.checkTurn('s1')).toMatchObject({ open: false, reason: 'plan', percent: 95 });
   });
+
+  it("holds a thread with no agent type by the default agent's limits", async () => {
+    sessionStore.sessions = [{ id: 's1', branch: 'b', repoPath: '/repo', status: 'running' }] as typeof sessionStore.sessions;
+    mockGroveBench.listAdapters.mockResolvedValueOnce([
+      { id: 'claude-code', displayName: 'Claude Code', capabilities: { usage: true }, isDefault: true },
+    ]);
+    mockGroveBench.getCachedUsage.mockResolvedValueOnce({
+      available: true, fetchedAt: Date.now(), windows: [{ id: 'five_hour', label: '5-hour', utilization: 0.95, resetsAt: Math.floor(Date.now() / 1000) + 3600 }],
+    });
+    await automationGate.warm();
+    expect(automationGate.checkTurn('s1')).toMatchObject({ open: false, reason: 'plan', percent: 95 });
+  });
 });

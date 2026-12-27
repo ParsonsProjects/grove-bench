@@ -325,6 +325,11 @@ describe('applyLabelPoll', () => {
     ...input({ trigger: { kind: 'githubLabel', label: 'x' } }), id: 'a1', scheduledFrom: 0, checkedThrough: 0, sessionIds: [], ...over,
   });
 
+  it('forgets an issue whose follow-up was withdrawn, so it can be added again', () => {
+    const [next] = applyLabelPoll([base({ importedIssues: ['r#1', 'r#2'] })], [{ id: 'a1', imported: ['r#3'], released: ['r#1'] }], 50);
+    expect(next.importedIssues).toEqual(['r#2', 'r#3']);
+  });
+
   it('adds the issues found, notes an outcome, or takes an old one away', () => {
     const [added] = applyLabelPoll([base({ importedIssues: ['r#1'] })], [{ id: 'a1', imported: ['r#2'], outcome: { skipped: 'why' } }], 50);
     expect(added).toMatchObject({ importedIssues: ['r#1', 'r#2'], lastOutcome: { at: 50, skipped: 'why' } });

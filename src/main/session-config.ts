@@ -3,8 +3,9 @@
  * system prompt Grove adds, model ids, and the read-safe sandbox.
  */
 import path from 'node:path';
-import type { AgentEvent, ControlDescriptor, PermissionMode } from '../shared/types.js';
+import type { AgentEvent, PermissionMode } from '../shared/types.js';
 import { CONTROL_IDS } from '../shared/types.js';
+import { askingValue } from '../shared/ask-first.js';
 import type { AgentAdapter } from './adapters/types.js';
 import * as memory from './memory.js';
 import * as followUps from './follow-ups.js';
@@ -105,19 +106,6 @@ export function initialControls(
     if (askFirst) values[d.id] = askingValue(d, values[d.id]);
   }
   return values;
-}
-
-/** `value`, or for an option that skips asking before tools run (an ACP
- *  agent's YOLO mode, tone 'danger') one that asks: the control's default
- *  when it does, else its first that does. Throws when none does, for a
- *  thread that must ask first (a GitHub label automation's). */
-export function askingValue(d: Pick<ControlDescriptor, 'label' | 'options' | 'default'>, value: string): string {
-  const skips = (v: string) => d.options.find((o) => o.value === v)?.tone === 'danger';
-  if (!skips(value)) return value;
-  if (!skips(d.default)) return d.default;
-  const asks = d.options.find((o) => o.tone !== 'danger');
-  if (!asks) throw new Error(`Every ${d.label} option of this agent runs tools without asking, and this thread must ask first.`);
-  return asks.value;
 }
 
 /**

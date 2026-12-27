@@ -16,7 +16,7 @@
 import { FOLLOW_UP_LIMITS, isFollowUpOpen } from '../shared/follow-ups.js';
 import { GITHUB_POLL_MS, scheduleTrigger, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
 import { canTriage, ghOffline, ghRateLimited, ghReason, issueLabelledEvent, issueText, labelledIssues, TriageCheckRefused, type LabelledIssue } from './gh.js';
-import { addFollowUp, closeFollowUp, listFollowUps } from './follow-ups.js';
+import { addFollowUp, automationStartClaimed, closeFollowUp, listFollowUps } from './follow-ups.js';
 import { logger } from './logger.js';
 
 /** The start of an outcome this module notes, so a later poll that works
@@ -28,6 +28,9 @@ export interface LabelPollUpdate {
   id: string;
   /** Issues (owner/repo#number) added as follow-ups. */
   imported: string[];
+  /** Issues whose follow-up was closed as they lost the label: no longer
+   *  counted as added, so labelled again they come back. */
+  released?: string[];
   /** A new outcome to note, or null to take away an earlier GitHub error. */
   outcome?: Omit<ScheduleOutcome, 'at'> | null;
 }
@@ -93,7 +96,7 @@ async function readIssue(
   label: string,
   triagers: Map<string, boolean>,
 ): Promise<{ event: null } | { event: NonNullable<Awaited<ReturnType<typeof issueLabelledEvent>>>; text: Awaited<ReturnType<typeof issueText>> | null }> {
-  const event = await issueLabelledEvent(schedule.repoPath, issue.number, label);
+  const event = await issueLabelledEvent(schedule.repoPath, issue.repo, issue.number, label, hostOf(issue.url));
   if (!event || event.at < schedule.scheduledFrom) return { event: null };
   let triager = triagers.get(event.actor);
   if (triager === undefined) {
@@ -118,20 +121,24 @@ function hostOf(url: string): string | undefined {
  *  the label off, or closing the issue, takes back the OK. Only those added
  *  since the trigger was set: ones brought in under an earlier label still
  *  start (followUpsToStart), and aren't in this label's list. One a thread
- *  started stays, as you're working on it. */
-function closeWithdrawn(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }, issues: readonly { repo: string; number: number }[]): void {
+ *  started stays, as you're working on it, and so does one an automation
+ *  is starting a thread for. */
+function closeWithdrawn(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }, issues: readonly { repo: string; number: number }[]): string[] {
+  const released: string[] = [];
   const still = new Set(issues.map((i) => `${i.repo}#${i.number}`));
   const waiting = (listFollowUps() ?? []).filter((f) => f.source?.automationId === schedule.id
-    && f.createdAt >= schedule.scheduledFrom && isFollowUpOpen(f) && !f.startedSessionIds?.length && !still.has(f.source.key));
+    && f.createdAt >= schedule.scheduledFrom && isFollowUpOpen(f) && !f.startedSessionIds?.length && !automationStartClaimed(f.id) && !still.has(f.source.key));
   for (const f of waiting) {
     try {
-      closeFollowUp(f.id, { reason: `Issue #${f.source!.number} lost the label "${schedule.trigger.label}" or was closed on GitHub, so no thread starts it.` });
+      closeFollowUp(f.id, { reason: `Issue #${f.source!.number} lost the label "${schedule.trigger.label}" or was closed on GitHub, so no thread starts it.`, withdrawn: true });
+      released.push(f.source!.key);
       logger.info(`[schedules] ${schedule.id} closed ${f.source!.key}: no longer open with its label`);
     } catch (e) {
       // Tried again at the next poll.
       logger.warn(`[schedules] ${schedule.id} couldn't close ${f.source!.key}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+  return released;
 }
 
 /** Ask GitHub for one automation's newly labelled issues and add them. */
@@ -145,7 +152,10 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
   const unread: string[] = [];
   try {
     const { issues, complete } = await labelledIssues(schedule.repoPath, label, schedule.scheduledFrom);
-    if (complete && isCurrent(schedule)) closeWithdrawn(schedule, issues);
+    if (complete && isCurrent(schedule)) {
+      const released = closeWithdrawn(schedule, issues);
+      if (released.length > 0) update.released = released;
+    }
     for (const issue of issues) {
       const key = `${issue.repo}#${issue.number}`;
       const seen = `${schedule.id}|${key}`;
@@ -241,7 +251,7 @@ export async function pollGithubLabels(
     lastPolled.set(schedule.id, now);
     if (!waitsForLabel(schedule)) continue;
     const update = await pollOne(schedule, isCurrent);
-    if (update.imported.length > 0 || update.outcome !== undefined) updates.push(update);
+    if (update.imported.length > 0 || update.released || update.outcome !== undefined) updates.push(update);
   }
   return updates;
 }

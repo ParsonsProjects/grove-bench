@@ -992,7 +992,8 @@ export interface LabelledIssue {
 
 const ISSUE_PAGES = 5;
 
-const EVENT_PAGES = 10;
+/** Pages of an issue's label and title changes read, newest first. */
+const EVENT_PAGES = 5;
 
 /** owner/repo from an issue's github.com link, or null. */
 export function repoOfIssueUrl(url: string): string | null {
@@ -1044,27 +1045,62 @@ export async function labelledIssues(repoPath: string, label: string, since: num
  *  changed, if it did. */
 export interface LabelledEvent { actor: string; at: number; renamedAt?: number }
 
-/** When an issue last got `label` (GitHub's label names ignore case), and
- *  who gave it, or null when its events show none. Throws gh's error. */
-export async function issueLabelledEvent(repoPath: string, issue: number, label: string): Promise<LabelledEvent | null> {
-  let latest: { actor: string; at: number } | null = null;
-  let renamedAt: number | undefined;
-  const wanted = label.toLowerCase();
-  for (let page = 1; page <= EVENT_PAGES; page++) {
-    const data = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/issues/${issue}/events?per_page=100&page=${page}`], repoPath)) as unknown;
-    if (!Array.isArray(data)) break;
-    for (const event of data as unknown[]) {
-      const name = at(event, 'label', 'name');
-      const actor = at(event, 'actor', 'login');
-      const when = Date.parse(String(at(event, 'created_at')));
-      if (at(event, 'event') === 'renamed' && Number.isFinite(when)) renamedAt = Math.max(renamedAt ?? 0, when);
-      if (at(event, 'event') !== 'labeled' || typeof name !== 'string' || name.toLowerCase() !== wanted) continue;
-      if (typeof actor !== 'string' || !Number.isFinite(when)) continue;
-      if (!latest || when >= latest.at) latest = { actor, at: when };
+const LABEL_EVENTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $repo) { issue(number: $number) {
+    timelineItems(last: 100, before: $before, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
+      pageInfo { hasPreviousPage startCursor }
+      nodes {
+        __typename
+        ... on LabeledEvent { createdAt label { name } actor { __typename login } }
+        ... on RenamedTitleEvent { createdAt }
+      }
     }
-    if (data.length < 100) break;
+  } }
+}`;
+
+/**
+ * When an issue last got `label` (GitHub's label names ignore case), and
+ * who gave it, or null when its timeline shows none. Read from the newest
+ * end, a page of label and title changes at a time, so a label given today
+ * is found however long the issue's history: the first match is the last
+ * time it got it, and the renames read before it are those since. Who gave
+ * it is named as GitHub's REST API does, a bot (or any account that isn't
+ * a person) with `[bot]` after it, so canTriage never takes one for a
+ * person of the same name. `repo` is owner/repo; `host`, the GitHub it is
+ * on. Throws gh's error.
+ */
+export async function issueLabelledEvent(repoPath: string, repo: string, issue: number, label: string, host?: string): Promise<LabelledEvent | null> {
+  const [owner, name] = repo.split('/');
+  const wanted = label.toLowerCase();
+  let renamedAt: number | undefined;
+  let before: string | null = null;
+  for (let page = 0; page < EVENT_PAGES; page++) {
+    const data = JSON.parse(await ghOnline([
+      'api', ...(host ? ['--hostname', host] : []), 'graphql', '-f', `query=${LABEL_EVENTS_QUERY}`,
+      '-f', `owner=${owner}`, '-f', `repo=${name}`, '-F', `number=${issue}`, ...(before ? ['-f', `before=${before}`] : []),
+    ], repoPath)) as unknown;
+    const items = at(data, 'data', 'repository', 'issue', 'timelineItems');
+    const nodes = at(items, 'nodes');
+    if (!Array.isArray(nodes)) throw new Error(`GitHub didn't give issue #${issue}'s labels`);
+    // Oldest first in each page: walk it newest first.
+    for (const node of [...(nodes as unknown[])].reverse()) {
+      const when = Date.parse(String(at(node, 'createdAt')));
+      if (!Number.isFinite(when)) continue;
+      if (at(node, '__typename') === 'RenamedTitleEvent') {
+        renamedAt = Math.max(renamedAt ?? 0, when);
+        continue;
+      }
+      const labelName = at(node, 'label', 'name');
+      const login = at(node, 'actor', 'login');
+      if (typeof labelName !== 'string' || labelName.toLowerCase() !== wanted || typeof login !== 'string') continue;
+      const actor = at(node, 'actor', '__typename') === 'User' ? login : `${login}[bot]`;
+      return renamedAt === undefined ? { actor, at: when } : { actor, at: when, renamedAt };
+    }
+    const start = at(items, 'pageInfo', 'startCursor');
+    if (at(items, 'pageInfo', 'hasPreviousPage') !== true || typeof start !== 'string') break;
+    before = start;
   }
-  return latest && (renamedAt === undefined ? latest : { ...latest, renamedAt });
+  return null;
 }
 
 const ISSUE_TEXT_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {

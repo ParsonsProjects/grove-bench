@@ -10,7 +10,7 @@ vi.mock('./gh.js', () => ({
   ghReason: vi.fn((e: unknown) => (e instanceof Error ? e.message : String(e))),
   TriageCheckRefused: class TriageCheckRefused extends Error { constructor() { super('sign-in refused'); } },
 }));
-vi.mock('./follow-ups.js', () => ({ addFollowUp: vi.fn(), closeFollowUp: vi.fn(), listFollowUps: vi.fn(() => []) }));
+vi.mock('./follow-ups.js', () => ({ addFollowUp: vi.fn(), closeFollowUp: vi.fn(), listFollowUps: vi.fn(() => []), automationStartClaimed: vi.fn(() => false) }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn() } }));
 
 import { canTriage, ghOffline, issueLabelledEvent, issueText, labelledIssues, TriageCheckRefused, type LabelledIssue } from './gh.js';
@@ -278,7 +278,15 @@ describe('pollGithubLabels', () => {
     vi.mocked(labelledIssues).mockResolvedValue({ issues: [issue(8)], complete: true });
     await pollGithubLabels([automation({ importedIssues: ['acme/app#8'] })], NOW);
     expect(closeFollowUp).toHaveBeenCalledTimes(1);
-    expect(closeFollowUp).toHaveBeenCalledWith('w9', { reason: expect.stringMatching(/^Issue #9 lost the label/) });
+    expect(closeFollowUp).toHaveBeenCalledWith('w9', { reason: expect.stringMatching(/^Issue #9 lost the label/), withdrawn: true });
+  });
+
+  it('lets an issue whose follow-up was withdrawn be added again once it gets the label back', async () => {
+    const source = { kind: 'github' as const, key: 'acme/app#9', url: 'u', number: 9, author: 'o', labelledBy: 'm', automationId: 'a1' };
+    vi.mocked(listFollowUps).mockReturnValue([{ id: 'w9', repoPath: '/repo', title: 'T', details: '', createdAt: SET_AT, source }]);
+    vi.mocked(labelledIssues).mockResolvedValue({ issues: [], complete: true });
+    const [update] = await pollGithubLabels([automation({ importedIssues: ['acme/app#9'] })], NOW);
+    expect(update).toEqual({ id: 'a1', imported: [], released: ['acme/app#9'] });
   });
 
   it("closes none when GitHub's list was cut short, as the rest may hold them", async () => {

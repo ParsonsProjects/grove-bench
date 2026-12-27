@@ -50,6 +50,11 @@ export function byFollowUpPriority<T extends Pick<FollowUp, 'priority'>>(list: r
   return [...list].sort((a, b) => rank(a) - rank(b));
 }
 
+/** Main's answer when an automation starts a thread for a follow-up that
+ *  was closed or done meanwhile (its issue lost the label, say): nothing
+ *  was made, and the automation just goes on. */
+export const FOLLOW_UP_ENDED_BEFORE_START = 'The follow-up was closed or done before its thread started';
+
 /** Where a follow-up came from when an automation found it outside Grove:
  *  a GitHub issue that got its label (docs/inbox-plan.md). Only that
  *  automation starts it. */
@@ -96,6 +101,9 @@ export interface FollowUp {
   startedSessionIds?: string[];
   /** Those an automation started. */
   automationSessionIds?: string[];
+  /** Closed because its GitHub issue lost the label, or was closed, before
+   *  a thread started it: given the label again, it is brought back. */
+  withdrawn?: true;
   /** Set when a thread an automation started left it: no follow-up
    *  automation starts it, so one automation can't feed itself or another
    *  in a loop. Saved, so a restart or a long run doesn't forget it. */

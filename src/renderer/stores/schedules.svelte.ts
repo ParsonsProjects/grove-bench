@@ -4,7 +4,7 @@ import {
   allowsAutoMode, followUpRunPrompt, followUpsToStart, scheduleTrigger, skillRunPrompt,
   type AutomationTrigger, type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput,
 } from '../../shared/skill-schedules.js';
-import type { FollowUp } from '../../shared/follow-ups.js';
+import { FOLLOW_UP_ENDED_BEFORE_START, type FollowUp } from '../../shared/follow-ups.js';
 import { followUpsStore } from './followUps.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { draftStore, type ThreadStart } from './draft.svelte.js';
@@ -349,6 +349,12 @@ class SchedulesStore {
       const result = await this.startRun({ ...schedule, followUpId: f.id }, false, followUpRunPrompt(schedule, f));
       // Listed now, or never: counted from here as any other thread.
       this.launching.delete(schedule.id);
+      // Closed or done meanwhile (its issue lost the label, say): nothing
+      // was made, and nothing failed.
+      if ('error' in result && result.error.includes(FOLLOW_UP_ENDED_BEFORE_START)) {
+        this.takenFollowUps.delete(f.id);
+        return false;
+      }
       if ('error' in result) {
         const what = f.source ? `issue #${f.source.number}` : `the follow-up "${f.title}"`;
         sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for ${what}: ${sentence(result.error)}`);

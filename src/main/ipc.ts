@@ -349,6 +349,10 @@ export function registerHandlers() {
     // Step timings (perf-steps.ts) start here; they begin under the id once
     // the checks pass.
     const startedAt = performance.now();
+    // An automation's follow-up: refused if it ended meanwhile, and held
+    // from a GitHub poll's withdrawal from here, before any await.
+    const followUpId = typeof opts.automationFollowUpId === 'string' ? opts.automationFollowUpId : undefined;
+    if (followUpId) followUps.claimAutomationStart(followUpId);
     // Usually picked by the renderer, which shows the thread's row from the
     // moment the user sends, so main counts the thread as being set up from
     // here, before any await: closing it while the checks run waits for
@@ -360,6 +364,9 @@ export function registerHandlers() {
     sessionManager.trackPendingSetup(id, new Promise<void>((resolve) => { checksDone = resolve; }), checksAbort);
     try {
       return await startNewSession(event, opts, id, startedAt, checksAbort.signal);
+    } catch (e) {
+      if (followUpId) followUps.releaseAutomationStart(followUpId);
+      throw e;
     } finally {
       checksDone();
     }

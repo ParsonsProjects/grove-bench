@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { app } from 'electron';
 import {
   ALL_PROJECTS,
+  FOLLOW_UP_ENDED_BEFORE_START,
   FOLLOW_UP_LIMITS,
   byFollowUpPriority,
   followUpEndedAt,
@@ -65,6 +66,7 @@ function validEntries(value: unknown): FollowUp[] {
       if (kept.closedBranch !== undefined && !isString(kept.closedBranch)) kept = without(kept, 'closedBranch');
       if (kept.source !== undefined && !isFollowUpSource(kept.source)) kept = without(kept, 'source');
       if (kept.fromAutomation !== undefined && kept.fromAutomation !== true) kept = without(kept, 'fromAutomation');
+      if (kept.withdrawn !== undefined && kept.withdrawn !== true) kept = without(kept, 'withdrawn');
       if (kept.automationSessionIds !== undefined && !(Array.isArray(kept.automationSessionIds) && kept.automationSessionIds.every(isString))) {
         kept = without(kept, 'automationSessionIds');
       }
@@ -188,6 +190,31 @@ export interface FollowUpInput {
   source?: FollowUpSource;
 }
 
+/** Follow-ups an automation is starting a thread for, from main's first
+ *  look at the start (claimAutomationStart) until the thread is noted
+ *  against it (markFollowUpStarted) or the start fails: a GitHub poll
+ *  mustn't withdraw one meanwhile. In memory: a restart ends the start. */
+const claimed = new Set<string>();
+
+/** Hold `id` for an automation's thread now starting, or refuse when it
+ *  has ended. */
+export function claimAutomationStart(id: string): void {
+  const key = id.trim().toLowerCase();
+  const found = (listFollowUps() ?? []).find((f) => f.id === key);
+  if (!found || !isFollowUpOpen(found)) throw new Error(FOLLOW_UP_ENDED_BEFORE_START);
+  claimed.add(key);
+}
+
+/** The start `claimAutomationStart` held failed. */
+export function releaseAutomationStart(id: string): void {
+  claimed.delete(id.trim().toLowerCase());
+}
+
+/** Whether an automation's thread for it is starting. */
+export function automationStartClaimed(id: string): boolean {
+  return claimed.has(id);
+}
+
 /** Threads an automation started, as noted (markFollowUpStarted), before
  *  the save that keeps it: an agent can leave one before that is done. */
 const byAutomation = new Set<string>();
@@ -216,9 +243,13 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
   const list = forUpdate();
   const inProject = list.filter((f) => f.repoPath === input.repoPath);
   const { source } = input;
+  let replaced: FollowUp | undefined;
   if (source) {
     const found = list.find((f) => f.source?.key === source.key && f.source.automationId === source.automationId);
-    if (found) return { followUp: found, existing: true };
+    // Withdrawn and labelled again: brought back with the issue as it is
+    // now, in its place.
+    if (found?.withdrawn && !isFollowUpOpen(found)) replaced = found;
+    else if (found) return { followUp: found, existing: true };
   }
   const sameTitle = (f: FollowUp) => f.title.toLowerCase() === title.toLowerCase();
   const open = inProject.filter(isFollowUpOpen);
@@ -251,7 +282,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
         : 'Ask the user to clear some in the Follow-ups drawer, or mark finished ones done or close ones that aren\'t needed.'));
   }
   const followUp: FollowUp = {
-    id: newId(list),
+    id: replaced?.id ?? newId(list),
     repoPath: input.repoPath,
     title,
     details: input.details.trim().slice(0, FOLLOW_UP_LIMITS.details),
@@ -264,7 +295,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
     ...(source ? { source: { ...source } } : {}),
     ...(fromAutomation ? { fromAutomation: true as const } : {}),
   };
-  save([...list, followUp], [followUp]);
+  save(replaced ? replace(list, followUp) : [...list, followUp], [followUp]);
   return { followUp, existing: false };
 }
 
@@ -285,7 +316,7 @@ function replace(list: readonly FollowUp[], next: FollowUp): FollowUp[] {
 function opened(f: FollowUp): FollowUp {
   const {
     doneAt: _doneAt, doneBySessionId: _doneBy, doneNote: _note, doneBranch: _branch,
-    closedAt: _closedAt, closedBySessionId: _closedBy, closeReason: _reason, closedBranch: _closedBranch,
+    closedAt: _closedAt, closedBySessionId: _closedBy, closeReason: _reason, closedBranch: _closedBranch, withdrawn: _withdrawn,
     ...open
   } = f;
   return open;
@@ -336,7 +367,7 @@ export function markFollowUpDone(
  *  finished work. */
 export function closeFollowUp(
   id: string,
-  by: { sessionId?: string; reason?: string; branchIn?: BranchIn } = {},
+  by: { sessionId?: string; reason?: string; branchIn?: BranchIn; withdrawn?: boolean } = {},
   now = Date.now(),
 ): FollowUp {
   const list = forUpdate();
@@ -350,6 +381,7 @@ export function closeFollowUp(
     ...(by.sessionId ? { closedBySessionId: by.sessionId } : {}),
     ...(reason ? { closeReason: reason } : {}),
     ...(branch ? { closedBranch: branch } : {}),
+    ...(by.withdrawn ? { withdrawn: true as const } : {}),
   };
   save(replace(list, next), [next]);
   return next;
@@ -381,13 +413,18 @@ export function markFollowUpStarted(id: string, sessionId: string, automation = 
   if (automation) byAutomation.add(sessionId);
   const list = forUpdate();
   const found = find(list, id);
-  if (found.startedSessionIds?.includes(sessionId)) return;
+  if (found.startedSessionIds?.includes(sessionId)) {
+    claimed.delete(found.id);
+    return;
+  }
   const started = {
     ...found,
     startedSessionIds: [...(found.startedSessionIds ?? []), sessionId],
     ...(automation ? { automationSessionIds: [...(found.automationSessionIds ?? []), sessionId] } : {}),
   };
   save(replace(list, started), [started]);
+  // Saved: startedSessionIds holds it from now on.
+  claimed.delete(found.id);
 }
 
 export function removeFollowUp(id: string): void {
@@ -558,4 +595,5 @@ export function resetFollowUpsForTest(): void {
   cached = null;
   listeners.clear();
   byAutomation.clear();
+  claimed.clear();
 }

@@ -262,6 +262,11 @@ export interface AdapterConfig {
    *  the session with, keyed by control id. permissionMode is passed
    *  separately. Missing ids mean the provider default applies. */
   controls?: Record<string, string> | null;
+  /** The thread must ask before tools run (a GitHub label automation's):
+   *  an adapter whose agent has modes of its own that skip asking moves off
+   *  one before the session is ready, and whenever the agent switches to
+   *  one itself. Grove's own permission mode is kept off Auto separately. */
+  askFirst?: boolean;
   /** Show a readable summary of the model's thinking (false: show none).
    *  Unset means true. Only adapters with the thinkingSummaries capability
    *  read it. */

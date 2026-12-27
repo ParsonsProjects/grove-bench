@@ -22,6 +22,8 @@ vi.mock('./logger.js', () => ({
 
 import {
   addFollowUp,
+  automationStartClaimed,
+  claimAutomationStart,
   closeFollowUp,
   followUpOperationsFor,
   followUpsForSystemPrompt,
@@ -30,12 +32,13 @@ import {
   markFollowUpStarted,
   onFollowUpsChanged,
   removeFollowUp,
+  releaseAutomationStart,
   reopenFollowUp,
   resetFollowUpsForTest,
   resolveProject,
   setFollowUpPriority,
 } from './follow-ups.js';
-import { FOLLOW_UP_LIMITS, type FollowUp } from '../shared/follow-ups.js';
+import { FOLLOW_UP_ENDED_BEFORE_START, FOLLOW_UP_LIMITS, type FollowUp } from '../shared/follow-ups.js';
 
 // Simulated disk so writeFileSync -> readFileSync round-trips work.
 let disk: string | null;
@@ -225,6 +228,38 @@ describe('addFollowUp from a GitHub issue', () => {
     expect(again).toMatchObject({ existing: true, followUp: { id: fromIssue.followUp.id } });
     // Another automation's is its own.
     expect(addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1, 'a2') }).existing).toBe(false);
+  });
+
+  it("holds a follow-up an automation is starting until its thread is saved against it, and refuses one that ended", () => {
+    const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
+    claimAutomationStart(f.id);
+    expect(automationStartClaimed(f.id)).toBe(true);
+    // A save that fails keeps the hold: the window tries the note again.
+    mockWriteFileSync.mockImplementationOnce(() => { throw Object.assign(new Error('locked'), { code: 'EPERM' }); });
+    expect(() => markFollowUpStarted(f.id, 't1', true)).toThrow();
+    expect(automationStartClaimed(f.id)).toBe(true);
+    markFollowUpStarted(f.id, 't1', true);
+    expect(automationStartClaimed(f.id)).toBe(false);
+    // A start that failed lets go.
+    claimAutomationStart(f.id);
+    releaseAutomationStart(f.id);
+    expect(automationStartClaimed(f.id)).toBe(false);
+    closeFollowUp(f.id, { withdrawn: true });
+    expect(() => claimAutomationStart(f.id)).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
+  });
+
+  it('brings back a withdrawn issue follow-up, in its place, once the issue is labelled again', () => {
+    const { followUp: first } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: 'Old', source: source(1) });
+    closeFollowUp(first.id, { reason: 'lost the label', withdrawn: true });
+    const again = addFollowUp({ repoPath: '/repo', title: 'Crash on save (v2)', details: 'New', source: source(1) }, 99);
+    expect(again.existing).toBe(false);
+    expect(again.followUp).toMatchObject({ id: first.id, title: 'Crash on save (v2)', details: 'New', createdAt: 99 });
+    expect(again.followUp.closedAt).toBeUndefined();
+    expect(again.followUp.withdrawn).toBeUndefined();
+    expect((listFollowUps() ?? []).filter((f) => f.id === first.id)).toHaveLength(1);
+    // Closed any other way, it stays closed.
+    closeFollowUp(first.id, {});
+    expect(addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) }).existing).toBe(true);
   });
 
   it('drops the issue marks older versions kept, keeping the follow-up', () => {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { askingValue, initialControls } from './session-config.js';
+import { initialControls } from './session-config.js';
+import { askingValue } from '../shared/ask-first.js';
 import type { ControlDescriptor } from '../shared/types.js';
 
 const mode: ControlDescriptor = {

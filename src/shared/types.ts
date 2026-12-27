@@ -105,6 +105,10 @@ export interface CreateSessionOpts {
   /** Its agent must ask before tools run: not in Auto mode, nor in an
    *  agent's own mode that skips asking (a GitHub label automation's thread). */
   askFirst?: boolean;
+  /** The follow-up an automation starts this thread for: main refuses it
+   *  (FOLLOW_UP_ENDED_BEFORE_START) if it has ended, and holds it from
+   *  being withdrawn while the thread starts. */
+  automationFollowUpId?: string;
 }
 
 /** 'sleeping': an open conversation whose agent process was shut down after

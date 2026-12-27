@@ -88,7 +88,8 @@ class AutomationGateStore {
    *  the agents or the account's saved figures are still being read: they
    *  may say it is over a limit. */
   checkTurn(sessionId: string, now = Date.now()): GateResult {
-    const accountId = usageStore.providerFor(sessionId);
+    // As the rest of the gate counts it: no agent type is the default agent.
+    const accountId = this.accountOf(sessionStore.sessions.find((s) => s.id === sessionId)?.agentType);
     if (!agentsStore.loaded || !usageStore.known(accountId)) {
       // Read them for next time: the turn waits and goes out on a later
       // check (prStore's runPendingAuto).

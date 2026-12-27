@@ -30,6 +30,7 @@ import type {
 } from '../types.js';
 import type { AgentStage, ControlDescriptor, ControlOption, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
 import { CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
+import { askingValue } from '../../../shared/ask-first.js';
 import { cleanEnv } from '../../agent-utils.js';
 import { decideToolCall, groveServersOf } from '../../tool-policy.js';
 import { RunningCost } from '../running-cost.js';
@@ -755,6 +756,9 @@ class AcpQuery {
   private pendingPermissions = new Set<(outcome: AcpPermissionOutcome) => void>();
   /** Calls this turn the agent asked Grove about. */
   private askedCalls = new Set<string>();
+  /** The thread must ask first (config.askFirst), until you pick an option
+   *  that skips asking yourself (setControl). */
+  private askFirst: boolean;
   /** Whether this process was already caught acting without asking. */
   private warnedUnasked = false;
 
@@ -765,6 +769,7 @@ class AcpQuery {
     private readonly hooks: AdapterHooks,
   ) {
     this.groveMode = config.permissionMode;
+    this.askFirst = config.askFirst === true;
     this.ready = this.setUp().then(
       () => true,
       (e) => {
@@ -794,7 +799,14 @@ class AcpQuery {
       },
       setModel: (model) => this.setModel(model),
       setPermissionMode: (mode) => { this.groveMode = mode; },
-      setControl: (id, value) => this.setControl(id, value),
+      setControl: (id, value) => {
+        // Grove only sends one that skips asking when you picked it
+        // yourself: from then on the thread no longer has to ask.
+        if (this.askFirst && this.adapter.getControls().find((d) => d.id === id)?.options.find((o) => o.value === value)?.tone === 'danger') {
+          this.askFirst = false;
+        }
+        return this.setControl(id, value);
+      },
     };
   }
 
@@ -823,6 +835,9 @@ class AcpQuery {
     const mcpServers = await this.groveMcpServers();
     await withTimeout(this.openSession(mcpServers), STARTUP_TIMEOUT_MS, `${def.displayName} session start`);
     await this.applyStartingChoices();
+    // Before the session is ready, so the first prompt never goes out in a
+    // mode that skips asking. None that asks: the start fails.
+    await this.enforceAsking();
     await Promise.race([this.commandsArrived, new Promise((resolve) => setTimeout(resolve, COMMANDS_WAIT_MS))]);
 
     this.emit({
@@ -969,6 +984,30 @@ class AcpQuery {
       if (id === CONTROL_IDS.permissionMode) continue;
       await this.setControl(id, value).catch((e) => logger.warn(`[${this.def.id}] could not set ${id}=${value}:`, e));
     }
+  }
+
+  /** For a thread that must ask first (askFirst): each of the agent's own
+   *  controls set to an option that skips asking (tone 'danger') moved to
+   *  one that asks. Throws when none does. */
+  private async enforceAsking(): Promise<void> {
+    if (!this.askFirst) return;
+    const values = this.controlValues();
+    for (const d of this.adapter.getControls()) {
+      const value = values[d.id];
+      if (d.id === CONTROL_IDS.permissionMode || value === undefined) continue;
+      const asking = askingValue(d, value);
+      if (asking !== value) {
+        logger.info(`[${this.def.id}] ${d.id}=${value} skips asking, which this thread may not: set to ${asking}`);
+        await this.setControl(d.id, asking);
+      }
+    }
+  }
+
+  /** The agent switched a control itself: for a thread that must ask first,
+   *  moved straight back off one that skips asking. */
+  private afterAgentChange(): void {
+    if (!this.askFirst) return;
+    void this.enforceAsking().catch((e: unknown) => this.fail(e));
   }
 
   private fail(e: unknown): void {
@@ -1275,12 +1314,14 @@ class AcpQuery {
         const before = this.controlValues();
         this.modes = { ...this.modes, currentModeId: update.currentModeId };
         this.reportControlChanges(before);
+        this.afterAgentChange();
         return;
       }
       case 'config_option_update': {
         const before = this.controlValues();
         this.takeConfigOptions(update.configOptions);
         this.reportControlChanges(before);
+        this.afterAgentChange();
         return;
       }
       case 'session_info_update':
