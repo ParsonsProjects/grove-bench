@@ -6,7 +6,7 @@ The sidebar on the left is your inbox: every open thread, with what needs you fi
 - **Follow-ups**, **Memory** and **Skills**: what belongs to a project rather than to a thread (see [Follow-ups](follow-ups.md), [Project Memory](memory.md) and [Skills](status-bar.md#skills)). Skills opens on the open thread's skills, or on **Scheduled** when no thread is open. With a project picked, Memory opens on it, its follow-ups come first, and the number counts only its own
 - **The view in use**, then **Search threads** (`Ctrl+R`), the board (when it's on) and **New** (`Ctrl+N`)
 - **The threads**, and under them the pull requests [waiting for my review](#waiting-for-my-review)
-- At the foot, [Automatic work](#automatic-work) on a line of its own while there is any, then **how many threads are closed** (click it to list them), clean-up, settings and the button that folds the sidebar
+- At the foot, **how many threads are closed**: click it to list them, then clean-up, settings and the button that folds the sidebar
 
 The list goes through a **view**: a saved way of filtering, grouping and ordering threads. You start with five views. **Open** is the live working set, under a heading for each status: **Needs you** first, then **Error**, **Working**, **Unread** and **Idle**. **Projects** lists each project (a folder, usually a git repository) with all of its threads, closed ones too. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you, with something new, or stopped with an error (see [Working through Needs me](#working-through-needs-me)), and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
 
@@ -163,7 +163,7 @@ Grove Bench also starts on the landing screen. The threads you had open are list
 
 ## Automatic work
 
-When Grove has work to start by itself (a scheduled skill that isn't paused, or PR auto mode on a thread), a line over the sidebar's foot shows **Auto 1/2**: how many threads from automations are running, and the most at once. A thread counts while it works or waits on you. Its dot is blue while one runs and green while none does. After **Pause** it reads **Auto paused**, with a grey dot. It adds how many wait to start, for example **Auto 1/2 · 3 waiting**.
+When Grove has work to start by itself (a scheduled skill that isn't paused, or PR auto mode on a thread), the title bar shows **Auto 1/2**, just left of the agent monitor, so you see it on the board too: how many threads from automations are running, and the most at once. A thread counts while it works or waits on you. Its dot is blue while one runs and green while none does. After **Pause** it reads **Auto paused**, with a grey dot. It adds how many wait to start, for example **Auto 1/2 · 3 waiting**.
 
 Click it for:
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The automation gate at the foot of the sidebar (docs/inbox-plan.md),
+   * The automation gate in the title bar, beside the agent monitor (docs/inbox-plan.md),
    * as it is about the whole app, not one thread: whether
    * automatic work runs or is paused, how many threads automations run
    * against the cap, and each plan account's usage against the limits set
@@ -106,14 +106,13 @@
 </script>
 
 {#if shown}
-  <!-- A line of its own over the sidebar's foot: beside the foot's icons a
-       label had no room, and was cut to a dot at the narrowest width. -->
-  <StatusBarPopover bind:open panelClass="w-72" class="min-w-0 px-3 pt-1.5" label="Automatic work">
+  <!-- In the title bar, beside the agent monitor: seen whatever is open,
+       the board (which folds the sidebar) included. -->
+  <StatusBarPopover bind:open panelClass="w-72" class="h-full" side="below" align="right" label="Automatic work">
     {#snippet trigger()}
-      <Button
-        variant="quiet"
-        size="xs"
-        class="w-full min-w-0 justify-start gap-1.5 {open ? 'bg-sidebar-accent text-foreground' : ''}"
+      <button
+        type="button"
+        class="win-btn flex h-full items-center gap-1.5 px-2.5 text-caption text-muted-foreground transition-colors hover:bg-muted hover:text-foreground {open ? 'bg-muted text-foreground' : ''}"
         onclick={toggleOpen}
         title="{label}. Click for the limits and Pause"
         aria-label={label}
@@ -123,8 +122,8 @@
         data-testid="automations"
       >
         <span class="size-1.5 shrink-0 {gate.paused ? 'bg-muted-foreground/40' : running.length > 0 ? 'bg-status-working' : 'bg-green-500'}" aria-hidden="true"></span>
-        <span class="truncate min-w-0">{gate.paused ? 'Auto paused' : `Auto ${running.length}${gate.maxThreads > 0 ? `/${gate.maxThreads}` : ''}`}{queue.length > 0 ? ` · ${queue.length} waiting` : ''}</span>
-      </Button>
+        <span class="whitespace-nowrap">{gate.paused ? 'Auto paused' : `Auto ${running.length}${gate.maxThreads > 0 ? `/${gate.maxThreads}` : ''}`}{queue.length > 0 ? ` · ${queue.length} waiting` : ''}</span>
+      </button>
     {/snippet}
 
     <div class="flex flex-col gap-3 text-xs">
@@ -199,3 +198,10 @@
     </div>
   </StatusBarPopover>
 {/if}
+
+<style>
+  /* Out of the title bar's drag region, like its other buttons. */
+  .win-btn {
+    -webkit-app-region: no-drag;
+  }
+</style>

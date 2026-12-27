@@ -39,7 +39,6 @@
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import ViewBar from './ViewBar.svelte';
   import ProjectTiles from './ProjectTiles.svelte';
-  import SidebarAutomations from './SidebarAutomations.svelte';
   import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import SidebarViewHeading from './SidebarViewHeading.svelte';
   import type { ViewFilter } from '../../shared/sidebar-views.js';
@@ -1920,11 +1919,8 @@
 
   <GroupNameDialog />
 
-  <!-- Bottom controls: automatic work, app-wide, on a line of its own while
-       there is any to hold, then the row of buttons. -->
-  <div class="border-t border-sidebar-border {collapsed ? 'hidden' : ''}">
-  <SidebarAutomations />
-  <div class="px-3 py-2 flex items-center gap-0.5">
+  <!-- Bottom controls -->
+  <div class="px-3 py-2 border-t border-sidebar-border {collapsed ? 'hidden' : 'flex'} items-center gap-0.5">
     <Button
       variant="quiet"
       size="xs"
@@ -1938,7 +1934,6 @@
     {@render cleanupButton()}
     {@render settingsButton()}
     <PanelToggle panel="sidebar" label="sidebar" />
-  </div>
   </div>
 
   <!-- Resize handle: drag to adjust sidebar width (persisted) -->

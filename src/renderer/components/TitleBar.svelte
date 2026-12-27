@@ -2,6 +2,7 @@
   import { PIXEL_TREE } from '../lib/pixel-tree.js';
   import UpdateNotification from './UpdateNotification.svelte';
   import AgentMonitorTrigger from './AgentMonitorTrigger.svelte';
+  import SidebarAutomations from './SidebarAutomations.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
   import { helpStore } from '../stores/help.svelte.js';
   import { goHomeOrNeedsMe, onNeedsMe } from '../lib/needs-me.js';
@@ -131,7 +132,10 @@
   }
 </script>
 
-<div class="titlebar flex items-center h-8 bg-card border-b border-border select-none shrink-0 relative overflow-hidden">
+<!-- Not overflow-hidden: the Automatic work popover opens below it. The
+     pixels are clipped on a layer of their own. -->
+<div class="titlebar flex items-center h-8 bg-card border-b border-border select-none shrink-0 relative z-40">
+  <div class="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden="true">
   <!-- Individual pixels: solid grid on left, dissolving to scattered on right -->
   {#each greyPixels as g, i (i)}
     <span
@@ -154,6 +158,7 @@
       "
     ></span>
   {/each}
+  </div>
 
   <div class="flex-1 app-drag px-3 flex items-center h-full relative z-10">
     <!-- The way home: no thread open, so the landing shows (Pick a thread,
@@ -179,6 +184,7 @@
     <UpdateNotification />
   </div>
   <div class="flex items-center h-full relative z-10">
+    <SidebarAutomations />
     <AgentMonitorTrigger />
     <button
       onclick={() => helpStore.show()}
