@@ -440,6 +440,7 @@ export function registerHandlers() {
     const permissionMode = isPermissionMode(opts.permissionMode) ? opts.permissionMode : undefined;
     const model = typeof opts.model === 'string' && opts.model ? opts.model : undefined;
     const controls = sanitizeControls(opts.controls);
+    const askFirst = opts.askFirst === true;
     // A stopped thread keeps its id in the manifest.
     if (opts.id !== undefined && await worktreeManager.getWorktreeOrManifest(id)) throw new Error(ID_IN_USE);
 
@@ -483,7 +484,9 @@ export function registerHandlers() {
           model,
           controls,
           noGit,
+          askFirst,
         });
+        if (askFirst) await worktreeManager.saveAskFirst(entry.id, true).catch((e: unknown) => logger.warn(`Failed to save ask-first for ${entry.id}:`, e));
       } catch (err) {
         perfSteps.fail(entry.id, 'setup failed');
         throw err;
@@ -709,12 +712,14 @@ export function registerHandlers() {
           permissionMode,
           model,
           controls,
+          askFirst,
           adoptSetupEvents: () => {
             const events = prelaunchEvents.get(id) ?? [];
             prelaunchEvents.delete(id);
             return events;
           },
         });
+        if (askFirst) await worktreeManager.saveAskFirst(worktree.id, true).catch((e: unknown) => logger.warn(`Failed to save ask-first for ${worktree.id}:`, e));
 
         logger.info(`Session created: id=${worktree.id}`);
       } catch (err) {
@@ -786,6 +791,7 @@ export function registerHandlers() {
       const adapterType = await worktreeManager.getAdapterType(id);
       // ...and what it has spent, which its history may no longer add up to.
       const savedLimits = await worktreeManager.getThreadLimits(id);
+      const askFirst = await worktreeManager.getAskFirst(id);
       logger.info(`Resuming session: id=${id}, branch=${worktree.branch}, providerSession=${providerSessionId ?? 'none'}, model=${savedModel ?? 'default'}`);
       perfSteps.step(id, 'lookup');
 
@@ -801,6 +807,7 @@ export function registerHandlers() {
         adapterType,
         noGit: !!worktree.noGit,
         savedLimits,
+        askFirst,
       });
 
       logger.info(`Session resumed: id=${session.id}`);

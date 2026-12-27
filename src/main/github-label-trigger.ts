@@ -49,9 +49,21 @@ export function dueForPoll(schedules: readonly SkillSchedule[], now: number): Sk
   return schedules.filter((s) => waitsForLabel(s) && now - (lastPolled.get(s.id) ?? -Infinity) >= GITHUB_POLL_MS);
 }
 
+/** Characters that take no room on screen: zero-width ones, joiners, word
+ *  joiners and invisible operators, the byte-order mark, direction controls
+ *  and Unicode tags. A soft hyphen shows only at a line break. */
+const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F]/g;
+
+/** The issue's words as the person who labelled it saw them on GitHub: no
+ *  HTML comments (one left open hides the rest) and no invisible characters,
+ *  as the label vouches only for what was shown. */
+function visibleText(text: string): string {
+  return text.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(INVISIBLE, '');
+}
+
 /** The issue's text as the follow-up's details, saying so when it is cut. */
 function details(body: string, url: string): string {
-  const text = body.trim();
+  const text = visibleText(body).trim();
   if (!text) return '(The issue has no description.)';
   if (text.length <= FOLLOW_UP_LIMITS.details) return text;
   const note = `\n\n(Grove Bench cut the issue's text here: it has ${text.length} characters. The rest is at ${url}, `
@@ -112,7 +124,7 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
       try {
         addFollowUp({
           repoPath: schedule.repoPath,
-          title: text.title,
+          title: visibleText(text.title).trim() || `Issue #${issue.number}`,
           details: details(text.body, issue.url),
           priority: 'normal',
           source: { kind: 'github', key, url: issue.url, number: issue.number, author: issue.author, labelledBy: event.actor, automationId: schedule.id },

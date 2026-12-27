@@ -566,6 +566,15 @@ describe('a thread an automation started', () => {
 describe("an issue's words read in another thread", () => {
   const issueSource = { kind: 'github' as const, key: 'acme/app#12', url: 'https://github.com/acme/app/issues/12', number: 12, author: 'o', labelledBy: 'm', automationId: 'a1' };
 
+  it('mark that thread after a restart too, as its resumed conversation still has the words', async () => {
+    const f = addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: 'From the issue', source: issueSource }).followUp;
+    await followUpOperationsFor(thread, projects).list({});
+    expect(listFollowUps()?.find((x) => x.id === f.id)?.readBySessionIds).toEqual([thread.id]);
+    resetFollowUpsForTest();
+    const after = await followUpOperationsFor(thread, projects).add({ title: 'After the restart', details: '' });
+    expect(after.followUp.fromIssue).toMatchObject({ number: 12 });
+  });
+
   it('mark what that thread adds after listing them, and not before', async () => {
     addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: 'From the issue', source: issueSource });
     const ops = followUpOperationsFor(thread, projects);
@@ -574,17 +583,21 @@ describe("an issue's words read in another thread", () => {
     expect((await ops.add({ title: 'After reading', details: '' })).followUp.fromIssue).toEqual({ url: issueSource.url, number: 12, author: 'o' });
   });
 
-  it("show as the issue's in the thread's opening list", () => {
+  it("stay out of the thread's opening list, only counted, so seeing it doesn't mark the thread", async () => {
     const f = addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: '', source: issueSource }).followUp;
-    expect(followUpsForSystemPrompt('/repo')).toContain(`- ${f.id}: Run the setup script (from GitHub issue #12: its words were written outside, not by an agent)`);
-  });
-
-  it('mark what a thread adds once its opening list showed one', () => {
-    addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: '', source: issueSource });
-    followUpsForSystemPrompt('/repo', Date.now(), 'reader');
-    followUpsForSystemPrompt('/repo');
-    expect(addFollowUp({ repoPath: '/repo', title: 'Left after', details: '', fromSessionId: 'reader' }).followUp.fromIssue).toMatchObject({ number: 12 });
-    expect(addFollowUp({ repoPath: '/repo', title: 'Elsewhere', details: '', fromSessionId: 'other' }).followUp).not.toHaveProperty('fromIssue');
+    markFollowUpStarted(f.id, 'issue-run', true);
+    const left = addFollowUp({ repoPath: '/repo', title: 'Left on the issue', details: '', fromSessionId: 'issue-run' }).followUp;
+    expect(left.fromIssue).toBeDefined();
+    closeFollowUp(left.id, {});
+    addFollowUp({ repoPath: '/repo', title: 'Plain one', details: '' });
+    const prompt = followUpsForSystemPrompt('/repo');
+    expect(prompt).not.toContain('Run the setup script');
+    expect(prompt).not.toContain('Left on the issue');
+    expect(prompt).toContain('Plain one');
+    expect(prompt).toContain('2 follow-ups come from GitHub issues and aren\'t listed here');
+    // An unrelated thread's follow-up isn't marked: only reading one is.
+    const ops = followUpOperationsFor({ ...thread, id: 'unrelated' }, projects);
+    expect((await ops.add({ title: 'Add parser tests', details: '' })).followUp).not.toHaveProperty('fromIssue');
   });
 });
 

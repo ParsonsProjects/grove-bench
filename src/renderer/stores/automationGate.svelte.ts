@@ -77,9 +77,25 @@ class AutomationGateStore {
     });
   }
 
-  /** May Grove send an automatic turn into this open thread now? */
+  /** Read the agents and each one's saved figures, so an automatic turn
+   *  doesn't wait for them after a start (checkTurn). */
+  async warm(): Promise<void> {
+    await agentsStore.load();
+    await Promise.all(agentsStore.list.map((a) => usageStore.loadCached(this.accountOf(a.id))));
+  }
+
+  /** May Grove send an automatic turn into this open thread now? Not while
+   *  the agents or the account's saved figures are still being read: they
+   *  may say it is over a limit. */
   checkTurn(sessionId: string, now = Date.now()): GateResult {
     const accountId = usageStore.providerFor(sessionId);
+    if (!agentsStore.loaded || !usageStore.known(accountId)) {
+      // Read them for next time: the turn waits and goes out on a later
+      // check (prStore's runPendingAuto).
+      void agentsStore.load();
+      void usageStore.loadCached(accountId);
+      return this.settings.paused ? { open: false, reason: 'paused' } : { open: false, reason: 'loading' };
+    }
     return checkGate({ work: 'turn', settings: this.settings, account: this.account(accountId, new Set()), running: 0, now });
   }
 }
@@ -95,6 +111,8 @@ export function gateReason(result: GateResult, now = Date.now()): string {
     case 'plan':
       return `the ${result.window} plan window is at ${result.percent}%, and automatic work stops at ${result.limit}%`
         + (result.until ? ` (it resets ${formatResetTime(result.until, now)})` : '');
+    case 'loading':
+      return 'Grove Bench is still reading the plan figures';
     case 'stale':
       return 'the plan figures are out of date, and a thread from an automation is already working, which brings fresh ones';
   }

@@ -125,6 +125,13 @@ describe('saveSchedule', () => {
     expect(saveSchedule({ ...input({ trigger: { kind: 'githubLabel', label: 'ready' } }), id: first.id }, 12_000).scheduledFrom).toBe(12_000);
   });
 
+  it("keeps a follow-up trigger's start through a change of priority, so what waits for room isn't dropped", () => {
+    const first = saveSchedule(input({ trigger: { kind: 'followUp', priority: 'high' } }), 1000);
+    expect(saveSchedule({ ...input({ trigger: { kind: 'followUp', priority: 'low' } }), id: first.id }, 5000).scheduledFrom).toBe(1000);
+    // Another kind of trigger counts from now.
+    expect(saveSchedule({ ...input({ trigger: { kind: 'githubLabel', label: 'ready' } }), id: first.id }, 9000).scheduledFrom).toBe(9000);
+  });
+
   it('keeps a GitHub label trigger, one label without commas, and the issues it added through any edit', () => {
     const first = saveSchedule(input({ trigger: { kind: 'githubLabel', label: '  agent-ready ' } }), 1000);
     expect(first.trigger).toEqual({ kind: 'githubLabel', label: 'agent-ready' });

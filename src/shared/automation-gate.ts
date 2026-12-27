@@ -51,7 +51,10 @@ export type GateClosed =
   | { open: false; reason: 'plan'; window: string; percent: number; limit: number; until?: number }
   /** The figures are stale and a thread already runs on the account: its
    *  first turn brings fresh ones. */
-  | { open: false; reason: 'stale' };
+  | { open: false; reason: 'stale' }
+  /** The agents or the saved figures aren't read yet (just after a start):
+   *  an automatic turn waits for them, as they may say it's over a limit. */
+  | { open: false; reason: 'loading' };
 
 export type GateResult = { open: true } | GateClosed;
 

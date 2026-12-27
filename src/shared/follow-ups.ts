@@ -111,6 +111,9 @@ export interface FollowUp {
   startedSessionIds?: string[];
   /** Those an automation started. */
   automationSessionIds?: string[];
+  /** Threads whose agent read it in followup_list (the last 50), when it
+   *  comes from a GitHub issue: what they leave after is marked fromIssue. */
+  readBySessionIds?: string[];
   /** Set when a thread an automation started left it: no follow-up
    *  automation starts it, so one automation can't feed itself or another
    *  in a loop. Saved, so a restart or a long run doesn't forget it. */

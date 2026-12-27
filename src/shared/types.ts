@@ -102,6 +102,9 @@ export interface CreateSessionOpts {
   /** Starting values for the agent's other controls (effort, thinking, …),
    *  keyed by control id. Values the model doesn't offer are ignored. */
   controls?: Record<string, string>;
+  /** Its agent must ask before tools run: not in Auto mode, nor in an
+   *  agent's own mode that skips asking (a GitHub label automation's thread). */
+  askFirst?: boolean;
 }
 
 /** 'sleeping': an open conversation whose agent process was shut down after

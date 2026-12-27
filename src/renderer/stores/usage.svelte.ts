@@ -21,7 +21,8 @@ class UsageStore {
   byProvider = $state<Record<string, ProviderUsage>>({});
   loading = $state<Record<string, boolean>>({});
   private inflight: Record<string, Promise<void> | undefined> = {};
-  private cachedAsked = new Set<string>();
+  private cachedAsked = new Map<string, Promise<void>>();
+  private cachedRead = new Set<string>();
 
   /** Forget everything, saved snapshots included (tests). */
   reset(): void {
@@ -29,6 +30,13 @@ class UsageStore {
     this.loading = {};
     this.inflight = {};
     this.cachedAsked.clear();
+    this.cachedRead.clear();
+  }
+
+  /** Whether the provider's figures are known as well as they can be: here,
+   *  or its saved snapshot read (there may be none). */
+  known(providerId: string): boolean {
+    return !!this.byProvider[providerId] || this.cachedRead.has(providerId);
   }
 
   get(providerId: string): ProviderUsage | null {
@@ -77,15 +85,24 @@ class UsageStore {
    * when nothing newer is here yet. Covers drafts, which have no session to
    * fetch through.
    */
-  async loadCached(providerId: string): Promise<void> {
-    if (this.byProvider[providerId] || this.cachedAsked.has(providerId)) return;
-    this.cachedAsked.add(providerId);
-    try {
-      const cached = await window.groveBench.getCachedUsage(providerId);
-      if (cached && !this.byProvider[providerId]) this.byProvider[providerId] = cached;
-    } catch (e) {
-      console.warn('[usage] cached snapshot failed:', e);
-    }
+  loadCached(providerId: string): Promise<void> {
+    if (this.byProvider[providerId]) return Promise.resolve();
+    // Asked already: that read, still going or done.
+    const asked = this.cachedAsked.get(providerId);
+    if (asked) return asked;
+    const read = (async () => {
+      try {
+        const cached = await window.groveBench.getCachedUsage(providerId);
+        if (cached && !this.byProvider[providerId]) this.byProvider[providerId] = cached;
+        this.cachedRead.add(providerId);
+      } catch (e) {
+        // Asked again next time.
+        this.cachedAsked.delete(providerId);
+        console.warn('[usage] cached snapshot failed:', e);
+      }
+    })();
+    this.cachedAsked.set(providerId, read);
+    return read;
   }
 
   /**

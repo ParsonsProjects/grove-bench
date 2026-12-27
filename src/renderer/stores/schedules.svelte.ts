@@ -203,6 +203,7 @@ class SchedulesStore {
         repoPath: run.repoPath,
         text,
         ...(run.followUpId ? { followUpId: run.followUpId, byAutomation: true } : {}),
+        ...(allowsAutoMode(run) ? {} : { askFirst: true }),
         agentId: run.agentId,
         ...(run.model ? { model: run.model } : {}),
         start: run.start === 'folder' ? { kind: 'folder' } : { kind: 'new', branchName: '', baseBranch: '' },
@@ -228,6 +229,7 @@ class SchedulesStore {
    *  arrive in any order, so each asks for one when it is in. */
   markRestored(): void {
     this.restored = true;
+    void automationGate.warm();
     this.checkFollowUps();
   }
 

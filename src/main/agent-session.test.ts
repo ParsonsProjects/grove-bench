@@ -64,6 +64,7 @@ vi.mock('./worktree-manager.js', () => ({
     saveAdapterType: vi.fn().mockResolvedValue(undefined),
     saveThreadLimits: vi.fn().mockResolvedValue(undefined),
     getThreadLimits: vi.fn().mockResolvedValue(undefined),
+    saveAskFirst: vi.fn().mockResolvedValue(undefined),
     saveContextUsage: vi.fn().mockResolvedValue(undefined),
     getContextUsage: vi.fn().mockResolvedValue(undefined),
     writeAgentSettings: vi.fn().mockResolvedValue(undefined),
@@ -6451,6 +6452,36 @@ describe('AgentSessionManager session controls', () => {
     expect(syncs.at(-1)?.values.thinking).toBe('off');
 
     await sessionManager.destroySession('ctl-agent');
+  });
+
+  it("keeps a thread that must ask first out of Auto and out of an agent mode that skips asking, until you pick one", async () => {
+    const original = mockAdapter.getControls.bind(mockAdapter);
+    const spy = vi.spyOn(mockAdapter, 'getControls').mockImplementation((model) => [
+      ...original(model),
+      { id: 'acp:mode', label: 'Agent mode', default: 'default', options: [
+        { value: 'default', label: 'Default' }, { value: 'yolo', label: 'YOLO', tone: 'danger' as const },
+      ] },
+    ]);
+    try {
+      settingsMock.getSettings.mockReturnValueOnce({ ...SETTINGS, adapterDefaults: { mock: { permissionMode: 'auto', 'acp:mode': 'yolo' } } });
+      await sessionManager.createSession({ id: 'ctl-ask', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', askFirst: true });
+      await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+      const session = sessionManager.getSession('ctl-ask')!;
+      expect(session.permissionMode).toBe('default');
+      expect(session.controls['acp:mode']).toBe('default');
+      // The agent switches itself: back to asking, and told so.
+      mockAdapter.control!.emitEvent({ type: 'agent_controls', values: { 'acp:mode': 'yolo' } });
+      await vi.waitFor(() => expect(session.queryHandle?.setControl).toHaveBeenCalledWith('acp:mode', 'default'));
+      expect(session.controls['acp:mode']).toBe('default');
+      // You pick it yourself: yours, and kept.
+      await sessionManager.setControl('ctl-ask', 'acp:mode', 'yolo');
+      expect(session.controls['acp:mode']).toBe('yolo');
+      expect(session.askFirst).toBe(false);
+      expect(worktreeManager.saveAskFirst).toHaveBeenCalledWith('ctl-ask', false);
+      await sessionManager.destroySession('ctl-ask');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('setControl records the value without a live handle so the next query start picks it up', async () => {

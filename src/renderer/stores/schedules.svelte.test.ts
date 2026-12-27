@@ -452,7 +452,7 @@ describe('follow-up automations', () => {
     followUpsStore.list = [followUp('issue', { source })];
     await schedulesStore.runFollowUps();
     expect(startThreadFor).toHaveBeenCalledTimes(1);
-    expect(startThreadFor.mock.calls[0][0]).toMatchObject({ followUpId: 'issue' });
+    expect(startThreadFor.mock.calls[0][0]).toMatchObject({ followUpId: 'issue', askFirst: true });
     expect(startThreadFor.mock.calls[0][0].text).toContain('This is GitHub issue #12');
     expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('gh', { sessionId: 't1' });
 

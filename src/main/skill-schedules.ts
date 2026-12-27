@@ -51,8 +51,13 @@ export function saveSchedule(raw: unknown, now = Date.now()): SkillSchedule {
   if (input.id && !old) throw new Error('That schedule was deleted');
   // A new trigger counts from now too: setting one to follow-ups doesn't
   // start every follow-up left before. A trigger other than the timing keeps
-  // its start through Pause and Resume, and the timing it doesn't use.
-  const sameTrigger = !!old && JSON.stringify(scheduleTrigger(old)) === JSON.stringify(scheduleTrigger(input));
+  // its start through Pause and Resume, and the timing it doesn't use; a
+  // follow-up trigger keeps it through a change of priority too, or the
+  // follow-ups waiting for room would be dropped by widening it.
+  const before = old ? scheduleTrigger(old) : undefined;
+  const after = scheduleTrigger(input);
+  const sameTrigger = !!before && (JSON.stringify(before) === JSON.stringify(after)
+    || (before.kind === 'followUp' && after.kind === 'followUp'));
   const takesFollowUps = scheduleTrigger(input).kind !== 'timing';
   const keep = old && sameTrigger
     && (takesFollowUps || (old.paused === input.paused && JSON.stringify(old.timing) === JSON.stringify(input.timing)));

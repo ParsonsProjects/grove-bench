@@ -5,6 +5,8 @@ import { prStore, prActionError, updateBranchNote } from './pr.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { messageStore } from './messages.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { automationGate } from './automationGate.svelte.js';
+import { usageStore } from './usage.svelte.js';
 import type { PrInfo, SessionStatus } from '../../shared/types.js';
 import { CI_RERUN_UNANSWERED } from '../../shared/ci-log.js';
 
@@ -33,11 +35,14 @@ async function refreshWith(...prs: PrInfo[]) {
   await prStore.refresh(SID, true);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   prStore.clear(SID);
   sessionStore.needsAttention = {};
   sessionStore.activeSessionId = null;
+  // What the automation gate reads before an automatic turn (app start).
+  await automationGate.warm();
+  await usageStore.loadCached(usageStore.providerFor(SID));
 });
 
 describe('PR actions', () => {

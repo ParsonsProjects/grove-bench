@@ -58,7 +58,7 @@ import { nextContextUsage, sameContextUsage } from './session-context-usage.js';
 import { contextBreakdownLines, promptPartSizes } from './token-usage-log.js';
 import {
   readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode,
-  initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt,
+  askingValue, initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt,
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
 
@@ -402,6 +402,8 @@ class AgentSessionManager {
     /** Runs in a folder without git (the worktree entry's `noGit`): no
      *  checkpoints and no commit identity. */
     noGit?: boolean;
+    /** Must ask before tools run (ManagedSession.askFirst). */
+    askFirst?: boolean;
     /** Hands over events already shown while the conversation was being set
      *  up ("Creating worktree…"), to start its history with. Called once, in
      *  the same tick the session becomes visible, so the caller can drop its
@@ -436,16 +438,16 @@ class AgentSessionManager {
     const appSettings = settings.getSettings();
     const initialModel = opts.model ?? (appSettings.defaultModels?.[adapter.id] || adapter.getModels()[0]?.id || null);
     // The saved default mode is kept per agent with its other control defaults.
-    const effectivePermissionMode = startingPermissionMode(
+    const startingMode = startingPermissionMode(
       adapter, initialModel, opts.permissionMode, appSettings.adapterDefaults?.[adapter.id]?.[CONTROL_IDS.permissionMode],
     );
+    const effectivePermissionMode = opts.askFirst && startingMode === 'auto' ? 'default' : startingMode;
     // Archive expired thread notes first, so the memory index never lists them.
     memoryCompact.expireSessionNotes(repoPath);
     // Path rules, linked projects, project memory, caveman mode and the
     // user's own addition.
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
-      sessionId: id,
       cwd,
       repoPath,
       userAppend: userAppendPrompt,
@@ -503,7 +505,8 @@ class AgentSessionManager {
       extraEnv: opts.extraEnv ?? null,
       eventLogPath: eventLogPath(id),
       displayName: null,
-      controls: initialControls(adapter, initialModel, appSettings.adapterDefaults?.[adapter.id], opts.controls),
+      controls: initialControls(adapter, initialModel, appSettings.adapterDefaults?.[adapter.id], opts.controls, !!opts.askFirst),
+      ...(opts.askFirst ? { askFirst: true } : {}),
       interrupting: false,
       autoSaveInProgress: false,
       emit: null,
@@ -1870,6 +1873,15 @@ class AgentSessionManager {
       }
       const current = session.controls[d.id];
       values[d.id] = current !== undefined && d.options.some((o) => o.value === current) ? current : d.default;
+      // Its agent started (or switched itself) in a mode that skips asking,
+      // which it reports once it is up: back to one that asks.
+      if (session.askFirst) {
+        const asking = askingValue(d, values[d.id]);
+        if (asking !== values[d.id]) {
+          values[d.id] = asking;
+          void session.queryHandle?.setControl?.(d.id, asking)?.catch((e: unknown) => logger.warn(`Couldn't keep ${d.id} asking for session ${session.id}:`, e));
+        }
+      }
     }
     session.controls = values;
     return { descriptors, values };
@@ -1917,6 +1929,11 @@ class AgentSessionManager {
     if (!descriptor) throw new Error(`Unknown control "${controlId}" for ${session.adapter.displayName}`);
     if (!descriptor.options.some((o) => o.value === value)) {
       throw new Error(`"${value}" is not a valid ${descriptor.label} option for ${session.model ?? 'the default model'}`);
+    }
+    // Your own pick: a thread that had to ask first is yours from now on.
+    if (session.askFirst && descriptor.options.find((o) => o.value === value)?.tone === 'danger') {
+      session.askFirst = false;
+      void worktreeManager.saveAskFirst(id, false).catch((e: unknown) => logger.warn(`Failed to save ask-first for ${id}:`, e));
     }
     // Record even without a live handle so the next query start picks it up
     session.controls = { ...session.controls, [controlId]: value };
@@ -2412,7 +2429,6 @@ class AgentSessionManager {
    *  memory, follow-ups, caveman mode and the user's own addition. */
   private rebuildAppendPrompt(session: ManagedSession): void {
     const parts = appendedSystemPromptParts({
-      sessionId: session.id,
       cwd: session.worktreePath,
       repoPath: session.repoPath,
       userAppend: session.userAppendPrompt,
