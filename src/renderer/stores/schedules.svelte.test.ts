@@ -383,14 +383,6 @@ describe('follow-up automations', () => {
     });
   });
 
-  it('leaves you a follow-up an agent left while working on a GitHub issue', async () => {
-    schedulesStore.list = [onFollowUps({ trigger: { kind: 'followUp', priority: 'low' } })];
-    followUpsStore.list = [followUp('child', { fromIssue: { url: 'https://github.com/acme/app/issues/12', number: 12, author: 'o' } })];
-    await schedulesStore.runFollowUps();
-    expect(startThreadFor).not.toHaveBeenCalled();
-    expect(schedulesStore.queue).toEqual([]);
-  });
-
   it("leaves you a follow-up a thread from a follow-up or issue automation left, so they can't feed each other", async () => {
     schedulesStore.list = [onFollowUps({ sessionIds: ['run1'] }), schedule({ id: 'timed', sessionIds: ['daily1'] })];
     followUpsStore.list = [followUp('chain', { fromSessionId: 'run1' }), followUp('fromClock', { fromSessionId: 'daily1' })];

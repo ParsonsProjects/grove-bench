@@ -17,12 +17,18 @@ const DEFAULT_PROVIDER = 'default';
  * so a conversation that hasn't connected yet (or the first one after a
  * restart) still shows the last known figures.
  */
+/** Tries at reading a provider's saved snapshot before going on without it. */
+const CACHED_READ_TRIES = 3;
+
 class UsageStore {
   byProvider = $state<Record<string, ProviderUsage>>({});
   loading = $state<Record<string, boolean>>({});
   private inflight: Record<string, Promise<void> | undefined> = {};
   private cachedAsked = new Map<string, Promise<void>>();
   private cachedRead = new Set<string>();
+  /** Failed reads of the saved snapshot, by provider: after a few it counts
+   *  as read with none, so what waits for it (the automation gate) goes on. */
+  private cachedFailures = new Map<string, number>();
 
   /** Forget everything, saved snapshots included (tests). */
   reset(): void {
@@ -31,6 +37,7 @@ class UsageStore {
     this.inflight = {};
     this.cachedAsked.clear();
     this.cachedRead.clear();
+    this.cachedFailures.clear();
   }
 
   /** Whether the provider's figures are known as well as they can be: here,
@@ -96,9 +103,12 @@ class UsageStore {
         if (cached && !this.byProvider[providerId]) this.byProvider[providerId] = cached;
         this.cachedRead.add(providerId);
       } catch (e) {
-        // Asked again next time.
-        this.cachedAsked.delete(providerId);
+        const failures = (this.cachedFailures.get(providerId) ?? 0) + 1;
+        this.cachedFailures.set(providerId, failures);
         console.warn('[usage] cached snapshot failed:', e);
+        // Asked again next time, up to a few tries: then known as none.
+        if (failures >= CACHED_READ_TRIES) this.cachedRead.add(providerId);
+        else this.cachedAsked.delete(providerId);
       }
     })();
     this.cachedAsked.set(providerId, read);

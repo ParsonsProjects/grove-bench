@@ -991,6 +991,9 @@ export interface LabelledIssue {
 }
 
 const ISSUE_PAGES = 5;
+/** The most issues labelledIssues gives: when it gives fewer, that's all
+ *  of them. */
+export const LABELLED_ISSUES_MAX = ISSUE_PAGES * 100;
 const EVENT_PAGES = 10;
 
 /** owner/repo from an issue's github.com link, or null. */
@@ -1065,12 +1068,13 @@ const ISSUE_TEXT_QUERY = `query($owner: String!, $repo: String!, $number: Int!) 
 
 /** An issue's title and text as they are now, and when the text was last
  *  edited (null: never). Read together, so the time is this text's own; only
- *  GraphQL has it. `repo` is owner/repo. Throws gh's error, or one of its
+ *  GraphQL has it. `repo` is owner/repo; `host`, the GitHub it is on. Throws gh's error, or one of its
  *  own when the answer isn't an issue: never "not edited" for a guess. */
-export async function issueText(repoPath: string, repo: string, issue: number): Promise<{ title: string; body: string; editedAt: number | null }> {
+export async function issueText(repoPath: string, repo: string, issue: number, host?: string): Promise<{ title: string; body: string; editedAt: number | null }> {
   const [owner, name] = repo.split('/');
   const data = JSON.parse(await ghOnline([
-    'api', 'graphql', '-f', `query=${ISSUE_TEXT_QUERY}`, '-f', `owner=${owner}`, '-f', `repo=${name}`, '-F', `number=${issue}`,
+    // The issue's own host: gh api goes to gh's default one otherwise.
+    'api', ...(host ? ['--hostname', host] : []), 'graphql', '-f', `query=${ISSUE_TEXT_QUERY}`, '-f', `owner=${owner}`, '-f', `repo=${name}`, '-F', `number=${issue}`,
   ], repoPath)) as unknown;
   const found = at(data, 'data', 'repository', 'issue');
   const title = at(found, 'title');

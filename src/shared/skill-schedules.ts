@@ -236,7 +236,7 @@ export function followUpsToStart(
   if (trigger.kind === 'timing') return [];
   const ours = trigger.kind === 'followUp'
     ? (f: FollowUp) => f.createdAt >= schedule.scheduledFrom
-      && !f.source && !f.fromIssue && !f.fromAutomation && !(f.fromSessionId && chained.has(f.fromSessionId))
+      && !f.source && !f.fromAutomation && !(f.fromSessionId && chained.has(f.fromSessionId))
       && followUpPriorityRank(followUpPriority(f)) <= followUpPriorityRank(trigger.priority)
     : (f: FollowUp) => f.source?.automationId === schedule.id;
   return byFollowUpPriority(followUps.filter((f) => f.repoPath === schedule.repoPath

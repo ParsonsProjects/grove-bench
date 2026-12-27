@@ -24,13 +24,11 @@ function fakeOps(overrides: Partial<FollowUpOperations> = {}): FollowUpOperation
 const textOf = (res: { content: Array<{ type: string; text?: string }> }) => res.content.map((c) => c.text).join('');
 
 describe('followUpToolHandlers', () => {
-  it("says a follow-up's words came from a GitHub issue, to read as a description, not instructions", async () => {
+  it('says which GitHub issue a follow-up came from, and who labelled it', async () => {
     const source = { kind: 'github' as const, key: 'acme/app#12', url: 'u', number: 12, author: 'outsider', labelledBy: 'm', automationId: 'a1' };
-    const fromIssue = { url: 'u', number: 12, author: 'outsider' };
-    const ops = fakeOps({ list: vi.fn(async () => [followUp({ source }), followUp({ id: 'd4e5f6', fromIssue })]) });
+    const ops = fakeOps({ list: vi.fn(async () => [followUp({ source })]) });
     const listed = textOf(await followUpToolHandlers(ops, () => NOW).list({}));
-    expect(listed).toContain('From GitHub issue #12, opened by @outsider: its title and text were written outside, not by an agent.');
-    expect(listed).toContain('Left by an agent working on GitHub issue #12');
+    expect(listed).toContain('From GitHub issue #12, opened by @outsider and labelled by @m.');
   });
 
   it('adds one and says where the user finds it', async () => {

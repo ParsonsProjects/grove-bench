@@ -13,10 +13,10 @@
  * after it was labelled is left out until it gets the label again.
  * GitHub is polled, not told to call: a desktop app has no address for it.
  */
-import { FOLLOW_UP_LIMITS } from '../shared/follow-ups.js';
+import { FOLLOW_UP_LIMITS, isFollowUpOpen } from '../shared/follow-ups.js';
 import { GITHUB_POLL_MS, scheduleTrigger, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
-import { canTriage, ghOffline, ghRateLimited, ghReason, issueLabelledEvent, issueText, labelledIssues } from './gh.js';
-import { addFollowUp } from './follow-ups.js';
+import { canTriage, ghOffline, ghRateLimited, ghReason, issueLabelledEvent, issueText, LABELLED_ISSUES_MAX, labelledIssues } from './gh.js';
+import { addFollowUp, closeFollowUp, listFollowUps } from './follow-ups.js';
 import { logger } from './logger.js';
 
 /** The start of an outcome this module notes, so a later poll that works
@@ -49,16 +49,23 @@ export function dueForPoll(schedules: readonly SkillSchedule[], now: number): Sk
   return schedules.filter((s) => waitsForLabel(s) && now - (lastPolled.get(s.id) ?? -Infinity) >= GITHUB_POLL_MS);
 }
 
-/** Characters that take no room on screen: zero-width ones, joiners, word
- *  joiners and invisible operators, the byte-order mark, direction controls
- *  and Unicode tags. A soft hyphen shows only at a line break. */
-const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F]/g;
+/** Characters that take no room on screen: Unicode's default-ignorable
+ *  ones (zero-width characters, joiners, direction controls, variation
+ *  selectors, tags, the Hangul fillers) and the soft hyphen, which shows
+ *  only at a line break. Those that are also layout (a tab, a newline) are
+ *  not in it. */
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\u00AD]/gu;
 
-/** The issue's words as the person who labelled it saw them on GitHub: no
- *  HTML comments (one left open hides the rest) and no invisible characters,
- *  as the label vouches only for what was shown. */
+/** The issue's words as the person who labelled it saw them on GitHub, as
+ *  the label vouches only for what was shown: no HTML comments (one left
+ *  open hides the rest), no link reference definitions (`[//]: # (…)`
+ *  shows nothing), no image alt text, and no invisible characters. */
 function visibleText(text: string): string {
-  return text.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(INVISIBLE, '');
+  return text
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/^ {0,3}\[[^\]\n]+\]:[^\n]*(?:\n|$)/gm, '')
+    .replace(/!\[[^\]\n]*\]\(/g, '![](')
+    .replace(INVISIBLE, '');
 }
 
 /** The issue's text as the follow-up's details, saying so when it is cut. */
@@ -76,6 +83,55 @@ function issueList(items: readonly string[]): string {
   return `${items.length === 1 ? 'issue' : 'issues'} ${items.join(', ')}`;
 }
 
+/** What one labelled issue needs before it can be added: when it got the
+ *  label and from whom (null when the events don't show it in this
+ *  automation's time), and its text then, null when whoever added the
+ *  label can't triage the repository. */
+async function readIssue(
+  schedule: SkillSchedule,
+  issue: Awaited<ReturnType<typeof labelledIssues>>[number],
+  label: string,
+  triagers: Map<string, boolean>,
+): Promise<{ event: null } | { event: NonNullable<Awaited<ReturnType<typeof issueLabelledEvent>>>; text: Awaited<ReturnType<typeof issueText>> | null }> {
+  const event = await issueLabelledEvent(schedule.repoPath, issue.number, label);
+  if (!event || event.at < schedule.scheduledFrom) return { event: null };
+  let triager = triagers.get(event.actor);
+  if (triager === undefined) {
+    triager = await canTriage(schedule.repoPath, event.actor);
+    triagers.set(event.actor, triager);
+  }
+  if (!triager) return { event, text: null };
+  return { event, text: await issueText(schedule.repoPath, issue.repo, issue.number, hostOf(issue.url)) };
+}
+
+/** The GitHub host of an issue's link (github.com, or an Enterprise one). */
+function hostOf(url: string): string | undefined {
+  try {
+    return new URL(url).host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Close this automation's follow-ups that no thread has started yet whose
+ *  issue is no longer open with the label (`issues`, all of them): taking
+ *  the label off, or closing the issue, takes back the OK. One a thread
+ *  started stays, as you're working on it. */
+function closeWithdrawn(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }, issues: readonly { repo: string; number: number }[]): void {
+  const still = new Set(issues.map((i) => `${i.repo}#${i.number}`));
+  const waiting = (listFollowUps() ?? []).filter((f) => f.source?.automationId === schedule.id
+    && isFollowUpOpen(f) && !f.startedSessionIds?.length && !still.has(f.source.key));
+  for (const f of waiting) {
+    try {
+      closeFollowUp(f.id, { reason: `Issue #${f.source!.number} lost the label "${schedule.trigger.label}" or was closed on GitHub, so no thread starts it.` });
+      logger.info(`[schedules] ${schedule.id} closed ${f.source!.key}: no longer open with its label`);
+    } catch (e) {
+      // Tried again at the next poll.
+      logger.warn(`[schedules] ${schedule.id} couldn't close ${f.source!.key}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+}
+
 /** Ask GitHub for one automation's newly labelled issues and add them. */
 async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }, isCurrent: (schedule: SkillSchedule) => boolean): Promise<LabelPollUpdate> {
   const { label } = schedule.trigger;
@@ -84,28 +140,33 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
   const triagers = new Map<string, boolean>();
   const notTriagers: string[] = [];
   const changed: string[] = [];
+  const unread: string[] = [];
   try {
     const issues = await labelledIssues(schedule.repoPath, label, schedule.scheduledFrom);
+    if (issues.length < LABELLED_ISSUES_MAX && isCurrent(schedule)) closeWithdrawn(schedule, issues);
     for (const issue of issues) {
       const key = `${issue.repo}#${issue.number}`;
       const seen = `${schedule.id}|${key}`;
       if (done.has(key) || passedOver.get(seen) === issue.updatedAt) continue;
-      const event = await issueLabelledEvent(schedule.repoPath, issue.number, label);
-      if (!event || event.at < schedule.scheduledFrom) {
+      // One issue GitHub won't give: noted, and asked again next poll, while
+      // the others go on. Offline or rate limited, the whole poll stops.
+      const found = await readIssue(schedule, issue, label, triagers).catch((e: unknown) => {
+        if (ghOffline() || ghRateLimited()) throw e;
+        logger.warn(`[schedules] ${schedule.id} couldn't read issue #${issue.number}: ${ghReason(e)}`);
+        unread.push(`#${issue.number} (${ghReason(e)})`);
+        return null;
+      });
+      if (!found) continue;
+      if (found.event === null) {
         passedOver.set(seen, issue.updatedAt);
         continue;
       }
-      let ok = triagers.get(event.actor);
-      if (ok === undefined) {
-        ok = await canTriage(schedule.repoPath, event.actor);
-        triagers.set(event.actor, ok);
-      }
-      if (!ok) {
+      const { event, text } = found;
+      if (!text) {
         passedOver.set(seen, issue.updatedAt);
         notTriagers.push(`#${issue.number} (labelled by @${event.actor})`);
         continue;
       }
-      const text = await issueText(schedule.repoPath, issue.repo, issue.number);
       // Renamed since the list was read, so its events may not show it yet:
       // the next poll looks again.
       if (text.title !== issue.title) continue;
@@ -145,8 +206,9 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
     if (schedule.lastOutcome?.error !== error) update.outcome = { error };
     return update;
   }
-  if (notTriagers.length > 0 || changed.length > 0) {
+  if (notTriagers.length > 0 || changed.length > 0 || unread.length > 0) {
     const reasons = [
+      ...(unread.length > 0 ? [`couldn't read ${issueList(unread)} on GitHub; it's tried again at the next check`] : []),
       ...(changed.length > 0 ? [`${issueList(changed)} changed after getting the label, so not added: read what changed, then take the label off and put it back`] : []),
       ...(notTriagers.length > 0 ? [`${issueList(notTriagers)} got the label from someone who can't triage the repository, so not added`] : []),
     ];

@@ -227,35 +227,10 @@ describe('addFollowUp from a GitHub issue', () => {
     expect(addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1, 'a2') }).existing).toBe(false);
   });
 
-  it('marks what an agent leaves while working on an issue, and what comes of that', () => {
-    const issue = { url: source(1).url, number: 1, author: source(1).author };
-    const { followUp: found } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
-    markFollowUpStarted(found.id, 'on-issue');
-    // In any project: an agent can add one to another.
-    const child = addFollowUp({ repoPath: '/other', title: 'Child', details: '', fromSessionId: 'on-issue' }).followUp;
-    expect(child.fromIssue).toEqual(issue);
-    markFollowUpStarted(child.id, 'on-child');
-    expect(addFollowUp({ repoPath: '/repo', title: 'Grandchild', details: '', fromSessionId: 'on-child' }).followUp.fromIssue).toEqual(issue);
-    expect(addFollowUp({ repoPath: '/repo', title: 'Unrelated', details: '', fromSessionId: 'mine' }).followUp.fromIssue).toBeUndefined();
-  });
-
-  it("marks what the issue's thread leaves even while its start couldn't be saved yet", () => {
-    const issue = { url: source(1).url, number: 1, author: source(1).author };
-    const { followUp: found } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
-    // follow-ups.json is locked as the window notes the thread it started.
-    mockWriteFileSync.mockImplementationOnce(() => { throw Object.assign(new Error('locked'), { code: 'EPERM' }); });
-    expect(() => markFollowUpStarted(found.id, 'early')).toThrow(/couldn't save/);
-    expect(addFollowUp({ repoPath: '/repo', title: 'From the issue', details: '', fromSessionId: 'early' }).followUp.fromIssue).toEqual(issue);
-  });
-
-  it("doesn't let the issue's thread raise a follow-up it names by title", () => {
-    const { followUp: found } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
-    markFollowUpStarted(found.id, 'on-issue');
-    const keys = addFollowUp({ repoPath: '/repo', title: 'Rotate deploy keys', details: '', priority: 'low' }).followUp;
-    const asked = addFollowUp({ repoPath: '/repo', title: 'rotate deploy keys', details: '', priority: 'high', fromSessionId: 'on-issue' });
-    expect(asked).toEqual({ followUp: keys, existing: true });
-    // Another thread still can.
-    expect(addFollowUp({ repoPath: '/repo', title: 'Rotate deploy keys', details: '', priority: 'high', fromSessionId: 'mine' }).raised).toBe(true);
+  it('drops the issue marks older versions kept, keeping the follow-up', () => {
+    disk = JSON.stringify([{ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1, fromIssue: { url: 'u', number: 1, author: 'a' }, readBySessionIds: ['s'] }]);
+    const [f] = listFollowUps() ?? [];
+    expect(f).toEqual({ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1 });
   });
 
   it('drops a damaged source from the file, keeping the follow-up', () => {
@@ -563,44 +538,6 @@ describe('a thread an automation started', () => {
   });
 });
 
-describe("an issue's words read in another thread", () => {
-  const issueSource = { kind: 'github' as const, key: 'acme/app#12', url: 'https://github.com/acme/app/issues/12', number: 12, author: 'o', labelledBy: 'm', automationId: 'a1' };
-
-  it('mark that thread after a restart too, as its resumed conversation still has the words', async () => {
-    const f = addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: 'From the issue', source: issueSource }).followUp;
-    await followUpOperationsFor(thread, projects).list({});
-    expect(listFollowUps()?.find((x) => x.id === f.id)?.readBySessionIds).toEqual([thread.id]);
-    resetFollowUpsForTest();
-    const after = await followUpOperationsFor(thread, projects).add({ title: 'After the restart', details: '' });
-    expect(after.followUp.fromIssue).toMatchObject({ number: 12 });
-  });
-
-  it('mark what that thread adds after listing them, and not before', async () => {
-    addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: 'From the issue', source: issueSource });
-    const ops = followUpOperationsFor(thread, projects);
-    expect((await ops.add({ title: 'Before reading', details: '' })).followUp.fromIssue).toBeUndefined();
-    await ops.list({});
-    expect((await ops.add({ title: 'After reading', details: '' })).followUp.fromIssue).toEqual({ url: issueSource.url, number: 12, author: 'o' });
-  });
-
-  it("stay out of the thread's opening list, only counted, so seeing it doesn't mark the thread", async () => {
-    const f = addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: '', source: issueSource }).followUp;
-    markFollowUpStarted(f.id, 'issue-run', true);
-    const left = addFollowUp({ repoPath: '/repo', title: 'Left on the issue', details: '', fromSessionId: 'issue-run' }).followUp;
-    expect(left.fromIssue).toBeDefined();
-    closeFollowUp(left.id, {});
-    addFollowUp({ repoPath: '/repo', title: 'Plain one', details: '' });
-    const prompt = followUpsForSystemPrompt('/repo');
-    expect(prompt).not.toContain('Run the setup script');
-    expect(prompt).not.toContain('Left on the issue');
-    expect(prompt).toContain('Plain one');
-    expect(prompt).toContain('2 follow-ups come from GitHub issues and aren\'t listed here');
-    // An unrelated thread's follow-up isn't marked: only reading one is.
-    const ops = followUpOperationsFor({ ...thread, id: 'unrelated' }, projects);
-    expect((await ops.add({ title: 'Add parser tests', details: '' })).followUp).not.toHaveProperty('fromIssue');
-  });
-});
-
 describe('followUpsForSystemPrompt', () => {
   it('says what follow-ups are, with no list when there are none', () => {
     const prompt = followUpsForSystemPrompt('/repo');
@@ -611,6 +548,16 @@ describe('followUpsForSystemPrompt', () => {
     expect(prompt).toContain('your work finishes one of the open ones listed below');
     expect(prompt).toContain('They work across projects');
     expect(prompt).not.toContain('<open_follow_ups>');
+  });
+
+  it("lists an issue's follow-up with its number, open or ended", () => {
+    const src = (n: number) => ({ kind: 'github' as const, key: `acme/app#${n}`, url: 'u', number: n, author: 'o', labelledBy: 'm', automationId: 'a1' });
+    const open = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: src(12) }).followUp;
+    const ended = addFollowUp({ repoPath: '/repo', title: 'Old crash', details: '', source: src(9) }).followUp;
+    closeFollowUp(ended.id, {});
+    const prompt = followUpsForSystemPrompt('/repo');
+    expect(prompt).toContain(`- ${open.id}: Crash on save (GitHub issue #12)`);
+    expect(prompt).toContain(`- ${ended.id} (closed, GitHub issue #9): Old crash`);
   });
 
   it('marks the titles as notes from other agents, in a block they cannot close', () => {
