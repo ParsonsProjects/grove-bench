@@ -214,14 +214,17 @@ export function describeTrigger(schedule: Pick<SkillScheduleFields, 'trigger' | 
 
 /**
  * The follow-ups an automation would start, first to start first (highest
- * priority, then oldest): open ones in its project added since the trigger
- * was set, with no thread started from them yet and not in `taken` (started
- * this run, or failed to). A follow-up trigger takes those of its priority
- * or higher that no automation found outside Grove, that no agent left
- * while working on such an issue, and that no thread from `chained` left
- * (those threads that automations started from follow-ups or issues, so one
- * run's follow-up never starts the next by itself: a person starts it);
- * a GitHub label trigger takes the issues it found itself. Empty for a timing.
+ * priority, then oldest): open ones in its project, with no thread started
+ * from them yet and not in `taken` (started this run, or failed to). A
+ * follow-up trigger takes those added since the trigger was set, of its
+ * priority or higher, that no automation found outside Grove, that no agent
+ * left while working on such an issue, and that no thread an automation
+ * started left (`fromAutomation`, or from `chained`, for those saved before
+ * that mark), so one run's follow-up never starts the next by itself: a
+ * person starts it. A GitHub label trigger takes the issues it found itself,
+ * whenever: each was labelled after the trigger was set, by someone who can
+ * triage, and a change of label since would leave them waiting for good,
+ * as it never brings one in twice. Empty for a timing.
  */
 export function followUpsToStart(
   schedule: SkillSchedule,
@@ -232,14 +235,14 @@ export function followUpsToStart(
   const trigger = scheduleTrigger(schedule);
   if (trigger.kind === 'timing') return [];
   const ours = trigger.kind === 'followUp'
-    ? (f: FollowUp) => !f.source && !f.fromIssue && !(f.fromSessionId && chained.has(f.fromSessionId))
+    ? (f: FollowUp) => f.createdAt >= schedule.scheduledFrom
+      && !f.source && !f.fromIssue && !f.fromAutomation && !(f.fromSessionId && chained.has(f.fromSessionId))
       && followUpPriorityRank(followUpPriority(f)) <= followUpPriorityRank(trigger.priority)
     : (f: FollowUp) => f.source?.automationId === schedule.id;
   return byFollowUpPriority(followUps.filter((f) => f.repoPath === schedule.repoPath
     && isFollowUpOpen(f)
     && !f.startedSessionIds?.length
     && !taken.has(f.id)
-    && f.createdAt >= schedule.scheduledFrom
     && ours(f)));
 }
 

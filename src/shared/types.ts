@@ -1910,7 +1910,9 @@ export interface GroveBenchAPI {
   /** Close one without doing it. setFollowUpDone(id, false) reopens it. */
   closeFollowUp(id: string): Promise<void>;
   setFollowUpPriority(id: string, priority: FollowUpPriority): Promise<void>;
-  followUpStarted(id: string, sessionId: string): Promise<void>;
+  /** `byAutomation`: an automation started the thread, so what its agent
+   *  leaves is marked (FollowUp.fromAutomation). */
+  followUpStarted(id: string, sessionId: string, byAutomation?: boolean): Promise<void>;
   removeFollowUp(id: string): Promise<void>;
   /** What changed in each save, by an agent or another window
    *  (applyFollowUpsChange applies it to the list). */

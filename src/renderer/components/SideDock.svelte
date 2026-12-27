@@ -142,6 +142,7 @@
     style:min-width={covering ? undefined : `${DOCK_MIN_WIDTH}px`}
     style:max-width={covering || room ? undefined : `calc(100% - ${DOCK_THREAD_MIN_WIDTH}px)`}
     data-dock={top}
+    data-own-keys
   >
     {#if !covering}
     <!-- Drag the left edge to resize. -->

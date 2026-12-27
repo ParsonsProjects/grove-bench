@@ -679,10 +679,11 @@ const api: Record<string, unknown> = {
     f.priority = priority;
     changeFollowUp(f);
   },
-  followUpStarted: async (id: string, sessionId: string) => {
+  followUpStarted: async (id: string, sessionId: string, byAutomation?: boolean) => {
     const f = demoFollowUps.find((x) => x.id === id);
     if (!f) return;
     f.startedSessionIds = [...(f.startedSessionIds ?? []), sessionId];
+    if (byAutomation) f.automationSessionIds = [...(f.automationSessionIds ?? []), sessionId];
     changeFollowUp(f);
   },
   getOpenTabs: async () => [],

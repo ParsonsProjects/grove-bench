@@ -1016,6 +1016,13 @@ describe('draftStore.startThread', () => {
     arrivalScene.end('new1');
   });
 
+  it("notes a follow-up an automation starts as its", async () => {
+    expect(await draftStore.startThreadFor({ repoPath: '/repo/one', text: 'Next issue', followUpId: 'f1', byAutomation: true, focus: false }))
+      .toEqual({ id: 'new1' });
+    await vi.waitFor(() => expect(mockGroveBench.followUpStarted).toHaveBeenCalledWith('f1', 'new1', true));
+    arrivalScene.end('new1');
+  });
+
   it('runs in the project folder when asked', async () => {
     createSessionMock().mockResolvedValue({ id: 'new1', branch: 'main', agentType: 'claude-code' });
     await draftStore.startThread({ repoPath: '/repo/one', start: { kind: 'folder' }, text: 'Write a skill' });
@@ -1130,7 +1137,7 @@ describe('draftStore.openFollowUp', () => {
     draftStore.openFollowUp(followUp);
     await settle();
     expect(await draftStore.start()).toBe(true);
-    expect(mockGroveBench.followUpStarted).toHaveBeenCalledWith('a1b2c3', 'new1');
+    expect(mockGroveBench.followUpStarted).toHaveBeenCalledWith('a1b2c3', 'new1', false);
   });
 
   it('drops the link when the draft moves to another project', async () => {

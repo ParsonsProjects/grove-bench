@@ -31,6 +31,8 @@ describe('typing targets', () => {
       '<input data-t type="text">', '<input data-t>', '<textarea data-t></textarea>', '<select data-t></select>',
       '<div data-t contenteditable="true"></div>', '<div class="xterm"><span data-t></span></div>',
       '<div role="dialog"><button data-t></button></div>', '<div role="menu"><div data-t></div></div>',
+      // The Follow-ups and Bookmarks drawers and the panel beside the thread.
+      '<aside data-own-keys><button data-t></button></aside>',
     ]) {
       const t = el(html);
       // jsdom has no isContentEditable; a browser sets it from the attribute.

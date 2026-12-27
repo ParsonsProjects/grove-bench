@@ -66,6 +66,8 @@ export interface Draft {
   /** The follow-up this draft was started from (openFollowUp): the thread
    *  is noted against it once it starts. */
   followUpId?: string;
+  /** Set when an automation starts it (startThreadFor's byAutomation). */
+  byAutomation?: boolean;
 }
 
 /** Whether a draft has a first message to send: something typed, or
@@ -94,6 +96,9 @@ export interface ThreadSetup {
   quiet?: boolean;
   /** The follow-up it works on: noted against it once it starts. */
   followUpId?: string;
+  /** An automation starts it: what its agent leaves is marked so, and no
+   *  follow-up automation starts that (followUpsToStart). */
+  byAutomation?: boolean;
 }
 
 /** What startThreadFor did: the new thread's id, or why it didn't start. */
@@ -689,6 +694,7 @@ class DraftStore {
       text: setup.text,
       attachments: [],
       ...(setup.followUpId ? { followUpId: setup.followUpId } : {}),
+      ...(setup.byAutomation ? { byAutomation: true } : {}),
     };
     // The new row takes the screen; a refusal shouldn't leave the landing
     // screen where the asking thread was.
@@ -782,7 +788,7 @@ class DraftStore {
       // A group ungrouped while this ran is gone, and add() does nothing.
       if (d.groupId) groupStore.add(d.groupId, id);
       else if (d.newGroupName) groupStore.create(d.newGroupName, [id]);
-      if (d.followUpId) void followUpsStore.started(d.followUpId, id);
+      if (d.followUpId) void followUpsStore.started(d.followUpId, id, { byAutomation: !!d.byAutomation });
       // Main holds a prompt sent during setup until the agent is ready. Not
       // for a thread closed or deleted meanwhile: main closes that one once
       // it's up.

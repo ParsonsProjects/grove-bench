@@ -89,6 +89,7 @@
     class="flex-1 min-h-0 flex flex-col outline-none"
     aria-label="Bookmarks"
     tabindex="-1"
+    data-own-keys
     onkeydown={handleKeydown}
     onfocusin={(e) => { if (e.target instanceof Element) lastFocused = e.target; }}
   >

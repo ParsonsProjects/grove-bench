@@ -230,15 +230,15 @@ describe('followUpsStore.started', () => {
     mockGroveBench.followUpStarted.mockRejectedValueOnce(new Error('locked'));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     warn.mockClear();
-    await followUpsStore.started('a', 's1', 0);
-    expect(mockGroveBench.followUpStarted.mock.calls).toEqual([['a', 's1'], ['a', 's1']]);
+    await followUpsStore.started('a', 's1', { retryMs: 0 });
+    expect(mockGroveBench.followUpStarted.mock.calls).toEqual([['a', 's1', false], ['a', 's1', false]]);
     expect(warn).not.toHaveBeenCalled();
   });
 
   it('logs a failure that lasts rather than throwing', async () => {
     mockGroveBench.followUpStarted.mockRejectedValue(new Error('locked'));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await expect(followUpsStore.started('a', 's1', 0)).resolves.toBeUndefined();
+    await expect(followUpsStore.started('a', 's1', { retryMs: 0 })).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalled();
     mockGroveBench.followUpStarted.mockReset();
   });

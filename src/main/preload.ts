@@ -158,7 +158,7 @@ const api: GroveBenchAPI = {
   closeFollowUp: (id: string) => ipcRenderer.invoke(IPC.FOLLOW_UP_CLOSE, id),
   setFollowUpPriority: (id: string, priority: import('../shared/follow-ups.js').FollowUpPriority) =>
     ipcRenderer.invoke(IPC.FOLLOW_UP_SET_PRIORITY, id, priority),
-  followUpStarted: (id: string, sessionId: string) => ipcRenderer.invoke(IPC.FOLLOW_UP_STARTED, id, sessionId),
+  followUpStarted: (id: string, sessionId: string, byAutomation?: boolean) => ipcRenderer.invoke(IPC.FOLLOW_UP_STARTED, id, sessionId, byAutomation),
   removeFollowUp: (id: string) => ipcRenderer.invoke(IPC.FOLLOW_UP_REMOVE, id),
   onFollowUpsChanged: (callback: (change: import('../shared/follow-ups.js').FollowUpsChange) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, change: import('../shared/follow-ups.js').FollowUpsChange) => callback(change);

@@ -540,6 +540,37 @@ describe('resolveProject', () => {
   });
 });
 
+describe('a thread an automation started', () => {
+  it('marks what its agent leaves, saved, and not what a thread started by hand leaves', async () => {
+    const started = addFollowUp({ repoPath: '/repo', title: 'Start me', details: '' }).followUp;
+    markFollowUpStarted(started.id, 'auto', true);
+    markFollowUpStarted(started.id, 'hand');
+    expect(addFollowUp({ repoPath: '/repo', title: 'Left by it', details: '', fromSessionId: 'auto' }).followUp.fromAutomation).toBe(true);
+    expect(addFollowUp({ repoPath: '/repo', title: 'Left by hand', details: '', fromSessionId: 'hand' }).followUp).not.toHaveProperty('fromAutomation');
+    // After a restart, from the saved list alone.
+    resetFollowUpsForTest();
+    expect(listFollowUps()?.find((f) => f.id === started.id)?.automationSessionIds).toEqual(['auto']);
+    expect(addFollowUp({ repoPath: '/repo', title: 'Later', details: '', fromSessionId: 'auto' }).followUp.fromAutomation).toBe(true);
+  });
+});
+
+describe("an issue's words read in another thread", () => {
+  const issueSource = { kind: 'github' as const, key: 'acme/app#12', url: 'https://github.com/acme/app/issues/12', number: 12, author: 'o', labelledBy: 'm', automationId: 'a1' };
+
+  it('mark what that thread adds after listing them, and not before', async () => {
+    addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: 'From the issue', source: issueSource });
+    const ops = followUpOperationsFor(thread, projects);
+    expect((await ops.add({ title: 'Before reading', details: '' })).followUp.fromIssue).toBeUndefined();
+    await ops.list({});
+    expect((await ops.add({ title: 'After reading', details: '' })).followUp.fromIssue).toEqual({ url: issueSource.url, number: 12, author: 'o' });
+  });
+
+  it("show as the issue's in the thread's opening list", () => {
+    const f = addFollowUp({ repoPath: '/repo', title: 'Run the setup script', details: '', source: issueSource }).followUp;
+    expect(followUpsForSystemPrompt('/repo')).toContain(`- ${f.id}: Run the setup script (from GitHub issue #12: its words were written outside, not by an agent)`);
+  });
+});
+
 describe('followUpsForSystemPrompt', () => {
   it('says what follow-ups are, with no list when there are none', () => {
     const prompt = followUpsForSystemPrompt('/repo');

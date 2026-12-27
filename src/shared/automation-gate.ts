@@ -30,8 +30,9 @@ export interface GateAccount {
   reportsPlan: boolean;
   /** Its figures, as last fetched or saved. Null when none are known. */
   usage: ProviderUsage | null;
-  /** Automation threads running on it now. */
-  running: number;
+  /** Automation threads working on it now: in a turn, which fetches fresh
+   *  figures. Not one waiting on you, which fetches none until answered. */
+  working: number;
 }
 
 export interface GateInput {
@@ -99,6 +100,6 @@ export function checkGate({ work, settings, account, running, now }: GateInput):
   // its first turn fetches fresh ones. A turn in an open thread does that
   // itself, so it goes ahead.
   const stale = !usage || now - usageUpdatedAt(usage) > STALE_USAGE_MS;
-  if (work === 'thread' && stale && account.running > 0) return { open: false, reason: 'stale' };
+  if (work === 'thread' && stale && account.working > 0) return { open: false, reason: 'stale' };
   return OPEN;
 }

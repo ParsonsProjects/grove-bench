@@ -32,8 +32,15 @@ class SchedulesStore {
    *  schedule. Run now can't start two at once. */
   starting = $state<Record<string, 'hand' | 'schedule'>>({});
   private started = false;
-  /** Scheduled runs, one after another (init). */
-  private dueChain: Promise<void> = Promise.resolve();
+  /** Follow-up checks, one after another (checkFollowUps). */
+  private followUpChain: Promise<void> = Promise.resolve();
+  /** Each start's checks and the note that it is starting, one start at a
+   *  time (decide), so two can't both find the last room. Only that: the
+   *  launch itself (a worktree, an install) runs outside it, as a slow or
+   *  stuck one must not hold up every later run. */
+  private deciding: Promise<unknown> = Promise.resolve();
+  /** Schedules whose thread is launching and not listed yet (pendingAgents). */
+  private launching = new Set<string>();
   /** Follow-ups a run was started for this session of the app. */
   // Reactive, so the queue (below) drops one as soon as it is taken.
   private takenFollowUps = new SvelteSet<string>();
@@ -65,9 +72,8 @@ class SchedulesStore {
       this.checkFollowUps();
     });
     window.groveBench.onSkillScheduleDue((id) => {
-      // One at a time: a run counts against the gate's cap once its thread
-      // is listed, so two due in the same minute can't both find room.
-      this.dueChain = this.dueChain.then(() => this.runDue(id)).catch((err: unknown) => {
+      // Each on its own: decide keeps two from taking the same room.
+      this.runDue(id).catch((err: unknown) => {
         console.error(`[schedules] ${id} failed to run:`, err);
       });
     });
@@ -196,7 +202,7 @@ class SchedulesStore {
       return await draftStore.startThreadFor({
         repoPath: run.repoPath,
         text,
-        ...(run.followUpId ? { followUpId: run.followUpId } : {}),
+        ...(run.followUpId ? { followUpId: run.followUpId, byAutomation: true } : {}),
         agentId: run.agentId,
         ...(run.model ? { model: run.model } : {}),
         start: run.start === 'folder' ? { kind: 'folder' } : { kind: 'new', branchName: '', baseBranch: '' },
@@ -231,7 +237,7 @@ class SchedulesStore {
     if (this.followUpCheck) return;
     this.followUpCheck = setTimeout(() => {
       this.followUpCheck = null;
-      this.dueChain = this.dueChain.then(() => this.runFollowUps()).catch((err: unknown) => {
+      this.followUpChain = this.followUpChain.then(() => this.runFollowUps()).catch((err: unknown) => {
         console.error('[schedules] follow-up triggers failed:', err);
       });
     }, 0);
@@ -250,18 +256,26 @@ class SchedulesStore {
       // you may have paused, changed or deleted the automation, or closed or
       // started one of its follow-ups yourself.
       for (let next = this.nextFor(id); next; next = this.nextFor(id)) {
-        const reason = await this.roomFor(next.schedule);
-        // Run now may have started a run while the gate was asked, and its
-        // run is still starting (one at a time).
-        if (this.starting[id]) break;
-        const now = this.nextFor(id);
-        if (now?.schedule !== next.schedule || now.followUp.id !== next.followUp.id) continue;
-        if (reason) {
-          waiting[id] = reason;
-          break;
-        }
-        this.takenFollowUps.add(now.followUp.id);
-        if (!await this.startFollowUp(now.schedule, now.followUp)) break;
+        const first = next;
+        const step = await this.decide(async () => {
+          const reason = await this.roomFor(first.schedule);
+          // Run now may have started a run while the gate was asked, and its
+          // run is still starting (one at a time).
+          if (this.starting[id]) return 'stop';
+          const now = this.nextFor(id);
+          if (now?.schedule !== first.schedule || now.followUp.id !== first.followUp.id) return 'again';
+          if (reason) {
+            waiting[id] = reason;
+            return 'stop';
+          }
+          this.takenFollowUps.add(now.followUp.id);
+          this.starting = { ...this.starting, [id]: 'schedule' };
+          this.launching.add(id);
+          return now;
+        });
+        if (step === 'stop') break;
+        if (step === 'again') continue;
+        if (!await this.startFollowUp(step.schedule, step.followUp)) break;
       }
     }
     this.waiting = waiting;
@@ -299,16 +313,34 @@ class SchedulesStore {
   private async roomFor(schedule: SkillSchedule): Promise<string | null> {
     const open = this.openThreads(schedule);
     if (open >= schedule.maxOpen) return open === 1 ? '1 thread from it is still open' : `${open} threads from it are still open`;
-    const gate = await automationGate.checkThread(schedule.agentId, this.threadIds);
+    const gate = await automationGate.checkThread(schedule.agentId, this.threadIds, this.pendingAgents);
     return gate.open ? null : gateReason(gate);
   }
 
-  /** Start a thread for the follow-up. False when it failed: the
-   *  automation is then held (failed) and the follow-up waits again. */
+  /** Run `fn` once the checks before it are done, and no other with it. */
+  private decide<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.deciding.then(fn);
+    this.deciding = run.catch(() => undefined);
+    return run;
+  }
+
+  /** The agent of each run still starting: its thread isn't counted yet,
+   *  so the gate counts it from these. */
+  private get pendingAgents(): string[] {
+    return [...this.launching].flatMap((id) => {
+      const schedule = this.list.find((s) => s.id === id);
+      return schedule ? [schedule.agentId] : [];
+    });
+  }
+
+  /** Start a thread for the follow-up, already noted as starting (decide).
+   *  False when it failed: the automation is then held (failed) and the
+   *  follow-up waits again. */
   private async startFollowUp(schedule: SkillSchedule, f: FollowUp): Promise<boolean> {
-    this.starting = { ...this.starting, [schedule.id]: 'schedule' };
     try {
       const result = await this.startRun({ ...schedule, followUpId: f.id }, false, followUpRunPrompt(schedule, f));
+      // Listed now, or never: counted from here as any other thread.
+      this.launching.delete(schedule.id);
       if ('error' in result) {
         const what = f.source ? `issue #${f.source.number}` : `the follow-up "${f.title}"`;
         sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for ${what}: ${sentence(result.error)}`);
@@ -321,6 +353,7 @@ class SchedulesStore {
       await this.recordStarted(schedule.id, result.id);
       return true;
     } finally {
+      this.launching.delete(schedule.id);
       const { [schedule.id]: _, ...rest } = this.starting;
       this.starting = rest;
     }
@@ -334,6 +367,9 @@ class SchedulesStore {
     this.followUpCheck = null;
     this.takenFollowUps.clear();
     this.failed.clear();
+    this.deciding = Promise.resolve();
+    this.launching.clear();
+    this.followUpChain = Promise.resolve();
     this.startedHere.clear();
     this.waiting = {};
   }
@@ -360,58 +396,17 @@ class SchedulesStore {
   /** Run a schedule now (Run now) or because it is due, and note what
    *  happened. Returns whether a thread started. */
   async run(schedule: SkillSchedule, { scheduled = false } = {}): Promise<boolean> {
-    const already = this.starting[schedule.id];
-    if (already) {
-      // Run now twice: the second click does nothing. Due while a run still
-      // starts: that run stands in for it.
-      if (scheduled) await this.record(schedule.id, { skipped: already === 'hand' ? 'a run by hand was starting' : 'the last run was still starting' });
-      return false;
-    }
-    if (scheduled && !sessionStore.repos.includes(schedule.repoPath)) {
-      // Kept until deleted in the Scheduled tab, and runs again if the
-      // project comes back: noted each time, no toast.
-      await this.record(schedule.id, { skipped: 'its project was removed' });
-      return false;
-    }
-    await agentsStore.load();
-    if (this.turnedOff(schedule)) {
-      if (scheduled) await this.record(schedule.id, { skipped: `the "${schedule.skill}" skill is turned off` });
-      else sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: it's turned off. Turn it back on in Skills to run it.`);
-      return false;
-    }
-    if (scheduled) {
-      const open = this.openThreads(schedule);
-      if (open >= schedule.maxOpen) {
-        // The cap working as set: noted, no toast.
-        await this.record(schedule.id, { skipped: open === 1 ? '1 thread from it is still open' : `${open} threads from it are still open` });
-        return false;
-      }
-      // Paused, the plan close to its limit, or enough automation threads
-      // running (docs/inbox-plan.md): noted, no toast. Run now isn't held.
-      const gate = await automationGate.checkThread(schedule.agentId, this.threadIds);
-      if (!gate.open) {
-        await this.record(schedule.id, { skipped: gateReason(gate) });
-        return false;
-      }
-    }
-    // Run now on an automation that takes follow-ups (left in Grove, or
-    // issues it found on GitHub): its next one, gate or not.
-    const kind = scheduleTrigger(schedule).kind;
-    const followUp = kind !== 'timing'
-      ? followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps, this.chainedThreadIds)[0]
-      : undefined;
-    if (kind !== 'timing' && !followUp) {
-      sessionStore.setError(kind === 'githubLabel'
-        ? `Automation "${schedule.skill}" has no labelled issue waiting to start. Grove checks GitHub every 5 minutes.`
-        : `Automation "${schedule.skill}" has no follow-up waiting to start.`);
-      return false;
-    }
-    if (followUp) this.takenFollowUps.add(followUp.id);
-    this.starting = { ...this.starting, [schedule.id]: scheduled ? 'schedule' : 'hand' };
+    // The checks, and noting the run as starting, one start at a time. Run
+    // now isn't held by the gate, so it doesn't wait its turn: a follow-up
+    // check looks again after its own gate check (runFollowUps).
+    const go = scheduled ? await this.decide(() => this.mayRun(schedule, true)) : await this.mayRun(schedule, false);
+    if (!go) return false;
+    const { followUp } = go;
     try {
       const result = followUp
         ? await this.startRun({ ...schedule, followUpId: followUp.id }, !scheduled, followUpRunPrompt(schedule, followUp))
         : await this.startRun(schedule, !scheduled);
+      this.launching.delete(schedule.id);
       if ('error' in result) {
         sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
         // The follow-up waits again, for when the cause is fixed.
@@ -424,9 +419,65 @@ class SchedulesStore {
       await this.recordStarted(schedule.id, result.id);
       return true;
     } finally {
+      this.launching.delete(schedule.id);
       const { [schedule.id]: _, ...rest } = this.starting;
       this.starting = rest;
     }
+  }
+
+  /** Whether the run may start, saying why not; when it may, it is noted
+   *  as starting, with the follow-up it starts, if any. */
+  private async mayRun(schedule: SkillSchedule, scheduled: boolean): Promise<{ followUp: FollowUp | undefined } | null> {
+    const already = this.starting[schedule.id];
+    if (already) {
+      // Run now twice: the second click does nothing. Due while a run still
+      // starts: that run stands in for it.
+      if (scheduled) await this.record(schedule.id, { skipped: already === 'hand' ? 'a run by hand was starting' : 'the last run was still starting' });
+      return null;
+    }
+    if (scheduled && !sessionStore.repos.includes(schedule.repoPath)) {
+      // Kept until deleted in the Scheduled tab, and runs again if the
+      // project comes back: noted each time, no toast.
+      await this.record(schedule.id, { skipped: 'its project was removed' });
+      return null;
+    }
+    await agentsStore.load();
+    if (this.turnedOff(schedule)) {
+      if (scheduled) await this.record(schedule.id, { skipped: `the "${schedule.skill}" skill is turned off` });
+      else sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: it's turned off. Turn it back on in Skills to run it.`);
+      return null;
+    }
+    if (scheduled) {
+      const open = this.openThreads(schedule);
+      if (open >= schedule.maxOpen) {
+        // The cap working as set: noted, no toast.
+        await this.record(schedule.id, { skipped: open === 1 ? '1 thread from it is still open' : `${open} threads from it are still open` });
+        return null;
+      }
+      // Paused, the plan close to its limit, or enough automation threads
+      // running (docs/inbox-plan.md): noted, no toast. Run now isn't held.
+      const gate = await automationGate.checkThread(schedule.agentId, this.threadIds, this.pendingAgents);
+      if (!gate.open) {
+        await this.record(schedule.id, { skipped: gateReason(gate) });
+        return null;
+      }
+    }
+    // Run now on an automation that takes follow-ups (left in Grove, or
+    // issues it found on GitHub): its next one, gate or not.
+    const kind = scheduleTrigger(schedule).kind;
+    const followUp = kind !== 'timing'
+      ? followUpsToStart(schedule, followUpsStore.list, this.takenFollowUps, this.chainedThreadIds)[0]
+      : undefined;
+    if (kind !== 'timing' && !followUp) {
+      sessionStore.setError(kind === 'githubLabel'
+        ? `Automation "${schedule.skill}" has no labelled issue waiting to start. Grove checks GitHub every 5 minutes.`
+        : `Automation "${schedule.skill}" has no follow-up waiting to start.`);
+      return null;
+    }
+    if (followUp) this.takenFollowUps.add(followUp.id);
+    this.starting = { ...this.starting, [schedule.id]: scheduled ? 'schedule' : 'hand' };
+    this.launching.add(schedule.id);
+    return { followUp };
   }
 
   private async record(id: string, outcome: Omit<ScheduleOutcome, 'at'>): Promise<void> {

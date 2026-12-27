@@ -11,7 +11,10 @@ import { settingsStore } from '../stores/settings.svelte.js';
  */
 
 /** Whether a key pressed with this focus belongs to what has it: a text
- *  box, an editor, the terminal, a menu or a dialog. */
+ *  box, an editor, the terminal, a menu or a dialog, or a panel marked
+ *  data-own-keys (the Follow-ups and Bookmarks drawers, the panel beside the
+ *  thread), where a letter is meant for what you are looking at, not a
+ *  prompt behind it. */
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
@@ -21,7 +24,7 @@ export function isTypingTarget(target: EventTarget | null): boolean {
     const type = (target as HTMLInputElement).type;
     return !['button', 'checkbox', 'radio', 'submit', 'reset', 'range', 'color'].includes(type);
   }
-  return !!target.closest('.xterm, [role="textbox"], [role="dialog"], [role="menu"], [role="listbox"]');
+  return !!target.closest('.xterm, [role="textbox"], [role="dialog"], [role="menu"], [role="listbox"], [data-own-keys]');
 }
 
 /** How long a prompt must have been on screen before a key answers it. */

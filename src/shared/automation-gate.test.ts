@@ -21,7 +21,7 @@ function gate(over: Partial<Omit<GateInput, 'account'>> & { account?: Partial<Ga
     running: 0,
     now: NOW,
     ...over,
-    account: { reportsPlan: true, usage: usage({ five_hour: 0.1, seven_day: 0.1 }), running: 0, ...over.account },
+    account: { reportsPlan: true, usage: usage({ five_hour: 0.1, seven_day: 0.1 }), working: 0, ...over.account },
   });
 }
 
@@ -67,17 +67,17 @@ describe('the gate', () => {
 
   it('lets agents with no plan through: an API key, or no plan figures at all', () => {
     expect(gate({ account: { usage: { available: false, windows: [], fetchedAt: NOW } } })).toEqual({ open: true });
-    expect(gate({ account: { reportsPlan: false, usage: null, running: 5 } })).toEqual({ open: true });
+    expect(gate({ account: { reportsPlan: false, usage: null, working: 5 } })).toEqual({ open: true });
   });
 
   it('starts one thread on stale or unknown figures, then waits for fresh ones', () => {
     const stale = usage({ five_hour: 0.1 }, NOW - STALE_USAGE_MS - 1);
     expect(gate({ account: { usage: stale } })).toEqual({ open: true });
-    expect(gate({ account: { usage: stale, running: 1 } })).toEqual({ open: false, reason: 'stale' });
-    expect(gate({ account: { usage: null, running: 1 } })).toEqual({ open: false, reason: 'stale' });
-    expect(gate({ work: 'turn', account: { usage: null, running: 1 } })).toEqual({ open: true });
+    expect(gate({ account: { usage: stale, working: 1 } })).toEqual({ open: false, reason: 'stale' });
+    expect(gate({ account: { usage: null, working: 1 } })).toEqual({ open: false, reason: 'stale' });
+    expect(gate({ work: 'turn', account: { usage: null, working: 1 } })).toEqual({ open: true });
     // A rate-limit event since the fetch counts as fresh.
-    expect(gate({ account: { usage: { ...stale, updatedAt: NOW }, running: 1 } })).toEqual({ open: true });
+    expect(gate({ account: { usage: { ...stale, updatedAt: NOW }, working: 1 } })).toEqual({ open: true });
   });
 
   it('still closes on stale figures over the limit', () => {

@@ -42,26 +42,39 @@ class AutomationGateStore {
       .map((s) => s.id);
   }
 
+  /** The automation threads in a turn now (not waiting on you), on one
+   *  account: what brings that account fresh plan figures. */
+  private working(threadIds: ReadonlySet<string>, accountId: string): number {
+    return sessionStore.sessions.filter((s) => threadIds.has(s.id) && this.accountOf(s.agentType) === accountId
+      && triageForSprite(sessionSpriteState(s)) === 'working').length;
+  }
+
   /** The account an agent id runs on: the id itself, or the default agent's
    *  for none. */
   accountOf(agentId: string | null | undefined): string {
     return agentId || agentsStore.defaultId || '';
   }
 
-  private account(accountId: string, threadIds: ReadonlySet<string>): GateAccount {
+  /** `pending`: the agent of each automation run still starting, whose
+   *  thread isn't listed yet; it will be working once it is. */
+  private account(accountId: string, threadIds: ReadonlySet<string>, pending: readonly string[] = []): GateAccount {
     return {
       reportsPlan: agentsStore.declares(accountId, 'usage'),
       usage: usageStore.get(accountId),
-      running: this.running(threadIds, accountId).length,
+      working: this.working(threadIds, accountId) + pending.filter((a) => this.accountOf(a) === accountId).length,
     };
   }
 
   /** May an automation start a new thread on this agent now? Reads the
-   *  account's saved figures first when none are here yet. */
-  async checkThread(agentId: string, threadIds: ReadonlySet<string>, now = Date.now()): Promise<GateResult> {
+   *  account's saved figures first when none are here yet. `pending`, the
+   *  agent of each run still starting, counts as running. */
+  async checkThread(agentId: string, threadIds: ReadonlySet<string>, pending: readonly string[] = [], now = Date.now()): Promise<GateResult> {
     const accountId = this.accountOf(agentId);
     await usageStore.loadCached(accountId);
-    return checkGate({ work: 'thread', settings: this.settings, account: this.account(accountId, threadIds), running: this.running(threadIds).length, now });
+    return checkGate({
+      work: 'thread', settings: this.settings, account: this.account(accountId, threadIds, pending),
+      running: this.running(threadIds).length + pending.length, now,
+    });
   }
 
   /** May Grove send an automatic turn into this open thread now? */
@@ -78,12 +91,12 @@ export function gateReason(result: GateResult, now = Date.now()): string {
     case 'paused':
       return 'automations are paused';
     case 'cap':
-      return `${result.running} automation threads are running, the most at once`;
+      return result.running === 1 ? '1 automation thread is running, the most at once' : `${result.running} automation threads are running, the most at once`;
     case 'plan':
       return `the ${result.window} plan window is at ${result.percent}%, and automatic work stops at ${result.limit}%`
         + (result.until ? ` (it resets ${formatResetTime(result.until, now)})` : '');
     case 'stale':
-      return 'the plan figures are out of date, and a thread from an automation is already running to bring fresh ones';
+      return 'the plan figures are out of date, and a thread from an automation is already working, which brings fresh ones';
   }
 }
 

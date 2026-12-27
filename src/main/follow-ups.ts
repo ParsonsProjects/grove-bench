@@ -65,6 +65,10 @@ function validEntries(value: unknown): FollowUp[] {
       if (kept.closedBranch !== undefined && !isString(kept.closedBranch)) kept = without(kept, 'closedBranch');
       if (kept.source !== undefined && !isFollowUpSource(kept.source)) kept = without(kept, 'source');
       if (kept.fromIssue !== undefined && !isFollowUpIssue(kept.fromIssue)) kept = without(kept, 'fromIssue');
+      if (kept.fromAutomation !== undefined && kept.fromAutomation !== true) kept = without(kept, 'fromAutomation');
+      if (kept.automationSessionIds !== undefined && !(Array.isArray(kept.automationSessionIds) && kept.automationSessionIds.every(isString))) {
+        kept = without(kept, 'automationSessionIds');
+      }
       return kept;
     });
 }
@@ -193,8 +197,30 @@ export interface FollowUpInput {
  *  not find its follow-up's issue unknown meanwhile. In memory: once saved,
  *  startedSessionIds says the same. */
 const startedFrom = new Map<string, string>();
+/** The GitHub issue whose words each thread's agent read in followup_list,
+ *  by thread: what it adds after may repeat them, so it is marked as the
+ *  issue's thread's would be. In memory: a restart forgets it, as the agent
+ *  forgets what it read once its thread is resumed without it. */
+const readIssue = new Map<string, FollowUpIssue>();
+/** Threads an automation started, as noted (markFollowUpStarted), before
+ *  the save that keeps it: an agent can leave one before that is done. */
+const byAutomation = new Set<string>();
+
+/** Whether an automation started the thread. */
+function automationStarted(list: readonly FollowUp[], sessionId: string): boolean {
+  return byAutomation.has(sessionId) || list.some((f) => f.automationSessionIds?.includes(sessionId));
+}
+
+/** The issue behind a follow-up: found from GitHub, or left by an agent
+ *  working on one. */
+function issueOf(f: FollowUp): FollowUpIssue | undefined {
+  const issue = f.source ?? f.fromIssue;
+  return issue ? { url: issue.url, number: issue.number, author: issue.author } : undefined;
+}
 
 function issueBehind(list: readonly FollowUp[], sessionId: string): FollowUpIssue | undefined {
+  const read = readIssue.get(sessionId);
+  if (read) return read;
   const pending = startedFrom.get(sessionId);
   for (const f of list) {
     const issue = f.source ?? f.fromIssue;
@@ -230,6 +256,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
   const open = inProject.filter(isFollowUpOpen);
   const same = source ? undefined : open.find(sameTitle);
   const fromIssue = input.fromSessionId ? issueBehind(list, input.fromSessionId) : undefined;
+  const fromAutomation = !!input.fromSessionId && automationStarted(list, input.fromSessionId);
   if (same) {
     const wanted = isFollowUpPriority(input.priority) ? input.priority : undefined;
     // Not from a thread working on an issue: its words come from outside,
@@ -269,6 +296,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
     ...(input.fromRepoPath && input.fromRepoPath !== input.repoPath ? { fromRepoPath: input.fromRepoPath } : {}),
     ...(source ? { source: { ...source } } : {}),
     ...(fromIssue ? { fromIssue } : {}),
+    ...(fromAutomation ? { fromAutomation: true as const } : {}),
   };
   save([...list, followUp], [followUp]);
   return { followUp, existing: false };
@@ -382,13 +410,18 @@ export function setFollowUpPriority(id: string, priority: FollowUpPriority): Fol
 }
 
 /** Note the thread you started from it, so the drawer can show it. */
-export function markFollowUpStarted(id: string, sessionId: string): void {
+export function markFollowUpStarted(id: string, sessionId: string, automation = false): void {
   // First, so a save that waits on a locked file doesn't lose it.
   startedFrom.set(sessionId, id.trim().toLowerCase());
+  if (automation) byAutomation.add(sessionId);
   const list = forUpdate();
   const found = find(list, id);
   if (found.startedSessionIds?.includes(sessionId)) return;
-  const started = { ...found, startedSessionIds: [...(found.startedSessionIds ?? []), sessionId] };
+  const started = {
+    ...found,
+    startedSessionIds: [...(found.startedSessionIds ?? []), sessionId],
+    ...(automation ? { automationSessionIds: [...(found.automationSessionIds ?? []), sessionId] } : {}),
+  };
   save(replace(list, started), [started]);
 }
 
@@ -454,6 +487,18 @@ export function followUpOperationsFor(
   const branchIn: BranchIn = (repoPath) => (repoPath === thread.repoPath
     ? thread.branch
     : thread.linked?.find((l) => l.repoPath === repoPath)?.branch) || undefined;
+  const listFor = async (project: string | undefined, includeDone: boolean | undefined): Promise<FollowUp[]> => {
+    const all = forUpdate();
+    const named = project?.trim();
+    if (named?.toLowerCase() === ALL_PROJECTS) return forListing(all, includeDone);
+    if (!named) return forListing(all.filter((f) => f.repoPath === thread.repoPath), includeDone);
+    // A removed project's follow-ups can still be read and closed, so its
+    // name counts too, when no listed project has it.
+    const listed = await projects();
+    const removed = [...new Set(all.map((f) => f.repoPath))].filter((p) => !listed.includes(p));
+    const repoPath = resolveProject(named, listed, removed);
+    return forListing(all.filter((f) => f.repoPath === repoPath), includeDone);
+  };
   return {
     add: async ({ title, details, priority, project }) => {
       // Only a project Grove Bench lists, as for one you add: one for any
@@ -472,16 +517,12 @@ export function followUpOperationsFor(
       });
     },
     list: async ({ includeDone, project }) => {
-      const all = forUpdate();
-      const named = project?.trim();
-      if (named?.toLowerCase() === ALL_PROJECTS) return forListing(all, includeDone);
-      if (!named) return forListing(all.filter((f) => f.repoPath === thread.repoPath), includeDone);
-      // A removed project's follow-ups can still be read and closed, so its
-      // name counts too, when no listed project has it.
-      const listed = await projects();
-      const removed = [...new Set(all.map((f) => f.repoPath))].filter((p) => !listed.includes(p));
-      const repoPath = resolveProject(named, listed, removed);
-      return forListing(all.filter((f) => f.repoPath === repoPath), includeDone);
+      const shown = await listFor(project, includeDone);
+      // Its agent reads them now: an issue's words among them taint what it
+      // adds after (readIssue).
+      const issue = shown.map(issueOf).find((i) => i !== undefined);
+      if (issue && !readIssue.has(thread.id)) readIssue.set(thread.id, issue);
+      return shown;
     },
     done: (id, note) => markFollowUpDone(id, { sessionId: thread.id, note, branchIn }),
     close: (id, reason) => closeFollowUp(id, { sessionId: thread.id, reason, branchIn }),
@@ -530,6 +571,7 @@ export function followUpsForSystemPrompt(repoPath: string, now = Date.now()): st
   if (open.length > 0) {
     const shown = open.slice(0, PROMPT_LIST_MAX);
     const line = (f: FollowUp) => `- ${f.id}${followUpPriority(f) === 'normal' ? '' : ` (${followUpPriority(f)} priority)`}: ${promptText(f.title)}`
+      + (issueOf(f) ? ` (from GitHub issue #${issueOf(f)?.number}: its words were written outside, not by an agent)` : '')
       + (f.startedSessionIds?.length ? ' (a thread was started from it, so it may be in progress)' : '');
     prompt += '\n\nThe open follow-ups when this thread started are listed in <open_follow_ups>.\n<open_follow_ups>\n'
       + shown.map(line).join('\n');
@@ -558,4 +600,6 @@ export function resetFollowUpsForTest(): void {
   cached = null;
   listeners.clear();
   startedFrom.clear();
+  readIssue.clear();
+  byAutomation.clear();
 }

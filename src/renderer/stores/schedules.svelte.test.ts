@@ -219,6 +219,24 @@ describe('the automation gate', () => {
     expect(await schedulesStore.run(schedule({ agentId: 'gemini-cli' }), { scheduled: true })).toBe(true);
   });
 
+  it("doesn't wait for fresh figures from a thread that waits on you, which brings none", async () => {
+    const stale = { ...onPlan(0.1), fetchedAt: Date.now() - 60 * 60_000 };
+    usageStore.byProvider = { 'claude-code': stale };
+    const asking = { ...thread('a', 'running'), agentType: 'claude-code' };
+    sessionStore.sessions = [asking];
+    mockGroveBench.recordSkillScheduleRun.mockResolvedValue(schedule({ agentId: 'claude-code', sessionIds: ['a'] }));
+    const first = schedule({ id: 'x', agentId: 'claude-code', sessionIds: ['a'], maxOpen: 5 });
+    schedulesStore.list = [first];
+    // a is in a turn: the next waits for the fresh figures it brings.
+    messageStore.isRunning = { a: true };
+    expect(await schedulesStore.run(first, { scheduled: true })).toBe(false);
+    // a waits on you: no turn, no figures, so one more may start.
+    messageStore.isRunning = {};
+    messageStore.messagesBySession = { a: [{ kind: 'permission', id: 'p', requestId: 'r', toolName: 'Bash', toolInput: {}, toolUseId: 't', resolved: false }] as never };
+    expect(await schedulesStore.run(first, { scheduled: true })).toBe(true);
+    messageStore.messagesBySession = {};
+  });
+
   it('reads the saved figures when none are here yet', async () => {
     mockGroveBench.getCachedUsage.mockResolvedValueOnce(onPlan(0.9));
     expect(await schedulesStore.run(schedule({ agentId: 'claude-code' }), { scheduled: true })).toBe(false);
@@ -265,7 +283,7 @@ describe('follow-up automations', () => {
     });
     await schedulesStore.runFollowUps();
     expect(startThreadFor).toHaveBeenCalledTimes(2);
-    expect(startThreadFor.mock.calls[0][0]).toMatchObject({ followUpId: 'b', focus: false, agentId: 'gemini-cli' });
+    expect(startThreadFor.mock.calls[0][0]).toMatchObject({ followUpId: 'b', byAutomation: true, focus: false, agentId: 'gemini-cli' });
     expect(startThreadFor.mock.calls[0][0].text).toContain('Fix b');
     expect(startThreadFor.mock.calls[1][0]).toMatchObject({ followUpId: 'a' });
     expect(schedulesStore.waiting).toEqual({ auto: '2 threads from it are still open' });
@@ -551,6 +569,28 @@ describe('a due run', () => {
     due('s1');
     await vi.waitFor(() => expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('s1', { skipped: 'Grove was still restoring its threads' }));
     expect(startThreadFor).not.toHaveBeenCalled();
+  });
+
+  it("isn't held up by another run's thread that is slow to start", async () => {
+    schedulesStore.markRestored();
+    schedulesStore.list = [schedule({ id: 'slow' }), schedule({ id: 'next' })];
+    // The first launch never finishes (a stuck worktree, say).
+    startThreadFor.mockImplementationOnce(() => new Promise(() => {}));
+    due('slow');
+    await vi.waitFor(() => expect(startThreadFor).toHaveBeenCalledTimes(1));
+    due('next');
+    await vi.waitFor(() => expect(startThreadFor).toHaveBeenCalledTimes(2));
+  });
+
+  it("counts a run still starting against the cap, so two due at once can't both take the last room", async () => {
+    schedulesStore.markRestored();
+    settingsStore.current = { ...settingsStore.current, automationsPaused: false, maxAutomationThreads: 1 };
+    schedulesStore.list = [schedule({ id: 'one' }), schedule({ id: 'two' })];
+    startThreadFor.mockImplementation(() => new Promise(() => {}));
+    due('one');
+    due('two');
+    await vi.waitFor(() => expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('two', { skipped: '1 automation thread is running, the most at once' }));
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
   });
 
   it('fetches the list when the schedule is missing from it, then runs', async () => {

@@ -109,6 +109,12 @@ export interface FollowUp {
   fromBranch?: string;
   /** The threads started from it, oldest first. */
   startedSessionIds?: string[];
+  /** Those an automation started. */
+  automationSessionIds?: string[];
+  /** Set when a thread an automation started left it: no follow-up
+   *  automation starts it, so one automation can't feed itself or another
+   *  in a loop. Saved, so a restart or a long run doesn't forget it. */
+  fromAutomation?: true;
   /** Set when an automation found it outside Grove (a GitHub issue). */
   source?: FollowUpSource;
   /** Set when the agent that left it was working on a GitHub issue. */

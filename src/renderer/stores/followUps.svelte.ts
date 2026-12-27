@@ -280,12 +280,12 @@ class FollowUpsStore {
 
   /** Note the thread started from it. Only shown in the drawer, so a
    *  failure is logged, not thrown. */
-  async started(id: string, sessionId: string, retryMs = LOAD_RETRY_MS): Promise<void> {
+  async started(id: string, sessionId: string, { byAutomation = false, retryMs = LOAD_RETRY_MS } = {}): Promise<void> {
     // Asked again while the file is locked: the note keeps an automation from
     // starting it twice, and says when its thread works on a GitHub issue.
     for (let attempt = 1; ; attempt++) {
       try {
-        await window.groveBench.followUpStarted(id, sessionId);
+        await window.groveBench.followUpStarted(id, sessionId, byAutomation);
         return;
       } catch (e) {
         if (attempt < LOAD_ATTEMPTS) {

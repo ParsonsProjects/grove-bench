@@ -2790,8 +2790,8 @@ export function registerHandlers() {
     followUps.setFollowUpPriority(id, priority);
   });
 
-  ipcMain.handle(IPC.FOLLOW_UP_STARTED, (_event, id: string, sessionId: string) => {
-    followUps.markFollowUpStarted(id, sessionId);
+  ipcMain.handle(IPC.FOLLOW_UP_STARTED, (_event, id: string, sessionId: string, byAutomation: unknown) => {
+    followUps.markFollowUpStarted(id, sessionId, byAutomation === true);
   });
 
   ipcMain.handle(IPC.FOLLOW_UP_REMOVE, (_event, id: string) => {
