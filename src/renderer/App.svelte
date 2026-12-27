@@ -24,6 +24,7 @@
   import DraftUndoToast from './components/DraftUndoToast.svelte';
   import MemoryToast from './components/MemoryToast.svelte';
   import CleanupToast from './components/CleanupToast.svelte';
+  import DoneToast from './components/DoneToast.svelte';
   import CutOffToast from './components/CutOffToast.svelte';
   import { sessionPreviewStore } from './stores/sessionPreviews.svelte.js';
   import PlanUsageToast from './components/PlanUsageToast.svelte';
@@ -55,6 +56,7 @@
   import type { AppErrorReport } from '../shared/types.js';
   import { isTempBranch } from '../shared/temp-branch.js';
   import { draftStore } from './stores/draft.svelte.js';
+  import { pickedProjectStore } from './stores/pickedProject.svelte.js';
   import { boardStore } from './stores/board.svelte.js';
   import DraftPane from './components/DraftPane.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -78,7 +80,7 @@
   // The Skills drawer stays mounted once opened, as Settings and Memory do.
   let skillsPanelOpened = $state(false);
   $effect(() => { if (skillsPanelStore.open) skillsPanelOpened = true; });
-  // The board (alpha), from the sidebar's List / Board switch.
+  // The board (alpha), from the sidebar's board button.
   const loadBoardPane = lazyComponent(() => import('./components/BoardPane.svelte'));
   // The grove map (alpha): the landing with its setting on.
   const loadGroveMap = lazyComponent(() => import('./components/GroveMap.svelte'));
@@ -390,8 +392,8 @@
     }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === 'n') {
       e.preventDefault();
-      // A draft in the project of the conversation being looked at.
-      draftStore.open(store.activeSession?.repoPath ?? '');
+      // In the project picked in the tiles, else the open thread's, as New does.
+      draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? '');
     }
   }
 
@@ -783,7 +785,7 @@
   {/await}
 {/if}
 
-<!-- Work in Another Project, from a thread row's menu or the branch popup. -->
+<!-- Add a project to a thread, from its header or its row's menu. -->
 {#if linkedStore.linkDialogFor}
   {@const linkFor = linkedStore.linkDialogFor}
   {#await loadLinkProjectDialog() then LinkProjectDialog}
@@ -804,7 +806,7 @@
   {/await}
 {/if}
 
-<!-- Opened from Skills in the status bar, or a project's clock in the sidebar.
+<!-- Opened from Skills in the sidebar or a thread's ⋯ menu, or a project's clock in the sidebar.
      Mounted once opened, so its slide-out and slide-in both play. -->
 {#if skillsPanelStore.open || skillsPanelOpened}
   {#await loadSkillsPanel() then SkillsPanel}
@@ -813,13 +815,14 @@
 {/if}
 
 <ErrorToast bind:height={errorToastHeight} />
-<!-- Toasts share one stack above the status bar, so two at once sit one
+<!-- Toasts share one stack above the message box, so two at once sit one
      above the other instead of on top of each other. An error is apart, as it
      sits above dialogs too: the stack makes room for it. -->
 <div style:margin-bottom={store.error ? `${errorToastHeight + 8}px` : null} class="fixed bottom-24 right-4 z-50 flex max-w-md flex-col items-end gap-2 pointer-events-none *:pointer-events-auto">
   <PlanUsageToast />
   <MemoryToast />
   <CleanupToast />
+  <DoneToast />
   <CutOffToast
     threads={cutOffToastThreads}
     onContinueAll={continueAllCutOffs}

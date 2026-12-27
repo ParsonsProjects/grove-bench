@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { timeAgo } from '../lib/time-ago.js';
   import { tick, untrack } from 'svelte';
   import { memoryStore } from '../stores/memory.svelte.js';
+  import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { effectiveCompactTimeoutSeconds } from '../../shared/compact-timeout.js';
@@ -90,12 +92,13 @@
 
   const folders = ['repo', 'conventions', 'architecture', 'sessions'];
 
-  // The project the panel shows by default: the open conversation's, else
+  // The project the panel shows by default: the one picked in the sidebar's
+  // tiles, else the open conversation's, else
   // the first. A string, so the effect below only re-runs when it changes:
   // reading the conversation list directly re-ran it on every status change
   // or rename anywhere, reloading the panel and closing an edit in progress.
   const defaultRepo = $derived.by(() => {
-    const currentRepo = store.activeSession?.repoPath;
+    const currentRepo = pickedProjectStore.path ?? store.activeSession?.repoPath;
     return currentRepo && store.repos.includes(currentRepo) ? currentRepo : (store.repos[0] ?? null);
   });
 
@@ -266,18 +269,6 @@
     return `${(bytes / 1024).toFixed(1)} KB`;
   }
 
-  function relativeTime(iso: string | null | undefined): string {
-    if (!iso) return '';
-    const ms = Date.now() - Date.parse(iso);
-    if (Number.isNaN(ms) || ms < 0) return '';
-    const mins = Math.floor(ms / 60_000);
-    if (mins < 1) return 'just now';
-    if (mins < 60) return `${mins}m ago`;
-    const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours}h ago`;
-    return `${Math.floor(hours / 24)}d ago`;
-  }
-
   // Re-select all matches whenever the dialog opens or the cutoff changes
   $effect(() => {
     if (showPrune) {
@@ -355,7 +346,7 @@
           </span>
           {#if memoryStore.stats.lastCompactedAt}
             <span class="text-muted-foreground">
-              Last compacted {relativeTime(memoryStore.stats.lastCompactedAt)}
+              Last compacted {timeAgo(memoryStore.stats.lastCompactedAt)}
             </span>
           {/if}
         </div>

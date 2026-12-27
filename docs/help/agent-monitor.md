@@ -39,7 +39,7 @@ The **■** at the end of a row stops it:
 
 ## Jumping to a thread
 
-**Open thread** brings the thread up on its Thread tab and closes the monitor. **Answer in the thread** does the same for a thread waiting on you. For a subagent, **Open its thread** also opens the subagent's own thread beside it, as clicking its Agent call does.
+**Open thread** brings the thread up and closes the monitor. **Answer in the thread** does the same for a thread waiting on you. For a subagent, **Open its thread** also opens the subagent's own thread beside it, as clicking its Agent call does.
 
 ## Limits
 

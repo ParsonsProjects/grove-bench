@@ -161,3 +161,12 @@ export async function openWorktreeFile(worktreePath: string, filePath: string): 
     return { kind: 'missing' };
   }
 }
+
+/** Show a file in the worktree in its folder. False when it's gone, or isn't
+ *  in the worktree. */
+export async function showWorktreeFileInFolder(worktreePath: string, filePath: string): Promise<boolean> {
+  const real = await resolveWorktreeFile(worktreePath, filePath);
+  if (!real) return false;
+  shell.showItemInFolder(real);
+  return true;
+}

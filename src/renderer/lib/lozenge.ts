@@ -1,8 +1,8 @@
 import { tv } from './utils.js';
 
 /**
- * The status bar's lozenges: each part of the bar (agent, activity, branch,
- * MCP and Skills) is one bordered, one-line chip that opens its popover.
+ * The status bar's lozenges: each part of the bar (agent settings,
+ * activity, a new thread's Where it runs) is one bordered, one-line chip that opens its popover.
  * Square like the rest of the app. `tone: 'attention'` fills it amber while
  * it needs you; `open` marks the one whose popover is showing.
  */
@@ -21,21 +21,7 @@ export const lozenge = tv({
   defaultVariants: { tone: 'default', open: false },
 });
 
-/** The square that marks a lozenge: green when its popover holds something
- *  for you to do, amber for a warning. On its top right corner, where the
- *  ring cuts it out of the border, or inside, last in the line.
- *  Decorative: the lozenge's label says it in words. */
-export const lozengeMark = tv({
-  base: 'pointer-events-none size-1.5 shrink-0',
-  variants: {
-    tone: {
-      action: 'bg-primary',
-      warning: 'bg-status-attention',
-    },
-    place: {
-      corner: 'absolute -top-1 -right-1 ring-2 ring-card',
-      inside: '',
-    },
-  },
-  defaultVariants: { tone: 'action', place: 'corner' },
-});
+/** The amber square on a lozenge's top right corner, for a warning: the ring
+ *  cuts it out of the border. Decorative: the lozenge's label says it in
+ *  words. */
+export const lozengeMark = 'pointer-events-none absolute -top-1 -right-1 size-1.5 shrink-0 bg-status-attention ring-2 ring-card';

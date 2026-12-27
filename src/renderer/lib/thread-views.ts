@@ -53,10 +53,10 @@ export interface ViewContext {
 
 export const STATUS_CHOICES: Choice[] = [
   { value: 'needs-you', label: 'Needs you' },
+  { value: 'error', label: 'Error' },
   { value: 'working', label: 'Working' },
   { value: 'unread', label: 'Unread' },
   { value: 'idle', label: 'Idle' },
-  { value: 'error', label: 'Error' },
   { value: 'closed', label: 'Closed' },
 ];
 

@@ -10,8 +10,8 @@
    * nothing is running for it. Start thread opens the new thread with it as
    * the first message (draftStore.openFollowUp), as the drawer does. Done
    * and Close take it off the board (Close: it won't be done). Its
-   * priority, on the right of the buttons, can be changed there; high
-   * gives the card an amber edge.
+   * priority, on the right of the line over the buttons, can be changed
+   * there; high gives the card an amber edge.
    */
   let { followUp, startedBefore, projectName, projectColor, showProject, onstart, ondone, onclose, onpriority }: {
     followUp: FollowUp;
@@ -28,6 +28,8 @@
   } = $props();
 
   const priority = $derived(followUpPriority(followUp));
+  /** The line about it in full, for when there is no room. */
+  const about = $derived([startedBefore && 'started before', formatAge(followUp.createdAt), followUp.fromLabel && `from ${followUp.fromLabel}`].filter(Boolean).join(' · '));
 </script>
 
 <article
@@ -45,12 +47,13 @@
       <span class="truncate max-w-[45%] shrink-0">{projectName}</span>
       <span class="text-muted-foreground/40" aria-hidden="true">·</span>
     {/if}
-    <span class="truncate">
-      {formatAge(followUp.createdAt)}{#if startedBefore}{' · '}<span class="text-foreground/80">started before</span>{/if}{#if followUp.fromLabel}{' · '}from {followUp.fromLabel}{/if}
+    <span class="truncate min-w-0" title={about}>
+      {#if startedBefore}<span class="text-foreground/80">started before</span>{' · '}{/if}{formatAge(followUp.createdAt)}{#if followUp.fromLabel}{' · '}from {followUp.fromLabel}{/if}
     </span>
+    <!-- Here, not with the buttons: in most windows there is no room for it
+         beside them, and it would go on a line of its own. -->
+    <span class="ml-auto shrink-0"><FollowUpPriorityPicker value={priority} title={followUp.title} onchange={onpriority} /></span>
   </span>
-  <!-- Wraps in a narrow column, so the priority goes under the buttons
-       rather than past the card's edge. -->
   <span class="flex flex-wrap items-center gap-1 pt-0.5">
     <Button
       variant="subtle-primary"
@@ -65,6 +68,5 @@
       onclick={onclose}
       title="Close it without doing it: it isn't needed, or won't be done. You can reopen it in Follow-ups."
     >Close</Button>
-    <span class="ml-auto"><FollowUpPriorityPicker value={priority} title={followUp.title} onchange={onpriority} /></span>
   </span>
 </article>

@@ -15,6 +15,8 @@
   import { groupStore } from '../stores/groups.svelte.js';
   import { todoStore } from '../stores/todo.svelte.js';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
+  import { nextThread } from '../lib/next-thread.js';
+  import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import WandSparklesIcon from '@lucide/svelte/icons/wand-sparkles';
   import ListTodoIcon from '@lucide/svelte/icons/list-todo';
@@ -25,7 +27,10 @@
   import TerminalIcon from '@lucide/svelte/icons/terminal';
   import Link2Icon from '@lucide/svelte/icons/link-2';
   import { linkedStore } from '../stores/linked.svelte.js';
-  import ListIcon from '@lucide/svelte/icons/list';
+  import BookmarkIcon from '@lucide/svelte/icons/bookmark';
+  import NotebookTextIcon from '@lucide/svelte/icons/notebook-text';
+  import SearchIcon from '@lucide/svelte/icons/search';
+  import PlusIcon from '@lucide/svelte/icons/plus';
   import SquareKanbanIcon from '@lucide/svelte/icons/square-kanban';
   import { boardStore } from '../stores/board.svelte.js';
   import CheckIcon from '@lucide/svelte/icons/check';
@@ -33,7 +38,10 @@
   import MinusIcon from '@lucide/svelte/icons/minus';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import ViewBar from './ViewBar.svelte';
+  import ProjectTiles from './ProjectTiles.svelte';
+  import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import SidebarViewHeading from './SidebarViewHeading.svelte';
+  import type { ViewFilter } from '../../shared/sidebar-views.js';
   import GroupNameDialog from './GroupNameDialog.svelte';
   import ReviewRequests from './ReviewRequests.svelte';
   import { sidebarViewsStore, sessionSortFor, threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
@@ -103,7 +111,9 @@
   // footer's buttons. The full sidebar stays mounted (hidden) so its scroll
   // position and filters are still there when it opens again.
   const RAIL_WIDTH = 48;
-  let collapsed = $derived(panelStore.isCollapsed('sidebar'));
+  // The board gets the width too: it lists the same threads, laid out wide.
+  let onBoard = $derived(settingsStore.current.boardView && boardStore.open);
+  let collapsed = $derived(onBoard || panelStore.isCollapsed('sidebar'));
 
   /** The saved order has been read, so following the view can't be
    *  written over by the read. */
@@ -180,13 +190,9 @@
     contextMenu = { x: e.clientX, y: e.clientY, sessionId };
   }
 
-  interface MenuItem {
-    label: string;
-    icon: 'rename' | 'folder' | 'export' | 'destroy' | 'add' | 'close' | 'ungroup' | 'todo' | 'unread' | 'read' | 'link';
-    action: () => void;
-    variant?: 'destructive';
-    separator?: boolean;
-  }
+  type MenuItem = ThreadAction;
+  // The same actions in the open thread's own menu (ThreadHeader).
+  onMount(() => threadActionsStore.provide({ items: getContextMenuItems, finish: finishThread }));
 
   function getContextMenuItems(sessionId: string): MenuItem[] {
     const session = store.sessions.find(s => s.id === sessionId);
@@ -200,7 +206,7 @@
     ];
     // Another project to work in, through a worktree of its own.
     if (linkedStore.canLink(sessionId)) {
-      items.push({ label: 'Work in Another Project…', icon: 'link', action: () => linkedStore.openLinkDialog(sessionId) });
+      items.push({ label: 'Add a Project…', icon: 'link', action: () => linkedStore.openLinkDialog(sessionId) });
     }
     // Close Conversation stops a live session (it was called Stop, then Mark
     // Completed) but keeps it resumable from Ctrl+R; not shown for
@@ -630,19 +636,39 @@
   /** Conversations waiting on the close confirmation, as they were when it
    *  was asked: how many were mid-turn, how many more had a background agent
    *  running, and whether any had one. */
-  type CloseAsk = { ids: string[]; midTurn: number; agentOnly: number; agents: boolean };
+  type CloseAsk = { ids: string[]; midTurn: number; agentOnly: number; agents: boolean; then?: (ids: string[]) => void };
   let confirmClose = $state<CloseAsk | null>(null);
 
   /** Close conversations, asking first when any is working (mid-turn, or a
    *  background agent still running): closing cuts that work off, and the ✕
    *  is easy to click in passing. */
-  function requestClose(ids: string[]) {
+  function requestClose(ids: string[], then?: (ids: string[]) => void) {
     const threads = store.sessions.filter((s) => ids.includes(s.id));
     const midTurn = threads.filter((s) => messageStore.getIsRunning(s.id)).length;
     const withAgent = threads.filter((s) => backgroundAgentRunning(s));
     const agentOnly = withAgent.filter((s) => !messageStore.getIsRunning(s.id)).length;
-    if (midTurn + agentOnly > 0) confirmClose = { ids, midTurn, agentOnly, agents: withAgent.length > 0 };
-    else for (const id of ids) void stopSession(id);
+    if (midTurn + agentOnly > 0) confirmClose = { ids, midTurn, agentOnly, agents: withAgent.length > 0, then };
+    else closeAll(ids, then);
+  }
+
+  function closeAll(ids: string[], then?: (ids: string[]) => void) {
+    for (const id of ids) void stopSession(id);
+    then?.(ids);
+  }
+
+  /** Done, in the thread's header: close it, and on to the next that needs
+   *  an answer or has news. With nothing left, the landing screen. */
+  function finishThread(id: string) {
+    const session = store.sessions.find((s) => s.id === id);
+    if (!session) return;
+    const label = sessionRowLabel(session);
+    requestClose([id], () => {
+      store.activeSessionId = nextThread(projectSessions, id, {
+        waiting: (s) => store.isOpenTab(s) && messageStore.needsInput(s.id),
+        unread: (s) => store.isUnread(s),
+      });
+      threadActionsStore.finished = { id, label };
+    });
   }
 
   /** The close confirmation's words: why the threads are still working, and
@@ -666,9 +692,9 @@
   }
 
   function closeConfirmed() {
-    const ids = confirmClose?.ids ?? [];
+    const asked = confirmClose;
     confirmClose = null;
-    for (const id of ids) void stopSession(id);
+    if (asked) closeAll(asked.ids, asked.then);
   }
 
   /** Open a draft conversation in `repo` (default: the open conversation's
@@ -738,7 +764,7 @@
   /** Bumped per request so a slow check from an earlier open is dropped. */
   let destroyGeneration = 0;
 
-  // Asked from outside the sidebar (the branch popup, once its PR merged):
+  // Asked from outside the sidebar (the PR tab, once its PR merged):
   // the same confirmation, with its checks for unsaved work.
   $effect(() => {
     const id = store.destroyRequest;
@@ -1059,9 +1085,16 @@
    *  again goes back to all, which keeps the row short. */
   const CHIP_FILTERS = TRIAGE_FILTERS.filter((f): f is Exclude<TriageFilter, 'all'> => f !== 'all');
   /** To do waits for the saved flags, as its menu items do. */
-  let chipFilters = $derived(todoStore.ready ? CHIP_FILTERS : CHIP_FILTERS.filter((f) => f !== 'todo'));
+  let chipFilters = $derived(CHIP_FILTERS.filter((f) =>
+    // Under status headings, which say and count the rest, only To do has
+    // something to add, once a thread is flagged.
+    f === 'todo'
+      ? todoStore.ready && (!statusHeadings || counts.todo > 0 || triageFilter === 'todo')
+      : !statusHeadings || triageFilter === f));
+  let statusHeadings = $derived(sidebarViewsStore.active.groupBy === 'status');
 
   function toggleFilter(f: TriageFilter) {
+    showClosed = false;
     triageFilter = triageFilter === f ? 'all' : f;
   }
 
@@ -1108,16 +1141,18 @@
     });
   });
   let viewCtx = $derived(viewContext(now));
-  let facts = $derived(store.sessions.map(threadFacts));
+  /** The threads of the project picked in the tiles, or all of them. */
+  let projectSessions = $derived(store.sessions.filter((s) => pickedProjectStore.includes(s)));
+  let facts = $derived(projectSessions.map(threadFacts));
   let sessionById = $derived(new Map(store.sessions.map((s) => [s.id, s])));
   /** The threads the view lists, before a status chip narrows them. */
-  let inView = $derived(store.sessions.filter((s, i) => matchesView(view, facts[i], viewCtx)));
+  let inView = $derived(projectSessions.filter((s, i) => matchesView(view, facts[i], viewCtx)));
 
   /** Counts for the status chips: the threads in the view. To do counts
    *  every flagged thread, as it lists them all (listedView). */
   let counts = $derived({
     ...triageCounts(inView.map(triageOf)),
-    todo: store.sessions.filter((s) => todoStore.has(s.id)).length,
+    todo: projectSessions.filter((s) => todoStore.has(s.id)).length,
   });
 
   /** Threads that match the active chip right now. Empty for all. */
@@ -1184,13 +1219,44 @@
     return triageFilter === 'all' || matchingIds.has(session.id) || session.id === keptRowId;
   }
 
-  /** The view's list, as a status chip leaves it. */
+  /** The closed threads, by day, in place of the view: from the count at the
+   *  foot. For this run only, and picking a view or a chip goes back. */
+  let showClosed = $state(false);
+  const CLOSED_ONLY: ViewFilter[] = [{ field: 'status', op: 'is', values: ['closed'] }];
+  let closedCount = $derived(facts.filter((f) => f.status === 'closed').length);
+  $effect(() => {
+    void view.id;
+    showClosed = false;
+  });
+
+  function toggleClosed() {
+    triageFilter = 'all';
+    showClosed = !showClosed;
+  }
+
+  // A thread opened from another project (the finder, a notification, Done)
+  // picks All again, and one opened from the closed list goes back to the
+  // view, so the thread you have open is in the list.
+  $effect(() => {
+    const id = store.activeSessionId;
+    untrack(() => {
+      if (id) showClosed = false;
+      const open = store.sessions.find((s) => s.id === id);
+      if (open && !pickedProjectStore.includes(open)) pickedProjectStore.pick(null);
+    });
+  });
+
   /** The view the list is laid out by. Under To do it drops its filters,
    *  keeping its headings and order: a flagged thread is listed whatever
    *  the view leaves out, closed ones too, so none is out of sight. */
-  let listedView = $derived(triageFilter === 'todo' ? { ...view, filters: [] } : view);
-  let baseLayout = $derived(layoutView(listedView, facts, viewCtx, viewKeptId));
-  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(listedView, facts.filter((f) => rowVisible(f)), viewCtx, viewKeptId));
+  let listedView = $derived(
+    showClosed ? { ...view, filters: CLOSED_ONLY, match: 'all' as const, groupBy: 'lastActive' as const, thenBy: null, showEmptyGroups: false }
+    : triageFilter === 'todo' ? { ...view, filters: [] }
+    : view);
+  /** Not in the closed list: an open thread there would read as closed. */
+  let keptId = $derived(showClosed ? null : viewKeptId);
+  let baseLayout = $derived(layoutView(listedView, facts, viewCtx, keptId));
+  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(listedView, facts.filter((f) => rowVisible(f)), viewCtx, keptId));
   /** Every heading's threads before a chip narrows them, for its attention
    *  counts, which stay put while you filter. */
   let headingThreads = $derived(new Map(
@@ -1206,7 +1272,7 @@
 
   /** A field the view's headings already say, so the rows needn't. */
   function headed(field: 'project' | 'group'): boolean {
-    return view.groupBy === field || view.thenBy === field;
+    return listedView.groupBy === field || listedView.thenBy === field;
   }
 
   /** What one row shows: the view's Rows show, less what its heading says. */
@@ -1244,7 +1310,23 @@
   }
 
   /** Open follow-ups in the projects still here: a removed project's can't be started. */
-  let openFollowUps = $derived(followUpsStore.openCountIn(store.repos));
+  /** The open thread's skills, or the schedules (of the project picked). */
+  function openSkills() {
+    if (store.activeSessionId) skillsPanelStore.showThread();
+    else skillsPanelStore.showScheduled(pickedProjectStore.path ?? undefined);
+  }
+
+  /** Right-click on a project's tile: what its heading has. */
+  let tileMenu = $state<{ x: number; y: number; repo: string } | null>(null);
+  function tileMenuItems(repo: string) {
+    return [
+      { label: 'New thread', icon: 'add', action: () => openNewAgent(repo) },
+      { label: 'Scheduled skills', action: () => skillsPanelStore.showScheduled(repo) },
+      { label: 'Remove project', icon: 'destroy', variant: 'destructive' as const, separator: true, action: () => requestRemoveRepo(repo) },
+    ];
+  }
+
+  let openFollowUps = $derived(followUpsStore.openCountIn(pickedProjectStore.path ? [pickedProjectStore.path] : store.repos));
   let followUpsLabel = $derived(openFollowUps === 0 ? 'Follow-ups' : `Follow-ups: ${openFollowUps} open`);
 
 </script>
@@ -1256,7 +1338,37 @@
 >
   <!-- Described once, for every row's ✕. -->
   <span id="close-conversation-hint" hidden>{CLOSE_HINT}</span>
-  <!-- Bookmarks, follow-ups, memory, skills, clean-up and settings: in the footer, or down the rail -->
+  {#snippet cleanupButton()}
+    <!-- While a clean-up runs (its dialog may be closed), the broom turns
+         into a turning square; clicking shows the run's progress. -->
+    <Button
+      onclick={openCleanup}
+      variant="quiet"
+      size="sm"
+      class="px-2 shrink-0"
+      title={cleaningUp ? `Removing old threads: ${cleanupStore.settled} of ${cleanupStore.total} done` : 'Clean up old threads'}
+      aria-busy={cleaningUp}
+    >
+      {#if cleaningUp}
+        <span class="flex size-4 items-center justify-center"><Pulse size="sm" motion="spin" /></span>
+      {:else}
+        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m13 11 9-9"/><path d="M14.6 12.6c.8.8.9 2.1.2 3L10 22l-8-8 6.4-4.8c.9-.7 2.2-.6 3 .2Z"/><path d="m6.8 10.4 6.8 6.8"/><path d="m5 17 1.4-1.4"/></svg>
+      {/if}
+    </Button>
+  {/snippet}
+  {#snippet settingsButton()}
+    <Button
+      onclick={() => settingsStore.panelOpen = true}
+      variant="quiet"
+      size="sm"
+      class="px-2 shrink-0"
+      title="Settings (Ctrl+,)"
+    >
+      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+    </Button>
+  {/snippet}
+  <!-- Bookmarks, follow-ups, memory, skills, clean-up and settings: down the rail. Open, the
+       sidebar has the first four over the list and in its view menu -->
   {#snippet footerTools()}
     <Button
       onclick={() => bookmarkStore.toggleDrawer()}
@@ -1290,10 +1402,8 @@
     >
       <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c-1.5 0-3 .8-4 2s-1.5 3-2.5 3.5C4 8.5 3 10 3 12c0 1.5.5 3 1.5 4s1 2.5.5 3.5c.5 1.5 2 2.5 3.5 2.5H12"/><path d="M12 2c1.5 0 3 .8 4 2s1.5 2.5 2.5 3c1.5 1 2 2.5 2 4"/><path d="M12 2v20"/><path d="M12 8h5"/><path d="M12 14h4"/><circle cx="17.5" cy="8" r="1.2" fill="currentColor"/><circle cx="16.5" cy="14" r="1.2" fill="currentColor"/></svg>
     </Button>
-    <!-- Always here, so the drawer opens even when a narrow status bar
-         has dropped its Skills count. -->
-    <Button
-      onclick={() => (store.activeSessionId ? skillsPanelStore.showThread() : skillsPanelStore.showScheduled())}
+        <Button
+      onclick={openSkills}
       variant="quiet"
       size="sm"
       class="px-2 shrink-0"
@@ -1302,31 +1412,8 @@
     >
       <WandSparklesIcon class="size-4" />
     </Button>
-    <!-- While a clean-up runs (its dialog may be closed), the broom turns
-         into a turning square; clicking shows the run's progress. -->
-    <Button
-      onclick={openCleanup}
-      variant="quiet"
-      size="sm"
-      class="px-2 shrink-0"
-      title={cleaningUp ? `Removing old threads: ${cleanupStore.settled} of ${cleanupStore.total} done` : 'Clean up old threads'}
-      aria-busy={cleaningUp}
-    >
-      {#if cleaningUp}
-        <span class="flex size-4 items-center justify-center"><Pulse size="sm" motion="spin" /></span>
-      {:else}
-        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m13 11 9-9"/><path d="M14.6 12.6c.8.8.9 2.1.2 3L10 22l-8-8 6.4-4.8c.9-.7 2.2-.6 3 .2Z"/><path d="m6.8 10.4 6.8 6.8"/><path d="m5 17 1.4-1.4"/></svg>
-      {/if}
-    </Button>
-    <Button
-      onclick={() => settingsStore.panelOpen = true}
-      variant="quiet"
-      size="sm"
-      class="px-2 shrink-0"
-      title="Settings (Ctrl+,)"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-    </Button>
+    {@render cleanupButton()}
+    {@render settingsButton()}
   {/snippet}
 
   <!-- A conversation's status: its grove character, or a dot in the same colour -->
@@ -1349,7 +1436,9 @@
     {@const repoColor = getRepoColor(store.repos, session.repoPath, settingsStore.current.repoColors)}
     {@const ts = opts.age ? session.lastActiveAt ?? session.createdAt : null}
     {@const fullSubtitle = rowSubtitle(session)}
-    {@const subtitle = opts.doing ? fullSubtitle : null}
+    <!-- What it asks of you, or that it failed, gets a line of its own under the name. -->
+    {@const ask = fullSubtitle && (fullSubtitle.tone === 'waiting' || fullSubtitle.tone === 'failed') ? fullSubtitle : null}
+    {@const subtitle = opts.doing && !ask ? fullSubtitle : null}
     {@const showProject = opts.project}
     {@const agentName = opts.agent ? agentsStore.get(session.agentType ?? agentsStore.defaultId)?.displayName ?? null : null}
     {@const pr = opts.pr ? prStore.getPr(session.id) : null}
@@ -1382,9 +1471,9 @@
         <!-- Line 1 is the conversation's name, so it gets the width; the project goes on line 2. -->
         <div class="w-full flex items-center gap-2 min-w-0">
           {@render statusMark(session, isDestroying, repoColor)}
-          <!-- The status bar's icon (ShipIcon): its shape how far the branch
+          <!-- The header's PR icon (ShipIcon): its shape how far the branch
                has got, its colour the step that matters most, dimmed and
-               pulsing as there. Grey like the lozenge's text when nothing
+               pulsing as there. Grey like the header's when nothing
                stands out. Worktree or direct is in the tooltip. No git: no
                branch, so a folder. size-4 beside text-sm (docs/ui-kit.md). -->
           {#if session.noGit}
@@ -1417,6 +1506,14 @@
             >{formatAge(ts)}</span>
           {/if}
         </div>
+        {#if ask && opts.doing}
+          <div class="w-full {markColumn.indent} mt-1 min-w-0">
+            <span
+              class="block truncate px-1.5 py-0.5 text-caption text-foreground/90 {ask.tone === 'waiting' ? 'bg-status-attention/15' : 'bg-status-error/10'}"
+              data-row-ask={ask.tone}
+            >{ask.text}</span>
+          </div>
+        {/if}
         {#if group || agentName || showProject || subtitle || changedCount > 0 || shells || linkedNames || pr}
           <div class="w-full flex items-center gap-1.5 {markColumn.indent} mt-0.5 min-w-0">
             <span class="text-caption truncate min-w-0">
@@ -1509,7 +1606,7 @@
   {#if collapsed}
     <!-- Rail: expand, search, the open conversations, the footer's buttons -->
     <div class="flex flex-col items-center gap-1 pt-3 pb-2 shrink-0 border-b border-sidebar-border" data-rail>
-      <PanelToggle panel="sidebar" label="sidebar" />
+      {#if !onBoard}<PanelToggle panel="sidebar" label="sidebar" />{/if}
       <Button
         variant="quiet"
         size="icon-xs"
@@ -1584,47 +1681,65 @@
     </div>
   {/if}
 
-  <!-- Search: opens the session finder (titles + full conversation content) -->
-  <div class="px-3 pt-3 {collapsed ? 'hidden' : 'flex'} items-center gap-1">
-    <button
-      onclick={() => store.finderOpen = true}
-      class="flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 bg-sidebar-accent/40 border border-sidebar-border text-muted-foreground hover:text-foreground hover:bg-sidebar-accent transition-colors"
-      title="Search threads (Ctrl+R)"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-      <span class="text-xs truncate">Search threads…</span>
-      <Kbd keys="Ctrl+R" class="ml-auto shrink-0" />
-    </button>
-    <PanelToggle panel="sidebar" label="sidebar" class="-mr-1" />
-  </div>
-
-  <!-- List / Board (alpha, Settings > General > Views): the board takes the
-       main pane, as a thread does. Opening a thread from the list goes back. -->
-  {#if settingsStore.current.boardView}
-    <div class="px-3 pt-2 {collapsed ? 'hidden' : 'flex'}">
-      <Segmented.Root
-        value={boardStore.open ? 'board' : 'list'}
-        onValueChange={(v) => { if (v === 'board') boardStore.show(); else if (v === 'list') boardStore.showList(); }}
-        aria-label="Show threads as"
-        class="w-full"
-        data-board-switch
-      >
-        <Segmented.Item value="list" class="flex-1 justify-center py-1"><ListIcon />List</Segmented.Item>
-        <Segmented.Item value="board" class="flex-1 justify-center py-1" title="Board: your open threads as cards by stage (alpha)"><SquareKanbanIcon />Board</Segmented.Item>
-      </Segmented.Root>
-    </div>
-  {/if}
-
-  <!-- Which view, its Filter and Display, its changes and its filters -->
   {#if !collapsed}
+    <ProjectTiles class="px-2 pt-2 shrink-0" onmenu={(repo: string, e: MouseEvent) => { tileMenu = { x: e.clientX, y: e.clientY, repo }; }} />
+    <!-- What belongs to a project rather than a thread: the one picked, or
+         all of them. -->
+    <div class="flex items-center gap-1 px-2 pt-2 shrink-0" data-project-links>
+      <Button variant="quiet" size="xs" onclick={() => followUpsStore.toggleDrawer()} title="Work agents left for later threads" aria-label={followUpsLabel}>
+        {#if !compact}<ListTodoIcon />{/if}Follow-ups
+        {#if openFollowUps > 0}<Badge tone="primary" count aria-hidden="true">{openFollowUps > 99 ? '99+' : openFollowUps}</Badge>{/if}
+      </Button>
+      <Button variant="quiet" size="xs" onclick={() => memoryStore.panelOpen = true} title="Project Memory">
+        {#if !compact}<NotebookTextIcon />{/if}Memory
+      </Button>
+      <Button variant="quiet" size="xs" onclick={openSkills} title="Skills: run, schedule and share them">
+        {#if !compact}<WandSparklesIcon />{/if}Skills
+      </Button>
+    </div>
+
+    <!-- Which view, with what changes it in its menu; then find, the board
+         (alpha, Settings > General > Views) and New thread. -->
     <ViewBar store={sidebarViewsStore} {facts} ctx={viewCtx} loadDisplay={loadViewDisplay} displayTitle="Display: headings, order and what rows show">
       {#snippet menuExtra(close: () => void)}
+        <button type="button" class={menuItem()} onclick={() => { close(); bookmarkStore.toggleDrawer(); }} title="Messages you bookmarked" data-menu-row>
+          <BookmarkIcon /><span class="flex-1">Bookmarks</span><Kbd keys="Ctrl+B" />
+        </button>
         <button type="button" class={menuItem()} onclick={() => { close(); void addProject(); }} data-menu-row><FolderPlusIcon />Add a project</button>
         <button type="button" class={menuItem()} onclick={() => { close(); groupStore.nameRequest = { kind: 'new' }; }} title="Threads in different projects that belong to one piece of work" data-menu-row>
           <LayersIcon />New group
         </button>
       {/snippet}
+      {#snippet actions()}
+        <Button variant="quiet" size="icon-xs" onclick={() => store.finderOpen = true} title="Search threads (Ctrl+R)" aria-label="Search threads"><SearchIcon /></Button>
+        {#if settingsStore.current.boardView}
+          <Button
+            variant="quiet"
+            size="icon-xs"
+            onclick={() => boardStore.show()}
+            title="Board: your open threads as cards by stage (alpha)"
+            aria-label="Board"
+            data-board-switch
+          ><SquareKanbanIcon /></Button>
+        {/if}
+        <Button
+          variant="subtle-primary"
+          size={compact ? 'icon-xs' : 'xs'}
+          class="ml-1 shrink-0"
+          onclick={openDraftRow}
+          disabled={!draftStore.draft && !store.canCreate}
+          title={draftStore.draft ? 'Back to the thread you are writing (Ctrl+N)' : newConversationHint}
+          aria-label="New thread"
+          data-new-thread
+        ><PlusIcon />{#if !compact}New{/if}</Button>
+      {/snippet}
     </ViewBar>
+    {#if showClosed}
+      <div class="flex items-center gap-1 px-3 pt-1.5 text-caption text-muted-foreground" data-closed-list>
+        <span class="pl-2 mr-auto">Closed threads. Open one to carry on.</span>
+        <Button variant="subtle" size="2xs" onclick={toggleClosed}>Back</Button>
+      </div>
+    {/if}
   {/if}
 
   <div class="flex-1 overflow-auto px-3 pt-2 pb-3 flex-col {collapsed ? 'hidden' : 'flex'}" data-view-list={view.id}>
@@ -1634,7 +1749,7 @@
            threads. Click a chip to show only those; click it again to show all. For
            this run only: a view's own filters are what it saves. Wraps when the
            sidebar is too narrow for them all. Hidden until there is a thread. -->
-      {#if store.sessions.length > 0}
+      {#if store.sessions.length > 0 && chipFilters.length > 0}
       <!-- 9px, plus a chip's 1px border and 6px padding, puts the dots in line
            with the rows' status column, like the Threads heading below. -->
       <div class="flex flex-wrap items-center gap-1 mb-2 pl-2.25 pr-1" role="group" aria-label="Filter threads">
@@ -1683,23 +1798,6 @@
           {#if store.repos.length > 1 || draftGroup}
             <span class="{markColumn.indent} mt-0.5 text-caption text-muted-foreground truncate">{#if draftGroup}<span class="text-foreground/80">{draftGroup}</span>{#if store.repos.length > 1}<span class="text-muted-foreground/40">{' · '}</span>{/if}{/if}{#if store.repos.length > 1}{store.repoDisplayName(draft.repoPath)}{/if}</span>
           {/if}
-        </button>
-      {:else}
-        <!-- Always first: starts a draft in the open conversation's project,
-             which then takes this row's place. -->
-        <button
-          type="button"
-          onclick={openDraftRow}
-          disabled={!store.canCreate}
-          class="w-full flex items-center gap-2 pl-4 pr-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent/50
-            disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-          title={newConversationHint}
-          aria-label="New thread"
-          data-draft-row
-        >
-          <span class="{markColumn.lead} shrink-0 flex"><svg class="shrink-0 text-muted-foreground" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></span>
-          <span class="text-sm truncate min-w-0 flex-1 italic text-muted-foreground">New thread</span>
-          <Kbd keys="Ctrl+N" class="shrink-0" />
         </button>
       {/if}
 
@@ -1779,8 +1877,8 @@
           <p class="text-xs text-muted-foreground pl-4 py-1">No threads to do. Right-click one and choose Mark as To Do to come back to it later.</p>
         {:else if triageFilter !== 'all'}
           <p class="text-xs text-muted-foreground pl-4 py-1">No threads match "{TRIAGE_FILTER_LABELS[triageFilter]}"</p>
-        {:else if store.sessions.length > 0 && layout.kind === 'flat'}
-          <p class="text-xs text-muted-foreground pl-4 py-1">No threads in this view</p>
+        {:else if store.sessions.length > 0 && (layout.kind === 'flat' || layout.groups.length === 0)}
+          <p class="text-xs text-muted-foreground pl-4 py-1">{pickedProjectStore.path ? `No threads here in ${store.repoDisplayName(pickedProjectStore.path)}` : showClosed ? 'No closed threads' : 'No threads in this view'}</p>
         {/if}
       {/if}
 
@@ -1810,8 +1908,20 @@
   <GroupNameDialog />
 
   <!-- Bottom controls -->
-  <div class="px-4 py-3 border-t border-sidebar-border {collapsed ? 'hidden' : 'flex'} justify-between">
-    {@render footerTools()}
+  <div class="px-3 py-2 border-t border-sidebar-border {collapsed ? 'hidden' : 'flex'} items-center gap-0.5">
+    <Button
+      variant="quiet"
+      size="xs"
+      class="mr-auto {showClosed ? 'bg-sidebar-accent text-foreground' : ''}"
+      onclick={toggleClosed}
+      disabled={closedCount === 0 && !showClosed}
+      aria-pressed={showClosed}
+      title={showClosed ? 'Back to the view' : 'List the closed threads'}
+      data-closed-toggle
+    >{closedCount} closed</Button>
+    {@render cleanupButton()}
+    {@render settingsButton()}
+    <PanelToggle panel="sidebar" label="sidebar" />
   </div>
 
   <!-- Resize handle: drag to adjust sidebar width (persisted) -->
@@ -1834,6 +1944,10 @@
   {#await loadMemoryPanel() then MemoryPanel}
     <MemoryPanel open={memoryStore.panelOpen} onclose={() => memoryStore.panelOpen = false} />
   {/await}
+{/if}
+
+{#if tileMenu}
+  <ContextMenu x={tileMenu.x} y={tileMenu.y} items={tileMenuItems(tileMenu.repo)} label="Project actions" onclose={() => tileMenu = null} />
 {/if}
 
 {#if contextMenu}

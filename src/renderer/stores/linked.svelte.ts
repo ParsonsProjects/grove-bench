@@ -7,8 +7,10 @@ const POLL_MS = 60_000;
 
 /**
  * The state of each thread's linked projects (git:linkedStatus,
- * docs/linked-projects-plan.md): what the status bar's linked items show.
- * Read when the bar shows the thread, then every minute, at the end of each
+ * docs/linked-projects-plan.md), for the header's list of the thread's
+ * projects (ThreadProjects), and which of them Changes and the PR tab show.
+ * Their pull requests are prStore's, under a checkout id. Read while the
+ * thread's header is up: at once, then every minute, at the end of each
  * turn and when the window comes back into focus.
  */
 class LinkedStore {
@@ -24,8 +26,7 @@ class LinkedStore {
    *  started before says nothing about them now. */
   private epochs = new Map<string, number>();
 
-  /** Read the thread's linked projects again, PRs and all. A read that
-   *  fails keeps what was shown. */
+  /** Read the thread's linked projects again. A read that fails keeps what was shown. */
   refresh(sessionId: string): Promise<void> {
     const running = this.inFlight.get(sessionId);
     if (running) return running;
@@ -34,7 +35,7 @@ class LinkedStore {
     const mine: { read?: Promise<void> } = {};
     const read = mine.read = (async () => {
       try {
-        const statuses = await window.groveBench.getLinkedStatus(sessionId, { pr: true });
+        const statuses = await window.groveBench.getLinkedStatus(sessionId);
         if ((this.epochs.get(sessionId) ?? 0) !== epoch) return;
         this.bySession[sessionId] = statuses;
         this.reconcile(sessionId, statuses);
@@ -85,12 +86,29 @@ class LinkedStore {
   /** Drop a deleted thread's state. */
   forget(sessionId: string): void {
     delete this.bySession[sessionId];
+    delete this.picked[sessionId];
     if (this.linkDialogFor === sessionId) this.linkDialogFor = null;
+  }
+
+  // ── The project on show in Changes and the PR tab ──
+
+  private picked = $state<Record<string, string | null>>({});
+
+  /** The linked project a thread's Changes and PR tabs show, or null for its
+   *  own. One choice for both, as going from one to the other is usually
+   *  about the same project. */
+  shown(sessionId: string): string | null {
+    const repo = this.picked[sessionId] ?? null;
+    return repo !== null && store.sessions.find((s) => s.id === sessionId)?.linkedRepos?.includes(repo) ? repo : null;
+  }
+
+  show(sessionId: string, repo: string | null): void {
+    this.picked[sessionId] = repo;
   }
 
   // ── Linking and unlinking part way through ──
 
-  /** The thread the Work in Another Project dialog is open for
+  /** The thread the Add a project dialog is open for
    *  (LinkProjectDialog, mounted in App). */
   linkDialogFor = $state<string | null>(null);
 
@@ -107,7 +125,7 @@ class LinkedStore {
     return store.repos.filter((r) => r !== thread.repoPath && !linked.has(r) && !store.isFolderProject(r));
   }
 
-  /** Whether Work in Another Project is offered for a thread: one with a
+  /** Whether Add a project is offered for a thread: one with a
    *  live agent to tell (main refuses the rest too), in its own worktree,
    *  with a git project left to link. */
   canLink(sessionId: string): boolean {

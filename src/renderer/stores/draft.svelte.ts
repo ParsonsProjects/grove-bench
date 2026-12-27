@@ -6,6 +6,7 @@ import { withSkill } from '../../shared/skill-line.js';
 import { errorMessage } from '../../shared/error-message.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { store as sessionStore } from './sessions.svelte.js';
+import { pickedProjectStore } from './pickedProject.svelte.js';
 import { boardStore } from './board.svelte.js';
 import { groupStore } from './groups.svelte.js';
 import { todoStore } from './todo.svelte.js';
@@ -196,7 +197,7 @@ class DraftStore {
    */
   open(repoPath = '', opts: { agentId?: string; group?: DraftGroup } = {}): void {
     const active = sessionStore.activeSession;
-    const repo = repoPath || active?.repoPath || this.draft?.repoPath || sessionStore.repos[0] || '';
+    const repo = repoPath || (!this.draft && pickedProjectStore.path) || active?.repoPath || this.draft?.repoPath || sessionStore.repos[0] || '';
     if (!repo) return;
 
     if (this.draft) {

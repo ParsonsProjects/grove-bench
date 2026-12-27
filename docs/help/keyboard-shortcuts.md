@@ -6,24 +6,26 @@
 |----------|--------|
 | `F1` | Open Help (the **?** in the title bar does the same) |
 
-## Tab Navigation
+## Beside the Thread
 
 | Shortcut | Action |
 |----------|--------|
-| `Alt+1` | Switch to Thread tab |
-| `Alt+2` | Switch to Changes tab |
-| `Alt+3` | Switch to Checkpoints tab |
-| `Alt+4` | Switch to Terminal tab |
-| `Alt+5` | Switch to Preview tab |
+| `Alt+1` | Back to the thread: close what is open beside it |
+| `Alt+2` | Open Changes |
+| `Alt+3` | Open Changes by turn, to look at or go back to a checkpoint |
+| `Alt+4` | Open Terminal |
+| `Alt+5` | Open Preview |
+| `Alt+6` | Open Branch, to switch or push the branch, and follow its pull request |
+| `Alt+7` | Open Files, to see what came into the thread |
 
 ## Search & Navigation
 
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl+F` | Search in Thread tab |
-| `Ctrl+R` | Open thread finder (quick-switch between threads). Picking one puts you in its message box; `Esc` takes you back to where you were |
+| `Ctrl+F` | Search in the thread |
+| `Ctrl+R` | Find a thread, a message or a page (such as **memory** or **settings git**). Picking one puts you in its message box; `Esc` takes you back to where you were |
 | `Ctrl+G` | Back to **Pick a thread** (or the [grove map](settings.md#the-grove-general)), with no thread open. Clicking the tree logo at the left of the title bar does the same |
-| `Ctrl+N` | New thread draft (in the open thread's project) |
+| `Ctrl+N` | New thread draft (in the project picked in the sidebar, or the open thread's) |
 | `Ctrl+Shift+T` | Reopen the last thread you closed |
 | `Ctrl+B` | Open or close bookmarks |
 | `Ctrl+Shift+A` | Open or close the [agent monitor](agent-monitor.md): what every thread is running |

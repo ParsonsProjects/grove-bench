@@ -1,6 +1,6 @@
 # Preview Tab
 
-The Preview tab (`Alt+5`) is a browser inside each thread. Use it to look at your app while the agent works on it, and to watch the agent check its own work.
+The Preview tab (`Alt+5`, or the globe at the top of the thread) is a browser inside each thread, beside the messages. Use it to look at your app while the agent works on it, and to watch the agent check its own work.
 
 ## Two pages
 
@@ -37,7 +37,7 @@ When a page can't load, the tab says why. For example, a refused connection usua
 | `F12` or `Ctrl+Shift+I` | Developer tools |
 | `Alt+Left` / `Alt+Right` | Back / forward |
 | `Ctrl+L` or `Alt+D` | Go to the address bar |
-| `Alt+1` to `Alt+5`, `Alt+M`, `Alt+T`, `Alt+E`, `Ctrl+B`, `Ctrl+N`, `Ctrl+Shift+T`, `Ctrl+,` | Grove Bench shortcuts, as usual |
+| `Alt+1` to `Alt+7`, `Alt+M`, `Alt+T`, `Alt+E`, `Ctrl+B`, `Ctrl+N`, `Ctrl+Shift+T`, `Ctrl+,` | Grove Bench shortcuts, as usual |
 
 `Ctrl+R` reloads the page while the page has focus. Elsewhere in Grove Bench it still opens the thread finder.
 

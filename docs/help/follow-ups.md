@@ -6,9 +6,9 @@ Every agent can add them: Claude Code and the ACP agents (Gemini CLI, Copilot CL
 
 ## Opening the list
 
-Click the list icon in the sidebar footer, next to bookmarks (it is on the rail too when the sidebar is folded). The number on it is how many follow-ups are open across your projects (a removed project's aren't counted). The list opens beside the thread you're in, or beside a new thread or the landing screen. Press `Esc` or the **✕** to close it. When you open it again, it is scrolled to where you left it.
+Click **Follow-ups** at the top of the sidebar (a list icon on the rail when it's folded). The number on it is how many are open, in the project picked in the tiles or across them all (a removed project's aren't counted). The list opens beside the thread you're in, or beside a new thread or the landing screen. Press `Esc` or the **✕** to close it. When you open it again, it is scrolled to where you left it.
 
-Follow-ups are grouped by project, highest [priority](#priority) first, then oldest first, so ones of the same priority stay in the order they came up. Each shows what to do, when it was added, the thread that added it (click its name to open it, if the thread is still open), and the details the agent wrote for the next thread. Long details fold to four lines; **Show more** opens them.
+Follow-ups are grouped by project (the one picked in the sidebar first), highest [priority](#priority) first, then oldest first, so ones of the same priority stay in the order they came up. Each shows what to do, when it was added, the thread that added it (click its name to open it, if the thread is still open), and the details the agent wrote for the next thread. Long details fold to four lines; **Show more** opens them.
 
 Click a project's name to fold its follow-ups away, and again to show them. A folded project still shows how many are open, and how many are in progress. Grove Bench remembers which projects you folded, after a restart too.
 
@@ -33,6 +33,8 @@ One you add works like an agent's: start a thread from it, and that thread's age
 With **Board (alpha)** on, the board's first column, **Follow-ups**, shows the same open follow-ups beside your threads (see [Board](sidebar.md#board-alpha)). Its **+** adds one, **Start thread**, **Done** and **Close** work as they do here, and a follow-up leaves the column while a thread started from it is open: that thread's card stands for it, and names the follow-up along its bottom. Click that line to open this list at the follow-up, shown in full. If the thread is closed before the work is done, the follow-up comes back, marked **Started before**, with **Start another**.
 
 ## Starting a thread from one
+
+A new thread also lists up to three of its project's follow-ups that nobody has started on, under **Left for later**, while its message is empty. Click one to make it the first message.
 
 Click **Start thread**. The new thread opens in the follow-up's project with the follow-up as its first message: the title, the details and a line naming the follow-up, so the agent knows to mark it done. Pick the agent, model and branch as usual, change the message if you like, then send it.
 
@@ -67,7 +69,7 @@ A few limits:
 - After two weeks the work is likely merged, and the same title may be new work, so an agent can add it again.
 - The branch is noted only for a follow-up of the thread's own project or one of its [linked projects](status-bar.md#linked-projects), as the thread has no branch in any other. Follow-ups done or closed by you, or before Grove Bench noted branches, show none.
 
-Agents use four tools from Grove Bench's `grove-followups` server: `followup_add`, `followup_list`, `followup_done` and `followup_close`. `followup_add` takes the priority, with what each one is for. `followup_list` lists them highest priority first, with the first 200 characters of each one's details; given an id, it shows that one in full. `followup_close` takes the reason it was closed. They run without asking you, like the memory tools, because they only change Grove Bench's own list. In the Thread tab's Summary view, adding, marking done and closing a follow-up stay in view.
+Agents use four tools from Grove Bench's `grove-followups` server: `followup_add`, `followup_list`, `followup_done` and `followup_close`. `followup_add` takes the priority, with what each one is for. `followup_list` lists them highest priority first, with the first 200 characters of each one's details; given an id, it shows that one in full. `followup_close` takes the reason it was closed. They run without asking you, like the memory tools, because they only change Grove Bench's own list. In the thread's Summary view, adding, marking done and closing a follow-up stay in view.
 
 ## Across projects
 

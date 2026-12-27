@@ -1,18 +1,18 @@
 <script lang="ts">
   /**
-   * The conversation's goal, pinned at the top of the Thread tab: a line on
+   * The conversation's goal, pinned at the top of the thread: a line on
    * what it is trying to get done, in a card edged all round so it reads
    * apart from the thread under it (messages are marked on the left edge
    * only), and up to two lines before it is cut off. Written once after the
    * first reply by the conversation's agent; Edit replaces it with your own
    * words and Refresh writes a new one. Close hides it for this
-   * conversation; Settings > Tending turns it off everywhere.
+   * conversation; Settings > Tending turns it off everywhere. With no goal
+   * there is no card: the header's ⋯ menu adds one.
    */
   import { tick, untrack } from 'svelte';
   import { goalStore } from '../stores/goals.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
-  import { hasAgentReply } from '$lib/message-view.js';
   import { MAX_USER_GOAL_LENGTH } from '../../shared/types.js';
   import GoalFlagIcon from './GoalFlagIcon.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -24,7 +24,6 @@
   let goal = $derived(goalStore.get(sessionId));
   let generating = $derived(goalStore.isGenerating(sessionId));
   let error = $derived(goalStore.error(sessionId));
-  let replied = $derived(hasAgentReply(messageStore.getMessages(sessionId)));
   let running = $derived(messageStore.getIsRunning(sessionId));
 
   let editing = $state(false);
@@ -40,14 +39,20 @@
     untrack(() => { void goalStore.load(id); });
   });
 
-  // With no goal yet, the first turn's end writes one; until it ends there
-  // is nothing to show. A goal you cleared keeps its (empty) bar.
+  // Only with something to say: a goal, one being written or typed, or why
+  // writing one failed.
   let visible = $derived(
     settingsStore.current.showConversationGoal
       && goalStore.isLoaded(sessionId)
-      && !goal.hidden
-      && (!!goal.text || generating || editing || (replied && (goal.source !== null || !running))),
+      && (editing || (!goal.hidden && (!!goal.text || generating || !!error))),
   );
+
+  // Asked for from the thread's menu (ThreadHeader).
+  $effect(() => {
+    if (goalStore.editRequest !== sessionId) return;
+    goalStore.editRequest = null;
+    untrack(() => { void startEdit(); });
+  });
 
   async function startEdit() {
     goalStore.clearError(sessionId);
@@ -58,11 +63,21 @@
     input?.select();
   }
 
-  function commit() {
+  async function commit() {
     if (!editing) return;
     editing = false;
+    const id = sessionId;
     const next = draft.trim();
-    if (next !== (goal.text ?? '')) void goalStore.save(sessionId, next);
+    if (next === (goal.text ?? '')) return;
+    // Typed from the menu while the card was closed: open it to show it.
+    if (goal.hidden) await goalStore.setHidden(id, false);
+    await goalStore.save(id, next);
+  }
+
+  /** With no goal the card only says why writing one failed. */
+  function close() {
+    if (goal.text || generating) void goalStore.setHidden(sessionId, true);
+    else goalStore.clearError(sessionId);
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -70,7 +85,7 @@
     if (e.isComposing) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      commit();
+      void commit();
     } else if (e.key === 'Escape') {
       // Only cancels the edit: the Escape doesn't reach other handlers.
       e.preventDefault();
@@ -138,9 +153,9 @@
           <Button
             variant="quiet"
             size="icon-xs"
-            onclick={() => goalStore.setHidden(sessionId, true)}
-            title="Hide the goal for this thread"
-            aria-label="Hide the goal"
+            onclick={close}
+            title={goal.text || generating ? 'Hide the goal for this thread' : 'Dismiss'}
+            aria-label={goal.text || generating ? 'Hide the goal' : 'Dismiss'}
           >
             <XIcon />
           </Button>

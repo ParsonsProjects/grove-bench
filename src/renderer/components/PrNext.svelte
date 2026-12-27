@@ -1,14 +1,13 @@
 <script lang="ts">
   /**
-   * The branch popup's Next notice when the next step is a PR action the
-   * app takes itself (lib/ship-track.ts): merge, mark ready for review,
+   * The PR tab's next step when it is a PR action the app takes itself (lib/ship-track.ts): merge, mark ready for review,
    * turn auto-merge on or off, update the branch from its base, or tidy up
    * after a merge. Each runs gh in the project (pr-actions.ts in main), and
    * is offered only where GitHub says this account may (PrActionOptions).
    * Where it may not, or GitHub didn't answer, Next opens the PR on GitHub.
    *
-   * A merge asks first, in this notice: what happens to the commits and the
-   * branch. Where the PR waits on the base branch's rules and the account
+   * A merge asks first, in its place: what happens to the commits, and
+   * whether the branch goes too. Where the PR waits on the base branch's rules and the account
    * may bypass them, Merge anyway asks in red, listing what it skips. Both
    * merge only the commit the confirm showed (GitHub refuses if the branch
    * moved since), and the confirm closes if new commits arrive while it's
@@ -16,51 +15,58 @@
    * queue, which merges it later its own way.
    */
   import { onDestroy, tick, untrack } from 'svelte';
+  import CheckIcon from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ShieldIcon from '@lucide/svelte/icons/shield';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-  import { Notice } from '$lib/components/ui/notice/index.js';
   import { prStore, updateBranchNote } from '../stores/pr.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { threadActionsStore } from '../stores/threadActions.svelte.js';
+  import { parseCheckoutId } from '../../shared/checkout-id.js';
   import { threadWorking } from '../lib/thread-working.js';
   import { MERGE_METHODS, type MergeMethod, type PrInfo } from '../../shared/types.js';
   import type { ShipNext } from '../lib/ship-track.js';
+  import NextStep from './NextStep.svelte';
   import DropdownMenu, { type DropdownItem } from './DropdownMenu.svelte';
 
-  let { sessionId, next, prInfo, onclose }: {
-    sessionId: string;
+  let { id, next, prInfo }: {
+    /** The checkout (shared/checkout-id.ts). */
+    id: string;
     next: ShipNext;
     prInfo: PrInfo;
-    /** Close the popup (Delete thread opens the sidebar's confirmation). */
-    onclose: () => void;
   } = $props();
 
-  let options = $derived(prStore.getActionOptions(sessionId));
+  let parts = $derived(parseCheckoutId(id));
+  let sessionId = $derived(parts.threadId);
+
+  let options = $derived(prStore.getActionOptions(id));
   $effect(() => {
     // Asked again when the PR's state changes (actionKey).
     void prInfo;
-    void prStore.loadActionOptions(sessionId);
+    void prStore.loadActionOptions(id);
   });
 
   let base = $derived(prInfo.baseRefName ?? 'the base branch');
   let chosenMethod = $state<MergeMethod | null>(null);
-  let method = $derived(chosenMethod ?? prStore.mergeMethod(sessionId, options?.methods));
+  let method = $derived(chosenMethod ?? prStore.mergeMethod(id, options?.methods));
   let rebaseUpdate = $state(false);
   let deleteBranch = $state(true);
   /** Asking before a merge: a plain one, or one that bypasses the rules,
    *  of the head commit shown when it opened. */
   let confirm = $state<null | { admin: boolean; headSha: string }>(null);
   /** The action under way and what the last one came to, kept in prStore:
-   *  the popup can close and open again while GitHub works. */
-  let action = $derived(prStore.prActionBySession[sessionId]);
+   *  the tab can close and open again while GitHub works. */
+  let action = $derived(prStore.prActionBySession[id]);
   let busy = $derived(!!action?.busy);
+  /** What the last one here came to. The ⋯ menu says its own. */
+  let came = $derived(action?.from === 'next' ? action : null);
   /** Why the confirm didn't open, or closed by itself. */
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
   /** What `label`'s button says while it runs. */
-  const doing = (label: string) => (action?.busy?.label === label ? action.busy.doing : null);
+  const doing = (label: string) => (action?.from === 'next' && action.busy?.label === label ? action.busy.doing : null);
   let working = $derived(threadWorking(sessionId));
 
   /** The base branch has a merge queue, and this merge goes through it (a
@@ -119,23 +125,18 @@
   let closed = false;
   onDestroy(() => {
     closed = true;
-    prStore.clearPrAction(sessionId); // read, unless it's still running
+    prStore.clearPrAction(id, 'next'); // read, unless it's still running
   });
 
   async function act(label: string, doing: string, run: () => Promise<string | null | undefined | void>) {
     clearWords();
-    const number = prInfo.number;
-    if (await prStore.runPrAction(sessionId, label, doing, run)) confirm = null;
-    // The popup was closed meanwhile: a failure is said in the app, and is
-    // still in the popup when it opens.
-    const failed = prStore.prActionBySession[sessionId]?.error;
-    if (closed && failed) store.setError(`#${number}: ${failed}`);
+    if (await prStore.runPrAction(id, { from: 'next', label, doing, left: () => closed }, run)) confirm = null;
   }
 
   function clearWords() {
     error = null;
     note = null;
-    prStore.clearPrAction(sessionId);
+    prStore.clearPrAction(id, 'next');
   }
 
   let mergeButton = $state<HTMLElement | null>(null);
@@ -179,21 +180,20 @@
     const c = confirm;
     if (!c) return;
     void act('Merge', queued ? 'Adding to the queue…' : 'Merging…', async () => {
-      const result = await prStore.mergePr(sessionId, { method, headSha: c.headSha, admin: c.admin, deleteBranch: canDelete && deleteBranch });
+      const result = await prStore.mergePr(id, { method, headSha: c.headSha, admin: c.admin, deleteBranch: canDelete && deleteBranch });
       return result.note;
     });
   }
 
   function updateBranch() {
-    void act('Update branch', 'Updating…', async () => updateBranchNote(await prStore.updateBranch(sessionId, rebaseUpdate)));
+    void act('Update branch', 'Updating…', async () => updateBranchNote(await prStore.updateBranch(id, rebaseUpdate)));
   }
 
+  /** The sidebar asks first. */
   function deleteThread() {
     store.destroyRequest = sessionId;
-    onclose();
   }
 
-  let tone = $derived<'info' | 'success' | 'danger'>(confirm?.admin ? 'danger' : next.tone === 'wait' && !confirm ? 'info' : 'success');
   let title = $derived(
     confirm?.admin ? `Bypass ${base}'s rules and merge #${prInfo.number}?`
       : confirm && queued ? `Add #${prInfo.number} to ${base}'s merge queue?`
@@ -206,7 +206,7 @@
 
 {#snippet deleteBox()}
   {#if showDeleteBox}
-    <label class="flex items-center gap-2 text-foreground" title={repoDeletes ? 'This repository deletes merged branches itself' : (options?.stackedPrs ?? 0) > 0 ? 'Kept: an open PR is based on this branch' : 'Delete it on GitHub. The thread keeps its own copy.'}>
+    <label class="flex items-center gap-2 text-foreground" title={repoDeletes ? 'This repository deletes merged branches itself' : (options?.stackedPrs ?? 0) > 0 ? 'Kept: an open PR is based on this branch' : 'Delete it on GitHub, if nothing else needs it. The thread keeps its own copy.'}>
       <Checkbox checked={repoDeletes || (canDelete && deleteBranch)} disabled={!canDelete} onCheckedChange={(v) => (deleteBranch = v === true)} />
       Delete the branch after merging
     </label>
@@ -239,10 +239,10 @@
       {/if}
     </div>
   {:else if next.action === 'mark-ready'}
-    <Button size="xs" disabled={busy} onclick={() => act('Mark ready', 'Marking ready…', () => prStore.setDraft(sessionId, false))}>{doing('Mark ready') ?? 'Mark ready for review'}</Button>
+    <Button size="xs" disabled={busy} onclick={() => act('Mark ready', 'Marking ready…', () => prStore.setDraft(id, false))}>{doing('Mark ready') ?? 'Mark ready for review'}</Button>
   {:else if next.action === 'auto-merge'}
     <div class="flex items-center">
-      <Button size="xs" variant="subtle-primary" disabled={busy} onclick={() => act('Turn on auto-merge', 'Turning on…', () => prStore.setAutoMerge(sessionId, true, method))}>
+      <Button size="xs" variant="subtle-primary" disabled={busy} onclick={() => act('Turn on auto-merge', 'Turning on…', () => prStore.setAutoMerge(id, true, method))}>
         {doing('Turn on auto-merge')
           ?? (queue ? 'Add to the queue when ready' : `Turn on auto-merge (${method === 'merge' ? 'merge commit' : method})`)}
       </Button>
@@ -258,10 +258,10 @@
       {/if}
     </div>
   {:else if next.action === 'disable-auto-merge'}
-    <Button size="xs" variant="subtle" disabled={busy} onclick={() => act('Turn off auto-merge', 'Turning off…', () => prStore.setAutoMerge(sessionId, false))}>{doing('Turn off auto-merge') ?? 'Turn off'}</Button>
+    <Button size="xs" variant="subtle" disabled={busy} onclick={() => act('Turn off auto-merge', 'Turning off…', () => prStore.setAutoMerge(id, false))}>{doing('Turn off auto-merge') ?? 'Turn off'}</Button>
   {:else if next.action === 'update-branch'}
     <div class="flex items-center">
-      <Button size="xs" disabled={busy} onclick={updateBranch} title={rebaseUpdate ? `Rebase the branch onto ${base} on GitHub` : `Merge ${base} into the branch on GitHub`}>
+      <Button size="xs" disabled={busy} onclick={updateBranch} title={`${rebaseUpdate ? `Rebase the branch onto ${base}` : `Merge ${base} into the branch`} on GitHub${working ? '' : ", then update the thread's copy"}`}>
         {doing('Update branch') ?? 'Update branch'}
       </Button>
       <DropdownMenu
@@ -277,15 +277,25 @@
       ><ChevronDown /></DropdownMenu>
     </div>
   {:else if next.action === 'tidy'}
-    <Button size="xs" variant="subtle-primary" onclick={deleteThread} title="Delete this thread and its worktree. It asks first, and says if anything isn't saved.">Delete thread…</Button>
-    {#if options?.canDeleteBranch && options.stackedPrs === 0 && !prStore.branchDeleted(sessionId)}
-      <Button size="xs" variant="subtle" disabled={busy} onclick={() => act('Delete branch', 'Deleting…', async () => (await prStore.deletePrBranch(sessionId)).note)}
+    {#if !parts.linkedRepo}
+      <Button size="xs" onclick={() => threadActionsStore.finish(sessionId)} title="Close this thread and go to the next one that needs you. Open it again any time."><CheckIcon />Done</Button>
+    {/if}
+    {#if options?.canDeleteBranch && options.stackedPrs === 0 && !prStore.branchDeleted(id)}
+      <Button size="xs" variant="subtle" disabled={busy} onclick={() => act('Delete branch', 'Deleting…', async () => (await prStore.deletePrBranch(id)).note)}
         title="Delete {prInfo.headRefName ?? 'the branch'} on GitHub, if nothing else needs it">{doing('Delete branch') ?? 'Delete branch'}</Button>
     {/if}
+    {#if !parts.linkedRepo}
+      <Button size="xs" variant="quiet" onclick={deleteThread} title="Delete this thread and its worktree. It asks first, and says if anything isn't saved.">Delete thread…</Button>
+    {/if}
+  {/if}
+  {#if bypassable && !confirm}
+    <Button size="xs" variant="quiet" class="text-amber-500" disabled={busy} onclick={() => ask(true)} title="You can bypass {base}'s rules{queue ? ' and its merge queue' : ''}: merge now, without what it requires">
+      <ShieldIcon />Merge anyway…
+    </Button>
   {/if}
 {/snippet}
 
-<Notice {tone} {title} layout="stacked" {actions} data-testid="next">
+<NextStep {title} {actions} tone={confirm?.admin ? 'danger' : 'plain'}>
   {#if confirm?.admin}
     <p>This skips what {base} requires:</p>
     <ul class="list-disc pl-4">
@@ -296,22 +306,14 @@
   {:else if confirm && queued}
     <p>GitHub merges it when its turn comes, the way the queue is set up, as long as the branch is still at {shortSha}.</p>
   {:else if confirm}
-    <p>{mergeWords[method]}{canDelete && deleteBranch ? ' The branch is deleted on GitHub after, if nothing else needs it, and the thread keeps its copy.' : ''} This can't be undone from here.</p>
+    <p>{mergeWords[method]} This can't be undone from here.</p>
+    {@render deleteBox()}
   {:else}
     {#if next.detail}<p>{next.detail}</p>{/if}
-    {#if next.action === 'merge' && offered}{@render deleteBox()}{/if}
-    {#if next.action === 'update-branch' && offered}
-      <p class="text-caption text-muted-foreground">{working ? 'An agent is working in the thread, so its copy is left until you pull it.' : 'The thread\'s copy is updated after, so the agent works on it.'}</p>
-    {/if}
-    {#if bypassable}
-      <div class="mt-1 flex items-center gap-2 border-t border-border pt-2">
-        <span class="flex-1 text-caption text-muted-foreground">You can bypass {base}'s rules{queue ? ' and its merge queue' : ''}.</span>
-        <Button size="2xs" variant="subtle" class="text-amber-500" disabled={busy} onclick={() => ask(true)} title="Merge now, without what {base} requires">
-          <ShieldIcon />Merge anyway…
-        </Button>
-      </div>
+    {#if next.action === 'update-branch' && offered && working}
+      <p>An agent is working in the thread, so its copy is left until you pull it.</p>
     {/if}
   {/if}
-  {#if error ?? action?.error}<p class="text-red-400" role="alert">{error ?? action?.error}</p>{/if}
-  {#if note ?? action?.note}<p class="text-muted-foreground" role="status">{note ?? action?.note}</p>{/if}
-</Notice>
+  {#if error ?? came?.error}<p class="text-red-400" role="alert">{error ?? came?.error}</p>{/if}
+  {#if note ?? came?.note}<p role="status">{note ?? came?.note}</p>{/if}
+</NextStep>

@@ -7,12 +7,13 @@
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-  import { store } from '../stores/sessions.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
   import { errorMessage } from '../../shared/error-message.js';
 
-  let { sessionId, onclose }: { sessionId: string; onclose: () => void } = $props();
+  let { id, onclose }: {
+    /** The checkout (shared/checkout-id.ts). */
+    id: string; onclose: () => void } = $props();
 
   let open = $state(true);
   let title = $state('');
@@ -25,7 +26,7 @@
   let dialogError = $state('');
   let prefilled = $state(false);
 
-  let sessionBranch = $derived(store.sessions.find((s) => s.id === sessionId)?.branch ?? '');
+  let branch = $derived(prStore.branchOf(id));
 
   /** "feature/add-user-auth" → "Add user auth" */
   function humanizeBranch(branch: string): string {
@@ -38,17 +39,17 @@
     try {
       // Commits it can't list (an error, such as no base) leave the list
       // empty: the title comes from the branch name.
-      const { commits } = await window.groveBench.getBranchCommits(sessionId, base);
+      const { commits } = await window.groveBench.getBranchCommits(id, base);
       if (title.trim() || body.trim()) return; // user already typed something
       if (commits.length === 1) {
         title = commits[0].subject;
         body = commits[0].body;
       } else if (commits.length > 1) {
-        title = humanizeBranch(sessionBranch);
+        title = humanizeBranch(branch);
         // git log is newest-first; bullets read better in commit order
         body = [...commits].reverse().map((c) => `- ${c.subject}`).join('\n');
       } else {
-        title = humanizeBranch(sessionBranch);
+        title = humanizeBranch(branch);
       }
       prefilled = true;
     } catch {
@@ -57,8 +58,7 @@
   }
 
   onMount(async () => {
-    const repoPath = store.sessions.find((s) => s.id === sessionId)?.repoPath ?? '';
-    resolvedBase = await resolveBaseBranch(repoPath);
+    resolvedBase = await resolveBaseBranch(prStore.repoOf(id));
     base = resolvedBase;
     await prefillFromCommits();
   });
@@ -68,7 +68,7 @@
     creating = true;
     dialogError = '';
     try {
-      const pr = await prStore.createPr(sessionId, {
+      const pr = await prStore.createPr(id, {
         title: title.trim(),
         body,
         base: base.trim() || resolvedBase || 'main',
@@ -103,7 +103,7 @@
     <Dialog.Header>
       <Dialog.Title>Create Pull Request</Dialog.Title>
       <Dialog.Description>
-        Push <span class="font-mono text-foreground">{sessionBranch}</span> and open a PR on GitHub.
+        Push <span class="font-mono text-foreground">{branch}</span> and open a PR on GitHub.
       </Dialog.Description>
     </Dialog.Header>
 

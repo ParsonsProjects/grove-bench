@@ -5,7 +5,8 @@
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
-  import { linkedStore } from '../stores/linked.svelte.js';
+  import { prStore } from '../stores/pr.svelte.js';
+  import { checkoutId } from '../../shared/checkout-id.js';
   import { linkedReviewKey } from '../stores/review.svelte.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
   import { errorMessage } from '../../shared/error-message.js';
@@ -53,7 +54,6 @@
   let status = $state<GitStatusResult | null>(null);
   let loading = $state(false);
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
-  let link = $derived(linkedStore.get(sessionId).find((l) => l.repoPath === repoPath));
   let name = $derived(sessionStore.repoDisplayName(repoPath));
   let isBranchScope = $derived(scope === 'branch');
 
@@ -65,7 +65,7 @@
     try {
       let b = base;
       if (scope === 'branch' && !b) {
-        b = link?.pr?.baseRefName || await resolveBaseBranch(repoPath);
+        b = prStore.reviewablePr(checkoutId(sessionId, repoPath))?.baseRefName || await resolveBaseBranch(repoPath);
         if (mine === generation) base = b;
       }
       const result = await window.groveBench.getGitStatus(sessionId, {
@@ -85,7 +85,7 @@
   // The branch's PR, known only once the status is read (often after the
   // first read here): its base is what the comparison should be against.
   $effect(() => {
-    const prBase = link?.pr?.baseRefName;
+    const prBase = prStore.reviewablePr(checkoutId(sessionId, repoPath))?.baseRefName;
     if (!prBase || prBase === untrack(() => base)) return;
     untrack(() => {
       base = prBase;
@@ -195,7 +195,7 @@
       value="branch"
       class="flex-1 justify-center"
       title="Everything changed on the branch in {name} since it left its base branch, committed or not"
-    >Branch</Segmented.Item>
+    >All changes</Segmented.Item>
     <Segmented.Item
       value="working"
       class="flex-1 justify-center"
@@ -211,7 +211,8 @@
 {/snippet}
 
 {#snippet sidebarFooter()}
-  <!-- Clear of the grove the status bar's top border carries (16px). -->
+  <!-- Clear of the grove on the message box's top border (16px), which this
+       stands on when it covers the thread. -->
   <p class="border-t border-border px-2 pt-2 pb-5 shrink-0 text-micro text-muted-foreground" data-testid="linked-changes-note">
     Read only. Commit, push and open pull requests in {name} yourself, or ask the agent.
   </p>

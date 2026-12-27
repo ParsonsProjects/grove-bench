@@ -3,7 +3,7 @@
  * `window`). Your Preview page swallows keys while it has focus, so the main
  * process hands these back to Grove.
  *
- * Keep this in step with the handlers: keyboard-shortcuts.ts (Alt+1..5, a
+ * Keep this in step with the handlers: keyboard-shortcuts.ts (Alt+1..7, a
  * test checks it), StatusBar.svelte (Alt+M/T/E), TitleBar.svelte (F1, Help)
  * and App.svelte (Ctrl+B, Ctrl+G, Ctrl+N, Ctrl+Shift+T, Ctrl+,). Ctrl+R is left out on purpose: in the page it
  * reloads, like a browser. So is Ctrl+F, which searches the Activity tab.
@@ -18,7 +18,7 @@ export interface ShortcutKey {
 }
 
 export const GROVE_WINDOW_SHORTCUTS: readonly ShortcutKey[] = [
-  ...['1', '2', '3', '4', '5'].map((key) => ({ key, alt: true })),
+  ...['1', '2', '3', '4', '5', '6', '7'].map((key) => ({ key, alt: true })),
   { key: 'm', alt: true },
   { key: 't', alt: true },
   { key: 'e', alt: true },

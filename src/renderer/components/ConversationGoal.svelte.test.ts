@@ -83,20 +83,55 @@ describe('ConversationGoal', () => {
     expect(screen.queryByTestId('conversation-goal')).not.toBeInTheDocument();
   });
 
-  it('waits for the first turn to end before offering an empty goal', async () => {
-    messageStore.isRunning = { [SID]: true };
+  it('takes no room with no goal, whether none was written or you cleared it', async () => {
     await renderWith(goal({ text: null, source: null }));
     expect(screen.queryByTestId('conversation-goal')).not.toBeInTheDocument();
+    goalStore.goals = { [SID]: goal() };
+    expect(await screen.findByTestId('conversation-goal')).toBeInTheDocument();
+    goalStore.goals = { [SID]: goal({ text: null, source: 'user' }) };
+    await waitFor(() => expect(screen.queryByTestId('conversation-goal')).not.toBeInTheDocument());
+  });
 
-    messageStore.isRunning = { [SID]: false };
-    expect(await screen.findByText('No goal yet')).toBeInTheDocument();
+  it('opens for typing when the menu asks, and shows what you type', async () => {
+    mockGroveBench.setConversationGoalHidden.mockResolvedValue(goal({ text: null, source: null }));
+    mockGroveBench.setConversationGoal.mockResolvedValue(goal({ text: 'Ship dark mode', source: 'user' }));
+    await renderWith(goal({ text: null, source: null, hidden: true }));
+
+    goalStore.editRequest = SID;
+    const input = await screen.findByLabelText('Thread goal');
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(goalStore.editRequest).toBeNull();
+    // Cancelled: as it was, card closed and all.
+    await fireEvent.keyDown(input, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('conversation-goal')).not.toBeInTheDocument());
+    expect(mockGroveBench.setConversationGoalHidden).not.toHaveBeenCalled();
+
+    goalStore.editRequest = SID;
+    const again = await screen.findByLabelText('Thread goal');
+    await fireEvent.input(again, { target: { value: 'Ship dark mode' } });
+    await fireEvent.keyDown(again, { key: 'Enter' });
+    expect(await screen.findByText('Ship dark mode')).toBeInTheDocument();
+    expect(mockGroveBench.setConversationGoalHidden).toHaveBeenCalledWith(SID, false);
+    expect(mockGroveBench.setConversationGoal).toHaveBeenCalledWith(SID, 'Ship dark mode');
+  });
+
+  it('says why writing a first goal failed, until you dismiss it', async () => {
+    await renderWith(goal({ text: null, source: null }));
+    mockGroveBench.refreshConversationGoal.mockRejectedValueOnce(new Error('model busy'));
+    await goalStore.refresh(SID);
+    expect(await screen.findByText('model busy')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(screen.queryByTestId('conversation-goal')).not.toBeInTheDocument());
+    // Dismissing the error doesn't close the card for good.
+    expect(mockGroveBench.setConversationGoalHidden).not.toHaveBeenCalled();
   });
 
   it('treats a conversation main has no entry for yet as having no goal', async () => {
     // A new worktree conversation: its pane asks before main has saved it.
     await renderWith(null as unknown as Goal);
     expect(goalStore.get(SID)).toEqual({ text: null, source: null, hidden: false });
-    expect(await screen.findByText('No goal yet')).toBeInTheDocument();
+    expect(screen.queryByTestId('conversation-goal')).not.toBeInTheDocument();
   });
 
   it('shows nothing before the agent has replied', async () => {

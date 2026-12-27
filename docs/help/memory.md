@@ -1,6 +1,6 @@
 # Project Memory
 
-Open the Memory panel from the brain icon in the sidebar bottom controls. Project memory stores persistent notes about your project that the agent can read and write across threads.
+Open the Memory panel from **Memory** in the sidebar (the brain icon when it's folded). Project memory stores persistent notes about your project that the agent can read and write across threads.
 
 ## How It Works
 

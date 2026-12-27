@@ -1,0 +1,254 @@
+<script lang="ts">
+  /**
+   * The line above a thread: its name and its projects (ThreadProjects), then Done, what opens beside it
+   * (Changes, Branch, Terminal, Preview, and Files once it has some) and the menu with everything else about it.
+   * While one of those is open its panel has them all as tabs, so the buttons here go and leave the name their room.
+   */
+  import { messageStore } from '../stores/messages.svelte.js';
+  import { store } from '../stores/sessions.svelte.js';
+  import { settingsStore } from '../stores/settings.svelte.js';
+  import { goalStore } from '../stores/goals.svelte.js';
+  import { agentsStore } from '../stores/agents.svelte.js';
+  import { gitStatusStore } from '../stores/gitStatus.svelte.js';
+  import { terminalStore } from '../stores/terminal.svelte.js';
+  import { previewStore } from '../stores/preview.svelte.js';
+  import { threadItemsStore } from '../stores/threadItems.svelte.js';
+  import { threadActionsStore } from '../stores/threadActions.svelte.js';
+  import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
+  import { hasAgentReply } from '../lib/message-view.js';
+  import { threadLabel } from '../lib/thread-label.js';
+  import type { WorkspaceTab } from '../lib/keyboard-shortcuts.js';
+  import PrButton from './PrButton.svelte';
+  import ThreadProjects from './ThreadProjects.svelte';
+  import ThreadViewSelect from './ThreadViewSelect.svelte';
+  import StatusBarMcp from './StatusBarMcp.svelte';
+  import StatusBarSkills from './StatusBarSkills.svelte';
+  import StatusBarPopover from './StatusBarPopover.svelte';
+  import CheckIcon from '@lucide/svelte/icons/check';
+  import FileDiffIcon from '@lucide/svelte/icons/file-diff';
+  import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
+  import GlobeIcon from '@lucide/svelte/icons/globe';
+  import FolderIcon from '@lucide/svelte/icons/folder';
+  import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Badge } from '$lib/components/ui/badge/index.js';
+  import { Pulse } from '$lib/components/ui/pulse/index.js';
+  import { menuItem, menuSeparator } from '$lib/components/ui/menu/index.js';
+
+  let { sessionId, workOpen, covered = false, onopen }: {
+    sessionId: string;
+    /** Its work is on show beside or over the thread, with tabs of its own. */
+    workOpen: boolean;
+    /** The chat is under that work, so the header offers the way back. */
+    covered?: boolean;
+    onopen: (tab: WorkspaceTab) => void;
+  } = $props();
+
+  let session = $derived(store.sessions.find((s) => s.id === sessionId));
+  let title = $derived(session ? threadLabel(session) : '');
+  let project = $derived(session ? store.repoDisplayName(session.repoPath) : '');
+  let changed = $derived(gitStatusStore.getStatus(sessionId).entries.length);
+  let terminalRunning = $derived(terminalStore.isAlive(sessionId));
+  let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
+  let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
+  let fileCount = $derived(threadItemsStore.get(sessionId)?.files.length ?? 0);
+  let agentName = $derived(agentsStore.get(session?.agentType ?? agentsStore.defaultId)?.displayName ?? null);
+  let goal = $derived(goalStore.get(sessionId));
+  // What the menu offers for the goal: only what its card can't, as with a
+  // goal on show the card has its own buttons.
+  let goalOffer = $derived(
+    !settingsStore.current.showConversationGoal || !goalStore.isLoaded(sessionId) || goalStore.isGenerating(sessionId) ? null
+    : !goal.text ? 'add' as const
+    : goal.hidden ? 'show' as const
+    : null,
+  );
+  let replied = $derived(hasAgentReply(messageStore.getMessages(sessionId)));
+  let needsInput = $derived(messageStore.needsInput(sessionId));
+  let isRunning = $derived(messageStore.getIsRunning(sessionId));
+
+  let menuOpen = $state(false);
+  let actions = $derived(menuOpen ? threadActionsStore.for(sessionId) : []);
+
+  // ── The agent's tools ──
+  let mcpCount = $state(0);
+  let mcpConnected = $state(0);
+  let mcpHealth = $state<'ok' | 'partial' | 'down'>('ok');
+  let mcpDrawerOpen = $state(false);
+  let skillCount = $state(0);
+  let skillsOn = $state(0);
+  let skillSuggestions = $state(0);
+  const HEALTH_DOT = { ok: 'bg-green-500', partial: 'bg-amber-500', down: 'bg-red-500' } as const;
+  const HEALTH_TEXT = { ok: 'text-muted-foreground', partial: 'text-amber-500', down: 'text-red-400' } as const;
+  let mcpStatus = $derived(
+    mcpHealth === 'ok' ? `${mcpCount} connected` : mcpHealth === 'down' ? 'none connected' : `${mcpConnected} of ${mcpCount} connected`,
+  );
+
+  // Another thread opened over this one: its menu is for this one.
+  $effect(() => { if (store.activeSessionId !== sessionId) menuOpen = false; });
+
+  function run(action: () => void) {
+    menuOpen = false;
+    action();
+  }
+
+  /** The goal's card is over the chat, so bring that back if it's covered. */
+  function runGoal(action: () => void) {
+    run(() => {
+      if (covered) messageStore.setActiveTab(sessionId, 'activity');
+      action();
+    });
+  }
+</script>
+
+<!-- Always mounted: they keep the counts, and the MCP drawer's sign-ins must
+     outlive the menu. -->
+<StatusBarMcp {sessionId} bind:count={mcpCount} bind:health={mcpHealth} bind:connected={mcpConnected} bind:drawerOpen={mcpDrawerOpen} />
+<StatusBarSkills {sessionId} bind:count={skillCount} bind:enabled={skillsOn} bind:suggestions={skillSuggestions} />
+
+<header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
+  <h1 class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
+  <ThreadProjects {sessionId} />
+  <div class="ml-auto flex items-center gap-0.5 shrink-0">
+    {#if covered}
+      <!-- What the chat is up to, while it can't be seen. -->
+      <Button variant="quiet" size="sm" class="px-2 gap-1.5" onclick={() => messageStore.setActiveTab(sessionId, 'activity')} title="Back to the thread (Alt+1)">
+        Thread
+        {#if needsInput}<Pulse tone="attention" size="sm" />{:else if isRunning}<Pulse size="sm" />{/if}
+      </Button>
+    {/if}
+    {#if mcpCount > 0 && mcpHealth !== 'ok'}
+      <!-- Only when something is wrong: the agent is missing tools you gave it. -->
+      <Button variant="quiet" size="sm" class="px-2 gap-1.5 {HEALTH_TEXT[mcpHealth]}" onclick={() => (mcpDrawerOpen = true)} title="MCP servers: {mcpStatus}. Click to sign in or reconnect" data-testid="mcp-down">
+        <span class="size-1.5 shrink-0 {HEALTH_DOT[mcpHealth]}"></span>MCP {mcpConnected}/{mcpCount}
+      </Button>
+    {/if}
+    <Button
+      variant="quiet"
+      size="sm"
+      class="px-2 gap-1.5"
+      onclick={() => threadActionsStore.finish(sessionId)}
+      title="Close this thread and go to the next one that needs you. Open it again any time."
+    >
+      <CheckIcon />Done
+    </Button>
+    <!-- Hidden, not gone: PrButton keeps the thread's PRs read. -->
+    <div class="{workOpen ? 'hidden' : 'flex'} items-center gap-0.5" data-open-work>
+      <Button
+        variant="quiet"
+        size="sm"
+        class="px-2 gap-1.5"
+        onclick={() => onopen('changes')}
+        aria-label={changed ? `Changes, ${changed} file${changed === 1 ? '' : 's'}` : 'Changes'}
+        title="Changes (Alt+2). By turn: Alt+3"
+      >
+        <FileDiffIcon />
+        {#if changed}<Badge tone="muted" count>{changed}</Badge>{/if}
+      </Button>
+      <PrButton {sessionId} onopen={() => onopen('pr')} />
+      <Button
+        variant="quiet"
+        size="sm"
+        class="relative px-2"
+        onclick={() => onopen('terminal')}
+        aria-label={terminalRunning ? 'Terminal, running' : 'Terminal'}
+        title="Terminal (Alt+4)"
+      >
+        <SquareTerminalIcon />
+        {#if terminalRunning}<span class="absolute top-1 right-1 size-1.5 bg-status-working" aria-hidden="true"></span>{/if}
+      </Button>
+      <Button
+        variant="quiet"
+        size="sm"
+        class="relative px-2"
+        onclick={() => onopen('preview')}
+        aria-label={previewUnseen ? 'Preview, the agent used the browser' : 'Preview'}
+        title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
+      >
+        <GlobeIcon />
+        {#if previewUnseen}
+          <span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>
+        {:else if previewLoading}
+          <Pulse size="xs" class="absolute top-1 right-1" />
+        {/if}
+      </Button>
+      {#if fileCount}
+        <!-- Only once the thread has some: many never do. -->
+        <Button
+          variant="quiet"
+          size="sm"
+          class="px-2"
+          onclick={() => onopen('files')}
+          aria-label="Files, {fileCount}"
+          title="Files (Alt+7): what you attached, what the agent made, and images from its tools"
+        >
+          <FolderIcon />
+        </Button>
+      {/if}
+    </div>
+    <StatusBarPopover bind:open={menuOpen} side="below" align="right" surface="list" panelClass="w-72 max-h-[70vh] overflow-y-auto" label="About this thread" testid="thread-menu">
+      {#snippet trigger()}
+        <Button
+          variant="quiet"
+          size="sm"
+          class="px-2 {menuOpen ? 'bg-accent text-foreground' : ''}"
+          onclick={() => { menuOpen = !menuOpen; }}
+          aria-expanded={menuOpen}
+          aria-haspopup="dialog"
+          aria-label="About this thread"
+          title="About this thread, and what you can do with it"
+          data-popover-trigger
+        >
+          <EllipsisIcon />
+        </Button>
+      {/snippet}
+      <dl class="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 px-2 py-1.5 text-xs">
+        <dt class="text-muted-foreground">Project</dt>
+        <dd class="truncate" title={session?.repoPath}>{project}</dd>
+        {#if session?.branch}
+          <dt class="text-muted-foreground">Branch</dt>
+          <dd class="break-all">{session.branch}</dd>
+        {/if}
+        {#if agentName}
+          <dt class="text-muted-foreground">Agent</dt>
+          <dd class="truncate">{agentName}</dd>
+        {/if}
+        <dt class="text-muted-foreground self-center">View</dt>
+        <dd class="-ml-1 flex py-0.5"><ThreadViewSelect {sessionId} /></dd>
+      </dl>
+      {#if mcpCount > 0 || skillCount > 0}
+        <div class={menuSeparator}></div>
+        {#if mcpCount > 0}
+          <button type="button" onclick={() => run(() => (mcpDrawerOpen = true))} class={menuItem({ class: 'justify-between' })} title="Manage this thread's MCP server connections">
+            <span class="flex items-center gap-2"><span class="size-1.5 shrink-0 {HEALTH_DOT[mcpHealth]}"></span>MCP servers</span>
+            <span class={HEALTH_TEXT[mcpHealth]}>{mcpStatus}</span>
+          </button>
+        {/if}
+        {#if skillCount > 0}
+          <!-- Turning skills off is a choice, not a fault: grey with none on. -->
+          <button type="button" onclick={() => run(() => skillsPanelStore.showThread())} class={menuItem({ class: 'justify-between' })} title="Run, schedule or manage skills">
+            <span class="flex items-center gap-2"><span class="size-1.5 shrink-0 {skillsOn === 0 ? 'bg-muted-foreground/40' : 'bg-green-500'}"></span>Skills</span>
+            <span class="text-muted-foreground">
+              {skillsOn} of {skillCount} on{#if skillSuggestions > 0}<span class="text-blue-400" title="{skillSuggestions} suggested skill{skillSuggestions === 1 ? '' : 's'} from your threads">, +{skillSuggestions} suggested</span>{/if}
+            </span>
+          </button>
+        {/if}
+      {/if}
+      {#if goalOffer}
+        <div class={menuSeparator}></div>
+        {#if goalOffer === 'show'}
+          <button type="button" class={menuItem()} onclick={() => runGoal(() => void goalStore.setHidden(sessionId, false))}>Show the thread goal</button>
+        {:else}
+          <button type="button" class={menuItem()} onclick={() => runGoal(() => { goalStore.editRequest = sessionId; })}>Add a goal…</button>
+          {#if replied}
+            <button type="button" class={menuItem()} onclick={() => runGoal(() => void goalStore.refresh(sessionId))} title="Written by the agent from the thread so far (one background model call)">Write a goal from the thread</button>
+          {/if}
+        {/if}
+      {/if}
+      <!-- By place: two groups can share a name, and so their actions. -->
+      {#each actions as item, i (i)}
+        {#if item.separator || i === 0}<div class={menuSeparator}></div>{/if}
+        <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} onclick={() => run(item.action)}>{item.label}</button>
+      {/each}
+    </StatusBarPopover>
+  </div>
+</header>

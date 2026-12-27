@@ -1,11 +1,21 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
   import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import { store } from '../stores/sessions.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
   import { goalStore } from '../stores/goals.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
+  import { followUpsStore } from '../stores/followUps.svelte.js';
+  import { memoryStore } from '../stores/memory.svelte.js';
+  import { bookmarkStore } from '../stores/bookmarks.svelte.js';
+  import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
+  import { boardStore } from '../stores/board.svelte.js';
+  import { helpStore } from '../stores/help.svelte.js';
+  import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
+  import { SETTINGS_SECTIONS } from '../lib/settings-search.js';
+  import { matchPages, type FinderPage } from '../lib/finder-pages.js';
   import { returnFocus } from '../lib/return-focus.js';
   import { sortSessions } from '../lib/session-sort.js';
   import { createFinderIndex, finderSearch, detailLine, focusOnMatch, type FinderEntry } from '../lib/finder-search.js';
@@ -138,8 +148,37 @@
     return () => clearTimeout(timer);
   });
 
-  /** Flat selection list: sessions first, then conversation hits. */
-  let totalResults = $derived(sessionResults.length + contentHits.length);
+  /** Every page there is to go to. A project's opens with the project picked
+   *  in the sidebar's tiles, as picking it there first would. */
+  function allPages(): FinderPage[] {
+    const many = store.repos.length > 1;
+    const inProject = (repo: string, label: string, openPage: () => void): FinderPage => ({
+      label,
+      project: many ? store.repoDisplayName(repo) : undefined,
+      open: () => { if (many) pickedProjectStore.pick(repo); openPage(); },
+    });
+    return [
+      ...store.repos.flatMap((repo) => [
+        inProject(repo, 'Follow-ups', () => followUpsStore.toggleDrawer(true)),
+        inProject(repo, 'Memory', () => { memoryStore.panelOpen = true; }),
+        inProject(repo, 'Skills', () => skillsPanelStore.showScheduled(repo)),
+      ]),
+      ...(settingsStore.current.boardView ? [{ label: 'Board', open: () => boardStore.show() }] : []),
+      { label: 'Bookmarks', open: () => { if (!bookmarkStore.drawerOpen) bookmarkStore.toggleDrawer(); } },
+      { label: 'Help', open: () => helpStore.show() },
+      ...SETTINGS_SECTIONS.map((s) => ({ label: `Settings: ${s.label}`, open: () => settingsStore.openAt(s.id) })),
+    ];
+  }
+  let pageResults = $derived(matchPages(allPages(), query));
+
+  function selectPage(page: FinderPage) {
+    opened = true; // the page takes the keyboard
+    onclose();
+    page.open();
+  }
+
+  /** Flat selection list: pages, then threads, then message hits. */
+  let totalResults = $derived(pageResults.length + sessionResults.length + contentHits.length);
 
   // Back to the top when the query changes. Not on every result update: live
   // status changes and late message hits shouldn't move the selection.
@@ -172,10 +211,13 @@
 
   function selectAt(index: number) {
     if (index < 0) return;
-    if (index < sessionResults.length) {
-      selectSession(sessionResults[index]);
+    const thread = index - pageResults.length;
+    if (thread < 0) {
+      selectPage(pageResults[index]);
+    } else if (thread < sessionResults.length) {
+      selectSession(sessionResults[thread]);
     } else {
-      const hit = contentHits[index - sessionResults.length];
+      const hit = contentHits[thread - sessionResults.length];
       if (hit) selectHit(hit);
     }
   }
@@ -227,7 +269,7 @@
         bind:this={inputEl}
         bind:value={query}
         type="text"
-        placeholder="Search threads and messages..."
+        placeholder="Search threads, messages and pages..."
         class="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
       />
     </div>
@@ -236,9 +278,28 @@
       {#if totalResults === 0 && !contentLoading}
         <div class="px-3 py-4 text-xs text-muted-foreground text-center">No matches found</div>
       {:else}
+        {#if pageResults.length > 0}
+          <SectionLabel class="px-3 pt-2 pb-1">Go to</SectionLabel>
+          <!-- By place: two projects' folders can share a name. -->
+          {#each pageResults as page, i (i)}
+            <button
+              tabindex="-1"
+              class="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 transition-colors
+                {i === selectedIndex ? 'bg-accent text-accent-foreground' : 'text-popover-foreground/80 hover:bg-accent/50'}"
+              onmousedown={(e) => { e.preventDefault(); selectPage(page); }}
+              onmouseenter={() => selectedIndex = i}
+              data-finder-page
+            >
+              <ArrowRightIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span class="font-medium">{page.label}</span>
+              {#if page.project}<span class="truncate text-muted-foreground">{page.project}</span>{/if}
+            </button>
+          {/each}
+        {/if}
         {#if sessionResults.length > 0}
           <SectionLabel class="px-3 pt-2 pb-1">Threads</SectionLabel>
-          {#each sessionResults as entry, i (entry.id)}
+          {#each sessionResults as entry, n (entry.id)}
+            {@const i = pageResults.length + n}
             {@const isActive = store.activeSessionId === entry.id}
             {@const detail = detailLine(entry, query)}
             <button
@@ -280,7 +341,7 @@
             {/if}
           </SectionLabel>
           {#each contentHits as hit, j (hit.sessionId + ':' + hit.eventIndex)}
-            {@const i = sessionResults.length + j}
+            {@const i = pageResults.length + sessionResults.length + j}
             {@const src = sessionLabelFor(hit.sessionId)}
             <button
               tabindex="-1"

@@ -71,6 +71,13 @@ export class ViewsStore<V extends BaseView> {
     return id in this.drafts;
   }
 
+  /** A starter view whose filters are still the ones it came with: its name
+   *  says what it lists, so they need no saying. */
+  hasOwnFilters(view: V): boolean {
+    const starter = this.opts.starters().find((v) => v.id === view.id);
+    return !starter || starter.match !== view.match || JSON.stringify(starter.filters) !== JSON.stringify(view.filters);
+  }
+
   /** The starter views' names, for Reset starter views' hint. */
   get starterNames(): string[] {
     return this.opts.starters().map((v) => v.name);

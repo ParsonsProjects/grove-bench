@@ -2,6 +2,7 @@ import { app, ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import { isSkipped, runProcess } from './process-host.js';
 import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode } from '../shared/types.js';
+import { parseCheckoutId } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
 import { linkedProjectNotes } from './linked-projects.js';
@@ -29,12 +30,12 @@ import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, gh
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
-import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showImageInFolder } from './attachments.js';
-import { locateChangedFile, openWorktreeFile } from './worktree-files.js';
+import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showAttachedFileInFolder, showImageInFolder } from './attachments.js';
+import { locateChangedFile, openWorktreeFile, showWorktreeFileInFolder } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ImageDiffContent, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrInfo, PrReviewSubmitResult } from '../shared/types.js';
+import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ImageDiffContent, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
 import { parseGitStatusPorcelain, parseNumstat, parseNameStatus, parseHashObjectOutput } from './git-status-parser.js';
@@ -852,7 +853,7 @@ export function registerHandlers() {
   // ─── Linking projects part way through (docs/linked-projects-plan.md) ───
 
   /** The thread a link or unlink is for, refused when it can't take one now. */
-  async function linkableThread(sessionId: unknown, repoPath: unknown, verb: 'Link' | 'Unlink'): Promise<WorktreeInfo> {
+  async function linkableThread(sessionId: unknown, repoPath: unknown, verb: 'Add' | 'Remove'): Promise<WorktreeInfo> {
     if (typeof sessionId !== 'string' || typeof repoPath !== 'string' || !repoPath.trim()) throw new Error('No project given');
     // Read from the manifest too, so a thread that isn't open still has its info.
     const worktree = await worktreeManager.getWorktreeOrManifest(sessionId);
@@ -870,7 +871,7 @@ export function registerHandlers() {
   }
 
   ipcMain.handle(IPC.SESSION_LINK_PROJECT, async (_event, sessionId: unknown, repoPath: unknown): Promise<{ link: LinkedCheckout; warning?: string }> => {
-    const worktree = await linkableThread(sessionId, repoPath, 'Link');
+    const worktree = await linkableThread(sessionId, repoPath, 'Add');
     const id = sessionId as string;
     // Said as it is, not as its branch being checked out in its own worktree.
     const key = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
@@ -928,7 +929,7 @@ export function registerHandlers() {
   });
 
   ipcMain.handle(IPC.SESSION_UNLINK_PROJECT, async (_event, sessionId: unknown, repoPath: unknown, deleteBranch: unknown) => {
-    await linkableThread(sessionId, repoPath, 'Unlink');
+    await linkableThread(sessionId, repoPath, 'Remove');
     const id = sessionId as string;
     // With the agent stopped, so nothing it runs holds files there.
     await sessionManager.unlinkStopped(id, async () => {
@@ -1333,7 +1334,7 @@ export function registerHandlers() {
     const notDelivered = (message: string) => {
       const channel = `${IPC.AGENT_EVENT}:${sessionId}`;
       if (event.sender.isDestroyed()) return;
-      event.sender.send(channel, { type: 'error', message });
+      event.sender.send(channel, { type: 'error', message, undelivered: true });
       event.sender.send(channel, { type: 'process_exit' });
     };
     sessionManager.sendMessage(sessionId, content, images, files, { continued }).then(
@@ -1360,6 +1361,8 @@ export function registerHandlers() {
   // reach outside the conversation's attachments folder.
   ipcMain.handle(IPC.ATTACHMENT_OPEN, (_event, sessionId: unknown, file: unknown) =>
     typeof sessionId === 'string' && typeof file === 'string' ? openAttachedFile(sessionId, file) : false);
+  ipcMain.handle(IPC.ATTACHMENT_SHOW_IN_FOLDER, (_event, sessionId: unknown, file: unknown) =>
+    typeof sessionId === 'string' && typeof file === 'string' ? showAttachedFileInFolder(sessionId, file) : false);
   // Checked the same way: only a stored name in the conversation's own folder.
   ipcMain.handle(IPC.ATTACHMENT_READ, (_event, sessionId: unknown, file: unknown) =>
     typeof sessionId === 'string' && typeof file === 'string' ? readAttachedFile(sessionId, file) : null);
@@ -1368,6 +1371,11 @@ export function registerHandlers() {
     const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
     if (!worktree || typeof filePath !== 'string') return { kind: 'missing' };
     return openWorktreeFile(worktree.path, filePath);
+  });
+
+  ipcMain.handle(IPC.WORKTREE_FILE_SHOW_IN_FOLDER, (_event, sessionId: unknown, filePath: unknown) => {
+    const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
+    return worktree && typeof filePath === 'string' ? showWorktreeFileInFolder(worktree.path, filePath) : false;
   });
 
   ipcMain.handle(IPC.WORKTREE_FILE_LOCATE, (_event, sessionId: unknown, filePath: unknown): ChangedFileLocation | null => {
@@ -1965,15 +1973,37 @@ export function registerHandlers() {
     return generateCommitMessage(worktree.path, adapter);
   });
 
-  ipcMain.handle(IPC.GIT_PUSH, async (_event, sessionId: string) => {
-    const worktree = worktreeManager.getWorktree(sessionId);
-    if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
-    await push(worktree.path, worktree.branch);
+  /** One of a thread's checkouts, named by a checkout id
+   *  (shared/checkout-id.ts): the thread's own, or a linked project's.
+   *  Undefined when the thread, or that link of it, is gone. */
+  type Checkout = Pick<WorktreeInfo, 'path' | 'branch' | 'repoPath' | 'createdAt' | 'noGit'>;
+  function checkoutOf(id: unknown): Checkout | undefined {
+    if (typeof id !== 'string') return undefined;
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    const worktree = worktreeManager.getWorktree(threadId);
+    if (!worktree || linkedRepo === null) return worktree;
+    const link = worktree.linked?.find((l) => l.repoPath === linkedRepo);
+    return link && { path: link.path, branch: link.branch, repoPath: link.repoPath, createdAt: worktree.createdAt };
+  }
+
+  /** The branch to push from a checkout. A linked one records only the
+   *  branch it was linked on, so what is checked out now is asked of git. */
+  async function branchToPush(id: string, checkout: Checkout): Promise<string> {
+    if (parseCheckoutId(id).linkedRepo === null) return checkout.branch;
+    const branch = await currentBranch(checkout.path);
+    if (!branch) throw new Error('No branch is checked out there, so there is nothing to push');
+    return branch;
+  }
+
+  ipcMain.handle(IPC.GIT_PUSH, async (_event, id: string) => {
+    const checkout = checkoutOf(id);
+    if (!checkout) throw new Error(`Worktree not found for session ${id}`);
+    await push(checkout.path, await branchToPush(id, checkout));
   });
 
   // Polled to keep what's shown current: background work (background-work.ts).
   ipcMain.handle(IPC.GIT_SYNC_STATUS, (_event, sessionId: string) => inBackground(async () => {
-    const worktree = worktreeManager.getWorktree(sessionId);
+    const worktree = checkoutOf(sessionId);
     if (!worktree || worktree.noGit) return { upstream: null, ahead: 0, behind: 0 };
     try {
       return await syncStatus(worktree.path);
@@ -1987,16 +2017,14 @@ export function registerHandlers() {
 
   // Polled to keep what's shown current: background work (background-work.ts).
   // Answered, not thrown: each thing that can't be read is null.
-  ipcMain.handle(IPC.GIT_LINKED_STATUS, (_event, sessionId: string, opts?: { pr?: unknown; timeout?: unknown }) => inBackground(async (): Promise<LinkedProjectStatus[]> => {
+  ipcMain.handle(IPC.GIT_LINKED_STATUS, (_event, sessionId: string, opts?: { timeout?: unknown }) => inBackground(async (): Promise<LinkedProjectStatus[]> => {
     const links = worktreeManager.getWorktree(sessionId)?.linked ?? [];
     if (links.length === 0) return [];
-    const withPr = opts?.pr === true;
     // A check the user waits on (the delete dialogs) kills git after this.
     const timeout = requestedTimeout(opts?.timeout);
     const timed = timeout ? { timeout } : undefined;
-    const selfLogin = withPr ? await ghLogin().catch(() => null) : null;
     return Promise.all(links.map(async (link): Promise<LinkedProjectStatus> => {
-      const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, pr: null };
+      const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null };
       if (!(await pathExists(link.path))) return { ...empty, missing: true };
       const [branch, porcelain, sync, base] = await Promise.all([
         currentBranch(link.path, timed).catch(() => null),
@@ -2007,11 +2035,6 @@ export function registerHandlers() {
         getDefaultBranch(link.repoPath).catch(() => null),
       ]);
       const unmerged = base ? await branchCommits(link.path, base, timed).then((c) => c.length, () => null) : null;
-      let pr: PrInfo | null = null;
-      if (withPr && branch && branch !== base) {
-        const prs = await prsForBranches(link.repoPath, [branch], selfLogin).catch(() => []);
-        pr = prs.find((p) => p.headRefName === branch && p.state === 'OPEN') ?? prs.find((p) => p.headRefName === branch) ?? null;
-      }
       return {
         ...empty,
         branch,
@@ -2019,7 +2042,6 @@ export function registerHandlers() {
         sync,
         base,
         unmerged,
-        pr,
       };
     }));
   }));
@@ -2065,7 +2087,7 @@ export function registerHandlers() {
   });
 
   ipcMain.handle(IPC.GIT_BRANCH_COMMITS, async (_event, sessionId: string, base: string, opts?: { timeout?: unknown; merged?: unknown }): Promise<BranchCommitsResult> => {
-    const worktree = worktreeManager.getWorktree(sessionId);
+    const worktree = checkoutOf(sessionId);
     if (!worktree) return { commits: [] };
     try {
       const merged = Array.isArray(opts?.merged) ? opts.merged.filter((sha) => typeof sha === 'string') : [];
@@ -2187,7 +2209,7 @@ export function registerHandlers() {
    *  Capped so a long-lived direct session doesn't turn into a gh call per
    *  branch it ever visited. */
   const MAX_SESSION_PR_BRANCHES = 5;
-  async function sessionPrBranches(worktree: WorktreeInfo): Promise<string[]> {
+  async function sessionPrBranches(worktree: Checkout): Promise<string[]> {
     const [current, recent, defaultBranch] = await Promise.all([
       currentBranch(worktree.path),
       recentCheckouts(worktree.path, worktree.createdAt),
@@ -2219,7 +2241,7 @@ export function registerHandlers() {
 
   // Polled to keep what's shown current: background work (background-work.ts).
   ipcMain.handle(IPC.PR_LIST, (_event, sessionId: string) => inBackground(async () => {
-    const worktree = worktreeManager.getWorktree(sessionId);
+    const worktree = checkoutOf(sessionId);
     if (!worktree || worktree.noGit) return [];
     // Own comments are excluded from the feedback signature so the agent
     // replying on the PR doesn't trigger (and then auto-answer) a "new
@@ -2262,60 +2284,61 @@ export function registerHandlers() {
   }));
 
   ipcMain.handle(IPC.PR_REVIEW_COMMENTS, async (_event, sessionId: string, prNumber: number) => {
-    const worktree = worktreeManager.getWorktree(sessionId);
+    const worktree = checkoutOf(sessionId);
     if (!worktree) return [];
     try {
-      return await prReviewComments(worktree.repoPath, prNumber);
+      return await prReviewComments(worktree.repoPath, prNumber, await ghLogin().catch(() => null));
     } catch (e) {
       rethrowGhFailure(e);
     }
   });
 
   ipcMain.handle(IPC.PR_SUBMIT_REVIEW, async (_event, sessionId: string, review: unknown): Promise<PrReviewSubmitResult> => {
-    const worktree = worktreeManager.getWorktree(sessionId);
+    const worktree = checkoutOf(sessionId);
     if (!worktree || worktree.noGit) throw new Error(`Worktree not found for session ${sessionId}`);
     return submitPrReview(worktree.path, worktree.repoPath, parsePrReviewSubmit(review));
   });
 
-  // Shown in the branch popup, so in the UI's words.
+  // Shown in the PR tab, so in the UI's words.
   const THREAD_FOLDER_GONE = 'This thread\'s worktree isn\'t there any more';
 
   // A failed Actions job's log, and a rerun of a run's failed jobs. prJobLog
   // and prRerunFailed take only a plain repository and digits.
   ipcMain.handle(IPC.PR_JOB_LOG, async (_event, sessionId: string, repo: unknown, jobId: unknown) => {
-    const worktree = worktreeManager.getWorktree(sessionId);
+    const worktree = checkoutOf(sessionId);
     if (!worktree || worktree.noGit) throw new Error(THREAD_FOLDER_GONE);
     if (typeof repo !== 'string' || typeof jobId !== 'string') throw new Error('Not a GitHub Actions job');
     return prJobLog(worktree.repoPath, repo, jobId);
   });
 
   ipcMain.handle(IPC.PR_RERUN_FAILED, async (_event, sessionId: string, repo: unknown, runId: unknown) => {
-    const worktree = worktreeManager.getWorktree(sessionId);
+    const worktree = checkoutOf(sessionId);
     if (!worktree || worktree.noGit) throw new Error(THREAD_FOLDER_GONE);
     if (typeof repo !== 'string' || typeof runId !== 'string') throw new Error('Not a GitHub Actions run');
     await prRerunFailed(worktree.repoPath, repo, runId);
   });
 
   ipcMain.handle(IPC.PR_CREATE, async (_event, sessionId: string, opts: PrCreateOpts) => {
-    const worktree = worktreeManager.getWorktree(sessionId);
+    const worktree = checkoutOf(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     // The branch must exist on origin before gh can open a PR for it.
-    await push(worktree.path, worktree.branch);
-    return prCreate(worktree.repoPath, worktree.branch, opts);
+    const branch = await branchToPush(sessionId, worktree);
+    await push(worktree.path, branch);
+    return prCreate(worktree.repoPath, branch, opts);
   });
 
-  // ─── PR actions from the branch popup (pr-actions.ts) ───
+  // ─── PR actions from the PR tab (pr-actions.ts) ───
 
-  /** The thread's project folder, for a PR action. */
-  function prRepo(sessionId: string): { repoPath: string; worktree: WorktreeInfo } {
-    const worktree = worktreeManager.getWorktree(sessionId);
+  /** The project folder of one of the thread's checkouts, for a PR action. */
+  function prRepo(sessionId: string): { repoPath: string; worktree: Checkout } {
+    const worktree = checkoutOf(sessionId);
     if (!worktree || worktree.noGit) throw new Error(THREAD_FOLDER_GONE);
     return { repoPath: worktree.repoPath, worktree };
   }
 
   /** A branch this thread's PRs come from (sessionPrBranches): the only
    *  ones the popup may delete. */
-  async function threadBranch(worktree: WorktreeInfo, branch: unknown): Promise<string> {
+  async function threadBranch(worktree: Checkout, branch: unknown): Promise<string> {
     if (typeof branch !== 'string' || !(await sessionPrBranches(worktree)).includes(branch)) {
       throw new Error('That branch isn\'t one of this thread\'s');
     }

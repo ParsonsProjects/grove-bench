@@ -1,43 +1,51 @@
 <script lang="ts">
   /**
-   * The main pane for a draft conversation: a large message box in the
-   * middle of the pane, the draft's options (agent, model, mode, where it
-   * runs) in a column beside it when the pane has room and along its top
-   * when not (DraftOptions), Skills and Start at its foot, and what will
-   * happen under it. Sending the first message starts the conversation.
-   * Replaces the old New Conversation dialog.
+   * A new thread before its first message: a blank thread, with the same
+   * header, chat and message box as any other. The box's foot has the agent's
+   * settings and where it runs (DraftWhere), which can still change, as
+   * nothing exists yet. The chat only holds what needs doing first (signing
+   * the agent in, a missing git) and the project's follow-ups to start from.
+   * Sending the first message starts the thread.
    */
   import { onMount, tick, untrack } from 'svelte';
   import { store } from '../stores/sessions.svelte.js';
   import { draftStore } from '../stores/draft.svelte.js';
+  import { followUpsStore } from '../stores/followUps.svelte.js';
+  import { byFollowUpPriority, isFollowUpOpen } from '../../shared/follow-ups.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { prerequisitesStore } from '../stores/prerequisites.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { agentReady, gitReady } from '../../shared/prerequisites.js';
-  import { CONTROL_IDS } from '../../shared/types.js';
-  import { controlHint } from '../lib/control-hint.js';
-  import { processFiles } from '$lib/file-attachments.js';
+  import { extractClipboardImages, processFiles } from '$lib/file-attachments.js';
   import { lazyComponent } from '$lib/lazy-component.js';
   import AttachmentChips from './AttachmentChips.svelte';
   import ApiKeyField from './ApiKeyField.svelte';
   import CommandLine from './CommandLine.svelte';
-  import GroveEmptyState from './GroveEmptyState.svelte';
   import GitIdentityNotice from './GitIdentityNotice.svelte';
   import GitNotice from './GitNotice.svelte';
-  import DraftOptions from './DraftOptions.svelte';
-  import DraftSkillsButton from './DraftSkillsButton.svelte';
+  import DraftAgentControl from './DraftAgentControl.svelte';
+  import DraftWhere from './DraftWhere.svelte';
+  import ContextGrove from './ContextGrove.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
-  import { PanelHeader } from '$lib/components/ui/panel-header/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
+  import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import * as Command from '$lib/components/ui/command/index.js';
+  import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
+  import PaperclipIcon from '@lucide/svelte/icons/paperclip';
+  import XIcon from '@lucide/svelte/icons/x';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { errorMessage } from '../../shared/error-message.js';
 
   let textEl = $state<HTMLTextAreaElement | null>(null);
 
   const draft = $derived(draftStore.draft);
+
+  /** The project's follow-ups no thread has started on, most urgent first. */
+  const SHOWN_FOLLOW_UPS = 3;
+  const leftForLater = $derived(byFollowUpPriority(followUpsStore.list.filter((f) =>
+    f.repoPath === draft?.repoPath && isFollowUpOpen(f) && !f.startedSessionIds?.length)));
   const agentId = $derived(draft?.agentId ?? '');
   const agentName = $derived(agentsStore.get(agentId)?.displayName ?? agentId);
   const agentStatus = $derived(agentId ? store.prerequisites?.agents[agentId] : undefined);
@@ -122,64 +130,19 @@
     return draftStore.attachmentProblem;
   });
   const canStart = $derived(!!draft && !startBlocker);
-  /** Enter was pressed while Start was off: say why under the message box. */
+  /** Enter was pressed while Start was off: say why over the message box. */
   let nudged = $state(false);
   $effect(() => {
     if (!startBlocker) nudged = false;
   });
 
-  /** The nudge and a failed start show under the box, which a short window
-   *  may have scrolled out of view, so each is brought into view as it shows. */
-  let feedbackEl = $state<HTMLDivElement | null>(null);
-  $effect(() => {
-    void draftStore.error;
-    void nudged;
-    feedbackEl?.scrollIntoView?.({ block: 'nearest' });
-  });
+  /** The chat's reading column, as this thread will open (WorkspacePane). */
+  const column = $derived(settingsStore.current.defaultActivityView !== 'detailed');
+  /** The group the thread joins, or starts, when it starts. */
+  const groupName = $derived(draftStore.groupName);
+  const newGroup = $derived(!!draft?.newGroupName);
 
-  /** A project used without git: not a repository, or git isn't installed. */
-  const folderProject = $derived(!!draft && store.isFolderProject(draft.repoPath));
-
-  /** One line on what sending will do, so nothing about it is a surprise. */
-  const plan = $derived.by(() => {
-    if (!start) return '';
-    if (start.kind === 'folder' && folderProject) {
-      return 'The agent will work in the project folder itself, without git, so its edits land in place and can\'t be rewound.';
-    }
-    if (start.kind === 'folder') return 'The agent will work in the project folder itself, on the branch it has checked out.';
-    if (start.kind === 'existing') {
-      return start.pr
-        ? `The agent will open pull request #${start.pr.number} (${start.branch}) in a separate copy.`
-        : `The agent will open ${start.branch} in a separate copy.`;
-    }
-    const from = start.baseBranch.trim() || 'the default branch';
-    if (draftStore.onGroupBranch) {
-      return `The agent will work on ${start.branchName.trim()}, the group's branch, in a separate copy: the project's own branch if it has one, else a new one from ${from}.`;
-    }
-    return start.branchName.trim()
-      ? `The agent will work on a new branch, ${start.branchName.trim()}, from ${from}, in a separate copy.`
-      : `The agent will work on a new branch from ${from}, in a separate copy. The branch is named from your message.`;
-  });
-
-  /** Whether the draft starts in a mode other than the agent's own default
-   *  (Ask, for Claude Code). The mode is named under the box only then: the
-   *  Agent settings button shows it, and the default needs no warning. */
-  const modeChanged = $derived.by(() => {
-    const mode = draftStore.descriptors.find((c) => c.id === CONTROL_IDS.permissionMode);
-    return !!mode && draftStore.controlValue(mode.id) !== mode.default;
-  });
-
-  /** The message box's placeholder. A ticket ID is asked for only when the
-   *  branch will be named from the message (branch-name.ts keeps it there). */
-  const namingHint = $derived(start?.kind === 'new' && !start.branchName.trim() ? 'Include a ticket ID to put it in the branch name.' : '');
-  const placeholder = $derived([
-    'What should the agent work on?',
-    namingHint,
-    draftStore.skills.length > 0 ? 'Type / for a skill.' : '',
-    'Enter to start.',
-  ].filter(Boolean).join(' '));
-  /** The larger editor's: no / menu there, and Ctrl+Enter starts. */
-  const expandedPlaceholder = $derived(['What should the agent work on?', namingHint, 'Ctrl+Enter to start.'].filter(Boolean).join(' '));
+  const placeholder = $derived(`What should the agent work on?${draftStore.skills.length > 0 ? ' (/ skills)' : ''}`);
 
   /** Git has no name and email for this project, so the agent's commits
    *  would fail. Said before the first message rather than mid-task. */
@@ -194,9 +157,6 @@
       .catch(() => {});
     return () => { stale = true; };
   });
-
-  /** The mode the conversation will start in, in words. */
-  const modeHint = $derived(controlHint(draftStore.descriptors, (id) => draftStore.controlValue(id), null));
 
   onMount(() => {
     void agentsStore.load().finally(() => { agentsTried = true; });
@@ -215,7 +175,7 @@
   const allowImages = $derived(agentsStore.supports(agentId, 'imageAttachments'));
   let paneEl = $state<HTMLDivElement | null>(null);
   let dragOver = $state(false);
-  /** Drops still being read. Start waits for them, and each drop is read
+  /** Files still being read. Start waits for them, and each lot is read
    *  after the one before, so it is checked against those files too. */
   let reading = $state(0);
   let lastRead: Promise<void> = Promise.resolve();
@@ -241,17 +201,36 @@
     // even when it has no files after all (an image dragged from the page).
     if (!e.dataTransfer?.types.includes('Files')) return;
     e.preventDefault();
-    const dropped = Array.from(e.dataTransfer.files);
-    if (dropped.length === 0) return;
+    attachAll(Array.from(e.dataTransfer.files));
+  }
+
+  /** Clipboard images all arrive named "image.png", so a repeat is renamed
+   *  rather than skipped. Text pastes as usual. */
+  function handlePaste(e: ClipboardEvent) {
+    const images = e.clipboardData ? extractClipboardImages(e.clipboardData) : [];
+    if (images.length === 0) return;
+    e.preventDefault();
+    attachAll(images, true);
+  }
+
+  let fileInput = $state<HTMLInputElement | null>(null);
+  function handlePicked() {
+    attachAll(Array.from(fileInput?.files ?? []));
+    // So the same file can be picked again.
+    if (fileInput) fileInput.value = '';
+  }
+
+  function attachAll(added: File[], renameDuplicates = false) {
+    if (added.length === 0) return;
     reading++;
     lastRead = lastRead
-      .then(() => attach(dropped))
-      .catch((err) => console.warn('[draft] could not attach the dropped files:', err))
+      .then(() => attach(added, renameDuplicates))
+      .catch((err) => console.warn('[draft] could not attach the files:', err))
       .finally(() => { reading--; });
   }
 
-  async function attach(dropped: File[]) {
-    const { files, skipped } = await processFiles(dropped, draftStore.draft?.attachments ?? [], { allowImages });
+  async function attach(added: File[], renameDuplicates: boolean) {
+    const { files, skipped } = await processFiles(added, draftStore.draft?.attachments ?? [], { allowImages, renameDuplicates });
     draftStore.addAttachments(files);
     if (skipped.length > 0) {
       clearTimeout(dropMessageTimer);
@@ -288,7 +267,7 @@
   }
   /** Start from the larger editor. Closed first: starting takes the draft,
    *  and this pane with it, away. When Start is off, why shows in the
-   *  editor, which covers the note under the box. */
+   *  editor, which covers the note over the box. */
   function startExpanded() {
     if (!canStart) {
       if (startBlocker) nudged = true;
@@ -315,6 +294,7 @@
   /** Back in the message box: the / menu shows again for a /word message
    *  (expanding closed it), and the cursor goes to the end. */
   function backToBox() {
+    caret = draft?.text.length ?? 0;
     slashClosed = false;
     slashIndex = 0;
     if (slashOpen) void draftStore.loadSkills();
@@ -323,24 +303,31 @@
 
   // ─── Skills: / at the start of the message ───
 
-  // The agent's skills in the project, for this menu and the Skills button.
+  // The agent's skills in the project, for this menu.
   $effect(() => {
     void agentId;
     void draft?.repoPath;
     untrack(() => void draftStore.loadSkills());
   });
 
-  /** What follows a `/` the message is, while it is one word: the skill
-   *  menu is open for it, unless Escape closed it. */
-  const slashQuery = $derived(draft && /^\/\S*$/.test(draft.text) ? draft.text.slice(1).toLowerCase() : null);
+  /** Where the cursor was after the last thing typed. */
+  let caret = $state(0);
+  /** What follows a `/` that starts the message, up to the cursor, while it
+   *  is one word: the skill menu is open for it, unless Escape closed it. So
+   *  a / typed before a message already written adds a skill to it. */
+  const slashQuery = $derived.by(() => {
+    const typed = draft?.text.slice(0, caret) ?? '';
+    return /^\/\S*$/.test(typed) ? typed.slice(1).toLowerCase() : null;
+  });
   let slashClosed = $state(false);
   let slashIndex = $state(0);
   const slashOpen = $derived(slashQuery !== null && !slashClosed);
   const slashSkills = $derived(slashQuery === null ? [] : draftStore.skills.filter((s) => s.name.toLowerCase().includes(slashQuery)));
 
-  function handleInput(text: string) {
+  function handleInput(box: HTMLTextAreaElement) {
     const wasOpen = slashOpen;
-    draftStore.setText(text);
+    draftStore.setText(box.value);
+    caret = box.selectionStart;
     slashClosed = false;
     slashIndex = 0;
     if (!wasOpen && slashOpen) void draftStore.loadSkills();
@@ -355,8 +342,9 @@
   }
 
   function pickSlashSkill(name: string) {
-    draftStore.setText('');
+    draftStore.setText((draft?.text ?? '').slice(caret).trimStart());
     draftStore.useSkill(name);
+    caret = draft?.text.length ?? 0;
     void focusEnd();
   }
 
@@ -400,37 +388,52 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={paneEl}
-  class="flex flex-col h-full bg-background"
+  class="flex flex-col h-full bg-background relative"
   ondragover={handleDragOver}
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
-  <!-- The project and agent are under the art and along the box's foot. -->
-  <PanelHeader title="New thread">
-    {#snippet actions()}
-      <!-- A draft with a message or files can come back (DraftUndoToast). -->
-      <Button variant="quiet" size="xs" onclick={() => draftStore.discardWithUndo()} title="Discard this draft">
-        Discard
-      </Button>
-    {/snippet}
-  </PanelHeader>
+  {#if dragOver}
+    <div class="absolute inset-0 z-40 border-2 border-primary bg-primary/10 flex items-center justify-center pointer-events-none">
+      <span class="text-primary text-sm font-medium">Drop files to attach</span>
+    </div>
+  {/if}
 
-  <!-- The column sits in the middle while it fits, with auto margins
-       rather than centring, so a tall one scrolls from its top. It grows
-       when the options sit beside the box, so the box keeps its width. The
-       options' menus open downwards, or upwards when that fits better.
-       The `draft` container sets where the options go (draft-wide and
-       draft-narrow, globals.css), from its width less the scrollbar's
-       room, kept whether one shows so it can't flip the layout. -->
-  <div class="@container/draft [scrollbar-gutter:stable] pixel-bg flex-1 min-h-0 flex flex-col text-muted-foreground relative overflow-y-auto px-6">
-    <div class="relative z-10 m-auto w-full max-w-2xl draft-wide:max-w-[56rem] flex flex-col gap-4 py-8">
+  <!-- As ThreadHeader's, less what needs a thread to exist. -->
+  <header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0">
+    <h1 class="text-sm font-medium text-foreground truncate">New thread</h1>
+    <span class="text-xs text-muted-foreground truncate min-w-0" title={draft.repoPath}>{store.repoDisplayName(draft.repoPath)}</span>
+    {#if groupName}
+      <span class="flex items-center gap-1 min-w-0 text-xs text-muted-foreground" title={newGroup ? `Starts the group ${groupName}` : `Joins the group ${groupName} when it starts`}>
+        <span class="shrink-0">{newGroup ? 'New group' : 'Group'}</span>
+        <span class="text-foreground truncate">{groupName}</span>
+        <Button
+          variant="quiet"
+          size="icon-2xs"
+          onclick={() => draftStore.leaveGroup()}
+          title="Start it outside the group"
+          aria-label="Don't add to {groupName}"
+        >
+          <XIcon />
+        </Button>
+      </span>
+    {/if}
+    <span class="flex-1"></span>
+    <!-- A draft with a message or files can come back (DraftUndoToast). -->
+    <Button variant="quiet" size="sm" class="px-2" onclick={() => draftStore.discardWithUndo()} title="Discard this draft">
+      Discard
+    </Button>
+  </header>
+
+  <div class="pixel-bg flex-1 min-h-0 overflow-y-auto py-3 text-muted-foreground {column ? 'thread-column' : 'px-4'}">
+    <div class="min-h-full flex flex-col justify-end gap-4">
       {#if credentials === 'checking'}
-        <div class="flex items-center justify-center gap-2 text-sm">
+        <div class="flex items-center m-auto justify-center gap-2 text-sm">
           <Pulse motion="spin" tone="muted" size="sm" />
           Checking credentials…
         </div>
       {:else if credentials === 'no-agent'}
-        <div class="self-center w-full max-w-sm flex flex-col gap-3 bg-background border border-border p-4">
+        <div class="m-auto w-full max-w-sm flex flex-col gap-3 bg-background border border-border p-4">
           <p class="text-sm text-foreground">No agent is available to start this thread.</p>
           <p class="text-xs text-muted-foreground">Grove Bench couldn't load its list of agents. Try again, or restart the app if it keeps happening.</p>
           <div class="flex justify-end">
@@ -442,7 +445,7 @@
         {@const installed = agentStatus?.available !== false}
         {@const needsInstall = !installed && !!agentStatus?.installRequired}
         {@const signedOut = installed && agentStatus?.authenticated === false && !agentStatus?.apiKey?.saved}
-        <div class="self-center w-full max-w-md flex flex-col gap-4 bg-background border border-border p-4">
+        <div class="m-auto w-full max-w-md flex flex-col gap-4 bg-background border border-border p-4">
           <p class="text-sm text-foreground">
             {#if needsInstall}
               {agentName} isn't installed on this computer.
@@ -518,144 +521,127 @@
             {/if}
           </div>
         </div>
-      {:else if settingsStore.current.groveCharacters}
-        <GroveEmptyState variant="draft">
-          <p class="font-pixel text-base mt-5 text-foreground/90">New thread in {store.repoDisplayName(draft.repoPath)}</p>
-        </GroveEmptyState>
-      {:else}
-        <p class="text-center text-lg text-foreground/90">New thread in {store.repoDisplayName(draft.repoPath)}</p>
       {/if}
 
-      <!-- The message box, with Skills and Start at its foot, and the
-           options: one element, along the top of the box when narrow (the
-           box's frame is this grid's then) and in a column beside it when
-           wide. They come first either way, so the keyboard reaches them in
-           the same order. -->
-      <div class="grid items-start
-        draft-narrow:bg-card draft-narrow:border draft-narrow:border-input draft-narrow:has-[textarea:focus]:ring-1 draft-narrow:has-[textarea:focus]:ring-ring
-        draft-wide:grid-cols-[minmax(0,1fr)_13rem] draft-wide:gap-4">
-        <DraftOptions />
-        <div class="relative min-w-0 draft-wide:col-start-1 draft-wide:row-start-1
-          draft-wide:bg-card draft-wide:border draft-wide:border-input draft-wide:has-[textarea:focus]:ring-1 draft-wide:has-[textarea:focus]:ring-ring">
-          {#if dragOver}
-            <div class="absolute -inset-px z-20 border-2 border-primary bg-primary/10 flex items-center justify-center pointer-events-none">
-              <span class="text-primary text-sm font-medium">Drop files to attach</span>
-            </div>
-          {/if}
-          {#if dropMessage}
-            <p class="px-4 pt-2 text-xs text-destructive" role="status">{dropMessage}</p>
-          {/if}
-          {#if draft.attachments.length > 0}
-            <AttachmentChips files={draft.attachments} onremove={removeAttachment} class="px-4 pt-3" />
-          {/if}
-          <div class="relative">
-            <textarea
-              bind:this={textEl}
-              value={draft.text}
-              oninput={(e) => handleInput(e.currentTarget.value)}
-              onkeydown={handleKeydown}
-              spellcheck={settingsStore.current.spellcheck}
-              rows="6"
-              aria-label="First message"
-              {placeholder}
-              class="block w-full bg-transparent px-4 py-3 text-sm text-foreground field-sizing-content min-h-40 max-h-[45vh]
-                placeholder:text-muted-foreground resize-none focus:outline-none font-mono"
-            ></textarea>
-            {#if slashOpen}
-              <!-- Under the first line, over the empty box below it. -->
-              <div class="absolute left-3 right-3 top-10 z-50 max-w-md">
-                <Command.Root shouldFilter={false} class="border border-border shadow-xl">
-                  <Command.List class="max-h-64">
-                    {#if slashSkills.length > 0}
-                      <Command.Group heading="Start with a skill">
-                        {#each slashSkills as skill, i (skill.name)}
-                          <Command.Item
-                            value={skill.name}
-                            onSelect={() => pickSlashSkill(skill.name)}
-                            data-selected={i === slashIndex || undefined}
-                            class={i === slashIndex ? 'bg-accent text-accent-foreground' : ''}
-                          >
-                            <span class="font-mono text-primary shrink-0">/{skill.name}</span>
-                            {#if skill.description}
-                              <span class="ms-auto min-w-0 truncate text-xs text-muted-foreground" title={skill.description}>{skill.description}</span>
-                            {/if}
-                          </Command.Item>
-                        {/each}
-                      </Command.Group>
-                    {:else if draftStore.lookingForSkills}
-                      <p class="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
-                        <Pulse size="xs" /> Looking for skills…
-                      </p>
-                    {:else}
-                      <p class="px-3 py-2 text-xs text-muted-foreground">
-                        {draftStore.skills.length > 0 ? 'No skill matches.' : `${agentName || 'This agent'} has no skills in this project.`}
-                      </p>
-                    {/if}
-                  </Command.List>
-                </Command.Root>
-              </div>
-            {/if}
-          </div>
-          <!-- Two items, so the row never wraps and Start never moves. -->
-          <div class="flex items-center gap-x-4 px-3 py-1.5 border-t border-border text-xs text-muted-foreground">
-            <div class="flex items-center gap-2 min-w-0">
-              <DraftSkillsButton onpick={focusEnd} />
-              <Button
-                variant="quiet"
-                size="icon-xs"
-                onclick={expand}
-                title="Open in a larger editor"
-                aria-label="Expand the message box"
-                class="shrink-0"
-              >
-                <Maximize2Icon />
-              </Button>
-            </div>
-            <Button
-              variant="default"
-              size="sm"
-              onclick={() => draftStore.start()}
-              disabled={!canStart}
-              title={startBlocker ?? `Start the thread${draftStore.sendsMessage ? ' and send this message' : ''}`}
-              class="ml-auto"
-            >
-              Start
-            </Button>
-          </div>
-        </div>
-      </div>
-      <!-- Under the box: kept to its width when the options are beside it. -->
-      {#if (nudged && startBlocker) || draftStore.error}
-        <div bind:this={feedbackEl} class="-mt-2 flex flex-col gap-2 draft-wide:pr-[14rem]">
-          {#if nudged && startBlocker}
-            <p class="text-xs text-amber-500" role="status">{startBlocker}</p>
-          {/if}
-          {#if draftStore.error}
-            <Notice tone="danger">
-              <p>{draftStore.error}</p>
-            </Notice>
-          {/if}
-        </div>
-      {/if}
-
-      <!-- What sending will do, then what changed or still needs doing first. -->
+      <!-- Down by the message box: what still needs doing first, then the
+           project's follow-ups while the message is empty. One becomes the
+           first message, to look over and send. -->
       {#if credentials === 'ready'}
-        <div class="flex flex-col items-center gap-1 text-center text-xs text-muted-foreground">
-          <p class="max-w-lg">{plan} Nothing is created until you send.</p>
-          {#if modeHint && modeChanged}
-            <p class="max-w-lg">Mode: <span class="text-foreground/80">{modeHint.label}</span>. {modeHint.description}.</p>
+        {#if credentialsNote}
+          <p class="text-xs text-green-400" role="status">✓ {credentialsNote}</p>
+        {/if}
+        {#if gitMissing}<GitNotice boxed />{/if}
+        {#if identityMissing}<GitIdentityNotice beforeStart />{/if}
+        {#if leftForLater.length > 0 && !draftStore.hasMessage}
+          <section class="flex flex-col mb-3" aria-label="Left for later" data-left-for-later>
+            <div class="flex items-center gap-2 pb-1">
+              <SectionLabel>Left for later</SectionLabel>
+              {#if leftForLater.length > SHOWN_FOLLOW_UPS}
+                <Button variant="link" size="inline" class="ml-auto text-caption" onclick={() => followUpsStore.toggleDrawer(true)}>All {leftForLater.length}</Button>
+              {/if}
+            </div>
+            {#each leftForLater.slice(0, SHOWN_FOLLOW_UPS) as f (f.id)}
+              <button
+                type="button"
+                class="w-full truncate border border-b-0 border-border bg-card px-3 py-1.5 text-left text-xs text-foreground/80 transition-colors last:border-b hover:bg-accent hover:text-foreground"
+                onclick={() => { draftStore.openFollowUp(f); void focusEnd(); }}
+                title={f.title}
+              >{f.title}</button>
+            {/each}
+          </section>
+        {/if}
+      {/if}
+    </div>
+  </div>
+
+  <!-- The message box, as PromptEditor draws it. -->
+  <div class="bg-background border-t border-border relative flex flex-col shrink-0 max-h-[60vh] {column ? 'thread-column-inset' : ''}">
+    {#if settingsStore.current.groveCharacters}
+      <ContextGrove seed={draft.repoPath} percent={0} animate={false} class="absolute inset-x-0 top-0" />
+    {/if}
+    {#if dropMessage}
+      <p class="px-4 pt-2 text-xs text-destructive" role="status">{dropMessage}</p>
+    {/if}
+    {#if (nudged && startBlocker) || draftStore.error}
+      <div class="flex flex-col gap-2 px-4 pt-2">
+        {#if nudged && startBlocker}<p class="text-xs text-amber-500" role="status">{startBlocker}</p>{/if}
+        {#if draftStore.error}<Notice tone="danger"><p>{draftStore.error}</p></Notice>{/if}
+      </div>
+    {/if}
+    {#if draft.attachments.length > 0}
+      <AttachmentChips files={draft.attachments} onremove={removeAttachment} class="px-4 pt-2" />
+    {/if}
+    <input bind:this={fileInput} type="file" multiple onchange={handlePicked} class="hidden" />
+
+    <div class="mx-4 mb-3 mt-3 min-h-0 relative flex flex-col bg-card border border-input focus-within:border-ring" data-message-box>
+      {#if slashOpen}
+        <div class="absolute bottom-full left-0 mb-1 z-50 w-96 max-w-full">
+      <Command.Root shouldFilter={false} class="border border-border shadow-xl">
+        <Command.List class="max-h-64">
+          {#if slashSkills.length > 0}
+            <Command.Group heading="Start with a skill">
+              {#each slashSkills as skill, i (skill.name)}
+                <Command.Item
+                  value={skill.name}
+                  onSelect={() => pickSlashSkill(skill.name)}
+                  data-selected={i === slashIndex || undefined}
+                  class={i === slashIndex ? 'bg-accent text-accent-foreground' : ''}
+                >
+                  <span class="font-mono text-primary shrink-0">/{skill.name}</span>
+                  {#if skill.description}
+                    <span class="ms-auto min-w-0 truncate text-xs text-muted-foreground" title={skill.description}>{skill.description}</span>
+                  {/if}
+                </Command.Item>
+              {/each}
+            </Command.Group>
+          {:else if draftStore.lookingForSkills}
+            <p class="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
+              <Pulse size="xs" /> Looking for skills…
+            </p>
+          {:else}
+            <p class="px-3 py-2 text-xs text-muted-foreground">
+              {draftStore.skills.length > 0 ? 'No skill matches.' : `${agentName || 'This agent'} has no skills in this project.`}
+            </p>
           {/if}
-          {#if credentialsNote}
-            <p class="text-green-400 mt-2" role="status">✓ {credentialsNote}</p>
-          {/if}
-          {#if gitMissing}
-            <div class="mt-2 w-full max-w-md text-left"><GitNotice boxed /></div>
-          {/if}
-          {#if identityMissing}
-            <div class="mt-2 w-full max-w-md text-left"><GitIdentityNotice beforeStart /></div>
-          {/if}
+        </Command.List>
+      </Command.Root>
         </div>
       {/if}
+      <textarea
+        bind:this={textEl}
+        value={draft.text}
+        oninput={(e) => handleInput(e.currentTarget)}
+        onkeydown={handleKeydown}
+        onpaste={handlePaste}
+        spellcheck={settingsStore.current.spellcheck}
+        rows="1"
+        aria-label="First message"
+        {placeholder}
+        class="block w-full min-h-9 max-h-[45vh] bg-transparent px-3 py-2 text-sm text-foreground field-sizing-content
+          placeholder:text-muted-foreground resize-none focus:outline-none font-mono"
+      ></textarea>
+      <div class="flex items-center gap-1 shrink-0 min-w-0 p-1.5 pt-0.5">
+        <Button variant="quiet" size="icon-xs" onclick={() => fileInput?.click()} title="Attach files" aria-label="Attach files">
+          <PaperclipIcon />
+        </Button>
+        <Button variant="quiet" size="icon-xs" onclick={expand} title="Open in a larger editor" aria-label="Expand the message box">
+          <Maximize2Icon />
+        </Button>
+        <div data-status-bar class="@container flex-1 flex items-center gap-1.5 min-w-0 text-xs text-muted-foreground">
+          <DraftAgentControl />
+          <DraftWhere />
+        </div>
+        <Button
+          variant="default"
+          size="icon-sm"
+          onclick={() => draftStore.start()}
+          disabled={!canStart}
+          title={startBlocker ?? `Start the thread${draftStore.sendsMessage ? ' and send this message' : ''}`}
+          aria-label="Start"
+        >
+          <ArrowUpIcon />
+        </Button>
+      </div>
     </div>
   </div>
 </div>
@@ -667,10 +653,11 @@
       bind:open={expanded}
       bind:value={() => draft.text, (v: string) => draftStore.setText(v)}
       title="First message"
-      placeholder={expandedPlaceholder}
+      placeholder="What should the agent work on?"
       spellcheck={settingsStore.current.spellcheck}
       aria-keyshortcuts="Control+Enter"
       onkeydown={handleExpandedKeydown}
+      onpaste={handlePaste}
       ondragover={handleDragOver}
       ondragleave={handleDragLeave}
       ondrop={handleDrop}

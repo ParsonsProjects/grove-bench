@@ -11,6 +11,7 @@ import { boardStore, boardViewsStore } from '../stores/board.svelte.js';
 import { starterBoardViews, type BoardView } from '../../shared/board-views.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { followUpsStore } from '../stores/followUps.svelte.js';
+import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import type { FollowUp } from '../../shared/follow-ups.js';
@@ -167,6 +168,20 @@ describe('BoardPane', () => {
     // Its chip is in the header, and takes the filter off.
     const chip = within(document.querySelector<HTMLElement>('[data-board-views]')!).getByRole('listitem');
     expect(chip).toHaveTextContent('Project is api');
+  });
+
+  it('keeps to the project picked in the tiles, and goes back to the list', async () => {
+    render(BoardPane);
+    await fireEvent.click(document.querySelector<HTMLElement>('[data-project-tile="/api"]')!);
+    try {
+      expect(document.querySelectorAll('[data-board-card]')).toHaveLength(2);
+      expect(column('review')).toEqual(['quiet']);
+    } finally {
+      pickedProjectStore.pick(null);
+    }
+    boardStore.open = true;
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }));
+    expect(boardStore.open).toBe(false);
   });
 
   it("says so when the view's filters hide every open thread, and keeps the board", () => {

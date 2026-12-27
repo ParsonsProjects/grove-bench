@@ -30,7 +30,7 @@ describe('previewKeyAction', () => {
   });
 
   it("hands Grove's shortcuts back to Grove", () => {
-    for (const n of ['1', '2', '3', '4', '5']) expect(previewKeyAction(key(n, { alt: true }))).toEqual({ kind: 'grove' });
+    for (const n of ['1', '2', '3', '4', '5', '6', '7']) expect(previewKeyAction(key(n, { alt: true }))).toEqual({ kind: 'grove' });
     expect(previewKeyAction(key('b', { control: true }))).toEqual({ kind: 'grove' });
     expect(previewKeyAction(key('n', { control: true }))).toEqual({ kind: 'grove' });
     expect(previewKeyAction(key('T', { control: true, shift: true }))).toEqual({ kind: 'grove' });
@@ -46,7 +46,7 @@ describe('previewKeyAction', () => {
   });
 
   it('leaves normal typing and editing keys to the page', () => {
-    for (const k of [key('a'), key('c', { control: true }), key('v', { control: true }), key('z', { control: true }), key('6', { alt: true }), key('Enter')]) {
+    for (const k of [key('a'), key('c', { control: true }), key('v', { control: true }), key('z', { control: true }), key('8', { alt: true }), key('Enter')]) {
       expect(previewKeyAction(k)).toBeNull();
     }
   });

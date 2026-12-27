@@ -97,9 +97,9 @@ All in `src/renderer/lib/components/ui/`. Import from the folder's `index.js`:
 
 | Variant | Use |
 |---|---|
-| `default` | The main action in a view: Send, Start, Restart to update. One per view. A popover that opens with a Next notice (the branch popup) counts as its own view: that notice's action is its one `default` button. |
+| `default` | The main action in a view: Send, Start, Restart to update. One per view. A panel with a next step of its own (the Branch tab) counts as its own view: that step's action is its one `default` button. |
 | `secondary` | Other actions next to it |
-| `subtle` | A group's other bordered actions, and tools that sit side by side as equals: toolbars, the status bar, Cancel in a dialog. Not a notice's action (see Notice) |
+| `subtle` | A group's other bordered actions, and tools that sit side by side as equals: toolbars, the message box's foot, Cancel in a dialog. Not a notice's action (see Notice) |
 | `subtle-primary` | The main action of a group inside a view, in green: Add in a section's header, Run on a skill, Retry after a failure, Add beside the field it adds. One per group; a toolbar of equal tools has none |
 | `quiet` | Icon buttons, and text actions that only brighten on hover |
 | `quiet-destructive` | Icon buttons that delete or stop something: quiet until hovered, then red |
@@ -110,7 +110,7 @@ All in `src/renderer/lib/components/ui/`. Import from the folder's `index.js`:
 
 | Size | Height | Use |
 |---|---|---|
-| `2xs` | 20px | Status bar, inline actions, notices |
+| `2xs` | 20px | The message box's foot, inline actions, notices |
 | `xs` | 24px | Toolbars, panel headers, secondary dialog actions |
 | `sm` | 32px | Dialog footers |
 | `default` | 36px | Forms and first-run screens |
@@ -138,7 +138,9 @@ Its main action is a `link` button, green as an action, or `external` (blue) whe
 
 `layout`: `inline` (default) puts the actions beside the text; `stacked` puts them under it, for a narrow place such as a popover, where beside the text they squeeze it and are easy to miss.
 
-**A Next notice** says what to do now at the top of a popover (the branch popup's Next): `success` when there is something to do, `info` while waiting, always `stacked`. Its action is a `default` button, the popover's one main action, or `external` when it opens a web page. The rows under it offer their own actions only when they aren't the next one, in grey (`subtle`), so nothing is offered twice.
+**What to do now** stays in view at the foot of the Branch tab (`NextStep.svelte`): plain text with a `default` button, the tab's one main action, or `external` when it opens a web page. It is boxed as a Notice only when something is wrong: `danger` for a failed push, `warning` when git would refuse one. The lines under it offer their own actions only when they aren't the next one, in grey (`subtle`), so nothing is offered twice.
+
+**A popup or panel of settings** is a line each (`PopupRow.svelte`): the name, what it's on, and a chevron when there is more under it. Nothing is laid out in columns, so it stays narrow, and the owner keeps one line open at a time where that helps.
 
 ```svelte
 <Notice tone="danger" title="Couldn't save settings">
@@ -163,7 +165,7 @@ Its main action is a `link` button, green as an action, or `external` (blue) whe
 
 ## Adoption
 
-Every screen is on the kit: the sidebar, title bar, thread finder, Thread tab, composer and pickers, the status bar and its popovers, the workspace tabs and their panels, Settings, Project Memory, Help, dialogs and toasts.
+Every screen is on the kit: the sidebar, title bar, thread finder, the thread and its header, the message box, its pickers and popovers, the panels beside the thread, Settings, Project Memory, Help, dialogs and toasts.
 
 | | Before the kit | Now |
 |---|---|---|

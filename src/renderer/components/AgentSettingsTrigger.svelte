@@ -49,14 +49,14 @@
   aria-expanded={open}
 >
   <span class="flex items-center min-w-0 text-foreground font-medium" data-testid="agent-settings-headline">
-    <span class="truncate max-w-24 @3xl:max-w-40">{model}</span>
+    <span class="{mode ? 'hidden @[13rem]:inline' : ''} truncate max-w-16 @sm:max-w-24 @2xl:max-w-40">{model}</span>
     {#if mode}
       <!-- Its spaces stay in the text; as a flex item it needs padding to show them. -->
-      <span class="shrink-0 px-1 text-muted-foreground/40 font-normal">{' · '}</span><span class="shrink-0 {mode.tone ? toneText(mode.tone) : ''}">{mode.label}</span>
+      <span class="hidden @[13rem]:inline shrink-0 px-1 text-muted-foreground/40 font-normal">{' · '}</span><span class="shrink-0 {mode.tone ? toneText(mode.tone) : ''}">{mode.label}</span>
     {/if}
   </span>
   {#if details.length > 0}
-    <span class="truncate max-w-24 @3xl:max-w-40 -ml-1.5 text-muted-foreground" data-testid="agent-settings-detail">
+    <span class="hidden @md:inline truncate max-w-24 @2xl:max-w-40 -ml-1.5 text-muted-foreground" data-testid="agent-settings-detail">
       {#each details as item (item.id)}<span class="px-1 text-muted-foreground/40">{' · '}</span>{item.label}{/each}
     </span>
   {/if}

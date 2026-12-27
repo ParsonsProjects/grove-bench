@@ -1,9 +1,10 @@
 <script lang="ts">
   /**
    * The MCP drawer: each server's status, tools and context cost, with the
-   * controls the conversation's agent supports. Its lozenge is the bar's
-   * MCP · Skills one (StatusBarCapabilities), which opens it through
-   * `drawerOpen` and shows the server count and health reported here.
+   * controls the conversation's agent supports. The thread's header
+   * (ThreadHeader) opens it through `drawerOpen`, from its menu or, when a
+   * server is down, a button of its own, and shows the server count and
+   * health reported here.
    *
    * The drawer slides out on the right like the Skills drawer (a bits-ui
    * modal dialog), so it has room for long tool lists and errors. It is

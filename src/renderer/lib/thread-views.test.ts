@@ -277,9 +277,10 @@ describe('starter views', () => {
   const waiting = thread({ status: 'needs-you', pr: { state: 'draft', review: 'none' } });
   const ts = [live, closed, waiting];
 
-  it('Open lists every thread but closed ones, like the old Threads list', () => {
-    const l = layoutView(open, ts, ctx);
-    expect(l.kind === 'flat' && l.threads).toEqual([live, waiting]);
+  it('Open lists every thread but closed ones, what needs you first', () => {
+    const groups = grouped(open, ts);
+    expect(groups.flatMap((g) => g.threads).map((t) => t.id).sort()).toEqual([live.id, waiting.id].sort());
+    expect(groups[0].label).toBe('Needs you');
   });
 
   it('Projects lists every project, with closed threads', () => {

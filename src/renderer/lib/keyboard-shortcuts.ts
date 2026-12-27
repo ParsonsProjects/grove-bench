@@ -1,4 +1,4 @@
-export type WorkspaceTab = 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview';
+export type WorkspaceTab = 'activity' | 'changes' | 'checkpoints' | 'plan' | 'terminal' | 'preview' | 'pr' | 'files';
 
 export const TAB_BY_KEY: Record<string, WorkspaceTab> = {
   '1': 'activity',
@@ -6,6 +6,8 @@ export const TAB_BY_KEY: Record<string, WorkspaceTab> = {
   '3': 'checkpoints',
   '4': 'terminal',
   '5': 'preview',
+  '6': 'pr',
+  '7': 'files',
 };
 
 /**

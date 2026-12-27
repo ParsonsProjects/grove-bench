@@ -49,7 +49,7 @@ src/
     freeze-log.ts      # Main-process stalls, slow window frames (100 ms+), process launches, timed work, GC pauses, agent output, process CPU
     perf-*.ts          # performance.log, step timings (new/resume/wake), health line, traces
     git-status-parser.ts
-    pr-actions.ts      # PR actions from the branch popup: merge (or bypass), auto-merge, ready/draft, close/reopen, update branch, delete branch
+    pr-actions.ts      # PR actions from the Branch tab: merge (or bypass), auto-merge, ready/draft, close/reopen, update branch, delete branch
     preview.ts         # Preview tab: your page (WebContentsView) + the agent's (offscreen)
     preview-*.ts       # Preview URL rules, console log, network log, in-page scripts, keys, DevTools calls (eval, emulation)
     attachments.ts     # Attached files and images tools return, served over grove-attachment://
@@ -123,10 +123,24 @@ npm run test:renderer  # Tests for renderer only
 User-facing names and internal names differ on purpose:
 
 - **Thread** (UI, help, docs) = `AgentSession` / `session:*` IPC / `sessions` store in code. It was called Conversation before, and some code names still say so (`ConversationGoal`, `showConversationGoal`, `getConversationGroups`); keep them so saved settings keep working. Keep "session" internally: it also names the provider's own resumable session (`providerSessionId`). Text sent to the model (prompts, tool descriptions) may still say "conversation".
-- **Thread tab** (UI, help, docs) = the `'activity'` workspace tab in code (`WorkspaceTab`, `setActiveTab`), and its view modes are `ActivityViewMode` / `defaultActivityView`. It was called Activity before; the code names stay so saved settings keep working. Where "thread" and "Thread tab" would clash in a sentence, name the tab.
+- **The thread** (UI, help, docs) = the `'activity'` workspace tab in code (`WorkspaceTab`, `setActiveTab`): the chat, with Changes, Branch, Terminal, Preview and Files opening beside it. Its view modes are `ActivityViewMode` / `defaultActivityView`. It was called Activity, then the Thread tab; the code names stay so saved settings keep working.
+- **By turn** (UI, help, docs) = the `'checkpoints'` workspace tab in code, shown as a half of Changes, whose other half is **Overall**. "Checkpoint" still names the snapshot itself.
+- **Branch** (UI, help, docs) = the `'pr'` workspace tab in code (`PrPanel`, `PrButton`, `PrCheckout`). It was called PR, and code comments may still say "PR tab".
+- **The message box's foot** = `StatusBar*.svelte`. It was a bar of its own before, and code comments may still say "status bar"; UI text says "message box".
 - **Project** (UI, help, docs) = `repoPath` in code. Keep "repo" internally: `'project'` is already a Claude Code config scope (`'project' | 'user' | 'local'`) for MCP servers, skills and plugins.
 
 Use the user-facing words in any new UI text, help page or doc. See `docs/projects-plan.md` for where projects are heading.
+
+## Layout
+
+- **Sidebar** (`Sidebar.svelte`): an inbox. `ProjectTiles` over it filter the list, the board and new threads to one project (`pickedProject.svelte.ts`); `ViewBar` picks the saved view, with Filter and Display in its menu. Opening the board folds the sidebar to its rail
+- **A thread** (`WorkspacePane.svelte`): `ThreadHeader` (the title, the project's name, which lists, adds and removes the thread's linked projects (`ThreadProjects`), Done, Changes, Branch, Terminal, Preview, Files once it has some (those five go while the panel beside it, which has them as tabs, is open), and a ⋯ menu with the view, MCP, skills and the sidebar row's actions), the chat, then the message box (`PromptEditor`, with `WhatNext` above it and `StatusBar` as its foot)
+- **Beside it** (`SideDock.svelte`): one panel at a time, for Changes, Branch, Terminal, Preview and Files or for the Focus panel, a subagent and bookmarks. Under 760px, or at full width, it covers the chat
+- **The Branch tab** (`PrPanel.svelte`): the branch (switched at the top) and under it its pull request, from push to merged, for the thread's project or a linked one (`ProjectSwitch`, shared with Changes). `PrCheckout` draws one: the checks (`PrChecks`) and the comments to read and send to the agent (`PrComments`) scroll; the next step stays at the foot (`PrFoot`). Asks to the agent (`AgentAsk`) queue while it works. The header's `PrButton` opens it and keeps every project's PR polled. `prStore` and main's PR and push calls are keyed by checkout id (`src/shared/checkout-id.ts`): the thread's id, or that and the linked project's folder
+- **The Files tab** (`FilesPanel.svelte`): the files you attached, the agent made and tools returned (`threadItemsStore`). The activity popup's Files row opens it
+- **A new thread** (`DraftPane.svelte`): the same layout, empty. The message box's foot has the agent's settings (`DraftAgentControl`) and where it runs (`DraftWhere`)
+- Popups that hold settings are a line each (`PopupRow.svelte`), never columns
+- A row's actions (close, rename, export...) live in `Sidebar.svelte`, which hands them to the header through `threadActions.svelte.ts`
 
 ## Architecture Notes
 

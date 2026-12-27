@@ -4,14 +4,20 @@
   import { GROVE_W, GROVE_H, GROVE_SCALE, GROVE_STEP_MS, GroveGrowth, groveLayout, groveRuns, grovePaths, type GroveFrame } from '../lib/context-grove.js';
 
   /**
-   * A strip of grove along the top of the status bar that fills in as the
+   * A strip of grove along the top of the message box that fills in as the
    * conversation uses its context window. `seed` (the conversation id) decides
    * where each plant stands and when it sprouts. With `animate`, each change
    * plays out: plants sprout one after another and rise out of the ground.
    * Without it (a hidden conversation), the grove jumps straight there, so
    * nothing replays when you switch to it.
    */
-  let { seed, percent, animate = false }: { seed: string; percent: number; animate?: boolean } = $props();
+  let { seed, percent, animate = false, class: className = 'relative' }: {
+    seed: string;
+    percent: number;
+    animate?: boolean;
+    /** Where its ground is, when that isn't the line it's written on. */
+    class?: string;
+  } = $props();
 
   const layout = $derived(groveLayout(seed));
   let player: GroveGrowth | null = null;
@@ -38,12 +44,12 @@
   const paths = $derived(grovePaths(groveRuns(layout, frame.percent, frame.growth)));
 </script>
 
-<!-- Takes no space and has no background: it stands on the bar's top border
+<!-- Takes no space and has no background: it stands on the box's top border
      and overlays the bottom of the chat, which shows between the plants.
      Clicks pass through to the chat. The strip is drawn wide enough for any
      screen and clipped here; it is absolutely placed so its width never
      stretches the pane. -->
-<div class="relative h-0 shrink-0">
+<div class="h-0 shrink-0 {className}">
 <div
   class="absolute inset-x-0 bottom-0 z-10 overflow-hidden pointer-events-none"
   style:height="{GROVE_H * GROVE_SCALE}px"

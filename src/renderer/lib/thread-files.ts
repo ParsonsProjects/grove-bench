@@ -1,5 +1,5 @@
 /**
- * The status bar's Files list (shared/thread-items.ts): what each file is
+ * The Files tab's list (shared/thread-items.ts): what each file is
  * called, where its image loads from, an attached text file's text and how
  * it shows (from here and its chip in the thread), and the jump to the
  * message a task list or file came with.
@@ -15,7 +15,7 @@ import { imageSrc } from './thread-images.svelte.js';
 
 /** Show the message an event made in the Thread tab, as a search hit does. */
 export function showInThread(sessionId: string, eventIndex: number): void {
-  messageStore.setActiveTab(sessionId, 'activity');
+  messageStore.showThread(sessionId);
   messageStore.requestJump(sessionId, { eventIndex, uuid: null, bookmarkId: '' });
 }
 

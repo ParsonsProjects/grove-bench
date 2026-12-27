@@ -35,7 +35,7 @@ beforeEach(() => {
   // Main's links, as the status read after a link reports them.
   linkedInMain = ['/code/shared'];
   groveBench().getLinkedStatus.mockImplementation(async () => linkedInMain.map((repoPath) => ({
-    repoPath, path: `/wt/${repoPath}`, branch: 'fix-login', uncommitted: 0, sync: null, base: 'main', unmerged: 0, pr: null,
+    repoPath, path: `/wt/${repoPath}`, branch: 'fix-login', uncommitted: 0, sync: null, base: 'main', unmerged: 0,
   })));
 });
 
@@ -61,7 +61,7 @@ describe('LinkProjectDialog', () => {
     expect(screen.getByTestId('link-restart-note')).toHaveTextContent('The agent restarts on this thread to take the new folder, and keeps the conversation.');
 
     await fireEvent.click(screen.getByRole('option', { name: 'billing' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
 
     expect(groveBench().linkProject).toHaveBeenCalledWith(SID, '/code/billing');
     await waitFor(() => expect(linkedStore.linkDialogFor).toBeNull());
@@ -73,12 +73,12 @@ describe('LinkProjectDialog', () => {
     render(LinkProjectDialog, { sessionId: SID });
     await fireEvent.click(screen.getByRole('option', { name: 'billing' }));
     expect(screen.getByTestId('link-mid-turn')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Link' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled();
 
     messageStore.setIsRunning(SID, false);
     groveBench().linkProject.mockRejectedValueOnce(new Error("Error invoking remote method 'session:linkProject': Error: fix-login is checked out at /code/billing in billing."));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Link' })).toBeEnabled());
-    await fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled());
+    await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     expect(await screen.findByText('fix-login is checked out at /code/billing in billing.')).toBeInTheDocument();
     expect(linkedStore.linkDialogFor).toBe(SID);
     expect(store.sessions[0].linkedRepos).toEqual(['/code/shared']);
@@ -91,7 +91,7 @@ describe('LinkProjectDialog', () => {
     expect(screen.getByText('Gemini CLI is told where the worktree is, but may not be able to edit there.')).toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole('option', { name: 'billing' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     expect(await screen.findByTestId('link-warning')).toHaveTextContent('The thread now works in billing, but: npm install failed in billing');
     expect(linkedStore.linkDialogFor).toBe(SID);
   });

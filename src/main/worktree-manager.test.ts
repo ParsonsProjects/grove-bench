@@ -70,6 +70,7 @@ import {
   localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch,
 } from './git.js';
 import { WorktreeManager } from './worktree-manager.js';
+import { checkoutId } from '../shared/checkout-id.js';
 import { adapterRegistry } from './adapters/index.js';
 
 const mockGit = vi.mocked(git);
@@ -2153,6 +2154,13 @@ describe('catchUpWithRemote', () => {
   it("moves to GitHub's rebased commits, keeping uncommitted changes, after a rebase", async () => {
     expect(await run({ rebase: true })).toEqual({ pulled: true });
     expect(changes()).toEqual([['fetch', 'origin', 'refs/heads/feat-a'], ['reset', '--keep', NEW]]);
+  });
+
+  it("pulls into a linked project's worktree, leaving the thread's own alone", async () => {
+    manager.register({ id: 'wt-l', path: WT, branch: 'feat-a', repoPath: '/repo', createdAt: 1000, linked: [{ repoPath: '/b', path: '/worktrees/b/wt-l', branch: 'feat-a' }] });
+    expect(await manager.catchUpWithRemote(checkoutId('wt-l', '/b'), { branch: 'feat-a', from: OLD, rebase: false, isBusy: () => false, waitMs: 0, pollMs: 0 })).toEqual({ pulled: true });
+    const cwds = mockGit.mock.calls.filter(([args]) => ['fetch', 'merge'].includes(args[0])).map((c) => c[1]);
+    expect(cwds).toEqual(['/worktrees/b/wt-l', '/worktrees/b/wt-l']);
   });
 
   it('waits for GitHub to move the branch, and says so when it never does', async () => {

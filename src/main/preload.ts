@@ -83,10 +83,14 @@ const api: GroveBenchAPI = {
    *  'not-running' or 'unsupported' when it didn't go, to queue it instead. */
   steerMessage: (sessionId: string, content: string, uuid: string): Promise<'steered' | 'not-running' | 'unsupported'> =>
     ipcRenderer.invoke(IPC.AGENT_STEER, sessionId, content, uuid),
+  showAttachedFileInFolder: (sessionId: string, file: string) =>
+    ipcRenderer.invoke(IPC.ATTACHMENT_SHOW_IN_FOLDER, sessionId, file) as Promise<boolean>,
   openAttachedFile: (sessionId: string, file: string) =>
     ipcRenderer.invoke(IPC.ATTACHMENT_OPEN, sessionId, file),
   readAttachedFile: (sessionId: string, file: string) =>
     ipcRenderer.invoke(IPC.ATTACHMENT_READ, sessionId, file),
+  showWorktreeFileInFolder: (sessionId: string, filePath: string) =>
+    ipcRenderer.invoke(IPC.WORKTREE_FILE_SHOW_IN_FOLDER, sessionId, filePath) as Promise<boolean>,
   openWorktreeFile: (sessionId: string, filePath: string) =>
     ipcRenderer.invoke(IPC.WORKTREE_FILE_OPEN, sessionId, filePath),
   locateChangedFile: (sessionId: string, filePath: string) =>
@@ -274,7 +278,7 @@ const api: GroveBenchAPI = {
   push: (sessionId: string) => ipcRenderer.invoke(IPC.GIT_PUSH, sessionId),
   getGitSyncStatus: (sessionId: string) =>
     ipcRenderer.invoke(IPC.GIT_SYNC_STATUS, sessionId),
-  getLinkedStatus: (sessionId: string, opts?: { pr?: boolean; timeout?: number }) =>
+  getLinkedStatus: (sessionId: string, opts?: { timeout?: number }) =>
     ipcRenderer.invoke(IPC.GIT_LINKED_STATUS, sessionId, opts),
   getBranchCommits: (sessionId: string, base: string, opts?: { timeout?: number; merged?: string[] }) =>
     ipcRenderer.invoke(IPC.GIT_BRANCH_COMMITS, sessionId, base, opts),

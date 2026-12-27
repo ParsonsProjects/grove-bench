@@ -20,6 +20,11 @@ import { agentsStore } from '../stores/agents.svelte.js';
 import { groupStore } from '../stores/groups.svelte.js';
 import { todoStore } from '../stores/todo.svelte.js';
 import { cleanupStore } from '../stores/cleanup.svelte.js';
+import { followUpsStore } from '../stores/followUps.svelte.js';
+import { memoryStore } from '../stores/memory.svelte.js';
+import { bookmarkStore } from '../stores/bookmarks.svelte.js';
+import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
+import { threadActionsStore } from '../stores/threadActions.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
@@ -28,10 +33,15 @@ import { boardStore } from '../stores/board.svelte.js';
 import { sidebarViewsStore } from '../stores/sidebarViews.svelte.js';
 import { DEFAULT_VIEW_ID, starterViews, type SidebarView, type SidebarViewFolds } from '../../shared/sidebar-views.js';
 
-/** Start the sidebar in a view: a starter view by id, or views of your own. */
-function useView(activeId: string, { views = starterViews(), folds = {} }: { views?: SidebarView[]; folds?: SidebarViewFolds } = {}) {
+/** Start the sidebar in a view: a starter view by id, or views of your own.
+ *  Open is a plain list here, so its status chips show; its headings have
+ *  tests of their own (Sidebar as an inbox). */
+const flatViews = () => starterViews().map((v) => (v.id === DEFAULT_VIEW_ID ? { ...v, groupBy: null } : v));
+function useView(activeId: string, { views = flatViews(), folds = {} }: { views?: SidebarView[]; folds?: SidebarViewFolds } = {}) {
   mockGroveBench.getSidebarViews.mockResolvedValue({ views, activeId });
   mockGroveBench.getSidebarViewFolds.mockResolvedValue(folds);
+  // What it starts with before the read above answers.
+  if (activeId === DEFAULT_VIEW_ID) sidebarViewsStore.views = views;
 }
 
 /** Render, and wait for the saved views to be read, so the list is the
@@ -46,6 +56,7 @@ async function renderSidebar() {
 beforeEach(() => {
   // Call counts start from zero in every test, whatever ran before it.
   vi.clearAllMocks();
+  useView(DEFAULT_VIEW_ID);
   store.repos = ['/repo-a'];
   store.sessions = [
     { id: 's1', branch: 'feat-x', repoPath: '/repo-a', status: 'running', displayName: 'Sidebar revamp' },
@@ -252,7 +263,7 @@ describe('Sidebar session rows', () => {
     expect(screen.getByTitle(/^Created /)).toHaveClass(`${focusRule}:invisible`);
   });
 
-  it('offers Work in Another Project for a live worktree thread while there is a git project to link', async () => {
+  it('offers Add a Project for a live worktree thread while there is a git project to link', async () => {
     store.repos = ['/repo-a', '/repo-b'];
     store.sessions = [
       { id: 's1', branch: 'feat-x', repoPath: '/repo-a', status: 'running', displayName: 'Sidebar revamp' },
@@ -260,12 +271,12 @@ describe('Sidebar session rows', () => {
     ] as any;
     render(Sidebar);
     await fireEvent.contextMenu(screen.getByText('Sidebar revamp'));
-    await fireEvent.click(screen.getByText('Work in Another Project…'));
+    await fireEvent.click(screen.getByText('Add a Project…'));
     expect(linkedStore.linkDialogFor).toBe('s1');
     linkedStore.linkDialogFor = null;
 
     await fireEvent.contextMenu(screen.getByText('In the folder'));
-    expect(screen.queryByText('Work in Another Project…')).toBeNull();
+    expect(screen.queryByText('Add a Project…')).toBeNull();
     store.repos = [];
   });
 
@@ -422,7 +433,7 @@ describe('Sidebar session rows', () => {
     expect(screen.getByRole('group', { name: 'Filter threads' })).toHaveTextContent('Working 0');
   });
 
-  it("shows the status bar's branch icon, its shape and colour by the same rule", async () => {
+  it("shows the header's PR icon, its shape and colour by the same rule", async () => {
     const icon = () => screen.getByRole('img', { name: /^Worktree/ });
     const svg = () => icon().querySelector('svg')!;
     render(Sidebar);
@@ -466,7 +477,7 @@ describe('Sidebar session rows', () => {
       expect(svg()).toHaveClass('text-green-500');
 
       // Dimmed after a failed GitHub fetch and pulsing for unseen activity,
-      // as the lozenge's icon is.
+      // as the header's icon is.
       expect(icon()).not.toHaveClass('opacity-50');
       expect(icon()).not.toHaveClass('animate-pulse');
       prStore.fetchFailedBySession = { s1: true };
@@ -919,6 +930,55 @@ describe('Sidebar attention triage', () => {
   });
 });
 
+describe('Sidebar finishing a thread', () => {
+  const question = { kind: 'question', id: 'q1', requestId: 'r1', toolUseId: 'tu1', questions: [], resolved: false };
+  beforeEach(() => {
+    store.sessions = [
+      { id: 's1', branch: 'feat-x', repoPath: '/repo-a', status: 'running', displayName: 'Sidebar revamp', lastActiveAt: 9 },
+      { id: 's2', branch: 'feat-y', repoPath: '/repo-a', status: 'running', displayName: 'News', lastActiveAt: 8 },
+      { id: 's3', branch: 'feat-z', repoPath: '/repo-a', status: 'running', displayName: 'Asks', lastActiveAt: 1 },
+      { id: 's4', branch: 'feat-w', repoPath: '/repo-a', status: 'stopped', displayName: 'Closed', lastActiveAt: 9 },
+    ] as any;
+    threadActionsStore.finished = null;
+  });
+  afterEach(() => { store.needsAttention = {}; threadActionsStore.finished = null; });
+
+  it('closes it and opens the next that waits on you, then one with news, then none', async () => {
+    store.needsAttention = { s2: true, s4: true };
+    messageStore.messagesBySession = { s3: [question] } as any;
+    await renderSidebar();
+
+    threadActionsStore.finish('s1');
+    expect(store.sessions.find((s) => s.id === 's1')?.status).toBe('stopped');
+    expect(mockGroveBench.closeSession).toHaveBeenCalledWith('s1');
+    expect(store.activeSessionId).toBe('s3');
+    expect(threadActionsStore.finished).toEqual({ id: 's1', label: 'Sidebar revamp' });
+
+    messageStore.messagesBySession = {};
+    threadActionsStore.finish('s3');
+    expect(store.activeSessionId).toBe('s2');
+    store.needsAttention = { s4: true };
+    threadActionsStore.finish('s2');
+    expect(store.activeSessionId).toBeNull();
+  });
+
+  it('asks first while the agent is working, and stays put on Cancel', async () => {
+    store.needsAttention = { s2: true };
+    messageStore.isRunning = { s1: true };
+    await renderSidebar();
+    threadActionsStore.finish('s1');
+    const dialog = await screen.findByRole('dialog');
+    expect(mockGroveBench.closeSession).not.toHaveBeenCalled();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(store.activeSessionId).toBe('s1');
+
+    threadActionsStore.finish('s1');
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop and close' }));
+    expect(mockGroveBench.closeSession).toHaveBeenCalledWith('s1');
+    expect(store.activeSessionId).toBe('s2');
+  });
+});
+
 describe('Sidebar follow-up flags', () => {
   beforeEach(() => {
     store.repos = ['/repo-a', '/repo-b'];
@@ -1078,7 +1138,7 @@ describe('Sidebar new conversation row', () => {
 
   const draftRow = () => document.querySelector('[data-draft-row]') as HTMLButtonElement;
 
-  it('is always first under Conversations, and opens a draft in the open conversation\'s project', async () => {
+  it('is over the list, and opens a draft in the open conversation\'s project', async () => {
     store.repos = ['/repo-a', '/repo-b'];
     store.sessions = [
       { id: 's1', branch: 'feat-x', repoPath: '/repo-b', status: 'running', displayName: 'Sidebar revamp' },
@@ -1086,13 +1146,13 @@ describe('Sidebar new conversation row', () => {
     store.activeSessionId = 's1';
     render(Sidebar);
     const row = screen.getByRole('button', { name: 'New thread' });
-    expect(row).toBe(draftRow());
+    expect(draftRow()).toBeNull();
     expect(row.compareDocumentPosition(screen.getByText('Sidebar revamp')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     await fireEvent.click(row);
     expect(draftStore.draft).toMatchObject({ repoPath: '/repo-b' });
     expect(store.activeSessionId).toBeNull();
-    // The draft takes the row's place, so there is still just one.
+    // The draft gets a row in the list.
     expect(document.querySelectorAll('[data-draft-row]')).toHaveLength(1);
     expect(draftRow()).toHaveTextContent('draft');
   });
@@ -2022,7 +2082,7 @@ describe('Sidebar delete conversation', () => {
 
   it("warns about uncommitted files in a linked project's worktree, which goes with it", async () => {
     mockGroveBench.getLinkedStatus.mockResolvedValueOnce([{
-      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 2, sync: null, base: 'main', unmerged: 1, pr: null,
+      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 2, sync: null, base: 'main', unmerged: 1,
     }]);
     store.repos = ['/repo-a', '/repo-b'];
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
@@ -2039,7 +2099,7 @@ describe('Sidebar delete conversation', () => {
 
   it("asks for Delete anyway, once the branch is to go, when a linked branch's commits can't be checked", async () => {
     mockGroveBench.getLinkedStatus.mockResolvedValueOnce([{
-      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 0, sync: null, base: null, unmerged: null, pr: null,
+      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 0, sync: null, base: null, unmerged: null,
     }]);
     store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
     store.activeSessionId = null;
@@ -2718,11 +2778,15 @@ describe('Sidebar views', () => {
 
   it('shows a chip for each filter, and its × takes the filter off', async () => {
     await renderSidebar();
+    // Open's own filter isn't listed: its name says it.
+    expect(screen.queryByRole('list', { name: 'Filters' })).toBeNull();
+    sidebarViewsStore.edit((v) => { v.filters.push({ field: 'agent', op: 'not', values: ['gemini'] }); });
+    await tick();
     const chips = screen.getByRole('list', { name: 'Filters' });
     expect(chips).toHaveTextContent('Status is not Closed');
 
     await fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Status is not Closed' }));
-    expect(screen.queryByRole('list', { name: 'Filters' })).toBeNull();
+    expect(screen.getByRole('list', { name: 'Filters' })).not.toHaveTextContent('Status');
     expect(screen.getByText('Old page')).toBeInTheDocument();
     expect(document.querySelector('[data-view-changed]')).toBeInTheDocument();
   });
@@ -2741,7 +2805,7 @@ describe('Sidebar views', () => {
     ] as any;
     messageStore.setIsRunning('api1', true);
     messageStore.setIsRunning('web2', true);
-    const [open] = starterViews();
+    const [open] = flatViews();
     useView('open', { views: [{ ...open, filters: [{ field: 'project', op: 'is', values: ['/api'] }] }] });
     await renderSidebar();
     expect(screen.getByRole('group', { name: 'Filter threads' })).toHaveTextContent('Working 1');
@@ -2771,10 +2835,11 @@ describe('Sidebar views', () => {
 
   it('leaves out what the view\'s rows are set not to show', async () => {
     await renderSidebar();
-    expect(screen.getAllByText('api')).not.toHaveLength(0);
+    const inList = (text: string) => within(document.querySelector<HTMLElement>('[data-view-list]')!).queryAllByText(text);
+    expect(inList('api')).not.toHaveLength(0);
     sidebarViewsStore.edit((v) => { v.rows.project = false; });
     await tick();
-    expect(screen.queryByText('api')).toBeNull();
+    expect(inList('api')).toHaveLength(0);
   });
 
   it('asks before deleting a view, and keeps the last one', async () => {
@@ -2819,12 +2884,14 @@ describe('Sidebar views', () => {
     await waitFor(() => expect(document.activeElement).toBe(option('open')));
   });
 
-  it('moves focus to Filter when the last filter chip is taken off', async () => {
+  it('moves focus to the view\'s name when the last filter chip is taken off', async () => {
+    const [open] = starterViews();
+    useView('open', { views: [{ ...open, filters: [{ field: 'agent', op: 'not', values: ['gemini'] }] }] });
     await renderSidebar();
-    const remove = screen.getByRole('button', { name: 'Remove filter: Status is not Closed' });
+    const remove = screen.getByRole('button', { name: /^Remove filter: Agent is not/ });
     remove.focus();
     await fireEvent.click(remove);
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Filter' })));
+    await waitFor(() => expect(document.activeElement).toBe(picker()));
   });
 
   it('lists open threads on the rail in the view\'s order, where it has one, and saves it', async () => {
@@ -2862,6 +2929,7 @@ describe('Sidebar views', () => {
 
   it('changes the grouping from Display', async () => {
     await renderSidebar();
+    await openMenu();
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
     const groupBy = await screen.findByRole('combobox', { name: 'Group by' });
     await fireEvent.change(groupBy, { target: { value: 'project' } });
@@ -2871,14 +2939,127 @@ describe('Sidebar views', () => {
 
   it('adds a filter rule from Filter, which hides nothing until a value is picked', async () => {
     await renderSidebar();
-    await fireEvent.click(screen.getByRole('button', { name: 'Filter, 1 on' }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Add filter' }));
+    await openMenu();
+    await fireEvent.click(screen.getByRole('button', { name: /^Filter/ }));
+    const add = await screen.findByRole('button', { name: 'Add filter' });
+    expect(screen.queryByRole('dialog', { name: 'Views' })).toBeNull();
+    await fireEvent.click(add);
     expect(sidebarViewsStore.active.filters).toHaveLength(2);
     expect(screen.getByText('Billing endpoint')).toBeInTheDocument();
 
     const values = screen.getAllByRole('group', { name: 'Project values' })[0];
     await fireEvent.click(within(values).getByRole('button', { name: 'web' }));
     expect(screen.queryByText('Billing endpoint')).toBeNull();
+  });
+});
+
+describe('Sidebar as an inbox', () => {
+  beforeEach(() => {
+    useView(DEFAULT_VIEW_ID, { views: starterViews() });
+    store.repos = ['/api', '/web'];
+    store.sessions = [
+      { id: 'a1', branch: 'a1', repoPath: '/api', status: 'running', displayName: 'Quiet one', lastActiveAt: 5 },
+      { id: 'a2', branch: 'a2', repoPath: '/api', status: 'running', displayName: 'Asks', lastActiveAt: 1 },
+      { id: 'w1', branch: 'w1', repoPath: '/web', status: 'running', displayName: 'Web page', linkedRepos: [], lastActiveAt: 9 },
+      { id: 'w2', branch: 'w2', repoPath: '/web', status: 'stopped', displayName: 'Finished', lastActiveAt: Date.now() },
+    ] as any;
+    store.activeSessionId = null;
+    messageStore.messagesBySession = { a2: [{ kind: 'question', id: 'q', requestId: 'r', toolUseId: 't', questions: [{ question: 'Keep the **old** route?', header: 'Route', options: [], multiSelect: false }], resolved: false }] } as any;
+  });
+  afterEach(() => {
+    pickedProjectStore.pick(null);
+    draftStore.discard();
+  });
+
+  const headings = () => [...document.querySelectorAll('[data-view-heading="status"]')].map((h) => h.textContent?.replace(/\s+/g, ' ').trim());
+  const rows = () => [...document.querySelectorAll('[data-view-list] [title^="Close thread"], [data-view-list] [title="Delete thread"]')].map((b) => b.getAttribute('aria-label')?.replace(/^(Close|Delete) thread /, ''));
+  const tile = (name: string | RegExp) => within(screen.getByRole('group', { name: 'Projects' })).getByRole('button', { name });
+
+  it('lists what needs you first, with what it asks on the row, and no chips that say the same', async () => {
+    await renderSidebar();
+    expect(headings()).toEqual(['Needs you 1', 'Idle 2']);
+    expect(rows()).toEqual(['Asks', 'Web page', 'Quiet one']);
+    expect(document.querySelector('[data-row-ask]')).toHaveTextContent('Keep the old route?');
+    expect(screen.queryByRole('group', { name: 'Filter threads' })).toBeNull();
+  });
+
+  it('keeps the list and a new thread to the project picked, and counts what needs you on its tile', async () => {
+    await renderSidebar();
+    expect(tile('api, 1 needs you')).toHaveAttribute('aria-pressed', 'false');
+    await fireEvent.click(tile('web'));
+    expect(rows()).toEqual(['Web page']);
+    await fireEvent.click(screen.getByRole('button', { name: 'New thread' }));
+    expect(draftStore.draft?.repoPath).toBe('/web');
+
+    await fireEvent.click(tile('web'));
+    expect(tile('All')).toHaveAttribute('aria-pressed', 'true');
+    expect(rows()).toHaveLength(3);
+  });
+
+  it('lists a thread that works in the project picked through a link', async () => {
+    store.sessions = store.sessions.map((s) => (s.id === 'w1' ? { ...s, linkedRepos: ['/api'] } : s));
+    await renderSidebar();
+    await fireEvent.click(tile(/^api/));
+    expect(rows()).toEqual(['Asks', 'Web page', 'Quiet one']);
+  });
+
+  it('goes back to every project when a thread from another one opens', async () => {
+    await renderSidebar();
+    await fireEvent.click(tile('web'));
+    store.activeSessionId = 'w1';
+    await tick();
+    expect(pickedProjectStore.path).toBe('/web');
+    store.activeSessionId = 'a1';
+    await waitFor(() => expect(pickedProjectStore.path).toBeNull());
+  });
+
+  it('has no tiles with one project', async () => {
+    store.repos = ['/api'];
+    await renderSidebar();
+    expect(screen.queryByRole('group', { name: 'Projects' })).toBeNull();
+  });
+
+  it('starts, schedules in and removes a project from its tile', async () => {
+    await renderSidebar();
+    await fireEvent.contextMenu(tile('web'));
+    const menu = await screen.findByRole('menu', { name: 'Project actions' });
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['New thread', 'Scheduled skills', 'Remove project']);
+    await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Remove project' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('web');
+  });
+
+  it('lists the closed threads from the foot, and goes back', async () => {
+    await renderSidebar();
+    await fireEvent.click(screen.getByRole('button', { name: '1 closed' }));
+    expect(rows()).toEqual(['Finished']);
+    expect(document.querySelector('[data-view-heading="lastActive"]')).toHaveTextContent('Today');
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(rows()).toHaveLength(3);
+  });
+
+  it('leaves the thread you have open out of the closed ones', async () => {
+    store.activeSessionId = store.sessions.find((x) => store.isOpenTab(x))!.id;
+    await renderSidebar();
+    await fireEvent.click(screen.getByRole('button', { name: '1 closed' }));
+    expect(rows()).toEqual(['Finished']);
+    // Opening one goes back to the view, which lists the thread you have open.
+    store.activeSessionId = 'w2';
+    await vi.waitFor(() => expect(rows()).toHaveLength(4));
+    expect(rows()).toContain('Finished');
+  });
+
+  it('opens Follow-ups, Memory and Bookmarks', async () => {
+    await renderSidebar();
+    await fireEvent.click(screen.getByRole('button', { name: 'Follow-ups' }));
+    expect(followUpsStore.drawerOpen).toBe(true);
+    followUpsStore.toggleDrawer();
+    await fireEvent.click(screen.getByRole('button', { name: 'Memory' }));
+    expect(memoryStore.panelOpen).toBe(true);
+    memoryStore.panelOpen = false;
+    await fireEvent.click(screen.getByRole('button', { name: /^View:/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Bookmarks/ }));
+    expect(bookmarkStore.drawerOpen).toBe(true);
+    bookmarkStore.toggleDrawer();
   });
 });
 
@@ -2891,23 +3072,24 @@ describe('Sidebar board switch (alpha)', () => {
 
   it('is hidden while the Board setting is off', () => {
     render(Sidebar);
-    expect(screen.queryByRole('radiogroup', { name: 'Show threads as' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Board' })).toBeNull();
   });
 
-  it('shows the board in place of the open thread, and List goes back to it', async () => {
+  it('shows the board in place of the open thread, with the sidebar down to its rail, and goes back to both', async () => {
     settingsStore.current = { ...settingsStore.current, boardView: true };
     render(Sidebar);
-    const choices = screen.getByRole('radiogroup', { name: 'Show threads as' });
-    expect(within(choices).getByRole('radio', { name: 'List' })).toBeChecked();
-
-    await fireEvent.click(within(choices).getByRole('radio', { name: 'Board' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Board' }));
     expect(boardStore.open).toBe(true);
     expect(store.activeSessionId).toBeNull();
-    expect(within(choices).getByRole('radio', { name: 'Board' })).toBeChecked();
+    expect(document.querySelector('[data-rail]')).toBeInTheDocument();
+    // The board folded it, not you: nothing to expand until it closes.
+    expect(screen.queryByRole('button', { name: 'Expand sidebar' })).toBeNull();
+    expect(panelStore.isCollapsed('sidebar')).toBe(false);
 
-    await fireEvent.click(within(choices).getByRole('radio', { name: 'List' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Board' }));
     expect(boardStore.open).toBe(false);
     expect(store.activeSessionId).toBe('s1');
+    expect(document.querySelector('[data-rail]')).toBeNull();
   });
 
   it("doesn't show a new thread being written as selected while the board shows", async () => {

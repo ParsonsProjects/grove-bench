@@ -10,7 +10,7 @@ import { logger } from './logger.js';
 import { skillSchedulesSchema } from './skill-schedule-schema.js';
 import { boardViewsStateSchema, sidebarViewFoldsSchema, sidebarViewsStateSchema } from './sidebar-views-schema.js';
 import { starterBoardViewId, starterBoardViews, type BoardViewsState } from '../shared/board-views.js';
-import { DEFAULT_VIEW_ID, starterViews, upgradeStarterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
+import { DEFAULT_VIEW_ID, groupOpenView, starterViews, upgradeStarterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
 import type { SkillSchedule } from '../shared/skill-schedules.js';
 
 export interface PrerequisiteCache {
@@ -127,7 +127,7 @@ const DEFAULT_STATE: AppState = {
 
 /** Bump when a persisted field changes meaning or shape, and add a migration
  *  below. New optional fields need no bump. */
-export const APP_STATE_SCHEMA_VERSION = 1;
+export const APP_STATE_SCHEMA_VERSION = 2;
 
 /** `APP_STATE_MIGRATIONS[n]` upgrades a version-n state object to n+1. */
 export const APP_STATE_MIGRATIONS: readonly Migration[] = [
@@ -135,6 +135,11 @@ export const APP_STATE_MIGRATIONS: readonly Migration[] = [
   // exists so version-0 files get stamped and future migrations have a
   // well-defined starting point.
   (raw) => raw,
+  // 1 → 2: the sidebar's Open view gets its status headings.
+  (raw) => {
+    const saved = raw.sidebarViews as { views?: unknown } | null | undefined;
+    return saved && typeof saved === 'object' ? { ...raw, sidebarViews: { ...saved, views: groupOpenView(saved.views) } } : raw;
+  },
 ];
 
 // ─── Validation ───
