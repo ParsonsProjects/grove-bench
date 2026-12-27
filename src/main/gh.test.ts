@@ -8,7 +8,7 @@ vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
 import type { ProcessResult } from './process-host-protocol.js';
-import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS, labelledIssues, issueLabelledEvent, issueText, canTriage, repoOfIssueUrl } from './gh.js';
+import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS, labelledIssues, issueLabelledEvent, issueText, canTriage, repoOfIssueUrl, TriageCheckRefused } from './gh.js';
 
 const mockRun = vi.mocked(runInAgentHost);
 /** What runInAgentHost resolves with when gh prints `stdout` and exits 0. */
@@ -1026,7 +1026,8 @@ describe('the GitHub label trigger\'s reads', () => {
       issue(3, { body: null }),
     ])));
     const since = Date.parse('2026-12-01T00:00:00Z');
-    const found = await labelledIssues('/repo', 'agent ready', since);
+    const { issues: found, complete } = await labelledIssues('/repo', 'agent ready', since);
+    expect(complete).toBe(true);
     expect(found.map((i) => i.number)).toEqual([1, 3]);
     expect(found[0]).toEqual({ repo: 'acme/app', number: 1, title: 'Issue 1', body: 'Steps', url: 'https://github.com/acme/app/issues/1', author: 'outsider', updatedAt: '2026-12-20T10:00:00Z' });
     expect(found[1].body).toBe('');
@@ -1037,14 +1038,22 @@ describe('the GitHub label trigger\'s reads', () => {
 
   it('reads the most recently updated first and hands them back oldest first', async () => {
     mockRun.mockResolvedValueOnce(printed(JSON.stringify([issue(9), issue(2), issue(5)])));
-    expect((await labelledIssues('/repo', 'x', 0)).map((i) => i.number)).toEqual([2, 5, 9]);
+    expect((await labelledIssues('/repo', 'x', 0)).issues.map((i) => i.number)).toEqual([2, 5, 9]);
   });
 
   it('reads the next page only when one is full', async () => {
     mockRun.mockResolvedValueOnce(printed(JSON.stringify(Array.from({ length: 100 }, (_, i) => issue(i + 1)))))
       .mockResolvedValueOnce(printed(JSON.stringify([issue(101)])));
-    expect(await labelledIssues('/repo', 'x', 0)).toHaveLength(101);
+    expect(await labelledIssues('/repo', 'x', 0)).toMatchObject({ issues: { length: 101 }, complete: true });
     expect(mockRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('says the list was cut short when every page it reads is full, pull requests and all', async () => {
+    const full = (from: number) => printed(JSON.stringify(Array.from({ length: 100 }, (_, i) => (i % 2 ? issue(from + i) : { ...issue(from + i), pull_request: { url: 'x' } }))));
+    for (let page = 0; page < 5; page++) mockRun.mockResolvedValueOnce(full(page * 100));
+    const { issues, complete } = await labelledIssues('/repo', 'x', 0);
+    expect(issues).toHaveLength(250);
+    expect(complete).toBe(false);
   });
 
   it('finds when the label was last given, and by whom, ignoring case and other labels', async () => {
@@ -1076,7 +1085,7 @@ describe('the GitHub label trigger\'s reads', () => {
     mockRun.mockRejectedValueOnce(exited(1, 'gh: Server Error (HTTP 502)'));
     await expect(canTriage('/repo', 'owner')).rejects.toThrow('HTTP 502');
     mockRun.mockRejectedValueOnce(exited(1, 'gh: Must have push access to view collaborator permission. (HTTP 403)'));
-    await expect(canTriage('/repo', 'owner')).rejects.toThrow('Must have push access');
+    await expect(canTriage('/repo', 'owner')).rejects.toBeInstanceOf(TriageCheckRefused);
   });
 
   it('says when an issue was last renamed', async () => {

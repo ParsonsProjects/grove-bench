@@ -311,7 +311,7 @@
       </p>
     {:else if whenKind === 'githubLabel'}
       <p class="text-caption text-muted-foreground">
-        Grove checks GitHub every 5 minutes, with your gh sign-in. Each open issue given this label from now on, by someone who can triage the repository, becomes a follow-up and starts one thread as room allows: this limit, and Automatic work in Settings › Limits. Issues labelled before are left alone, and so is one that changed after it got the label. Its threads never start in Auto mode: they start in Ask instead.
+        Grove checks GitHub every 5 minutes, with your gh sign-in. Each open issue given this label from now on, by someone who can triage the repository, becomes a follow-up and starts one thread as room allows: this limit, and Automatic work in Settings › Limits. Issues labelled before are left alone, and so is one that changed after it got the label. Its threads never start in Auto mode, or in an agent mode Grove knows skips asking (such as YOLO). Other agent modes are used as you set them, so pick one that asks.
       </p>
     {/if}
   </div>

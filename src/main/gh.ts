@@ -991,9 +991,7 @@ export interface LabelledIssue {
 }
 
 const ISSUE_PAGES = 5;
-/** The most issues labelledIssues gives: when it gives fewer, that's all
- *  of them. */
-export const LABELLED_ISSUES_MAX = ISSUE_PAGES * 100;
+
 const EVENT_PAGES = 10;
 
 /** owner/repo from an issue's github.com link, or null. */
@@ -1009,14 +1007,18 @@ export function repoOfIssueUrl(url: string): string | null {
  * out. Read a page at a time, as prFilePatches does, most recently updated
  * first, so a newly labelled issue is on the first page however many old
  * ones are still open; past ISSUE_PAGES pages the rest wait for the next
- * poll. Throws gh's error.
+ * poll, and `complete` is false. Throws gh's error.
  */
-export async function labelledIssues(repoPath: string, label: string, since: number): Promise<LabelledIssue[]> {
+export async function labelledIssues(repoPath: string, label: string, since: number): Promise<{ issues: LabelledIssue[]; complete: boolean }> {
   const issues: LabelledIssue[] = [];
+  let complete = false;
   const query = `labels=${encodeURIComponent(label)}&state=open&since=${new Date(since).toISOString()}&sort=updated&direction=desc&per_page=100`;
   for (let page = 1; page <= ISSUE_PAGES; page++) {
     const data = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/issues?${query}&page=${page}`], repoPath)) as unknown;
-    if (!Array.isArray(data)) break;
+    if (!Array.isArray(data)) {
+      complete = true;
+      break;
+    }
     for (const item of data as unknown[]) {
       if (!isRecord(item) || 'pull_request' in item) continue;
       const url = item.html_url;
@@ -1029,10 +1031,13 @@ export async function labelledIssues(repoPath: string, label: string, since: num
         updatedAt: typeof item.updated_at === 'string' ? item.updated_at : '',
       });
     }
-    if (data.length < 100) break;
+    if (data.length < 100) {
+      complete = true;
+      break;
+    }
   }
   // Read newest first; added oldest first, so they start in the order made.
-  return issues.sort((a, b) => a.number - b.number);
+  return { issues: issues.sort((a, b) => a.number - b.number), complete };
 }
 
 /** When an issue last got a label, who gave it, and when its title last
@@ -1095,11 +1100,20 @@ const TRIAGE_PERMISSIONS = new Set(['admin', 'write']);
 /** GitHub's answer for a name that isn't a person it has a role for. */
 const NOT_A_COLLABORATOR = /HTTP 4(04|22)/;
 
+/** GitHub won't show your sign-in who can triage in the repository (HTTP
+ *  403): asking again won't change that until the sign-in does. */
+export class TriageCheckRefused extends Error {
+  constructor() {
+    super("your GitHub sign-in can't see who can triage in this repository, so no label can be checked. Sign in with gh as someone with write access or more");
+    this.name = 'TriageCheckRefused';
+  }
+}
+
 /** Whether `login` can triage in the project's repository (and so add a
  *  label). False when GitHub says they aren't a collaborator, or aren't a
- *  person (a bot, say): a label from them isn't anyone's OK. Throws gh's
- *  error when GitHub gave no answer (down, or your sign-in may not ask), so
- *  that isn't taken for a no. */
+ *  person (a bot, say): a label from them isn't anyone's OK. Throws
+ *  TriageCheckRefused when your sign-in may not ask, and gh's error when
+ *  GitHub gave no answer, so neither is taken for a no. */
 export async function canTriage(repoPath: string, login: string): Promise<boolean> {
   try {
     const data = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/collaborators/${encodeURIComponent(login)}/permission`], repoPath)) as unknown;
@@ -1107,7 +1121,9 @@ export async function canTriage(repoPath: string, login: string): Promise<boolea
     const permission = at(data, 'permission');
     return (typeof role === 'string' && TRIAGE_ROLES.has(role)) || (typeof permission === 'string' && TRIAGE_PERMISSIONS.has(permission));
   } catch (e) {
-    if (NOT_A_COLLABORATOR.test(String((e as { stderr?: unknown } | null)?.stderr ?? ''))) return false;
+    const stderr = String((e as { stderr?: unknown } | null)?.stderr ?? '');
+    if (NOT_A_COLLABORATOR.test(stderr)) return false;
+    if (/HTTP 403/.test(stderr) && !isRateLimitError(e)) throw new TriageCheckRefused();
     throw e;
   }
 }

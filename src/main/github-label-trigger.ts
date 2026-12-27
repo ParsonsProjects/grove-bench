@@ -15,7 +15,7 @@
  */
 import { FOLLOW_UP_LIMITS, isFollowUpOpen } from '../shared/follow-ups.js';
 import { GITHUB_POLL_MS, scheduleTrigger, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
-import { canTriage, ghOffline, ghRateLimited, ghReason, issueLabelledEvent, issueText, LABELLED_ISSUES_MAX, labelledIssues } from './gh.js';
+import { canTriage, ghOffline, ghRateLimited, ghReason, issueLabelledEvent, issueText, labelledIssues, TriageCheckRefused, type LabelledIssue } from './gh.js';
 import { addFollowUp, closeFollowUp, listFollowUps } from './follow-ups.js';
 import { logger } from './logger.js';
 
@@ -89,7 +89,7 @@ function issueList(items: readonly string[]): string {
  *  label can't triage the repository. */
 async function readIssue(
   schedule: SkillSchedule,
-  issue: Awaited<ReturnType<typeof labelledIssues>>[number],
+  issue: LabelledIssue,
   label: string,
   triagers: Map<string, boolean>,
 ): Promise<{ event: null } | { event: NonNullable<Awaited<ReturnType<typeof issueLabelledEvent>>>; text: Awaited<ReturnType<typeof issueText>> | null }> {
@@ -115,12 +115,14 @@ function hostOf(url: string): string | undefined {
 
 /** Close this automation's follow-ups that no thread has started yet whose
  *  issue is no longer open with the label (`issues`, all of them): taking
- *  the label off, or closing the issue, takes back the OK. One a thread
+ *  the label off, or closing the issue, takes back the OK. Only those added
+ *  since the trigger was set: ones brought in under an earlier label still
+ *  start (followUpsToStart), and aren't in this label's list. One a thread
  *  started stays, as you're working on it. */
 function closeWithdrawn(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }, issues: readonly { repo: string; number: number }[]): void {
   const still = new Set(issues.map((i) => `${i.repo}#${i.number}`));
   const waiting = (listFollowUps() ?? []).filter((f) => f.source?.automationId === schedule.id
-    && isFollowUpOpen(f) && !f.startedSessionIds?.length && !still.has(f.source.key));
+    && f.createdAt >= schedule.scheduledFrom && isFollowUpOpen(f) && !f.startedSessionIds?.length && !still.has(f.source.key));
   for (const f of waiting) {
     try {
       closeFollowUp(f.id, { reason: `Issue #${f.source!.number} lost the label "${schedule.trigger.label}" or was closed on GitHub, so no thread starts it.` });
@@ -142,8 +144,8 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
   const changed: string[] = [];
   const unread: string[] = [];
   try {
-    const issues = await labelledIssues(schedule.repoPath, label, schedule.scheduledFrom);
-    if (issues.length < LABELLED_ISSUES_MAX && isCurrent(schedule)) closeWithdrawn(schedule, issues);
+    const { issues, complete } = await labelledIssues(schedule.repoPath, label, schedule.scheduledFrom);
+    if (complete && isCurrent(schedule)) closeWithdrawn(schedule, issues);
     for (const issue of issues) {
       const key = `${issue.repo}#${issue.number}`;
       const seen = `${schedule.id}|${key}`;
@@ -151,7 +153,8 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
       // One issue GitHub won't give: noted, and asked again next poll, while
       // the others go on. Offline or rate limited, the whole poll stops.
       const found = await readIssue(schedule, issue, label, triagers).catch((e: unknown) => {
-        if (ghOffline() || ghRateLimited()) throw e;
+        // Offline, rate limited or not allowed to check: the same for all.
+        if (ghOffline() || ghRateLimited() || e instanceof TriageCheckRefused) throw e;
         logger.warn(`[schedules] ${schedule.id} couldn't read issue #${issue.number}: ${ghReason(e)}`);
         unread.push(`#${issue.number} (${ghReason(e)})`);
         return null;
@@ -200,7 +203,7 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
       logger.info(`[schedules] ${schedule.id} added ${key} as a follow-up`);
     }
   } catch (e) {
-    const reason = ghReason(e);
+    const reason = e instanceof TriageCheckRefused ? e.message : ghReason(e);
     logger.warn(`[schedules] ${schedule.id} couldn't read issues labelled "${label}": ${reason}`);
     const error = `${GITHUB_READ_ERROR}: ${reason}`;
     if (schedule.lastOutcome?.error !== error) update.outcome = { error };
