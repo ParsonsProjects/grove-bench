@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, type Mock } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, waitFor, screen, fireEvent } from '@testing-library/svelte';
 
@@ -9,7 +9,7 @@ import { agentsStore } from '../stores/agents.svelte.js';
 import type { GroveBenchAPI } from '../../shared/types.js';
 
 const SID = 'rewind-dialog-session';
-const groveBench = () => (window as any).groveBench as { getCheckpointDiff: Mock<GroveBenchAPI['getCheckpointDiff']>; rewindSession: ReturnType<typeof vi.fn> };
+const groveBench = () => (window as any).groveBench as { getCheckpointDiff: Mock<GroveBenchAPI['getCheckpointDiff']>; rewindSession: Mock<GroveBenchAPI['rewindSession']> };
 
 beforeEach(() => {
   messageStore.messagesBySession = {
@@ -118,6 +118,47 @@ describe('RewindDialog', () => {
     } finally {
       agentsStore.list = [];
     }
+  });
+});
+
+describe('RewindDialog with no preview', () => {
+  it("says so, and won't put files back until it can show the change", async () => {
+    groveBench().getCheckpointDiff.mockRejectedValueOnce(new Error("Error invoking remote method 'agent:checkpointDiff': Error: git timed out"));
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't show what this would change in your files: git timed out");
+    const rewind = screen.getByRole('button', { name: 'Rewind' });
+    expect(rewind).toBeDisabled();
+
+    // The thread alone can still go back.
+    await fireEvent.click(screen.getByLabelText('Thread only (keep file changes on disk)'));
+    expect(rewind).toBeEnabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await fireEvent.click(screen.getByLabelText('Thread only (keep file changes on disk)'));
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('diff --git a/x b/x')).toBeInTheDocument();
+    expect(rewind).toBeEnabled();
+  });
+});
+
+describe('RewindDialog while it rewinds', () => {
+  it('stays open until the rewind answers, so a failure is seen', async () => {
+    let fail!: (e: Error) => void;
+    groveBench().rewindSession.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Rewind' }));
+
+    expect(await screen.findByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(messageStore.rewindDialogOpen[SID]).toBe(true);
+
+    fail(new Error('The worktree is locked'));
+    expect(await screen.findByText('The worktree is locked')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(messageStore.rewindDialogOpen[SID]).toBeFalsy();
   });
 });
 

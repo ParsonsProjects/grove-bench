@@ -60,6 +60,7 @@ import {
   loadTodoSessionIds, saveTodoSessionIds,
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
+  loadProjectTrust, saveProjectTrust,
   loadBoardViews, saveBoardViews,
   loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds,
   appStateSaved, resetAppStateForTests,
@@ -309,6 +310,19 @@ describe('saving', () => {
     await appStateSaved();
     resetAppStateForTests(); // the next launch
     expect(loadTrayIntroduced()).toBe(true);
+  });
+
+  it("remembers the answers about each project's own settings, the last 500 for each", () => {
+    useDisk(undefined);
+    expect(loadProjectTrust('/a')).toEqual({});
+    saveProjectTrust('/a', Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`e${i}`, 'without' as const])));
+    saveProjectTrust('/a', { e0: 'use', e500: 'without' });
+    saveProjectTrust('/b', { e1: 'without' });
+    resetAppStateForTests(); // the next launch
+    expect(Object.keys(loadProjectTrust('/a'))).toHaveLength(500);
+    expect(loadProjectTrust('/a')).toMatchObject({ e0: 'use', e2: 'without', e500: 'without' });
+    expect(loadProjectTrust('/a')).not.toHaveProperty('e1');
+    expect(loadProjectTrust('/b')).toEqual({ e1: 'without' });
   });
 
   it('round-trips unread session ids', async () => {
@@ -966,6 +980,25 @@ describe('sidebar views', () => {
       useDisk({ schemaVersion: V, sidebarViews: { views: [{ ...needsMe, filters }], activeId: 'needs-me' } });
       expect(loadSidebarViews().views[0].filters).toEqual(filters);
     }
+  });
+
+  it('gives an untouched Open view its status headings once, when upgrading, and leaves one you changed', () => {
+    const [open, projects] = starterViews({ order: 'name', dir: 'asc' });
+    const flat = { ...open, groupBy: null };
+    const groupByAfter = (schemaVersion: number, view: unknown) => {
+      resetAppStateForTests();
+      useDisk({ schemaVersion, sidebarViews: { views: [view, projects], activeId: 'open' } });
+      return loadSidebarViews().views[0];
+    };
+    expect(groupByAfter(1, flat)).toEqual({ ...flat, groupBy: 'status' });
+    // Taken off again since: it stays off.
+    expect(groupByAfter(V, flat).groupBy).toBeNull();
+    for (const mineNow of [
+      { ...flat, name: 'Mine' }, { ...flat, filters: [] }, { ...flat, rows: { ...flat.rows, agent: true } }, { ...flat, id: 'copy' },
+    ]) {
+      expect(groupByAfter(1, mineNow)).toEqual(mineNow);
+    }
+    expect(upgradeAppState({ schemaVersion: 1, sidebarViews: 'junk' }).state.sidebarViews).toBeUndefined();
   });
 
   it('ignores junk from the renderer, and a list with no usable view, keeping the saved one', () => {

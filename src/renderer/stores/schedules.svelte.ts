@@ -105,7 +105,8 @@ class SchedulesStore {
   /**
    * What automations have waiting to start: each one's follow-ups (left in
    * Grove, or issues it found on GitHub) in the order it would start them,
-   * with why they wait. The status bar's Automatic work popover lists it.
+   * with why they wait. The Automatic work popover at the foot of the sidebar
+   * lists it (SidebarAutomations).
    * "starting soon" until the next check has looked at it.
    */
   get queue(): QueuedFollowUp[] {

@@ -17,8 +17,6 @@
    * - `pick`: conversations exist but none is open. Each agent in the
    *   sidebar's Conversations list sits on its bench showing its status;
    *   clicking one opens that conversation.
-   * - `draft`: a new conversation that hasn't started. The empty bench, with
-   *   the caller's text underneath.
    * - `agent`: one conversation's agent on the bench, looking as it does in
    *   the sidebar (same state, skin, hair and laptop logo), with the caller's
    *   text underneath.
@@ -28,7 +26,7 @@
    */
   import type { Snippet } from 'svelte';
   let { variant, agent = null, tab = null, children }: {
-    variant: 'empty' | 'pick' | 'draft' | 'agent';
+    variant: 'empty' | 'pick' | 'agent';
     agent?: { seed: string; state: AgentSpriteState; projectColor?: string | null } | null;
     tab?: GroveTab | null;
     children?: Snippet;
@@ -67,7 +65,7 @@
   }
 </script>
 
-{#if variant === 'empty' || variant === 'draft' || variant === 'agent'}
+{#if variant === 'empty' || variant === 'agent'}
   <div class="relative z-10 flex flex-col items-center text-center">
     <div class="relative">
     <!-- 56x30 art pixels at 4x: the logo tree, a bench and an unlit lamp
@@ -99,7 +97,7 @@
       </span>
     {/if}
     </div>
-    {#if variant === 'draft' || variant === 'agent'}
+    {#if variant === 'agent'}
       {@render children?.()}
     {:else}
       <div class="mt-5 flex flex-col items-center">

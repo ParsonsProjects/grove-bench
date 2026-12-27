@@ -1,0 +1,43 @@
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
+import DoneToast from './DoneToast.svelte';
+import { store } from '../stores/sessions.svelte.js';
+import { threadActionsStore } from '../stores/threadActions.svelte.js';
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  threadActionsStore.finished = null;
+  store.sessions = [];
+  store.activeSessionId = null;
+});
+
+describe('DoneToast', () => {
+  it('opens the thread again on Undo', async () => {
+    store.sessions = [{ id: 's1', branch: 'b', repoPath: '/repo', status: 'stopped' }] as never;
+    threadActionsStore.finished = { id: 's1', label: 'Fix the login' };
+    render(DoneToast);
+    expect(screen.getByText('Done with Fix the login')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(store.activeSessionId).toBe('s1');
+    expect(threadActionsStore.finished).toBeNull();
+  });
+
+  it('opens nothing when the thread was deleted meanwhile', async () => {
+    threadActionsStore.finished = { id: 's1', label: 'Fix the login' };
+    render(DoneToast);
+    await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(store.activeSessionId).toBeNull();
+  });
+
+  it('goes by itself', () => {
+    vi.useFakeTimers();
+    threadActionsStore.finished = { id: 's1', label: 'Fix the login' };
+    render(DoneToast);
+    vi.advanceTimersByTime(8000);
+    flushSync();
+    expect(threadActionsStore.finished).toBeNull();
+  });
+});

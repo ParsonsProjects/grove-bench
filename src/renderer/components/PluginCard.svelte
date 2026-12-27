@@ -1,19 +1,25 @@
 <script lang="ts">
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import type { PluginAction } from '../stores/plugins.svelte.js';
   import type { InstalledPlugin, AvailablePlugin } from '../../shared/types.js';
 
   interface Props {
     installed?: InstalledPlugin;
     available?: AvailablePlugin;
+    /** Any plugin action is running: one at a time. */
     busy: boolean;
+    /** The one running on this plugin. */
+    action?: PluginAction | null;
+    /** Why the last one on this plugin failed. */
+    error?: string | null;
     oninstall?: (pluginId: string) => void;
     onuninstall?: (pluginId: string) => void;
     onenable?: (pluginId: string) => void;
     ondisable?: (pluginId: string) => void;
   }
 
-  let { installed, available, busy, oninstall, onuninstall, onenable, ondisable }: Props = $props();
+  let { installed, available, busy, action = null, error = null, oninstall, onuninstall, onenable, ondisable }: Props = $props();
 
   const name = $derived(installed ? installed.id.split('@')[0] : available?.name ?? '');
   const description = $derived(available?.description ?? '');
@@ -79,29 +85,32 @@
             size="xs"
             disabled={busy}
             onclick={() => ondisable?.(installed.id)}
-          >Disable</Button>
+          >{action === 'disable' ? 'Disabling…' : 'Disable'}</Button>
         {:else}
           <Button
             variant="subtle-primary"
             size="xs"
             disabled={busy}
             onclick={() => onenable?.(installed.id)}
-          >Enable</Button>
+          >{action === 'enable' ? 'Enabling…' : 'Enable'}</Button>
         {/if}
         <Button
           variant="outline-destructive"
           size="xs"
           disabled={busy}
           onclick={() => (confirmingRemove = true)}
-        >Remove</Button>
+        >{action === 'uninstall' ? 'Removing…' : 'Remove'}</Button>
       {:else if available}
         <Button
           variant="subtle-primary"
           size="xs"
           disabled={busy}
           onclick={() => oninstall?.(available.pluginId)}
-        >Install</Button>
+        >{action === 'install' ? 'Installing…' : 'Install'}</Button>
       {/if}
     </div>
   </div>
+  {#if error}
+    <p class="text-xs text-destructive break-words" role="alert">{error}</p>
+  {/if}
 </div>

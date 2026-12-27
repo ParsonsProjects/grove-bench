@@ -1,8 +1,8 @@
-# Checkpoints Tab
+# Checkpoints (By Turn)
 
-The Checkpoints tab (`Alt+3`) lets you track how your files changed turn by turn and rewind to a previous point in the thread. A checkpoint is a snapshot of the worktree taken each time you send a message, before the agent acts on it. You can also start a rewind straight from a message in the Thread tab: hover it and click the rewind icon.
+**By turn** in the Changes tab (`Alt+3`) lets you track how your files changed turn by turn and rewind to a previous point in the thread. A checkpoint is a snapshot of the worktree taken each time you send a message, before the agent acts on it. You can also start a rewind straight from a message in the thread: hover it and click the rewind icon.
 
-Checkpoints are git commits kept out of your branches, so a thread that runs without git has none: the tab only says it needs git. Rewinding from a message in the Thread tab still rewinds the messages, but files stay as they are.
+Checkpoints are git commits kept out of your branches, so a thread that runs without git has none: the tab only says it needs git. Rewinding from a message in the thread still rewinds the messages, but files stay as they are.
 
 Checkpoints cover the thread's own project only. A thread that also works in other projects (**Also works in**) doesn't rewind their files: the rewind dialog says so.
 
@@ -25,7 +25,7 @@ When you select a checkpoint, the right panel shows a diff with two modes:
 
 When you're ready to rewind, you have two choices. Each asks first, says what it will discard, and switches the diff to **Since here** when files would change:
 
-- **Rewind all** — Restores both the files and the thread to the checkpoint state. Every change made since is replaced, your own edits included, and files created since are deleted; a copy of them is kept (see below). Ignored files are left alone.
+- **Rewind all** — Restores both the files and the thread to the checkpoint state. Every change made since is replaced, your own edits included, and files created since are deleted; a copy of them is kept (see below). Ignored files are left alone, except one that was not yet ignored at the checkpoint: it goes back to what it was, and the copy keeps the newer content.
 - **Thread only** — Resets only the thread to the checkpoint. Files on disk are left as-is.
 
 Either way, this turn and the ones after it leave the thread, and the checkpoints after this one are deleted. That part can't be undone.

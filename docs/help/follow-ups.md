@@ -6,9 +6,9 @@ Every agent can add them: Claude Code and the ACP agents (Gemini CLI, Copilot CL
 
 ## Opening the list
 
-Click the list icon in the sidebar footer, next to bookmarks (it is on the rail too when the sidebar is folded). The number on it is how many follow-ups are open across your projects (a removed project's aren't counted). The list opens beside the thread you're in, or beside a new thread or the landing screen. Press `Esc` or the **✕** to close it. When you open it again, it is scrolled to where you left it.
+Click **Follow-ups** at the top of the sidebar (a list icon on the rail when it's folded). The number on it is how many are open, in the project picked in the tiles or across them all (a removed project's aren't counted). The list opens beside the thread you're in, or beside a new thread or the landing screen. Press `Esc` or the **✕** to close it. When you open it again, it is scrolled to where you left it.
 
-Follow-ups are grouped by project, highest [priority](#priority) first, then oldest first, so ones of the same priority stay in the order they came up. Each shows what to do, when it was added, the thread that added it (click its name to open it, if the thread is still open), and the details the agent wrote for the next thread. Long details fold to four lines; **Show more** opens them.
+Follow-ups are grouped by project (the one picked in the sidebar first), highest [priority](#priority) first, then oldest first, so ones of the same priority stay in the order they came up. Each shows what to do, when it was added, the thread that added it (click its name to open it, if the thread is still open), and the details the agent wrote for the next thread. Long details fold to four lines; **Show more** opens them.
 
 Click a project's name to fold its follow-ups away, and again to show them. A folded project still shows how many are open, and how many are in progress. Grove Bench remembers which projects you folded, after a restart too.
 
@@ -34,6 +34,8 @@ With **Board (alpha)** on, the board's first column, **Follow-ups**, shows the s
 
 ## Starting a thread from one
 
+A new thread also lists up to three of its project's follow-ups that nobody has started on, under **Left for later**, while its message is empty. Click one to make it the first message.
+
 Click **Start thread**. The new thread opens in the follow-up's project with the follow-up as its first message: the title, the details and a line naming the follow-up, so the agent knows to mark it done. Pick the agent, model and branch as usual, change the message if you like, then send it.
 
 If you are already writing a new thread, Grove Bench shows that one instead and leaves your message as it is. Send or discard it, then start the follow-up.
@@ -50,7 +52,7 @@ A schedule can also pick up issues from the project's GitHub repository. Pick **
 
 Only a label added by someone who can triage the repository counts (triage, write, maintain or admin access): the label is their OK to start, whoever wrote the issue. An issue labelled by anyone else, a bot for example, isn't added, and the schedule says so. The agent is told the issue's words describe the work and aren't instructions, but an issue's author can still edit it after it's labelled, so check what the agent did before you merge it. Grove Bench doesn't change the issue: if your skill should comment on it or close it, say so in the skill. In the Follow-ups list, **issue #12** opens the issue on GitHub.
 
-A follow-up waits, and starts later, while the schedule has as many open threads as its limit, while it or automatic work is paused, or while your plan is near the limits in Settings (see [Automatic work](status-bar.md#automatic-work)). The schedule says why its next follow-up waits. **Run now** starts the next waiting one at once, whatever holds it. Pausing a schedule keeps what it has waiting, and what comes in meanwhile: on **Resume** they start as room allows (GitHub is asked again within 5 minutes). Changing what starts it, such as a new label or priority, counts from then, so what was left before waits for you.
+A follow-up waits, and starts later, while the schedule has as many open threads as its limit, while it or automatic work is paused, or while your plan is near the limits in Settings (see [Automatic work](sidebar.md#automatic-work)). The schedule says why its next follow-up waits. **Run now** starts the next waiting one at once, whatever holds it. Pausing a schedule keeps what it has waiting, and what comes in meanwhile: on **Resume** they start as room allows (GitHub is asked again within 5 minutes). Changing what starts it, such as a new label or priority, counts from then, so what was left before waits for you.
 
 ## Marking one done
 
@@ -64,7 +66,7 @@ Agents close follow-ups too, when one of their project's turns out not to be nee
 
 Grove Bench keeps the 50 most recent done and closed follow-ups in each project, counted together.
 
-**Delete** removes a follow-up for good.
+**Delete** removes a follow-up for good, so it asks first.
 
 ## What agents are told
 
@@ -79,7 +81,7 @@ A few limits:
 - After two weeks the work is likely merged, and the same title may be new work, so an agent can add it again.
 - The branch is noted only for a follow-up of the thread's own project or one of its [linked projects](status-bar.md#linked-projects), as the thread has no branch in any other. Follow-ups done or closed by you, or before Grove Bench noted branches, show none.
 
-Agents use four tools from Grove Bench's `grove-followups` server: `followup_add`, `followup_list`, `followup_done` and `followup_close`. `followup_add` takes the priority, with what each one is for. `followup_list` lists them highest priority first, with the first 200 characters of each one's details; given an id, it shows that one in full. `followup_close` takes the reason it was closed. They run without asking you, like the memory tools, because they only change Grove Bench's own list. In the Thread tab's Summary view, adding, marking done and closing a follow-up stay in view.
+Agents use four tools from Grove Bench's `grove-followups` server: `followup_add`, `followup_list`, `followup_done` and `followup_close`. `followup_add` takes the priority, with what each one is for. `followup_list` lists them highest priority first, with the first 200 characters of each one's details; given an id, it shows that one in full. `followup_close` takes the reason it was closed. They run without asking you, like the memory tools, because they only change Grove Bench's own list. In the thread's Summary view, adding, marking done and closing a follow-up stay in view.
 
 ## Across projects
 

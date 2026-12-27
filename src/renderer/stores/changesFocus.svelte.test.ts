@@ -16,7 +16,7 @@ describe('changesFocusStore', () => {
     changesFocusStore.open(SID, { path: 'src/app.ts' });
     expect(messageStore.getActiveTab(SID)).toBe('changes');
     expect(changesFocusStore.requested[SID]).toMatchObject({ repo: null, path: 'src/app.ts', triedBranch: false });
-    expect(changesFocusStore.fromThread[SID]).toBe(true);
+    expect(changesFocusStore.from[SID]).toBe('activity');
   });
 
   it('names the linked project a file is in', () => {
@@ -35,14 +35,14 @@ describe('changesFocusStore', () => {
     messageStore.setActiveTab(SID, 'changes');
     changesFocusStore.open(SID, { path: 'src/app.ts' });
     expect(changesFocusStore.requested[SID]).toBeDefined();
-    expect(SID in changesFocusStore.fromThread).toBe(false);
+    expect(SID in changesFocusStore.from).toBe(false);
   });
 
   it('drops the request once the file is shown, keeping the way back', () => {
     changesFocusStore.open(SID, { path: 'src/app.ts' });
     changesFocusStore.found(SID);
     expect(SID in changesFocusStore.requested).toBe(false);
-    expect(changesFocusStore.fromThread[SID]).toBe(true);
+    expect(changesFocusStore.from[SID]).toBe('activity');
   });
 
   it('notes trying Branch on the same request', () => {
@@ -67,8 +67,15 @@ describe('changesFocusStore', () => {
     changesFocusStore.back(SID);
     expect(messageStore.getActiveTab(SID)).toBe('activity');
     expect(SID in changesFocusStore.requested).toBe(false);
-    expect(SID in changesFocusStore.fromThread).toBe(false);
+    expect(SID in changesFocusStore.from).toBe(false);
     expect(SID in changesFocusStore.notFound).toBe(false);
+  });
+
+  it('goes back to the PR tab when a comment there opened it', () => {
+    messageStore.setActiveTab(SID, 'pr');
+    changesFocusStore.open(SID, { path: 'src/app.ts' });
+    changesFocusStore.back(SID);
+    expect(messageStore.getActiveTab(SID)).toBe('pr');
   });
 
   it('leaves other threads alone', () => {

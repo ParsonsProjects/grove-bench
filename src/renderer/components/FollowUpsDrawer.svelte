@@ -1,8 +1,7 @@
 <script module lang="ts">
-  /** The opening (dock.svelte: nextOpening) it last took the keyboard for:
-   *  mounting again for the same one (it moves to the thread you switch
-   *  to) leaves the keyboard where it is. */
-  let focusedOpening = 0;
+  import { DrawerFocus } from '../lib/return-focus.js';
+
+  const keyboard = new DrawerFocus();
 </script>
 
 <script lang="ts">
@@ -17,10 +16,12 @@
    * shrinks to two lines after the ones not started yet; clicking its title
    * shows the whole card.
    */
+  import { tick } from 'svelte';
   import { followUpsStore } from '../stores/followUps.svelte.js';
   import { draftStore } from '../stores/draft.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
+  import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { formatAge } from '../../shared/format-age.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
@@ -37,7 +38,9 @@
   import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
   import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
 
-  let projects = $derived(followUpsStore.byProject(store.repos));
+  /** The one picked in the sidebar's tiles comes first. */
+  let picked = $derived(pickedProjectStore.path);
+  let projects = $derived(followUpsStore.byProject(picked ? [picked, ...store.repos.filter((r) => r !== picked)] : store.repos));
   // The notice, which details, cards and done lists are open, the folded
   // projects and the scroll position live in the store: the drawer mounts
   // again each time it moves to another dock, and each time it opens.
@@ -78,6 +81,7 @@
 
   function jumpTo(sessionId: string) {
     store.activeSessionId = sessionId;
+    keyboard.goTo(sessionId);
     followUpsStore.toggleDrawer(false);
   }
 
@@ -91,6 +95,15 @@
       return;
     }
     followUpsStore.notice = null;
+  }
+
+  /** The follow-up Delete asks about, on its card: deleting is for good. */
+  let asking = $state<string | null>(null);
+
+  async function keepIt(f: FollowUp) {
+    asking = null;
+    await tick();
+    listEl?.querySelector<HTMLElement>(`[data-follow-up="${f.id}"] [data-delete]`)?.focus();
   }
 
   async function run(change: () => Promise<void>) {
@@ -124,11 +137,13 @@
 
   // Focused as it opens, so Esc and the arrow keys work on it.
   let listEl = $state<HTMLDivElement | null>(null);
+  $effect(() => { if (listEl) keyboard.take(listEl, followUpsStore.opening); });
+  $effect(() => { if (listEl) return () => void keyboard.giveBack(() => followUpsStore.drawerOpen); });
+  /** What last had the keyboard in here. */
+  let lastFocused: Element | null = null;
   $effect(() => {
-    const opening = followUpsStore.opening;
-    if (!listEl || opening === focusedOpening) return;
-    focusedOpening = opening;
-    listEl.focus({ preventScroll: true });
+    void [projects, followUpsStore.unfolded, asking]; // each can take a focused button away
+    void keyboard.keep(listEl, lastFocused);
   });
 
   // Esc closes it from inside only: in the message box beside it, Esc is
@@ -155,6 +170,19 @@
     {:else if f.fromRepoPath}
       · from project {store.repoDisplayName(f.fromRepoPath)}
     {/if}
+  </div>
+{/snippet}
+
+<!-- In place of a card's buttons once Delete is clicked. -->
+{#snippet deleteAsk(f: FollowUp)}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="mt-1.5 flex flex-wrap items-center gap-1 text-caption text-foreground"
+    onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); void keepIt(f); } }}
+  >
+    <span class="mr-auto">Delete it for good?</span>
+    <Button variant="outline-destructive" size="2xs" onclick={() => { asking = null; void run(() => followUpsStore.remove(f.id)); }} aria-label="Delete {f.title} for good">Delete</Button>
+    <Button variant="subtle" size="2xs" autofocus onclick={() => keepIt(f)}>Keep it</Button>
   </div>
 {/snippet}
 
@@ -201,6 +229,7 @@
       <div class="mt-1 text-caption text-muted-foreground">Started before: its thread was closed before the work was done</div>
     {/if}
 
+    {#if asking === f.id}{@render deleteAsk(f)}{:else}
     <!-- Wraps in a narrow drawer, so Delete goes under the rest rather
          than past the card's edge. -->
     <div class="mt-1.5 flex flex-wrap items-center gap-1">
@@ -235,11 +264,13 @@
         <Button
           variant="quiet-destructive"
           size="2xs"
-          onclick={() => run(() => followUpsStore.remove(f.id))}
+          onclick={() => (asking = f.id)}
           title="Delete this follow-up"
+          data-delete
         >Delete</Button>
       </span>
     </div>
+    {/if}
   </article>
 {/snippet}
 
@@ -317,6 +348,7 @@
     {#if note}
       <p class="mt-1 whitespace-pre-wrap break-words text-caption text-foreground/80">{note}</p>
     {/if}
+    {#if asking === f.id}{@render deleteAsk(f)}{:else}
     <div class="mt-1 flex items-center gap-1">
       <Button
         variant="subtle"
@@ -328,10 +360,12 @@
         variant="quiet-destructive"
         size="2xs"
         class="ml-auto"
-        onclick={() => run(() => followUpsStore.remove(f.id))}
+        onclick={() => (asking = f.id)}
         title="Delete this follow-up"
+        data-delete
       >Delete</Button>
     </div>
+    {/if}
   </article>
 {/snippet}
 
@@ -343,6 +377,7 @@
     aria-label="Follow-ups"
     tabindex="-1"
     onkeydown={handleKeydown}
+    onfocusin={(e) => { if (e.target instanceof Element) lastFocused = e.target; }}
   >
     <PanelHeader>
       <h2 class="flex items-center gap-2 font-medium text-foreground">
@@ -353,7 +388,7 @@
         <Button
           variant="quiet"
           size="icon-2xs"
-          onclick={() => { followUpsStore.notice = null; followUpsStore.openAdd(store.activeSession?.repoPath ?? draftStore.draft?.repoPath ?? ''); }}
+          onclick={() => { followUpsStore.notice = null; followUpsStore.openAdd(picked ?? store.activeSession?.repoPath ?? draftStore.draft?.repoPath ?? ''); }}
           title="New follow-up: work for a later thread"
           aria-label="New follow-up"
         ><PlusIcon /></Button>

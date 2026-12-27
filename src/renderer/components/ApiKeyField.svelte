@@ -5,6 +5,7 @@
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
+  import { errorMessage } from '../../shared/error-message.js';
 
   /** API key entry for one agent. Used by the New Conversation dialog and
    *  Settings > Agents. The saved key never comes back to the renderer; only
@@ -44,7 +45,7 @@
       await prerequisitesStore.saveApiKey(adapterId, value);
       value = '';
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
     } finally {
       busy = false;
       checking = false;
@@ -58,7 +59,7 @@
     try {
       await prerequisitesStore.clearApiKey(adapterId);
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
     } finally {
       busy = false;
     }

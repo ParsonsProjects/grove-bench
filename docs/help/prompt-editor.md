@@ -52,7 +52,7 @@ You don't have to type anything: attachments on their own, such as a pasted scre
 
 ## While the Agent is Working
 
-While the agent is processing, the prompt editor shows a stop button (the red square). Click it to interrupt the agent mid-response.
+While the agent is processing, the prompt editor shows a stop button (the red square). Click it to interrupt the agent mid-response. An agent run through ACP (Gemini CLI, Copilot CLI, OpenCode) that hasn't stopped after 10 seconds is ended, with anything it left running, and started again on the same thread.
 
 You can keep typing while it works. **Enter**, or the send button (a list with a plus while the agent works), adds your message to the queue, and it is sent once the agent is free.
 

@@ -119,6 +119,19 @@ export function turnStatus(turn: Turn, live: boolean): TurnStatus {
   return turn.msgs.some((m) => m.kind === 'error') ? 'error' : 'ended';
 }
 
+/** Whether the last turn went wrong, as turnStatus says once it isn't
+ *  running. Read back from the end, and only as far as that turn. */
+export function lastTurnFailed(msgs: readonly ChatMessage[]): boolean {
+  let error = false;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const msg = msgs[i];
+    if (msg.kind === 'result') return msg.isError;
+    if (isPrompt(msg)) return error;
+    if (msg.kind === 'error') error = true;
+  }
+  return false;
+}
+
 /**
  * Whether a message is part of a turn's work, which the turn folds behind
  * its summary line: tool calls, thinking, notes written while working

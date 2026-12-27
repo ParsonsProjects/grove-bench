@@ -2,8 +2,8 @@
   /**
    * Where a draft conversation will run: a new branch (optionally named, from
    * a base), an existing branch or open PR, or the project folder itself.
-   * Opened from the branch area of the draft's options. Choices apply as
-   * they're made; a click outside or Escape closes it (DraftOptions).
+   * The middle of the Where it runs popup (DraftWhere), which also says what
+   * the choice means. Choices apply as they're made.
    */
   import { onMount } from 'svelte';
   import { store } from '../stores/sessions.svelte.js';
@@ -159,7 +159,7 @@
   const isBranch = (name: string) => start?.kind === 'existing' && !start.pr && start.branch === name;
 </script>
 
-<div class={cn(menuPanel(), 'w-96 py-0')} role="dialog" aria-label="Where this thread runs">
+<div class="border-y border-border">
   <div class="flex border-b border-border" role="group" aria-label="Where it runs">
     {#each tabs as [value, label] (value)}
       <button
@@ -175,16 +175,13 @@
 
   <div class="p-3">
     {#if tab === 'new'}
-      <p class="text-muted-foreground mb-3">
-        A separate copy of the project on a new branch, so this thread's changes stay away from your other work.
-      </p>
       <label class="block mb-1 text-muted-foreground" for="draft-branch-name">Branch name</label>
       <input
         id="draft-branch-name"
         type="text"
         value={newStart?.branchName ?? ''}
         oninput={(e) => setNew({ branchName: e.currentTarget.value })}
-        placeholder="Leave empty to name it from your message"
+        placeholder="Named from your message, ticket ID included"
         class="w-full bg-background border border-input px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
       />
       <label class="block mt-3 mb-1 text-muted-foreground" for="draft-base">Base branch</label>
@@ -200,7 +197,7 @@
           class="w-full bg-background border border-input px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         />
         {#if baseListOpen && baseMatches.length > 0}
-          <div class="{menuPanel()} absolute z-10 top-full left-0 right-0 mt-1 max-h-40 overflow-y-auto">
+          <div class="{menuPanel()} absolute z-10 bottom-full left-0 right-0 mb-1 max-h-32 overflow-y-auto">
             {#each baseMatches as b (b)}
               <button
                 type="button"
@@ -281,14 +278,11 @@
       {/if}
     {:else if folderProject}
       <p class="text-muted-foreground">
-        This project is used without git, so threads run in the folder itself. The agent edits your files in place, and its edits can't be rewound.
-      </p>
-      <p class="text-muted-foreground mt-2">
         For a separate copy per thread and undo, run <code class="text-foreground">git init</code> in the folder, commit its files, then remove and add the project again.
       </p>
     {:else}
       <p class="text-muted-foreground">
-        Runs in the project folder itself, on whatever branch it has checked out. No separate copy is made, so the agent's changes land in your checkout and your editor sees them straight away.
+        No separate copy is made: the agent's changes land in your checkout, and your editor sees them straight away.
       </p>
     {/if}
   </div>

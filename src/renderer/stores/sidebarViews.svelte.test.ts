@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { starterViews } from '../../shared/sidebar-views.js';
 import { sidebarViewsStore as views, sessionSortFor, threadFacts, viewContext, viewStatus } from './sidebarViews.svelte.js';
+import { messageStore } from './messages.svelte.js';
 import { store } from './sessions.svelte.js';
 import { prStore } from './pr.svelte.js';
 import { todoStore } from './todo.svelte.js';
@@ -89,17 +90,17 @@ describe('loading', () => {
 
 describe('changes', () => {
   it('keeps a change as a draft until saved', () => {
-    views.edit((v) => { v.groupBy = 'status'; });
-    expect(views.active.groupBy).toBe('status');
+    views.edit((v) => { v.groupBy = 'agent'; });
+    expect(views.active.groupBy).toBe('agent');
     expect(views.isChanged('open')).toBe(true);
-    expect(views.views[0].groupBy).toBeNull();
+    expect(views.views[0].groupBy).toBe('status');
     expect(mockGroveBench.setSidebarViews).not.toHaveBeenCalled();
 
     views.save();
     expect(views.isChanged('open')).toBe(false);
-    expect(views.views[0].groupBy).toBe('status');
+    expect(views.views[0].groupBy).toBe('agent');
     expect(lastSaved()?.activeId).toBe('open');
-    expect(lastSaved()?.views[0]).toMatchObject({ id: 'open', groupBy: 'status' });
+    expect(lastSaved()?.views[0]).toMatchObject({ id: 'open', groupBy: 'agent' });
   });
 
   it('drops the draft when a change puts the view back as saved', () => {
@@ -136,7 +137,7 @@ describe('changes', () => {
     views.saveAsNew('By agent');
     expect(views.active).toMatchObject({ name: 'By agent', groupBy: 'agent' });
     expect(views.active.id).not.toBe('open');
-    expect(views.current('open')?.groupBy).toBeNull();
+    expect(views.current('open')?.groupBy).toBe('status');
     expect(views.isChanged('open')).toBe(false);
     expect(lastSaved()?.views).toHaveLength(6);
   });
@@ -197,6 +198,10 @@ describe('thread facts', () => {
   it('reads status as the chips do, plus Error and Closed', () => {
     expect(viewStatus({ id: 'x', status: 'error' })).toBe('error');
     expect(viewStatus({ id: 'x', status: 'stopped' })).toBe('closed');
+    // Its agent is up, but its last turn failed.
+    messageStore.messagesBySession = { x: [{ kind: 'result', id: 'r', subtype: 'error_during_execution', isError: true }] } as never;
+    expect(viewStatus({ id: 'x', status: 'running' })).toBe('error');
+    messageStore.messagesBySession = {};
     store.deferredResume = { x: true };
     expect(viewStatus({ id: 'x', status: 'stopped' })).not.toBe('closed');
   });

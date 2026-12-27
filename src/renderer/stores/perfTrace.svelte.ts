@@ -1,4 +1,5 @@
 import type { TraceResult } from '../../shared/types.js';
+import { errorMessage } from '../../shared/error-message.js';
 
 /**
  * The performance trace Settings → Diagnostics records (main/perf-trace.ts).
@@ -21,7 +22,7 @@ class PerfTraceStore {
       this.result = await window.groveBench.recordPerformanceTrace();
       this.state = 'saved';
     } catch (e) {
-      this.error = e instanceof Error ? e.message : String(e);
+      this.error = errorMessage(e);
       this.state = 'error';
     }
   }

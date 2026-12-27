@@ -10,7 +10,7 @@ import { logger } from './logger.js';
 import { skillSchedulesSchema } from './skill-schedule-schema.js';
 import { boardViewsStateSchema, sidebarViewFoldsSchema, sidebarViewsStateSchema } from './sidebar-views-schema.js';
 import { starterBoardViewId, starterBoardViews, type BoardViewsState } from '../shared/board-views.js';
-import { DEFAULT_VIEW_ID, starterViews, upgradeStarterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
+import { DEFAULT_VIEW_ID, groupOpenView, starterViews, upgradeStarterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
 import type { SkillSchedule } from '../shared/skill-schedules.js';
 
 export interface PrerequisiteCache {
@@ -103,7 +103,12 @@ export interface AppState {
    *  closing with threads working, or shown the notice the first time the
    *  window went to the tray (close-to-tray.ts). Absent until then. */
   trayIntroduced?: boolean;
+  /** What the user said about a project's own agent settings, by repository
+   *  and then by the id of each thing they run (project-trust.ts). */
+  projectTrust?: Record<string, Record<string, ProjectTrustAnswer>>;
 }
+
+export type ProjectTrustAnswer = 'use' | 'without';
 
 export interface DailySpend {
   day: string;
@@ -122,7 +127,7 @@ const DEFAULT_STATE: AppState = {
 
 /** Bump when a persisted field changes meaning or shape, and add a migration
  *  below. New optional fields need no bump. */
-export const APP_STATE_SCHEMA_VERSION = 1;
+export const APP_STATE_SCHEMA_VERSION = 2;
 
 /** `APP_STATE_MIGRATIONS[n]` upgrades a version-n state object to n+1. */
 export const APP_STATE_MIGRATIONS: readonly Migration[] = [
@@ -130,6 +135,11 @@ export const APP_STATE_MIGRATIONS: readonly Migration[] = [
   // exists so version-0 files get stamped and future migrations have a
   // well-defined starting point.
   (raw) => raw,
+  // 1 → 2: the sidebar's Open view gets its status headings.
+  (raw) => {
+    const saved = raw.sidebarViews as { views?: unknown } | null | undefined;
+    return saved && typeof saved === 'object' ? { ...raw, sidebarViews: { ...saved, views: groupOpenView(saved.views) } } : raw;
+  },
 ];
 
 // ─── Validation ───
@@ -228,6 +238,7 @@ const appStateSchema = z.object({
   }).optional().catch(undefined),
   skillSchedules: skillSchedulesSchema.optional().catch(undefined),
   trayIntroduced: z.boolean().optional().catch(undefined),
+  projectTrust: z.record(z.string(), z.record(z.string(), z.enum(['use', 'without'])).catch({})).optional().catch(undefined),
 }) satisfies z.ZodType<AppState, unknown>;
 
 /** Normalize a raw object into a valid AppState. Never throws. */
@@ -677,6 +688,23 @@ export function saveSkillSuggestionCache(repoPath: string, cache: SkillSuggestio
   change((state) => {
     state.skillSuggestions = { ...(state.skillSuggestions ?? {}), [repoPath]: cache };
   }, 0, `skillSuggestions:${repoPath}`);
+}
+
+/** The answers for one project's own agent settings, by fingerprint. None
+ *  while the file can't be read, so the user is asked. */
+export function loadProjectTrust(key: string): Record<string, ProjectTrustAnswer> {
+  return pick((state) => state.projectTrust?.[key] ?? {});
+}
+
+/** Branches can each run something else, so a project keeps this many. */
+const TRUST_ANSWERS_KEPT = 500;
+
+/** Add to a project's answers. Saved straight away: the user is asked once. */
+export function saveProjectTrust(key: string, answers: Record<string, ProjectTrustAnswer>): void {
+  change((state) => {
+    const kept = Object.entries(state.projectTrust?.[key] ?? {}).filter(([id]) => !(id in answers));
+    state.projectTrust = { ...(state.projectTrust ?? {}), [key]: Object.fromEntries([...kept, ...Object.entries(answers)].slice(-TRUST_ANSWERS_KEPT)) };
+  }, 0);
 }
 
 export function loadPrerequisiteCache(): PrerequisiteCache | null {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { sessionSubtitle, pendingPermissionTool, lastTextSnippet, firstPromptSnippet } from './session-subtitle.js';
+import { sessionSubtitle, pendingAsk, pendingPermissionTool, lastTextSnippet, firstPromptSnippet } from './session-subtitle.js';
 import type { ChatMessage } from '../stores/messages.svelte.js';
 
 const IDLE = { activity: 'idle' as const };
@@ -23,9 +23,28 @@ describe('sessionSubtitle', () => {
     expect(sessionSubtitle({ ...base, isRunning: false, pendingTool: 'question' })?.text).toBe('Waiting for your answer');
   });
 
+  it('says a turn failed, unless the thread is at work again', () => {
+    const base = { activity: IDLE, pendingTool: null, lastText: 'Running the suite.', firstPrompt: null, failed: true };
+    expect(sessionSubtitle({ ...base, isRunning: false })).toEqual({ text: 'Ended with an error', tone: 'failed' });
+    expect(sessionSubtitle({ ...base, isRunning: true })?.tone).toBe('working');
+    expect(sessionSubtitle({ ...base, isRunning: false, backgroundAgents: ['Review'] })?.tone).toBe('working');
+  });
+
   it('phrases a pending question as waiting for an answer', () => {
     const s = sessionSubtitle({ isRunning: true, activity: IDLE, pendingTool: 'question', lastText: null, firstPrompt: null });
     expect(s).toEqual({ text: 'Waiting for your answer', tone: 'waiting' });
+  });
+
+  it('says what it asks: the question, or what the tool would touch', () => {
+    const base = { isRunning: true, activity: IDLE, lastText: null, firstPrompt: null };
+    const text = (messages: unknown[], pendingTool: string) =>
+      sessionSubtitle({ ...base, pendingTool, pendingAsk: pendingAsk(messages as never) })?.text;
+    expect(text([{ kind: 'question', questions: [{ question: 'Keep the **old** route?' }], resolved: false }], 'question')).toBe('Keep the old route?');
+    expect(text([{ kind: 'elicitation', request: { message: 'Which account?' }, resolved: false }], 'question')).toBe('Which account?');
+    expect(text([{ kind: 'permission', toolName: 'Bash', toolInput: { command: 'npm test' }, resolved: false }], 'Bash')).toBe('Wants to run a command: npm test');
+    // Answered already: nothing to quote.
+    expect(text([{ kind: 'question', questions: [{ question: 'Old?' }], resolved: true }], 'question')).toBe('Waiting for your answer');
+    expect(text([{ kind: 'limit', resolved: false }], 'limit')).toBe('Paused at a limit');
   });
 
   it('shows the running tool with its summary while working', () => {

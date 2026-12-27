@@ -1,16 +1,24 @@
 import type { InstalledPlugin, AvailablePlugin } from '../../shared/types.js';
 import { errorMessage } from '../../shared/error-message.js';
 
+/** What a plugin's button is doing. */
+export type PluginAction = 'install' | 'uninstall' | 'enable' | 'disable';
+
 class PluginStore {
   installed = $state<InstalledPlugin[]>([]);
   available = $state<AvailablePlugin[]>([]);
   loading = $state(false);
+  /** Why the list couldn't be read. */
   error = $state<string | null>(null);
-  actionInProgress = $state<string | null>(null); // plugin id currently being acted on
+  /** The action running now: one at a time. */
+  running = $state<{ id: string; action: PluginAction } | null>(null);
+  /** The last action, when it failed. */
+  failed = $state<{ id: string; message: string } | null>(null);
 
   async refresh() {
     this.loading = true;
     this.error = null;
+    this.failed = null;
     try {
       const result = await window.groveBench.pluginList();
       this.installed = result.installed;
@@ -22,55 +30,32 @@ class PluginStore {
     }
   }
 
-  async install(pluginId: string, scope = 'user') {
-    this.actionInProgress = pluginId;
-    this.error = null;
-    try {
-      await window.groveBench.pluginInstall(pluginId, scope);
-      await this.refresh();
-    } catch (e) {
-      this.error = errorMessage(e);
-    } finally {
-      this.actionInProgress = null;
-    }
+  install(pluginId: string, scope = 'user') {
+    return this.run(pluginId, 'install', () => window.groveBench.pluginInstall(pluginId, scope));
   }
 
-  async uninstall(pluginId: string) {
-    this.actionInProgress = pluginId;
-    this.error = null;
-    try {
-      await window.groveBench.pluginUninstall(pluginId);
-      await this.refresh();
-    } catch (e) {
-      this.error = errorMessage(e);
-    } finally {
-      this.actionInProgress = null;
-    }
+  uninstall(pluginId: string) {
+    return this.run(pluginId, 'uninstall', () => window.groveBench.pluginUninstall(pluginId));
   }
 
-  async enable(pluginId: string) {
-    this.actionInProgress = pluginId;
-    this.error = null;
-    try {
-      await window.groveBench.pluginEnable(pluginId);
-      await this.refresh();
-    } catch (e) {
-      this.error = errorMessage(e);
-    } finally {
-      this.actionInProgress = null;
-    }
+  enable(pluginId: string) {
+    return this.run(pluginId, 'enable', () => window.groveBench.pluginEnable(pluginId));
   }
 
-  async disable(pluginId: string) {
-    this.actionInProgress = pluginId;
-    this.error = null;
+  disable(pluginId: string) {
+    return this.run(pluginId, 'disable', () => window.groveBench.pluginDisable(pluginId));
+  }
+
+  private async run(id: string, action: PluginAction, call: () => Promise<unknown>) {
+    this.running = { id, action };
+    this.failed = null;
     try {
-      await window.groveBench.pluginDisable(pluginId);
+      await call();
       await this.refresh();
     } catch (e) {
-      this.error = errorMessage(e);
+      this.failed = { id, message: errorMessage(e) };
     } finally {
-      this.actionInProgress = null;
+      this.running = null;
     }
   }
 

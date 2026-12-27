@@ -1,6 +1,6 @@
 # Project Memory
 
-Open the Memory panel from the brain icon in the sidebar bottom controls. Project memory stores persistent notes about your project that the agent can read and write across threads.
+Open the Memory panel from **Memory** in the sidebar (the brain icon when it's folded). Project memory stores persistent notes about your project that the agent can read and write across threads.
 
 ## How It Works
 
@@ -70,8 +70,8 @@ The Memory panel shows a budget meter (**Agent prompt budget**): how much of the
 ## Managing Memory
 
 - **Browse** — Select a project and click through folders and files to read their contents
-- **Edit** — Click the edit button to modify a memory file's content
-- **Create** — Use the + button to add a new memory file
+- **Edit** — Click the edit button to modify a memory file's content. Leaving with unsaved changes asks first, and if an agent or a compaction changed the file meanwhile, Save asks before writing over it
+- **Create** — Use the + button to add a new memory file. A name that's already taken is refused
 - **Delete** — Remove outdated or incorrect memory files
 
 ## Tips

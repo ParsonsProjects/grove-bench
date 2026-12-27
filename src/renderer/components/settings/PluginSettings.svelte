@@ -27,7 +27,21 @@
     return fuse.search(search).map((r) => r.item);
   });
 
-  const busy = $derived(pluginStore.actionInProgress !== null);
+  const busy = $derived(pluginStore.running !== null);
+
+  /** The list couldn't be read, so an empty one says nothing. */
+  const unknown = $derived(
+    pluginStore.error !== null && pluginStore.installed.length === 0 && pluginStore.available.length === 0,
+  );
+
+  /** What this plugin's card shows: the action running on it, or why the
+   *  last one failed. */
+  function cardState(id: string) {
+    return {
+      action: pluginStore.running?.id === id ? pluginStore.running.action : null,
+      error: pluginStore.failed?.id === id ? pluginStore.failed.message : null,
+    };
+  }
 
   function findAvailable(installedId: string) {
     return pluginStore.available.find((a) => a.pluginId === installedId);
@@ -46,13 +60,16 @@
     <p class="text-xs text-muted-foreground">{agentNote}</p>
   {/if}
   {#if pluginStore.error}
-    <Notice tone="danger"><p>{pluginStore.error}</p></Notice>
+    <Notice tone="danger">
+      <p>Couldn't load your plugins: {pluginStore.error}</p>
+      <p class="mt-1"><Button variant="link" size="inline" onclick={() => pluginStore.refresh()} disabled={pluginStore.loading}>Try again</Button></p>
+    </Notice>
   {/if}
 
   <Tabs.Root bind:value={view} class="flex flex-col gap-3">
     <div class="flex items-end gap-2 border-b border-border">
       <Tabs.List class="border-b-0" aria-label="Plugins">
-        <Tabs.Trigger value="installed">Installed ({pluginStore.installed.length})</Tabs.Trigger>
+        <Tabs.Trigger value="installed">Installed{unknown ? '' : ` (${pluginStore.installed.length})`}</Tabs.Trigger>
         <Tabs.Trigger value="discover">Discover</Tabs.Trigger>
       </Tabs.List>
       <div class="flex-1"></div>
@@ -68,7 +85,7 @@
         <Pulse class="mr-2" />
         <span class="text-sm">Loading plugins...</span>
       </div>
-    {:else}
+    {:else if !unknown}
       <Tabs.Content value="installed">
         {#if filteredInstalled.length === 0}
           <p class="text-sm text-muted-foreground text-center py-8">
@@ -86,6 +103,7 @@
                 installed={plugin}
                 available={findAvailable(plugin.id)}
                 {busy}
+                {...cardState(plugin.id)}
                 onuninstall={(id) => pluginStore.uninstall(id)}
                 onenable={(id) => pluginStore.enable(id)}
                 ondisable={(id) => pluginStore.disable(id)}
@@ -105,6 +123,7 @@
               <PluginCard
                 available={plugin}
                 {busy}
+                {...cardState(plugin.pluginId)}
                 oninstall={(id) => pluginStore.install(id)}
               />
             {/each}

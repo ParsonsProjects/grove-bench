@@ -195,6 +195,25 @@ describe('WorktreeManager.unlinkProject', () => {
     await expect(manager.unlinkProject(ID, repoB, false)).rejects.toThrow("doesn't work in b");
   });
 
+  it("keeps the project's other worktrees whose folders are away, as the sweep does", async () => {
+    const mine = path.join(tmp, 'usb', 'mine');
+    git(repoB, 'worktree', 'add', '-q', '-b', 'mine', mine);
+    fs.renameSync(path.join(tmp, 'usb'), path.join(tmp, 'unplugged'));
+    const manager = new WorktreeManager();
+    await linkedThread(manager);
+
+    await manager.unlinkProject(ID, repoB, true);
+    expect(worktreesOf(repoB)).not.toContain(ID);
+
+    const again = await manager.createLink(ID, { repoPath: repoB, branchName: 'feat' });
+    fs.rmSync(again.path, { recursive: true, force: true });
+    expect(await manager.cleanupOrphanLinks()).toBe(1);
+    expect(worktreesOf(repoB)).not.toContain(ID);
+
+    fs.renameSync(path.join(tmp, 'unplugged'), path.join(tmp, 'usb'));
+    expect(git(mine, 'symbolic-ref', '--short', 'HEAD')).toBe('mine');
+  });
+
   it('can link the same project again afterwards', async () => {
     const manager = new WorktreeManager();
     await linkedThread(manager);
@@ -250,6 +269,22 @@ describe('the sweep with linked projects', () => {
     await linkedThread(manager);
     expect(await manager.cleanupOrphanLinks()).toBe(0);
     expect(readManifest()[ID].linked).toHaveLength(1);
+  });
+
+  it('keeps a linked worktree when the data folder is reached through a junction', async () => {
+    const link = path.join(tmp, 'link');
+    fs.mkdirSync(path.join(tmp, 'userData'));
+    fs.symlinkSync(path.join(tmp, 'userData'), link, 'junction');
+    vi.mocked(app.getPath).mockImplementation((name: string) => (name === 'userData' ? link : path.join(tmp, name)));
+    const { linked } = await linkedThread(new WorktreeManager());
+    fs.writeFileSync(path.join(linked.path, 'work.txt'), 'uncommitted');
+
+    const restarted = new WorktreeManager();
+    expect(await restarted.cleanupOrphanLinks()).toBe(0);
+    expect(await restarted.sweepStaleWorktrees()).toBe(0);
+
+    expect(fs.existsSync(path.join(linked.path, 'work.txt'))).toBe(true);
+    expect((await restarted.list(repoA))[0].linked?.map((l) => l.path)).toEqual([linked.path]);
   });
 
   it("puts an orphaned thread's linked worktree in the trash with it", async () => {

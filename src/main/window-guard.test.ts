@@ -5,7 +5,9 @@ vi.mock('./logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { isSameDocument, lockToAppPage } from './window-guard.js';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isSameDocument, loadOnlyAppFiles, lockToAppPage } from './window-guard.js';
 
 const APP_URL = 'file:///C:/Program%20Files/Grove%20Bench/resources/app.asar/dist/renderer/index.html';
 
@@ -67,5 +69,29 @@ describe('lockToAppPage', () => {
     expect(wc.open('file:///C:/secret.txt')).toEqual({ action: 'deny' });
     expect(shell.openExternal).toHaveBeenCalledTimes(1);
     expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/a');
+  });
+});
+
+describe('loadOnlyAppFiles', () => {
+  const appDir = path.resolve('/app/dist/renderer');
+  const cancelled = (url: string) => {
+    let listener!: (details: { url: string }, callback: (r: { cancel: boolean }) => void) => void;
+    loadOnlyAppFiles({ webRequest: { onBeforeRequest: (fn: typeof listener) => { listener = fn; } } } as never, appDir);
+    const callback = vi.fn();
+    listener({ url }, callback);
+    return (callback.mock.calls[0][0] as { cancel: boolean }).cancel;
+  };
+
+  it("loads the app's own page and everything that isn't a file", () => {
+    for (const url of [
+      pathToFileURL(path.join(appDir, 'index.html')).href, pathToFileURL(path.join(appDir, 'assets', 'a b.js')).href,
+      'https://us.i.posthog.com/e', 'http://localhost:5173/', 'grove-attachment://worktree/s1/a.png', 'data:image/png;base64,AA', 'blob:file:///x',
+    ]) expect(cancelled(url), url).toBe(false);
+  });
+
+  it('blocks files on a network share, and local ones outside the app', () => {
+    for (const url of ['file://host/share/x.png', 'FILE://host/share/x.png', 'file:////host/share/x.png', pathToFileURL(path.resolve('/home/u/x.png')).href, pathToFileURL(path.join(appDir, '..', 'main', 'x.js')).href]) {
+      expect(cancelled(url), url).toBe(true);
+    }
   });
 });

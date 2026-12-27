@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
-import DraftOptions from './DraftOptions.svelte';
+import DraftWhere from './DraftWhere.svelte';
 import { draftStore } from '../stores/draft.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
@@ -25,7 +25,7 @@ function finishingAnimation(): Animation {
 beforeEach(async () => {
   vi.clearAllMocks();
   Element.prototype.animate = finishingAnimation;
-  store.repos = ['/repo/one'];
+  store.repos = ['/repo/one', '/repo/two'];
   store.sessions = [];
   store.activeSessionId = null;
   agentsStore.list = [{ id: 'claude-code', displayName: 'Claude Agent', capabilities: { permissionModes: true }, isDefault: true }];
@@ -47,9 +47,9 @@ afterEach(() => {
   agentsStore.loaded = false;
 });
 
-describe('DraftOptions', () => {
-  it('closes the start picker on a click outside or Escape, with no Done button', async () => {
-    render(DraftOptions);
+describe('DraftWhere', () => {
+  it('closes on a click outside or Escape, with no Done button', async () => {
+    render(DraftWhere);
     const where = screen.getByTitle(/Where this thread runs/);
     const picker = () => screen.queryByRole('dialog', { name: 'Where this thread runs' });
 
@@ -65,18 +65,34 @@ describe('DraftOptions', () => {
     await waitFor(() => expect(picker()).not.toBeInTheDocument());
   });
 
-  it('labels each option for the column, and gives names cut short in the row their tooltips', () => {
-    draftStore.open('/repo/one', { group: { newGroupName: 'Auth rework' } });
-    render(DraftOptions);
-    // One element either way: CSS shows the labels in the column only
-    // (draft-wide) and the group's inline label in the row only.
-    expect(screen.getAllByRole('group', { name: 'Thread options' })).toHaveLength(1);
-    for (const label of ['Agent', 'Runs in']) expect(screen.getByText(label)).toHaveClass('draft-narrow:hidden');
-    const [columnLabel, rowLabel] = screen.getAllByText('New group');
-    expect(columnLabel).toHaveClass('draft-narrow:hidden');
-    expect(rowLabel).toHaveClass('draft-wide:hidden');
-    expect(screen.getByText('from main · named from your message')).toHaveAttribute('title', 'from main · named from your message');
-    expect(screen.getByTitle(/^Where this thread runs: new branch\./)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: "Don't add to Auth rework" })).toBeInTheDocument();
+  it('says what sending will do, and lets the project and branch be changed', async () => {
+    render(DraftWhere);
+    await fireEvent.click(screen.getByRole('button', { name: 'Where this thread runs: one, new branch' }));
+    const popup = screen.getByRole('dialog', { name: 'Where this thread runs' });
+    expect(popup).toHaveTextContent('Works on a new branch from main, in a separate copy. It is named from your message. Nothing is created until you send.');
+
+    await fireEvent.click(within(popup).getByRole('button', { name: /^Project one/ }));
+    await fireEvent.click(within(popup).getByRole('button', { name: 'two' }));
+    expect(draftStore.draft?.repoPath).toBe('/repo/two');
+    expect(popup).toBeInTheDocument();
+
+    await fireEvent.click(within(popup).getByRole('button', { name: 'Project folder' }));
+    expect(popup).toHaveTextContent('Works in the project folder itself, on the branch it has checked out.');
+    expect(screen.getByRole('button', { name: 'Where this thread runs: two, project folder' })).toBeInTheDocument();
+  });
+
+  it('ticks the other projects it works in, which need a branch of its own', async () => {
+    render(DraftWhere);
+    await fireEvent.click(screen.getByTitle(/Where this thread runs/));
+    const line = screen.getByTestId('draft-linked');
+    await fireEvent.click(within(line).getByRole('button', { name: /^Also works in none/ }));
+    await fireEvent.click(within(line).getByRole('checkbox', { name: 'two' }));
+    expect(draftStore.draft?.linkedRepos).toEqual(['/repo/two']);
+    expect(within(line).getByRole('checkbox', { name: 'two' })).toBeChecked();
+    expect(screen.getByTitle(/also in two/)).toHaveTextContent('+1');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Project folder' }));
+    expect(within(line).queryByRole('button', { name: /^Also works in/ })).toBeNull();
+    expect(line).toHaveTextContent('Also works in none');
   });
 });

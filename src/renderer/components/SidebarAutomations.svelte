@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * The automation gate in the status bar (docs/inbox-plan.md): whether
+   * The automation gate at the foot of the sidebar (docs/inbox-plan.md),
+   * as it is about the whole app, not one thread: whether
    * automatic work runs or is paused, how many threads automations run
    * against the cap, and each plan account's usage against the limits set
    * in Settings, and what automations have waiting to start, with why.
@@ -9,8 +10,8 @@
    */
   import StatusBarPopover from './StatusBarPopover.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Badge } from '$lib/components/ui/badge/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
-  import { lozenge } from '../lib/lozenge.js';
   import { formatResetTime } from '../lib/reset-time.js';
   import { threadLabel } from '../lib/thread-label.js';
   import { automationGate } from '../stores/automationGate.svelte.js';
@@ -106,22 +107,25 @@
 </script>
 
 {#if shown}
-  <StatusBarPopover bind:open panelClass="w-72" label="Automatic work">
+  <StatusBarPopover bind:open panelClass="w-72" class="min-w-0" label="Automatic work">
     {#snippet trigger()}
-      <button
+      <Button
+        variant="quiet"
+        size="xs"
+        class="max-w-full min-w-0 gap-1.5 {open ? 'bg-sidebar-accent text-foreground' : ''}"
         onclick={toggleOpen}
-        class={lozenge({ open })}
         title="{label}. Click for the limits and Pause"
         aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={open}
+        data-popover-trigger
         data-testid="automations"
       >
-        <span class="size-1.5 shrink-0 {gate.paused ? 'bg-muted-foreground/40' : running.length > 0 ? 'bg-status-working' : 'bg-green-500'}"></span>
-        <span class="hidden @2xl:inline">{gate.paused ? 'Paused' : 'Auto'}</span>
-        {#if !gate.paused}<span>{running.length}{#if gate.maxThreads > 0}/{gate.maxThreads}{/if}</span>{/if}
-        {#if queue.length > 0}<span class="hidden @3xl:inline">· {queue.length} waiting</span>{/if}
-      </button>
+        <span class="size-1.5 shrink-0 {gate.paused ? 'bg-muted-foreground/40' : running.length > 0 ? 'bg-status-working' : 'bg-green-500'}" aria-hidden="true"></span>
+        <span class="truncate min-w-0">{gate.paused ? 'Paused' : `Auto ${running.length}${gate.maxThreads > 0 ? `/${gate.maxThreads}` : ''}`}</span>
+        <!-- How many wait to start: the label says it in words. -->
+        {#if queue.length > 0}<Badge tone="muted" count aria-hidden="true">{queue.length > 99 ? '99+' : queue.length}</Badge>{/if}
+      </Button>
     {/snippet}
 
     <div class="flex flex-col gap-3 text-xs">

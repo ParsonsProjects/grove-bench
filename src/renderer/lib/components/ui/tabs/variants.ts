@@ -2,7 +2,7 @@ import { tv } from "$lib/utils.js";
 
 /** Shared by Tabs.Trigger (active from bits-ui's data-state) and tabTrigger(). */
 export const TAB_TRIGGER_BASE =
-	"-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:bg-accent/50 disabled:opacity-50 [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3";
+	"-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:bg-accent/50 focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50 [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3";
 
 /**
  * The tab look for a strip built by hand, where Tabs can't be used (the

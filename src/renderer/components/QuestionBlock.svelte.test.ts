@@ -3,8 +3,8 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 
 import QuestionBlock from './QuestionBlock.svelte';
-import { settingsStore } from '../stores/settings.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import { settingsStore } from '../stores/settings.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 
 const questions = [
@@ -87,5 +87,19 @@ describe('QuestionBlock number keys', () => {
     await fireEvent.keyDown(window, { key: '1' });
     expect(answer).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /SQLite/ })).not.toHaveAttribute('aria-keyshortcuts');
+  });
+});
+
+describe('QuestionBlock with only its own answers', () => {
+  it('takes no typed answer, and sends the one picked', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolveQuestion').mockResolvedValue(undefined);
+    render(QuestionBlock, { ...props, questions: [questions[0]], choicesOnly: true, resolved: false });
+    expect(screen.queryByRole('textbox')).toBeNull();
+    const answer = screen.getByRole('button', { name: 'Answer' });
+    expect(answer).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
+    await fireEvent.click(answer);
+    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'Postgres', ['Postgres']);
+    resolve.mockRestore();
   });
 });

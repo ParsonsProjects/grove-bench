@@ -39,7 +39,7 @@
     setting="automations-paused"
     label="Pause automatic work"
     bind:checked={settingsStore.draft.automationsPaused}
-    description="Also in the status bar. Stays paused after a restart."
+    description="Also at the foot of the sidebar. Stays paused after a restart."
   />
   <NumberSetting
     setting="automation-five-hour"

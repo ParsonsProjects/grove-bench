@@ -1,16 +1,15 @@
 <script lang="ts">
   /**
-   * The automation that started this thread, in the status bar
-   * (docs/inbox-plan.md): its skill and what starts it, the issue or
-   * follow-up the thread is for, and Pause, which stops new threads from it
-   * and leaves this one running. Shown only on a thread an automation (a
+   * The automation that started this thread, in its header after the
+   * project (docs/inbox-plan.md): its skill and what starts it, the issue
+   * or follow-up the thread is for, and Pause, which stops new threads from
+   * it and leaves this one running. Shown only on a thread an automation (a
    * skill schedule) started.
    */
   import ZapIcon from '@lucide/svelte/icons/zap';
   import StatusBarPopover from './StatusBarPopover.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
-  import { lozenge } from '../lib/lozenge.js';
   import { schedulesStore } from '../stores/schedules.svelte.js';
   import { followUpsStore } from '../stores/followUps.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
@@ -46,20 +45,23 @@
 </script>
 
 {#if schedule}
-  <StatusBarPopover bind:open panelClass="w-72" label="Started by an automation">
+  <StatusBarPopover bind:open side="below" align="left" panelClass="w-72" class="min-w-0 shrink-[3]" label="Started by an automation">
     {#snippet trigger()}
-      <button
+      <Button
+        variant="quiet"
+        size="xs"
+        class="max-w-full min-w-0 px-1.5 gap-1 {open ? 'bg-accent text-foreground' : ''}"
         onclick={() => (open = !open)}
-        class={lozenge({ open })}
         title="{label}. Click to see it, or pause it"
         aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={open}
+        data-popover-trigger
         data-testid="started-by"
       >
-        <ZapIcon class="size-3 {schedule.paused ? 'opacity-50' : ''}" />
-        <span class="hidden @3xl:inline max-w-32 truncate font-mono">{schedule.skill}</span>
-      </button>
+        <ZapIcon class="shrink-0 {schedule.paused ? 'opacity-50' : ''}" />
+        <span class="truncate min-w-0 font-mono">{schedule.skill}</span>
+      </Button>
     {/snippet}
 
     <div class="flex flex-col gap-3 text-xs">

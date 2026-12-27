@@ -266,6 +266,20 @@ export function writeMemoryFile(repoPath: string, relativePath: string, content:
   fs.writeFileSync(filePath, content);
 }
 
+/** Write a file from the Memory panel, unless it isn't as the panel last saw
+ *  it: `before` is the content it read, or null for a file that must be new.
+ *  False, with nothing written, when it changed, was removed or is already
+ *  there. */
+export function writeMemoryFileIfUnchanged(repoPath: string, relativePath: string, content: string, before: string | null): boolean {
+  if (before !== null) {
+    if (readMemoryFile(repoPath, relativePath) !== before) return false;
+  } else if (fs.existsSync(validateAndResolvePath(repoPath, relativePath, 'change'))) {
+    return false;
+  }
+  writeMemoryFile(repoPath, relativePath, content);
+  return true;
+}
+
 export function deleteMemoryFile(repoPath: string, relativePath: string): boolean {
   const filePath = validateAndResolvePath(repoPath, relativePath, 'change');
   try {

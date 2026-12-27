@@ -45,6 +45,16 @@
     },
   };
 
+  /** List renderer: marks a list whose numbers reach three digits, which need
+   *  more room (see the `ol` styles). */
+  const listRenderer = {
+    list(this: Renderer, token: Tokens.List) {
+      const html = Renderer.prototype.list.call(this, token) as string;
+      const last = token.ordered ? Number(token.start || 1) + token.items.length - 1 : 0;
+      return last >= 100 ? html.replace(/^<ol/, '<ol data-long') : html;
+    },
+  };
+
   function escapeAttr(text: string): string {
     return escapeHtml(text).replace(/"/g, '&quot;');
   }
@@ -75,21 +85,35 @@
     },
   };
 
-  // One-time setup: configured marked instances with custom code, table, image and link renderers
+  // One-time setup: configured marked instances with custom code, table, list, image and link renderers
   const markedInstance = new Marked({ gfm: true, breaks: true });
-  markedInstance.use({ renderer: { ...codeRenderer(true), ...tableRenderer, ...imageRenderer, ...linkRenderer } });
+  markedInstance.use({ renderer: { ...codeRenderer(true), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
 
   const markedStreaming = new Marked({ gfm: true, breaks: true });
-  markedStreaming.use({ renderer: { ...codeRenderer(false), ...tableRenderer, ...imageRenderer, ...linkRenderer } });
+  markedStreaming.use({ renderer: { ...codeRenderer(false), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
 
-  export function renderMarkdown(content: string, opts: { highlight?: boolean } = {}): string {
+  /** Raw HTML a reply can't use: a form would navigate the app window, and
+   *  the rest would let it draw outside its own message, over a permission
+   *  prompt or in place of its command. */
+  const SANITIZE = {
+    FORBID_TAGS: ['form', 'style', 'dialog'],
+    FORBID_ATTR: ['style', 'popover', 'popovertarget', 'popovertargetaction'],
+  };
+  /** For text a stranger may have written: nothing in it loads by itself. */
+  const SANITIZE_NO_MEDIA = {
+    ...SANITIZE,
+    FORBID_TAGS: [...SANITIZE.FORBID_TAGS, 'img', 'image', 'picture', 'source', 'video', 'audio', 'track', 'svg', 'math', 'input'],
+    FORBID_ATTR: [...SANITIZE.FORBID_ATTR, 'src', 'srcset', 'poster', 'background'],
+  };
+
+  export function renderMarkdown(content: string, opts: { highlight?: boolean; media?: boolean } = {}): string {
+    const sanitize = opts.media === false ? SANITIZE_NO_MEDIA : SANITIZE;
     const instance = opts.highlight === false ? markedStreaming : markedInstance;
     try {
       const raw = instance.parse(content) as string;
-      // No forms: submitting one would navigate the app window.
-      return DOMPurify.sanitize(raw, { FORBID_TAGS: ['form'] });
+      return DOMPurify.sanitize(raw, sanitize);
     } catch {
-      return DOMPurify.sanitize(content);
+      return DOMPurify.sanitize(content, sanitize);
     }
   }
 </script>
@@ -102,10 +126,12 @@
    *  `sessionId`: the thread the text is in. Images and links that name a
    *  file in its worktree show and open it; without one they do nothing.
    *  `baseDir`: the folder relative ones are read from, for a Markdown file
-   *  from the worktree (its own folder); the worktree's when empty. */
-  let { content, streaming = false, sessionId, baseDir = '' }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string } = $props();
+   *  from the worktree (its own folder); the worktree's when empty.
+   *  `media` off: pictures, video and sound are left out, so showing it
+   *  loads nothing (a PR comment, which anyone may write). */
+  let { content, streaming = false, sessionId, baseDir = '', media = true }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean } = $props();
 
-  let html = $derived(streaming ? '' : renderMarkdown(content));
+  let html = $derived(streaming ? '' : renderMarkdown(content, { media }));
   let streamParts = $derived(streaming ? splitStreamingMarkdown(content) : null);
   let container: HTMLDivElement;
 
@@ -236,6 +262,9 @@
   .markdown-content {
     line-height: 1.6;
     word-wrap: break-word;
+    /* Nothing in a reply shows outside its own box, whatever classes (the
+       app's `fixed`) or SVG its HTML uses. */
+    contain: paint;
   }
   .markdown-content :global(p) {
     margin: 0.4em 0;
@@ -254,6 +283,10 @@
     margin: 0.4em 0;
     padding-left: 1.5em;
   }
+  /* A list's numbers are drawn in its padding, and "contain" above cuts off
+     what doesn't fit there. */
+  .markdown-content :global(ol) { padding-left: 2.5em; }
+  .markdown-content :global(ol[data-long]) { padding-left: 4em; }
   /* Tailwind's base styles turn list markers off; lists here need them. */
   .markdown-content :global(ul) { list-style: disc; }
   .markdown-content :global(ul ul) { list-style: circle; }

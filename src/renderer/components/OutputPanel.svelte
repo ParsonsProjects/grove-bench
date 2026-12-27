@@ -52,7 +52,7 @@
   let streamingText = $derived(messageStore.getStreamingText(sessionId));
   // Nor does a hidden pane draw its live reply (re-parsed on every flush);
   // shown again, it draws what has arrived so far.
-  let paneShown = $derived(threadOpen && messageStore.getActiveTab(sessionId) === 'activity');
+  let paneShown = $derived(threadOpen && messageStore.isThreadShown(sessionId));
   let streamingThinking = $derived(messageStore.getStreamingThinking(sessionId));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let activity = $derived(messageStore.getActivity(sessionId));
@@ -60,7 +60,7 @@
   // View mode — Detailed shows everything; Summary draws each turn with its
   // steps folded behind a summary line; Focus shows only assistant text,
   // questions (with answers) and unanswered permissions.
-  // The toggle lives in the status bar; the default comes from settings.
+  // The picker is in the thread's ⋯ menu; the default comes from settings.
   let viewMode = $derived(messageStore.getViewMode(sessionId));
   // Summary draws each turn as its prompt, a summary line and its answer
   // (ThreadTurn), its steps folded behind the line rather than left out.
@@ -909,9 +909,9 @@
   function handleSearchKeydown(e: KeyboardEvent) {
     // Inactive session panes stay mounted (hidden via CSS); only the active
     // session should toggle its search bar on Ctrl/Cmd+F, and only while its
-    // Activity tab is showing (other tabs hide this pane the same way).
+    // chat is in view (a tab with no room beside it hides this pane the same way).
     if (!threadOpen) return;
-    if (messageStore.getActiveTab(sessionId) !== 'activity') return;
+    if (!messageStore.isThreadShown(sessionId)) return;
     if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
       e.preventDefault();
       searchOpen = !searchOpen;
@@ -1209,16 +1209,18 @@
         {#if at}
           <div data-turn-row use:watchRow>
             {#if day}{@render dayDivider(day)}{/if}
+            <!-- `at?.`: Svelte (5.58 on) can read these once more after the
+                 turn has left the list, when `at` is undefined. -->
             <ThreadTurn
               {sessionId}
               {turn}
-              status={at.status}
+              status={at?.status ?? 'done'}
               {notes}
-              folded={at.folded}
+              folded={at?.folded ?? false}
               onfold={(folded: boolean) => { foldedByReader[at.key] = folded; }}
-              workOpen={at.workOpen}
+              workOpen={at?.workOpen ?? false}
               onwork={(open: boolean) => { stepsByReader[at.key] = open; }}
-              allSteps={at.allSteps}
+              allSteps={at?.allSteps ?? false}
               onallsteps={() => { allStepsByReader[at.key] = true; }}
               {showCost}
               visible={paneShown}
@@ -1250,7 +1252,8 @@
       </div>
     {/if}
 
-    {#if !streamingText && arrival === null && isRunning && (!streamingThinking || viewMode === 'focus')}
+    <!-- Not while a prompt waits for the user: the agent isn't working then. -->
+    {#if !streamingText && arrival === null && isRunning && !messageStore.needsInput(sessionId) && (!streamingThinking || viewMode === 'focus')}
       <div class="py-2 flex items-center gap-2 text-xs text-muted-foreground">
         <Pulse motion="spin" />
         {@render activityLabel()}

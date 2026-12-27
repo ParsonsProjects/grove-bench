@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { shell } from 'electron';
-import { locateChangedFile, normalizeAgentPath, openWorktreeFile, resolveWorktreeFile, worktreeImageResponse } from './worktree-files.js';
+import { locateChangedFile, normalizeAgentPath, openWorktreeFile, showWorktreeFileInFolder, resolveWorktreeFile, worktreeImageResponse } from './worktree-files.js';
 
 // A 1×1 transparent PNG.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
@@ -257,6 +257,25 @@ describe('openWorktreeFile', () => {
     expect(await openWorktreeFile(worktree, 'gone.pdf')).toEqual({ kind: 'missing' });
     expect(await openWorktreeFile(worktree, '../elsewhere/r.pdf')).toEqual({ kind: 'missing' });
     expect(shell.openPath).not.toHaveBeenCalled();
+    expect(shell.showItemInFolder).not.toHaveBeenCalled();
+  });
+});
+
+describe('showWorktreeFileInFolder', () => {
+  beforeEach(() => { vi.mocked(shell.showItemInFolder).mockClear(); });
+
+  it('shows a file in the worktree, whatever its type', async () => {
+    for (const rel of ['r.pdf', 'out/data.csv', 'report/index.html']) {
+      const p = write(worktree, rel, 'x');
+      expect(await showWorktreeFileInFolder(worktree, rel)).toBe(true);
+      expect(shell.showItemInFolder).toHaveBeenLastCalledWith(p);
+    }
+  });
+
+  it('is false for a file that is gone or outside the worktree', async () => {
+    write(outside, 'r.pdf', 'x');
+    expect(await showWorktreeFileInFolder(worktree, 'gone.pdf')).toBe(false);
+    expect(await showWorktreeFileInFolder(worktree, '../elsewhere/r.pdf')).toBe(false);
     expect(shell.showItemInFolder).not.toHaveBeenCalled();
   });
 });

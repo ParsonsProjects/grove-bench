@@ -5,7 +5,7 @@ import { sidebarViewsStore } from '../stores/sidebarViews.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore, type ChatMessage } from '../stores/messages.svelte.js';
 import { boardStore } from '../stores/board.svelte.js';
-import { goHomeOrNeedsMe, needsMeOrder, nextAfter, openFromNeedsMe, openNextAfterAnswer, orderBeforeAnswer } from './needs-me.js';
+import { goHomeOrNeedsMe, needsMeOrder, nextAfter, openFromNeedsMe, openNextAfterAnswer, openNextInNeedsMe, orderBeforeAnswer } from './needs-me.js';
 
 const permission = (requestId: string, resolved = false) => ({
   kind: 'permission', id: `m-${requestId}`, requestId, toolName: 'Bash', toolInput: {}, toolUseId: `t-${requestId}`, resolved,
@@ -99,6 +99,19 @@ describe('the next thread', () => {
     store.activeSessionId = 'd';
     openNextAfterAnswer('a', 'ra', ['a', 'b', 'c']);
     expect(store.activeSessionId).toBe('d');
+  });
+
+  it('follows Needs me after Done there, and leaves Done elsewhere to its own order', () => {
+    store.activeSessionId = 'b';
+    const before = needsMeOrder();
+    store.sessions = store.sessions.map((s) => (s.id === 'b' ? { ...s, status: 'closed' } : s)) as never;
+    expect(openNextInNeedsMe('b', before)).toBe(true);
+    expect(store.activeSessionId).toBe('c');
+    expect(messageStore.getViewMode('c')).toBe('focus');
+
+    sidebarViewsStore.select('open');
+    expect(openNextInNeedsMe('c', ['c'])).toBe(false);
+    expect(store.activeSessionId).toBe('c');
   });
 
   it('keeps a view you picked for the thread this run', () => {

@@ -72,6 +72,18 @@ export function openNextAfterAnswer(sessionId: string, requestId: string, before
   if (next) openFromNeedsMe(next);
 }
 
+/** Done on the Needs me view: open the thread after `sessionId` in it, as
+ *  Needs me opens one, so Done goes the same way an answer does. `before`
+ *  is orderBeforeAnswer() from before the thread closed. False off that
+ *  view or with nothing left in it: the caller then does as anywhere else. */
+export function openNextInNeedsMe(sessionId: string, before: readonly string[]): boolean {
+  if (!onNeedsMe()) return false;
+  const next = nextAfter(sessionId, before, needsMeOrder());
+  if (!next) return false;
+  openFromNeedsMe(next);
+  return true;
+}
+
 /** The title bar logo and Ctrl+G. On Needs me: its first thread other than
  *  the one open. Otherwise, or with nothing in it, the landing (goHome). */
 export function goHomeOrNeedsMe(): void {
