@@ -26,7 +26,7 @@ export type ScheduleTiming =
 export type AutomationTrigger =
   /** Its timing. */
   | { kind: 'timing' }
-  /** A follow-up left in its project, of `priority` or higher, after the
+  /** A follow-up added to its project (by an agent or by you), of `priority` or higher, after the
    *  trigger was set. Each starts one run, with the follow-up as its task,
    *  as the gate and `maxOpen` leave room. */
   | { kind: 'followUp'; priority: FollowUpPriority };
@@ -187,7 +187,7 @@ const PRIORITY_WORDS: Record<FollowUpPriority, string> = {
 export function describeTrigger(schedule: Pick<SkillScheduleFields, 'trigger' | 'timing'>): string {
   const trigger = scheduleTrigger(schedule);
   switch (trigger.kind) {
-    case 'followUp': return `When a follow-up is left (${PRIORITY_WORDS[trigger.priority]})`;
+    case 'followUp': return `When a follow-up is added (${PRIORITY_WORDS[trigger.priority]})`;
     case 'timing': return describeTiming(schedule.timing);
   }
 }

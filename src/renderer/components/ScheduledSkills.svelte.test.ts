@@ -64,7 +64,7 @@ describe('ScheduledSkills', () => {
     schedulesStore.list = [schedule({ trigger: { kind: 'followUp', priority: 'high' } })];
     schedulesStore.waiting = { s1: 'automations are paused' };
     render(ScheduledSkills);
-    expect(screen.getByText('When a follow-up is left (high priority)')).toBeInTheDocument();
+    expect(screen.getByText('When a follow-up is added (high priority)')).toBeInTheDocument();
     expect(screen.getByText('Next follow-up waits: automations are paused')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run now' })).toHaveAttribute('title', 'Start its next waiting follow-up now, in a new thread');
     schedulesStore.waiting = {};

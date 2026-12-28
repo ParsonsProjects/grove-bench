@@ -151,7 +151,7 @@ describe('ScheduleForm', () => {
     expect(screen.queryByText(/Allow from/)).toBeNull();
   });
 
-  it('runs on follow-ups left, and keeps the timing for if you switch back', async () => {
+  it('runs on follow-ups added, and keeps the timing for if you switch back', async () => {
     const onclose = vi.fn();
     render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose });
     await fireEvent.click(screen.getByRole('radio', { name: 'Follow-up' }));

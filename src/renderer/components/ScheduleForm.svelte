@@ -260,7 +260,7 @@
       <Segmented.Root value={whenKind} onValueChange={(v) => { if (v) setWhenKind(v); }} aria-label="When" class="h-9">
         <Segmented.Item value="every">Every</Segmented.Item>
         <Segmented.Item value="daily">Daily</Segmented.Item>
-        <Segmented.Item value="followUp" title="Once for each follow-up left in this project from now on, with the follow-up as its task">Follow-up</Segmented.Item>
+        <Segmented.Item value="followUp" title="Once for each follow-up added to this project from now on, with the follow-up as its task">Follow-up</Segmented.Item>
       </Segmented.Root>
       {#if editing.trigger?.kind === 'followUp'}
         {@const trigger = editing.trigger}
@@ -292,7 +292,7 @@
     </div>
     {#if whenKind === 'followUp'}
       <p class="text-caption text-muted-foreground">
-        Each follow-up left from now on starts one thread, with the follow-up as its task, as room allows: this limit, and Automatic work in Settings › Limits.
+        Each follow-up added from now on starts one thread, with the follow-up as its task, as room allows: this limit, and Automatic work in Settings › Limits.
       </p>
     {/if}
   </div>

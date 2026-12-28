@@ -119,8 +119,8 @@ describe('follow-up triggers', () => {
   });
 
   it('read as what starts them', () => {
-    expect(describeTrigger(onFollowUps('high'))).toBe('When a follow-up is left (high priority)');
-    expect(describeTrigger(onFollowUps('low'))).toBe('When a follow-up is left (any priority)');
+    expect(describeTrigger(onFollowUps('high'))).toBe('When a follow-up is added (high priority)');
+    expect(describeTrigger(onFollowUps('low'))).toBe('When a follow-up is added (any priority)');
     expect(describeTrigger(schedule())).toBe(describeTiming(schedule().timing));
   });
 

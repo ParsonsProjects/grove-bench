@@ -82,7 +82,7 @@
   {/key}
 {:else}
   <p class="text-xs text-muted-foreground mb-3">
-    An automation runs a skill in a new thread every few hours, each day, or for each follow-up left in the project. Automations run only while Grove Bench is open.
+    An automation runs a skill in a new thread every few hours, each day, or for each follow-up added to the project. Automations run only while Grove Bench is open.
   </p>
   {#each groups as group (group.repoPath)}
     {@const color = getRepoColor(store.repos, group.repoPath, settingsStore.current.repoColors)}

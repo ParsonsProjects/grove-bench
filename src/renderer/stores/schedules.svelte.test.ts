@@ -461,7 +461,7 @@ describe('follow-up automations', () => {
     expect(schedulesStore.waiting).toEqual({});
   });
 
-  it('leaves paused automations, timed ones and follow-ups left before the trigger alone', async () => {
+  it('leaves paused automations, timed ones and follow-ups added before the trigger alone', async () => {
     schedulesStore.list = [onFollowUps({ id: 'p', paused: true }), schedule({ id: 'timed' }), onFollowUps({ id: 'late', scheduledFrom: 500 })];
     followUpsStore.list = [followUp('a')];
     await schedulesStore.runFollowUps();

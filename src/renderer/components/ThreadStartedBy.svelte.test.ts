@@ -35,7 +35,7 @@ describe('ThreadStartedBy', () => {
     }];
     render(ThreadStartedBy, { sessionId: 't1' });
     await fireEvent.click(screen.getByRole('button', { name: 'Started by the automation work-issue' }));
-    expect(screen.getByText('When a follow-up is left (normal or high priority)')).toBeInTheDocument();
+    expect(screen.getByText('When a follow-up is added (normal or high priority)')).toBeInTheDocument();
     expect(screen.getByText('Crash on save')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Open in Automations' }));
     expect(skillsPanelStore).toMatchObject({ open: true, tab: 'scheduled', focusRepo: '/repo' });
