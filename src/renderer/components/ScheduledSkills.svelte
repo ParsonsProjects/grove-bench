@@ -82,7 +82,7 @@
   {/key}
 {:else}
   <p class="text-xs text-muted-foreground mb-3">
-    Run a skill in a new thread every few hours, each day, or for each follow-up left or GitHub issue labelled in the project. Schedules run only while Grove Bench is open.
+    Run a skill in a new thread every few hours, each day, or for each follow-up left in the project. Schedules run only while Grove Bench is open.
   </p>
   {#each groups as group (group.repoPath)}
     {@const color = getRepoColor(store.repos, group.repoPath, settingsStore.current.repoColors)}
@@ -110,7 +110,7 @@
               {describeTrigger(schedule)}{schedule.paused ? ' · paused' : next ? ` · next ${when(next)}` : ''}
             </div>
             {#if !schedule.paused && schedulesStore.waiting[schedule.id]}
-              <div>{scheduleTrigger(schedule).kind === 'githubLabel' ? 'Next issue waits' : 'Next follow-up waits'}: {schedulesStore.waiting[schedule.id]}</div>
+              <div>Next follow-up waits: {schedulesStore.waiting[schedule.id]}</div>
             {/if}
             <div>{outcomeText(schedule)}{openCount ? ` · ${openCount} open` : ''}</div>
             {#if schedulesStore.turnedOff(schedule)}
@@ -122,8 +122,7 @@
                 variant="subtle-primary"
                 disabled={group.removed || !!schedulesStore.starting[schedule.id] || schedulesStore.turnedOff(schedule)}
                 title={group.removed ? 'Its project was removed' : schedulesStore.turnedOff(schedule) ? 'The skill is turned off'
-                  : scheduleTrigger(schedule).kind === 'followUp' ? 'Start its next waiting follow-up now, in a new thread'
-                  : scheduleTrigger(schedule).kind === 'githubLabel' ? 'Start its next waiting issue now, in a new thread' : 'Run it now in a new thread'}
+                  : scheduleTrigger(schedule).kind === 'followUp' ? 'Start its next waiting follow-up now, in a new thread' : 'Run it now in a new thread'}
                 onclick={() => runNow(schedule)}
               >Run now</Button>
               <Button size="2xs" variant="subtle" onclick={() => togglePaused(schedule)}>{schedule.paused ? 'Resume' : 'Pause'}</Button>

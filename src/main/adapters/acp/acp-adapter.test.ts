@@ -209,41 +209,6 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
-  it("moves a thread that must ask first off the agent's YOLO mode before its first prompt, and again when the agent switches back", async () => {
-    const handle = await new AcpAdapter(def('yolo')).start(config({ askFirst: true }));
-    await until(handle, 'system_init');
-    handle.sendMessage({ text: 'which-mode' });
-    expect((await until(handle, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: 'mode default' });
-    handle.sendMessage({ text: 'self-mode' });
-    const switched = await until(handle, 'result');
-    // Stopped, as it may already be running tools without asking.
-    expect(switched.find((e) => e.type === 'status')).toMatchObject({ level: 'warning', message: expect.stringContaining('switched itself to YOLO') });
-    handle.sendMessage({ text: 'which-mode' });
-    expect((await until(handle, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: 'mode default' });
-    // Picked by you, but turned down: still asking first.
-    handle.sendMessage({ text: 'refuse-yolo' });
-    await until(handle, 'result');
-    await expect(handle.setControl!('acp:mode', 'yolo')).rejects.toThrow();
-    handle.sendMessage({ text: 'self-mode' });
-    expect((await until(handle, 'result')).some((e) => e.type === 'status')).toBe(true);
-    // Set back before you pick.
-    handle.sendMessage({ text: 'which-mode' });
-    expect((await until(handle, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: 'mode default' });
-    // Picked by you: kept.
-    await handle.setControl!('acp:mode', 'yolo');
-    handle.sendMessage({ text: 'which-mode' });
-    expect((await until(handle, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: 'mode yolo' });
-    handle.close();
-  });
-
-  it('leaves the agent in its own mode when the thread needn\'t ask first', async () => {
-    const handle = await new AcpAdapter(def('yolo')).start(config());
-    await until(handle, 'system_init');
-    handle.sendMessage({ text: 'which-mode' });
-    expect((await until(handle, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: 'mode yolo' });
-    handle.close();
-  });
-
   it('approves edits inside the worktree in Edit mode without asking', async () => {
     const adapter = new AcpAdapter(def());
     const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'no' }));

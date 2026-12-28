@@ -31,10 +31,6 @@ export interface PendingElicitation {
 
 export interface ManagedSession {
   id: string;
-  /** Must ask before tools run (a GitHub label automation's thread, whose
-   *  task is an outsider's words): no Auto mode, and no agent mode that
-   *  skips asking, unless you pick one yourself. */
-  askFirst?: boolean;
   branch: string;
   worktreePath: string;
   /** Other projects' worktrees the thread also works in

@@ -34,10 +34,9 @@ function unlock(schedules: SkillSchedule[]): void {
 
 import {
   deleteSchedule, listSchedules, recordScheduleRun, resetSkillSchedulerForTests, saveSchedule,
-  startSkillScheduler, stopSkillScheduler, takeDue, applyLabelPoll,
+  startSkillScheduler, stopSkillScheduler, takeDue,
 } from './skill-schedules.js';
 import { IPC } from '../shared/types.js';
-import { skillSchedulesSchema } from './skill-schedule-schema.js';
 
 const HOUR = 3_600_000;
 
@@ -96,7 +95,7 @@ describe('saveSchedule', () => {
   it("saves a trigger whatever the hidden timing holds, as nothing reads it", () => {
     const hidden = { ...input({ trigger: { kind: 'followUp', priority: 'high' } }), timing: { kind: 'every', hours: null } };
     expect(saveSchedule(hidden as never, 1000)).toMatchObject({ trigger: { kind: 'followUp', priority: 'high' }, timing: { kind: 'every', hours: 4 } });
-    const kept = saveSchedule(input({ trigger: { kind: 'githubLabel', label: 'go' }, timing: { kind: 'daily', time: '09:30', weekdaysOnly: true } }), 1000);
+    const kept = saveSchedule(input({ trigger: { kind: 'followUp', priority: 'high' }, timing: { kind: 'daily', time: '09:30', weekdaysOnly: true } }), 1000);
     expect(kept.timing).toEqual({ kind: 'daily', time: '09:30', weekdaysOnly: true });
     // On the clock the timing is what runs it, so it is still checked.
     expect(() => saveSchedule({ ...input({ trigger: { kind: 'timing' } }), timing: { kind: 'every', hours: null } })).toThrow('Enter how many hours apart');
@@ -116,39 +115,18 @@ describe('saveSchedule', () => {
   });
 
   it('keeps when a trigger counts from through Pause and Resume, so what waits still starts', () => {
-    const trigger = { kind: 'githubLabel', label: 'agent-ready' } as const;
+    const trigger = { kind: 'followUp', priority: 'normal' } as const;
     const first = saveSchedule(input({ trigger }), 1000);
     const paused = saveSchedule({ ...input({ trigger, paused: true }), id: first.id }, 5000);
     expect(paused.scheduledFrom).toBe(1000);
     expect(saveSchedule({ ...input({ trigger, paused: false }), id: first.id }, 9000).scheduledFrom).toBe(1000);
-    // A new label still counts from now.
-    expect(saveSchedule({ ...input({ trigger: { kind: 'githubLabel', label: 'ready' } }), id: first.id }, 12_000).scheduledFrom).toBe(12_000);
   });
 
   it("keeps a follow-up trigger's start through a change of priority, so what waits for room isn't dropped", () => {
     const first = saveSchedule(input({ trigger: { kind: 'followUp', priority: 'high' } }), 1000);
     expect(saveSchedule({ ...input({ trigger: { kind: 'followUp', priority: 'low' } }), id: first.id }, 5000).scheduledFrom).toBe(1000);
     // Another kind of trigger counts from now.
-    expect(saveSchedule({ ...input({ trigger: { kind: 'githubLabel', label: 'ready' } }), id: first.id }, 9000).scheduledFrom).toBe(9000);
-  });
-
-  it('keeps a GitHub label trigger, one label without commas, and the issues it added through any edit', () => {
-    const first = saveSchedule(input({ trigger: { kind: 'githubLabel', label: '  agent-ready ' } }), 1000);
-    expect(first.trigger).toEqual({ kind: 'githubLabel', label: 'agent-ready' });
-    saved.list = [{ ...first, importedIssues: ['acme/app#1'] }];
-    const relabelled = saveSchedule({ ...input({ trigger: { kind: 'githubLabel', label: 'ready' } }), id: first.id }, 5000);
-    expect(relabelled).toMatchObject({ scheduledFrom: 5000, importedIssues: ['acme/app#1'] });
-    expect(() => saveSchedule(input({ trigger: { kind: 'githubLabel', label: 'a,b' } }))).toThrow('Enter one label, without commas');
-    expect(() => saveSchedule(input({ trigger: { kind: 'githubLabel', label: ' ' } }))).toThrow('Enter the label to watch for');
-  });
-
-  it("turns Auto into Ask for a GitHub label trigger only, so one saved with it can still be paused", () => {
-    const trigger = { kind: 'githubLabel', label: 'go' } as const;
-    const first = saveSchedule(input({ trigger, permissionMode: 'auto' }), 1000);
-    expect(first.permissionMode).toBe('default');
-    expect(saveSchedule({ ...input({ trigger, permissionMode: 'auto', paused: true }), id: first.id }, 2000)).toMatchObject({ paused: true, permissionMode: 'default' });
-    expect(saveSchedule(input({ permissionMode: 'auto' }), 1000).permissionMode).toBe('auto');
-    expect(skillSchedulesSchema.parse([{ ...first, permissionMode: 'auto' }])[0].permissionMode).toBe('default');
+    expect(saveSchedule({ ...input({ trigger: { kind: 'timing' } }), id: first.id }, 9000).scheduledFrom).toBe(9000);
   });
 
   it("won't save over schedules it couldn't read", () => {
@@ -317,40 +295,5 @@ describe('startSkillScheduler', () => {
     recordScheduleRun(schedule.id, { sessionId: 's1' }, HOUR + 1);
     vi.advanceTimersByTime(10 * 60_000);
     expect(saved.list![0].lastOutcome).toEqual({ at: HOUR + 1, sessionId: 's1' });
-  });
-});
-
-describe('applyLabelPoll', () => {
-  const base = (over: Partial<SkillSchedule> = {}): SkillSchedule => ({
-    ...input({ trigger: { kind: 'githubLabel', label: 'x' } }), id: 'a1', scheduledFrom: 0, checkedThrough: 0, sessionIds: [], ...over,
-  });
-
-  it('forgets an issue whose follow-up was withdrawn, so it can be added again', () => {
-    const [next] = applyLabelPoll([base({ importedIssues: ['r#1', 'r#2'] })], [{ id: 'a1', imported: ['r#3'], released: ['r#1'] }], 50);
-    expect(next.importedIssues).toEqual(['r#2', 'r#3']);
-  });
-
-  it('adds the issues found, notes an outcome, or takes an old one away', () => {
-    const [added] = applyLabelPoll([base({ importedIssues: ['r#1'] })], [{ id: 'a1', imported: ['r#2'], outcome: { skipped: 'why' } }], 50);
-    expect(added).toMatchObject({ importedIssues: ['r#1', 'r#2'], lastOutcome: { at: 50, skipped: 'why' } });
-    const [cleared] = applyLabelPoll([base({ lastOutcome: { at: 1, error: 'old' } })], [{ id: 'a1', imported: [], outcome: null }], 60);
-    expect(cleared.lastOutcome).toBeUndefined();
-    const other = base({ id: 'b' });
-    expect(applyLabelPoll([other], [{ id: 'a1', imported: ['r#3'] }], 70)).toEqual([other]);
-  });
-
-  it("leaves an automation whose label changed while the poll ran as it is", () => {
-    const polled = base();
-    const relabelled = base({ trigger: { kind: 'githubLabel', label: 'y' }, scheduledFrom: 40 });
-    expect(applyLabelPoll([relabelled], [{ id: 'a1', imported: ['r#2'], outcome: { skipped: 'why' } }], 50, [polled])).toEqual([relabelled]);
-    // Unchanged, it applies.
-    expect(applyLabelPoll([polled], [{ id: 'a1', imported: ['r#2'] }], 50, [polled])[0].importedIssues).toEqual(['r#2']);
-  });
-
-  it('still forgets what the poll withdrew when the automation changed while it ran, as those follow-ups are closed', () => {
-    const polled = base({ importedIssues: ['r#1', 'r#2'] });
-    const relabelled = { ...polled, trigger: { kind: 'githubLabel' as const, label: 'y' }, scheduledFrom: 40 };
-    const [next] = applyLabelPoll([relabelled], [{ id: 'a1', imported: ['r#3'], released: ['r#1'], outcome: { skipped: 'why' } }], 50, [polled]);
-    expect(next).toEqual({ ...relabelled, importedIssues: ['r#2'] });
   });
 });

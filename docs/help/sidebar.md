@@ -167,9 +167,9 @@ When Grove has work to start by itself (a scheduled skill that isn't paused, or 
 
 Click it for:
 
-- **Pause** or **Resume**. Paused, no scheduled run starts, no follow-up or labelled issue starts a thread by itself and no PR auto turn goes out. It stays paused after a restart
+- **Pause** or **Resume**. Paused, no scheduled run starts, no follow-up starts a thread by itself and no PR auto turn goes out. It stays paused after a restart
 - **Threads from automations**: the ones running now. Click one to open it
-- **Waiting to start**: follow-ups and GitHub issues that schedules will start once there is room, in the order they'll start, each with its schedule's skill and why it waits (its schedule's open-thread limit, Pause, a plan limit, or its schedule is paused). Click one to see it in Follow-ups
+- **Waiting to start**: follow-ups that schedules will start once there is room, in the order they'll start, each with its schedule's skill and why it waits (its schedule's open-thread limit, Pause, a plan limit, or its schedule is paused). Click one to see it in Follow-ups
 - Each Claude account's plan windows against the limits you set, for example **5-hour 72% of 60%**. A window at its limit is amber and says until when it holds new work. Figures more than 15 minutes old say so. While they are, automations start one thread at a time on that account: the next waits while one from an automation is working, as its turn brings fresh figures. One waiting on you doesn't hold it up
 - **Limits in Settings**, which opens Settings at Fences (Limits & alerts), where the limits are set (see [Settings](settings.md))
 

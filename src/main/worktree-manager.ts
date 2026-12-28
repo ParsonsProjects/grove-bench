@@ -117,9 +117,6 @@ interface ManifestEntry {
    *  event log they would otherwise be rebuilt from. */
   threadSpendUsd?: number;
   threadAllowanceUsd?: number;
-  /** Its agent must ask before tools run (ManagedSession.askFirst), kept for
-   *  when the thread is resumed. */
-  askFirst?: true;
   /** Tokens over the thread's life, kept with its spend. */
   threadInputTokens?: number;
   threadOutputTokens?: number;
@@ -927,21 +924,6 @@ export class WorktreeManager {
   /** Record a thread's spend, spend allowance and tokens (see ManifestEntry.threadSpendUsd).
    *  Tokens are left as they were when there are none to save: the thread's
    *  count only grows. */
-  /** Note whether the thread must ask before tools run, for its resume. */
-  async saveAskFirst(worktreeId: string, askFirst: boolean): Promise<void> {
-    await this.withManifest((manifest) => {
-      const entry = manifest[worktreeId];
-      if (!entry || !!entry.askFirst === askFirst) return false;
-      if (askFirst) entry.askFirst = true;
-      else delete entry.askFirst;
-      return true;
-    }, (written) => written);
-  }
-
-  async getAskFirst(worktreeId: string): Promise<boolean> {
-    return (await this.loadManifest())[worktreeId]?.askFirst === true;
-  }
-
   async saveThreadLimits(worktreeId: string, saved: SavedThreadLimits): Promise<void> {
     await this.withManifest((manifest) => {
       const entry = manifest[worktreeId];

@@ -71,10 +71,9 @@ describe('TitleBarAutomations', () => {
 
   it('lists what waits to start, with why, and shows one in Follow-ups', async () => {
     store.repos = ['/repo'];
-    schedulesStore.list = [{ ...schedule, trigger: { kind: 'githubLabel', label: 'agent-ready' }, sessionIds: [] }];
+    schedulesStore.list = [{ ...schedule, trigger: { kind: 'followUp', priority: 'normal' }, sessionIds: [] }];
     followUpsStore.list = [{
       id: 'f1', repoPath: '/repo', title: 'Crash on save', details: '', createdAt: 5,
-      source: { kind: 'github', key: 'acme/app#12', url: 'u', number: 12, author: 'o', labelledBy: 'm', automationId: 'sc' },
     }];
     schedulesStore.waiting = { sc: '1 thread from it is still open' };
     render(TitleBarAutomations);
@@ -83,7 +82,7 @@ describe('TitleBarAutomations', () => {
     await fireEvent.click(item);
     expect(screen.getByText('Waiting to start')).toBeInTheDocument();
     expect(screen.getByText(/: 1 thread from it is still open/)).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole('button', { name: '#12 Crash on save' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Crash on save' }));
     expect(followUpsStore.drawerOpen).toBe(true);
     expect(followUpsStore.revealId).toBe('f1');
     followUpsStore.toggleDrawer(false);

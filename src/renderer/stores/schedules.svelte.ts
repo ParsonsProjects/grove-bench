@@ -1,8 +1,8 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { CONTROL_IDS } from '../../shared/types.js';
 import {
-  allowsAutoMode, followUpRunPrompt, followUpsToStart, scheduleTrigger, skillRunPrompt,
-  type AutomationTrigger, type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput,
+  followUpRunPrompt, followUpsToStart, scheduleTrigger, skillRunPrompt,
+  type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput,
 } from '../../shared/skill-schedules.js';
 import { FOLLOW_UP_ENDED_BEFORE_START, type FollowUp } from '../../shared/follow-ups.js';
 import { followUpsStore } from './followUps.svelte.js';
@@ -118,10 +118,9 @@ class SchedulesStore {
   }
 
   /**
-   * What automations have waiting to start: each one's follow-ups (left in
-   * Grove, or issues it found on GitHub) in the order it would start them,
-   * with why they wait. The Automatic work popover in the title bar lists it
-   * (TitleBarAutomations).
+   * What automations have waiting to start: each one's follow-ups in the
+   * order it would start them, with why they wait. The Automatic work
+   * popover in the title bar lists it (TitleBarAutomations).
    * "starting soon" until the next check has looked at it.
    */
   get queue(): QueuedFollowUp[] {
@@ -174,8 +173,8 @@ class SchedulesStore {
     return new Set(this.list.flatMap((s) => this.idsOf(s)));
   }
 
-  /** The threads automations started from a follow-up or an issue: the
-   *  follow-ups they leave wait for a person, so automations can't keep
+  /** The threads automations started from a follow-up: the follow-ups
+   *  they leave wait for a person, so automations can't keep
    *  starting each other (followUpsToStart). A timed run's follow-ups can
    *  still start one: the clock, not a chain, starts those runs. */
   get chainedThreadIds(): Set<string> {
@@ -194,20 +193,16 @@ class SchedulesStore {
   /** Start a thread that runs the skill, on its own agent only. A refusal
    *  comes back with its reason rather than as a toast, and so does a start
    *  that threw. */
-  private async startRun(run: SkillRun & { model?: string; followUpId?: string; trigger?: AutomationTrigger }, focus: boolean, text = skillRunPrompt(run)): Promise<ThreadStart> {
-    // The agent's own default may be Auto too.
-    const mode = run.permissionMode || settingsStore.current.adapterDefaults?.[run.agentId]?.[CONTROL_IDS.permissionMode];
-    const permissionMode = mode === 'auto' && !allowsAutoMode(run) ? 'default' : run.permissionMode;
+  private async startRun(run: SkillRun & { model?: string; followUpId?: string }, focus: boolean, text = skillRunPrompt(run)): Promise<ThreadStart> {
     try {
       return await draftStore.startThreadFor({
         repoPath: run.repoPath,
         text,
         ...(run.followUpId ? { followUpId: run.followUpId, byAutomation: true } : {}),
-        ...(allowsAutoMode(run) ? {} : { askFirst: true }),
         agentId: run.agentId,
         ...(run.model ? { model: run.model } : {}),
         start: run.start === 'folder' ? { kind: 'folder' } : { kind: 'new', branchName: '', baseBranch: '' },
-        ...(permissionMode ? { controls: { [CONTROL_IDS.permissionMode]: permissionMode } } : {}),
+        ...(run.permissionMode ? { controls: { [CONTROL_IDS.permissionMode]: run.permissionMode } } : {}),
         focus,
         strictAgent: true,
         quiet: true,
@@ -349,8 +344,7 @@ class SchedulesStore {
       const result = await this.startRun({ ...schedule, followUpId: f.id }, false, followUpRunPrompt(schedule, f));
       // Listed now, or never: counted from here as any other thread.
       this.launching.delete(schedule.id);
-      // Closed or done meanwhile (its issue lost the label, say): nothing
-      // was made, and nothing failed.
+      // Closed or done meanwhile: nothing was made, and nothing failed.
       if ('error' in result && result.error.includes(FOLLOW_UP_ENDED_BEFORE_START)) {
         this.takenFollowUps.delete(f.id);
         return false;
@@ -359,8 +353,7 @@ class SchedulesStore {
       // taken, so it isn't started again until Grove restarts.
       if ('error' in result && result.error === THREAD_CLOSED_WHILE_STARTING) return false;
       if ('error' in result) {
-        const what = f.source ? `issue #${f.source.number}` : `the follow-up "${f.title}"`;
-        sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for ${what}: ${sentence(result.error)}`);
+        sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for the follow-up "${f.title}": ${sentence(result.error)}`);
         this.failed.set(schedule.id, { stamp: this.failedStamp(schedule), error: result.error });
         this.takenFollowUps.delete(f.id);
         await this.record(schedule.id, { error: result.error });
@@ -481,16 +474,14 @@ class SchedulesStore {
         return null;
       }
     }
-    // Run now on an automation that takes follow-ups (left in Grove, or
-    // issues it found on GitHub): its next one, gate or not.
-    const kind = scheduleTrigger(schedule).kind;
-    const followUp = kind !== 'timing'
+    // Run now on an automation that takes follow-ups: its next one, gate or
+    // not.
+    const takesFollowUps = scheduleTrigger(schedule).kind === 'followUp';
+    const followUp = takesFollowUps
       ? followUpsToStart(schedule, followUpsStore.list, this.unavailable, this.chainedThreadIds)[0]
       : undefined;
-    if (kind !== 'timing' && !followUp) {
-      sessionStore.setError(kind === 'githubLabel'
-        ? `Automation "${schedule.skill}" has no labelled issue waiting to start. Grove checks GitHub every 5 minutes.`
-        : `Automation "${schedule.skill}" has no follow-up waiting to start.`);
+    if (takesFollowUps && !followUp) {
+      sessionStore.setError(`Automation "${schedule.skill}" has no follow-up waiting to start.`);
       return null;
     }
     if (followUp) this.takenFollowUps.add(followUp.id);
@@ -529,7 +520,7 @@ export interface QueuedFollowUp {
 /** What the schedule form edits: the schedule without what main keeps
  *  about its runs. A plain copy, safe to send over IPC. */
 export function scheduleFields(schedule: SkillSchedule): SkillScheduleInput {
-  const { scheduledFrom: _f, checkedThrough: _c, lastOutcome: _o, sessionIds: _s, importedIssues: _i, ...fields } = $state.snapshot(schedule);
+  const { scheduledFrom: _f, checkedThrough: _c, lastOutcome: _o, sessionIds: _s, ...fields } = $state.snapshot(schedule);
   return fields;
 }
 

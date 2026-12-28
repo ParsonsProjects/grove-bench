@@ -141,39 +141,12 @@ describe('follow-up triggers', () => {
     expect(followUpsToStart(schedule(), list, new Set())).toEqual([]);
   });
 
-  it("leave issues a GitHub label automation found to that automation", () => {
-    const source = (automationId: string) => ({ kind: 'github' as const, key: `acme/app#${automationId}`, url: 'u', number: 1, author: 'a', labelledBy: 'm', automationId });
-    const onLabel = schedule({ id: 'gh', trigger: { kind: 'githubLabel', label: 'agent-ready' }, scheduledFrom: 100 });
-    const list = [
-      followUp({ id: 'plain' }),
-      followUp({ id: 'mine', source: source('gh') }),
-      followUp({ id: 'theirs', source: source('other') }),
-    ];
-    expect(followUpsToStart(onFollowUps('low'), list, new Set()).map((f) => f.id)).toEqual(['plain']);
-    expect(followUpsToStart(onLabel, list, new Set()).map((f) => f.id)).toEqual(['mine']);
-    expect(describeTrigger(onLabel)).toBe('When an issue gets the label "agent-ready"');
-    expect(scheduleNextRun(onLabel)).toBeNull();
-  });
-
   it("leave a follow-up that a chained automation's thread left for a person", () => {
     const list = [followUp({ id: 'mine', fromSessionId: 'person' }), followUp({ id: 'chain', fromSessionId: 'auto-run' })];
     expect(followUpsToStart(onFollowUps(), list, new Set(), new Set(['auto-run'])).map((f) => f.id)).toEqual(['mine']);
     // The saved mark, which a restart or the 21st thread doesn't forget.
     expect(followUpsToStart(onFollowUps(), [...list, followUp({ id: 'marked', fromSessionId: 'long-gone', fromAutomation: true })], new Set())
       .map((f) => f.id)).toEqual(['mine', 'chain']);
-  });
-
-  it("start a label automation's issues brought in before its label was changed", () => {
-    const source = { kind: 'github' as const, key: 'acme/app#1', url: 'u', number: 1, author: 'a', labelledBy: 'm', automationId: 'gh' };
-    // The label was edited at 500: scheduledFrom moved past the import.
-    const onLabel = schedule({ id: 'gh', trigger: { kind: 'githubLabel', label: 'new-label' }, scheduledFrom: 500 });
-    expect(followUpsToStart(onLabel, [followUp({ id: 'before', createdAt: 200, source })], new Set()).map((f) => f.id)).toEqual(['before']);
-  });
-
-  it("leave you a withdrawn issue's follow-up you reopened", () => {
-    const source = { kind: 'github' as const, key: 'acme/app#1', url: 'u', number: 1, author: 'a', labelledBy: 'm', automationId: 'gh' };
-    const onLabel = schedule({ id: 'gh', trigger: { kind: 'githubLabel', label: 'go' } });
-    expect(followUpsToStart(onLabel, [followUp({ source, byHand: true })], new Set())).toEqual([]);
   });
 
   it('send the skill, the note, then the follow-up', () => {

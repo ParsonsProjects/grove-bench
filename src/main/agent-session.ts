@@ -60,7 +60,6 @@ import {
   readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode,
   initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt,
 } from './session-config.js';
-import { askingValue } from '../shared/ask-first.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
 
 // SDK teardown rejections (a query closed with control responses in flight)
@@ -403,8 +402,6 @@ class AgentSessionManager {
     /** Runs in a folder without git (the worktree entry's `noGit`): no
      *  checkpoints and no commit identity. */
     noGit?: boolean;
-    /** Must ask before tools run (ManagedSession.askFirst). */
-    askFirst?: boolean;
     /** Hands over events already shown while the conversation was being set
      *  up ("Creating worktree…"), to start its history with. Called once, in
      *  the same tick the session becomes visible, so the caller can drop its
@@ -439,10 +436,9 @@ class AgentSessionManager {
     const appSettings = settings.getSettings();
     const initialModel = opts.model ?? (appSettings.defaultModels?.[adapter.id] || adapter.getModels()[0]?.id || null);
     // The saved default mode is kept per agent with its other control defaults.
-    const startingMode = startingPermissionMode(
+    const effectivePermissionMode = startingPermissionMode(
       adapter, initialModel, opts.permissionMode, appSettings.adapterDefaults?.[adapter.id]?.[CONTROL_IDS.permissionMode],
     );
-    const effectivePermissionMode = opts.askFirst && startingMode === 'auto' ? 'default' : startingMode;
     // Archive expired thread notes first, so the memory index never lists them.
     memoryCompact.expireSessionNotes(repoPath);
     // Path rules, linked projects, project memory, caveman mode and the
@@ -506,8 +502,7 @@ class AgentSessionManager {
       extraEnv: opts.extraEnv ?? null,
       eventLogPath: eventLogPath(id),
       displayName: null,
-      controls: initialControls(adapter, initialModel, appSettings.adapterDefaults?.[adapter.id], opts.controls, !!opts.askFirst),
-      ...(opts.askFirst ? { askFirst: true } : {}),
+      controls: initialControls(adapter, initialModel, appSettings.adapterDefaults?.[adapter.id], opts.controls),
       interrupting: false,
       autoSaveInProgress: false,
       emit: null,
@@ -778,7 +773,6 @@ class AgentSessionManager {
         : null,
       extraEnv: { ...gitIdentityEnv, ...(session.extraEnv ?? {}) },
       controls: session.controls,
-      ...(session.askFirst ? { askFirst: true } : {}),
       thinkingSummaries: currentSettings.showThinkingSummaries,
       promptSuggestions: currentSettings.promptSuggestions,
       // An agent that can't resume starts a new conversation each time; the
@@ -1875,15 +1869,6 @@ class AgentSessionManager {
       }
       const current = session.controls[d.id];
       values[d.id] = current !== undefined && d.options.some((o) => o.value === current) ? current : d.default;
-      // Its agent started (or switched itself) in a mode that skips asking,
-      // which it reports once it is up: back to one that asks.
-      if (session.askFirst) {
-        const asking = askingValue(d, values[d.id]);
-        if (asking !== values[d.id]) {
-          values[d.id] = asking;
-          void session.queryHandle?.setControl?.(d.id, asking)?.catch((e: unknown) => logger.warn(`Couldn't keep ${d.id} asking for session ${session.id}:`, e));
-        }
-      }
     }
     session.controls = values;
     return { descriptors, values };
@@ -1932,10 +1917,6 @@ class AgentSessionManager {
     if (!descriptor.options.some((o) => o.value === value)) {
       throw new Error(`"${value}" is not a valid ${descriptor.label} option for ${session.model ?? 'the default model'}`);
     }
-    // Your own pick of one that skips asking: a thread that had to ask
-    // first is yours from then on, once the agent has taken it.
-    const endsAskFirst = !!session.askFirst && descriptor.options.find((o) => o.value === value)?.tone === 'danger';
-    const before = session.controls;
     // Record even without a live handle so the next query start picks it up
     session.controls = { ...session.controls, [controlId]: value };
     if (session.queryHandle?.setControl) {
@@ -1943,14 +1924,8 @@ class AgentSessionManager {
         await session.queryHandle.setControl(controlId, value);
       } catch (e) {
         logger.warn(`Failed to set ${controlId} for session ${id}:`, e);
-        // Still asking first: the pick that would end it didn't take.
-        if (endsAskFirst) session.controls = before;
         throw e;
       }
-    }
-    if (endsAskFirst) {
-      session.askFirst = false;
-      void worktreeManager.saveAskFirst(id, false).catch((e: unknown) => logger.warn(`Failed to save ask-first for ${id}:`, e));
     }
     session.emit?.({ type: 'controls_sync', ...this.reconcileControls(session) });
   }

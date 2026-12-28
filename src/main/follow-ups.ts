@@ -21,11 +21,9 @@ import {
   followUpPriorityRank,
   isFollowUpOpen,
   isFollowUpPriority,
-  isFollowUpSource,
   projectName,
   type FollowUp,
   type FollowUpPriority,
-  type FollowUpSource,
   type FollowUpsChange,
 } from '../shared/follow-ups.js';
 import type { LinkedCheckout } from '../shared/types.js';
@@ -58,16 +56,11 @@ function validEntries(value: unknown): FollowUp[] {
     && isString((f as FollowUp).title) && isString((f as FollowUp).details)
     && typeof (f as FollowUp).createdAt === 'number')
     .map((f) => {
-      // Marks older versions kept on which threads read an issue's words.
-      const { fromIssue: _issue, readBySessionIds: _readers, ...rest } = f as FollowUp & { fromIssue?: unknown; readBySessionIds?: unknown };
-      let kept: FollowUp = rest;
+      let kept = f;
       if (kept.priority !== undefined && !isFollowUpPriority(kept.priority)) kept = without(kept, 'priority');
       if (kept.doneBranch !== undefined && !isString(kept.doneBranch)) kept = without(kept, 'doneBranch');
       if (kept.closedBranch !== undefined && !isString(kept.closedBranch)) kept = without(kept, 'closedBranch');
-      if (kept.source !== undefined && !isFollowUpSource(kept.source)) kept = without(kept, 'source');
       if (kept.fromAutomation !== undefined && kept.fromAutomation !== true) kept = without(kept, 'fromAutomation');
-      if (kept.withdrawn !== undefined && kept.withdrawn !== true) kept = without(kept, 'withdrawn');
-      if (kept.byHand !== undefined && kept.byHand !== true) kept = without(kept, 'byHand');
       if (kept.automationSessionIds !== undefined && !(Array.isArray(kept.automationSessionIds) && kept.automationSessionIds.every(isString))) {
         kept = without(kept, 'automationSessionIds');
       }
@@ -185,35 +178,13 @@ export interface FollowUpInput {
   /** Added by hand (the New follow-up dialog): a refusal speaks to the
    *  person, not to an agent. */
   byUser?: boolean;
-  /** Found outside Grove by an automation (a GitHub issue). Then the same
-   *  source for the same automation is the same follow-up, whatever its
-   *  title or state, and nothing else is: two issues can share a title. */
-  source?: FollowUpSource;
 }
 
-/** Follow-ups an automation is starting a thread for, from main's first
- *  look at the start (claimAutomationStart) until the thread is noted
- *  against it (markFollowUpStarted) or the start fails: a GitHub poll
- *  mustn't withdraw one meanwhile. In memory: a restart ends the start. */
-const claimed = new Set<string>();
-
-/** Hold `id` for an automation's thread now starting, or refuse when it
- *  has ended. */
-export function claimAutomationStart(id: string): void {
+/** Refuse an automation's start for a follow-up that has ended. */
+export function checkAutomationStart(id: string): void {
   const key = id.trim().toLowerCase();
   const found = (listFollowUps() ?? []).find((f) => f.id === key);
   if (!found || !isFollowUpOpen(found)) throw new Error(FOLLOW_UP_ENDED_BEFORE_START);
-  claimed.add(key);
-}
-
-/** The start `claimAutomationStart` held failed. */
-export function releaseAutomationStart(id: string): void {
-  claimed.delete(id.trim().toLowerCase());
-}
-
-/** Whether an automation's thread for it is starting. */
-export function automationStartClaimed(id: string): boolean {
-  return claimed.has(id);
 }
 
 /** Threads an automation started, as noted (markFollowUpStarted), before
@@ -243,18 +214,9 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
   if (!title) throw new Error('A follow-up needs a title.');
   const list = forUpdate();
   const inProject = list.filter((f) => f.repoPath === input.repoPath);
-  const { source } = input;
-  let replaced: FollowUp | undefined;
-  if (source) {
-    const found = list.find((f) => f.source?.key === source.key && f.source.automationId === source.automationId);
-    // Withdrawn and labelled again: brought back with the issue as it is
-    // now, in its place.
-    if (found?.withdrawn && !isFollowUpOpen(found) && !found.startedSessionIds?.length) replaced = found;
-    else if (found) return { followUp: found, existing: true };
-  }
   const sameTitle = (f: FollowUp) => f.title.toLowerCase() === title.toLowerCase();
   const open = inProject.filter(isFollowUpOpen);
-  const same = source ? undefined : open.find(sameTitle);
+  const same = open.find(sameTitle);
   const fromAutomation = !!input.fromSessionId && automationStarted(list, input.fromSessionId);
   if (same) {
     const wanted = isFollowUpPriority(input.priority) ? input.priority : undefined;
@@ -268,7 +230,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
     save(replace(list, raised), [raised]);
     return { followUp: raised, existing: true, raised: true };
   }
-  if (!input.byUser && !source) {
+  if (!input.byUser) {
     const ended = inProject.filter((f) => !isFollowUpOpen(f) && sameTitle(f) && endedLately(f, now))
       .sort((a, b) => (followUpEndedAt(b) ?? 0) - (followUpEndedAt(a) ?? 0))[0];
     if (ended) {
@@ -283,7 +245,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
         : 'Ask the user to clear some in the Follow-ups drawer, or mark finished ones done or close ones that aren\'t needed.'));
   }
   const followUp: FollowUp = {
-    id: replaced?.id ?? newId(list),
+    id: newId(list),
     repoPath: input.repoPath,
     title,
     details: input.details.trim().slice(0, FOLLOW_UP_LIMITS.details),
@@ -293,10 +255,9 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
     ...(input.fromLabel?.trim() ? { fromLabel: oneLine(input.fromLabel, 200) } : {}),
     ...(input.fromBranch?.trim() ? { fromBranch: input.fromBranch.trim() } : {}),
     ...(input.fromRepoPath && input.fromRepoPath !== input.repoPath ? { fromRepoPath: input.fromRepoPath } : {}),
-    ...(source ? { source: { ...source } } : {}),
     ...(fromAutomation ? { fromAutomation: true as const } : {}),
   };
-  save(replaced ? replace(list, followUp) : [...list, followUp], [followUp]);
+  save([...list, followUp], [followUp]);
   return { followUp, existing: false };
 }
 
@@ -317,7 +278,7 @@ function replace(list: readonly FollowUp[], next: FollowUp): FollowUp[] {
 function opened(f: FollowUp): FollowUp {
   const {
     doneAt: _doneAt, doneBySessionId: _doneBy, doneNote: _note, doneBranch: _branch,
-    closedAt: _closedAt, closedBySessionId: _closedBy, closeReason: _reason, closedBranch: _closedBranch, withdrawn: _withdrawn,
+    closedAt: _closedAt, closedBySessionId: _closedBy, closeReason: _reason, closedBranch: _closedBranch,
     ...open
   } = f;
   return open;
@@ -368,7 +329,7 @@ export function markFollowUpDone(
  *  finished work. */
 export function closeFollowUp(
   id: string,
-  by: { sessionId?: string; reason?: string; branchIn?: BranchIn; withdrawn?: boolean } = {},
+  by: { sessionId?: string; reason?: string; branchIn?: BranchIn } = {},
   now = Date.now(),
 ): FollowUp {
   const list = forUpdate();
@@ -382,7 +343,6 @@ export function closeFollowUp(
     ...(by.sessionId ? { closedBySessionId: by.sessionId } : {}),
     ...(reason ? { closeReason: reason } : {}),
     ...(branch ? { closedBranch: branch } : {}),
-    ...(by.withdrawn ? { withdrawn: true as const } : {}),
   };
   save(replace(list, next), [next]);
   return next;
@@ -392,9 +352,7 @@ export function closeFollowUp(
  *  wasn't finished). */
 export function reopenFollowUp(id: string): FollowUp {
   const list = forUpdate();
-  const found = find(list, id);
-  // Withdrawn (its issue lost the label): yours from now on.
-  const open = found.withdrawn ? { ...opened(found), byHand: true as const } : opened(found);
+  const open = opened(find(list, id));
   save(replace(list, open), [open]);
   return open;
 }
@@ -416,21 +374,13 @@ export function markFollowUpStarted(id: string, sessionId: string, automation = 
   if (automation) byAutomation.add(sessionId);
   const list = forUpdate();
   const found = find(list, id);
-  if (found.startedSessionIds?.includes(sessionId)) {
-    claimed.delete(found.id);
-    return;
-  }
-  // Withdrawn while you started it from the drawer: yours, open again, so
-  // no automation starts it next to your thread.
-  const base: FollowUp = found.withdrawn && !isFollowUpOpen(found) ? { ...opened(found), byHand: true } : found;
+  if (found.startedSessionIds?.includes(sessionId)) return;
   const started = {
-    ...base,
+    ...found,
     startedSessionIds: [...(found.startedSessionIds ?? []), sessionId],
     ...(automation ? { automationSessionIds: [...(found.automationSessionIds ?? []), sessionId] } : {}),
   };
   save(replace(list, started), [started]);
-  // Saved: startedSessionIds holds it from now on.
-  claimed.delete(found.id);
 }
 
 export function removeFollowUp(id: string): void {
@@ -495,18 +445,6 @@ export function followUpOperationsFor(
   const branchIn: BranchIn = (repoPath) => (repoPath === thread.repoPath
     ? thread.branch
     : thread.linked?.find((l) => l.repoPath === repoPath)?.branch) || undefined;
-  const listFor = async (project: string | undefined, includeDone: boolean | undefined): Promise<FollowUp[]> => {
-    const all = forUpdate();
-    const named = project?.trim();
-    if (named?.toLowerCase() === ALL_PROJECTS) return forListing(all, includeDone);
-    if (!named) return forListing(all.filter((f) => f.repoPath === thread.repoPath), includeDone);
-    // A removed project's follow-ups can still be read and closed, so its
-    // name counts too, when no listed project has it.
-    const listed = await projects();
-    const removed = [...new Set(all.map((f) => f.repoPath))].filter((p) => !listed.includes(p));
-    const repoPath = resolveProject(named, listed, removed);
-    return forListing(all.filter((f) => f.repoPath === repoPath), includeDone);
-  };
   return {
     add: async ({ title, details, priority, project }) => {
       // Only a project Grove Bench lists, as for one you add: one for any
@@ -524,7 +462,18 @@ export function followUpOperationsFor(
         branchHere: branchIn(repoPath),
       });
     },
-    list: ({ includeDone, project }) => listFor(project, includeDone),
+    list: async ({ includeDone, project }) => {
+      const all = forUpdate();
+      const named = project?.trim();
+      if (named?.toLowerCase() === ALL_PROJECTS) return forListing(all, includeDone);
+      if (!named) return forListing(all.filter((f) => f.repoPath === thread.repoPath), includeDone);
+      // A removed project's follow-ups can still be read and closed, so its
+      // name counts too, when no listed project has it.
+      const listed = await projects();
+      const removed = [...new Set(all.map((f) => f.repoPath))].filter((p) => !listed.includes(p));
+      const repoPath = resolveProject(named, listed, removed);
+      return forListing(all.filter((f) => f.repoPath === repoPath), includeDone);
+    },
     done: (id, note) => markFollowUpDone(id, { sessionId: thread.id, note, branchIn }),
     close: (id, reason) => closeFollowUp(id, { sessionId: thread.id, reason, branchIn }),
   };
@@ -572,7 +521,6 @@ export function followUpsForSystemPrompt(repoPath: string, now = Date.now()): st
   if (open.length > 0) {
     const shown = open.slice(0, PROMPT_LIST_MAX);
     const line = (f: FollowUp) => `- ${f.id}${followUpPriority(f) === 'normal' ? '' : ` (${followUpPriority(f)} priority)`}: ${promptText(f.title)}`
-      + (f.source ? ` (GitHub issue #${f.source.number})` : '')
       + (f.startedSessionIds?.length ? ' (a thread was started from it, so it may be in progress)' : '');
     prompt += '\n\nThe open follow-ups when this thread started are listed in <open_follow_ups>.\n<open_follow_ups>\n'
       + shown.map(line).join('\n');
@@ -589,7 +537,7 @@ export function followUpsForSystemPrompt(repoPath: string, now = Date.now()): st
       + 'Work done on a branch may not be merged into yours yet, so its problem can still be in your code. '
       + 'Don\'t add one of these again: tell the user it was done or closed, and on which branch when one is listed. '
       + 'If the user wants a closed one back, they can reopen it in the Follow-ups drawer.\n<ended_follow_ups>\n'
-      + shown.map((f) => `- ${f.id} (${how(f)}${f.source ? `, GitHub issue #${f.source.number}` : ''}): ${promptText(f.title)}`).join('\n');
+      + shown.map((f) => `- ${f.id} (${how(f)}): ${promptText(f.title)}`).join('\n');
     if (ended.length > shown.length) prompt += `\n(${ended.length - shown.length} more not listed.)`;
     prompt += '\n</ended_follow_ups>';
   }
@@ -601,5 +549,4 @@ export function resetFollowUpsForTest(): void {
   cached = null;
   listeners.clear();
   byAutomation.clear();
-  claimed.clear();
 }

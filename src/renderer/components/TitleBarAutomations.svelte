@@ -155,7 +155,7 @@
               <span class="text-muted-foreground"><span class="font-mono text-foreground/80">{group.skill}</span>: {group.reason}</span>
               {#each group.items as item (item.followUp.id)}
                 <button class="text-left truncate text-foreground hover:underline pl-2" title="Show it in Follow-ups" onclick={() => openFollowUp(item.followUp.id)}>
-                  {#if item.followUp.source}#{item.followUp.source.number}{' '}{/if}{item.followUp.title}
+                  {item.followUp.title}
                 </button>
               {/each}
             </div>

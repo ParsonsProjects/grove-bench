@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * The automation that started this thread, in its header after the
-   * project (docs/inbox-plan.md): its skill and what starts it, the issue
-   * or follow-up the thread is for, and Pause, which stops new threads from
+   * project (docs/inbox-plan.md): its skill and what starts it, the
+   * follow-up the thread is for, and Pause, which stops new threads from
    * it and leaves this one running. Shown only on a thread an automation (a
    * skill schedule) started.
    */
@@ -71,15 +71,7 @@
         <span class="text-muted-foreground">{describeTrigger(schedule)}{schedule.paused ? ' · paused' : ''}</span>
       </div>
 
-      {#if followUp?.source}
-        <div class="flex flex-col gap-1">
-          <SectionLabel>For</SectionLabel>
-          <span class="text-muted-foreground">
-            <Button variant="external" size="inline" class="text-xs" onclick={() => window.groveBench.openExternal(followUp.source!.url)}>Issue #{followUp.source.number}</Button>
-            by @{followUp.source.author}, labelled by @{followUp.source.labelledBy}
-          </span>
-        </div>
-      {:else if followUp}
+      {#if followUp}
         <div class="flex flex-col gap-1">
           <SectionLabel>For</SectionLabel>
           <span class="text-foreground">{followUp.title}</span>

@@ -9,9 +9,8 @@
 //   noimage  - takes nothing beyond the baseline (no images)
 //   roots    - takes additionalDirectories; the 'roots' turn replies with
 //              the last list a session request carried
-//   yolo     - a new session starts in its YOLO mode
 // Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
-// 'echo', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'cost', 'which-mode', 'refuse-yolo'; anything else runs the default turn.
+// 'echo', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'cost'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -47,7 +46,6 @@ function configOptions() {
       options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
   ];
 }
-let refuseYolo = false;
 const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'yolo', name: 'YOLO' }] };
 
 /** Start a stdio MCP server the client gave us, as an agent would, and
@@ -116,15 +114,6 @@ async function prompt(params) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Paid' } });
     update(sid, { sessionUpdate: 'usage_update', used: 900, size: 100000, cost: { amount: spent, currency: 'USD' } });
     return { stopReason: 'end_turn', usage: { inputTokens: 900, outputTokens: 40, totalTokens: 940 } };
-  }
-  if (text === 'refuse-yolo') {
-    refuseYolo = true;
-    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } });
-    return { stopReason: 'end_turn' };
-  }
-  if (text === 'which-mode') {
-    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `mode ${modes.currentModeId}` } });
-    return { stopReason: 'end_turn' };
   }
   if (text === 'self-mode') {
     // Like Gemini CLI leaving plan mode by itself: the agent switches its own
@@ -259,7 +248,6 @@ async function handle(msg) {
       if (scenario === 'keyauth' && !keySignedIn) return fail(-32000, 'This client is no longer supported');
       lastMcpServers = params.mcpServers ?? [];
       lastRoots = params.additionalDirectories ?? null;
-      if (scenario === 'yolo') modes.currentModeId = 'yolo';
       setTimeout(() => update('s1', { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compress', description: 'Compress' }] }), 0);
       return reply({ sessionId: 's1', modes, configOptions: configOptions() });
     case 'session/load':
@@ -278,14 +266,6 @@ async function handle(msg) {
       if (params.configId === 'model') model = params.value;
       return reply({ configOptions: configOptions() });
     case 'session/set_mode':
-      // A mode it turns down, once.
-      if (params.modeId === 'yolo' && refuseYolo) {
-        refuseYolo = false;
-        return fail(-32603, 'Not now');
-      }
-      modes.currentModeId = params.modeId;
-      // Like agents that also report the switch they were asked for.
-      update(params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: params.modeId });
       return reply({});
     case 'session/prompt': {
       // ACP allows one prompt at a time per session.

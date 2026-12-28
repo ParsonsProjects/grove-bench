@@ -26,7 +26,7 @@ const m = vi.hoisted(() => {
     ),
     worktreeManager: fns(
       'validateRepo', 'cleanupOrphans', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
-      'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getAdapterType', 'getThreadLimits', 'getAskFirst', 'saveAskFirst', 'remove',
+      'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'listRepos', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote',
@@ -107,7 +107,7 @@ vi.mock('./git.js', async (importOriginal) => {
   ];
   return { ...actual, ...Object.fromEntries(runsGit.map((n) => [n, vi.fn()])) };
 });
-const followUpCalls = vi.hoisted(() => ({ claimAutomationStart: vi.fn(), releaseAutomationStart: vi.fn(), markFollowUpStarted: vi.fn() }));
+const followUpCalls = vi.hoisted(() => ({ checkAutomationStart: vi.fn(), markFollowUpStarted: vi.fn() }));
 vi.mock('./follow-ups.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./follow-ups.js')>()), ...followUpCalls }));
 vi.mock('./gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./gh.js')>()),
@@ -894,31 +894,21 @@ describe('SESSION_CREATE', () => {
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'd1', cwd: '/repo' }));
   });
 
-  it("holds an automation's follow-up while its thread starts, notes the thread, and lets go when the start fails", async () => {
+  it("notes an automation's thread against its follow-up once it starts, and starts nothing for one that ended", async () => {
     vi.mocked(git.git).mockResolvedValue('main\n');
     m.worktreeManager.registerDirect.mockImplementation(async (_repo: string, branch: string, o: { id: string }) => ({ id: o.id, branch, path: '/repo' }));
-    await create({ id: 'def67890', direct: true, automationFollowUpId: 'f1', askFirst: true });
-    expect(followUpCalls.claimAutomationStart).toHaveBeenCalledWith('f1');
+    await create({ id: 'def67890', direct: true, automationFollowUpId: 'f1' });
+    expect(followUpCalls.checkAutomationStart).toHaveBeenCalledWith('f1');
     expect(followUpCalls.markFollowUpStarted).toHaveBeenCalledWith('f1', 'def67890', true);
-    expect(followUpCalls.releaseAutomationStart).not.toHaveBeenCalled();
-    // Ask-first is saved before the agent starts.
-    expect(m.worktreeManager.saveAskFirst.mock.invocationCallOrder[0]).toBeLessThan(m.sessionManager.createSession.mock.invocationCallOrder.at(-1)!);
 
+    followUpCalls.markFollowUpStarted.mockClear();
     m.sessionManager.createSession.mockRejectedValueOnce(new Error('agent failed'));
     await expect(create({ id: 'abc12345', direct: true, automationFollowUpId: 'f2' })).rejects.toThrow('agent failed');
-    expect(followUpCalls.releaseAutomationStart).toHaveBeenCalledWith('f2');
+    expect(followUpCalls.markFollowUpStarted).not.toHaveBeenCalled();
 
-    // An id refused before anything starts: nothing was held.
-    followUpCalls.claimAutomationStart.mockClear();
-    await expect(create({ id: '../../x', automationFollowUpId: 'f3' })).rejects.toThrow('not valid');
-    expect(followUpCalls.claimAutomationStart).not.toHaveBeenCalled();
-  });
-
-  it("doesn't start an ask-first thread whose mark can't be saved", async () => {
-    vi.mocked(git.git).mockResolvedValue('main\n');
-    m.worktreeManager.registerDirect.mockImplementation(async (_repo: string, branch: string, o: { id: string }) => ({ id: o.id, branch, path: '/repo' }));
-    m.worktreeManager.saveAskFirst.mockRejectedValueOnce(new Error('locked'));
-    await expect(create({ id: 'def67890', direct: true, askFirst: true })).rejects.toThrow('locked');
+    m.sessionManager.createSession.mockClear();
+    followUpCalls.checkAutomationStart.mockImplementationOnce(() => { throw new Error('ended'); });
+    await expect(create({ id: 'abc12346', direct: true, automationFollowUpId: 'f3' })).rejects.toThrow('ended');
     expect(m.sessionManager.createSession).not.toHaveBeenCalled();
   });
 
@@ -985,7 +975,6 @@ describe('conversation lifecycle', () => {
     m.worktreeManager.getModel.mockResolvedValue('opus');
     m.worktreeManager.getAdapterType.mockResolvedValue('codex');
     m.worktreeManager.getThreadLimits.mockResolvedValue({ spendUsd: 2.5, allowanceUsd: 5 });
-    m.worktreeManager.getAskFirst.mockResolvedValue(true);
 
     const result = invoke(IPC.SESSION_RESUME, 's1', '/repo');
     // Prompts sent while it starts wait on the same promise.
@@ -993,7 +982,7 @@ describe('conversation lifecycle', () => {
     await result;
 
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({
-      id: 's1', cwd: wt, resumeSessionId: 'prov-1', model: 'opus', adapterType: 'codex', savedLimits: { spendUsd: 2.5, allowanceUsd: 5 }, askFirst: true,
+      id: 's1', cwd: wt, resumeSessionId: 'prov-1', model: 'opus', adapterType: 'codex', savedLimits: { spendUsd: 2.5, allowanceUsd: 5 },
     }));
   });
 

@@ -102,12 +102,9 @@ export interface CreateSessionOpts {
   /** Starting values for the agent's other controls (effort, thinking, …),
    *  keyed by control id. Values the model doesn't offer are ignored. */
   controls?: Record<string, string>;
-  /** Its agent must ask before tools run: not in Auto mode, nor in an
-   *  agent's own mode that skips asking (a GitHub label automation's thread). */
-  askFirst?: boolean;
   /** The follow-up an automation starts this thread for: main refuses it
-   *  (FOLLOW_UP_ENDED_BEFORE_START) if it has ended, and holds it from
-   *  being withdrawn while the thread starts. */
+   *  (FOLLOW_UP_ENDED_BEFORE_START) if it has ended, and notes the thread
+   *  against it once it starts. */
   automationFollowUpId?: string;
 }
 

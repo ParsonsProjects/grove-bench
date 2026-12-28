@@ -22,8 +22,7 @@ vi.mock('./logger.js', () => ({
 
 import {
   addFollowUp,
-  automationStartClaimed,
-  claimAutomationStart,
+  checkAutomationStart,
   closeFollowUp,
   followUpOperationsFor,
   followUpsForSystemPrompt,
@@ -32,7 +31,6 @@ import {
   markFollowUpStarted,
   onFollowUpsChanged,
   removeFollowUp,
-  releaseAutomationStart,
   reopenFollowUp,
   resetFollowUpsForTest,
   resolveProject,
@@ -209,91 +207,6 @@ describe('addFollowUp', () => {
     expect(() => addFollowUp({ repoPath: '/repo', title: 'lost', details: '' })).toThrow(/couldn't save/);
     expect(listFollowUps()).toEqual([kept]);
     expect(listener).not.toHaveBeenCalled();
-  });
-});
-
-describe('addFollowUp from a GitHub issue', () => {
-  const source = (n: number, automationId = 'a1') => ({
-    kind: 'github' as const, key: `acme/app#${n}`, url: `https://github.com/acme/app/issues/${n}`, number: n, author: 'o', labelledBy: 'm', automationId,
-  });
-
-  it('adds one per issue, even with a title already listed, and the same issue only once', () => {
-    const own = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '' }).followUp;
-    const fromIssue = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: 'Body', source: source(1) });
-    expect(fromIssue.existing).toBe(false);
-    expect(fromIssue.followUp.id).not.toBe(own.id);
-    expect(fromIssue.followUp.source).toEqual(source(1));
-    markFollowUpDone(fromIssue.followUp.id, {});
-    const again = addFollowUp({ repoPath: '/repo', title: 'Renamed', details: '', source: source(1) });
-    expect(again).toMatchObject({ existing: true, followUp: { id: fromIssue.followUp.id } });
-    // Another automation's is its own.
-    expect(addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1, 'a2') }).existing).toBe(false);
-  });
-
-  it("holds a follow-up an automation is starting until its thread is saved against it, and refuses one that ended", () => {
-    const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
-    claimAutomationStart(f.id);
-    expect(automationStartClaimed(f.id)).toBe(true);
-    // A save that fails keeps the hold: the window tries the note again.
-    mockWriteFileSync.mockImplementationOnce(() => { throw Object.assign(new Error('locked'), { code: 'EPERM' }); });
-    expect(() => markFollowUpStarted(f.id, 't1', true)).toThrow();
-    expect(automationStartClaimed(f.id)).toBe(true);
-    markFollowUpStarted(f.id, 't1', true);
-    expect(automationStartClaimed(f.id)).toBe(false);
-    // A start that failed lets go.
-    claimAutomationStart(f.id);
-    releaseAutomationStart(f.id);
-    expect(automationStartClaimed(f.id)).toBe(false);
-    closeFollowUp(f.id, { withdrawn: true });
-    expect(() => claimAutomationStart(f.id)).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
-  });
-
-  it("hands you a follow-up withdrawn while you started its thread, and never replaces it", () => {
-    const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
-    closeFollowUp(f.id, { withdrawn: true });
-    markFollowUpStarted(f.id, 'mine');
-    const [now] = (listFollowUps() ?? []).filter((x) => x.id === f.id);
-    expect(now).toMatchObject({ byHand: true, startedSessionIds: ['mine'] });
-    expect(now.closedAt).toBeUndefined();
-    // Labelled again: the same one, still yours.
-    expect(addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) })).toMatchObject({ existing: true, followUp: { id: f.id, byHand: true } });
-  });
-
-  it("hands a withdrawn follow-up you reopen to you, for good", () => {
-    const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
-    closeFollowUp(f.id, { withdrawn: true });
-    expect(reopenFollowUp(f.id)).toMatchObject({ id: f.id, byHand: true });
-    expect(reopenFollowUp(f.id).withdrawn).toBeUndefined();
-    // One closed any other way reopens as it was.
-    const { followUp: g } = addFollowUp({ repoPath: '/repo', title: 'Other', details: '', source: source(2) });
-    closeFollowUp(g.id, {});
-    expect(reopenFollowUp(g.id).byHand).toBeUndefined();
-  });
-
-  it('brings back a withdrawn issue follow-up, in its place, once the issue is labelled again', () => {
-    const { followUp: first } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: 'Old', source: source(1) });
-    closeFollowUp(first.id, { reason: 'lost the label', withdrawn: true });
-    const again = addFollowUp({ repoPath: '/repo', title: 'Crash on save (v2)', details: 'New', source: source(1) }, 99);
-    expect(again.existing).toBe(false);
-    expect(again.followUp).toMatchObject({ id: first.id, title: 'Crash on save (v2)', details: 'New', createdAt: 99 });
-    expect(again.followUp.closedAt).toBeUndefined();
-    expect(again.followUp.withdrawn).toBeUndefined();
-    expect((listFollowUps() ?? []).filter((f) => f.id === first.id)).toHaveLength(1);
-    // Closed any other way, it stays closed.
-    closeFollowUp(first.id, {});
-    expect(addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) }).existing).toBe(true);
-  });
-
-  it('drops the issue marks older versions kept, keeping the follow-up', () => {
-    disk = JSON.stringify([{ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1, fromIssue: { url: 'u', number: 1, author: 'a' }, readBySessionIds: ['s'] }]);
-    const [f] = listFollowUps() ?? [];
-    expect(f).toEqual({ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1 });
-  });
-
-  it('drops a damaged source from the file, keeping the follow-up', () => {
-    disk = JSON.stringify([{ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1, source: { kind: 'github', key: 3 } }]);
-    resetFollowUpsForTest();
-    expect(listFollowUps()).toEqual([{ id: 'x1', repoPath: '/repo', title: 'T', details: '', createdAt: 1 }]);
   });
 });
 
@@ -573,6 +486,14 @@ describe('resolveProject', () => {
 });
 
 describe('a thread an automation started', () => {
+  it("isn't started for a follow-up that has ended or is gone", () => {
+    const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '' });
+    expect(() => checkAutomationStart(f.id)).not.toThrow();
+    closeFollowUp(f.id);
+    expect(() => checkAutomationStart(f.id)).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
+    expect(() => checkAutomationStart('gone')).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
+  });
+
   it('marks what its agent leaves, saved, and not what a thread started by hand leaves', async () => {
     const started = addFollowUp({ repoPath: '/repo', title: 'Start me', details: '' }).followUp;
     markFollowUpStarted(started.id, 'auto', true);
@@ -605,16 +526,6 @@ describe('followUpsForSystemPrompt', () => {
     expect(prompt).toContain('your work finishes one of the open ones listed below');
     expect(prompt).toContain('They work across projects');
     expect(prompt).not.toContain('<open_follow_ups>');
-  });
-
-  it("lists an issue's follow-up with its number, open or ended", () => {
-    const src = (n: number) => ({ kind: 'github' as const, key: `acme/app#${n}`, url: 'u', number: n, author: 'o', labelledBy: 'm', automationId: 'a1' });
-    const open = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: src(12) }).followUp;
-    const ended = addFollowUp({ repoPath: '/repo', title: 'Old crash', details: '', source: src(9) }).followUp;
-    closeFollowUp(ended.id, {});
-    const prompt = followUpsForSystemPrompt('/repo');
-    expect(prompt).toContain(`- ${open.id}: Crash on save (GitHub issue #12)`);
-    expect(prompt).toContain(`- ${ended.id} (closed, GitHub issue #9): Old crash`);
   });
 
   it('marks the titles as notes from other agents, in a block they cannot close', () => {

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { PERMISSION_MODES } from '../shared/types.js';
 import { FOLLOW_UP_PRIORITIES } from '../shared/follow-ups.js';
-import { allowsAutoMode, MAX_IMPORTED_ISSUES, MAX_LABEL_LENGTH, MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
+import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
 
 /**
  * Checks for skill schedules, both as saved in app-state.json and as the
@@ -24,13 +24,6 @@ const timingSchema = z.discriminatedUnion('kind', [
 const triggerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('timing') }),
   z.object({ kind: z.literal('followUp'), priority: z.enum(FOLLOW_UP_PRIORITIES) }),
-  z.object({
-    kind: z.literal('githubLabel'),
-    // GitHub takes several labels as a comma-separated list, so one label
-    // can't hold a comma.
-    label: z.string().trim().min(1, 'Enter the label to watch for').max(MAX_LABEL_LENGTH, `Keep the label under ${MAX_LABEL_LENGTH} characters`)
-      .refine((l) => !l.includes(','), 'Enter one label, without commas'),
-  }),
 ]);
 
 const fields = {
@@ -46,12 +39,6 @@ const fields = {
   paused: z.boolean(),
 };
 
-/** Auto mode becomes Ask where the trigger doesn't allow it (allowsAutoMode).
- *  The form doesn't offer it: this is for one saved before that. */
-function withoutAutoForIssues<T extends Pick<SkillScheduleInput, 'trigger' | 'permissionMode'>>(schedule: T): T {
-  return schedule.permissionMode === 'auto' && !allowsAutoMode(schedule) ? { ...schedule, permissionMode: 'default' } : schedule;
-}
-
 /** A trigger other than timing never reads the timing, and the form hides
  *  it, so an unused timing it can't check doesn't block the save: it is
  *  kept when well formed, else reset to this. */
@@ -65,8 +52,7 @@ function withUsableTiming(raw: unknown): unknown {
 }
 
 /** What the schedule form sends: the fields, plus the id when editing. */
-export const scheduleInputSchema = z.preprocess(withUsableTiming, z.object({ ...fields, id: z.string().min(1).optional() })
-  .transform(withoutAutoForIssues)) satisfies z.ZodType<SkillScheduleInput, unknown>;
+export const scheduleInputSchema = z.preprocess(withUsableTiming, z.object({ ...fields, id: z.string().min(1).optional() })) satisfies z.ZodType<SkillScheduleInput, unknown>;
 
 const outcomeSchema = z.object({
   at: z.number(),
@@ -81,9 +67,8 @@ const scheduleSchema = z.object({
   scheduledFrom: z.number(),
   checkedThrough: z.number(),
   lastOutcome: outcomeSchema.optional(),
-  importedIssues: z.array(z.string()).max(MAX_IMPORTED_ISSUES).optional().catch(undefined),
   sessionIds: z.array(z.string()).max(MAX_SCHEDULE_SESSIONS),
-}).transform(withoutAutoForIssues);
+});
 
 /** Keeps the well-formed schedules and drops the rest, so one bad entry
  *  doesn't lose them all. */

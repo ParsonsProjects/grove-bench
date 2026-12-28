@@ -358,21 +358,15 @@ export function registerHandlers() {
     const checksAbort = new AbortController();
     let checksDone!: () => void;
     sessionManager.trackPendingSetup(id, new Promise<void>((resolve) => { checksDone = resolve; }), checksAbort);
-    // An automation's follow-up: refused if it ended meanwhile, and held
-    // from a GitHub poll's withdrawal from here, before any await, until the
-    // thread is noted against it.
+    // An automation's follow-up: refused if it ended meanwhile.
     const followUpId = typeof opts.automationFollowUpId === 'string' ? opts.automationFollowUpId : undefined;
-    let claimed = false;
     try {
-      if (followUpId) {
-        followUps.claimAutomationStart(followUpId);
-        claimed = true;
-      }
+      if (followUpId) followUps.checkAutomationStart(followUpId);
       const result = await startNewSession(event, opts, id, startedAt, checksAbort.signal);
       if (followUpId) {
         // Here, not only when the window says so (followUpStarted), which a
-        // reload could keep from coming. A save that fails keeps the hold:
-        // the window's note tries again.
+        // reload could keep from coming. When the save fails, the window's
+        // note tries again.
         try {
           followUps.markFollowUpStarted(followUpId, id, true);
         } catch (e) {
@@ -380,9 +374,6 @@ export function registerHandlers() {
         }
       }
       return result;
-    } catch (e) {
-      if (claimed && followUpId) followUps.releaseAutomationStart(followUpId);
-      throw e;
     } finally {
       checksDone();
     }
@@ -463,7 +454,6 @@ export function registerHandlers() {
     const permissionMode = isPermissionMode(opts.permissionMode) ? opts.permissionMode : undefined;
     const model = typeof opts.model === 'string' && opts.model ? opts.model : undefined;
     const controls = sanitizeControls(opts.controls);
-    const askFirst = opts.askFirst === true;
     // A stopped thread keeps its id in the manifest.
     if (opts.id !== undefined && await worktreeManager.getWorktreeOrManifest(id)) throw new Error(ID_IN_USE);
 
@@ -496,9 +486,6 @@ export function registerHandlers() {
 
       let session: SessionInfo;
       try {
-        // Saved before the agent starts, so a resume always has it; a start
-        // that can't save it fails rather than lose it.
-        if (askFirst) await worktreeManager.saveAskFirst(entry.id, true);
         session = await sessionManager.createSession({
           id: entry.id,
           branch: entry.branch,
@@ -510,7 +497,6 @@ export function registerHandlers() {
           model,
           controls,
           noGit,
-          askFirst,
         });
       } catch (err) {
         perfSteps.fail(entry.id, 'setup failed');
@@ -726,9 +712,6 @@ export function registerHandlers() {
         // Start agent in the worktree
         signal.throwIfAborted();
         emitPrelaunch({ type: 'status', message: 'Starting agent…' });
-        // Saved before the agent starts, so a resume always has it; a start
-        // that can't save it fails rather than lose it.
-        if (askFirst) await worktreeManager.saveAskFirst(worktree.id, true);
         await sessionManager.createSession({
           id: worktree.id,
           branch: worktree.branch,
@@ -740,7 +723,6 @@ export function registerHandlers() {
           permissionMode,
           model,
           controls,
-          askFirst,
           adoptSetupEvents: () => {
             const events = prelaunchEvents.get(id) ?? [];
             prelaunchEvents.delete(id);
@@ -818,7 +800,6 @@ export function registerHandlers() {
       const adapterType = await worktreeManager.getAdapterType(id);
       // ...and what it has spent, which its history may no longer add up to.
       const savedLimits = await worktreeManager.getThreadLimits(id);
-      const askFirst = await worktreeManager.getAskFirst(id);
       logger.info(`Resuming session: id=${id}, branch=${worktree.branch}, providerSession=${providerSessionId ?? 'none'}, model=${savedModel ?? 'default'}`);
       perfSteps.step(id, 'lookup');
 
@@ -834,7 +815,6 @@ export function registerHandlers() {
         adapterType,
         noGit: !!worktree.noGit,
         savedLimits,
-        askFirst,
       });
 
       logger.info(`Session resumed: id=${session.id}`);

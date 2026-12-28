@@ -410,7 +410,7 @@ describe('follow-up automations', () => {
     });
   });
 
-  it("leaves you a follow-up a thread from a follow-up or issue automation left, so they can't feed each other", async () => {
+  it("leaves you a follow-up a follow-up automation's thread left, so they can't feed each other", async () => {
     schedulesStore.list = [onFollowUps({ sessionIds: ['run1'] }), schedule({ id: 'timed', sessionIds: ['daily1'] })];
     followUpsStore.list = [followUp('chain', { fromSessionId: 'run1' }), followUp('fromClock', { fromSessionId: 'daily1' })];
     await schedulesStore.runFollowUps();
@@ -418,27 +418,11 @@ describe('follow-up automations', () => {
     expect(startThreadFor.mock.calls.map(([setup]) => (setup as { followUpId: string }).followUpId)).toEqual(['fromClock']);
   });
 
-  it("never starts an issue's thread in Auto mode, picked or the agent's default", async () => {
-    const source = (n: number) => ({ kind: 'github' as const, key: `acme/app#${n}`, url: `https://github.com/acme/app/issues/${n}`, number: n, author: 'o', labelledBy: 'm', automationId: 'gh' });
-    const run = async (permissionMode: SkillSchedule['permissionMode'], id: string) => {
-      schedulesStore.list = [onFollowUps({ id: 'gh', trigger: { kind: 'githubLabel', label: 'go' }, permissionMode })];
-      followUpsStore.list = [followUp(id, { source: source(1) })];
-      await schedulesStore.runFollowUps();
-      return (startThreadFor.mock.lastCall![0] as { controls?: Record<string, string> }).controls;
-    };
-    const before = settingsStore.current;
-    settingsStore.current = { ...before, adapterDefaults: { 'gemini-cli': { permissionMode: 'auto' } } };
-    expect(await run('auto', 'a')).toEqual({ permissionMode: 'default' });
-    expect(await run('', 'b')).toEqual({ permissionMode: 'default' });
-    expect(await run('plan', 'c')).toEqual({ permissionMode: 'plan' });
-    settingsStore.current = { ...settingsStore.current, adapterDefaults: {} };
-    expect(await run('', 'd')).toBeUndefined();
-    // Other automations keep the mode you picked.
+  it('starts in the mode you picked', async () => {
     schedulesStore.list = [onFollowUps({ permissionMode: 'auto' })];
-    followUpsStore.list = [followUp('e')];
+    followUpsStore.list = [followUp('a')];
     await schedulesStore.runFollowUps();
     expect(startThreadFor.mock.lastCall![0]).toMatchObject({ controls: { permissionMode: 'auto' } });
-    settingsStore.current = before;
   });
 
   it('waits while the gate is closed, saying why, and starts once it opens', async () => {
@@ -462,22 +446,6 @@ describe('follow-up automations', () => {
     followUpsStore.list = [followUp('a')];
     await schedulesStore.runFollowUps();
     expect(startThreadFor).not.toHaveBeenCalled();
-  });
-
-  it('starts the issues a GitHub label automation found, and leaves them to it', async () => {
-    const onLabel = onFollowUps({ id: 'gh', trigger: { kind: 'githubLabel', label: 'agent-ready' } });
-    schedulesStore.list = [onLabel, onFollowUps({ id: 'any', trigger: { kind: 'followUp', priority: 'low' } })];
-    const source = { kind: 'github' as const, key: 'acme/app#12', url: 'https://github.com/acme/app/issues/12', number: 12, author: 'o', labelledBy: 'm', automationId: 'gh' };
-    followUpsStore.list = [followUp('issue', { source })];
-    await schedulesStore.runFollowUps();
-    expect(startThreadFor).toHaveBeenCalledTimes(1);
-    expect(startThreadFor.mock.calls[0][0]).toMatchObject({ followUpId: 'issue', askFirst: true });
-    expect(startThreadFor.mock.calls[0][0].text).toContain('This is GitHub issue #12');
-    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('gh', { sessionId: 't1' });
-
-    // Run now with nothing found says how often GitHub is checked.
-    expect(await schedulesStore.run(onLabel)).toBe(false);
-    expect(sessionStore.error).toBe('Automation "work-linear-issue" has no labelled issue waiting to start. Grove checks GitHub every 5 minutes.');
   });
 
   it('looks for follow-ups to start once its schedules are in, whichever arrives last', async () => {

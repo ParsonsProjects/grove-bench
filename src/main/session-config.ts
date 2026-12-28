@@ -5,7 +5,6 @@
 import path from 'node:path';
 import type { AgentEvent, PermissionMode } from '../shared/types.js';
 import { CONTROL_IDS } from '../shared/types.js';
-import { askingValue } from '../shared/ask-first.js';
 import type { AgentAdapter } from './adapters/types.js';
 import * as memory from './memory.js';
 import * as followUps from './follow-ups.js';
@@ -92,7 +91,6 @@ export function initialControls(
   model: string | null,
   adapterDefaults: Record<string, string> | undefined,
   chosen?: Record<string, string> | null,
-  askFirst = false,
 ): Record<string, string> {
   const values: Record<string, string> = {};
   for (const d of adapter.getControls(model)) {
@@ -103,7 +101,6 @@ export function initialControls(
     if (offered(saved)) values[d.id] = saved;
     const pick = chosen?.[d.id];
     if (offered(pick)) values[d.id] = pick;
-    if (askFirst) values[d.id] = askingValue(d, values[d.id]);
   }
   return values;
 }

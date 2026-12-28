@@ -226,9 +226,6 @@ function describeFollowUp(f: FollowUp, now: number, full: boolean, withProject =
     : f.fromRepoPath ? ` from project ${projectName(f.fromRepoPath)}` : '';
   const project = withProject ? ` Project ${projectName(f.repoPath)}.` : '';
   const lines = [`## ${f.id}: ${f.title}`, `${PRIORITY_TEXT[followUpPriority(f)]}.${project} Added ${formatAge(f.createdAt, { now, long: true })}${from}.`];
-  if (f.source) {
-    lines.push(`From GitHub issue #${f.source.number}, opened by @${f.source.author} and labelled by @${f.source.labelledBy}.`);
-  }
   if (f.startedSessionIds?.length) lines.push(`A thread was started from it ${f.startedSessionIds.length === 1 ? 'once' : `${f.startedSessionIds.length} times`}.`);
   const endedBranch = followUpEndedBranch(f);
   const onBranch = endedBranch ? ` on branch ${endedBranch}` : '';

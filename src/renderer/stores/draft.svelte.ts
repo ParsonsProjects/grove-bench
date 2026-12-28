@@ -68,8 +68,6 @@ export interface Draft {
   followUpId?: string;
   /** Set when an automation starts it (startThreadFor's byAutomation). */
   byAutomation?: boolean;
-  /** Its agent must ask before tools run (startThreadFor's askFirst). */
-  askFirst?: boolean;
 }
 
 /** Whether a draft has a first message to send: something typed, or
@@ -101,9 +99,6 @@ export interface ThreadSetup {
   /** An automation starts it: what its agent leaves is marked so, and no
    *  follow-up automation starts that (followUpsToStart). */
   byAutomation?: boolean;
-  /** Its agent must ask before tools run, whatever mode it would start in
-   *  (a GitHub label automation's: its task is an outsider's words). */
-  askFirst?: boolean;
 }
 
 /** What startThreadFor did: the new thread's id, or why it didn't start. */
@@ -610,7 +605,6 @@ class DraftStore {
       ...(d.model ? { model: d.model } : {}),
       ...(Object.keys(others).length > 0 ? { controls: others } : {}),
       ...(mode ? { permissionMode: mode as CreateSessionOpts['permissionMode'] } : {}),
-      ...(d.askFirst ? { askFirst: true } : {}),
       ...(d.byAutomation && d.followUpId ? { automationFollowUpId: d.followUpId } : {}),
       // Main refuses links for a thread in the project folder.
       ...(d.start.kind !== 'folder' && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
@@ -708,7 +702,6 @@ class DraftStore {
       attachments: [],
       ...(setup.followUpId ? { followUpId: setup.followUpId } : {}),
       ...(setup.byAutomation ? { byAutomation: true } : {}),
-      ...(setup.askFirst ? { askFirst: true } : {}),
     };
     // The new row takes the screen; a refusal shouldn't leave the landing
     // screen where the asking thread was.

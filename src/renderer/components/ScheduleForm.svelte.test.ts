@@ -96,18 +96,6 @@ describe('ScheduleForm', () => {
     await waitFor(() => expect(mockGroveBench.saveSkillSchedule).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: '' })));
   });
 
-  it("doesn't keep Auto mode for a schedule started by labelled issues", async () => {
-    mockGroveBench.getAdapterControls.mockResolvedValue([{ ...acpModes, options: [...acpModes.options, { value: 'auto', label: 'Auto' }] }]);
-    render(ScheduleForm, { repoPath: '/repo', initial: { ...existing, permissionMode: 'auto' }, onclose: () => {} });
-    expect(await screen.findByText('Auto')).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole('radio', { name: 'Issue labelled' }));
-    expect(screen.queryByText('Auto')).toBeNull();
-    expect(screen.getByText(/never start in Auto mode/)).toBeInTheDocument();
-    await fireEvent.input(screen.getByLabelText('Label'), { target: { value: 'go' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(mockGroveBench.saveSkillSchedule).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: '' })));
-  });
-
   it('says so only once the list is in: no skills, or a failed read', async () => {
     let finish!: (list: typeof skills) => void;
     mockGroveBench.listAgentSkills.mockReturnValue(new Promise((r) => { finish = r; }));
@@ -190,23 +178,6 @@ describe('ScheduleForm', () => {
     const sent = structuredClone(mockGroveBench.saveSkillSchedule.mock.calls[0][0]);
     expect(sent.trigger).toBeUndefined();
     expect(sent.timing).toEqual({ kind: 'daily', time: '09:00', weekdaysOnly: true });
-  });
-
-  it('runs on a GitHub label, saying what is missing until one is given', async () => {
-    const onclose = vi.fn();
-    render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose });
-    await fireEvent.click(screen.getByRole('radio', { name: 'Issue labelled' }));
-    expect(await screen.findByText('Enter the label to watch for')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-    await fireEvent.input(screen.getByLabelText('Label'), { target: { value: 'a,b' } });
-    expect(await screen.findByText('Enter one label, without commas')).toBeInTheDocument();
-    await fireEvent.input(screen.getByLabelText('Label'), { target: { value: 'agent-ready' } });
-    expect(screen.getByText(/Issues labelled before are left alone/)).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(onclose).toHaveBeenCalled());
-    expect(structuredClone(mockGroveBench.saveSkillSchedule.mock.calls[0][0])).toEqual({
-      ...existing, trigger: { kind: 'githubLabel', label: 'agent-ready' },
-    });
   });
 
   it('loads the agents for its picker, as nothing else may have yet', async () => {
