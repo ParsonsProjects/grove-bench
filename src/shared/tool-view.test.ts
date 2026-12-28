@@ -95,6 +95,15 @@ describe('view helpers', () => {
     expect(changesFiles({ kind: 'other', summary: 'npm run codegen' }, 'bash')).toBe(true);
   });
 
+  it("reads Monitor as the command it runs, or the address it listens to", () => {
+    const view = claudeToolView('Monitor', { description: 'Watch the build', command: 'tail -f build.log', timeout_ms: 1000 });
+    expect(view).toEqual({ kind: 'shell', command: 'tail -f build.log' });
+    expect(categoryForView(view)).toBe('bash');
+    const socket = claudeToolView('Monitor', { description: 'Watch prices', ws: { url: 'wss://example.com/feed' }, timeout_ms: 1000 });
+    expect(socket.kind).toBe('other');
+    expect(toolViewSummary(socket)).toBe('wss://example.com/feed');
+  });
+
   it('summarises a view by its most telling field', () => {
     expect(toolViewSummary({ kind: 'shell', command: 'ls' })).toBe('ls');
     expect(toolViewSummary({ kind: 'read', path: 'a.ts' })).toBe('a.ts');

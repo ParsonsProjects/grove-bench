@@ -1,6 +1,6 @@
 # Terminal Tab
 
-The Terminal tab (`Alt+4`) provides a full terminal emulator connected to your thread's worktree directory.
+The Terminal tab (`Alt+4`, or the terminal button at the top of the thread) opens beside the thread and provides a full terminal emulator connected to your thread's worktree directory.
 
 ## Overview
 

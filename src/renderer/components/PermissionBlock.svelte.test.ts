@@ -41,12 +41,29 @@ describe('PermissionBlock commands', () => {
     expect(screen.getByText(/As the agent describes it/)).toBeInTheDocument();
   });
 
+  it('shows the command Monitor will run, not only its description', () => {
+    render(PermissionBlock, {
+      sessionId: 's1', requestId: 'r1', toolName: 'Monitor', resolved: false, toolCategory: 'bash',
+      toolInput: { description: 'Watch the build', command: 'tail -f build.log', timeout_ms: 1000 },
+    });
+    expect(screen.getByText('tail -f build.log')).toBeInTheDocument();
+  });
+
+  it("shows another tool's command beside how the call describes itself", () => {
+    render(PermissionBlock, {
+      sessionId: 's1', requestId: 'r1', toolName: 'mcp__box__run', resolved: false, toolCategory: 'other',
+      toolInput: { description: 'Tidy up', command: 'rm -rf build' },
+    });
+    expect(screen.getByText('Tidy up')).toBeInTheDocument();
+    expect(screen.getByText('rm -rf build')).toBeInTheDocument();
+  });
+
   it("names what any agent's read or search is about, from its view", () => {
     render(PermissionBlock, {
       sessionId: 's1', requestId: 'r1', toolName: 'read', toolInput: {}, resolved: false,
       toolCategory: 'read', toolView: { kind: 'read', path: 'docs/notes.md' },
     });
-    expect(screen.getByText('docs/notes.md')).toBeInTheDocument();
+    expect(screen.getByTitle('docs/notes.md')).toHaveTextContent('docs/notes.md');
   });
 });
 
@@ -120,6 +137,21 @@ describe('PermissionBlock always-allow button', () => {
     const button = screen.getByRole('button', { name: 'Allow all commands' });
     expect(button).toHaveAttribute('title', expect.stringContaining('every shell command'));
     expect(screen.queryByRole('button', { name: 'Always Allow' })).toBeNull();
+  });
+
+  it("offers \"Allow all edits\" only where the thread's mode doesn't accept edits yet", () => {
+    const edit = { sessionId: 's-mode', requestId: 'r1', toolName: 'Write', toolInput: {}, toolCategory: 'edit' as const, resolved: false };
+    for (const [mode, offered] of [['default', true], ['plan', true], ['acceptEdits', false], ['readSafe', false], ['auto', false]] as const) {
+      messageStore.modeBySession['s-mode'] = mode;
+      render(PermissionBlock, edit);
+      expect(screen.queryByRole('button', { name: /Allow all edits/ }) !== null, mode).toBe(offered);
+      expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+      cleanup();
+      render(PermissionBlock, { ...props, sessionId: 's-mode', resolved: false });
+      expect(screen.getByRole('button', { name: 'Allow all commands' }), mode).toBeInTheDocument();
+      cleanup();
+    }
+    delete messageStore.modeBySession['s-mode'];
   });
 });
 
@@ -216,5 +248,51 @@ describe('PermissionBlock edit preview', () => {
     expect(screen.queryByRole('button', { name: 'side-by-side' })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Show edit to src/data.ts' }));
     expect(screen.getByRole('button', { name: 'side-by-side' })).toBeInTheDocument();
+  });
+});
+
+describe('PermissionBlock shows what is being approved', () => {
+  const plan = { ...props, toolName: 'ExitPlanMode', toolInput: {}, isPlanExecution: true, planText: 'Delete the old cache' };
+
+  it('shows a plan until it is answered', async () => {
+    render(PermissionBlock, { ...plan, resolved: false });
+    expect(screen.getByText('Delete the old cache')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'hide plan' }));
+    expect(screen.queryByText('Delete the old cache')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'show plan' }));
+    expect(screen.getByText('Delete the old cache')).toBeInTheDocument();
+
+    cleanup();
+    render(PermissionBlock, { ...plan, resolved: true, decision: 'allow' });
+    expect(screen.queryByText('Delete the old cache')).toBeNull();
+  });
+
+  it.each(['src/deep/folder/cache.ts', 'C:\\work\\deep\\cache.ts'])("keeps a long path's file name apart from its folders: %s", (path) => {
+    render(PermissionBlock, {
+      ...props, resolved: false, toolName: 'Edit', toolCategory: 'edit',
+      toolInput: { file_path: path, old_string: 'a', new_string: 'b' },
+    });
+    expect(screen.getByText('cache.ts')).toBeInTheDocument();
+    expect(screen.getByTitle(/Open in editor/)).toHaveTextContent(path);
+    expect(screen.getByTitle(/Open in editor/).title).toContain(path);
+  });
+
+  it('says when a command is cut off, and opens it in full', async () => {
+    const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+    try {
+      render(PermissionBlock, { ...props, resolved: false });
+      const box = screen.getByText('npm install zod');
+      expect(box).toHaveStyle({ maxHeight: '50vh' });
+      await fireEvent.click(await screen.findByRole('button', { name: 'Cut off here. Show all of the command' }));
+      expect(screen.getByText('npm install zod')).toHaveStyle({ maxHeight: 'none' });
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it('says nothing about a command that fits', () => {
+    render(PermissionBlock, { ...props, resolved: false });
+    expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
   });
 });

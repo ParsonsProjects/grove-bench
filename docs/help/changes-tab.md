@@ -1,8 +1,10 @@
 # Changes Tab
 
-The Changes tab (`Alt+2`) shows the git status of your thread's worktree, letting you review all file modifications the agent has made.
+The Changes tab (`Alt+2`, or the file button at the top of the thread) opens beside the thread and shows the git status of your thread's worktree, letting you review all file modifications the agent has made.
 
 It keeps up as the agent works, when a command you type in the Terminal tab finishes within two minutes (its output stops for a second), when you open this tab, and when you come back to the window from another app, such as an editor you committed from.
+
+**Overall** and **By turn** at its top switch between the changes as they stand now and what each turn did (see [Checkpoints](checkpoints-tab.md)).
 
 In a thread that runs without git there is nothing to compare against, so the tab only says it needs git. Check the agent's edits in your editor or file explorer.
 
@@ -10,13 +12,13 @@ If git isn't installed, or is older than 2.23, a warning says so, with **Downloa
 
 ## Linked projects
 
-A thread that also works in other projects (**Also works in** on the draft) has a **Project** switch at the top of the tab: its own project first, then each linked one. Pick a linked project to see the changes in the thread's copy of it, with **Branch** and **Uncommitted** as below. **Branch** compares against the base of the branch's pull request, else **Default base branch** from **Settings → Git & worktrees** when it is set, else that project's default branch. It's read only: nothing can be staged, reverted or committed there, and **Review changes** and **Branch…** stay with the thread's own project. Line comments still go to the thread's agent, and say which project and copy they are about. Viewed marks and comments are kept for each project apart. The view is read when you open it, every few seconds while the agent works, after each turn and when you come back to the window.
+A thread that also works in other projects (**Also works in** on the draft) has a **Project** switch at the top of the tab: its own project first, then each linked one. The Branch tab has the same switch, and both stay on the same project. Pick a linked project to see the changes in the thread's copy of it, with **All changes** and **Uncommitted** as below. **All changes** compares against the base of the branch's pull request, else **Default base branch** from **Settings → Git & worktrees** when it is set, else that project's default branch. It's read only: nothing can be staged, reverted or committed there (push from the [Branch tab](status-bar.md#linked-projects)), and **Review changes** and **Branch…** stay with the thread's own project. Line comments still go to the thread's agent, and say which project and copy they are about. Viewed marks and comments are kept for each project apart. The view is read when you open it, every few seconds while the agent works, after each turn and when you come back to the window.
 
-## Branch and Uncommitted
+## All Changes and Uncommitted
 
 The toggle at the top of the file list picks what the tab compares:
 
-- **Branch** (the default): everything changed on the thread's branch since it left the base branch, committed or not, like a pull request. The line under the toggle names the base (for example **vs main**). When the branch has an open pull request, the base is the one the PR merges into. Otherwise it's the base branch in Settings, or your project's default branch.
+- **All changes** (the default): everything changed on the thread's branch since it left the base branch, committed or not, like a pull request. The line under the toggle names the base (for example **vs main**). When the branch has an open pull request, the base is the one the PR merges into. Otherwise it's the base branch in Settings, or your project's default branch.
 - **Uncommitted**: only what isn't committed yet. This is where you stage files and commit.
 
 If there's no branch to compare against yet (for example, before the first commit), the tab opens on **Uncommitted** instead. The **±** count next to a thread in the sidebar always counts uncommitted files.
@@ -37,7 +39,7 @@ Click any file to see its diff. Two view modes are available:
 - **Unified** — Shows changes inline with added lines in green and removed lines in red
 - **Side-by-side** — Shows the old and new versions of the file next to each other
 
-**open in Changes** on an edit in the [Thread tab](thread-tab.md) opens this tab at that file, in the project it's in: the thread's own, or a linked one. If you chose **Uncommitted** and the file isn't there (the agent committed it), the tab switches to **Branch**, which has it. If the file isn't in the list (the edit was undone, or git ignores the file), the line above the list says so, and the tab stays as it is. **Back to the thread**, at the right of that line, takes you back to the Thread tab; it goes once you leave the tab another way.
+**open in Changes** on an edit in the [thread](thread-tab.md) opens this tab at that file, in the project it's in: the thread's own, or a linked one. If you chose **Uncommitted** and the file isn't there (the agent committed it), the tab switches to **All changes**, which has it. If the file isn't in the list (the edit was undone, or git ignores the file), the line above the list says so, and the tab stays as it is. **Back to the thread**, at the right of that line, closes the panel and takes you back to the thread; it goes once you leave the tab another way.
 
 ## File Search
 
@@ -45,7 +47,7 @@ Use the **Filter files** box at the top of the file list to filter files by name
 
 ## Collapsing the file list
 
-Click the panel button next to **Filter files** to fold the file list down to a thin rail, which gives the diff more room. The rail shows one status letter per file (M, A, D, U for a conflict, and so on). Click a letter to open that file, or use the arrow keys, and hover it to see the path. Click the panel button at the top of the rail to open the list again. The Changes and Checkpoints tabs remember this separately.
+Click the panel button next to **Filter files** to fold the file list down to a thin rail, which gives the diff more room. The rail shows one status letter per file (M, A, D, U for a conflict, and so on). Click a letter to open that file, or use the arrow keys, and hover it to see the path. Click the panel button at the top of the rail to open the list again. **All changes** and **By turn** remember this separately.
 
 ## Edit History
 
@@ -53,7 +55,7 @@ When viewing a file that was modified by the agent during the current turn, an e
 
 ## Reviewing the PR
 
-When the branch checked out in the thread has an open pull request, the Branch view shows **Review changes…** under the file list. It opens a dialog where you write a summary and pick:
+When the branch checked out in the thread has an open pull request, the **All changes** view shows **Review changes…** under the file list. It opens a dialog where you write a summary and pick:
 
 - **Comment**: feedback without approving
 - **Approve**: you're happy for it to merge
@@ -61,7 +63,7 @@ When the branch checked out in the thread has an open pull request, the Branch v
 
 Comment and Request changes need a summary. The review is posted to GitHub with your `gh` account. **Approve** only works when your checkout is at the PR's latest commit, so the approval covers what you reviewed: push or pull first if they differ.
 
-Line comments you wrote in the Branch view go with the review, each on its line in the PR. GitHub only takes comments on lines in the PR's diff, so a comment is quoted in the summary instead when its line isn't in the diff, or when the line reads differently in the PR than when you commented (for example, the code moved since). Once posted, those comments leave the Changes tab. With line comments waiting, **Post to PR #…** in the comment bar opens the same dialog.
+Line comments you wrote in the **All changes** view go with the review, each on its line in the PR. GitHub only takes comments on lines in the PR's diff, so a comment is quoted in the summary instead when its line isn't in the diff, or when the line reads differently in the PR than when you commented (for example, the code moved since). Once posted, those comments leave the Changes tab. With line comments waiting, **Post to PR #…** in the comment bar opens the same dialog.
 
 GitHub doesn't let you approve or request changes on your own PR, so for a PR your `gh` account opened, only **Comment** is offered.
 
@@ -77,7 +79,7 @@ A file with a merge conflict has no **Revert**: resolve the conflict, or abort w
 
 When the agent (or you, in the terminal) merges, rebases or cherry-picks and git stops on a conflict, the files it couldn't merge are listed under **Conflicts**, in both views. The diff header says how each one conflicts, in git's words (for example **Conflict: both modified**, or **deleted by them**). In **Uncommitted**, the diff shows the file as it is now against the commit checked out (HEAD), so the conflict markers git wrote into it (`<<<<<<<`, `=======` and `>>>>>>>`) show as added lines, in amber. Next to each marker, the diff names the side it starts or ends in plain words, since git's own can mislead: in a rebase git calls the branch you're rebasing onto **HEAD**, so that side reads **main, the branch you're rebasing onto**, and the other **your commit**. In a merge they read **feat, yours** and **coming in**. **Branch** compares it with the base branch, as it does every file.
 
-While it's stopped, an amber strip across the top of the tab says what is under way and what's left, for example **Rebasing feat onto main, step 1 of 2. Resolve 1 conflict, then continue.** The status bar shows the same on its **Branch** button (**rebasing 1/2**), whichever tab you're on; the line at the top of its popup brings you here.
+While it's stopped, an amber strip across the top of the tab says what is under way and what's left, for example **Rebasing feat onto main, step 1 of 2. Resolve 1 conflict, then continue.** The **Branch** button at the top of the thread shows the same (**rebasing 1/2**), whichever tab you're on; a line at the top of the Branch tab brings you here.
 
 Edit the file to keep what you want and remove the markers, or ask the agent to. Then, in **Uncommitted**, click **Mark resolved**. That stages the file, which is how git marks a conflict resolved. It isn't done while the file still has conflict markers, so a file isn't marked resolved with them still in it. Once every conflict is resolved, finish:
 

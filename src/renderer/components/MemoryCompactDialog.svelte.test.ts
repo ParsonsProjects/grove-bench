@@ -36,7 +36,7 @@ describe('MemoryCompactDialog', () => {
     render(MemoryCompactDialog, { preview: preview(), onstart: vi.fn(), oncancel: vi.fn() });
 
     expect(screen.getByText('Claude Agent')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Model for this compaction run' })).toHaveTextContent('Default (Haiku 4.5)'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Model for this compaction run' })).toHaveTextContent('Default (Haiku 4.5)'));
     expect(screen.getByTestId('compact-system-prompt')).toHaveTextContent('You are planning a clean-up of THE FILES');
     expect(screen.getByText('Plan the clean-up. Respond with JSON only.')).toBeInTheDocument();
     expect(screen.getByText(/up to 6 merge steps, 3 at a time/)).toBeInTheDocument();
@@ -56,7 +56,7 @@ describe('MemoryCompactDialog', () => {
   it('starts with the model picked for this run', async () => {
     const onstart = vi.fn();
     render(MemoryCompactDialog, { preview: preview(), onstart, oncancel: vi.fn() });
-    const trigger = await screen.findByRole('button', { name: 'Model for this compaction run' });
+    const trigger = await screen.findByRole('combobox', { name: 'Model for this compaction run' });
     await waitFor(() => expect(trigger).toHaveTextContent('Default (Haiku 4.5)'));
 
     // jsdom has no pointer capture, so pick from the keyboard.

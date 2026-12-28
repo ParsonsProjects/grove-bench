@@ -117,7 +117,7 @@
     <!-- Totals across every project, whatever the filter -->
     <div class="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1 border-b border-border px-3 py-1.5 text-caption text-muted-foreground" data-testid="monitor-totals">
       <span class="flex items-center gap-1.5"><Pulse size="xs" tone={working ? 'working' : 'muted'} motion={working ? 'pulse' : 'none'} /><span class="tabular-nums text-foreground">{working}</span> working</span>
-      <span class="flex items-center gap-1.5"><Pulse size="xs" tone={waiting ? 'attention' : 'muted'} motion={waiting ? 'pulse' : 'none'} /><span class="tabular-nums text-foreground">{waiting}</span> waiting on you</span>
+      <span class="flex items-center gap-1.5"><Pulse size="xs" tone={waiting ? 'attention' : 'muted'} motion={waiting ? 'pulse' : 'none'} /><span class="tabular-nums text-foreground">{waiting}</span> need{waiting === 1 ? 's' : ''} you</span>
       <span class="flex items-center gap-1.5"><BotIcon class="size-3" aria-hidden="true" /><span class="tabular-nums text-foreground">{subagents}</span> subagent{subagents === 1 ? '' : 's'}</span>
       <span class="flex items-center gap-1.5"><TerminalIcon class="size-3" aria-hidden="true" /><span class="tabular-nums text-foreground">{shells}</span> in the background</span>
     </div>

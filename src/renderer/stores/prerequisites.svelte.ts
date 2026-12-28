@@ -1,10 +1,6 @@
 import { store } from './sessions.svelte.js';
-import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+import { errorMessage } from '../../shared/error-message.js';
 import type { PrerequisiteStatus } from '../../shared/types.js';
-
-function errorMessage(err: unknown): string {
-  return stripIpcErrorPrefix(err instanceof Error ? err.message : String(err));
-}
 
 /**
  * Git and agent checks, run in the background. Nothing here blocks the app:

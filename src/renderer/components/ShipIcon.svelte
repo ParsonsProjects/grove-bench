@@ -1,13 +1,13 @@
 <script lang="ts">
   /**
-   * The branch's one icon (lib/ship-track.ts, `stage`), in the status bar's
-   * branch lozenge and the sidebar's thread rows (prStore.branchShip feeds
+   * The branch's one icon (lib/ship-track.ts, `stage`), on the header's
+   * PR button and the sidebar's thread rows (prStore.branchShip feeds
    * both): its shape says how far the branch has got (a branch, then the
    * PR: draft, open, merged or closed), its colour the step that matters
-   * most now, as the popup's dots (ShipDot) colour each step. `todo` has no
+   * most now, as the PR tab's dots (ShipDot) colour each step. `todo` has no
    * colour of its own: it takes the text colour around it.
    *
-   * 12px by default, for the lozenge's text-xs; `iconClass` sizes it for
+   * 12px by default, for rows of text-xs; `iconClass` sizes it for
    * elsewhere (docs/ui-kit.md). Other attributes (a label, a test id) go on
    * the wrapper.
    */

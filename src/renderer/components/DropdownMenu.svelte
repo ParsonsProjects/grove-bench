@@ -22,7 +22,7 @@
    * the other hand-made menus use.
    *
    * The list is placed against the window (position: fixed), not inside
-   * whatever holds the button: the branch popup scrolls, and would clip a
+   * whatever holds the button: the PR tab scrolls, and would clip a
    * list near its edge. It opens below the button, or above when there is
    * no room below.
    */

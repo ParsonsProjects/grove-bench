@@ -277,6 +277,12 @@ export interface AdapterConfig {
   /** Browser operations on the conversation's Preview page. Unset when the
    *  user turned the agent's browser tools off. */
   previewOperations?: PreviewOperations | null;
+  /** Leave the project's own agent settings out: the user hasn't said to
+   *  use what they run (AgentAdapter.projectRuns). */
+  skipProjectSettings?: boolean;
+  /** The project's settings changed while the agent runs. Resolves to
+   *  whether it may take them on. */
+  onProjectSettingsChange?: () => Promise<boolean>;
   resumeSessionId?: string | null;
   /** Resume the conversation only up to and including this provider chain-entry
    *  UUID, forking to a new provider session id (used by rewind so the agent
@@ -301,8 +307,10 @@ export interface AdapterConfig {
   beforeToolUse?: (call: { toolName: string; toolUseId: string }) => Promise<'continue' | 'stop'>;
   /** Answers MCP elicitations. Without it the adapter declines them. */
   onElicitation?: ElicitationHandler;
-  toolAllowRules: ToolRule[];
-  toolDenyRules: ToolRule[];
+  /** The user's rules as they are now: read them for each call rather than
+   *  keeping a copy, as Settings can change them while the thread runs. */
+  readonly toolAllowRules: ToolRule[];
+  readonly toolDenyRules: ToolRule[];
   alwaysAllowedTools: Set<string>;
 }
 
@@ -354,8 +362,12 @@ export interface AgentQueryHandle {
   /** Interrupt the current turn *without* killing the process, so the session
    *  stays alive and the next message can be sent immediately (no cold respawn
    *  or resume). Optional — adapters that can't interrupt in place are stopped
-   *  via close()/abort() and a fresh query instead. */
-  interrupt?(): Promise<void>;
+   *  via close()/abort() and a fresh query instead.
+   *  Drops prompts that sendMessage() took but the agent hasn't been given
+   *  yet (it is still starting). 'unsent' when that was the whole turn, so no
+   *  result will follow for it. Rejects when the turn wouldn't stop: the
+   *  agent is then ended, and started again. */
+  interrupt?(): Promise<void | 'unsent'>;
   /** Stop a single running background task by id. The adapter emits a
    *  task_notification with taskStatus 'stopped' once it is gone. Optional. */
   stopTask?(taskId: string): Promise<void>;
@@ -556,6 +568,29 @@ export interface PreparedText {
 
 // ─── The Adapter Interface ───
 
+/** A linked project's worktree, by the project's name. */
+export interface LinkedFolder {
+  path: string;
+  name: string;
+}
+
+/** What a project's own agent settings run without asking. */
+export interface ProjectRuns {
+  entries: ProjectRun[];
+  /** Changes whenever what they run does. */
+  fingerprint: string;
+}
+
+export interface ProjectRun {
+  /** A line for the user to judge by. */
+  text: string;
+  /** Names it and what it runs: a change makes it another one. The same in
+   *  a project and its worktrees. */
+  id: string;
+  /** The project folder it came from: the thread's, or a linked one. */
+  folder: string;
+}
+
 export interface AgentAdapter {
   /** Unique identifier: 'claude-code', 'codex-cli', 'aider', etc. */
   readonly id: string;
@@ -709,6 +744,17 @@ export interface AgentAdapter {
    *  date, keeping the rest of each file. Runs before each start in a
    *  worktree of Grove's own, never in a direct thread's folder. */
   updateWorktreeSettings?(wtPath: string): Promise<void>;
+
+  /** What the project's own settings for this agent, which come with its
+   *  files or a linked project's, run without asking (hooks, servers). Null
+   *  for nothing. Grove asks
+   *  the user before a thread uses them (project-trust.ts). Omit when the
+   *  agent asks about them itself. */
+  projectRuns?(cwd: string, linked?: readonly LinkedFolder[]): Promise<ProjectRuns | null>;
+
+  /** Whether the user has already trusted this project's folder in the agent
+   *  itself, outside Grove. */
+  trustsProject?(folder: string): Promise<boolean>;
 
   /** Approve a project-scope MCP server (e.g. from `.mcp.json`) in each of
    *  `dirs`: the project root and its conversations' worktrees. */

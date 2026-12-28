@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { timeAgo } from '../lib/time-ago.js';
   import { tick, untrack } from 'svelte';
   import { memoryStore } from '../stores/memory.svelte.js';
+  import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { effectiveCompactTimeoutSeconds } from '../../shared/compact-timeout.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import * as Select from '$lib/components/ui/select/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
@@ -28,10 +31,18 @@
 
   let { open, onclose }: Props = $props();
 
-  let editContent = $state('');
-  let isEditing = $state(false);
+  /** The file being edited: `before` is the content the edit started from.
+   *  Kept apart from the file shown, which a finished compaction clears. */
+  let edit = $state<{ path: string; before: string; text: string } | null>(null);
+  const unsaved = $derived(edit !== null && edit.text !== edit.before);
+  /** A question about the edit: discard it and then do `then`, or save it over
+   *  a file that changed meanwhile. */
+  let asking = $state<{ kind: 'discard'; then: () => void } | { kind: 'overwrite' } | null>(null);
+  let editBox = $state<HTMLTextAreaElement | null>(null);
+  const shownPath = $derived(edit?.path ?? memoryStore.selectedFile?.path ?? null);
   let showNewFile = $state(false);
   let newFilePath = $state('');
+  let newFileError = $state('');
 
   /** Focus the new-file input once the dialog has finished mounting (after
    *  the dialog's own open-autofocus has run). */
@@ -81,29 +92,59 @@
 
   const folders = ['repo', 'conventions', 'architecture', 'sessions'];
 
-  // The project the panel shows by default: the open conversation's, else
+  // The project the panel shows by default: the one picked in the sidebar's
+  // tiles, else the open conversation's, else
   // the first. A string, so the effect below only re-runs when it changes:
   // reading the conversation list directly re-ran it on every status change
   // or rename anywhere, reloading the panel and closing an edit in progress.
   const defaultRepo = $derived.by(() => {
-    const currentRepo = store.activeSession?.repoPath;
+    const currentRepo = pickedProjectStore.path ?? store.activeSession?.repoPath;
     return currentRepo && store.repos.includes(currentRepo) ? currentRepo : (store.repos[0] ?? null);
   });
 
   $effect(() => {
     if (!open || !defaultRepo) return;
     const repo = defaultRepo;
-    void untrack(() => memoryStore.loadForRepo(repo));
+    untrack(() => {
+      if (unsaved) return;
+      edit = null;
+      void memoryStore.loadForRepo(repo);
+    });
   });
 
+  /** Leave the edit, asking first if it has unsaved changes, then do `then`. */
+  function leaveEdit(then: () => void) {
+    if (unsaved) {
+      asking = { kind: 'discard', then };
+      return;
+    }
+    edit = null;
+    asking = null;
+    then();
+  }
+
+  function discardEdit(then: () => void) {
+    edit = null;
+    asking = null;
+    then();
+  }
+
+  function keepEditing() {
+    asking = null;
+    void tick().then(() => editBox?.focus());
+  }
+
+  function requestClose() {
+    leaveEdit(onclose);
+  }
+
   function selectFile(path: string) {
-    isEditing = false;
-    void memoryStore.readFile(path);
+    if (path === edit?.path) return;
+    leaveEdit(() => void memoryStore.readFile(path));
   }
 
   function selectArchived(path: string) {
-    isEditing = false;
-    void memoryStore.readArchivedNote(path);
+    leaveEdit(() => void memoryStore.readArchivedNote(path));
   }
 
   /** The archived note shown, when the file shown is one. */
@@ -113,7 +154,7 @@
 
   /** A file tree row's colours: highlighted when it's the file shown. */
   function treeRow(path: string): string {
-    return memoryStore.selectedFile?.path === path ? 'bg-sidebar-accent text-foreground' : 'hover:bg-sidebar-accent/50';
+    return shownPath === path ? 'bg-sidebar-accent text-foreground' : 'hover:bg-sidebar-accent/50';
   }
 
   async function confirmDeleteArchived() {
@@ -130,37 +171,56 @@
 
   function startEdit() {
     if (memoryStore.selectedFile && !memoryStore.selectedFile.archived) {
-      editContent = memoryStore.selectedFile.content;
-      isEditing = true;
+      const { path, content } = memoryStore.selectedFile;
+      edit = { path, before: content, text: content };
     }
   }
 
-  async function saveEdit() {
-    if (memoryStore.selectedFile) {
-      await memoryStore.writeFile(memoryStore.selectedFile.path, editContent);
-      isEditing = false;
+  /** Save the edit. If the file isn't as it was when the edit started (an
+   *  auto-save or a compaction changed it), ask before writing over it. */
+  async function saveEdit(over = false) {
+    const current = edit;
+    if (!current || memoryStore.saving) return;
+    asking = null;
+    const result = await memoryStore.writeFile(current.path, current.text, over ? undefined : current.before);
+    if (edit !== current) return;
+    if (result === 'saved') {
+      edit = null;
+      asking = null;
+    } else if (result === 'refused') {
+      asking = { kind: 'overwrite' };
     }
   }
 
   function cancelEdit() {
-    isEditing = false;
+    const path = edit?.path;
+    // Shows the file as it is now, if a compaction hasn't removed it.
+    leaveEdit(() => {
+      if (path && memoryStore.files.some((f) => f.relativePath === path)) void memoryStore.readFile(path);
+      else memoryStore.selectedFile = null;
+    });
   }
 
   function openNewFile() {
-    newFilePath = '';
-    newFileFolder = 'repo';
-    showNewFile = true;
+    leaveEdit(() => {
+      newFilePath = '';
+      newFileFolder = 'repo';
+      newFileError = '';
+      showNewFile = true;
+    });
   }
 
   async function createNewFile() {
     const name = newFilePath.trim().replace(/\.md$/, '');
-    if (!name) return;
+    if (!name || memoryStore.saving) return;
+    newFileError = '';
     const fullPath = `${newFileFolder}/${name}.md`;
     const now = new Date().toISOString();
     const content = `---\ntitle: "${name}"\nupdatedAt: "${now}"\n---\n\n`;
-    await memoryStore.writeFile(fullPath, content);
-    showNewFile = false;
-    selectFile(fullPath);
+    const result = await memoryStore.writeFile(fullPath, content, null);
+    if (result === 'saved') showNewFile = false;
+    else if (result === 'refused') newFileError = `${fullPath} already exists. Choose another name.`;
+    else newFileError = memoryStore.error ?? `Couldn't create ${fullPath}.`;
   }
 
   async function confirmDelete() {
@@ -171,7 +231,7 @@
   }
 
   function switchRepo(repoPath: string) {
-    void memoryStore.loadForRepo(repoPath);
+    leaveEdit(() => void memoryStore.loadForRepo(repoPath));
   }
 
   function openBackups() {
@@ -209,18 +269,6 @@
     return `${(bytes / 1024).toFixed(1)} KB`;
   }
 
-  function relativeTime(iso: string | null | undefined): string {
-    if (!iso) return '';
-    const ms = Date.now() - Date.parse(iso);
-    if (Number.isNaN(ms) || ms < 0) return '';
-    const mins = Math.floor(ms / 60_000);
-    if (mins < 1) return 'just now';
-    if (mins < 60) return `${mins}m ago`;
-    const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours}h ago`;
-    return `${Math.floor(hours / 24)}d ago`;
-  }
-
   // Re-select all matches whenever the dialog opens or the cutoff changes
   $effect(() => {
     if (showPrune) {
@@ -238,8 +286,18 @@
   }
 </script>
 
-<Dialog.Root {open} onOpenChange={(o) => { if (!o) onclose(); }}>
-  <Dialog.Content class="sm:max-w-4xl max-h-[90vh] flex flex-col">
+<!-- Bound through functions, so a close it holds back for unsaved changes
+     leaves the panel open. -->
+<Dialog.Root bind:open={() => open, (o) => { if (!o) requestClose(); }}>
+  <Dialog.Content
+    class="sm:max-w-4xl max-h-[90vh] flex flex-col"
+    onEscapeKeydown={(e: KeyboardEvent) => {
+      // A second Escape answers the question with Cancel.
+      if (!asking) return;
+      e.preventDefault();
+      keepEditing();
+    }}
+  >
     <Dialog.Header>
       <Dialog.Title>Project Memory</Dialog.Title>
       <Dialog.Description>
@@ -250,9 +308,9 @@
     <!-- Repo selector -->
     {#if store.repos.length > 1}
       <div class="mb-2">
-        <Label class="mb-1 block">Project</Label>
-        <Select.Root type="single" value={memoryStore.activeRepo ?? ''} onValueChange={(v) => { if (v) switchRepo(v); }}>
-          <Select.Trigger class="w-full">
+        <Label for="memory-project" class="mb-1 block">Project</Label>
+        <Select.Root type="single" bind:value={() => memoryStore.activeRepo ?? '', (v) => { if (v) switchRepo(v); }}>
+          <Select.Trigger id="memory-project" class="w-full">
             {memoryStore.activeRepo?.split(/[/\\]/).pop() ?? 'Select project'}
           </Select.Trigger>
           <Select.Content>
@@ -288,7 +346,7 @@
           </span>
           {#if memoryStore.stats.lastCompactedAt}
             <span class="text-muted-foreground">
-              Last compacted {relativeTime(memoryStore.stats.lastCompactedAt)}
+              Last compacted {timeAgo(memoryStore.stats.lastCompactedAt)}
             </span>
           {/if}
         </div>
@@ -366,7 +424,37 @@
 
       <!-- File content area -->
       <div class="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {#if memoryStore.selectedFile}
+        {#if edit}
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs text-muted-foreground truncate" title={edit.path}>{edit.path}</span>
+            <div class="flex items-center gap-1 shrink-0">
+              <Button size="sm" variant="quiet" onclick={cancelEdit} disabled={!!asking}>Cancel</Button>
+              <Button size="sm" onclick={() => saveEdit()} disabled={memoryStore.saving || !!asking}>
+                {memoryStore.saving ? 'Saving...' : 'Save'}
+              </Button>
+            </div>
+          </div>
+          {#if asking}
+            {@const question = asking}
+            <Confirm
+              class="mb-2"
+              message={question.kind === 'discard'
+                ? `Discard your changes to ${edit.path}?`
+                : `${edit.path} was changed or removed while you were editing it. Save your version over it?`}
+              confirm={question.kind === 'discard' ? 'Discard' : 'Save over it'}
+              onconfirm={() => { if (question.kind === 'discard') discardEdit(question.then); else void saveEdit(true); }}
+              oncancel={keepEditing}
+            />
+          {/if}
+          <textarea
+            bind:this={editBox}
+            bind:value={edit.text}
+            readonly={memoryStore.saving}
+            aria-label={`Edit ${edit.path}`}
+            class="flex-1 w-full text-sm bg-card border border-border p-2 text-foreground font-mono resize-none focus:outline-none focus:border-primary"
+            spellcheck="false"
+          ></textarea>
+        {:else if memoryStore.selectedFile}
           <div class="flex items-center justify-between mb-2">
             <span class="text-xs text-muted-foreground truncate" title={memoryStore.selectedFile.path}>
               {memoryStore.selectedFile.path}
@@ -375,11 +463,6 @@
               {#if memoryStore.selectedFile.archived}
                 <Button size="sm" variant="outline-destructive" onclick={() => confirmDeleteArchivedPath = memoryStore.selectedFile!.path}>
                   Delete
-                </Button>
-              {:else if isEditing}
-                <Button size="sm" variant="quiet" onclick={cancelEdit}>Cancel</Button>
-                <Button size="sm" onclick={saveEdit} disabled={memoryStore.saving}>
-                  {memoryStore.saving ? 'Saving...' : 'Save'}
                 </Button>
               {:else}
                 <Button size="sm" variant="quiet" onclick={startEdit}>Edit</Button>
@@ -397,15 +480,7 @@
             </p>
           {/if}
 
-          {#if isEditing}
-            <textarea
-              bind:value={editContent}
-              class="flex-1 w-full text-sm bg-card border border-border p-2 text-foreground font-mono resize-none focus:outline-none focus:border-primary"
-              spellcheck="false"
-            ></textarea>
-          {:else}
-            <pre class="flex-1 overflow-auto text-sm text-foreground/80 whitespace-pre-wrap p-2 bg-card border border-border">{memoryStore.selectedFile.content}</pre>
-          {/if}
+          <pre class="flex-1 overflow-auto text-sm text-foreground/80 whitespace-pre-wrap p-2 bg-card border border-border">{memoryStore.selectedFile.content}</pre>
         {:else}
           <div class="flex-1 flex items-center justify-center">
             <p class="text-sm text-muted-foreground">Select a memory file to view or edit</p>
@@ -476,7 +551,7 @@
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 11 9-9"/><path d="M14.6 12.6c.8.8.9 2.1.2 3L10 22l-8-8 6.4-4.8c.9-.7 2.2-.6 3 .2Z"/><path d="m6.8 10.4 6.8 6.8"/><path d="m5 17 1.4-1.4"/></svg>
         </Button>
       </div>
-      <Button size="sm" variant="secondary" onclick={onclose}>Close</Button>
+      <Button size="sm" variant="secondary" onclick={requestClose}>Close</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
@@ -490,9 +565,9 @@
       </Dialog.Header>
       <div class="flex flex-col gap-3">
         <div>
-          <Label class="mb-1 block">Folder</Label>
+          <Label for="memory-new-folder" class="mb-1 block">Folder</Label>
           <Select.Root type="single" value={newFileFolder} onValueChange={(v) => { if (v) newFileFolder = v; }}>
-            <Select.Trigger class="w-full">
+            <Select.Trigger id="memory-new-folder" class="w-full">
               {newFileFolder}/
             </Select.Trigger>
             <Select.Content>
@@ -508,17 +583,23 @@
             id="memory-new-file-name"
             type="text"
             bind:value={newFilePath}
-            placeholder="e.g. overview"
+            placeholder="e.g. release-steps"
+            aria-invalid={!!newFileError}
+            aria-describedby="memory-new-file-note"
             class="w-full text-sm bg-card border border-border px-2 py-1.5 text-foreground focus:outline-none focus:border-primary"
             onkeydown={(e) => { if (e.key === 'Enter') void createNewFile(); }}
             use:focusOnMount
           />
-          <span class="text-xs text-muted-foreground mt-1">.md will be added automatically</span>
+          {#if newFileError}
+            <span id="memory-new-file-note" class="text-xs text-destructive mt-1" role="alert">{newFileError}</span>
+          {:else}
+            <span id="memory-new-file-note" class="text-xs text-muted-foreground mt-1">.md will be added automatically</span>
+          {/if}
         </div>
       </div>
       <Dialog.Footer>
         <Button variant="subtle" onclick={() => showNewFile = false}>Cancel</Button>
-        <Button onclick={createNewFile}>Create</Button>
+        <Button onclick={createNewFile} disabled={!newFilePath.trim() || memoryStore.saving}>Create</Button>
       </Dialog.Footer>
     </Dialog.Content>
   </Dialog.Root>

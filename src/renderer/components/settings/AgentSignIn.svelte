@@ -6,6 +6,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import { hasSignIn, signInKind, type SignInKind } from '$lib/sign-in-state.js';
+  import { errorMessage } from '../../../shared/error-message.js';
 
   /** One agent's Sign-in row in Settings > Agents: where its sign-in stands,
    *  then the ways in, each in its own block: the agent's CLI sign-in, which
@@ -79,7 +80,7 @@
         message = 'Still not signed in.';
       }
     } catch (e) {
-      message = e instanceof Error ? e.message : String(e);
+      message = errorMessage(e);
     }
     if (message) failure = { message, kind };
   }

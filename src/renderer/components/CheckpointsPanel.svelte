@@ -190,9 +190,12 @@
       <p>Couldn't refresh the checkpoints: {listError}</p>
     </Notice>
   {/if}
-  <div class="flex-1 flex overflow-hidden">
+  <!-- Beside a thread there is no room for the turns next to the files and
+       the diff, so they go on top (as ReviewDiffPanel's files do). -->
+  <div class="@container flex-1 flex overflow-hidden">
+  <div class="flex-1 min-w-0 flex overflow-hidden {listCollapsed ? '' : 'flex-col @2xl:flex-row'}">
     <!-- Left: Checkpoint list -->
-    <div class="{listCollapsed ? 'w-9' : 'w-56'} flex flex-col border-r border-border bg-sidebar shrink-0 overflow-hidden">
+    <div class="{listCollapsed ? 'w-9 border-r' : 'w-full max-h-1/4 border-b @2xl:w-56 @2xl:max-h-none @2xl:border-b-0 @2xl:border-r'} flex flex-col border-border bg-sidebar shrink-0 overflow-hidden">
       {#if listCollapsed}
         <!-- Rail: expand button, All turns, one turn number per checkpoint -->
         <div class="border-b border-border py-1.5 shrink-0 flex justify-center">
@@ -278,7 +281,7 @@
     </div>
 
     <!-- Right: Detail pane -->
-    <div class="pixel-bg flex-1 flex flex-col overflow-hidden relative">
+    <div class="pixel-bg flex-1 min-h-0 flex flex-col overflow-hidden relative">
       {#if !selectedUuid}
         <div class="flex-1 flex items-center justify-center text-muted-foreground text-xs">
           {#if groveAgent}
@@ -392,5 +395,6 @@
         />
       {/if}
     </div>
+  </div>
   </div>
 {/if}

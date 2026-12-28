@@ -40,6 +40,15 @@ afterEach(() => {
 });
 
 describe('MarkdownBlock copy buttons', () => {
+  it.each([false, true])('gives lists that reach 100 room for their numbers (streaming: %s)', (streaming) => {
+    const list = (from: number, count: number) => Array.from({ length: count }, (_, i) => `${from + i}. step`).join('\n');
+    const long = (content: string) => render(MarkdownBlock, { content, streaming }).container.querySelector('ol')!.hasAttribute('data-long');
+    expect(long(list(1, 99))).toBe(false);
+    expect(long(list(1, 100))).toBe(true);
+    expect(long(list(98, 2))).toBe(false);
+    expect(long(list(99, 2))).toBe(true);
+  });
+
   it('copies the code the block shows', async () => {
     const { container } = render(MarkdownBlock, { content: '```\nnpm install\n```' });
     await fireEvent.click(container.querySelector('button.code-copy-btn')!);
@@ -73,6 +82,19 @@ describe('MarkdownBlock links', () => {
   it('drops forms from raw HTML', () => {
     const { container } = render(MarkdownBlock, { content: '<form action="?x"><button>Go</button></form>' });
     expect(container.querySelector('form')).toBeNull();
+  });
+
+  it('drops HTML that could restyle the app or cover it, such as a permission prompt', () => {
+    const content = [
+      '<style>pre { font-size: 0 }</style>', '<svg><style>pre { display: none }</style></svg>', '<p style="position:fixed;inset:0">over</p>',
+      '<dialog open>npm test</dialog>', '<button popovertarget="p">x</button><div popover id="p">npm test</div>',
+    ].join('\n\n');
+    for (const streaming of [false, true]) {
+      const { container } = render(MarkdownBlock, { content, streaming });
+      expect(container.querySelector('style, dialog, .markdown-content [style], [popover], [popovertarget]')).toBeNull();
+      expect(container.textContent).toContain('over');
+      cleanup();
+    }
   });
 
   it("opens a link to a file in the thread's worktree from there", async () => {

@@ -16,7 +16,7 @@ import { followDefaultAgent, initAdapters, refreshAgentModels } from './adapters
 import { initAutoUpdater } from './auto-updater.js';
 import { installProcessErrorHandlers } from './crash-handling.js';
 import { installSpellcheckMenu } from './spellcheck.js';
-import { lockToAppPage } from './window-guard.js';
+import { loadOnlyAppFiles, lockToAppPage } from './window-guard.js';
 import { runQuitCleanup } from './quit-cleanup.js';
 import { handleAttachmentProtocol, registerAttachmentScheme, removeDeletedFolders } from './attachments.js';
 import { freezeLog, startStallWatch } from './freeze-log.js';
@@ -126,6 +126,7 @@ function createWindow() {
   // Spell checker setup (the renderer draws the suggestion menu)
   installSpellcheckMenu(mainWindow.webContents);
   lockToAppPage(mainWindow.webContents);
+  loadOnlyAppFiles(mainWindow.webContents.session, path.join(__dirname, '../renderer'));
 
   if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
     void mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);

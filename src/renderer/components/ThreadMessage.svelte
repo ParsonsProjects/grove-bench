@@ -85,6 +85,7 @@
     {sessionId}
     requestId={msg.requestId}
     questions={msg.questions}
+    choicesOnly={msg.choicesOnly}
     resolved={msg.resolved}
     response={msg.response}
     selectedLabels={msg.selectedLabels}

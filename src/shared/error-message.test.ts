@@ -15,6 +15,16 @@ describe('errorMessage', () => {
     expect(errorMessage(42)).toBe('42');
   });
 
+  it("leaves out Electron's wrapper round an error from main", () => {
+    const wrapped = (message: string) => new Error(`Error invoking remote method 'git:push': ${message}`);
+    expect(errorMessage(wrapped('Error: ! [rejected] main'))).toBe('! [rejected] main');
+    expect(errorMessage(wrapped('TypeError: x is not a function'), 'Push failed')).toBe('x is not a function');
+    expect(errorMessage(String(wrapped('Error: ! [rejected] main')))).toBe('! [rejected] main');
+    // Never empty, which would read as no error at all.
+    expect(errorMessage(wrapped('Error: '))).toBe('no reason given');
+    expect(errorMessage(wrapped('Error: '), 'Push failed')).toBe('Push failed');
+  });
+
   it('gives the fallback, when there is one, instead of the value', () => {
     expect(errorMessage(new Error('git push failed'), 'Commit failed')).toBe('git push failed');
     expect(errorMessage(new Error(''), 'Commit failed')).toBe('Commit failed');

@@ -1271,6 +1271,22 @@ describe('OutputPanel: the first turn', () => {
     expect(getByText('Thinking...')).toBeInTheDocument();
   });
 
+  it("doesn't say Working while a prompt waits for the user", async () => {
+    store.sessions = [session('running')];
+    messageStore.setIsRunning(SID, true);
+    const reply = { kind: 'text' as const, id: 't1', text: 'On it', uuid: 'a1' };
+    const question = { kind: 'question' as const, id: 'q1', requestId: 'r1', toolUseId: 'tu1', questions: [], resolved: false };
+    messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }, reply, question] };
+    // Detailed: Summary's live turn already says it is waiting.
+    messageStore.viewModeBySession = { [SID]: 'detailed' };
+    const { queryByText, getByText } = render(OutputPanel, { sessionId: SID });
+    expect(queryByText('Working...')).toBeNull();
+
+    messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }, reply, { ...question, resolved: true }] };
+    await tick();
+    expect(getByText('Working...')).toBeInTheDocument();
+  });
+
   it('gives way to the first reply, and is over', async () => {
     store.sessions = [session('running')];
     messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }] };
@@ -1877,6 +1893,23 @@ describe('OutputPanel: turns in Summary', () => {
 
     await fireEvent.click(summary);
     expect(live.querySelector('[data-msg-id="b1"]')).not.toBeNull();
+  });
+
+  it('puts what the agent wrote above the request it waits on, and back at the bottom after', async () => {
+    const ask = { kind: 'permission', id: 'p1', requestId: 'rq', toolName: 'Bash', toolInput: { command: 'npm run migrate' }, toolUseId: 'tu-p', resolved: false } as ChatMessage;
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), reply('a1'), bash('b1', 'ls'), reply('a2'), ask] };
+    messageStore.setIsRunning(SID, true);
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    const shownIds = () => [...container.querySelectorAll('[data-turn="u1"] [data-msg-id]')].map((el) => el.getAttribute('data-msg-id'));
+
+    // The buttons come last, where the thread is scrolled to.
+    expect(shownIds()).toEqual(['u1', 'a2', 'p1']);
+
+    // Answered: the request folds with the steps, and the text is in its slot.
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), reply('a1'), bash('b1', 'ls'), reply('a2'), { ...ask, resolved: true, decision: 'allow' } as ChatMessage] };
+    await tick();
+    expect(shownIds()).toEqual(['u1', 'a2']);
   });
 
   it('leaves the steps the reader opened while a turn ran open once it ends', async () => {

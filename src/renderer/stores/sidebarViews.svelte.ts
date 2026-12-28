@@ -91,7 +91,10 @@ type Session = (typeof sessionStore.sessions)[number];
 export function viewStatus(session: { id: string; status: SessionStatus }): ViewStatus {
   if (session.status === 'error') return 'error';
   if (!sessionStore.isOpenTab(session)) return 'closed';
-  const triage = triageForSprite(sessionSpriteState(session));
+  const state = sessionSpriteState(session);
+  // Its last turn failed, though its agent is up.
+  if (state === 'error') return 'error';
+  const triage = triageForSprite(state);
   return triage === 'none' ? 'closed' : triage;
 }
 

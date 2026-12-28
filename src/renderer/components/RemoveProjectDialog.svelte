@@ -1,0 +1,95 @@
+<script lang="ts">
+  /**
+   * Asks before a thread stops working in one of its linked projects
+   * (docs/linked-projects-plan.md), saying what would be lost with its
+   * worktree there.
+   */
+  import { onMount } from 'svelte';
+  import type { LinkedProjectStatus } from '../../shared/types.js';
+  import { checkoutId } from '../../shared/checkout-id.js';
+  import { store } from '../stores/sessions.svelte.js';
+  import { linkedStore } from '../stores/linked.svelte.js';
+  import { messageStore } from '../stores/messages.svelte.js';
+  import { prStore } from '../stores/pr.svelte.js';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import * as Dialog from '$lib/components/ui/dialog/index.js';
+  import { Checkbox } from '$lib/components/ui/checkbox/index.js';
+  import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
+  import { errorMessage } from '../../shared/error-message.js';
+
+  let { sessionId, status: s, onclose }: { sessionId: string; status: LinkedProjectStatus; onclose: () => void } = $props();
+
+  /** Read again as the dialog opens, so its warnings are current. */
+  let checking = $state(true);
+  let deleteBranch = $state(false);
+  let removing = $state(false);
+  let error = $state('');
+  let isRunning = $derived(messageStore.getIsRunning(sessionId));
+  let name = $derived(store.repoDisplayName(s.repoPath));
+
+  onMount(() => {
+    void linkedStore.refresh(sessionId).finally(() => { checking = false; });
+  });
+
+  async function remove() {
+    if (removing || isRunning) return;
+    removing = true;
+    error = '';
+    const repo = s.repoPath;
+    try {
+      await linkedStore.unlink(sessionId, repo, deleteBranch);
+      prStore.clearCheckout(checkoutId(sessionId, repo));
+      onclose();
+    } catch (e) {
+      error = stripIpcErrorPrefix(errorMessage(e));
+    } finally {
+      removing = false;
+    }
+  }
+</script>
+
+<Dialog.Root open={true} onOpenChange={(o) => { if (!o && !removing) onclose(); }}>
+  <Dialog.Content class="max-w-sm">
+    <Dialog.Header>
+      <Dialog.Title>Remove {name} from this thread?</Dialog.Title>
+      <Dialog.Description>
+        This removes the thread's worktree of {name}. The project's own folder isn't touched. The agent restarts on
+        this thread to drop the folder, and keeps the conversation.
+      </Dialog.Description>
+    </Dialog.Header>
+    {#if !checking}
+      {#if !s.missing && s.uncommitted === null}
+        <p class="text-xs text-amber-500 mt-1" role="alert">
+          Couldn't check the worktree for uncommitted changes. Any it has will be lost.
+        </p>
+      {:else if s.uncommitted}
+        <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-uncommitted">
+          {s.uncommitted} {s.uncommitted === 1 ? 'file has' : 'files have'} uncommitted changes there that will be lost.
+        </p>
+      {/if}
+    {/if}
+    <label class="flex items-center gap-2 text-sm text-muted-foreground mt-2 cursor-pointer">
+      <Checkbox bind:checked={deleteBranch} disabled={removing} />
+      Also delete the branch in {name}, if this thread made it
+    </label>
+    {#if deleteBranch && !checking && s.unmerged && s.base}
+      <p class="text-xs text-amber-500 mt-1" role="alert">
+        {s.unmerged} {s.unmerged === 1 ? 'commit' : 'commits'} on {s.branch ?? 'its branch'}
+        {s.unmerged === 1 ? "isn't" : "aren't"} on {s.base} yet. Unless you've pushed {s.unmerged === 1 ? 'it' : 'them'},
+        deleting the branch can lose {s.unmerged === 1 ? 'it' : 'them'}.
+      </p>
+    {/if}
+    {#if isRunning}
+      <p class="text-xs text-amber-500 mt-1" role="alert">Remove it once the agent finishes this turn.</p>
+    {/if}
+    {#if error}
+      <p class="text-xs text-destructive mt-1" role="alert">{error}</p>
+    {/if}
+    <Dialog.Footer>
+      <Button variant="secondary" onclick={onclose} disabled={removing}>Cancel</Button>
+      <Button variant="destructive" onclick={remove} disabled={checking || removing || isRunning}>
+        {removing ? 'Removing…' : checking ? 'Checking…' : 'Remove'}
+      </Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>

@@ -9,6 +9,7 @@
   import { prStore } from '../stores/pr.svelte.js';
   import type { ReviewComment } from '../lib/diff-types.js';
   import type { PrInfo, PrReviewEvent, PrReviewSubmitResult } from '../../shared/types.js';
+  import { errorMessage } from '../../shared/error-message.js';
 
   /**
    * Submit a review on the thread's PR from the Changes tab: comment,
@@ -79,7 +80,7 @@
       submitting = false;
       close();
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
       submitting = false;
     }
   }

@@ -6,6 +6,7 @@ import { withSkill } from '../../shared/skill-line.js';
 import { errorMessage } from '../../shared/error-message.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { store as sessionStore } from './sessions.svelte.js';
+import { pickedProjectStore } from './pickedProject.svelte.js';
 import { boardStore } from './board.svelte.js';
 import { groupStore } from './groups.svelte.js';
 import { todoStore } from './todo.svelte.js';
@@ -196,7 +197,7 @@ class DraftStore {
    */
   open(repoPath = '', opts: { agentId?: string; group?: DraftGroup } = {}): void {
     const active = sessionStore.activeSession;
-    const repo = repoPath || active?.repoPath || this.draft?.repoPath || sessionStore.repos[0] || '';
+    const repo = repoPath || (!this.draft && pickedProjectStore.path) || active?.repoPath || this.draft?.repoPath || sessionStore.repos[0] || '';
     if (!repo) return;
 
     if (this.draft) {
@@ -737,6 +738,7 @@ class DraftStore {
       ...(placeholderName ? { displayName: placeholderName } : {}),
       ...(!direct && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
     }, focus);
+    const stopsBefore = messageStore.userStopCount(id);
     if (sent) {
       // The chat shows the agent walking to its bench until the first reply.
       arrivalScene.begin(id);
@@ -781,7 +783,12 @@ class DraftStore {
       // Main holds a prompt sent during setup until the agent is ready. Not
       // for a thread closed or deleted meanwhile: main closes that one once
       // it's up.
-      if (sent && this.stillOpen(id)) window.groveBench.sendMessage(id, sent.outgoing, sent.images, sent.files);
+      if (sent && this.stillOpen(id)) {
+        window.groveBench.sendMessage(id, sent.outgoing, sent.images, sent.files);
+        // Stopped before main had it to stop: main puts it in the history,
+        // and doesn't give it to the agent.
+        if (messageStore.userStopCount(id) !== stopsBefore) void window.groveBench.stopSession(id);
+      }
       return id;
     } catch (e) {
       const message = stripIpcErrorPrefix(errorMessage(e));

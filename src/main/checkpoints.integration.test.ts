@@ -243,6 +243,144 @@ describe('checkpoints with real git', () => {
     expect(exists('notes.md')).toBe(false);
   });
 
+  // The rewind puts the older .gitignore back, under which these files no
+  // longer count as ignored. The copy leaves them out, so nothing else has them.
+  it('leaves files alone that only the .gitignore since the checkpoint ignores', async () => {
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('.gitignore', '*.log\n.env.local\ndata/\n');
+    write('.env.local', 'SECRET=1\n');
+    write('data/db.sqlite', 'rows\n');
+    write('src/added.ts', 'added by the turn\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('.gitignore')).toBe('*.log\n');
+    expect(read('.env.local')).toBe('SECRET=1\n');
+    expect(read('data/db.sqlite')).toBe('rows\n');
+    expect(exists('src')).toBe(false);
+
+    // Back under the newer rules, they are still there too.
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('.gitignore')).toBe('*.log\n.env.local\ndata/\n');
+    expect(read('.env.local')).toBe('SECRET=1\n');
+    expect(read('data/db.sqlite')).toBe('rows\n');
+    expect(read('src/added.ts')).toBe('added by the turn\n');
+  });
+
+  it('leaves them alone when the newer .gitignore was committed', async () => {
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('.gitignore', '*.log\n.env.local\n');
+    run(['commit', '-qam', 'ignore .env.local'], wt);
+    write('.env.local', 'SECRET=1\n');
+
+    await mgr.restore('s1', wt, 'u1');
+
+    expect(read('.gitignore')).toBe('*.log\n');
+    expect(read('.env.local')).toBe('SECRET=1\n');
+  });
+
+  // The checkpoint has the file, so the rewind writes over it.
+  it('keeps the newer content of a file ignored since the checkpoint', async () => {
+    write('.env', 'OLD\n');
+    write('conf/local.json', 'old\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('.gitignore', '*.log\n.env\nconf/\n');
+    write('.env', 'NEW\n');
+    write('conf/local.json', 'new\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('.env')).toBe('OLD\n');
+    expect(read('conf/local.json')).toBe('old\n');
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('.env')).toBe('NEW\n');
+    expect(read('conf/local.json')).toBe('new\n');
+    expect(run(['diff', '--cached', '--name-only'], wt)).toBe('');
+  });
+
+  it('keeps an ignored file that is where the checkpoint has a folder', async () => {
+    write('cache/a.txt', 'a\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.rmSync(path.join(wt, 'cache'), { recursive: true });
+    write('.gitignore', '*.log\ncache\n');
+    write('cache', 'now a file\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('cache/a.txt')).toBe('a\n');
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('cache')).toBe('now a file\n');
+  });
+
+  it('restores nothing when a folder of ignored files is where the checkpoint has a file', async () => {
+    write('data', 'a file\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.rmSync(path.join(wt, 'data'));
+    write('.gitignore', '*.log\ndata/\n');
+    write('data/db.sqlite', 'rows\n');
+    write('a.ts', 'two\n');
+
+    await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow(/none were restored: .*data/);
+    expect(read('data/db.sqlite')).toBe('rows\n');
+    expect(read('a.ts')).toBe('two\n');
+  });
+
+  it('replaces a folder of new files with the file the checkpoint has', async () => {
+    write('thing', 'a file\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.rmSync(path.join(wt, 'thing'));
+    write('thing/x.ts', 'x\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('thing')).toBe('a file\n');
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('thing/x.ts')).toBe('x\n');
+  });
+
+  it('deletes new files with unusual names, staged or not, and leaves a nested repository', async () => {
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('new dir/café [1].ts', 'x\n');
+    write('staged.ts', 'x\n');
+    run(['add', 'staged.ts'], wt);
+    fs.mkdirSync(path.join(wt, 'nested'));
+    initRepo(path.join(wt, 'nested'));
+    write('nested/n.ts', 'n\n');
+    run(['add', '.'], path.join(wt, 'nested'));
+    run(['commit', '-qm', 'n'], path.join(wt, 'nested'));
+
+    await mgr.restore('s1', wt, 'u1');
+
+    expect(exists('new dir')).toBe(false);
+    expect(exists('staged.ts')).toBe(false);
+    expect(read('nested/n.ts')).toBe('n\n');
+  });
+
+  // A project can be a folder inside a repository: git names files from the
+  // top of the repository unless asked not to.
+  it('rewinds a thread that runs in a folder of the repository', async () => {
+    write('sub/a.ts', 'one\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'sub'], wt);
+    const sub = path.join(wt, 'sub');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', sub, 'u1');
+    write('sub/a.ts', 'two\n');
+    write('sub/added.ts', 'added\n');
+    write('outside.ts', 'not in the folder\n');
+
+    await mgr.restore('s1', sub, 'u1');
+
+    expect(read('sub/a.ts')).toBe('one\n');
+    expect(exists('sub/added.ts')).toBe(false);
+    expect(read('outside.ts')).toBe('not in the folder\n');
+  });
+
   // Each line in the thread names its own copy, so an older one still works.
   it('brings back an older copy after a later rewind', async () => {
     const mgr = new CheckpointManager();

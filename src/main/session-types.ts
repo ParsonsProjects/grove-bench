@@ -4,7 +4,7 @@
  */
 import type { BrowserWindow } from 'electron';
 import type { TurnFiles } from './turn-files.js';
-import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, SessionStatus, ThreadContextUsage } from '../shared/types.js';
+import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, SessionStatus, ThreadContextUsage, ToolCategory } from '../shared/types.js';
 import type { AgentAdapter, AgentQueryHandle, PermissionResponse, UserMessage } from './adapters/types.js';
 import type { Checkpoints } from './no-git-checkpoints.js';
 import type { SessionLimits } from './session-limits.js';
@@ -18,6 +18,7 @@ export interface PendingPermission {
   toolName: string;
   toolUseId: string;
   toolInput: Record<string, unknown>;
+  toolCategory?: ToolCategory;
   resolve: (result: PermissionResponse) => void;
 }
 
@@ -41,6 +42,9 @@ export interface ManagedSession {
   createdAt: number;
   adapter: AgentAdapter;
   queryHandle: AgentQueryHandle | null;
+  /** The run of queryHandle ended by itself (the agent exited or crashed). It
+   *  still takes a prompt, but nobody reads it (see restartEnded). */
+  agentEnded?: boolean;
   /** What the agent has, as main last learned it (see AgentSystemInfo):
    *  its last report, from the history at first, then what it lists as it
    *  starts and its live MCP status. Null until it has said anything. */
@@ -51,12 +55,9 @@ export interface ManagedSession {
   abortController: AbortController;
   pendingPermissions: Map<string, PendingPermission>;
   pendingElicitations: Map<string, PendingElicitation>;
-  /** Tools the user has chosen to always allow for this session */
+  /** Tools the user has chosen to always allow for this session. Never one
+   *  that edits files: "Allow all edits" is Edit mode (respondToPermission). */
   alwaysAllowedTools: Set<string>;
-  /** Names of the tools this session's agent asked to run as file edits
-   *  (category 'edit'), so leaving an edit-accepting mode can take them back
-   *  out of alwaysAllowedTools whatever the agent calls them. */
-  editToolNames?: Set<string>;
   /** The query that was sent the transcript after an agent switch, so a
    *  second message before the agent replies doesn't carry it again
    *  (agent-handoff.ts). A new query (a failed start) gets it again. */
@@ -64,7 +65,9 @@ export interface ManagedSession {
   providerSessionId: string | null;
   /** Set by rewindFiles(): provider chain-entry uuid to fork the conversation
    *  at on the next query start (resume truncated at this point, forkSession).
-   *  Cleared once a query starts successfully with it. */
+   *  Cleared once a query started with it reports in (system_init, which
+   *  Claude Code sends with the first prompt): until then providerSessionId
+   *  is the whole conversation's, and any restart must cut it again. */
   pendingResumeAt: string | null;
   /** Current model for this session — the source of truth across stop/restart,
    *  in-app resume, and app-restart resume (persisted to the worktree manifest).
@@ -99,9 +102,18 @@ export interface ManagedSession {
   /** Said ahead of the next message, once: a project linked or unlinked
    *  since the last one (linkChangeNote). */
   linkNote?: string | null;
-  /** The linked projects changed while a turn ran (linked during it):
-   *  the agent restarts to take them once the turn ends. */
+  /** The linkNote the last prompt carried, to say again if a Stop drops that
+   *  prompt before the agent has it. */
+  turnLinkNote?: string | null;
+  /** The linked projects, or the project's own agent settings, changed
+   *  while a turn ran: the agent restarts to take them once the turn ends. */
   restartAfterTurn?: boolean;
+  /** Set while a start waits for the user to say whether to use the
+   *  project's own agent settings; resolves once they have, or won't. */
+  askingProjectSettings?: Promise<void>;
+  /** The settings asked about without an answer (stopped, or nobody there):
+   *  this thread runs without them and isn't asked again. */
+  unansweredProjectSettings?: string;
   /** Fully custom system prompt — overrides the adapter's default entirely. */
   customSystemPrompt: string | null;
   /** If set, only these tools are allowed — everything else is auto-denied. */
@@ -121,8 +133,6 @@ export interface ManagedSession {
    *  permissionMode lives in its own field because the session manager
    *  layers app-level behaviour (read-safe mode) on top of it. */
   controls: Record<string, string>;
-  /** Set when the user clicks Stop — prevents runQuery (agent-session.ts) from sending SESSION_STATUS 'stopped'. */
-  stoppedByUser: boolean;
   /** Set while a user-initiated in-place interrupt is settling. The resulting
    *  turn reports abort/teardown noise (e.g. "Request was aborted", in-flight
    *  tool failures); this flag lets runQuery treat that as a clean stop instead
@@ -162,9 +172,15 @@ export interface ManagedSession {
   /** Status to go back to when a sleeping session wakes: 'running', or
    *  'starting' when its query had not reported system_init yet. */
   statusBeforeSleep: SessionStatus | null;
-  /** Resolves once sleepSession() has shut the agent process down. A wake,
-   *  close or destroy waits on it so two agents never share a transcript. */
-  sleepSettled: Promise<void> | null;
+  /** Resolves once the agent being ended (a sleep, a stop, one that died) is
+   *  gone, and for a stop once the next one is starting. A wake, another
+   *  stop, a close or a destroy waits on it, so two agents never share a
+   *  transcript. Never rejects. */
+  agentEnding: Promise<void> | null;
+  /** Resolves once an in-place interrupt has worked, or has failed and the
+   *  agent is being ended instead. A prompt sent meanwhile waits on it, or it
+   *  would go with that agent. */
+  interruptSettled?: Promise<void>;
   /** Resolves once runQuery has killed an agent it started for a thread that
    *  was closing or being deleted. shutDown() waits on it. */
   abandonedStart: Promise<void> | null;

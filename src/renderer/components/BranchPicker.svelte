@@ -9,6 +9,7 @@
   import { cn } from '$lib/utils.js';
   import CheckIcon from '@lucide/svelte/icons/check';
   import PlusIcon from '@lucide/svelte/icons/plus';
+  import { errorMessage } from '../../shared/error-message.js';
 
   let { sessionId, repoPath, currentBranch, direct = false, onclose }: {
     sessionId: string;
@@ -75,9 +76,13 @@
         store.updateBranch(id, result.branch);
         void prStore.refresh(id, true);
       }
+      if (result.hookError) {
+        error = `Switched to ${result.branch}, but the project's post-checkout hook failed: ${result.hookError}`;
+        return;
+      }
       onclose();
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = errorMessage(e);
     } finally {
       switching = false;
     }

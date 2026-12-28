@@ -207,9 +207,9 @@
   {/if}
 
   <!-- The same toast as a discarded draft's (DraftUndoToast), over the
-       thread: mb-11 clears the status bar above the message box. -->
+       thread: mb-3 clears the message box. -->
   {#if undo}
-    <div class="absolute bottom-full left-1/2 -translate-x-1/2 mb-11 z-50 animate-in" role="status">
+    <div class="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 z-50 animate-in" role="status">
       <div class="flex items-center gap-3 bg-popover border border-border shadow-xl pl-3 pr-1.5 py-1.5 text-xs text-foreground whitespace-nowrap">
         <span>{undo.label}</span>
         <Button size="xs" variant="subtle-primary" onclick={() => messageStore.undoQueueChange(sessionId)}>Undo</Button>

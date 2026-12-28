@@ -845,6 +845,27 @@ describe('draftStore.start while it is still starting', () => {
     expect(store.sessions.find((s) => s.id === 'new1')?.repoPath).toBe('/repo/one');
   });
 
+  it('stops the first prompt when the user pressed Stop before main had it', async () => {
+    let finish!: (v: unknown) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    draftStore.open('/repo/one');
+    draftStore.setText('oops');
+    await settle();
+
+    const started = draftStore.start();
+    await settle();
+    const { id } = createSessionMock().mock.calls.at(-1)![0] as { id: string };
+    messageStore.markSessionStopped(id, { byUser: true });
+    finish({ id, branch: 'grove/new1', agentType: 'claude-code' });
+    await started;
+
+    // Sent all the same, so main keeps its text, then stopped.
+    const [sent] = vi.mocked(mockGroveBench.sendMessage).mock.invocationCallOrder;
+    const [stopped] = vi.mocked(mockGroveBench.stopSession).mock.invocationCallOrder;
+    expect(mockGroveBench.stopSession).toHaveBeenCalledWith(id);
+    expect(sent).toBeLessThan(stopped);
+  });
+
   it('leaves a new draft opened meanwhile alone', async () => {
     let finish!: (v: unknown) => void;
     createSessionMock().mockReturnValueOnce(new Promise((r) => { finish = r; }));

@@ -12,6 +12,7 @@ import type {
   MemoryStatsResult,
 } from '../../shared/types.js';
 import { errorMessage } from '../../shared/error-message.js';
+import { ipcErrorText } from '../lib/mcp-errors.js';
 
 export interface MemoryToast {
   kind: 'success' | 'info' | 'error';
@@ -221,22 +222,31 @@ class MemoryStore {
     }
   }
 
-  async writeFile(relativePath: string, content: string) {
-    if (!this.activeRepo) return;
+  /** Save a file and show it. `before` is what the file must still hold
+   *  (null: there must be no such file); without it, it's written over
+   *  whatever is there. 'refused' when that isn't so, and 'failed', with
+   *  `error` set, when it couldn't be written. */
+  async writeFile(relativePath: string, content: string, before?: string | null): Promise<'saved' | 'refused' | 'failed'> {
+    const repo = this.activeRepo;
+    if (!repo) return 'failed';
     this.saving = true;
     this.error = null;
     try {
-      await window.groveBench.memoryWrite(this.activeRepo, relativePath, content);
-      if (this.selectedFile?.path === relativePath) {
-        this.selectedFile = { path: relativePath, content };
-      }
-      // Refresh the file list
-      this.files = await window.groveBench.memoryList(this.activeRepo);
+      if (!(await window.groveBench.memoryWrite(repo, relativePath, content, before))) return 'refused';
     } catch (e) {
-      this.error = errorMessage(e);
+      this.error = `Couldn't save ${relativePath}: ${ipcErrorText(e)}`;
+      return 'failed';
     } finally {
       this.saving = false;
     }
+    if (this.activeRepo !== repo) return 'saved';
+    this.selectedFile = { path: relativePath, content };
+    try {
+      this.files = await window.groveBench.memoryList(repo);
+    } catch (e) {
+      this.error = ipcErrorText(e);
+    }
+    return 'saved';
   }
 
   /** Show what a run would use (agent, model, planning prompt) before it

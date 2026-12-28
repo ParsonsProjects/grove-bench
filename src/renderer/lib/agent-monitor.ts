@@ -254,7 +254,7 @@ export function monitorThread(src: MonitorSource): MonitorThread {
 
 /** Something is running or waiting on the user: what the Running filter
  *  keeps. A thread the sidebar's chips count as working or needing you
- *  (starting up, installing, a background agent at work) always is, so the
+ *  (starting up, installing, a background agent at work, failed) always is, so the
  *  list never leaves out one the title bar counts. */
 export function isActive(t: MonitorThread): boolean {
   const triage = triageForSprite(t.state);

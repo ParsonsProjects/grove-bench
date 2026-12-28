@@ -25,7 +25,7 @@ export interface SkillEditState {
 /**
  * The Skills drawer: a slide-out on the right with the open thread's skills
  * (This thread) and every project's scheduled skills (Scheduled). Opened from
- * Skills in the status bar, a project's clock in the sidebar, and Schedule on
+ * Skills in the sidebar or a thread's ⋯ menu, a project's clock in the sidebar, and Schedule on
  * a skill.
  */
 class SkillsPanelStore {

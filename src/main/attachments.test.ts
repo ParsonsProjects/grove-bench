@@ -19,6 +19,7 @@ import {
   getAttachmentsDir,
   handleAttachmentProtocol,
   openAttachedFile,
+  showAttachedFileInFolder,
   parseImageSource,
   pruneAttachments,
   readAttachedFile,
@@ -223,6 +224,27 @@ describe('openAttachedFile', () => {
     expect(await openAttachedFile('abc123', '../../secrets.pdf')).toBe(false);
     expect(await openAttachedFile('../x', `${'0'.repeat(32)}.pdf`)).toBe(false);
     expect(shell.openPath).not.toHaveBeenCalled();
+    expect(shell.showItemInFolder).not.toHaveBeenCalled();
+  });
+});
+
+describe('showAttachedFileInFolder', () => {
+  beforeEach(() => {
+    vi.mocked(shell.openPath).mockClear();
+    vi.mocked(shell.showItemInFolder).mockClear();
+  });
+
+  it('shows the saved copy, without opening it', async () => {
+    const [pdf] = await saveFiles('abc123', [{ data: 'JVBERi0=', mediaType: 'application/pdf', name: 'a.pdf' }]);
+    expect(showAttachedFileInFolder('abc123', pdf.stored.file)).toBe(true);
+    expect(shell.showItemInFolder).toHaveBeenCalledWith(pdf.path);
+    expect(shell.openPath).not.toHaveBeenCalled();
+  });
+
+  it('is false for a missing file or a name that is not a stored one', () => {
+    expect(showAttachedFileInFolder('abc123', `${'0'.repeat(32)}.pdf`)).toBe(false);
+    expect(showAttachedFileInFolder('abc123', '../../secrets.pdf')).toBe(false);
+    expect(showAttachedFileInFolder('../x', `${'0'.repeat(32)}.pdf`)).toBe(false);
     expect(shell.showItemInFolder).not.toHaveBeenCalled();
   });
 });

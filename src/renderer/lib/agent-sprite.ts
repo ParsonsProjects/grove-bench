@@ -35,6 +35,8 @@ export interface AgentSpriteInput {
   /** A background agent (subagent or workflow) is still at work after the
    *  turn that started it ended: the thread is working until it finishes. */
   backgroundAgent: boolean;
+  /** Its last turn ended with an error, and nothing has run since. */
+  failed: boolean;
   needsAttention: boolean;
 }
 
@@ -46,6 +48,7 @@ export function agentSpriteState(s: AgentSpriteInput): AgentSpriteState {
   if (s.status === 'installing') return 'installing';
   if (s.hasPending) return 'permission';
   if (s.isRunning || s.backgroundAgent) return 'working';
+  if (s.failed) return 'error';
   if (s.needsAttention) return 'unread';
   if (s.status === 'stopped') return 'stopped';
   if (s.status === 'sleeping') return 'sleeping';

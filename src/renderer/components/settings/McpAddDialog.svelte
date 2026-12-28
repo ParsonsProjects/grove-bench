@@ -12,6 +12,7 @@
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { parseMcpJson } from '$lib/mcp-json.js';
+  import { splitArgs } from '$lib/split-args.js';
   import type { McpConfigScope } from '../../../shared/types.js';
 
   /** Add an MCP server to the agent the Tool shed shows, from a form or a
@@ -125,7 +126,7 @@
       name: serverName,
       transport,
       commandOrUrl: command.trim(),
-      args: transport === 'stdio' ? args.trim().split(/\s+/).filter(Boolean) : undefined,
+      args: transport === 'stdio' ? splitArgs(args) : undefined,
       env: transport === 'stdio' && Object.keys(envVars).length > 0 ? envVars : undefined,
       headers: transport !== 'stdio' && headerLines.length > 0 ? headerLines : undefined,
       scope,
@@ -197,7 +198,8 @@
         {#if transport === 'stdio'}
           <div class="flex flex-col gap-1.5">
             <Label for="mcp-args">Arguments</Label>
-            <Input id="mcp-args" type="text" spellcheck={false} placeholder="e.g. -y my-mcp-server" bind:value={args} />
+            <Input id="mcp-args" type="text" spellcheck={false} placeholder="e.g. -y my-mcp-server" bind:value={args} aria-describedby="mcp-args-help" />
+            <p id="mcp-args-help" class="text-xs text-muted-foreground">Put one with spaces in double quotes, e.g. <code>"C:\My Files"</code>.</p>
           </div>
           <div class="flex flex-col gap-1.5">
             <Label for="mcp-env">Environment variables</Label>

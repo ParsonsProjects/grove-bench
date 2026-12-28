@@ -129,7 +129,7 @@ Settings > Git > **Worktree folder** puts new worktrees in another folder instea
 
 - **Real path.** The folder is resolved with `fs.realpath` (the native call) before use, because git records a worktree under its real path, through a mapped or `subst` drive, a junction or a symlink. A typed path wouldn't match `git worktree list`, and the orphan check would take a live worktree for a leftover. The resulting path is recorded in the manifest (`path`), since the setting can change.
 - **Refused locations.** A folder inside the data folder (whose scan would take its project folders for leftovers) or inside the project (its git status and tools would see every worktree).
-- **Locked worktrees.** They are made with `git worktree add --lock`, git's own answer for worktrees on a drive that isn't always connected: no prune, Grove's or `git gc`'s, drops git's record of one it can't see. `remove()`, the deferred removal and the orphan check unlock one before removing or pruning it.
+- **Locked worktrees.** They are made with `git worktree add --lock`, git's own answer for worktrees on a drive that isn't always connected: no prune, the user's or `git gc`'s, drops git's record of one it can't see. `remove()`, the deferred removal and the orphan check unlock one before removing it.
 - **Drive not connected.** A worktree whose folder isn't there isn't called an orphan, and a deferred removal there stays pending, until the folder is back.
 - **No leftover scan.** The sweep's scan for folders missing from the manifest covers the data folder only: the user's folder may hold their own folders, or another Windows account's worktrees. There only the manifest says what is Grove's. Orphans found from the manifest go to that folder's own `.trash`, so the move stays on its drive, and only names the trash gives are purged from it. A worktree left by a create that failed before its manifest entry was written stays (git still lists it), and a folder no longer named by the setting or any worktree isn't purged any more.
 
@@ -329,6 +329,8 @@ This env var tells Claude Code to reset the working directory back to the projec
 
 When creating a worktree, the app generates a `.claude/settings.local.json` file with Grove's commit attribution settings and the project's `.mcp.json` approvals. It has no deny rules.
 
+A project's own Claude Code files can run things without asking (hooks, `.mcp.json` servers, plugins, `apiKeyHelper`, `env`), and the Agent SDK loads them with no folder trust question. Grove scans for them before a thread starts and asks once per project, then only about something new or changed (`project-trust.ts`). A project the user already trusts in Claude Code isn't asked about: what its main folder runs at Grove's first look counts as a yes. Allow rules aren't asked about, as Claude Code ignores a project's until its folder is trusted there. Without a yes the thread loads only the user's settings.
+
 Earlier versions also denied `Read(../../**)` and `Edit(../../**)`, meant to keep Claude's file tools out of other worktrees and the main checkout. Neither rule did that: in tests with the agent SDK 0.3.281, Read, Grep and Write still reached the main checkout. Worse, Claude Code read `Read(../../**)` as covering the worktree itself (it sits two levels below the `worktrees` folder), so Grep and Glob searches there found no files. Before each start in a worktree, Grove removes those two rules from its settings file and keeps the rest.
 
 Rules that would work need absolute paths (`Edit(//c/path/to/repo/**)`). Grove doesn't write them: in the modes that ask, Layer 3 already asks before edits outside the worktree, and a deny rule would refuse even edits the user wants to approve.
@@ -443,7 +445,9 @@ User clicks "X" on agent pane OR closes app
   → Prompt: "Delete branch <branch-name>?" (default: yes for clean branches, no if commits exist)
   → WorktreeManager.remove()
     → Move the folder to <root>\.removing\<id>~<time> (a rename on the same drive)
-    → git worktree prune (git forgets it, and its branch is free)
+    → git worktree remove --force --force <path> (its folder is gone, so git
+      just forgets it, and its branch is free). Never git worktree prune: that
+      also forgets the user's own worktrees on a drive that isn't connected
     → Optionally: git branch -d <branch> (-D for a branch Grove created)
     → Manifest entry kept hidden (pendingRemoval, removingPath) until the files go
     → The delete thread (remove-tree.ts) deletes the files in the background,
@@ -451,7 +455,7 @@ User clicks "X" on agent pane OR closes app
     → If the folder can't be moved (a file in it held open):
       → Try: git worktree remove <path>
       → If EACCES/EPERM: git worktree remove --force <path>
-      → If still fails: fs.rm(path, {recursive: true, force: true}) then git worktree prune
+      → If still fails: fs.rm(path, {recursive: true, force: true}), then git forgets it as above
       → If even that fails: log warning, flag for manual cleanup on next startup
 ```
 
@@ -575,8 +579,8 @@ try {
 // List worktrees
 const output = await git(['worktree', 'list', '--porcelain'], repoPath);
 
-// Prune stale worktree entries
-await git(['worktree', 'prune'], repoPath);
+// Forget one worktree whose folder is gone (not prune, which forgets them all)
+await git(['worktree', 'remove', '--force', '--force', worktreePath], repoPath);
 
 // Check git version
 const version = await git(['--version'], repoPath);
@@ -747,7 +751,7 @@ grove-bench/
 | node-pty fails to rebuild for Electron | Medium | High (blocks everything) | Test early. Fallback: raw child_process with manual ANSI handling (worse UX) |
 | ConPTY rendering glitches with Claude Code output | Medium | Low (cosmetic) | Test Claude Code's spinner/color output. xterm.js handles most edge cases |
 | Worktree cleanup fails on crash | High | Medium (disk clutter, git state) | Orphan detection on startup. Retry logic with force removal. Manual cleanup instructions in README |
-| Windows file locking prevents worktree deletion | High | Medium (stuck worktrees) | Kill PTY + 500ms delay + force remove + fs.rm fallback + git worktree prune |
+| Windows file locking prevents worktree deletion | High | Medium (stuck worktrees) | Kill PTY + 500ms delay + force remove + fs.rm fallback |
 | Claude Code not installed on user's machine | High | Medium (dead feature) | Detection + clear install instructions at session creation time |
 | Git not installed or too old | Medium | High (blocks everything) | Check at startup and warn below 2.23, with an install link |
 | Git worktree branch conflicts | Low | Medium | Enforce unique branch naming. Validate before creation |

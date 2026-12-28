@@ -17,7 +17,7 @@
   }
 
   function show(comment: ThreadComment) {
-    messageStore.setActiveTab(sessionId, 'activity');
+    messageStore.showThread(sessionId);
     threadCommentStore.requestOpen(sessionId, comment.id);
   }
 
