@@ -872,6 +872,8 @@ const api: Record<string, unknown> = {
   getModels: async (adapterType?: string) => adapterType === 'codex' ? [
     { id: 'codex-default', label: 'Default model', contextWindow: 400_000 },
   ] : [
+    { id: 'claude-opus-5-6', label: 'Opus 5.6', contextWindow: 1_000_000 },
+    { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', contextWindow: 1_000_000 },
     { id: 'claude-opus-5-5', label: 'Opus 5.5', contextWindow: 1_000_000 },
     { id: 'claude-opus-5', label: 'Opus 5', contextWindow: 1_000_000 },
     { id: 'claude-fable-5', label: 'Fable 5', contextWindow: 1_000_000 },
@@ -929,7 +931,7 @@ const api: Record<string, unknown> = {
   showAttachedFileInFolder: async () => true,
   showWorktreeFileInFolder: async () => true,
   switchAgent: async () => {},
-  // Mirrors the Claude Code adapter's declared controls (for Opus 5.5, the
+  // Mirrors the Claude Code adapter's declared controls (for Opus 5.6, the
   // default model) so the status bar
   // renders its badges in the browser demo.
   getControls: async () => ({
@@ -942,11 +944,8 @@ const api: Record<string, unknown> = {
         { value: 'high', label: 'High', tone: 'accent' }, { value: 'xhigh', label: 'Extra', tone: 'accent' },
         { value: 'max', label: 'Max', tone: 'highlight' },
       ] },
-      { id: 'speed', label: 'Speed', default: 'standard', options: [
-        { value: 'standard', label: 'Standard', tone: 'neutral' }, { value: 'fast', label: 'Fast', tone: 'highlight' },
-      ] },
     ],
-    values: { effort: 'medium', speed: 'standard' },
+    values: { effort: 'medium' },
   }),
   setControl: async () => {},
   pluginList: async () => ({ installed: [], available: [] }),

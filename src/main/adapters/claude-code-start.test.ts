@@ -248,6 +248,13 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     expect(haiku).not.toHaveProperty('betas');
   });
 
+  it('still sends effort, thinking summaries and fast mode for a model the SDK has stopped listing', async () => {
+    const on = describedAdapter();
+    on.learnModels([{ value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus', description: 'Opus 5.6 · Best' }] as never);
+    const { options } = await start({ model: 'claude-opus-4-8', controls: { thinking: 'adaptive', effort: 'high', speed: 'fast' }, thinkingSummaries: true }, on);
+    expect(options).toMatchObject({ model: 'claude-opus-4-8', effort: 'high', thinking: { type: 'adaptive', display: 'summarized' }, settings: { fastMode: true } });
+  });
+
   it('resumes a conversation, and forks it at a rewind point', async () => {
     const resumed = (await start({ resumeSessionId: 's1' })).options;
     expect(resumed.resume).toBe('s1');

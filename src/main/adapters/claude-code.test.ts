@@ -85,14 +85,14 @@ describe('getControls()', () => {
   });
 
   it('has no Thinking control on models that reject disabled thinking', () => {
-    for (const model of ['claude-opus-5-5', 'claude-fable-5', 'claude-fable-5-2', 'claude-sonnet-5-5']) {
+    for (const model of ['claude-opus-5-5', 'claude-opus-5-6', 'claude-fable-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-sonnet-5-6']) {
       expect(claudeControlsFor(model, adaptive(model)).map((d) => d.id), model).not.toContain('thinking');
       expect(claudeModelCaps(model, adaptive(model)).thinkingOff, model).toBe(false);
     }
   });
 
   it("offers nothing for a model the SDK hasn't described, and sends nothing for it", () => {
-    // A thread on a Haiku the SDK no longer lists: no adaptive thinking,
+    // A thread on a Haiku the SDK never listed here: no adaptive thinking,
     // effort, fast or auto mode guessed for it.
     expect(ids('claude-haiku-4-5-20251001')).toEqual(['permissionMode']);
     expect(adapter.getControls('claude-haiku-4-5-20251001')[0].options.map((o) => o.value)).not.toContain('auto');
