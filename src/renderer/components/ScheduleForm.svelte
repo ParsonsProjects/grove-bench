@@ -135,7 +135,7 @@
     editing.skill = '';
   }
 
-  /** Every and Daily set the timing; Follow-up left sets the trigger,
+  /** Every and Daily set the timing; Follow-up sets the trigger,
    *  keeping the timing for if you switch back. */
   const whenKind = $derived(editing.trigger && editing.trigger.kind !== 'timing' ? editing.trigger.kind : editing.timing.kind);
 
@@ -260,7 +260,7 @@
       <Segmented.Root value={whenKind} onValueChange={(v) => { if (v) setWhenKind(v); }} aria-label="When" class="h-9">
         <Segmented.Item value="every">Every</Segmented.Item>
         <Segmented.Item value="daily">Daily</Segmented.Item>
-        <Segmented.Item value="followUp" title="Once for each follow-up left in this project from now on, with the follow-up as its task">Follow-up left</Segmented.Item>
+        <Segmented.Item value="followUp" title="Once for each follow-up left in this project from now on, with the follow-up as its task">Follow-up</Segmented.Item>
       </Segmented.Root>
       {#if editing.trigger?.kind === 'followUp'}
         {@const trigger = editing.trigger}

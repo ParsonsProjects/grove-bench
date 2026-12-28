@@ -154,12 +154,12 @@ describe('ScheduleForm', () => {
   it('runs on follow-ups left, and keeps the timing for if you switch back', async () => {
     const onclose = vi.fn();
     render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose });
-    await fireEvent.click(screen.getByRole('radio', { name: 'Follow-up left' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Follow-up' }));
     expect(screen.getByLabelText('Which follow-ups')).toHaveTextContent('Normal or high');
     expect(screen.getByText('Wait while')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('radio', { name: 'Every' }));
     expect(screen.queryByLabelText('Which follow-ups')).toBeNull();
-    await fireEvent.click(screen.getByRole('radio', { name: 'Follow-up left' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Follow-up' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onclose).toHaveBeenCalled());
     expect(structuredClone(mockGroveBench.saveSkillSchedule.mock.calls[0][0])).toEqual({
