@@ -249,7 +249,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
     const found = list.find((f) => f.source?.key === source.key && f.source.automationId === source.automationId);
     // Withdrawn and labelled again: brought back with the issue as it is
     // now, in its place.
-    if (found?.withdrawn && !isFollowUpOpen(found)) replaced = found;
+    if (found?.withdrawn && !isFollowUpOpen(found) && !found.startedSessionIds?.length) replaced = found;
     else if (found) return { followUp: found, existing: true };
   }
   const sameTitle = (f: FollowUp) => f.title.toLowerCase() === title.toLowerCase();
@@ -420,8 +420,11 @@ export function markFollowUpStarted(id: string, sessionId: string, automation = 
     claimed.delete(found.id);
     return;
   }
+  // Withdrawn while you started it from the drawer: yours, open again, so
+  // no automation starts it next to your thread.
+  const base: FollowUp = found.withdrawn && !isFollowUpOpen(found) ? { ...opened(found), byHand: true } : found;
   const started = {
-    ...found,
+    ...base,
     startedSessionIds: [...(found.startedSessionIds ?? []), sessionId],
     ...(automation ? { automationSessionIds: [...(found.automationSessionIds ?? []), sessionId] } : {}),
   };

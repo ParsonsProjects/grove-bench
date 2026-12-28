@@ -8,7 +8,7 @@ vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
 import type { ProcessResult } from './process-host-protocol.js';
-import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS, labelledIssues, issueLabelledEvent, issueText, canTriage, repoOfIssueUrl, TriageCheckRefused } from './gh.js';
+import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS, labelledIssues, issueLabelledEvent, issueStillLabelled, issueText, canTriage, repoOfIssueUrl, TriageCheckRefused } from './gh.js';
 
 const mockRun = vi.mocked(runInAgentHost);
 /** What runInAgentHost resolves with when gh prints `stdout` and exits 0. */
@@ -1089,6 +1089,16 @@ describe('the GitHub label trigger\'s reads', () => {
       { __typename: 'LabeledEvent', createdAt: '2026-12-09T00:00:00Z', label: { name: 'go' }, actor: null },
     ]));
     expect(await issueLabelledEvent('/repo', 'acme/app', 7, 'go')).toEqual({ actor: 'ghost[bot]', at: Date.parse('2026-12-09T00:00:00Z') });
+  });
+
+  it('says whether one issue is open and has the label now, ignoring case', async () => {
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify({ state: 'open', labels: [{ name: 'Agent-Ready' }] })));
+    expect(await issueStillLabelled('/repo', 'acme/app', 7, 'agent-ready', 'github.example.com')).toBe(true);
+    expect(mockRun.mock.calls[0][1]).toEqual(['api', '--hostname', 'github.example.com', 'repos/acme/app/issues/7']);
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify({ state: 'closed', labels: [{ name: 'agent-ready' }] })));
+    expect(await issueStillLabelled('/repo', 'acme/app', 7, 'agent-ready')).toBe(false);
+    mockRun.mockResolvedValueOnce(printed(JSON.stringify({ state: 'open', labels: [{ name: 'bug' }] })));
+    expect(await issueStillLabelled('/repo', 'acme/app', 7, 'agent-ready')).toBe(false);
   });
 
   it("names a label a bot gave as GitHub's REST API does, so it's never taken for a person", async () => {

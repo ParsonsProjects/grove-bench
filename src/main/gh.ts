@@ -1045,6 +1045,20 @@ export async function labelledIssues(repoPath: string, label: string, since: num
  *  changed, if it did. */
 export interface LabelledEvent { actor: string; at: number; renamedAt?: number }
 
+/**
+ * Whether an issue is open and has `label` now (GitHub's label names ignore
+ * case), read on its own: a list read page by page can miss one that moved
+ * between pages. `repo` is owner/repo; `host`, the GitHub it is on. Throws
+ * gh's error.
+ */
+export async function issueStillLabelled(repoPath: string, repo: string, issue: number, label: string, host?: string): Promise<boolean> {
+  const data = JSON.parse(await ghOnline(['api', ...(host ? ['--hostname', host] : []), `repos/${repo}/issues/${issue}`], repoPath)) as unknown;
+  const labels = at(data, 'labels');
+  if (at(data, 'state') !== 'open' || !Array.isArray(labels)) return false;
+  const wanted = label.toLowerCase();
+  return labels.some((l) => String(at(l, 'name') ?? '').toLowerCase() === wanted);
+}
+
 const LABEL_EVENTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $before: String) {
   repository(owner: $owner, name: $repo) { issue(number: $number) {
     timelineItems(last: 100, before: $before, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {

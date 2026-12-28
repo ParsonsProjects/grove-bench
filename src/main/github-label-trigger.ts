@@ -13,9 +13,9 @@
  * after it was labelled is left out until it gets the label again.
  * GitHub is polled, not told to call: a desktop app has no address for it.
  */
-import { FOLLOW_UP_LIMITS, isFollowUpOpen } from '../shared/follow-ups.js';
+import { FOLLOW_UP_LIMITS, isFollowUpOpen, type FollowUp } from '../shared/follow-ups.js';
 import { GITHUB_POLL_MS, scheduleTrigger, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
-import { canTriage, ghOffline, ghRateLimited, ghReason, issueLabelledEvent, issueText, labelledIssues, TriageCheckRefused, type LabelledIssue } from './gh.js';
+import { canTriage, ghOffline, ghRateLimited, ghReason, issueLabelledEvent, issueStillLabelled, issueText, labelledIssues, TriageCheckRefused, type LabelledIssue } from './gh.js';
 import { addFollowUp, automationStartClaimed, closeFollowUp, listFollowUps } from './follow-ups.js';
 import { logger } from './logger.js';
 
@@ -71,21 +71,50 @@ function bareTag(tag: string): string {
   return `${name}${kept.join('')}${tag.endsWith('/>') ? ' />' : '>'}`;
 }
 
-/** The issue's words as the person who labelled it saw them on GitHub, as
- *  the label vouches only for what was shown: no HTML comments (one left
- *  open hides the rest), no link reference definitions (`[//]: # (…)`
- *  shows nothing), no image alt text or link titles (markdown or HTML),
- *  no other HTML attributes, and no invisible characters. */
-function visibleText(text: string): string {
+/** Code as written in an issue: fenced blocks (``` or ~~~, open to the end
+ *  when never closed) and inline spans. GitHub shows what is in them as it
+ *  is, tags and all. */
+const CODE = /^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:\n {0,3}\1[`~]*[ \t]*(?=\n|$))|[\s\S]*$)|(`+)[\s\S]*?[^`]\2(?!`)/gm;
+
+/** Markdown outside code, as GitHub shows it. `hideRest` is set when an
+ *  HTML comment is left open, which hides everything after it. */
+function visibleProse(text: string, state: { hideRest: boolean }): string {
+  const open = /<!--(?![\s\S]*?-->)/.exec(text.replace(/<!--[\s\S]*?-->/g, (c) => ' '.repeat(c.length)));
+  if (open) {
+    state.hideRest = true;
+    text = text.slice(0, open.index);
+  }
   return text
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-    .replace(/^ {0,3}\[[^\]\n]+\]:[^\n]*(?:\n|$)/gm, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    // Elements GitHub drops with all they hold.
+    .replace(/<(script|style|template)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+    // Link reference definitions, which show nothing; not footnotes ([^1]:).
+    .replace(/^ {0,3}\[(?!\^)[^\]\n]+\]:[^\n]*(?:\n|$)/gm, '')
     // Alt text, inline or by reference: ![alt](u), ![alt][r].
     .replace(/!\[[^\]\n]*\](?=[([])/g, '![]')
     // A link's title: [x](url "title").
     .replace(/\]\(\s*(<[^>\n]*>|[^\s)]+)\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))\s*\)/g, ']($1)')
-    .replace(/<\/?[a-z][^>]*>/gi, bareTag)
-    .replace(INVISIBLE, '');
+    .replace(/<\/?[a-z][\w-]*(?:\s[^>]*)?\/?>/gi, bareTag);
+}
+
+/** The issue's text as the person who labelled it saw it on GitHub, as the
+ *  label vouches only for what was shown. Outside code: no HTML comments
+ *  (one left open hides the rest), no script or style elements, no link
+ *  reference definitions (`[//]: # (…)` shows nothing), no image alt text
+ *  or link titles (markdown or HTML), and no other HTML attributes. Code is
+ *  kept as written. Invisible characters go everywhere. */
+function visibleText(text: string): string {
+  const state = { hideRest: false };
+  let out = '';
+  let last = 0;
+  for (const match of text.matchAll(CODE)) {
+    out += visibleProse(text.slice(last, match.index), state);
+    if (state.hideRest) return out.replace(INVISIBLE, '');
+    out += match[0];
+    last = match.index + match[0].length;
+  }
+  out += visibleProse(text.slice(last), state);
+  return out.replace(INVISIBLE, '');
 }
 
 /** The issue's text as the follow-up's details, saying so when it is cut. */
@@ -140,12 +169,21 @@ function hostOf(url: string): string | undefined {
  *  start (followUpsToStart), and aren't in this label's list. One a thread
  *  started stays, as you're working on it, and so does one an automation
  *  is starting a thread for. */
-function closeWithdrawn(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }, issues: readonly { repo: string; number: number }[]): string[] {
+async function closeWithdrawn(schedule: SkillSchedule & { trigger: { kind: 'githubLabel'; label: string } }, issues: readonly { repo: string; number: number }[]): Promise<string[]> {
   const released: string[] = [];
   const still = new Set(issues.map((i) => `${i.repo}#${i.number}`));
-  const waiting = (listFollowUps() ?? []).filter((f) => f.source?.automationId === schedule.id
-    && f.createdAt >= schedule.scheduledFrom && isFollowUpOpen(f) && !f.startedSessionIds?.length && !automationStartClaimed(f.id) && !f.byHand && !still.has(f.source.key));
+  const stillWaiting = (f: FollowUp) => f.source?.automationId === schedule.id
+    && f.createdAt >= schedule.scheduledFrom && isFollowUpOpen(f) && !f.startedSessionIds?.length && !automationStartClaimed(f.id) && !f.byHand;
+  const waiting = (listFollowUps() ?? []).filter((f) => stillWaiting(f) && !still.has(f.source!.key));
   for (const f of waiting) {
+    // Missing from the list, which can miss one that moved between its
+    // pages: asked about on its own first. Not known: left as it is.
+    const repo = f.source!.key.slice(0, f.source!.key.lastIndexOf('#'));
+    const labelled = await issueStillLabelled(schedule.repoPath, repo, f.source!.number, schedule.trigger.label, hostOf(f.source!.url)).catch(() => true);
+    if (labelled) continue;
+    // Started meanwhile, by you or an automation: left.
+    const now = (listFollowUps() ?? []).find((x) => x.id === f.id);
+    if (!now || !stillWaiting(now)) continue;
     try {
       closeFollowUp(f.id, { reason: `Issue #${f.source!.number} lost the label "${schedule.trigger.label}" or was closed on GitHub, so no thread starts it.`, withdrawn: true });
       released.push(f.source!.key);
@@ -175,7 +213,7 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
   try {
     const { issues, complete } = await labelledIssues(schedule.repoPath, label, schedule.scheduledFrom);
     if (complete && isCurrent(schedule)) {
-      const released = closeWithdrawn(schedule, issues);
+      const released = await closeWithdrawn(schedule, issues);
       if (released.length > 0) update.released = released;
     }
     for (const issue of issues) {
@@ -220,7 +258,8 @@ async function pollOne(schedule: SkillSchedule & { trigger: { kind: 'githubLabel
       try {
         addFollowUp({
           repoPath: schedule.repoPath,
-          title: visibleText(text.title).trim() || `Issue #${issue.number}`,
+          // GitHub shows a title's text as written: only what takes no room goes.
+          title: text.title.replace(INVISIBLE, '').trim() || `Issue #${issue.number}`,
           details: details(text.body, issue.url),
           priority: 'normal',
           source: { kind: 'github', key, url: issue.url, number: issue.number, author: issue.author, labelledBy: event.actor, automationId: schedule.id },

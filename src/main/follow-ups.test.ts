@@ -248,6 +248,17 @@ describe('addFollowUp from a GitHub issue', () => {
     expect(() => claimAutomationStart(f.id)).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
   });
 
+  it("hands you a follow-up withdrawn while you started its thread, and never replaces it", () => {
+    const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
+    closeFollowUp(f.id, { withdrawn: true });
+    markFollowUpStarted(f.id, 'mine');
+    const [now] = (listFollowUps() ?? []).filter((x) => x.id === f.id);
+    expect(now).toMatchObject({ byHand: true, startedSessionIds: ['mine'] });
+    expect(now.closedAt).toBeUndefined();
+    // Labelled again: the same one, still yours.
+    expect(addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) })).toMatchObject({ existing: true, followUp: { id: f.id, byHand: true } });
+  });
+
   it("hands a withdrawn follow-up you reopen to you, for good", () => {
     const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '', source: source(1) });
     closeFollowUp(f.id, { withdrawn: true });
