@@ -59,15 +59,32 @@ export function dueForPoll(schedules: readonly SkillSchedule[], now: number): Sk
  *  not in it. */
 const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\u00AD]/gu;
 
+/** An HTML tag's attributes worth keeping: where a link or image goes.
+ *  None shows on the page, but the agent needs to know where. */
+const KEPT_ATTRIBUTE = /\s(?:href|src)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+
+/** An HTML tag as GitHub shows it: its name and where it points, without
+ *  alt, title or any other attribute. */
+function bareTag(tag: string): string {
+  const name = /^<\/?[a-z][\w-]*/i.exec(tag)?.[0] ?? '';
+  const kept = tag.match(KEPT_ATTRIBUTE) ?? [];
+  return `${name}${kept.join('')}${tag.endsWith('/>') ? ' />' : '>'}`;
+}
+
 /** The issue's words as the person who labelled it saw them on GitHub, as
  *  the label vouches only for what was shown: no HTML comments (one left
  *  open hides the rest), no link reference definitions (`[//]: # (…)`
- *  shows nothing), no image alt text, and no invisible characters. */
+ *  shows nothing), no image alt text or link titles (markdown or HTML),
+ *  no other HTML attributes, and no invisible characters. */
 function visibleText(text: string): string {
   return text
     .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
     .replace(/^ {0,3}\[[^\]\n]+\]:[^\n]*(?:\n|$)/gm, '')
-    .replace(/!\[[^\]\n]*\]\(/g, '![](')
+    // Alt text, inline or by reference: ![alt](u), ![alt][r].
+    .replace(/!\[[^\]\n]*\](?=[([])/g, '![]')
+    // A link's title: [x](url "title").
+    .replace(/\]\(\s*(<[^>\n]*>|[^\s)]+)\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))\s*\)/g, ']($1)')
+    .replace(/<\/?[a-z][^>]*>/gi, bareTag)
     .replace(INVISIBLE, '');
 }
 

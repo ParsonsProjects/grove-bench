@@ -107,6 +107,8 @@ vi.mock('./git.js', async (importOriginal) => {
   ];
   return { ...actual, ...Object.fromEntries(runsGit.map((n) => [n, vi.fn()])) };
 });
+const followUpCalls = vi.hoisted(() => ({ claimAutomationStart: vi.fn(), releaseAutomationStart: vi.fn(), markFollowUpStarted: vi.fn() }));
+vi.mock('./follow-ups.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./follow-ups.js')>()), ...followUpCalls }));
 vi.mock('./gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./gh.js')>()),
   prsForBranches: vi.fn(), prCreate: vi.fn(), prReviewComments: vi.fn(), ghLogin: vi.fn(), openPrs: vi.fn(), reviewRequestedPrs: vi.fn(),
@@ -890,6 +892,34 @@ describe('SESSION_CREATE', () => {
     expect(await create({ direct: true })).toEqual({ id: 'd1', branch: 'feature/x', agentType: 'claude' });
     expect(m.worktreeManager.registerDirect).toHaveBeenCalledWith('/repo', 'feature/x', { noGit: false, id: expect.stringMatching(/^[0-9a-f]{8}$/) });
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'd1', cwd: '/repo' }));
+  });
+
+  it("holds an automation's follow-up while its thread starts, notes the thread, and lets go when the start fails", async () => {
+    vi.mocked(git.git).mockResolvedValue('main\n');
+    m.worktreeManager.registerDirect.mockImplementation(async (_repo: string, branch: string, o: { id: string }) => ({ id: o.id, branch, path: '/repo' }));
+    await create({ id: 'def67890', direct: true, automationFollowUpId: 'f1', askFirst: true });
+    expect(followUpCalls.claimAutomationStart).toHaveBeenCalledWith('f1');
+    expect(followUpCalls.markFollowUpStarted).toHaveBeenCalledWith('f1', 'def67890', true);
+    expect(followUpCalls.releaseAutomationStart).not.toHaveBeenCalled();
+    // Ask-first is saved before the agent starts.
+    expect(m.worktreeManager.saveAskFirst.mock.invocationCallOrder[0]).toBeLessThan(m.sessionManager.createSession.mock.invocationCallOrder.at(-1)!);
+
+    m.sessionManager.createSession.mockRejectedValueOnce(new Error('agent failed'));
+    await expect(create({ id: 'abc12345', direct: true, automationFollowUpId: 'f2' })).rejects.toThrow('agent failed');
+    expect(followUpCalls.releaseAutomationStart).toHaveBeenCalledWith('f2');
+
+    // An id refused before anything starts: nothing was held.
+    followUpCalls.claimAutomationStart.mockClear();
+    await expect(create({ id: '../../x', automationFollowUpId: 'f3' })).rejects.toThrow('not valid');
+    expect(followUpCalls.claimAutomationStart).not.toHaveBeenCalled();
+  });
+
+  it("doesn't start an ask-first thread whose mark can't be saved", async () => {
+    vi.mocked(git.git).mockResolvedValue('main\n');
+    m.worktreeManager.registerDirect.mockImplementation(async (_repo: string, branch: string, o: { id: string }) => ({ id: o.id, branch, path: '/repo' }));
+    m.worktreeManager.saveAskFirst.mockRejectedValueOnce(new Error('locked'));
+    await expect(create({ id: 'def67890', direct: true, askFirst: true })).rejects.toThrow('locked');
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
   });
 
   it('sets up under the id the renderer picked, which its row already has', async () => {

@@ -349,10 +349,6 @@ export function registerHandlers() {
     // Step timings (perf-steps.ts) start here; they begin under the id once
     // the checks pass.
     const startedAt = performance.now();
-    // An automation's follow-up: refused if it ended meanwhile, and held
-    // from a GitHub poll's withdrawal from here, before any await.
-    const followUpId = typeof opts.automationFollowUpId === 'string' ? opts.automationFollowUpId : undefined;
-    if (followUpId) followUps.claimAutomationStart(followUpId);
     // Usually picked by the renderer, which shows the thread's row from the
     // moment the user sends, so main counts the thread as being set up from
     // here, before any await: closing it while the checks run waits for
@@ -362,10 +358,30 @@ export function registerHandlers() {
     const checksAbort = new AbortController();
     let checksDone!: () => void;
     sessionManager.trackPendingSetup(id, new Promise<void>((resolve) => { checksDone = resolve; }), checksAbort);
+    // An automation's follow-up: refused if it ended meanwhile, and held
+    // from a GitHub poll's withdrawal from here, before any await, until the
+    // thread is noted against it.
+    const followUpId = typeof opts.automationFollowUpId === 'string' ? opts.automationFollowUpId : undefined;
+    let claimed = false;
     try {
-      return await startNewSession(event, opts, id, startedAt, checksAbort.signal);
+      if (followUpId) {
+        followUps.claimAutomationStart(followUpId);
+        claimed = true;
+      }
+      const result = await startNewSession(event, opts, id, startedAt, checksAbort.signal);
+      if (followUpId) {
+        // Here, not only when the window says so (followUpStarted), which a
+        // reload could keep from coming. A save that fails keeps the hold:
+        // the window's note tries again.
+        try {
+          followUps.markFollowUpStarted(followUpId, id, true);
+        } catch (e) {
+          logger.warn(`Couldn't note thread ${id} against follow-up ${followUpId}:`, e);
+        }
+      }
+      return result;
     } catch (e) {
-      if (followUpId) followUps.releaseAutomationStart(followUpId);
+      if (claimed && followUpId) followUps.releaseAutomationStart(followUpId);
       throw e;
     } finally {
       checksDone();
@@ -480,6 +496,9 @@ export function registerHandlers() {
 
       let session: SessionInfo;
       try {
+        // Saved before the agent starts, so a resume always has it; a start
+        // that can't save it fails rather than lose it.
+        if (askFirst) await worktreeManager.saveAskFirst(entry.id, true);
         session = await sessionManager.createSession({
           id: entry.id,
           branch: entry.branch,
@@ -493,7 +512,6 @@ export function registerHandlers() {
           noGit,
           askFirst,
         });
-        if (askFirst) await worktreeManager.saveAskFirst(entry.id, true).catch((e: unknown) => logger.warn(`Failed to save ask-first for ${entry.id}:`, e));
       } catch (err) {
         perfSteps.fail(entry.id, 'setup failed');
         throw err;
@@ -708,6 +726,9 @@ export function registerHandlers() {
         // Start agent in the worktree
         signal.throwIfAborted();
         emitPrelaunch({ type: 'status', message: 'Starting agent…' });
+        // Saved before the agent starts, so a resume always has it; a start
+        // that can't save it fails rather than lose it.
+        if (askFirst) await worktreeManager.saveAskFirst(worktree.id, true);
         await sessionManager.createSession({
           id: worktree.id,
           branch: worktree.branch,
@@ -726,7 +747,6 @@ export function registerHandlers() {
             return events;
           },
         });
-        if (askFirst) await worktreeManager.saveAskFirst(worktree.id, true).catch((e: unknown) => logger.warn(`Failed to save ask-first for ${worktree.id}:`, e));
 
         logger.info(`Session created: id=${worktree.id}`);
       } catch (err) {

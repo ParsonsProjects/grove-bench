@@ -1932,11 +1932,10 @@ class AgentSessionManager {
     if (!descriptor.options.some((o) => o.value === value)) {
       throw new Error(`"${value}" is not a valid ${descriptor.label} option for ${session.model ?? 'the default model'}`);
     }
-    // Your own pick: a thread that had to ask first is yours from now on.
-    if (session.askFirst && descriptor.options.find((o) => o.value === value)?.tone === 'danger') {
-      session.askFirst = false;
-      void worktreeManager.saveAskFirst(id, false).catch((e: unknown) => logger.warn(`Failed to save ask-first for ${id}:`, e));
-    }
+    // Your own pick of one that skips asking: a thread that had to ask
+    // first is yours from then on, once the agent has taken it.
+    const endsAskFirst = !!session.askFirst && descriptor.options.find((o) => o.value === value)?.tone === 'danger';
+    const before = session.controls;
     // Record even without a live handle so the next query start picks it up
     session.controls = { ...session.controls, [controlId]: value };
     if (session.queryHandle?.setControl) {
@@ -1944,8 +1943,14 @@ class AgentSessionManager {
         await session.queryHandle.setControl(controlId, value);
       } catch (e) {
         logger.warn(`Failed to set ${controlId} for session ${id}:`, e);
+        // Still asking first: the pick that would end it didn't take.
+        if (endsAskFirst) session.controls = before;
         throw e;
       }
+    }
+    if (endsAskFirst) {
+      session.askFirst = false;
+      void worktreeManager.saveAskFirst(id, false).catch((e: unknown) => logger.warn(`Failed to save ask-first for ${id}:`, e));
     }
     session.emit?.({ type: 'controls_sync', ...this.reconcileControls(session) });
   }

@@ -759,6 +759,8 @@ class AcpQuery {
   /** The thread must ask first (config.askFirst), until you pick an option
    *  that skips asking yourself (setControl). */
   private askFirst: boolean;
+  /** A pick of yours that ends askFirst, while the agent takes it. */
+  private picking: { id: string; value: string } | null = null;
   /** Whether this process was already caught acting without asking. */
   private warnedUnasked = false;
 
@@ -799,13 +801,18 @@ class AcpQuery {
       },
       setModel: (model) => this.setModel(model),
       setPermissionMode: (mode) => { this.groveMode = mode; },
-      setControl: (id, value) => {
+      setControl: async (id, value) => {
         // Grove only sends one that skips asking when you picked it
-        // yourself: from then on the thread no longer has to ask.
-        if (this.askFirst && this.adapter.getControls().find((d) => d.id === id)?.options.find((o) => o.value === value)?.tone === 'danger') {
-          this.askFirst = false;
+        // yourself: once the agent takes it, the thread no longer has to
+        // ask. Meanwhile the agent's own report of it isn't stopped.
+        const ends = this.askFirst && this.adapter.getControls().find((d) => d.id === id)?.options.find((o) => o.value === value)?.tone === 'danger';
+        if (ends) this.picking = { id, value };
+        try {
+          await this.setControl(id, value);
+          if (ends) this.askFirst = false;
+        } finally {
+          if (ends) this.picking = null;
         }
-        return this.setControl(id, value);
       },
     };
   }
@@ -1007,6 +1014,8 @@ class AcpQuery {
    *  moved straight back off one that skips asking. */
   private afterAgentChange(): void {
     if (!this.askFirst) return;
+    // The agent saying it took your pick.
+    if (this.picking && this.controlValues()[this.picking.id] === this.picking.value) return;
     // Mid-turn, the agent may already be running tools in it: the turn is
     // stopped first, so nothing more runs before it asks again.
     const skipping = this.skippingAsk();

@@ -6473,6 +6473,12 @@ describe('AgentSessionManager session controls', () => {
       mockAdapter.control!.emitEvent({ type: 'agent_controls', values: { 'acp:mode': 'yolo' } });
       await vi.waitFor(() => expect(session.queryHandle?.setControl).toHaveBeenCalledWith('acp:mode', 'default'));
       expect(session.controls['acp:mode']).toBe('default');
+      // Your pick the agent turns down: still asking first.
+      vi.mocked(session.queryHandle!.setControl!).mockRejectedValueOnce(new Error('refused'));
+      await expect(sessionManager.setControl('ctl-ask', 'acp:mode', 'yolo')).rejects.toThrow('refused');
+      expect(session.askFirst).toBe(true);
+      expect(session.controls['acp:mode']).toBe('default');
+      expect(worktreeManager.saveAskFirst).not.toHaveBeenCalledWith('ctl-ask', false);
       // You pick it yourself: yours, and kept.
       await sessionManager.setControl('ctl-ask', 'acp:mode', 'yolo');
       expect(session.controls['acp:mode']).toBe('yolo');

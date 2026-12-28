@@ -220,6 +220,15 @@ describe('AcpAdapter', () => {
     expect(switched.find((e) => e.type === 'status')).toMatchObject({ level: 'warning', message: expect.stringContaining('switched itself to YOLO') });
     handle.sendMessage({ text: 'which-mode' });
     expect((await until(handle, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: 'mode default' });
+    // Picked by you, but turned down: still asking first.
+    handle.sendMessage({ text: 'refuse-yolo' });
+    await until(handle, 'result');
+    await expect(handle.setControl!('acp:mode', 'yolo')).rejects.toThrow();
+    handle.sendMessage({ text: 'self-mode' });
+    expect((await until(handle, 'result')).some((e) => e.type === 'status')).toBe(true);
+    // Set back before you pick.
+    handle.sendMessage({ text: 'which-mode' });
+    expect((await until(handle, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: 'mode default' });
     // Picked by you: kept.
     await handle.setControl!('acp:mode', 'yolo');
     handle.sendMessage({ text: 'which-mode' });
