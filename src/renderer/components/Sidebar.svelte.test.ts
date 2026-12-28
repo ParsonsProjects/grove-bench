@@ -3041,7 +3041,7 @@ describe('Sidebar as an inbox', () => {
     await renderSidebar();
     await fireEvent.contextMenu(tile('web'));
     const menu = await screen.findByRole('menu', { name: 'Project actions' });
-    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['New thread', 'Scheduled skills', 'Remove project']);
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['New thread', 'Automations', 'Remove project']);
     await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Remove project' }));
     expect(await screen.findByRole('dialog')).toHaveTextContent('web');
   });

@@ -82,19 +82,19 @@
   {/key}
 {:else}
   <p class="text-xs text-muted-foreground mb-3">
-    Run a skill in a new thread every few hours, each day, or for each follow-up left in the project. Schedules run only while Grove Bench is open.
+    An automation runs a skill in a new thread every few hours, each day, or for each follow-up left in the project. Automations run only while Grove Bench is open.
   </p>
   {#each groups as group (group.repoPath)}
     {@const color = getRepoColor(store.repos, group.repoPath, settingsStore.current.repoColors)}
     {@const label = group.removed ? `${group.repoPath} (removed project)` : store.repoDisplayName(group.repoPath)}
-    <section class="mb-4 min-w-0" aria-label="Scheduled skills in {label}">
+    <section class="mb-4 min-w-0" aria-label="Automations in {label}">
       <div class="flex items-center gap-2 mb-1.5">
         {#if color}
           <span class="inline-block w-2 h-2 shrink-0" style="background-color: {color}"></span>
         {/if}
         <span class="text-xs font-medium text-muted-foreground truncate flex-1" title={group.repoPath}>{label}</span>
         {#if !group.removed}
-          <Button size="2xs" variant="subtle-primary" onclick={() => skillsPanelStore.editSchedule(group.repoPath)}><PlusIcon />Schedule a skill</Button>
+          <Button size="2xs" variant="subtle-primary" onclick={() => skillsPanelStore.editSchedule(group.repoPath)}><PlusIcon />New automation</Button>
         {/if}
       </div>
       <div class="flex flex-col gap-2 min-w-0">
@@ -138,7 +138,7 @@
                   size="icon-2xs"
                   variant="quiet-destructive"
                   onclick={() => { confirmDeleteId = schedule.id; }}
-                  title="Delete schedule"
+                  title="Delete automation"
                   aria-label="Delete the schedule for {schedule.skill}"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
@@ -147,13 +147,13 @@
             {/snippet}
           </SkillCard>
         {:else}
-          <p class="text-caption text-muted-foreground">No scheduled skills in this project.</p>
+          <p class="text-caption text-muted-foreground">No automations in this project.</p>
         {/each}
       </div>
     </section>
   {:else}
     <p class="text-xs text-muted-foreground mt-4 text-center">
-      No scheduled skills yet. Use Schedule on a skill in This thread.
+      No automations yet. Add one with Automate on a skill in This thread.
     </p>
   {/each}
 {/if}

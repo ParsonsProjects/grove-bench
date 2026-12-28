@@ -59,7 +59,7 @@ describe('ScheduleForm', () => {
     await waitFor(() => expect(skillsPanelStore.formDirty).toBe(true));
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onclose).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('Discard your changes to this schedule?')).toBeInTheDocument();
+    expect(screen.getByText('Discard your changes to this automation?')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     expect(onclose).toHaveBeenCalledTimes(2);
     skillsPanelStore.close();

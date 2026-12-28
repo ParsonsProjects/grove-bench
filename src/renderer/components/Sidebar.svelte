@@ -1333,7 +1333,7 @@
   function tileMenuItems(repo: string) {
     return [
       { label: 'New thread', icon: 'add', action: () => openNewAgent(repo) },
-      { label: 'Scheduled skills', action: () => skillsPanelStore.showScheduled(repo) },
+      { label: 'Automations', action: () => skillsPanelStore.showScheduled(repo) },
       { label: 'Remove project', icon: 'destroy', variant: 'destructive' as const, separator: true, action: () => requestRemoveRepo(repo) },
     ];
   }

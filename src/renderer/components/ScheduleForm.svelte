@@ -74,7 +74,7 @@
     if (!editing.skill) {
       if (!skillsLoaded) return "Loading the agent's skills…";
       // The picker says why the list is empty.
-      return offered.length === 0 ? 'No skill to schedule' : 'Pick a skill above';
+      return offered.length === 0 ? 'No skill to run' : 'Pick a skill above';
     }
     const { timing, trigger } = editing;
     if (trigger?.kind === 'followUp') {
@@ -178,7 +178,7 @@
 
 <div class="flex flex-col gap-3 min-w-0">
   <div class="text-xs text-muted-foreground">
-    {editing.id ? 'Edit the schedule' : 'Schedule a skill'} in <span class="text-foreground">{store.repoDisplayName(repoPath)}</span>
+    {editing.id ? 'Edit the automation' : 'New automation'} in <span class="text-foreground">{store.repoDisplayName(repoPath)}</span>
   </div>
 
   <div class="flex flex-wrap items-end gap-3">
@@ -222,7 +222,7 @@
       bind:value={editing.note}
       rows={3}
       maxlength={MAX_NOTE_LENGTH}
-      placeholder="Take the top issue labelled agent-ready."
+      placeholder="Only look at the api folder."
     />
   </div>
 
@@ -303,7 +303,7 @@
 
   {#if skillsPanelStore.pendingDiscard}
     <Confirm
-      message="Discard your changes to this schedule?"
+      message="Discard your changes to this automation?"
       confirm="Discard"
       onconfirm={() => skillsPanelStore.discardChanges()}
       oncancel={() => { skillsPanelStore.pendingDiscard = null; }}

@@ -47,8 +47,8 @@ describe('SkillsPanel', () => {
   it('opens on Scheduled from a project, and says when nothing is scheduled', () => {
     skillsPanelStore.showScheduled('/repo');
     render(SkillsPanel);
-    expect(screen.getByRole('tab', { name: /Scheduled/ })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByText('No scheduled skills in this project.')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Automations/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('No automations in this project.')).toBeInTheDocument();
   });
 
   it('asks for a thread on This thread when none is open', () => {
@@ -231,13 +231,13 @@ describe('SkillsPanel', () => {
       expect(screen.getByRole('dialog', { name: 'Skills' })).toBeInTheDocument();
       await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
-      const scheduled = screen.getByRole('tab', { name: /Scheduled/ });
+      const scheduled = screen.getByRole('tab', { name: /Automations/ });
       await fireEvent.mouseDown(scheduled);
       await fireEvent.click(scheduled);
       expect(screen.getByRole('tab', { name: 'This thread' })).toHaveAttribute('aria-selected', 'true');
       await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
       expect(skillsPanelStore).toMatchObject({ tab: 'scheduled', edit: null });
-      await waitFor(() => expect(screen.getByRole('tab', { name: /Scheduled/ })).toHaveAttribute('aria-selected', 'true'));
+      await waitFor(() => expect(screen.getByRole('tab', { name: /Automations/ })).toHaveAttribute('aria-selected', 'true'));
     });
   });
 });

@@ -78,7 +78,7 @@ describe('ThreadSkills', () => {
   it('opens the Scheduled tab on a new schedule for the skill', async () => {
     thread('gemini-cli');
     render(ThreadSkills, { sessionId: 't1' });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Schedule triage' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Automate triage' }));
     expect(skillsPanelStore.tab).toBe('scheduled');
     expect(skillsPanelStore.form).toEqual({ repoPath: '/repo', initial: { agentId: 'gemini-cli', skill: 'triage' } });
   });
@@ -253,7 +253,7 @@ describe('ThreadSkills', () => {
     render(ThreadSkills, { sessionId: 't1' });
     expect(await card('release-notes')).toHaveTextContent("Only in this thread's branch so far");
     expect(screen.getByRole('button', { name: 'Run release-notes in a new thread' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Schedule release-notes' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Automate release-notes' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Run triage in a new thread' })).toBeEnabled();
   });
 

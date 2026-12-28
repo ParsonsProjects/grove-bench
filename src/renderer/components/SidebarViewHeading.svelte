@@ -134,8 +134,8 @@
         size="icon-2xs"
         onclick={() => skillsPanelStore.showScheduled(value)}
         class={schedulesStore.forRepo(value).length ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}
-        title="Scheduled skills in {name}"
-        aria-label="Scheduled skills in {name}"
+        title="Automations in {name}"
+        aria-label="Automations in {name}"
       >
         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
       </Button>

@@ -430,7 +430,7 @@ class SchedulesStore {
         return false;
       }
       if ('error' in result) {
-        sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
+        sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
         // The follow-up waits again, for when the cause is fixed.
         if (followUp) this.takenFollowUps.delete(followUp.id);
         await this.record(schedule.id, { error: result.error });
@@ -466,7 +466,7 @@ class SchedulesStore {
     await agentsStore.load();
     if (this.turnedOff(schedule)) {
       if (scheduled) await this.record(schedule.id, { skipped: `the "${schedule.skill}" skill is turned off` });
-      else sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: it's turned off. Turn it back on in Skills to run it.`);
+      else sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread: it's turned off. Turn it back on in Skills to run it.`);
       return null;
     }
     if (scheduled) {

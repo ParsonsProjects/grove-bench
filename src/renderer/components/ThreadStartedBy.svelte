@@ -88,7 +88,7 @@
         <span class="text-muted-foreground">Paused, it starts no new threads. This thread keeps going.</span>
       </div>
 
-      <Button size="xs" variant="link" class="self-start px-0" onclick={openScheduled}>Open in Scheduled</Button>
+      <Button size="xs" variant="link" class="self-start px-0" onclick={openScheduled}>Open in Automations</Button>
     </div>
   </StatusBarPopover>
 {/if}

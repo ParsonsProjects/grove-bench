@@ -502,9 +502,9 @@
                   size="2xs"
                   onclick={() => skillsPanelStore.editSchedule(repoPath, { agentId, skill: skill.name })}
                   disabled={skill.worktreeOnly}
-                  title={skill.worktreeOnly ? "A scheduled thread won't have this skill until it's committed and merged" : 'Run this skill on a schedule'}
-                  aria-label="Schedule {skill.name}"
-                ><ClockIcon />Schedule</Button>
+                  title={skill.worktreeOnly ? "An automation's thread won't have this skill until it's committed and merged" : 'Run this skill in an automation: on a schedule, or for each follow-up left'}
+                  aria-label="Automate {skill.name}"
+                ><ClockIcon />Automate</Button>
               {/if}
             {/snippet}
             {#snippet end()}

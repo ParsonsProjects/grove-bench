@@ -54,7 +54,7 @@ describe('ScheduledSkills', () => {
     const removed = screen.getAllByRole('region')[2];
     expect(within(removed).getByRole('button', { name: 'Run now' })).toBeDisabled();
     expect(within(removed).queryByRole('button', { name: 'Edit' })).toBeNull();
-    expect(within(removed).queryByRole('button', { name: 'Schedule a skill' })).toBeNull();
+    expect(within(removed).queryByRole('button', { name: 'New automation' })).toBeNull();
     await fireEvent.click(within(removed).getByRole('button', { name: 'Delete the schedule for old-job' }));
     await fireEvent.click(within(removed).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(mockGroveBench.deleteSkillSchedule).toHaveBeenCalledWith('s3'));

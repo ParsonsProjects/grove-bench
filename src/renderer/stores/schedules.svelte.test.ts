@@ -147,7 +147,7 @@ describe('schedulesStore.run', () => {
     startThreadFor.mockResolvedValue({ error: "Branch 'x' already exists." });
     expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(false);
     expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('s1', { error: "Branch 'x' already exists." });
-    expect(sessionStore.error).toBe(`Scheduled skill "work-linear-issue" didn't start a thread: Branch 'x' already exists.`);
+    expect(sessionStore.error).toBe(`Automation "work-linear-issue" didn't start a thread: Branch 'x' already exists.`);
   });
 
   it('notes a start that threw rather than lose the run', async () => {

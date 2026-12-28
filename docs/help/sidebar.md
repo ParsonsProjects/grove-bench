@@ -2,8 +2,8 @@
 
 The sidebar on the left is your inbox: every open thread, with what needs you first. From the top:
 
-- **Projects** (when you have more than one): a tile for each, with how many of its threads need you. Click one to keep the list, the [board](#board-alpha) and new threads to that project, and **All** (or the tile again) for every project. Opening a thread from another project goes back to **All**. Right-click a tile to start a thread there, open its scheduled skills or remove the project, and click **Add** to add one
-- **Follow-ups**, **Memory** and **Skills**: what belongs to a project rather than to a thread (see [Follow-ups](follow-ups.md), [Project Memory](memory.md) and [Skills](status-bar.md#skills)). Skills opens on the open thread's skills, or on **Scheduled** when no thread is open. With a project picked, Memory opens on it, its follow-ups come first, and the number counts only its own
+- **Projects** (when you have more than one): a tile for each, with how many of its threads need you. Click one to keep the list, the [board](#board-alpha) and new threads to that project, and **All** (or the tile again) for every project. Opening a thread from another project goes back to **All**. Right-click a tile to start a thread there, open its automations or remove the project, and click **Add** to add one
+- **Follow-ups**, **Memory** and **Skills**: what belongs to a project rather than to a thread (see [Follow-ups](follow-ups.md), [Project Memory](memory.md) and [Skills](status-bar.md#skills)). Skills opens on the open thread's skills, or on **Automations** when no thread is open. With a project picked, Memory opens on it, its follow-ups come first, and the number counts only its own
 - **The view in use**, then **Search threads** (`Ctrl+R`), the board (when it's on) and **New** (`Ctrl+N`)
 - **The threads**, and under them the pull requests [waiting for my review](#waiting-for-my-review)
 - At the foot, **how many threads are closed**: click it to list them, then clean-up, settings and the button that folds the sidebar
@@ -36,7 +36,7 @@ With the sidebar on **Needs me**, threads come to you one after another, from th
 
 An answer can't be taken back once the agent has it, so the answered thread's row leaves the list as it starts working, and the one now open is highlighted. On any other view, answering leaves you on the thread and `Ctrl+G` goes to **Pick a thread**. Grove Bench adds **Error** to a saved **Needs me** view that still has the filter it first came with; one you changed stays as you left it.
 
-Under a heading, a branch gets a heading of its own only when two or more threads share it. Click any heading to fold it; Grove Bench remembers which headings are folded in each view. A project's heading keeps its buttons: the bin removes the project, the clock opens its scheduled skills, and **+** starts a thread in it. A group's heading has **+** to start a thread in the group, the two-box button to ungroup, and its menu on right-click.
+Under a heading, a branch gets a heading of its own only when two or more threads share it. Click any heading to fold it; Grove Bench remembers which headings are folded in each view. A project's heading keeps its buttons: the bin removes the project, the clock opens its automations, and **+** starts a thread in it. A group's heading has **+** to start a thread in the group, the two-box button to ungroup, and its menu on right-click.
 
 ## Projects
 
@@ -163,16 +163,16 @@ Grove Bench also starts on the landing screen. The threads you had open are list
 
 ## Automatic work
 
-When Grove has work to start by itself (a scheduled skill that isn't paused, or PR auto mode on a thread), the title bar shows **Auto 1/2**, just left of the agent monitor, so you see it on the board too: how many threads from automations are running, and the most at once. A thread counts while it works or waits on your answer to a permission or question, not once it fails or is cut off by a restart. Its dot is blue while one runs and green while none does. After **Pause** it reads **Auto paused**, with a grey dot. It adds how many wait to start, for example **Auto 1/2 · 3 waiting**.
+When Grove has work to start by itself (an automation that isn't paused, or PR auto mode on a thread), the title bar shows **Auto 1/2**, just left of the agent monitor, so you see it on the board too: how many threads from automations are running, and the most at once. A thread counts while it works or waits on your answer to a permission or question, not once it fails or is cut off by a restart. Its dot is blue while one runs and green while none does. After **Pause** it reads **Auto paused**, with a grey dot. It adds how many wait to start, for example **Auto 1/2 · 3 waiting**.
 
 Click it for:
 
 - **Pause** or **Resume**. Paused, no scheduled run starts, no follow-up starts a thread by itself and no PR auto turn goes out. It stays paused after a restart
 - **Threads from automations**: the ones running now. Click one to open it
-- **Waiting to start**: follow-ups that schedules will start once there is room, in the order they'll start, each with its schedule's skill and why it waits (its schedule's open-thread limit, Pause, a plan limit, or its schedule is paused). Click one to see it in Follow-ups
+- **Waiting to start**: follow-ups that automations will start once there is room, in the order they'll start, each with its automation's skill and why it waits (its automation's open-thread limit, Pause, a plan limit, or its automation is paused). Click one to see it in Follow-ups
 - Each Claude account's plan windows against the limits you set, for example **5-hour 72% of 60%**. A window at its limit is amber and says until when it holds new work. Figures more than 15 minutes old say so. While they are, automations start one thread at a time on that account: the next waits while one from an automation is working, as its turn brings fresh figures. One waiting on you doesn't hold it up
 - **Limits in Settings**, which opens Settings at Fences (Limits & alerts), where the limits are set (see [Settings](settings.md))
 
-What you start or answer yourself is never held, and neither is **Run now** on a schedule.
+What you start or answer yourself is never held, and neither is **Run now** on an automation.
 
 You can also access **Help** (? icon) from the title bar, next to the window controls in the top right.

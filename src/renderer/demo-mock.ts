@@ -119,7 +119,7 @@ let demoSchedules: SkillSchedule[] = [
   },
   {
     id: 'sch-review', repoPath: REPO_A, agentId: 'claude-code', skill: 'code-review', start: 'new',
-    note: 'Review the open PRs labelled agent-made and leave your findings as comments.',
+    note: 'Review the open PRs and leave your findings as comments.',
     permissionMode: 'default', timing: { kind: 'every', hours: 2 }, maxOpen: 2, paused: false,
     scheduledFrom: now - 5 * 60 * min, checkedThrough: now - 60 * min,
     lastOutcome: { at: now - 60 * min, sessionId: 's-sidebar' }, sessionIds: ['s-sidebar'],
