@@ -92,7 +92,7 @@ describe('getControls()', () => {
   });
 
   it("offers nothing for a model the SDK hasn't described, and sends nothing for it", () => {
-    // A thread on a Haiku the SDK no longer lists: no adaptive thinking,
+    // A thread on a Haiku the SDK never listed here: no adaptive thinking,
     // effort, fast or auto mode guessed for it.
     expect(ids('claude-haiku-4-5-20251001')).toEqual(['permissionMode']);
     expect(adapter.getControls('claude-haiku-4-5-20251001')[0].options.map((o) => o.value)).not.toContain('auto');

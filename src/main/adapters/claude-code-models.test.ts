@@ -253,6 +253,48 @@ describe('ClaudeCodeAdapter context windows from turns', () => {
   });
 });
 
+describe('ClaudeCodeAdapter models the SDK stops listing', () => {
+  const caps = { supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], supportsAdaptiveThinking: true, supportsAutoMode: true };
+  const NEWER_ROWS = [
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-6', displayName: 'Sonnet', description: 'Sonnet 5.6 · Most efficient for simpler tasks', ...caps },
+    { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus', description: 'Opus 5.6 · For complex work and everyday tasks', ...caps },
+    { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Haiku 5.5 · Fastest for quick answers', ...caps },
+  ];
+  /** An upgrade: the list an earlier version saved, then the newer rows. */
+  function upgraded() {
+    const store = memoryStore(JSON.parse(JSON.stringify(modelsFromSdk(SDK_ROWS as never))));
+    const adapter = new ClaudeCodeAdapter(store);
+    const before = adapter.getControls('claude-opus-5-5');
+    adapter.learnModels(NEWER_ROWS as never);
+    return { store, adapter, before };
+  }
+
+  it('offers only the current models, and defaults to them', () => {
+    const { adapter } = upgraded();
+    expect(adapter.getModels().map((m) => m.id)).toEqual(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']);
+    expect(adapter.backgroundModel).toBe('claude-haiku-5-5');
+  });
+
+  it('keeps the controls of a thread still on an older model, across restarts too', () => {
+    const { store, adapter, before } = upgraded();
+    expect(before.map((d) => d.id)).toEqual([CONTROL_IDS.permissionMode, CONTROL_IDS.effort, CONTROL_IDS.speed]);
+    expect(adapter.getControls('claude-opus-5-5')).toEqual(before);
+
+    const restarted = new ClaudeCodeAdapter(memoryStore(JSON.parse(JSON.stringify(store.saved.at(-1)))));
+    expect(restarted.getControls('claude-opus-5-5')).toEqual(before);
+    expect(restarted.getModels().map((m) => m.id)).not.toContain('claude-opus-5-5');
+    // The same rows again change nothing.
+    expect(restarted.learnModels(NEWER_ROWS as never)).toBe(false);
+  });
+
+  it('offers a model again once the SDK lists it again', () => {
+    const { adapter } = upgraded();
+    adapter.learnModels(SDK_ROWS as never);
+    expect(adapter.getModels().map((m) => m.id)).toEqual(['claude-opus-5-5', 'claude-sonnet-5', 'claude-fable-5-2', 'claude-haiku-4-5-20251001']);
+    expect(adapter.getControls('claude-opus-5-6').map((d) => d.id)).toContain(CONTROL_IDS.effort);
+  });
+});
+
 describe('ClaudeCodeAdapter controls from the SDK list', () => {
   const adapter = new ClaudeCodeAdapter(memoryStore());
   adapter.learnModels(SDK_ROWS as never);
