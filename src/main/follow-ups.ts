@@ -12,6 +12,8 @@ import { randomBytes } from 'node:crypto';
 import { app } from 'electron';
 import {
   ALL_PROJECTS,
+  FOLLOW_UP_ALREADY_STARTED,
+  FOLLOW_UP_AUTOMATION_STARTING,
   FOLLOW_UP_ENDED_BEFORE_START,
   FOLLOW_UP_LIMITS,
   byFollowUpPriority,
@@ -180,20 +182,80 @@ export interface FollowUpInput {
   byUser?: boolean;
 }
 
-/** Refuse an automation's start for a follow-up that has ended. */
-export function checkAutomationStart(id: string): void {
+/** Follow-ups with a thread starting, and who starts it. Kept here, not
+ *  only in the window, which a reload empties while a start goes on. */
+const starting = new Map<string, 'automation' | 'you'>();
+
+/** Hold the follow-up while a thread starts for it, until
+ *  releaseFollowUpStart. An automation is refused one that has ended
+ *  (FOLLOW_UP_ENDED_BEFORE_START), and one with a thread or one starting
+ *  (FOLLOW_UP_ALREADY_STARTED). You are refused only while an automation
+ *  starts it (FOLLOW_UP_AUTOMATION_STARTING): you may start another. */
+export function claimFollowUpStart(id: string, by: 'automation' | 'you'): void {
   const key = id.trim().toLowerCase();
   const found = (listFollowUps() ?? []).find((f) => f.id === key);
-  if (!found || !isFollowUpOpen(found)) throw new Error(FOLLOW_UP_ENDED_BEFORE_START);
+  if (by === 'automation') {
+    if (!found || !isFollowUpOpen(found)) throw new Error(FOLLOW_UP_ENDED_BEFORE_START);
+    if (starting.has(key) || found.startedSessionIds?.length) throw new Error(FOLLOW_UP_ALREADY_STARTED);
+  } else if (starting.get(key) === 'automation') {
+    throw new Error(FOLLOW_UP_AUTOMATION_STARTING);
+  }
+  // Yours, beside another of yours still starting: the first one's hold
+  // keeps the automation out until it ends.
+  if (!starting.has(key)) starting.set(key, by);
+}
+
+/** Let go of the hold claimFollowUpStart took, once its thread is noted or
+ *  its start failed. */
+export function releaseFollowUpStart(id: string, by: 'automation' | 'you'): void {
+  const key = id.trim().toLowerCase();
+  if (starting.get(key) === by) starting.delete(key);
 }
 
 /** Threads an automation started, as noted (markFollowUpStarted), before
  *  the save that keeps it: an agent can leave one before that is done. */
 const byAutomation = new Set<string>();
 
+/** The most automation threads kept on disk: a thread long past that is
+ *  closed or forgotten, and its follow-ups waiting would be read again. */
+const AUTOMATION_THREADS_KEPT = 1000;
+
+function automationThreadsPath(): string {
+  return path.join(app.getPath('userData'), 'automation-threads.json');
+}
+
+/** Threads an automation started, saved on their own: a follow-up that
+ *  names them can be removed, or dropped past the cap, and what such a
+ *  thread leaves must still be marked after a restart. Null until read. */
+let automationThreads: string[] | null = null;
+
+function savedAutomationThreads(): string[] {
+  if (automationThreads) return automationThreads;
+  const read = readJsonFile(automationThreadsPath());
+  const list = read.kind === 'ok' && Array.isArray(read.value) ? read.value.filter(isString) : [];
+  // Not kept while unreadable: the next ask reads again.
+  if (read.kind !== 'unreadable') automationThreads = list;
+  return list;
+}
+
+/** Save that an automation started the thread. A failed save is logged:
+ *  the follow-up it was started for names it too. */
+function saveAutomationThread(sessionId: string): void {
+  const list = savedAutomationThreads();
+  if (list.includes(sessionId)) return;
+  const next = [...list, sessionId].slice(-AUTOMATION_THREADS_KEPT);
+  try {
+    writeFileAtomicSync(automationThreadsPath(), JSON.stringify(next));
+    automationThreads = next;
+  } catch (err) {
+    logger.warn('[follow-ups] could not save the threads automations started:', err);
+  }
+}
+
 /** Whether an automation started the thread. */
 function automationStarted(list: readonly FollowUp[], sessionId: string): boolean {
-  return byAutomation.has(sessionId) || list.some((f) => f.automationSessionIds?.includes(sessionId));
+  return byAutomation.has(sessionId) || savedAutomationThreads().includes(sessionId)
+    || list.some((f) => f.automationSessionIds?.includes(sessionId));
 }
 
 /** Add a follow-up to its project. One with the same title that is still
@@ -371,7 +433,10 @@ export function setFollowUpPriority(id: string, priority: FollowUpPriority): Fol
 /** Note the thread you started from it, so the drawer can show it. */
 export function markFollowUpStarted(id: string, sessionId: string, automation = false): void {
   // First, so a save that waits on a locked file doesn't lose it.
-  if (automation) byAutomation.add(sessionId);
+  if (automation) {
+    byAutomation.add(sessionId);
+    saveAutomationThread(sessionId);
+  }
   const list = forUpdate();
   const found = find(list, id);
   if (found.startedSessionIds?.includes(sessionId)) return;
@@ -549,4 +614,6 @@ export function resetFollowUpsForTest(): void {
   cached = null;
   listeners.clear();
   byAutomation.clear();
+  starting.clear();
+  automationThreads = null;
 }

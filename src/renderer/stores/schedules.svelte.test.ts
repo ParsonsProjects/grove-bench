@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import type { SkillSchedule } from '../../shared/skill-schedules.js';
-import { FOLLOW_UP_ENDED_BEFORE_START, type FollowUp } from '../../shared/follow-ups.js';
+import { FOLLOW_UP_ALREADY_STARTED, FOLLOW_UP_ENDED_BEFORE_START, type FollowUp } from '../../shared/follow-ups.js';
 
 const startThreadFor = vi.hoisted(() => vi.fn());
 /** The follow-ups you have in hand: a draft open on one, or its thread starting. */
@@ -118,6 +118,13 @@ describe('schedulesStore.run', () => {
     expect(sessionStore.error).toBeNull();
 
     expect(await schedulesStore.run(capped)).toBe(true);
+  });
+
+  it('says a due run whose thread you closed as it started was skipped, so main stops waiting', async () => {
+    startThreadFor.mockResolvedValueOnce({ error: 'closed while it started' });
+    expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(false);
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('s1', { skipped: 'its thread was closed while it started' });
+    expect(sessionStore.error).toBeNull();
   });
 
   it("skips a removed project's scheduled run quietly", async () => {
@@ -304,6 +311,19 @@ describe('follow-up automations', () => {
     expect(startThreadFor.mock.calls.map(([setup]) => setup.followUpId)).toEqual(['a', 'b']);
     await schedulesStore.runFollowUps();
     expect(startThreadFor.mock.calls.filter(([setup]) => setup.followUpId === 'a')).toHaveLength(1);
+  });
+
+  it("leaves a follow-up main says already has a thread, or one starting, without failing", async () => {
+    const setError = vi.spyOn(sessionStore, 'setError');
+    schedulesStore.list = [onFollowUps({ maxOpen: 10 })];
+    followUpsStore.list = [followUp('a')];
+    startThreadFor.mockResolvedValue({ error: `Error invoking remote method: Error: ${FOLLOW_UP_ALREADY_STARTED}` });
+    await schedulesStore.runFollowUps();
+    await schedulesStore.runFollowUps();
+    expect(setError).not.toHaveBeenCalled();
+    // Taken: not tried again.
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.recordSkillScheduleRun).not.toHaveBeenCalledWith('s1', expect.objectContaining({ error: expect.anything() }));
   });
 
   it("isn't held as failed when main says its follow-up ended before the thread started", async () => {

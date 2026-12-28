@@ -67,7 +67,7 @@
     unit="threads from automations at once"
     value={settingsStore.draft.maxAutomationThreads}
     onchange={(v: number) => { settingsStore.draft.maxAutomationThreads = v; }}
-    description="A thread counts while it works or waits on you, not once it has finished. Threads you start yourself don't count, but one a schedule's Run now starts does. 0 turns this off."
+    description="A thread counts while it works or waits on your answer, not once it has finished or failed. Threads you start yourself don't count, but one a schedule's Run now starts does. 0 turns this off."
   />
   <p class="text-xs text-muted-foreground leading-relaxed -mt-2">
     Only agents that report plan usage (Claude Code, signed in with a plan) are held for it. When their figures are more than 15 minutes old, one thread starts and brings fresh ones before any other does.

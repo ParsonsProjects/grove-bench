@@ -106,6 +106,10 @@ export interface CreateSessionOpts {
    *  (FOLLOW_UP_ENDED_BEFORE_START) if it has ended, and notes the thread
    *  against it once it starts. */
   automationFollowUpId?: string;
+  /** The follow-up you start this thread from: main refuses it
+   *  (FOLLOW_UP_AUTOMATION_STARTING) while an automation starts one for
+   *  it, and notes the thread against it once it starts. */
+  followUpId?: string;
 }
 
 /** 'sleeping': an open conversation whose agent process was shut down after

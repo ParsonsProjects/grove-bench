@@ -4,6 +4,7 @@ import { store as sessionStore } from './sessions.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { usageStore } from './usage.svelte.js';
+import { messageStore } from './messages.svelte.js';
 import { triageForSprite } from '../lib/session-triage.js';
 import { sessionSpriteState } from '../lib/session-sprite-state.js';
 
@@ -33,12 +34,19 @@ class AutomationGateStore {
     return settingsStore.updateNow({ automationsPaused: paused });
   }
 
-  /** The automation threads that are running: working, or waiting on you
-   *  (they go back to work once answered). On one account, if given. */
+  /** The automation threads that are running: working, or waiting on your
+   *  answer to a permission or question (they go back to work once
+   *  answered). Not one that failed or was cut off: it goes nowhere until
+   *  you look, so it doesn't hold up the rest. On one account, if given. */
   running(threadIds: ReadonlySet<string>, accountId?: string): string[] {
     return sessionStore.sessions
       .filter((s) => threadIds.has(s.id) && (accountId === undefined || this.accountOf(s.agentType) === accountId))
-      .filter((s) => { const t = triageForSprite(sessionSpriteState(s)); return t === 'working' || t === 'needs-you'; })
+      .filter((s) => {
+        const state = sessionSpriteState(s);
+        if (triageForSprite(state) === 'working') return true;
+        // A prompt to answer, not a failure or a turn cut off by a restart.
+        return (state === 'permission' || state === 'asking') && messageStore.needsInput(s.id);
+      })
       .map((s) => s.id);
   }
 

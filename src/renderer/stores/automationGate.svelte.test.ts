@@ -1,9 +1,33 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { AgentSpriteState } from '../lib/agent-sprite.js';
+
+const sprite: { states: Record<string, AgentSpriteState> } = vi.hoisted(() => ({ states: {} }));
+vi.mock('../lib/session-sprite-state.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/session-sprite-state.js')>();
+  return { ...actual, sessionSpriteState: (s: { id: string }, ...rest: [boolean?]) => sprite.states[s.id] ?? actual.sessionSpriteState(s as never, ...rest) };
+});
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { automationGate } from './automationGate.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { usageStore } from './usage.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
+import { messageStore } from './messages.svelte.js';
+
+describe('the automation threads counted as running', () => {
+  afterEach(() => {
+    sessionStore.sessions = [];
+    sprite.states = {};
+    vi.restoreAllMocks();
+  });
+
+  it("counts one working or waiting on your answer, not one that failed or was cut off", () => {
+    const ids = ['work', 'ask', 'failed', 'cut', 'idle'];
+    sessionStore.sessions = ids.map((id) => ({ id, branch: 'b', repoPath: '/repo', status: 'running' as const }));
+    sprite.states = { work: 'working', ask: 'permission', failed: 'error', cut: 'permission', idle: 'ready' };
+    vi.spyOn(messageStore, 'needsInput').mockImplementation((id) => id === 'ask');
+    expect(automationGate.running(new Set(ids))).toEqual(['work', 'ask']);
+  });
+});
 
 describe('an automatic turn after a start', () => {
   beforeEach(() => {

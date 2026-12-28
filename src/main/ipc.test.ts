@@ -107,7 +107,7 @@ vi.mock('./git.js', async (importOriginal) => {
   ];
   return { ...actual, ...Object.fromEntries(runsGit.map((n) => [n, vi.fn()])) };
 });
-const followUpCalls = vi.hoisted(() => ({ checkAutomationStart: vi.fn(), markFollowUpStarted: vi.fn() }));
+const followUpCalls = vi.hoisted(() => ({ claimFollowUpStart: vi.fn(), releaseFollowUpStart: vi.fn(), markFollowUpStarted: vi.fn() }));
 vi.mock('./follow-ups.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./follow-ups.js')>()), ...followUpCalls }));
 vi.mock('./gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./gh.js')>()),
@@ -898,18 +898,29 @@ describe('SESSION_CREATE', () => {
     vi.mocked(git.git).mockResolvedValue('main\n');
     m.worktreeManager.registerDirect.mockImplementation(async (_repo: string, branch: string, o: { id: string }) => ({ id: o.id, branch, path: '/repo' }));
     await create({ id: 'def67890', direct: true, automationFollowUpId: 'f1' });
-    expect(followUpCalls.checkAutomationStart).toHaveBeenCalledWith('f1');
+    expect(followUpCalls.claimFollowUpStart).toHaveBeenCalledWith('f1', 'automation');
     expect(followUpCalls.markFollowUpStarted).toHaveBeenCalledWith('f1', 'def67890', true);
+    expect(followUpCalls.releaseFollowUpStart).toHaveBeenCalledWith('f1', 'automation');
 
     followUpCalls.markFollowUpStarted.mockClear();
+    followUpCalls.releaseFollowUpStart.mockClear();
     m.sessionManager.createSession.mockRejectedValueOnce(new Error('agent failed'));
     await expect(create({ id: 'abc12345', direct: true, automationFollowUpId: 'f2' })).rejects.toThrow('agent failed');
     expect(followUpCalls.markFollowUpStarted).not.toHaveBeenCalled();
+    expect(followUpCalls.releaseFollowUpStart).toHaveBeenCalledWith('f2', 'automation');
 
     m.sessionManager.createSession.mockClear();
-    followUpCalls.checkAutomationStart.mockImplementationOnce(() => { throw new Error('ended'); });
+    followUpCalls.releaseFollowUpStart.mockClear();
+    followUpCalls.claimFollowUpStart.mockImplementationOnce(() => { throw new Error('ended'); });
     await expect(create({ id: 'abc12346', direct: true, automationFollowUpId: 'f3' })).rejects.toThrow('ended');
     expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+    // Nothing held, so nothing let go.
+    expect(followUpCalls.releaseFollowUpStart).not.toHaveBeenCalled();
+
+    // Yours, from the drawer: held as yours, and noted as yours.
+    await create({ id: 'abc12347', direct: true, followUpId: 'f4' });
+    expect(followUpCalls.claimFollowUpStart).toHaveBeenCalledWith('f4', 'you');
+    expect(followUpCalls.markFollowUpStarted).toHaveBeenCalledWith('f4', 'abc12347', false);
   });
 
   it('sets up under the id the renderer picked, which its row already has', async () => {

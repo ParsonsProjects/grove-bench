@@ -605,7 +605,7 @@ class DraftStore {
       ...(d.model ? { model: d.model } : {}),
       ...(Object.keys(others).length > 0 ? { controls: others } : {}),
       ...(mode ? { permissionMode: mode as CreateSessionOpts['permissionMode'] } : {}),
-      ...(d.byAutomation && d.followUpId ? { automationFollowUpId: d.followUpId } : {}),
+      ...(d.followUpId ? (d.byAutomation ? { automationFollowUpId: d.followUpId } : { followUpId: d.followUpId }) : {}),
       // Main refuses links for a thread in the project folder.
       ...(d.start.kind !== 'folder' && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
     };

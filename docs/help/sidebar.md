@@ -163,7 +163,7 @@ Grove Bench also starts on the landing screen. The threads you had open are list
 
 ## Automatic work
 
-When Grove has work to start by itself (a scheduled skill that isn't paused, or PR auto mode on a thread), the title bar shows **Auto 1/2**, just left of the agent monitor, so you see it on the board too: how many threads from automations are running, and the most at once. A thread counts while it works or waits on you. Its dot is blue while one runs and green while none does. After **Pause** it reads **Auto paused**, with a grey dot. It adds how many wait to start, for example **Auto 1/2 · 3 waiting**.
+When Grove has work to start by itself (a scheduled skill that isn't paused, or PR auto mode on a thread), the title bar shows **Auto 1/2**, just left of the agent monitor, so you see it on the board too: how many threads from automations are running, and the most at once. A thread counts while it works or waits on your answer to a permission or question, not once it fails or is cut off by a restart. Its dot is blue while one runs and green while none does. After **Pause** it reads **Auto paused**, with a grey dot. It adds how many wait to start, for example **Auto 1/2 · 3 waiting**.
 
 Click it for:
 

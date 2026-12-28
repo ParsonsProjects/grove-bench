@@ -22,7 +22,7 @@ vi.mock('./logger.js', () => ({
 
 import {
   addFollowUp,
-  checkAutomationStart,
+  claimFollowUpStart,
   closeFollowUp,
   followUpOperationsFor,
   followUpsForSystemPrompt,
@@ -30,26 +30,37 @@ import {
   markFollowUpDone,
   markFollowUpStarted,
   onFollowUpsChanged,
+  releaseFollowUpStart,
   removeFollowUp,
   reopenFollowUp,
   resetFollowUpsForTest,
   resolveProject,
   setFollowUpPriority,
 } from './follow-ups.js';
-import { FOLLOW_UP_ENDED_BEFORE_START, FOLLOW_UP_LIMITS, type FollowUp } from '../shared/follow-ups.js';
+import { FOLLOW_UP_ALREADY_STARTED, FOLLOW_UP_AUTOMATION_STARTING, FOLLOW_UP_ENDED_BEFORE_START, FOLLOW_UP_LIMITS, type FollowUp } from '../shared/follow-ups.js';
 
-// Simulated disk so writeFileSync -> readFileSync round-trips work.
+// Simulated disk so writeFileSync -> readFileSync round-trips work: `disk`
+// is follow-ups.json, `others` the rest.
 let disk: string | null;
+const others = new Map<string, string>();
+const isFollowUps = (p: string) => p.endsWith('follow-ups.json');
 
 function wireDisk() {
   disk = null;
+  others.clear();
   const temp = new Map<string, string>();
-  mockReadFileSync.mockImplementation(() => {
-    if (disk == null) throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
-    return disk;
+  mockReadFileSync.mockImplementation((p: string) => {
+    const text = isFollowUps(p) ? disk : others.get(p) ?? null;
+    if (text == null) throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+    return text;
   });
   mockWriteFileSync.mockImplementation((p: string, data: string) => { temp.set(p, data); });
-  mockRenameSync.mockImplementation((from: string) => { disk = temp.get(from) ?? null; temp.delete(from); });
+  mockRenameSync.mockImplementation((from: string, to: string) => {
+    const text = temp.get(from) ?? null;
+    temp.delete(from);
+    if (isFollowUps(to)) disk = text;
+    else if (text != null) others.set(to, text);
+  });
 }
 
 const saved = (): FollowUp[] => JSON.parse(disk ?? '[]');
@@ -488,10 +499,36 @@ describe('resolveProject', () => {
 describe('a thread an automation started', () => {
   it("isn't started for a follow-up that has ended or is gone", () => {
     const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '' });
-    expect(() => checkAutomationStart(f.id)).not.toThrow();
+    expect(() => claimFollowUpStart(f.id, 'automation')).not.toThrow();
+    releaseFollowUpStart(f.id, 'automation');
     closeFollowUp(f.id);
-    expect(() => checkAutomationStart(f.id)).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
-    expect(() => checkAutomationStart('gone')).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
+    expect(() => claimFollowUpStart(f.id, 'automation')).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
+    expect(() => claimFollowUpStart('gone', 'automation')).toThrow(FOLLOW_UP_ENDED_BEFORE_START);
+  });
+
+  it('starts one thread at a time for a follow-up between an automation and you', () => {
+    const { followUp: f } = addFollowUp({ repoPath: '/repo', title: 'Crash on save', details: '' });
+    claimFollowUpStart(f.id, 'automation');
+    // Twice from the automation (a reload, say), or by you meanwhile: refused.
+    expect(() => claimFollowUpStart(f.id, 'automation')).toThrow(FOLLOW_UP_ALREADY_STARTED);
+    expect(() => claimFollowUpStart(f.id, 'you')).toThrow(FOLLOW_UP_AUTOMATION_STARTING);
+    releaseFollowUpStart(f.id, 'automation');
+    // Yours starting: the automation waits; another of yours may start.
+    claimFollowUpStart(f.id, 'you');
+    expect(() => claimFollowUpStart(f.id, 'you')).not.toThrow();
+    expect(() => claimFollowUpStart(f.id, 'automation')).toThrow(FOLLOW_UP_ALREADY_STARTED);
+    releaseFollowUpStart(f.id, 'you');
+    // Once it has a thread, the automation leaves it.
+    markFollowUpStarted(f.id, 'mine');
+    expect(() => claimFollowUpStart(f.id, 'automation')).toThrow(FOLLOW_UP_ALREADY_STARTED);
+  });
+
+  it('still marks what its agent leaves after its follow-up is removed and Grove restarts', () => {
+    const started = addFollowUp({ repoPath: '/repo', title: 'Start me', details: '' }).followUp;
+    markFollowUpStarted(started.id, 'auto', true);
+    removeFollowUp(started.id);
+    resetFollowUpsForTest();
+    expect(addFollowUp({ repoPath: '/repo', title: 'Left by it', details: '', fromSessionId: 'auto' }).followUp.fromAutomation).toBe(true);
   });
 
   it('marks what its agent leaves, saved, and not what a thread started by hand leaves', async () => {

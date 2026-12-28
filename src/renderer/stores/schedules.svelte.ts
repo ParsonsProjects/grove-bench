@@ -4,7 +4,7 @@ import {
   followUpRunPrompt, followUpsToStart, scheduleTrigger, skillRunPrompt,
   type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput,
 } from '../../shared/skill-schedules.js';
-import { FOLLOW_UP_ENDED_BEFORE_START, type FollowUp } from '../../shared/follow-ups.js';
+import { FOLLOW_UP_ALREADY_STARTED, FOLLOW_UP_ENDED_BEFORE_START, type FollowUp } from '../../shared/follow-ups.js';
 import { followUpsStore } from './followUps.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { draftStore, THREAD_CLOSED_WHILE_STARTING, type ThreadStart } from './draft.svelte.js';
@@ -350,8 +350,9 @@ class SchedulesStore {
         return false;
       }
       // You closed its thread as it started: not a failure, and it stays
-      // taken, so it isn't started again until Grove restarts.
-      if ('error' in result && result.error === THREAD_CLOSED_WHILE_STARTING) return false;
+      // taken, so it isn't started again until Grove restarts. Nor is one
+      // main says has a thread, or one starting (after a reload, say).
+      if ('error' in result && (result.error === THREAD_CLOSED_WHILE_STARTING || result.error.includes(FOLLOW_UP_ALREADY_STARTED))) return false;
       if ('error' in result) {
         sessionStore.setError(`Automation "${schedule.skill}" didn't start a thread for the follow-up "${f.title}": ${sentence(result.error)}`);
         this.failed.set(schedule.id, { stamp: this.failedStamp(schedule), error: result.error });
@@ -417,8 +418,17 @@ class SchedulesStore {
         ? await this.startRun({ ...schedule, followUpId: followUp.id }, !scheduled, followUpRunPrompt(schedule, followUp))
         : await this.startRun(schedule, !scheduled);
       this.launching.delete(schedule.id);
-      // You closed its thread as it started: nothing failed.
-      if ('error' in result && result.error === THREAD_CLOSED_WHILE_STARTING) return false;
+      // You closed its thread as it started: nothing failed. A due run says
+      // so, or main, still waiting to hear, blames the window.
+      if ('error' in result && result.error === THREAD_CLOSED_WHILE_STARTING) {
+        if (scheduled) await this.record(schedule.id, { skipped: 'its thread was closed while it started' });
+        return false;
+      }
+      // Main says its follow-up has a thread, or one starting: taken.
+      if ('error' in result && followUp && result.error.includes(FOLLOW_UP_ALREADY_STARTED)) {
+        if (scheduled) await this.record(schedule.id, { skipped: 'its follow-up already has a thread' });
+        return false;
+      }
       if ('error' in result) {
         sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
         // The follow-up waits again, for when the cause is fixed.

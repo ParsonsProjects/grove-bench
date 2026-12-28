@@ -36,7 +36,7 @@ With **Board (alpha)** on, the board's first column, **Follow-ups**, shows the s
 
 A new thread also lists up to three of its project's follow-ups that nobody has started on, under **Left for later**, while its message is empty. Click one to make it the first message.
 
-Click **Start thread**. The new thread opens in the follow-up's project with the follow-up as its first message: the title, the details and a line naming the follow-up, so the agent knows to mark it done. Pick the agent, model and branch as usual, change the message if you like, then send it.
+Click **Start thread**. The new thread opens in the follow-up's project with the follow-up as its first message: the title, the details and a line naming the follow-up, so the agent knows to mark it done. Pick the agent, model and branch as usual, change the message if you like, then send it. If an automation is starting a thread for the same follow-up just then, Grove Bench says so and doesn't start yours: open the automation's thread once it shows. An automation, in turn, leaves a follow-up that already has a thread or one starting.
 
 If you are already writing a new thread, Grove Bench shows that one instead and leaves your message as it is. Send or discard it, then start the follow-up.
 

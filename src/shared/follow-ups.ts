@@ -54,6 +54,11 @@ export function byFollowUpPriority<T extends Pick<FollowUp, 'priority'>>(list: r
  *  was closed or done meanwhile: nothing was made, and the automation
  *  just goes on. */
 export const FOLLOW_UP_ENDED_BEFORE_START = 'The follow-up was closed or done before its thread started';
+/** Main's refusal of an automation's start for a follow-up that has a
+ *  thread, or one starting: nothing failed, it is taken. */
+export const FOLLOW_UP_ALREADY_STARTED = 'The follow-up already has a thread, or one is starting';
+/** Main's refusal of your start for a follow-up an automation is starting. */
+export const FOLLOW_UP_AUTOMATION_STARTING = 'An automation is starting a thread for this follow-up. Open its thread once it shows, or wait for it';
 
 export interface FollowUp {
   /** Short, so an agent can type it back (followup_done). */

@@ -358,23 +358,31 @@ export function registerHandlers() {
     const checksAbort = new AbortController();
     let checksDone!: () => void;
     sessionManager.trackPendingSetup(id, new Promise<void>((resolve) => { checksDone = resolve; }), checksAbort);
-    // An automation's follow-up: refused if it ended meanwhile.
-    const followUpId = typeof opts.automationFollowUpId === 'string' ? opts.automationFollowUpId : undefined;
+    // The follow-up it starts for, held while it starts, so an automation
+    // and you can't both start one (claimFollowUpStart).
+    const byAutomation = typeof opts.automationFollowUpId === 'string';
+    const followUpId = byAutomation ? opts.automationFollowUpId : typeof opts.followUpId === 'string' ? opts.followUpId : undefined;
+    const by = byAutomation ? 'automation' as const : 'you' as const;
+    let held = false;
     try {
-      if (followUpId) followUps.checkAutomationStart(followUpId);
+      if (followUpId) {
+        followUps.claimFollowUpStart(followUpId, by);
+        held = true;
+      }
       const result = await startNewSession(event, opts, id, startedAt, checksAbort.signal);
       if (followUpId) {
         // Here, not only when the window says so (followUpStarted), which a
         // reload could keep from coming. When the save fails, the window's
         // note tries again.
         try {
-          followUps.markFollowUpStarted(followUpId, id, true);
+          followUps.markFollowUpStarted(followUpId, id, byAutomation);
         } catch (e) {
           logger.warn(`Couldn't note thread ${id} against follow-up ${followUpId}:`, e);
         }
       }
       return result;
     } finally {
+      if (held && followUpId) followUps.releaseFollowUpStart(followUpId, by);
       checksDone();
     }
   });
