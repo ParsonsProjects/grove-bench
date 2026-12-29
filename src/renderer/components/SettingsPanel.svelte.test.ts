@@ -103,8 +103,11 @@ beforeEach(() => {
   mockGroveBench.checkPrerequisites.mockImplementation(() => Promise.resolve(store.prerequisites ?? { git: { available: true }, agents: {} }));
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // An edit saves itself a moment later: let it, or it lands in the next test.
+  mockGroveBench.saveSettings.mockResolvedValue(undefined);
+  await settingsStore.save();
   agentsStore.list = [];
   agentsStore.loaded = false;
 });

@@ -17,6 +17,10 @@ beforeEach(() => {
   toast = document.getElementById('toast')!;
   before = document.getElementById('before') as HTMLButtonElement;
   button = document.getElementById('act') as HTMLButtonElement;
+  // When nothing had the keyboard, jsdom says the body did, unless something
+  // was blurred first. Chromium says nothing did.
+  before.focus();
+  before.blur();
 });
 afterEach(() => {
   detach?.();
