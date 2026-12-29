@@ -22,7 +22,7 @@ beforeEach(() => {
   memoryStore.activeRepo = '/repo';
   memoryStore.error = null;
   memoryStore.compactMessage = null;
-  memoryStore.lastCompaction = null;
+  memoryStore.dismissCompaction();
   memoryStore.backupPreviewId = null;
   memoryStore.backupPreviewFiles = [];
   memoryStore.backupPreviewFile = null;
@@ -126,7 +126,39 @@ describe('compact result and undo', () => {
     await confirmAndCompact();
 
     expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
+    expect(memoryStore.compactionReviewOpen).toBe(true);
+    expect(memoryStore.toast).toBeNull();
     expect(memoryStore.compactMessage).toBeNull();
+  });
+
+  it('offers the summary in a toast when the panel is closed, and keeps it until reviewed', async () => {
+    await openPreview();
+    memoryStore.panelOpen = false;
+    mockGroveBench.memoryCompact.mockResolvedValueOnce({ compacted: true, filesChanged: ['repo/a.md'], backupId: 'snap-1' });
+
+    await memoryStore.compact();
+    expect(memoryStore.compactionReviewOpen).toBe(false);
+    expect(memoryStore.toast).toEqual({ kind: 'success', message: 'Memory compacted: 1 file changed.', review: true });
+
+    memoryStore.reviewCompaction();
+    expect(memoryStore.toast).toBeNull();
+    expect(memoryStore.panelOpen).toBe(true);
+    expect(memoryStore.compactionReviewOpen).toBe(true);
+    await memoryStore.loadForRepo('/repo'); // the panel loads its project as it opens
+    expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
+  });
+
+  it("doesn't open the summary over something being typed in the panel", async () => {
+    const box = document.body.appendChild(document.createElement('textarea'));
+    await openPreview();
+    box.focus();
+    mockGroveBench.memoryCompact.mockResolvedValueOnce({ compacted: true, filesChanged: ['repo/a.md'], backupId: 'snap-1' });
+
+    await memoryStore.compact();
+    box.remove();
+    expect(memoryStore.compactionReviewOpen).toBe(false);
+    expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
+    expect(memoryStore.toast).toBeNull(); // the panel offers it
   });
 
   it('shows a message instead of the dialog when nothing was compacted', async () => {

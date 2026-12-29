@@ -66,6 +66,8 @@ describe('Help', () => {
     await fireEvent.keyDown(window, { key: 'F1' });
     expect(helpStore.open).toBe(true);
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    // The page it shows is the one marked in the list.
+    expect(document.querySelectorAll('nav [aria-current="page"]')).toHaveLength(1);
   });
 
   it('opens with F1 even when a focused element (the terminal) stops the key', async () => {

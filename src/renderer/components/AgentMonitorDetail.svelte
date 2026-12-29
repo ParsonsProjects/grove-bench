@@ -197,7 +197,7 @@
       {/if}
       {#if a.taskId}
         {@const taskId = a.taskId}
-        <Button variant="outline-destructive" size="xs" disabled={a.stopping} class="disabled:cursor-wait" onclick={() => monitor.stopTask(t.id, taskId)}>{@render stopIcon()}{a.stopping ? 'Stopping…' : 'Stop subagent'}</Button>
+        <Button variant="outline-destructive" size="xs" busy={a.stopping} class="aria-busy:cursor-wait" onclick={() => monitor.stopTask(t.id, taskId)}>{@render stopIcon()}{a.stopping ? 'Stopping…' : 'Stop subagent'}</Button>
       {:else if t.turnRunning}
         <Button variant="outline-destructive" size="xs" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}Interrupt turn</Button>
       {/if}
@@ -237,7 +237,7 @@
     </div>
 
     <div class="flex gap-2">
-      <Button variant="outline-destructive" size="xs" disabled={sh.stopping} class="disabled:cursor-wait" onclick={() => monitor.stopTask(t.id, sh.taskId)}>{@render stopIcon()}{sh.stopping ? 'Stopping…' : `Stop ${sh.kind}`}</Button>
+      <Button variant="outline-destructive" size="xs" busy={sh.stopping} class="aria-busy:cursor-wait" onclick={() => monitor.stopTask(t.id, sh.taskId)}>{@render stopIcon()}{sh.stopping ? 'Stopping…' : `Stop ${sh.kind}`}</Button>
     </div>
     {@render errorNotice()}
 

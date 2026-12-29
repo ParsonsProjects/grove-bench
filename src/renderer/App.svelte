@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { store } from './stores/sessions.svelte.js';
   import { gitStatusStore } from './stores/gitStatus.svelte.js';
   import { messageStore } from './stores/messages.svelte.js';
@@ -33,7 +33,8 @@
   import { lazyComponent } from './lib/lazy-component.js';
   import { goHome } from './lib/go-home.js';
   import { matchesKey, modalCount, modalOpen } from './lib/keyboard-shortcuts.js';
-  import { cycleRegion } from './lib/regions.js';
+  import { cycleRegion, focusInto, letGoOfHidden } from './lib/regions.js';
+  import { focusMessageBox } from './lib/return-focus.js';
   import GroveEmptyState from './components/GroveEmptyState.svelte';
   import FirstSteps from './components/FirstSteps.svelte';
   import GroveWalk from './components/GroveWalk.svelte';
@@ -289,6 +290,26 @@
       untrack(() => store.clearNeedsAttention(activeId));
     }
   });
+
+  // Another thread, a draft or the landing in place of what was open: the
+  // control that had the keyboard may have gone with it (Done, Undo, a card,
+  // Ctrl+G from the message box). It goes to the thread's message box, or to
+  // the landing's first thread. A sidebar row that opened a thread keeps it.
+  let mainEl: HTMLElement;
+  $effect(() => {
+    void [store.activeSessionId, boardStore.open, draftStore.visible];
+    // Starting up isn't a press: nothing had the keyboard.
+    if (untrack(() => restored)) void followPlace();
+  });
+  // Two ticks: whatever closed the old place may know a better one (the
+  // sidebar's next row), and takes one.
+  async function followPlace() {
+    await tick();
+    await tick();
+    if (modalOpen() || !letGoOfHidden()) return;
+    if (store.activeSessionId) focusMessageBox();
+    else focusInto(mainEl);
+  }
 
   // Persist live session IDs so they reopen/resume on restart
   $effect(() => {
@@ -632,7 +653,7 @@
   </svelte:boundary>
 
   <!-- relative: DraftUndoToast centres on this pane, not the window. -->
-  <main class="relative flex-1 flex flex-col min-w-0 min-h-0" data-region>
+  <main class="relative flex-1 flex flex-col min-w-0 min-h-0" data-region bind:this={mainEl}>
     {#if boardStore.open}
       <svelte:boundary onerror={(e) => console.error('Board crashed:', e)}>
         {#await loadBoardPane() then BoardPane}

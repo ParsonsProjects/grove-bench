@@ -8,6 +8,7 @@
  * walk every thread's messages again on every streamed word in any of them;
  * the status bar avoids that for hidden threads the same way (whileShown).
  */
+import { focusMessageBox } from '../lib/return-focus.js';
 import { store } from './sessions.svelte.js';
 import { messageStore } from './messages.svelte.js';
 import { backgroundTaskStore } from './backgroundTask.svelte.js';
@@ -101,6 +102,7 @@ class AgentMonitorStore {
     store.activeSessionId = threadId;
     messageStore.showThread(threadId);
     this.open = false;
+    focusMessageBox(threadId);
   }
 
   /** Opens the thread with the subagent's own thread docked beside it. */

@@ -122,7 +122,7 @@
             {#if job.seconds !== undefined}<span class="shrink-0 text-caption text-muted-foreground">{duration(job.seconds)}</span>{/if}
             <span class="ml-auto flex shrink-0 items-center gap-1">
               {#if job.id}
-                <Button variant="subtle" size="2xs" onclick={() => openLog(run, job)} disabled={loadingLog !== null} title="Read the end of this job's log" aria-label="Log of {job.name}">
+                <Button variant="subtle" size="2xs" onclick={() => openLog(run, job)} busy={loadingLog !== null} title="Read the end of this job's log" aria-label="Log of {job.name}">
                   {loadingLog === job.id ? 'Loading…' : 'Log'}
                 </Button>
               {/if}
@@ -168,7 +168,7 @@
         <AgentAsk {id} variant="subtle" label="Fix with agent" title="Ask the agent to read the CI logs and fix the failures" asked={prStore.askState(id, `fix-ci:${prInfo.number}`)} onclick={onfix} />
       {/if}
       {#if failingRuns.length > 0}
-        <Button size="xs" variant="subtle" onclick={rerun} disabled={canRerun.length === 0} title={rerunTitle}>{rerunText}</Button>
+        <Button size="xs" variant="subtle" onclick={rerun} disabled={canRerun.length === 0 && rerunAsked.length === 0} busy={canRerun.length === 0 && rerunAsked.length > 0} title={rerunTitle}>{rerunText}</Button>
       {/if}
       <label class="flex cursor-pointer items-center gap-1.5 hover:text-foreground" title="Send a fix turn when CI fails, and straight away if it is failing now. A busy thread gets it once it is free. After 2 tries without CI going green, it asks for you: tick it again for 2 more. git push and gh may need to be allowed">
         <Checkbox class="size-3.5" checked={auto.fixCi} onCheckedChange={(v) => prStore.setAuto(id, { fixCi: v === true })} />

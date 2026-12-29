@@ -9,11 +9,20 @@
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { prStore } from '../stores/pr.svelte.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
+  import { keepFocus } from '../lib/return-focus.js';
   import { errorMessage } from '../../shared/error-message.js';
 
   let { id, onclose }: {
     /** The checkout (shared/checkout-id.ts). */
     id: string; onclose: () => void } = $props();
+
+  /** The Branch tab it was opened from. Once there is a PR, the button that
+   *  opened it is gone: the keyboard goes to the tab's next step instead. */
+  const openedFrom = document.activeElement?.closest('[role="region"], section');
+  const backToTab = () => void keepFocus(
+    () => openedFrom?.querySelector('[data-region-focus]:not(:disabled)'),
+    () => openedFrom?.querySelector('button:not(:disabled)'),
+  );
 
   let open = $state(true);
   let title = $state('');
@@ -99,6 +108,7 @@
     showCloseButton={!creating}
     escapeKeydownBehavior={creating ? 'ignore' : 'close'}
     interactOutsideBehavior={creating ? 'ignore' : 'close'}
+    onCloseAutoFocus={backToTab}
   >
     <Dialog.Header>
       <Dialog.Title>Create Pull Request</Dialog.Title>
@@ -154,7 +164,7 @@
         <Button variant="secondary" onclick={() => { open = false; onclose(); }} disabled={creating}>
           Cancel
         </Button>
-        <Button onclick={handleCreate} disabled={!title.trim() || creating}>
+        <Button onclick={handleCreate} disabled={!title.trim()} busy={creating}>
           {#if creating}
             <span class="inline-flex items-center gap-1.5">
               <Pulse motion="spin" size="sm" tone="current" />

@@ -60,7 +60,7 @@
       variant="default"
       size="2xs"
       onclick={restart}
-      disabled={restarting}
+      busy={restarting}
       title="Version {version} is ready. Restart now to install it, or it installs when you next quit."
     >
       {restarting ? 'Restarting...' : 'Restart to update'}

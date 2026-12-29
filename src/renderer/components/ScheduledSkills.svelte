@@ -6,19 +6,45 @@
    * listed, so they can still be deleted.
    */
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
   import { schedulesStore } from '../stores/schedules.svelte.js';
-  import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
+  import { skillsPanelStore, type ScheduleFormState } from '../stores/skillsPanel.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { moveFocus } from '../lib/return-focus.js';
   import { describeTiming, scheduleNextRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
   import ScheduleForm from './ScheduleForm.svelte';
   import SkillCard from './SkillCard.svelte';
   import PlusIcon from '@lucide/svelte/icons/plus';
 
-  let confirmDeleteId = $state<string | null>(null);
+  let root = $state<HTMLElement | null>(null);
+  /** The buttons the keyboard goes back to, found by the schedule or project
+   *  they are for. */
+  const buttons = (kind: 'edit' | 'delete' | 'new') => [...(root?.querySelectorAll<HTMLElement>(`[data-schedule-${kind}]`) ?? [])];
+  const button = (kind: 'edit' | 'delete' | 'new', of: string | undefined) => buttons(kind).find((b) => b.getAttribute(`data-schedule-${kind}`) === of);
+
+  // Saved or cancelled, the form gives way to the list: back to the Edit
+  // button it was opened from, or its project's Schedule a skill.
+  let lastForm: ScheduleFormState | null = null;
+  $effect(() => {
+    const form = skillsPanelStore.form;
+    const from = lastForm;
+    lastForm = form;
+    if (form || !from || !skillsPanelStore.open || skillsPanelStore.tab !== 'scheduled') return;
+    void moveFocus(() => button('edit', from.initial?.id), () => button('new', from.repoPath), () => buttons('new')[0]);
+  });
+
+  // The delete question's Cancel (or Escape) goes back to the bin.
+  let lastAsked: string | null = null;
+  $effect(() => {
+    const id = skillsPanelStore.confirmDeleteId;
+    const from = lastAsked;
+    lastAsked = id;
+    if (!id && from && skillsPanelStore.open) void moveFocus(() => button('delete', from));
+  });
 
   /** The project you came from first, then the rest in sidebar order, then
    *  removed projects that still have schedules. The open thread's project
@@ -53,9 +79,25 @@
     await schedulesStore.save({ ...fieldsOf(schedule), paused: !schedule.paused }).catch((e) => store.setError(message(e)));
   }
 
-  async function remove(id: string) {
-    confirmDeleteId = null;
-    await schedulesStore.remove(id).catch((e) => store.setError(message(e)));
+  let removing = $state<string | null>(null);
+  async function remove(id: string, repoPath: string) {
+    // Its own bin has given way to the question, so the first schedule after
+    // it, else the last before, is the one that takes its place.
+    const row = root?.querySelector('[data-slot="confirm"]');
+    const others = buttons('delete');
+    const after = others.find((b) => row && row.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const next = after ?? others.at(-1);
+    removing = id;
+    try {
+      await schedulesStore.remove(id);
+    } catch (e) {
+      store.setError(message(e));
+    }
+    removing = null;
+    skillsPanelStore.confirmDeleteId = null;
+    if (!schedulesStore.list.some((s) => s.id === id)) {
+      void moveFocus(() => next, () => button('new', repoPath), () => buttons('new')[0]);
+    }
   }
 
   async function runNow(schedule: SkillSchedule) {
@@ -80,6 +122,7 @@
   }
 </script>
 
+<div bind:this={root}>
 {#if skillsPanelStore.form}
   {@const form = skillsPanelStore.form}
   {#key form}
@@ -99,7 +142,7 @@
         {/if}
         <span class="text-xs font-medium text-muted-foreground truncate flex-1" title={group.repoPath}>{label}</span>
         {#if !group.removed}
-          <Button size="2xs" variant="subtle-primary" onclick={() => skillsPanelStore.editSchedule(group.repoPath)}><PlusIcon />Schedule a skill</Button>
+          <Button size="2xs" variant="subtle-primary" data-schedule-new={group.repoPath} onclick={() => skillsPanelStore.editSchedule(group.repoPath)}><PlusIcon />Schedule a skill</Button>
         {/if}
       </div>
       <div class="flex flex-col gap-2 min-w-0">
@@ -119,26 +162,37 @@
               <div class="text-amber-400">The skill is turned off, so its runs are skipped. Turn it back on in This thread to run it.</div>
             {/if}
             {#snippet actions()}
-              <Button
-                size="2xs"
-                variant="subtle-primary"
-                disabled={group.removed || !!schedulesStore.starting[schedule.id] || schedulesStore.turnedOff(schedule)}
-                title={group.removed ? 'Its project was removed' : schedulesStore.turnedOff(schedule) ? 'The skill is turned off' : 'Run it now in a new thread'}
-                onclick={() => runNow(schedule)}
-              >Run now</Button>
-              <Button size="2xs" variant="subtle" onclick={() => togglePaused(schedule)}>{schedule.paused ? 'Resume' : 'Pause'}</Button>
-              {#if !group.removed}
-                <Button size="2xs" variant="subtle" onclick={() => skillsPanelStore.editSchedule(schedule.repoPath, fieldsOf(schedule))}>Edit</Button>
+              {#if skillsPanelStore.confirmDeleteId === schedule.id}
+                <Confirm
+                  size="2xs"
+                  message="Delete the schedule for {schedule.skill}? Threads it started stay."
+                  confirm="Delete"
+                  busy={removing === schedule.id}
+                  onconfirm={() => remove(schedule.id, schedule.repoPath)}
+                  oncancel={() => { skillsPanelStore.confirmDeleteId = null; }}
+                />
+              {:else}
+                <Button
+                  size="2xs"
+                  variant="subtle-primary"
+                  busy={!!schedulesStore.starting[schedule.id]}
+                  disabled={group.removed || schedulesStore.turnedOff(schedule)}
+                  title={group.removed ? 'Its project was removed' : schedulesStore.turnedOff(schedule) ? 'The skill is turned off' : 'Run it now in a new thread'}
+                  onclick={() => runNow(schedule)}
+                >Run now</Button>
+                <Button size="2xs" variant="subtle" onclick={() => togglePaused(schedule)}>{schedule.paused ? 'Resume' : 'Pause'}</Button>
+                {#if !group.removed}
+                  <Button size="2xs" variant="subtle" data-schedule-edit={schedule.id} onclick={() => skillsPanelStore.editSchedule(schedule.repoPath, fieldsOf(schedule))}>Edit</Button>
+                {/if}
               {/if}
             {/snippet}
             {#snippet end()}
-              {#if confirmDeleteId === schedule.id}
-                <Button size="2xs" variant="destructive" onclick={() => remove(schedule.id)}>Delete</Button>
-              {:else}
+              {#if skillsPanelStore.confirmDeleteId !== schedule.id}
                 <Button
                   size="icon-2xs"
                   variant="quiet-destructive"
-                  onclick={() => { confirmDeleteId = schedule.id; }}
+                  data-schedule-delete={schedule.id}
+                  onclick={() => { skillsPanelStore.confirmDeleteId = schedule.id; }}
                   title="Delete schedule"
                   aria-label="Delete the schedule for {schedule.skill}"
                 >
@@ -158,3 +212,4 @@
     </p>
   {/each}
 {/if}
+</div>

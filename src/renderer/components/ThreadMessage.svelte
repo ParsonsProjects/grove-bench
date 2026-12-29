@@ -14,6 +14,7 @@
   import ThinkingBlock from './ThinkingBlock.svelte';
   import SystemBlock from './SystemBlock.svelte';
   import GitIdentityNotice from './GitIdentityNotice.svelte';
+  import MessageActionsButton from './MessageActionsButton.svelte';
   import ImageAttachments from './ImageAttachments.svelte';
   import FilesMadeBlock from './FilesMadeBlock.svelte';
   import { settingsStore } from '../stores/settings.svelte.js';
@@ -33,6 +34,7 @@
 {#if msg.kind === 'user'}
   <UserPromptBlock
     {sessionId}
+    msgId={msg.id}
     text={msg.text}
     files={msg.files}
     images={msg.images}
@@ -44,7 +46,7 @@
   />
 
 {:else if msg.kind === 'text'}
-  <AssistantTextBlock {sessionId} content={msg.text} />
+  <AssistantTextBlock {sessionId} msgId={msg.id} content={msg.text} />
 
 {:else if msg.kind === 'tool_call' && msg.images?.length && focusImagesOnly(msg, viewMode)}
   <ImageAttachments {sessionId} images={msg.images} class="mb-1" />
@@ -120,7 +122,10 @@
   <SystemBlock text={msg.text} variant={msg.level === 'warning' ? 'warning' : 'info'} />
 
 {:else if msg.kind === 'error'}
-  <SystemBlock text={msg.text} variant="error" />
+  <div class="relative group/error">
+    <SystemBlock text={msg.text} variant="error" />
+    <MessageActionsButton msgId={msg.id} class="absolute right-0 bottom-0 z-10 bg-card group-hover/error:opacity-100" />
+  </div>
   {#if msg.auth}
     <Button
       variant="link"

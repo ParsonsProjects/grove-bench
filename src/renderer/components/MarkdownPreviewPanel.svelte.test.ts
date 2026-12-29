@@ -53,3 +53,21 @@ describe('MarkdownPreviewPanel code view', () => {
     expect(scrolled).toHaveBeenLastCalledWith(0);
   });
 });
+
+describe('MarkdownPreviewPanel with the keyboard', () => {
+  it('takes it when opened, and gives it back when closed', async () => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    try {
+      opener.focus();
+      const { container } = render(MarkdownPreviewPanel);
+      markdownPreviewStore.show('# Plan', 'Plan', 's1');
+      await tick();
+      expect(container.contains(document.activeElement)).toBe(true);
+      markdownPreviewStore.close();
+      await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+    } finally {
+      opener.remove();
+    }
+  });
+});

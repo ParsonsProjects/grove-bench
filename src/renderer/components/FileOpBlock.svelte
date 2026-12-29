@@ -72,6 +72,7 @@
         variant="quiet"
         size="inline"
         onclick={() => collapsed = !collapsed}
+        aria-expanded={!collapsed}
         class="shrink-0"
       >
         {collapsed ? 'show' : 'hide'} ({resultLines.length} lines)

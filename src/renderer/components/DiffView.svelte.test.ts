@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup } from '@testing-library/svelte';
+import { render, cleanup, fireEvent } from '@testing-library/svelte';
 
 // The default export is a factory in this environment; build a real
 // sanitizer on jsdom's window so highlight.js spans survive it.
@@ -168,5 +168,74 @@ describe('conflict markers', () => {
   it("keeps git's own words when nothing is under way", () => {
     const { container } = render(DiffView, { lines: conflicted, filePath: 'f.txt', conflict: {} });
     expect(shown(container)[0]).toEqual(['ours', '<<<<<<< HEAD', null]);
+  });
+});
+
+describe('DiffView from the keyboard', () => {
+  const two = parseDiffLines(['@@ -5,3 +5,3 @@', ' keep();', '-oldCall();', '+newCall();', ' last();', '@@ -50,1 +50,1 @@', ' other();', ''].join('\n'));
+  const at = (el: Element | null) => [el?.getAttribute('data-side'), el?.getAttribute('data-line')].join(' ');
+  const press = (key: string, more = {}) => fireEvent.keyDown(document.activeElement!, { key, ...more });
+
+  for (const sideBySide of [false, true]) {
+    it(`is one Tab stop, and the arrow keys walk its lines (${sideBySide ? 'side by side' : 'unified'})`, async () => {
+      const { container } = render(DiffView, { lines: two, sideBySide, filePath: 'f.ts', onAddComment: vi.fn() });
+      const stops = () => [...container.querySelectorAll<HTMLElement>('.diff-add-comment')].filter((b) => b.tabIndex === 0);
+      expect(stops().map(at)).toEqual(['new 5']);
+
+      stops()[0].focus();
+      const walked = [];
+      for (let i = 0; i < (sideBySide ? 3 : 4); i++) {
+        await press('ArrowDown');
+        walked.push(at(document.activeElement));
+      }
+      expect(walked).toEqual(sideBySide ? ['new 6', 'new 7', 'new 50'] : ['old 6', 'new 6', 'new 7', 'new 50']);
+      expect(stops()).toEqual([document.activeElement]);
+      await press('Home');
+      expect(at(document.activeElement)).toBe('new 5');
+      await press('End');
+      expect(at(document.activeElement)).toBe('new 50');
+    });
+  }
+
+  it('leaves Page Down to scroll the diff', () => {
+    const { container } = render(DiffView, { lines: two, onAddComment: vi.fn() });
+    container.querySelector<HTMLElement>('.diff-add-comment')!.focus();
+    // False when a handler took the key.
+    return expect(press('PageDown')).resolves.toBe(true);
+  });
+
+  it('comments on the lines picked with Shift and the arrow keys', async () => {
+    const onAddComment = vi.fn();
+    const { container } = render(DiffView, { lines: two, onAddComment });
+    container.querySelector<HTMLElement>('.diff-add-comment')!.focus();
+    await press('ArrowDown', { shiftKey: true });
+    await press('ArrowDown', { shiftKey: true });
+    // Past the removed line, which is on the other side.
+    expect(at(document.activeElement)).toBe('new 7');
+    await press('ArrowUp', { shiftKey: true });
+    await fireEvent.click(document.activeElement!);
+    expect(onAddComment).toHaveBeenLastCalledWith(expect.objectContaining({ range: expect.objectContaining({ side: 'new', startLine: 5, endLine: 6 }) as unknown }));
+
+    // Moving on without Shift lets them go.
+    await press('ArrowDown', { shiftKey: true });
+    await press('ArrowUp');
+    await fireEvent.click(document.activeElement!);
+    expect(onAddComment).toHaveBeenLastCalledWith(expect.objectContaining({ range: undefined }));
+  });
+
+  it('keeps the keyboard on its line when the view changes', async () => {
+    const { container, rerender } = render(DiffView, { lines: two, filePath: 'f.ts', onAddComment: vi.fn() });
+    container.querySelector<HTMLElement>('.diff-add-comment[data-line="7"]')!.focus();
+    await rerender({ sideBySide: true });
+    await vi.waitFor(() => expect(at(document.activeElement)).toBe('new 7'));
+  });
+
+  it('starts at the top of another file', async () => {
+    const { container, rerender } = render(DiffView, { lines: two, filePath: 'f.ts', onAddComment: vi.fn() });
+    const last = container.querySelector<HTMLElement>('.diff-add-comment[data-line="50"]')!;
+    last.focus();
+    last.blur();
+    await rerender({ filePath: 'g.ts', lines: [...two] });
+    expect(at(container.querySelector('.diff-add-comment[tabindex="0"]'))).toBe('new 5');
   });
 });

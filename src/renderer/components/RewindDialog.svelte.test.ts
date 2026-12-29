@@ -151,7 +151,7 @@ describe('RewindDialog while it rewinds', () => {
     messageStore.openRewindDialog(SID, 'uuid-1');
     await fireEvent.click(await screen.findByRole('button', { name: 'Rewind' }));
 
-    expect(await screen.findByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toHaveAttribute('aria-disabled', 'true'));
     await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(messageStore.rewindDialogOpen[SID]).toBe(true);
 

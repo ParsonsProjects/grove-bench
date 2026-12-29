@@ -18,8 +18,9 @@
    * A button that opens a list of choices: a split button's arrow, or a ⋯
    * menu. The arrow keys, Home and End move through it, from the current
    * choice or the first. Escape or a click outside closes it, and focus goes
-   * back to the button; Tab closes it and moves on from there. Escape is marked handled, so a popover around it stays open
-   * (StatusBarPopover). Built from the kit: its Button, and the menu recipes
+   * back to the button; Tab closes it and moves on from there. Escape is
+   * marked handled, so a popover around it stays open (StatusBarPopover).
+   * Built from the kit: its Button, and the menu recipes
    * the other hand-made menus use.
    *
    * The list is placed against the window (position: fixed), not inside
@@ -125,6 +126,7 @@
   /** The window resized, or something around the button scrolled: close
    *  the list rather than leave it floating away from its button. */
   function onWindowChange() {
+    if (menu?.contains(document.activeElement)) trigger?.focus({ preventScroll: true });
     open = false;
   }
 

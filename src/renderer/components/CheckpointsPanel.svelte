@@ -21,6 +21,7 @@
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { errorMessage } from '../../shared/error-message.js';
+  import { keepFocus } from '../lib/return-focus.js';
 
   let { sessionId }: { sessionId: string } = $props();
 
@@ -54,6 +55,9 @@
    *  each one discards work, and nothing keeps the files as they are now,
    *  so none runs on the first click. */
   let confirming = $state<{ mode: RewindMode; uuid: string } | null>(null);
+  /** The button that asked, which gets the keyboard back from the question. */
+  let askedFrom: Element | null = null;
+  let listEl = $state<HTMLElement | null>(null);
 
   let isFullThread = $derived(selectedUuid === FULL_THREAD_UUID);
   let statsByUuid = $derived(new Map(history.entries.map(e => [e.uuid, e])));
@@ -71,9 +75,15 @@
 
   function ask(mode: RewindMode) {
     if (!selectedUuid || isFullThread) return;
+    askedFrom = document.activeElement;
     confirming = { mode, uuid: selectedUuid };
     // Show what it would undo: everything since this checkpoint.
     if (mode !== 'conversation') void checkpointStore.setDiffMode(sessionId, 'since');
+  }
+
+  function cancelAsk() {
+    confirming = null;
+    void keepFocus(() => askedFrom);
   }
 
   async function handleRewind({ mode, uuid }: { mode: RewindMode; uuid: string }) {
@@ -81,12 +91,14 @@
     confirming = null;
     rewinding = true;
     error = '';
+    void keepFocus(() => askedFrom);
     try {
       await messageStore.executeRewind(sessionId, uuid, REWIND_OPTIONS[mode]);
       // The selected checkpoint (and any later ones) may now be pruned — drop the
       // stale selection/diff before reloading the list.
       checkpointStore.clearSelection(sessionId);
       void checkpointStore.refresh(sessionId);
+      void keepFocus(() => listEl?.querySelector('[data-region-focus]'));
     } catch (e) {
       error = errorMessage(e, 'Rewind failed');
     } finally {
@@ -116,6 +128,9 @@
         return { message: `Rewind to ${at}? Files go back to before this turn: ${FILES_REPLACED}. ${thread}${afresh}`, confirm: 'Rewind' };
     }
   });
+  /** What F6 and the tab's shortcut land on while no file is listed: the
+   *  turn picked, or the newest. With files, the one selected is marked. */
+  let landOn = $derived((files?.entries.length ?? 0) > 0 ? null : selectedUuid ?? checkpoints[0]?.uuid ?? null);
   /** Index of the first pre-clear entry in the newest-first list (divider position). */
   let firstBeforeClearIdx = $derived(checkpoints.findIndex(c => c.beforeClear));
 
@@ -146,7 +161,7 @@
 </script>
 
 {#snippet retry()}
-  <Button size="2xs" variant="subtle" onclick={() => checkpointStore.reload(sessionId)} disabled={isLoading}>
+  <Button size="2xs" variant="subtle" onclick={() => checkpointStore.reload(sessionId)} busy={isLoading}>
     {isLoading ? 'Trying…' : 'Try again'}
   </Button>
 {/snippet}
@@ -195,7 +210,7 @@
   <div class="@container flex-1 flex overflow-hidden">
   <div class="flex-1 min-w-0 flex overflow-hidden {listCollapsed ? '' : 'flex-col @2xl:flex-row'}">
     <!-- Left: Checkpoint list -->
-    <div class="{listCollapsed ? 'w-9 border-r' : 'w-full max-h-1/4 border-b @2xl:w-56 @2xl:max-h-none @2xl:border-b-0 @2xl:border-r'} flex flex-col border-border bg-sidebar shrink-0 overflow-hidden">
+    <div bind:this={listEl} class="{listCollapsed ? 'w-9 border-r' : 'w-full max-h-1/4 border-b @2xl:w-56 @2xl:max-h-none @2xl:border-b-0 @2xl:border-r'} flex flex-col border-border bg-sidebar shrink-0 overflow-hidden">
       {#if listCollapsed}
         <!-- Rail: expand button, All turns, one turn number per checkpoint -->
         <div class="border-b border-border py-1.5 shrink-0 flex justify-center">
@@ -203,6 +218,8 @@
         </div>
         <button
           onclick={() => checkpointStore.selectFullThread(sessionId)}
+          aria-current={isFullThread ? 'true' : undefined}
+          data-region-focus={landOn === FULL_THREAD_UUID ? '' : undefined}
           class="w-full h-7 flex items-center justify-center border-b border-border border-l-2 transition-colors
             {isFullThread ? 'bg-sidebar-accent border-l-primary' : 'border-l-transparent hover:bg-accent/30'}"
           title="All turns: everything changed since the thread started"
@@ -219,6 +236,8 @@
             {/if}
             <button
               onclick={() => checkpointStore.selectCheckpoint(sessionId, cp.uuid)}
+              aria-current={cp.uuid === selectedUuid ? 'true' : undefined}
+              data-region-focus={landOn === cp.uuid ? '' : undefined}
               class="w-full h-7 flex items-center justify-center text-micro font-mono border-b border-border/50 border-l-2 transition-colors
                 {cp.uuid === selectedUuid ? 'bg-sidebar-accent border-l-primary text-foreground' : 'border-l-transparent hover:bg-accent/30 text-muted-foreground'}
                 {cp.beforeClear && cp.uuid !== selectedUuid ? 'opacity-60' : ''}"
@@ -238,6 +257,8 @@
         <!-- Full-thread cumulative diff entry -->
         <button
           onclick={() => checkpointStore.selectFullThread(sessionId)}
+          aria-current={isFullThread ? 'true' : undefined}
+          data-region-focus={landOn === FULL_THREAD_UUID ? '' : undefined}
           class="w-full flex items-start gap-2 px-3 py-2 text-left text-xs border-b border-border transition-colors
             {isFullThread ? 'bg-sidebar-accent border-l-2 border-l-primary' : 'hover:bg-accent/30'}"
           title="Cumulative diff of everything changed since the thread started"
@@ -266,6 +287,8 @@
             {/if}
             <button
               onclick={() => checkpointStore.selectCheckpoint(sessionId, cp.uuid)}
+              aria-current={cp.uuid === selectedUuid ? 'true' : undefined}
+              data-region-focus={landOn === cp.uuid ? '' : undefined}
               class="w-full flex items-start gap-2 px-3 py-2 text-left text-xs border-b border-border/50 transition-colors
                 {isSelected ? 'bg-sidebar-accent border-l-2 border-l-primary' : 'hover:bg-accent/30'}"
             >
@@ -330,7 +353,7 @@
                   size="xs"
                   variant="outline-destructive"
                   onclick={() => ask('files')}
-                  disabled={rewinding}
+                  busy={rewinding}
                   title="Restore files to this checkpoint. Its message has left the thread, so the thread is left as is. Asks first."
                 >
                   {rewinding ? 'Restoring...' : 'Restore files'}
@@ -340,7 +363,7 @@
                   size="xs"
                   variant="outline-destructive"
                   onclick={() => ask('all')}
-                  disabled={rewinding}
+                  busy={rewinding}
                   title="Restore files and rewind thread to this point. Asks first."
                 >
                   {rewinding ? 'Rewinding...' : 'Rewind all'}
@@ -349,7 +372,7 @@
                   size="xs"
                   variant="subtle"
                   onclick={() => ask('conversation')}
-                  disabled={rewinding}
+                  busy={rewinding}
                   title="Only rewind thread, keep current files. Asks first."
                 >
                   Thread only
@@ -365,7 +388,8 @@
             message={prompt.message}
             confirm={prompt.confirm}
             busy={rewinding}
-            oncancel={() => (confirming = null)}
+            onkeydown={(e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); cancelAsk(); } }}
+            oncancel={cancelAsk}
             onconfirm={() => confirming && handleRewind(confirming)}
           />
         {/if}

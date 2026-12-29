@@ -29,6 +29,14 @@ describe('keepFocus', () => {
     expect(at()).toBe('a');
   });
 
+  it('takes over from a button that was just disabled', async () => {
+    const a = document.getElementById('a') as HTMLButtonElement;
+    a.focus();
+    a.disabled = true;
+    await keepFocus(byId('a'), byId('b'));
+    expect(at()).toBe('b');
+  });
+
   it("falls back to the open thread's message box", async () => {
     await keepFocus(byId('gone'));
     expect(store.messageBoxFocus).toBe('s1');

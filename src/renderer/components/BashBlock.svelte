@@ -3,6 +3,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { linkifyLocalhost, hasLocalhostUrl } from '$lib/linkify.js';
+  import { keepFocus } from '$lib/return-focus.js';
   import { openLink } from '$lib/preview-links.js';
 
   let {
@@ -57,6 +58,21 @@
   let isLong = $derived(lineCount > PREVIEW_LINES);
   let collapsed = $state(true);
   let summaryOutputExpanded = $state(false);
+  let summaryToggle = $state<HTMLElement | null>(null);
+  let lengthToggle = $state<HTMLElement | null>(null);
+
+  /** The "hide" under the output goes with it: back to the one above. */
+  function hideOutput() {
+    summaryOutputExpanded = false;
+    void keepFocus(() => summaryToggle);
+  }
+
+  /** "Show all" and "Collapse" give way to each other. */
+  function setCollapsed(to: boolean) {
+    collapsed = to;
+    void keepFocus(() => lengthToggle);
+  }
+
   let hasLinks = $derived(result ? hasLocalhostUrl(result) : false);
   // Only computed while the collapsed preview is actually shown.
   let preview = $derived(result && isLong && collapsed && !summaryMode ? firstLines(result, PREVIEW_LINES) : '');
@@ -96,7 +112,9 @@
         <Button
           variant="quiet"
           size="inline"
+          bind:ref={summaryToggle}
           onclick={() => summaryOutputExpanded = !summaryOutputExpanded}
+          aria-expanded={summaryOutputExpanded}
           class="text-xs shrink-0"
         >
           {summaryOutputExpanded ? 'hide' : 'show'} ({lineCount} lines)
@@ -107,7 +125,9 @@
         <Button
           variant="quiet"
           size="inline"
+          bind:ref={summaryToggle}
           onclick={() => summaryOutputExpanded = !summaryOutputExpanded}
+          aria-expanded={summaryOutputExpanded}
           class="text-xs shrink-0"
         >
           {summaryOutputExpanded ? 'hide' : 'show'} ({lineCount} lines)
@@ -137,7 +157,7 @@
         <Button
           variant="link"
           size="inline"
-          onclick={() => summaryOutputExpanded = false}
+          onclick={hideOutput}
           class="text-xs mt-1"
         >
           hide
@@ -159,7 +179,9 @@
         <Button
           variant="link"
           size="inline"
-          onclick={() => collapsed = false}
+          bind:ref={lengthToggle}
+          onclick={() => setCollapsed(false)}
+          aria-expanded="false"
           class="text-xs mt-1"
         >
           Show all {lineCount} lines
@@ -175,7 +197,9 @@
           <Button
             variant="link"
             size="inline"
-            onclick={() => collapsed = true}
+            bind:ref={lengthToggle}
+            onclick={() => setCollapsed(true)}
+            aria-expanded="true"
             class="text-xs mt-1"
           >
             Collapse

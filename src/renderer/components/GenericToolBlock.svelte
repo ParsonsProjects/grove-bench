@@ -48,6 +48,7 @@
   {#if !headless}
   <button
     onclick={() => expanded = !expanded}
+    aria-expanded={expanded}
     class="w-full flex items-center gap-2 text-left text-xs hover:bg-accent/30 -ml-1 pl-1 py-0.5"
   >
     <span class="text-muted-foreground font-bold">{toolName}</span>
@@ -59,7 +60,7 @@
     {:else if result !== undefined}
       <span class="text-muted-foreground">done</span>
     {/if}
-    <span class="text-muted-foreground transition-transform {expanded ? 'rotate-90' : ''}">&rsaquo;</span>
+    <span class="text-muted-foreground transition-transform {expanded ? 'rotate-90' : ''}" aria-hidden="true">&rsaquo;</span>
   </button>
   {/if}
 

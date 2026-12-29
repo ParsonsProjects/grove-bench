@@ -27,6 +27,7 @@ afterEach(() => {
   store.activeSessionId = null;
   memoryStore.closeCompactPreview();
   memoryStore.panelOpen = false;
+  memoryStore.dismissCompaction();
   memoryStore.compactSteps = [];
   memoryStore.compactStepsRepo = null;
 });
@@ -166,6 +167,15 @@ describe('MemoryPanel', () => {
     expect(screen.queryByText(/Last run's model calls/)).not.toBeInTheDocument();
   });
 
+  it('starts a finished compaction\'s summary on Keep changes, not Undo', async () => {
+    render(MemoryPanel, { open: true, onclose: vi.fn() });
+    memoryStore.lastCompaction = { compacted: true, filesChanged: ['repo/a.md'], backupId: 'snap-1' };
+    // It finished with the panel closed, or over something being typed
+    await fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Keep changes' })).toHaveFocus());
+    expect(screen.queryByRole('button', { name: 'Review' })).not.toBeInTheDocument();
+  });
+
   it('follows the open conversation to another project', async () => {
     render(MemoryPanel, { open: true, onclose: vi.fn() });
     await waitFor(() => expect(mockGroveBench.memoryList).toHaveBeenCalledTimes(1));
@@ -195,6 +205,48 @@ describe('MemoryPanel', () => {
       mockGroveBench.memoryWrite.mockReset().mockResolvedValue(true);
       memoryStore.selectedFile = null;
       memoryStore.error = null;
+    });
+
+    it('moves the keyboard to the text on Edit, and back to Edit on Save or Cancel', async () => {
+      await startEdit();
+      await waitFor(() => expect(box()).toHaveFocus());
+      await fireEvent.click(button('Cancel'));
+      await waitFor(() => expect(button('Edit')).toHaveFocus());
+
+      await fireEvent.click(button('Edit'));
+      await fireEvent.click(button('Save'));
+      await waitFor(() => expect(button('Edit')).toHaveFocus());
+    });
+
+    it('saves on Ctrl+S, but not while a question is open', async () => {
+      await startEdit('mine');
+      await fireEvent.keyDown(box(), { key: 's', code: 'KeyS', ctrlKey: true });
+      await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+      expect(mockGroveBench.memoryWrite).toHaveBeenCalledWith('/repo-a', 'repo/notes.md', 'mine', 'text of repo/notes.md');
+
+      await fireEvent.click(button('Edit'));
+      await fireEvent.input(box(), { target: { value: 'more' } });
+      await fireEvent.keyDown(box(), { key: 'Escape' });
+      await screen.findByRole('alert');
+      await fireEvent.keyDown(box(), { key: 's', code: 'KeyS', ctrlKey: true });
+      expect(mockGroveBench.memoryWrite).toHaveBeenCalledTimes(1);
+    });
+
+    it('moves on to the next file after a delete, and back to Delete after Cancel', async () => {
+      await startEdit();
+      await fireEvent.click(button('Cancel'));
+      const ask = async (answer: string) => {
+        button('Delete').focus();
+        await fireEvent.click(button('Delete'));
+        const dialog = within(await screen.findByRole('dialog', { name: 'Delete Memory File?' }));
+        await fireEvent.click(dialog.getByRole('button', { name: answer }));
+      };
+      await ask('Cancel');
+      await waitFor(() => expect(button('Delete')).toHaveFocus());
+
+      mockGroveBench.memoryList.mockResolvedValue(FILES.slice(1));
+      await ask('Delete');
+      await waitFor(() => expect(button('other')).toHaveFocus());
     });
 
     it('saves against the text the edit started from', async () => {

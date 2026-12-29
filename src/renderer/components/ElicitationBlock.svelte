@@ -93,7 +93,13 @@
   }
 </script>
 
-<div class="py-1 my-1 border-l-4 {resolved ? 'border-border' : 'border-status-attention'} pl-3">
+<div
+  class="py-1 my-1 border-l-4 {resolved ? 'border-border' : 'border-status-attention'} pl-3"
+  role="group"
+  aria-label="Input for {request.serverName}"
+  data-request={requestId}
+  data-waiting={resolved ? undefined : sessionId}
+>
   <div class="flex items-center gap-2 text-xs">
     <span class="{resolved ? 'text-muted-foreground' : 'text-status-attention'} font-bold">mcp input</span>
     <span class="text-foreground font-medium font-mono">{request.serverName}</span>
@@ -119,10 +125,10 @@
       <div class="flex gap-2 mt-2">
         <!-- Blue: it opens a web page (green acts, blue goes). No side
              padding, so its words line up with the text above. -->
-        <Button variant="external" size="sm" class="px-0" onclick={openPage} disabled={busy || opening || !request.url}>
+        <Button variant="external" size="sm" class="px-0" onclick={openPage} busy={busy || opening} disabled={!request.url}>
           Open page
         </Button>
-        <Button variant="quiet" size="sm" onclick={() => respond({ action: 'decline' })} disabled={busy || opening}>Decline</Button>
+        <Button variant="quiet" size="sm" onclick={() => respond({ action: 'decline' })} busy={busy || opening} data-waiting-focus>Decline</Button>
       </div>
     </div>
   {:else}
@@ -135,7 +141,7 @@
               <span>{field.label}{#if field.required}<span class="text-destructive"> *</span>{/if}</span>
             </label>
           {:else}
-            <label class="block text-foreground mb-1" for="elicit-{requestId}-{field.key}">
+            <label class="block text-foreground mb-1" id="elicit-{requestId}-{field.key}-label" for="elicit-{requestId}-{field.key}">
               {field.label}{#if field.required}<span class="text-destructive"> *</span>{/if}
             </label>
             {#if field.kind === 'text'}
@@ -168,7 +174,7 @@
                 {/each}
               </select>
             {:else if field.kind === 'multiselect'}
-              <div class="flex flex-col gap-1" id="elicit-{requestId}-{field.key}">
+              <div class="flex flex-col gap-1" role="group" aria-labelledby="elicit-{requestId}-{field.key}-label" id="elicit-{requestId}-{field.key}">
                 {#each field.options as opt (opt.value)}
                   <label class="flex items-center gap-2 text-foreground">
                     <input
@@ -200,11 +206,11 @@
         Your answers go to {request.serverName}. Don't enter passwords or API keys here.
       </p>
       <div class="flex gap-2">
-        <Button variant="outline-success" size="sm" onclick={submit} disabled={busy}>
+        <Button variant="outline-success" size="sm" onclick={submit} {busy}>
           Submit
         </Button>
-        <Button variant="quiet" size="sm" onclick={() => respond({ action: 'decline' })} disabled={busy}>Decline</Button>
-        <Button variant="quiet" size="sm" onclick={() => respond({ action: 'cancel' })} disabled={busy} class="text-muted-foreground">Cancel</Button>
+        <Button variant="quiet" size="sm" onclick={() => respond({ action: 'decline' })} {busy} data-waiting-focus={form.fields.length === 0 ? '' : undefined}>Decline</Button>
+        <Button variant="quiet" size="sm" onclick={() => respond({ action: 'cancel' })} {busy} class="text-muted-foreground">Cancel</Button>
       </div>
     </div>
   {/if}

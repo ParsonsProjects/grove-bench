@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
+  import { moveFocus } from '../lib/return-focus.js';
   import type { PluginAction } from '../stores/plugins.svelte.js';
   import type { InstalledPlugin, AvailablePlugin } from '../../shared/types.js';
 
@@ -31,6 +33,11 @@
 
   /** Remove asks once more before uninstalling. */
   let confirmingRemove = $state(false);
+  let removeButton = $state<HTMLElement | null>(null);
+  function endConfirm() {
+    confirmingRemove = false;
+    void moveFocus(() => removeButton);
+  }
 
   function formatCount(n: number): string {
     if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
@@ -38,7 +45,7 @@
   }
 </script>
 
-<div class="border border-border p-3 flex flex-col gap-2 bg-card">
+<div data-plugin class="border border-border p-3 flex flex-col gap-2 bg-card">
   <div class="flex items-start justify-between gap-2">
     <div class="min-w-0">
       <div class="flex items-center gap-2">
@@ -66,45 +73,34 @@
 
     <div class="flex items-center gap-1 shrink-0">
       {#if installed && confirmingRemove}
-        <span class="text-xs text-foreground">Remove {name}?</span>
-        <Button
-          variant="destructive"
-          size="xs"
+        <Confirm
+          class="justify-end text-right"
+          message="Remove {name}?"
+          confirm="Remove"
           disabled={busy}
-          onclick={() => { confirmingRemove = false; onuninstall?.(installed.id); }}
-        >Remove</Button>
-        <Button
-          variant="quiet"
-          size="xs"
-          onclick={() => (confirmingRemove = false)}
-        >Cancel</Button>
+          onconfirm={() => { endConfirm(); onuninstall?.(installed.id); }}
+          oncancel={endConfirm}
+        />
       {:else if installed}
-        {#if enabled}
-          <Button
-            variant="quiet"
-            size="xs"
-            disabled={busy}
-            onclick={() => ondisable?.(installed.id)}
-          >{action === 'disable' ? 'Disabling…' : 'Disable'}</Button>
-        {:else}
-          <Button
-            variant="subtle-primary"
-            size="xs"
-            disabled={busy}
-            onclick={() => onenable?.(installed.id)}
-          >{action === 'enable' ? 'Enabling…' : 'Enable'}</Button>
-        {/if}
+        <!-- One button both ways, so it keeps the keyboard when pressed -->
         <Button
+          variant={enabled ? 'quiet' : 'subtle-primary'}
+          size="xs"
+          {busy}
+          onclick={() => (enabled ? ondisable : onenable)?.(installed.id)}
+        >{action === 'disable' ? 'Disabling…' : action === 'enable' ? 'Enabling…' : enabled ? 'Disable' : 'Enable'}</Button>
+        <Button
+          bind:ref={removeButton}
           variant="outline-destructive"
           size="xs"
-          disabled={busy}
+          {busy}
           onclick={() => (confirmingRemove = true)}
         >{action === 'uninstall' ? 'Removing…' : 'Remove'}</Button>
       {:else if available}
         <Button
           variant="subtle-primary"
           size="xs"
-          disabled={busy}
+          {busy}
           onclick={() => oninstall?.(available.pluginId)}
         >{action === 'install' ? 'Installing…' : 'Install'}</Button>
       {/if}

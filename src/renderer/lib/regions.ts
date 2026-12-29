@@ -5,7 +5,9 @@
  * A region is an element marked `data-region`. Inside it, `data-region-focus`
  * marks what takes the keyboard (the message box's text, the selected file);
  * without one, the first control does. One region around others (the main
- * area) counts only while it shows none of them.
+ * area) counts only while it shows none of them. One that lies over another
+ * for a while (Undo over the landing) says `data-region="over"`, and leaves
+ * the one under it in reach.
  */
 
 const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]';
@@ -39,7 +41,15 @@ export function focusInto(container: Element | null | undefined): boolean {
 /** The regions on screen, in reading order. */
 export function regions(): Element[] {
   const all = [...document.querySelectorAll('[data-region]')].filter(shown);
-  return all.filter((r) => !all.some((other) => other !== r && r.contains(other)));
+  return all.filter((r) => !all.some((other) => other !== r && other.getAttribute('data-region') !== 'over' && r.contains(other)));
+}
+
+/** Whether nothing on screen has the keyboard. The browser takes it from a
+ *  control that was hidden only when it next draws, so that one is let go here. */
+export function letGoOfHidden(): boolean {
+  const at = document.activeElement;
+  if (at instanceof HTMLElement && at !== document.body && !shown(at)) at.blur();
+  return !document.activeElement || document.activeElement === document.body;
 }
 
 /** Move to the next region (or the previous, with -1), where the keyboard
@@ -47,7 +57,8 @@ export function regions(): Element[] {
 export function cycleRegion(dir: 1 | -1): boolean {
   const list = regions();
   const active = document.activeElement;
-  const at = list.findIndex((r) => r.contains(active));
+  // The innermost: one lying over another comes after it.
+  const at = list.findLastIndex((r) => r.contains(active));
   if (at >= 0 && active instanceof HTMLElement) lastIn.set(list[at], active);
   const start = at >= 0 ? at : dir === 1 ? -1 : list.length;
   for (let i = 1; i <= list.length; i++) {

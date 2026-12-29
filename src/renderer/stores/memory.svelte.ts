@@ -13,12 +13,23 @@ import type {
 } from '../../shared/types.js';
 import { errorMessage } from '../../shared/error-message.js';
 import { ipcErrorText } from '../lib/mcp-errors.js';
+import { modalCount } from '../lib/keyboard-shortcuts.js';
 
 export interface MemoryToast {
   kind: 'success' | 'info' | 'error';
   message: string;
   /** Offer a "View" action that opens the memory panel. */
   showView?: boolean;
+  /** Offer a "Review" action that opens the finished compaction's summary
+   *  (memoryStore.reviewCompaction). Its Undo is only in that dialog, so a
+   *  key meant for something else can't press it. */
+  review?: boolean;
+}
+
+/** The keyboard is in something being filled in. */
+function typing(): boolean {
+  const el = document.activeElement;
+  return el instanceof HTMLElement && (el.isContentEditable || el.matches('input, textarea'));
 }
 
 class MemoryStore {
@@ -40,8 +51,13 @@ class MemoryStore {
   compactMessage = $state<string | null>(null);
   backups = $state<MemoryBackupInfo[]>([]);
   stats = $state<MemoryStatsResult | null>(null);
-  /** Result of the last manual compaction — drives the change-summary dialog and its Undo. */
+  /** Result of the last manual compaction, until it is kept or undone: drives
+   *  the change-summary dialog and its Undo. */
   lastCompaction = $state<MemoryCompactionStatus | null>(null);
+  /** The change-summary dialog is open. It opens by itself only in the memory
+   *  panel with nothing being typed; otherwise a toast and a line in the
+   *  panel offer it, so it never takes keys meant for something else. */
+  compactionReviewOpen = $state(false);
   /** Project lastCompaction belongs to, which its Undo restores. */
   private lastCompactionRepo: string | null = null;
   undoing = $state(false);
@@ -154,7 +170,6 @@ class MemoryStore {
     this.selectedFile = null;
     this.compactMessage = null;
     this.backups = [];
-    this.lastCompaction = null;
     this.archived = [];
     try {
       this.files = await window.groveBench.memoryList(repoPath);
@@ -288,7 +303,7 @@ class MemoryStore {
     this.compactingRepo = repo;
     this.error = null;
     this.compactMessage = null;
-    this.lastCompaction = null;
+    this.dismissCompaction();
     this.toast = null;
     this.compactSteps = [];
     this.compactStepsRepo = repo;
@@ -307,8 +322,10 @@ class MemoryStore {
         this.compactSteps = [];
         this.compactStepsRepo = null;
       } else if (status.compacted) {
-        this.lastCompaction = status; // opens the change-summary dialog with Undo
+        this.lastCompaction = status;
         this.lastCompactionRepo = repo;
+        if (!this.panelOpen) this.toast = { kind: 'success', message: this.compactionSummary, review: true };
+        else this.compactionReviewOpen = !typing() && modalCount() <= 1; // the panel is one
       } else if (status.error) {
         const message = `Compaction failed: ${status.error}`;
         if (this.panelOpen) this.error = message;
@@ -343,6 +360,26 @@ class MemoryStore {
     }
   }
 
+  /** What the last compaction did, in one line. */
+  get compactionSummary(): string {
+    const count = this.lastCompaction?.filesChanged.length ?? 0;
+    return `Memory compacted: ${count} ${count === 1 ? 'file' : 'files'} changed.`;
+  }
+
+  /** Open the last compaction's summary, over the memory panel. */
+  reviewCompaction() {
+    this.toast = null;
+    if (!this.lastCompaction) return;
+    this.panelOpen = true;
+    this.compactionReviewOpen = true;
+  }
+
+  /** Close the summary and keep what the compaction did. */
+  dismissCompaction() {
+    this.lastCompaction = null;
+    this.compactionReviewOpen = false;
+  }
+
   /** Ask the main process to abort the running compaction pass. */
   async cancelCompact() {
     const repo = this.compactingRepo;
@@ -365,7 +402,7 @@ class MemoryStore {
     try {
       const status = await window.groveBench.memoryRestoreBackup(repo, backupId);
       if (status.restored) {
-        this.lastCompaction = null;
+        this.dismissCompaction();
         this.compactMessage = 'Compaction undone';
         if (this.activeRepo === repo) {
           this.selectedFile = null;

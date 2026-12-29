@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { store } from '../stores/sessions.svelte.js';
   import AgentSprite from './AgentSprite.svelte';
   import FirstSteps from './FirstSteps.svelte';
@@ -8,6 +9,8 @@
     toRuns, BENCH, LAMP, WATERING_CAN, SPROUT, FLAG, EASEL, SCENERY_PALETTE, SPRITE_H,
     type AgentSpriteState, type GroveTab,
   } from '../lib/agent-sprite.js';
+  import { focusMessageBox } from '../lib/return-focus.js';
+  import { takeFocusOnShow } from '../lib/list-focus.js';
   import { PIXEL_TREE } from '../lib/pixel-tree.js';
   import { PALETTE } from '../../shared/brand.js';
 
@@ -62,7 +65,12 @@
   function open(id: string) {
     store.activeSessionId = id;
     store.clearNeedsAttention(id);
+    focusMessageBox(id);
   }
+
+  let pickEl = $state<HTMLDivElement>();
+  // The other two are drawn inside a view that has its own controls.
+  onMount(() => { if (variant === 'pick') void takeFocusOnShow(() => pickEl); });
 </script>
 
 {#if variant === 'empty' || variant === 'agent'}
@@ -106,7 +114,7 @@
     {/if}
   </div>
 {:else}
-  <div class="relative z-10 flex flex-col items-center text-center px-6 py-6 max-h-full overflow-y-auto">
+  <div bind:this={pickEl} class="relative z-10 flex flex-col items-center text-center px-6 py-6 max-h-full overflow-y-auto">
     {#if picks.length === 0}
       <p class="font-pixel text-base mb-2 text-foreground/90">No open threads</p>
       <p class="text-xs text-muted-foreground">Pick one under Projects in the sidebar to open it again.</p>
@@ -115,7 +123,7 @@
       <div class="flex flex-wrap justify-center gap-x-6 gap-y-5 max-w-4xl">
         {#each picks as s (s.id)}
           {@const name = s.displayName || s.branch || 'New thread'}
-          <button type="button" class="pick flex flex-col items-center gap-2 p-2 w-28" onclick={() => open(s.id)} title={name}>
+          <button type="button" class="pick flex flex-col items-center gap-2 p-2 w-28" onclick={() => open(s.id)} title={name} data-region-focus>
             <span class="seat relative flex justify-center">
               <!-- The bench sits behind the agent's legs. -->
               <svg class="absolute bottom-0" width="36" height="15" viewBox="0 0 12 5" shape-rendering="crispEdges" aria-hidden="true">

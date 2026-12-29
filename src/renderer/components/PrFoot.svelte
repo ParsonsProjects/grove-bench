@@ -43,6 +43,7 @@
     onretrypush,
     onask,
     oncreatepr,
+    onlost,
   }: {
     /** The checkout (shared/checkout-id.ts). */
     id: string;
@@ -66,6 +67,8 @@
     onask: (what: AskAction) => void;
     /** Make the PR yourself, in the dialog. */
     oncreatepr: () => void;
+    /** A button here went as it was pressed: find the keyboard a place. */
+    onlost: () => void;
   } = $props();
 
   let next = $derived(track.next);
@@ -83,8 +86,8 @@
   }
 </script>
 
-{#snippet createPr(variant: 'default' | 'subtle')}
-  <AgentAsk {id} {variant} label="Create PR with agent" title="Ask the agent to commit, push and open the PR" asked={createState} disabled={preparing} onclick={() => onask('create-pr')} />
+{#snippet createPr(isNext: boolean)}
+  <AgentAsk {id} next={isNext} variant={isNext ? 'default' : 'subtle'} label="Create PR with agent" title="Ask the agent to commit, push and open the PR" asked={createState} busy={preparing} onclick={() => onask('create-pr')} />
   <!-- Waits for the turn, so the push can't catch the agent part way
        through committing. -->
   <Button
@@ -105,24 +108,24 @@
 
 {#snippet nextAction(action: ShipAction | undefined)}
   {#if action === 'retry-push'}
-    <Button size="xs" onclick={onretrypush} disabled={retrying || pushing} class="disabled:cursor-wait">{retrying ? 'Pushing…' : 'Retry push'}</Button>
+    <Button size="xs" onclick={onretrypush} busy={retrying || pushing} data-region-focus class="aria-disabled:cursor-wait">{retrying ? 'Pushing…' : 'Retry push'}</Button>
   {:else if action === 'push'}
-    <Button size="xs" onclick={onpush} disabled={pushing} class="disabled:cursor-wait" title="Push this branch's commits to its upstream">
+    <Button size="xs" onclick={onpush} busy={pushing} data-region-focus class="aria-disabled:cursor-wait" title="Push this branch's commits to its upstream">
       {pushing ? 'Pushing…' : `Push ${plural(sync.ahead, 'commit')}`}
     </Button>
   {:else if action === 'create-pr'}
-    <div class="flex flex-wrap items-center gap-2">{@render createPr('default')}</div>
+    <div class="flex flex-wrap items-center gap-2">{@render createPr(true)}</div>
   {:else if action === 'fix-ci'}
-    <AgentAsk {id} label="Fix with agent" title="Ask the agent to read the CI logs and fix the failures" asked={prInfo ? prStore.askState(id, `fix-ci:${prInfo.number}`) : null} onclick={() => onask('fix-ci')} />
+    <AgentAsk {id} next label="Fix with agent" title="Ask the agent to read the CI logs and fix the failures" asked={prInfo ? prStore.askState(id, `fix-ci:${prInfo.number}`) : null} onclick={() => onask('fix-ci')} />
   {:else if action === 'address-reviews'}
-    <AgentAsk {id} label={preparing ? 'Reading…' : 'Send comments to agent'} title="Ask the agent to answer the comments that are open" asked={prStore.commentsAskState(id)} disabled={preparing} onclick={() => onask('address-reviews')} />
+    <AgentAsk {id} next label={preparing ? 'Reading…' : 'Send comments to agent'} title="Ask the agent to answer the comments that are open" asked={prStore.commentsAskState(id)} busy={preparing} onclick={() => onask('address-reviews')} />
   {:else if action === 'resolve-conflicts'}
-    <AgentAsk {id} label="Resolve with agent" title="Ask the agent to merge the base branch in, resolve the conflicts and push" asked={prInfo ? prStore.askState(id, `conflicts:${prInfo.number}`) : null} onclick={() => onask('resolve-conflicts')} />
+    <AgentAsk {id} next label="Resolve with agent" title="Ask the agent to merge the base branch in, resolve the conflicts and push" asked={prInfo ? prStore.askState(id, `conflicts:${prInfo.number}`) : null} onclick={() => onask('resolve-conflicts')} />
     <Button size="xs" variant="external" onclick={openPr}>Open on GitHub<ExternalLink class="size-3" /></Button>
   {:else if action === 'catch-up'}
-    <AgentAsk {id} label="Sort it out with agent" title="Ask the agent to pull those commits in and push. It asks you before any force push" asked={prStore.askState(id, 'catch-up')} onclick={() => onask('catch-up')} />
+    <AgentAsk {id} next label="Sort it out with agent" title="Ask the agent to pull those commits in and push. It asks you before any force push" asked={prStore.askState(id, 'catch-up')} onclick={() => onask('catch-up')} />
   {:else if action === 'open-pr'}
-    <Button size="xs" variant="external" onclick={openPr}>Open on GitHub<ExternalLink class="size-3" /></Button>
+    <Button size="xs" variant="external" onclick={openPr} data-region-focus>Open on GitHub<ExternalLink class="size-3" /></Button>
   {/if}
 {/snippet}
 
@@ -139,7 +142,7 @@
     <div class="flex items-center gap-2 text-amber-500">
       <span class="size-1.5 bg-current shrink-0"></span>
       <span class="flex-1" title={ha.reason}>{ha.reason}</span>
-      <Button variant="quiet" size="icon-2xs" onclick={() => prStore.dismissAlert(id, ha.id)} title="Dismiss" aria-label="Dismiss">
+      <Button variant="quiet" size="icon-2xs" onclick={() => { prStore.dismissAlert(id, ha.id); onlost(); }} title="Dismiss" aria-label="Dismiss">
         <XIcon />
       </Button>
     </div>
@@ -148,14 +151,14 @@
     <div class="flex items-start gap-1" data-testid="push-error">
       <pre class="max-h-32 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words font-mono text-caption text-red-400">{pushError}</pre>
       <CopyButton text={pushError} class="size-5 shrink-0" />
-      <Button variant="quiet" size="2xs" onclick={() => prStore.dismissPushError(id)} disabled={retrying}>Dismiss</Button>
+      <Button variant="quiet" size="2xs" onclick={() => { prStore.dismissPushError(id); onlost(); }} disabled={retrying}>Dismiss</Button>
     </div>
   {/if}
   {#if notice}<p class="text-amber-500" role="status">{notice}</p>{/if}
 
   <!-- A PR action the app takes itself has its own (PrNext). -->
   {#if next && prInfo && next.action && PR_ACTIONS.has(next.action)}
-    <PrNext {id} {next} {prInfo} />
+    <PrNext {id} {next} {prInfo} {onlost} />
   {:else if next}
     <NextStep
       title={next.headline}
@@ -169,7 +172,7 @@
     <!-- Never out of reach while something else comes first. -->
     <div class="flex flex-wrap items-center gap-1" data-testid="step-pr">
       {#if prInfo?.state === 'MERGED' && uncommitted > 0}<span class="text-muted-foreground">{plural(uncommitted, 'file')} here not committed.</span>{/if}
-      {@render createPr('subtle')}
+      {@render createPr(false)}
     </div>
   {/if}
 </div>

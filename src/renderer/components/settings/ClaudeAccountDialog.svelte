@@ -108,7 +108,7 @@
       {/if}
       <Dialog.Footer>
         <Button type="button" variant="secondary" onclick={close}>Cancel</Button>
-        <Button type="submit" disabled={!canAdd}>{adding ? 'Adding...' : 'Add account'}</Button>
+        <Button type="submit" busy={adding} disabled={!adding && !canAdd}>{adding ? 'Adding...' : 'Add account'}</Button>
       </Dialog.Footer>
     </form>
   </Dialog.Content>

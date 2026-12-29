@@ -27,6 +27,8 @@
     counts,
     folded,
     level = 1,
+    navKey,
+    tabStop,
     ontoggle,
     onremoveproject,
     onnewthread,
@@ -41,6 +43,11 @@
     counts: TriageCounts;
     folded: boolean;
     level?: 1 | 2;
+    /** Its place in the list for the arrow keys (Sidebar). */
+    navKey: string;
+    /** It is the list's Tab stop. Tab then goes on to its own buttons,
+     *  which the other headings leave out. */
+    tabStop: boolean;
     ontoggle: () => void;
     /** The sidebar's Remove project (asks first). */
     onremoveproject: (repo: string) => void;
@@ -90,12 +97,15 @@
   class="flex items-center justify-between group {level === 2 ? 'pl-3 pr-1 py-0.5' : 'px-1 py-1'}"
   oncontextmenu={(e) => { if (group) { e.preventDefault(); menu = { x: e.clientX, y: e.clientY }; } }}
   role="presentation"
+  data-nav-key={navKey}
   data-view-heading={field}
   data-heading-value={value}
 >
   <button
     type="button"
     onclick={ontoggle}
+    tabindex={tabStop ? 0 : -1}
+    data-region-focus={tabStop || undefined}
     aria-expanded={!folded}
     class="flex items-center gap-1.5 min-w-0 flex-1 text-left hover:text-foreground transition-colors"
     title={folded ? `Expand ${noun}` : `Collapse ${noun}`}
@@ -121,6 +131,7 @@
       <Button
         variant="quiet-destructive"
         size="icon-2xs"
+        tabindex={tabStop ? 0 : -1}
         onclick={() => onremoveproject(value)}
         class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
         title="Remove project"
@@ -132,6 +143,7 @@
       <Button
         variant="quiet"
         size="icon-2xs"
+        tabindex={tabStop ? 0 : -1}
         onclick={() => skillsPanelStore.showScheduled(value)}
         class={schedulesStore.forRepo(value).length ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}
         title="Scheduled skills in {name}"
@@ -142,6 +154,7 @@
       <Button
         variant="quiet"
         size="icon-2xs"
+        tabindex={tabStop ? 0 : -1}
         onclick={() => onnewthread(value)}
         title="New thread in {name}"
         aria-label="New thread in {name}"
@@ -156,6 +169,7 @@
       <Button
         variant="quiet"
         size="icon-2xs"
+        tabindex={tabStop ? 0 : -1}
         onclick={() => groupStore.ungroup(group.id)}
         class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
         title="Ungroup (the threads stay)"
@@ -166,6 +180,7 @@
       <Button
         variant="quiet"
         size="icon-2xs"
+        tabindex={tabStop ? 0 : -1}
         onclick={() => newThreadInGroup(group.id)}
         title="New thread in {group.name}"
         aria-label="New thread in {group.name}"

@@ -23,12 +23,12 @@ afterEach(() => {
 async function renderPicker(query = '') {
   const onselect = vi.fn();
   // A fresh session id per test: the listing cache is module-level.
-  const { component } = render(FilePickerPopup, { sessionId: `picker-${sessionCounter++}`, query, onselect, onclose: vi.fn() });
+  const { component } = render(FilePickerPopup, { sessionId: `picker-${sessionCounter++}`, query, listId: 'files', onselect, onclose: vi.fn() });
   await flush();
   return { component, onselect };
 }
 
-const key = (k: string) => new KeyboardEvent('keydown', { key: k, cancelable: true });
+const key = (k: string, shiftKey = false) => new KeyboardEvent('keydown', { key: k, shiftKey, cancelable: true });
 const selected = () => screen.getAllByRole('option').find((o) => o.getAttribute('aria-selected') === 'true');
 
 describe('FilePickerPopup', () => {
@@ -63,5 +63,13 @@ describe('FilePickerPopup', () => {
     row.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
     await flush();
     expect(selected()).toBe(row);
+  });
+
+  it('leaves Shift+Tab, Shift+Enter and Shift+arrows to the prompt', async () => {
+    const { component, onselect } = await renderPicker();
+    for (const k of ['Tab', 'Enter', 'ArrowDown']) expect(component.handleKeydown(key(k, true))).toBe(false);
+    await flush();
+    expect(onselect).not.toHaveBeenCalled();
+    expect(selected()).toHaveTextContent('f00.ts');
   });
 });

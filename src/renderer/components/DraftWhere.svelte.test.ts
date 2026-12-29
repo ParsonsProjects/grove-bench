@@ -95,4 +95,15 @@ describe('DraftWhere', () => {
     expect(within(line).queryByRole('button', { name: /^Also works in/ })).toBeNull();
     expect(line).toHaveTextContent('Also works in none');
   });
+
+  it('keeps the keyboard on the Project line once one is picked', async () => {
+    render(DraftWhere);
+    await fireEvent.click(screen.getByTitle(/Where this thread runs/));
+    const popup = screen.getByRole('dialog', { name: 'Where this thread runs' });
+    await fireEvent.click(within(popup).getByRole('button', { name: /^Project one/ }));
+    const two = within(popup).getByRole('button', { name: 'two' });
+    two.focus();
+    await fireEvent.click(two);
+    await waitFor(() => expect(within(popup).getByRole('button', { name: /^Project two/ })).toHaveFocus());
+  });
 });

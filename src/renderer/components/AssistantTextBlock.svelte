@@ -2,10 +2,16 @@
   import MarkdownBlock from './MarkdownBlock.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { isPreviewableMarkdown } from '../lib/markdown-detect.js';
+  import MessageActionsButton from './MessageActionsButton.svelte';
+  import { messageActions } from '$lib/message-actions.js';
   import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 
   /** `sessionId`: the thread, so images and links to its worktree's files work. */
-  let { content, sessionId }: { content: string; sessionId?: string } = $props();
+  let { content, sessionId, msgId }: { content: string; sessionId?: string; msgId?: string } = $props();
+
+  /** The Message actions menu is here, and has this block's Focus button in
+   *  it: one Tab stop a message is enough, so the button leaves that to it. */
+  const inMenu = messageActions() !== undefined;
 
   // Only document-like responses (plans, reports, audits) earn the affordance.
   let previewable = $derived(isPreviewableMarkdown(content));
@@ -17,6 +23,7 @@
       variant="subtle"
       size="2xs"
       onclick={() => markdownPreviewStore.show(content, 'Agent response', sessionId)}
+      tabindex={inMenu && msgId ? -1 : undefined}
       class="absolute right-0 top-1 z-10 bg-card opacity-0 group-hover/atb:opacity-100 focus-visible:opacity-100"
       title="Read this response in the Focus panel, beside the thread"
     >
@@ -25,4 +32,6 @@
     </Button>
   {/if}
   <MarkdownBlock {content} {sessionId} />
+  <!-- At the end, clear of a code block's own copy button at the top. -->
+  {#if msgId}<MessageActionsButton {msgId} class="absolute right-0 bottom-0 z-10 bg-card group-hover/atb:opacity-100" />{/if}
 </div>

@@ -51,6 +51,15 @@ describe('FilesPanel', () => {
     expect(within(sections[1]).getByText('2 KB')).toBeInTheDocument();
   });
 
+  it('marks the first file still there for the keyboard to land on', async () => {
+    mockGroveBench.openAttachedFile.mockResolvedValueOnce(false);
+    const panel = await openPanel();
+    const marked = () => [...panel.querySelectorAll('[data-region-focus]')].map((el) => el.querySelector('.font-mono')?.textContent);
+    expect(marked()).toEqual(['spec.pdf']);
+    await fireEvent.click(panel.querySelector('[data-region-focus]')!);
+    await waitFor(() => expect(marked()).toEqual(['mock.png']));
+  });
+
   it('opens an attached file and a made one as their chips do', async () => {
     const panel = await openPanel();
     await fireEvent.click(within(panel).getByTitle(/^Open spec\.pdf/));

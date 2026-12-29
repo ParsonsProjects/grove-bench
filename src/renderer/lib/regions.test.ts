@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cycleRegion, focusInto, focusMarked, regions } from './regions.js';
+import { cycleRegion, focusInto, focusMarked, letGoOfHidden, regions } from './regions.js';
 
 const at = () => document.activeElement?.id;
 const focus = (id: string) => document.getElementById(id)!.focus();
@@ -53,7 +53,29 @@ describe('cycleRegion', () => {
   });
 });
 
+describe('letGoOfHidden', () => {
+  it('takes the keyboard from a control that was hidden, and only then', () => {
+    focus('step');
+    expect(letGoOfHidden()).toBe(false);
+    expect(at()).toBe('step');
+    document.getElementById('step')!.checkVisibility = () => false;
+    expect(letGoOfHidden()).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
 describe('regions', () => {
+  it('counts one lying over another, and the one under it too', () => {
+    document.body.innerHTML = '<main data-region><button id="pick"></button><div data-region="over"><button id="undo"></button></div></main><div data-region><button id="other"></button></div>';
+    for (const id of ['pick', 'undo', 'other', 'pick']) {
+      cycleRegion(1);
+      expect(at()).toBe(id);
+    }
+    cycleRegion(-1);
+    cycleRegion(-1);
+    expect(at()).toBe('undo');
+  });
+
   it('leaves out one around others, and counts it once they are gone', () => {
     expect(regions().map((r) => r.tagName)).not.toContain('MAIN');
     document.querySelectorAll('main [data-region]').forEach((r) => r.remove());

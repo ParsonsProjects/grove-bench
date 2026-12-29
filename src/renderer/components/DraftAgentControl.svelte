@@ -10,6 +10,7 @@
   import { agentsStore } from '../stores/agents.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { controlSummary } from '../lib/control-hint.js';
+  import { controlForKey, controlSpoken } from '../lib/control-shortcuts.js';
   import AgentSettingsPanel from './AgentSettingsPanel.svelte';
   import AgentSettingsTrigger from './AgentSettingsTrigger.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
@@ -26,8 +27,20 @@
   const summary = $derived(controlSummary(draftStore.descriptors, (id) => draftStore.controlValue(id)));
 
   onMount(() => { void agentsStore.load(); });
+
+  /** What the last Alt+M, Alt+T or Alt+E set, said to a screen reader. */
+  let spoken = $state('');
+  function handleKeydown(e: KeyboardEvent) {
+    const controlId = controlForKey(e);
+    if (!controlId) return;
+    e.preventDefault();
+    const control = draftStore.cycleControl(controlId);
+    spoken = controlSpoken(control, control && draftStore.controlValue(control.id));
+  }
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+<span class="sr-only" role="status">{spoken}</span>
 <StatusBarPopover bind:open label="Agent settings" surface="list" panelClass="w-80 max-h-[70vh] overflow-y-auto">
   {#snippet trigger()}
     <AgentSettingsTrigger

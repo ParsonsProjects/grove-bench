@@ -425,7 +425,8 @@ describe('PromptEditor: larger editor', () => {
 
   async function openEditor() {
     await fireEvent.click(screen.getByRole('button', { name: 'Expand the message box' }));
-    return screen.findByRole('textbox', { name: 'Message' });
+    // In the dialog: the small box behind it has the same name.
+    return within(await screen.findByRole('dialog')).findByRole('textbox', { name: 'Message' });
   }
 
   it('opens with the text typed so far, and edits the same message', async () => {
@@ -659,5 +660,90 @@ describe('PromptEditor: comments on the thread', () => {
     render(PromptEditor, { sessionId: SID });
     await fireEvent.click(screen.getAllByRole('button', { name: 'Delete comment' })[0]);
     expect(threadCommentStore.list(SID).map((c) => c.body)).toEqual(['8080']);
+  });
+});
+
+describe('PromptEditor: lists for a screen reader and the keyboard', () => {
+  const scrollIntoView = vi.fn();
+  beforeEach(() => {
+    messageStore.destroyAllSessions();
+    messageStore.messagesBySession = { [SID]: [] };
+    scrollIntoView.mockClear();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    mockGroveBench.listFiles.mockResolvedValue(['src/app.ts', 'src/apple.ts']);
+    messageStore.systemInfoBySession = { [SID]: { slashCommands: Array.from({ length: 12 }, (_, i) => `cmd-${i}`) } } as never;
+  });
+  afterEach(() => { cleanup(); messageStore.systemInfoBySession = {}; });
+
+  async function type(text: string) {
+    render(PromptEditor, { sessionId: SID });
+    const box = document.querySelector('textarea')!;
+    box.focus();
+    box.value = text;
+    box.setSelectionRange(text.length, text.length);
+    await fireEvent.input(box);
+    return box;
+  }
+  /** The row the box says the keys are on. */
+  const active = (box: HTMLElement) => document.getElementById(box.getAttribute('aria-activedescendant') ?? '');
+
+  it('is a named text box, and a combobox only while a list is open', async () => {
+    const box = await type('hello');
+    expect(box).toHaveAccessibleName('Message');
+    expect(box).not.toHaveAttribute('role');
+    expect(box).not.toHaveAttribute('aria-expanded');
+  });
+
+  it('points at the slash command the arrows are on, and scrolls to it', async () => {
+    const box = await type('/cmd');
+    expect(box).toHaveAttribute('role', 'combobox');
+    const list = document.getElementById(box.getAttribute('aria-controls')!);
+    expect(list).toHaveAccessibleName('Commands');
+    await waitFor(() => expect(active(box)).toHaveAttribute('aria-selected', 'true'));
+    expect(active(box)).toHaveTextContent('/cmd-0');
+
+    scrollIntoView.mockClear();
+    for (let i = 0; i < 9; i++) await fireEvent.keyDown(box, { key: 'ArrowDown' });
+    await waitFor(() => expect(active(box)).toHaveAttribute('aria-selected', 'true'));
+    expect(active(box)).toHaveTextContent('/cmd-9');
+    expect(screen.getAllByRole('option', { selected: true })).toEqual([active(box)]);
+    await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(active(box)));
+  });
+
+  it('Shift+Tab leaves the box without taking a command, and closes the list', async () => {
+    const box = await type('/cmd');
+    expect(await fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(box).toHaveValue('/cmd');
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('points at the file the arrows are on', async () => {
+    const box = await type('see @app');
+    await screen.findByTitle('src/app.ts');
+    await waitFor(() => expect(active(box)).toHaveAttribute('aria-selected', 'true'));
+    const first = active(box);
+    await fireEvent.keyDown(box, { key: 'ArrowDown' });
+    await waitFor(() => expect(active(box)).not.toBe(first));
+    expect(active(box)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it("leaves an input method's Enter alone", async () => {
+    const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+    const box = await type('こんにちは');
+    expect(await fireEvent.keyDown(box, { key: 'Enter', isComposing: true })).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(submit).toHaveBeenCalledOnce();
+    submit.mockRestore();
+  });
+
+  it('goes back to the box when Send is pressed with the keyboard', async () => {
+    const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+    const box = await type('go');
+    const send = screen.getByRole('button', { name: 'Send' });
+    send.focus();
+    await fireEvent.click(send);
+    await waitFor(() => expect(box).toHaveFocus());
+    submit.mockRestore();
   });
 });

@@ -17,6 +17,7 @@
   import { agentsStore } from '../stores/agents.svelte.js';
   import { backgroundShells, describeShells } from '../lib/background-shells.js';
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
+  import { keepFocus, moveFocus } from '../lib/return-focus.js';
   import { errorMessage } from '../../shared/error-message.js';
 
   let { sessionId }: { sessionId: string } = $props();
@@ -41,6 +42,23 @@
     linkedStore.linkDialogFor = null;
   }
 
+  let closeButton = $state<HTMLElement | null>(null);
+
+  /** The arrow keys, Home and End pick, as in any list of one choice. */
+  function moveInList(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+    if (linking || e.ctrlKey || e.altKey || e.metaKey) return;
+    const at = options.findIndex((repo) => repo === picked);
+    const to = e.key === 'ArrowDown' ? Math.min(at + 1, options.length - 1)
+      : e.key === 'ArrowUp' ? Math.max(at - 1, 0)
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? options.length - 1
+      : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    picked = options[to];
+    e.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')[to]?.focus();
+  }
+
   async function link() {
     if (!picked || linking || isRunning) return;
     linking = true;
@@ -52,6 +70,7 @@
         // Stays open to say it, with Close.
         linkedName = name;
         warning = said;
+        void moveFocus(() => closeButton); // Add has gone
       } else {
         close();
       }
@@ -64,7 +83,9 @@
 </script>
 
 <Dialog.Root open={true} onOpenChange={(o) => { if (!o && !linking) close(); }}>
-  <Dialog.Content class="max-w-md">
+  <!-- Opened from a menu or popup that has closed since: with nothing to go
+       back to, the keyboard goes to the message box. -->
+  <Dialog.Content class="max-w-md" onCloseAutoFocus={() => void keepFocus()}>
     <Dialog.Header>
       <Dialog.Title>Add a project to this thread</Dialog.Title>
       <Dialog.Description>
@@ -79,18 +100,19 @@
         <p>The thread now works in {linkedName}, but: {warning}</p>
       </Notice>
       <Dialog.Footer>
-        <Button variant="secondary" onclick={close}>Close</Button>
+        <Button bind:ref={closeButton} variant="secondary" onclick={close}>Close</Button>
       </Dialog.Footer>
     {:else}
       {#if options.length === 0}
         <p class="text-sm text-muted-foreground">There's no other git project to add. Open one in Grove Bench first.</p>
       {:else}
-        <div class="flex flex-col max-h-56 overflow-y-auto border border-border" role="listbox" aria-label="Projects">
-          {#each options as repo (repo)}
+        <div class="flex flex-col max-h-56 overflow-y-auto border border-border" role="listbox" aria-label="Projects" tabindex="-1" onkeydown={moveInList}>
+          {#each options as repo, i (repo)}
             <button
               type="button"
               role="option"
               aria-selected={picked === repo}
+              tabindex={picked === repo || (!picked && i === 0) ? 0 : -1}
               onclick={() => (picked = repo)}
               class={menuItem({ selected: picked === repo })}
               title={repo}
@@ -119,8 +141,8 @@
       {/if}
 
       <Dialog.Footer>
-        <Button variant="secondary" onclick={close} disabled={linking}>Cancel</Button>
-        <Button onclick={link} disabled={!picked || linking || isRunning} class="disabled:cursor-not-allowed">
+        <Button variant="secondary" onclick={close} busy={linking}>Cancel</Button>
+        <Button onclick={link} busy={linking} disabled={!picked || isRunning} class="disabled:cursor-not-allowed">
           {linking ? 'Adding…' : 'Add'}
         </Button>
       </Dialog.Footer>

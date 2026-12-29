@@ -277,6 +277,7 @@ const mockGroveBench = {
   previewCommand: vi.fn(() => Promise.resolve()),
   previewSetViewport: vi.fn(),
   previewSnapshot: vi.fn(() => Promise.resolve(null as string | null)),
+  previewFocus: vi.fn(() => Promise.resolve(true)),
   previewAgentFrame: vi.fn(() => Promise.resolve(null as { version: number; dataUrl: string } | null)),
   previewClearSignIns: vi.fn(() => Promise.resolve()),
   previewGetStates: vi.fn(() => Promise.resolve({} as Record<string, { user: import('../../shared/types.js').PreviewPageState | null; agent: import('../../shared/types.js').PreviewPageState | null }>)),

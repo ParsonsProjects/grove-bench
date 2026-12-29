@@ -114,6 +114,8 @@ describe('GroveMap', () => {
     await fireEvent.click(screen.getByRole('button', { name: /Refund export/ }));
     expect(store.activeSessionId).toBe('c');
     expect(store.needsAttention.c).toBeFalsy();
+    // With the keyboard in its message box.
+    expect(store.messageBoxFocus).toBe('c');
   });
 
   it("doesn't open anyone at the end of a drag", async () => {

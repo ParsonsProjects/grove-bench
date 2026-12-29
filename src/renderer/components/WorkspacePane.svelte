@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
@@ -11,8 +11,8 @@
   import ConversationGoal from './ConversationGoal.svelte';
   import PromptEditor from './PromptEditor.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
-  import { focusMarked } from '../lib/regions.js';
-  import { focusLost, focusMessageBox } from '../lib/return-focus.js';
+  import { focusMarked, letGoOfHidden } from '../lib/regions.js';
+  import { focusMessageBox } from '../lib/return-focus.js';
   import GitNotice from './GitNotice.svelte';
   import LazyTab from './LazyTab.svelte';
   import SideDock from './SideDock.svelte';
@@ -168,6 +168,22 @@
     paneEl?.querySelector<HTMLElement>(`[data-open-work] button[aria-label^="${was}"]`)?.focus();
   }
 
+  // What opened or closed the panel may have gone with it: What next?, the
+  // header's Thread, a control in the panel. The keyboard goes to the panel
+  // that opened, or to the message box.
+  let tabBefore: WorkspaceTab | null = null;
+  $effect(() => {
+    const tab = activeTab;
+    if (tabBefore !== null && tabBefore !== tab) untrack(() => void followTab(tab));
+    tabBefore = tab;
+  });
+  async function followTab(tab: WorkspaceTab) {
+    await tick();
+    if (store.activeSessionId !== sessionId || modalOpen() || !letGoOfHidden()) return;
+    if (tab === 'activity') focusMessageBox(sessionId);
+    else tabStrip?.querySelector<HTMLElement>('[aria-current]')?.focus();
+  }
+
   function switchTab(tab: WorkspaceTab) {
     if (tab === activeTab) return;
     messageStore.setActiveTab(sessionId, tab);
@@ -186,6 +202,8 @@
   async function openByKey(tab: WorkspaceTab) {
     if (tab === 'activity') {
       switchTab('activity');
+      // The message box takes the keyboard only when nothing has it.
+      (document.activeElement as HTMLElement | null)?.blur();
       focusMessageBox(sessionId);
       return;
     }
@@ -194,7 +212,7 @@
     await tick();
     if (wasShowing) {
       if (!focusMarked(tabStrip?.closest('[data-dock]'))) tabStrip?.querySelector<HTMLElement>('[aria-current]')?.focus();
-    } else if (focusLost()) {
+    } else if (letGoOfHidden()) {
       // It was in the panel this one took the place of.
       tabStrip?.querySelector<HTMLElement>('[aria-current]')?.focus();
     }

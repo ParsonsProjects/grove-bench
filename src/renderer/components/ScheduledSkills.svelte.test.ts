@@ -72,6 +72,29 @@ describe('ScheduledSkills', () => {
     });
   });
 
+  it('goes from the bin to the question and back, or on to the next schedule', async () => {
+    render(ScheduledSkills);
+    const bin = (skill: string) => screen.getByRole('button', { name: `Delete the schedule for ${skill}` });
+    await fireEvent.click(bin('work-linear-issue'));
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(bin('work-linear-issue')).toHaveFocus());
+
+    await fireEvent.click(bin('work-linear-issue'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(bin('triage')).toHaveFocus());
+    expect(schedulesStore.list.map((s) => s.id)).toEqual(['s2', 's3']);
+  });
+
+  it('puts the keyboard in the form, and back on Edit when it closes', async () => {
+    render(ScheduledSkills);
+    const edit = () => within(screen.getAllByRole('region')[0]).getByRole('button', { name: 'Edit' });
+    await fireEvent.click(edit());
+    await waitFor(() => expect(document.getElementById('schedule-agent')).toHaveFocus());
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(edit()).toHaveFocus());
+  });
+
   it("shows a refused pause in a toast without Electron's wrapper", async () => {
     mockGroveBench.saveSkillSchedule.mockRejectedValue(new Error("Error invoking remote method 'skillSchedules:save': Error: Schedules can't be read right now."));
     render(ScheduledSkills);

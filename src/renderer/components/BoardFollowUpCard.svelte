@@ -32,10 +32,14 @@
   const about = $derived([startedBefore && 'started before', formatAge(followUp.createdAt), followUp.fromLabel && `from ${followUp.fromLabel}`].filter(Boolean).join(' · '));
 </script>
 
+<!-- Focusable (tabindex -1): takes the keyboard when the card before it goes,
+     rather than a button that would do the same to this one. -->
 <article
-  class="w-full min-w-0 flex flex-col gap-1 px-2 py-1.5 bg-card border border-dashed {priority === 'high' ? 'border-amber-500/50' : 'border-input'}"
+  class="w-full min-w-0 flex flex-col gap-1 px-2 py-1.5 bg-card border border-dashed outline-none focus-visible:ring-1 focus-visible:ring-ring {priority === 'high' ? 'border-amber-500/50' : 'border-input'}"
   aria-label="Follow-up: {followUp.title}{priority === 'normal' ? '' : `, ${priority} priority`}"
+  tabindex="-1"
   data-board-follow-up={followUp.id}
+  data-board-item="follow-up:{followUp.id}"
 >
   <h4 class="text-xs font-medium text-foreground line-clamp-2 break-words" title={followUp.title}>{followUp.title}</h4>
   {#if followUp.details}

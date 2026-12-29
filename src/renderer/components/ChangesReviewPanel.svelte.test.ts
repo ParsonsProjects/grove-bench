@@ -835,6 +835,15 @@ describe('ChangesReviewPanel — reviewing the PR', () => {
     expect(reviewStore.getComments(SID).map((c) => c.body)).toEqual(['Written on the Uncommitted view']);
   });
 
+  it('opens on the summary, ready to type', async () => {
+    const { getByRole, findByLabelText } = render(ChangesReviewPanel, { sessionId: SID });
+    const open = getByRole('button', { name: /Review changes…/ });
+    open.focus();
+    await fireEvent.click(open);
+    const summary = await findByLabelText('Summary');
+    await waitFor(() => expect(summary).toHaveFocus());
+  });
+
   it('only lets an author comment on their own PR, and a comment needs a summary', async () => {
     prStore.prsBySession = { [SID]: [{ number: 7, url: 'u', state: 'OPEN', viewerIsAuthor: true }] };
     const { getByRole, findByText, getByPlaceholderText } = render(ChangesReviewPanel, { sessionId: SID });
@@ -1594,5 +1603,215 @@ describe('ChangesReviewPanel — opened at a file from the thread', () => {
       render(ChangesReviewPanel, { sessionId: SID });
       await waitFor(() => expect(changesFocusStore.notFound[SID]).toBe('x.ts'));
     });
+  });
+});
+
+describe('ChangesReviewPanel from the keyboard', () => {
+  const TWO_HUNKS = '--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n one\n-old\n+new\n@@ -40,1 +40,2 @@\n far\n+added\n';
+  const FILES = ['src/a.ts', 'src/b.ts', 'src/c.ts'];
+
+  /** The panel with these files, and git behind it: staging one moves it. */
+  async function open(files = FILES.map((f) => entry(f))) {
+    let listed = files;
+    mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'text', patch: TWO_HUNKS });
+    mockGroveBench.getGitStatus.mockImplementation(() => Promise.resolve({ entries: listed.map((e) => ({ ...e })) }));
+    const setStaged = (staged: boolean) => ((_id: string, path: string) => {
+      listed = listed.map((e) => (e.filePath === path ? { ...e, staged } : e));
+      return Promise.resolve();
+    }) as never;
+    mockGroveBench.stageFile.mockImplementation(setStaged(true));
+    mockGroveBench.unstageFile.mockImplementation(setStaged(false));
+    mockGroveBench.revertFile.mockImplementation(((_id: string, path: string) => {
+      listed = listed.filter((e) => e.filePath !== path);
+      return Promise.resolve();
+    }) as never);
+    gitStatusStore.statusBySession = { [SID]: { entries: listed } };
+    const view = render(ChangesReviewPanel, { sessionId: SID });
+    await waitFor(() => expect(diffText(view.container)).toContain('added'));
+    const row = (key: string) => view.container.querySelector<HTMLElement>(`[data-file-key="${key}"]`);
+    const plus = (side: string, line: number) => view.container.querySelector<HTMLElement>(`.diff-add-comment[data-side="${side}"][data-line="${line}"]`)!;
+    return { ...view, row, plus };
+  }
+  const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+
+  it('puts the keyboard in the comment box, and back on the line after', async () => {
+    const { plus, getByPlaceholderText, getByRole, queryByPlaceholderText, container } = await open();
+    const box = () => getByPlaceholderText('What should the agent change here?');
+    plus('new', 2).focus();
+    await fireEvent.click(plus('new', 2));
+    await waitFor(() => expect(box()).toHaveFocus());
+    // Typed in the box, so not shortcuts.
+    await press('s');
+    await press('x');
+    expect(mockGroveBench.stageFile).not.toHaveBeenCalled();
+    expect(reviewStore.viewedCount(SID, FILES.map((f) => entry(f)))).toBe(0);
+
+    await press('Escape');
+    await waitFor(() => expect(plus('new', 2)).toHaveFocus());
+    expect(queryByPlaceholderText('What should the agent change here?')).toBeNull();
+
+    await fireEvent.click(plus('new', 2));
+    await waitFor(() => expect(box()).toHaveFocus());
+    await fireEvent.input(box(), { target: { value: 'Why?' } });
+    await fireEvent.keyDown(box(), { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(plus('new', 2)).toHaveFocus());
+
+    getByRole('button', { name: 'edit' }).focus();
+    await fireEvent.click(getByRole('button', { name: 'edit' }));
+    await waitFor(() => expect(container.querySelector('[data-review-comment] textarea')).toHaveFocus());
+    await press('Escape');
+    await waitFor(() => expect(plus('new', 2)).toHaveFocus());
+
+    getByRole('button', { name: 'delete' }).focus();
+    await fireEvent.click(getByRole('button', { name: 'delete' }));
+    await waitFor(() => expect(plus('new', 2)).toHaveFocus());
+    expect(reviewStore.getComments(SID)).toEqual([]);
+  });
+
+  it('takes its letter keys only from inside the panel, whatever Caps Lock does', async () => {
+    const { row } = await open();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    try {
+      outside.focus();
+      await press('s');
+      document.body.focus();
+      await fireEvent.keyDown(document.body, { key: 's' });
+      expect(mockGroveBench.stageFile).not.toHaveBeenCalled();
+    } finally {
+      outside.remove();
+    }
+    row('src/a.ts:false')!.focus();
+    await press('S');
+    expect(mockGroveBench.stageFile).toHaveBeenCalledWith(SID, 'src/a.ts');
+  });
+
+  it("stages nothing from the panel's own dialog, which is drawn outside it", async () => {
+    const { getByRole, findByRole } = await open();
+    await fireEvent.click(getByRole('button', { name: 'Revert' }));
+    const cancel = within(await findByRole('dialog')).getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    await press('s');
+    expect(mockGroveBench.stageFile).not.toHaveBeenCalled();
+  });
+
+  it('leaves the arrow keys to the commit message', async () => {
+    const { getByPlaceholderText, row } = await open([entry('src/a.ts', { staged: true }), entry('src/b.ts')]);
+    const message = getByPlaceholderText('Commit message…');
+    message.focus();
+    for (const key of ['ArrowDown', 'ArrowUp']) {
+      await press(key);
+      expect(message).toHaveFocus();
+    }
+    expect(row('src/a.ts:true')).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('follows a file as it is staged and unstaged, with the keyboard on it', async () => {
+    const { row } = await open();
+    row('src/b.ts:false')!.focus();
+    await fireEvent.click(row('src/b.ts:false')!);
+    await press('s');
+    await waitFor(() => expect(row('src/b.ts:true')).toHaveFocus());
+    expect(row('src/b.ts:true')).toHaveAttribute('aria-current', 'true');
+    expect(row('src/b.ts:true')).toHaveAttribute('data-region-focus');
+
+    // Again undoes it, rather than acting on another file.
+    await press('s');
+    await waitFor(() => expect(row('src/b.ts:false')).toHaveFocus());
+    expect(mockGroveBench.unstageFile).toHaveBeenCalledWith(SID, 'src/b.ts');
+  });
+
+  it('goes to the next file when one is reverted, or the one before the last', async () => {
+    const { row, getByRole, findByRole } = await open();
+    const revert = async (key: string) => {
+      await fireEvent.click(row(key)!);
+      const button = getByRole('button', { name: 'Revert' });
+      button.focus();
+      await fireEvent.click(button);
+      await fireEvent.click(within(await findByRole('dialog')).getByRole('button', { name: 'Revert' }));
+    };
+    await revert('src/b.ts:false');
+    await waitFor(() => expect(row('src/c.ts:false')).toHaveFocus());
+    await revert('src/c.ts:false');
+    await waitFor(() => expect(row('src/a.ts:false')).toHaveFocus());
+  });
+
+  it("doesn't take the keyboard from elsewhere when the files change", async () => {
+    const { row } = await open();
+    expect(document.body).toHaveFocus();
+    gitStatusStore.statusBySession = { [SID]: { entries: [entry('src/c.ts')] } };
+    await waitFor(() => expect(row('src/c.ts:false')).toHaveAttribute('aria-current', 'true'));
+    await tick();
+    expect(document.body).toHaveFocus();
+  });
+
+  it('moves the keyboard with n and p from the diff, and only the Tab stop from elsewhere', async () => {
+    const { plus, row, container } = await open();
+    plus('new', 1).focus();
+    await press('n');
+    expect(plus('new', 40)).toHaveFocus();
+    await press('p');
+    expect(plus('new', 1)).toHaveFocus();
+
+    row('src/a.ts:false')!.focus();
+    await press('n');
+    expect(row('src/a.ts:false')).toHaveFocus();
+    expect(container.querySelectorAll('.diff-add-comment[tabindex="0"]')).toHaveLength(1);
+    expect(plus('new', 40)).toHaveAttribute('tabindex', '0');
+  });
+
+  it('goes to the first line shown when hidden lines are opened', async () => {
+    mockGroveBench.getFileLines.mockResolvedValueOnce({ lines: Array.from({ length: 60 }, (_, i) => `line ${i + 1}`) });
+    const { container, plus } = await open();
+    const all = [...container.querySelectorAll<HTMLElement>('[data-expander] button')].find((b) => b.textContent?.trim() === 'all')!;
+    all.focus();
+    await fireEvent.click(all);
+    await waitFor(() => expect(plus('new', 3)).toHaveFocus());
+  });
+
+  it('drives the filter as a combobox', async () => {
+    const { getByRole, getAllByRole, row, queryByRole } = await open();
+    const filter = getByRole('combobox', { name: 'Filter files' }) as HTMLInputElement;
+    filter.focus();
+    expect(filter).toHaveAttribute('aria-expanded', 'false');
+    await fireEvent.input(filter, { target: { value: 'src' } });
+    expect(filter).toHaveAttribute('aria-expanded', 'true');
+    await press('ArrowDown');
+    await tick();
+    const options = getAllByRole('option');
+    expect(options.map((o) => o.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false']);
+    expect(filter).toHaveAttribute('aria-activedescendant', options[1].id);
+    await press('Enter');
+    await waitFor(() => expect(row('src/b.ts:false')).toHaveFocus());
+    expect(row('src/b.ts:false')).toHaveAttribute('aria-current', 'true');
+
+    filter.focus();
+    await fireEvent.input(filter, { target: { value: 'c.ts' } });
+    await press('Escape');
+    expect(filter).toHaveFocus();
+    expect(filter.value).toBe('');
+    expect(queryByRole('listbox')).toBeNull();
+  });
+
+  it('says which sections are folded', async () => {
+    const { getByRole } = await open();
+    const header = getByRole('button', { name: 'Changes 3' });
+    expect(header).toHaveAttribute('aria-expanded', 'true');
+    await fireEvent.click(header);
+    expect(header).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('keeps the keyboard on the scope while it switches', async () => {
+    const { getByRole } = await open();
+    let answer!: (v: { entries: GitStatusEntry[] }) => void;
+    mockGroveBench.getDefaultBranch.mockResolvedValue('main');
+    mockGroveBench.getGitStatus.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    const all = getByRole('radio', { name: 'All changes' });
+    all.focus();
+    await fireEvent.click(all);
+    expect(all).toBeEnabled();
+    answer({ entries: [entry('src/z.ts')] });
+    await waitFor(() => expect(all).toBeChecked());
+    expect(all).toHaveFocus();
   });
 });

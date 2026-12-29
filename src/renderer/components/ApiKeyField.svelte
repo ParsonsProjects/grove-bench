@@ -6,6 +6,7 @@
   import { Label } from '$lib/components/ui/label/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { errorMessage } from '../../shared/error-message.js';
+  import { moveFocus } from '../lib/return-focus.js';
 
   /** API key entry for one agent. Used by the New Conversation dialog and
    *  Settings > Agents. The saved key never comes back to the renderer; only
@@ -44,6 +45,8 @@
     try {
       await prerequisitesStore.saveApiKey(adapterId, value);
       value = '';
+      // Save is off again now the field is empty
+      void moveFocus(() => inputEl);
     } catch (e) {
       error = errorMessage(e);
     } finally {
@@ -58,6 +61,8 @@
     error = '';
     try {
       await prerequisitesStore.clearApiKey(adapterId);
+      // This button goes with the key
+      void moveFocus(() => inputEl);
     } catch (e) {
       error = errorMessage(e);
     } finally {
@@ -92,7 +97,7 @@
           placeholder={apiKey.saved ? 'Saved. Paste a new key to replace it.' : 'Paste your key'}
           onkeydown={(e: KeyboardEvent) => { if (e.key === 'Enter') void save(); }}
         />
-        <Button onclick={save} disabled={!value.trim() || busy}>
+        <Button onclick={save} {busy} disabled={!value.trim()}>
           {checking ? 'Checking…' : 'Save key'}
         </Button>
       </div>
@@ -113,7 +118,7 @@
           variant="quiet-destructive"
           size="inline"
           class="self-start text-xs"
-          disabled={busy}
+          {busy}
           onclick={remove}
         >
           Remove saved key
