@@ -46,6 +46,7 @@ describe('boardStore', () => {
     expect(boardStore.open).toBe(false);
     expect(store.activeSessionId).toBe('b');
     expect(store.needsAttention.b).toBeUndefined();
+    expect(store.messageBoxFocus).toBe('b');
   });
 
   it('forgets the thread to go back to once something else closes it', () => {

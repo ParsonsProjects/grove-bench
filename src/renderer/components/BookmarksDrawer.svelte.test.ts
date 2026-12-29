@@ -68,6 +68,57 @@ describe('BookmarksDrawer', () => {
     expect(screen.getByText('kept')).toBeInTheDocument();
   });
 
+  describe('from the keyboard', () => {
+    const card = (id: string) => document.querySelector<HTMLElement>(`[data-bookmark="${id}"]`)!;
+    async function editNote(id: string, text: string): Promise<HTMLElement> {
+      await fireEvent.click(card(id).querySelector('[data-note]')!);
+      const box = screen.getByPlaceholderText('Add a note…');
+      box.focus();
+      await fireEvent.input(box, { target: { value: text } });
+      return box;
+    }
+
+    it('drops the edit of a note on Esc, and stays by it', async () => {
+      const update = vi.spyOn(bookmarkStore, 'updateNote').mockResolvedValue();
+      bookmarkStore.list = [bm({ id: 'a', note: 'kept' })];
+      render(BookmarksDrawer);
+      const box = await editNote('a', 'dropped');
+      await fireEvent.keyDown(box, { key: 'Escape' });
+      // Chromium blurs a box that is taken away; jsdom doesn't.
+      await fireEvent.blur(box);
+      expect(update).not.toHaveBeenCalled();
+      expect(bookmarkStore.drawerOpen).toBe(true);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'kept' })).toHaveFocus());
+    });
+
+    it('saves a note once on Enter', async () => {
+      const update = vi.spyOn(bookmarkStore, 'updateNote').mockImplementation(async (id, note) => {
+        bookmarkStore.list = bookmarkStore.list.map((b) => (b.id === id ? { ...b, note } : b));
+      });
+      bookmarkStore.list = [bm({ id: 'a' })];
+      render(BookmarksDrawer);
+      const box = await editNote('a', 'look here');
+      await fireEvent.keyDown(box, { key: 'Enter' });
+      await fireEvent.blur(box);
+      expect(update.mock.calls).toEqual([['a', 'look here']]);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'look here' })).toHaveFocus());
+    });
+
+    it('goes to the next bookmark when one is deleted, then to the list', async () => {
+      bookmarkStore.list = [bm({ id: 'a' }), bm({ id: 'b' })];
+      render(BookmarksDrawer);
+      const remove = async (id: string) => {
+        const button = within(card(id)).getByTitle('Delete bookmark');
+        button.focus();
+        await fireEvent.click(button);
+      };
+      await remove('a');
+      await waitFor(() => expect(card('b')).toHaveFocus());
+      await remove('b');
+      await waitFor(() => expect(document.querySelector('[data-region-focus]')).toHaveFocus());
+    });
+  });
+
   it('Jump switches the active session and requests a jump when the session is open', async () => {
     const requestSpy = vi.spyOn(messageStore, 'requestJump');
     store.sessions = [{ id: 's1', branch: 'feat-x', repoPath: '/repo-a', status: 'running' }] as any;

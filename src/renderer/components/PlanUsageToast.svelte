@@ -9,14 +9,11 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import XIcon from '@lucide/svelte/icons/x';
+  import { toastTimer } from '../lib/toast-timer.js';
 
-  // Long enough to be read after looking away; it is once per window.
-  $effect(() => {
-    if (planAlertStore.alert) {
-      const timer = setTimeout(() => planAlertStore.dismiss(), 15_000);
-      return () => clearTimeout(timer);
-    }
-  });
+  /** Long enough to be read after looking away; it is once per window. Each
+   *  alert gets the time in full. */
+  const hold = (_alert: typeof planAlertStore.alert) => toastTimer(15_000, () => planAlertStore.dismiss());
 
   const alert = $derived(planAlertStore.alert);
   const title = $derived(alert?.windows.map((w) => `${w.label} usage at ${w.percent}%`).join(', ') ?? '');
@@ -36,7 +33,7 @@
 </script>
 
 {#if alert}
-  <div transition:fly={{ y: 8, duration: 140 }} data-testid="plan-usage-toast">
+  <div transition:fly={{ y: 8, duration: 140 }} {@attach hold(alert)} data-testid="plan-usage-toast">
     <div class="bg-popover border border-border shadow-xl">
       <Notice tone="warning" {title}>
         {#snippet actions()}

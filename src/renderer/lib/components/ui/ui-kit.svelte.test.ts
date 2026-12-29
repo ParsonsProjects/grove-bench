@@ -33,8 +33,8 @@ describe('Confirm', () => {
 
   it('holds both buttons while busy, and only the action when disabled', () => {
     render(Confirm, props({ busy: true, confirm: 'Clear' }));
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
+    // aria-disabled, not disabled: a disabled button would drop the keyboard
+    for (const name of ['Cancel', 'Clear']) expect(screen.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'true');
     cleanup();
     render(Confirm, props({ disabled: true, confirm: 'Clear' }));
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
@@ -43,6 +43,20 @@ describe('Confirm', () => {
 });
 
 describe('Button', () => {
+  it('ignores a press while busy, and keeps the keyboard', async () => {
+    const onclick = vi.fn();
+    const { rerender } = render(Button, { onclick, children: text('Push') });
+    const button = screen.getByRole('button', { name: 'Push' });
+    button.focus();
+    await rerender({ busy: true });
+    expect(button).toHaveFocus();
+    await fireEvent.click(button);
+    expect(onclick).not.toHaveBeenCalled();
+    await rerender({ busy: false });
+    await fireEvent.click(button);
+    expect(onclick).toHaveBeenCalledTimes(1);
+  });
+
   it('has the dense sizes the app uses', () => {
     render(Button, { size: '2xs', variant: 'subtle', children: text('Refresh') });
     const button = screen.getByRole('button', { name: 'Refresh' });

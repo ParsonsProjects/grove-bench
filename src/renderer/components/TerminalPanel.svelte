@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { matchesKey, parseTabShortcut } from '$lib/keyboard-shortcuts.js';
+  import { keepFocus } from '$lib/return-focus.js';
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -11,6 +13,7 @@
   import { FONTS } from '../../shared/brand.js';
   import { PanelHeader } from '$lib/components/ui/panel-header/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Kbd } from '$lib/components/ui/kbd/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
 
@@ -20,6 +23,8 @@
   let terminal: Terminal | null = null;
   let fitAddon: FitAddon | null = null;
   let resizeObserver: ResizeObserver | null = null;
+  let restartButton = $state<HTMLElement | null>(null);
+  const uid = $props.id();
   // Recolour the terminal when the Theme setting or Windows switches theme.
   let colors = $state.raw(terminalColors(prefersLight()));
   const stopSchemeListener = onColorSchemeChange((light) => {
@@ -34,6 +39,30 @@
   /** Starting, or waiting for a new thread's worktree first. */
   let isStarting = $derived(terminalStore.isStarting(sessionId));
   let startError = $derived(terminalStore.startError(sessionId));
+
+  /** Which keys the terminal (xterm) takes. The shell has them all, its Ctrl
+   *  keys too, but for the way out (F6), the keys for the panels (Alt+1 to
+   *  Alt+7), and copy and paste as Windows Terminal does them. False leaves
+   *  the key alone, so Grove's window listeners or the browser get it. */
+  function handleKey(e: KeyboardEvent): boolean {
+    if (e.key === 'F6' && !e.ctrlKey && !e.metaKey && !e.altKey) return false;
+    if (parseTabShortcut(e)) return false;
+    if (!e.ctrlKey || e.altKey || e.metaKey) return true;
+    // With Shift too, as terminals elsewhere have it.
+    if (matchesKey(e, 'c') && terminal?.hasSelection()) {
+      if (e.type === 'keydown') {
+        e.preventDefault();
+        navigator.clipboard.writeText(terminal.getSelection()).catch(() => { /* nothing to say it with */ });
+        // So the next one interrupts.
+        terminal.clearSelection();
+      }
+      return false;
+    }
+    // The browser pastes, and xterm takes it from there: once, bracketed
+    // when the shell asked for that.
+    if (matchesKey(e, 'v')) return false;
+    return true;
+  }
 
   function createTerminal() {
     if (!containerEl) return;
@@ -58,7 +87,11 @@
     });
     terminal.loadAddon(webLinksAddon);
 
+    terminal.attachCustomKeyEventHandler(handleKey);
     terminal.open(containerEl);
+    // F6, or Alt+4 pressed again, comes here (lib/regions.ts).
+    terminal.textarea?.setAttribute('data-region-focus', '');
+    terminal.textarea?.setAttribute('aria-describedby', `${uid}-keys`);
 
     // Fit after open (need a frame for dimensions to settle)
     requestAnimationFrame(() => {
@@ -103,7 +136,10 @@
 
   async function handleRestart() {
     terminal?.clear();
-    const ok = await terminalStore.restart(sessionId);
+    const restarted = terminalStore.restart(sessionId);
+    // Try again goes as it starts.
+    void keepFocus(() => restartButton);
+    const ok = await restarted;
     if (ok && terminal) {
       terminalStore.resize(sessionId, terminal.cols, terminal.rows);
     }
@@ -111,6 +147,7 @@
 
   async function handleKill() {
     await terminalStore.kill(sessionId);
+    void keepFocus(() => restartButton);
   }
 
   function handleClear() {
@@ -167,6 +204,7 @@
         Stopped
       {/if}
     </span>
+    <span id="{uid}-keys" class="truncate text-micro text-muted-foreground" title="Tab and Esc go to the shell. F6 or Shift+F6 leaves the terminal, and Alt+1 to Alt+7 work as usual"><Kbd variant="key">F6</Kbd> leaves the terminal</span>
     {#snippet actions()}
       <Button
         size="2xs"
@@ -181,7 +219,7 @@
           Kill
         </Button>
       {/if}
-      <Button size="2xs" variant="subtle" onclick={handleRestart} disabled={isStarting} title="Restart terminal">
+      <Button bind:ref={restartButton} size="2xs" variant="subtle" onclick={handleRestart} busy={isStarting} title="Restart terminal">
         Restart
       </Button>
       <Button size="2xs" variant="subtle" onclick={handleClear} title="Clear terminal output">

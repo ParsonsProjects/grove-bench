@@ -226,6 +226,31 @@ describe('CheckpointsPanel rewinds', () => {
     expect(mockGroveBench.rewindSession).not.toHaveBeenCalled();
   });
 
+  it('gives the keyboard back to the button that asked, on Cancel and Escape', async () => {
+    const { getByRole, queryByRole } = await pick('Add polling');
+    const ask = getByRole('button', { name: 'Rewind all' });
+    for (const close of [
+      () => fireEvent.click(getByRole('button', { name: 'Cancel' })),
+      () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }),
+    ]) {
+      ask.focus();
+      await fireEvent.click(ask);
+      expect(getByRole('button', { name: 'Cancel' })).toHaveFocus();
+      await close();
+      expect(queryByRole('alert')).toBeNull();
+      await waitFor(() => expect(ask).toHaveFocus());
+    }
+    expect(mockGroveBench.rewindSession).not.toHaveBeenCalled();
+  });
+
+  it('says which checkpoint is picked, and marks the file the keyboard lands on', async () => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [{ filePath: 'src/a.ts', status: 'modified', staged: false }] });
+    const { container, getByText } = await pick('Add polling');
+    expect(getByText('Add polling', { selector: 'button span' }).closest('button')).toHaveAttribute('aria-current', 'true');
+    await waitFor(() => expect(container.querySelector('[data-region-focus]')).toHaveAttribute('data-file-key'));
+    expect(container.querySelectorAll('[data-region-focus]')).toHaveLength(1);
+  });
+
   it('drops the question when another checkpoint is picked, or its own leaves the list', async () => {
     const { getByRole, getByText, queryByRole } = await pick('Add polling');
     await fireEvent.click(getByRole('button', { name: 'Rewind all' }));

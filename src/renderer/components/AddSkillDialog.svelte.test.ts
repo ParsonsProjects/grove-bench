@@ -42,6 +42,26 @@ describe('AddSkillDialog', () => {
     await waitFor(() => expect(screen.getByText('A project skill named "notes" already exists')).toBeInTheDocument());
   });
 
+  it('asks before Escape drops what was typed, but not an untouched suggestion', async () => {
+    const first = props();
+    const { unmount } = render(AddSkillDialog, { ...first, initial: { name: 'notes', description: 'Draft notes', instructions: 'Do it' } });
+    await fireEvent.keyDown(screen.getByLabelText('Name'), { key: 'Escape' });
+    await waitFor(() => expect(first.onclose).toHaveBeenCalledTimes(1));
+    unmount();
+
+    const second = props();
+    render(AddSkillDialog, second);
+    const field = screen.getByLabelText('Instructions');
+    await fireEvent.input(field, { target: { value: 'A long prompt' } });
+    field.focus();
+    await fireEvent.keyDown(field, { key: 'Escape' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Discard this skill?');
+    expect(second.onclose).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(field).toHaveValue('A long prompt');
+  });
+
   it('names the Scope switch by its label', () => {
     render(AddSkillDialog, props());
     expect(screen.getByRole('radiogroup', { name: 'Scope' })).toBeInTheDocument();

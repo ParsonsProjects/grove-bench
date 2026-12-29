@@ -40,6 +40,24 @@ describe('GitOpsDialog cherry-pick', () => {
     expect(button()).toBeDisabled();
   });
 
+  it('keeps the keyboard while it runs, and goes to Close once there is nothing left to pick', async () => {
+    let finish!: (v: { success: boolean }) => void;
+    mockGroveBench.gitCherryPick.mockReturnValueOnce(new Promise((r) => { finish = r; }) as never);
+    mockGroveBench.gitLogCommits.mockResolvedValue([commit('s1', 'first')]);
+    const { source, button } = await openCherryPick();
+    await fireEvent.input(source, { target: { value: 'feature' } });
+    await screen.findByText('first');
+    const run = button();
+    run.focus();
+    await fireEvent.click(run);
+    expect(run).toBeEnabled();
+    expect(run).toHaveAttribute('aria-busy', 'true');
+    expect(run).toHaveFocus();
+
+    finish({ success: true });
+    await waitFor(() => expect(screen.getByText('Close', { selector: '[data-slot="button"]' })).toHaveFocus());
+  });
+
   it('keeps the list for the latest branch typed when an older reply lands last', async () => {
     let finishOld: ((v: CommitEntry[]) => void) | undefined;
     mockGroveBench.gitLogCommits.mockImplementation(((_sid: string, from: string) =>

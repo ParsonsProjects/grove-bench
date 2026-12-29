@@ -1794,6 +1794,11 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.PREVIEW_SNAPSHOT, (_event, sessionId: string) => previewManager.snapshot(sessionId));
 
+  ipcMain.handle(IPC.PREVIEW_FOCUS, (_event, sessionId: unknown) => {
+    if (typeof sessionId !== 'string') throw new Error('Invalid preview request');
+    return previewManager.focusPage(sessionId);
+  });
+
   ipcMain.handle(IPC.PREVIEW_AGENT_FRAME, (_event, sessionId: string, sinceVersion: number) =>
     previewManager.agentFrame(sessionId, Number(sinceVersion) || 0));
 

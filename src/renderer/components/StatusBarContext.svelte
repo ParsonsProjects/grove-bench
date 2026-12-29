@@ -11,6 +11,7 @@
   import StatusBarPopover from './StatusBarPopover.svelte';
   import PixelMeter from './PixelMeter.svelte';
   import { canCompact } from '../lib/agent-commands.js';
+  import { keepFocus } from '../lib/return-focus.js';
 
   let { sessionId, contextWindow }: { sessionId: string; contextWindow: number } = $props();
 
@@ -34,6 +35,7 @@
   let contextExpanded = $state(false);
   /** "Start fresh" asks once before clearing; closing the popover cancels. */
   let confirmClear = $state(false);
+  let clearButton = $state<HTMLElement | null>(null);
   $effect(() => { if (!contextExpanded) confirmClear = false; });
 
   /** The thread's output tokens, from main's per-turn figures, asked for
@@ -62,7 +64,7 @@
 </script>
 
 {#if showContext}
-  <StatusBarPopover bind:open={contextExpanded} align="right" class="shrink-0" panelClass="w-72">
+  <StatusBarPopover bind:open={contextExpanded} align="right" class="shrink-0" panelClass="w-72" label="Context">
     {#snippet trigger()}
       <!-- No border, unlike the lozenges: the meter is its own shape. A
            narrow bar keeps only the number. -->
@@ -71,6 +73,7 @@
         class="flex h-5 items-center gap-1.5 px-0.5 whitespace-nowrap hover:text-foreground transition-colors {contextExpanded ? 'text-foreground' : ''}"
         title="Context: {formatTokens(usedTokens)} of {formatTokens(contextWindow)} tokens used. Click for details."
         aria-label="Context {usedPercent.toFixed(0)}% used. Click for details."
+        aria-haspopup="dialog"
         aria-expanded={contextExpanded}
       >
         <span class="hidden @4xl:inline">Context</span>
@@ -230,7 +233,7 @@
           variant="outline-destructive"
           stretch
           disabled={isRunning}
-          oncancel={() => (confirmClear = false)}
+          oncancel={() => { confirmClear = false; void keepFocus(() => clearButton); }}
           onconfirm={() => { messageStore.sendCommand(sessionId, '/clear'); contextExpanded = false; }}
         />
       {:else}
@@ -249,6 +252,7 @@
             </Button>
           {/if}
           <Button
+            bind:ref={clearButton}
             variant="subtle"
             size="xs"
             onclick={() => confirmClear = true}

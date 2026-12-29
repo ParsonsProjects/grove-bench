@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import ContextMenu from './ContextMenu.svelte';
 
 afterEach(() => {
@@ -62,5 +63,50 @@ describe('ContextMenu with a screen reader', () => {
     const button = document.createElement('button');
     openFrom(button, dialog);
     expect(button).toHaveFocus();
+  });
+
+  it("doesn't run its first item with the Enter still held from opening it", async () => {
+    // In a dialog the button keeps focus, so the app's own guard can't tell.
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const button = document.createElement('button');
+    button.matches = (selector) => selector === ':focus-visible';
+    const { rename, onclose } = openFrom(button, dialog);
+    await fireEvent.keyDown(button, { key: 'Enter', repeat: true });
+    expect(rename).not.toHaveBeenCalled();
+    expect(onclose).not.toHaveBeenCalled();
+    await fireEvent.keyDown(button, { key: 'Enter' });
+    expect(rename).toHaveBeenCalledOnce();
+  });
+
+  it('starts on the first item when opened from the keyboard, and Home, End and Space work in it', async () => {
+    const row = document.createElement('button');
+    // jsdom goes by the last key pressed, and there was none.
+    row.matches = (selector) => selector === ':focus-visible';
+    const { menu, rename, onclose } = openFrom(row);
+    const on = (name: string) => expect(menu).toHaveAttribute('aria-activedescendant', screen.getByRole('menuitem', { name }).id);
+    await tick();
+    on('Rename');
+    await fireEvent.keyDown(menu, { key: 'End' });
+    on('Close');
+    await fireEvent.keyDown(menu, { key: 'Home' });
+    on('Rename');
+    await fireEvent.keyDown(menu, { key: ' ' });
+    expect(rename).toHaveBeenCalledOnce();
+    expect(onclose).toHaveBeenCalledOnce();
+    expect(row).toHaveFocus();
+  });
+
+  it('leaves Space, Home and End to a text box it opened over', async () => {
+    for (const key of [' ', 'Home', 'End']) {
+      const box = document.createElement('textarea');
+      const { rename, onclose } = openFrom(box);
+      await fireEvent.keyDown(box, { key: 'ArrowDown' });
+      // Not prevented, so it still types or moves the caret.
+      expect(await fireEvent.keyDown(box, { key })).toBe(true);
+      expect(rename).not.toHaveBeenCalled();
+      expect(onclose).toHaveBeenCalledOnce();
+      cleanup();
+    }
   });
 });

@@ -865,6 +865,8 @@ describe('OutputPanel: scrolling up loads older messages', () => {
 });
 
 describe('OutputPanel: a thread too short to scroll reads on', () => {
+  /** Drawn a batch per frame: about half a second here, more on a busy machine. */
+  const DRAWN = { timeout: 5000 };
   const texts = (prefix: string, n: number): ChatMessage[] =>
     Array.from({ length: n }, (_, i) => ({ kind: 'text', id: `${prefix}${i}`, text: `${prefix} ${i}`, uuid: `${prefix}-${i}` }));
   const tools = (prefix: string, n: number): ChatMessage[] =>
@@ -979,7 +981,7 @@ describe('OutputPanel: a thread too short to scroll reads on', () => {
     messageStore.messagesBySession = { [SID]: foldedThread() };
     const { container } = render(OutputPanel, { sessionId: SID });
     layOut(container);
-    await vi.waitFor(() => expect(drawn(container)).toContain('u1'));
+    await vi.waitFor(() => expect(drawn(container)).toContain('u1'), DRAWN);
 
     messageStore.messagesBySession = { [SID]: [...messageStore.getMessages(SID), { kind: 'user', id: 'u2', text: 'and the tests' }] };
     await tick();

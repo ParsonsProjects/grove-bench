@@ -28,7 +28,8 @@ describe('DiagnosticsSettings', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Record 10 seconds' }));
     const recording = screen.getByRole('button', { name: 'Recording... 10 s' });
-    expect(recording).toBeDisabled();
+    // Busy, not disabled, so it keeps the keyboard
+    expect(recording).toHaveAttribute('aria-disabled', 'true');
 
     finish({ name: 'trace-2026-10-01T12-00-00-000Z.pftrace', sizeBytes: 12_582_912, seconds: 10 });
     expect(await screen.findByText('Saved trace-2026-10-01T12-00-00-000Z.pftrace (12.0 MB).')).toBeInTheDocument();
@@ -50,6 +51,6 @@ describe('DiagnosticsSettings', () => {
     perfTraceStore.state = 'recording';
     perfTraceStore.startedAt = Date.now() - 3500;
     render(DiagnosticsSettings);
-    expect(screen.getByRole('button', { name: 'Recording... 7 s' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Recording... 7 s' })).toHaveAttribute('aria-disabled', 'true');
   });
 });

@@ -57,13 +57,14 @@
 
     <div class="flex gap-3 flex-1 min-h-0 overflow-hidden">
       <!-- Topic sidebar -->
-      <nav class="w-48 shrink-0 overflow-auto border-r border-border pr-3">
+      <nav aria-label="Help pages" class="w-48 shrink-0 overflow-auto border-r border-border pr-3">
         {#each sections as [section, sectionTopics] (section)}
           <div class="mb-3">
             <SectionLabel>{section}</SectionLabel>
             {#each sectionTopics as topic (topic.id)}
               <button
                 onclick={() => selectedTopicId = topic.id}
+                aria-current={selectedTopicId === topic.id ? 'page' : undefined}
                 class="w-full text-left text-xs px-2 py-1 transition-colors
                   {selectedTopicId === topic.id ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent/50'}"
               >

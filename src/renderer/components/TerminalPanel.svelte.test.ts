@@ -5,12 +5,19 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 import { terminalStore } from '../stores/terminal.svelte.js';
 import type { PtySpawnResult } from '../../shared/types.js';
 
-// xterm draws on a canvas jsdom doesn't have; the panel's states are what's tested.
+// xterm draws on a canvas jsdom doesn't have; the panel's states and its key
+// handler are what's tested.
+const xterm = vi.hoisted(() => ({ selection: '', keys: null as ((e: KeyboardEvent) => boolean) | null }));
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 80; rows = 24; options = {};
-    loadAddon() {} open() {} onData() {} write() {} clear() {} dispose() {}
-    getSelection() { return ''; }
+    textarea: HTMLTextAreaElement | undefined;
+    loadAddon() {} onData() {} write() {} clear() {} dispose() {}
+    open(parent: HTMLElement) { this.textarea = parent.appendChild(document.createElement('textarea')); }
+    attachCustomKeyEventHandler(handler: (e: KeyboardEvent) => boolean) { xterm.keys = handler; }
+    hasSelection() { return xterm.selection !== ''; }
+    getSelection() { return xterm.selection; }
+    clearSelection() { xterm.selection = ''; }
   },
 }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
@@ -39,11 +46,11 @@ describe('TerminalPanel: starting the shell', () => {
     await waitFor(() => expect(answer).toBeDefined());
     expect(getByText('Starting…')).toBeInTheDocument();
     expect(queryByText('Stopped')).toBeNull();
-    expect(getByRole('button', { name: 'Restart' })).toBeDisabled();
+    expect(getByRole('button', { name: 'Restart' })).toHaveAttribute('aria-disabled', 'true');
 
     answer!({ ok: true });
     await waitFor(() => expect(getByText('Running')).toBeInTheDocument());
-    expect(getByRole('button', { name: 'Restart' })).toBeEnabled();
+    expect(getByRole('button', { name: 'Restart' })).not.toHaveAttribute('aria-disabled');
   });
 
   it('says why a start failed, and Try again starts it', async () => {
@@ -57,5 +64,70 @@ describe('TerminalPanel: starting the shell', () => {
     await waitFor(() => expect(getByText('Running')).toBeInTheDocument());
     expect(queryByRole('button', { name: 'Try again' })).toBeNull();
     expect(mockGroveBench.ptySpawn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('TerminalPanel: the keyboard', () => {
+  /** Whether the shell gets the key; false leaves it to Grove or the browser. */
+  const shellGets = (key: string, over: KeyboardEventInit = {}) => xterm.keys!(new KeyboardEvent('keydown', { key, cancelable: true, ...over }));
+
+  it('lets F6 and Alt+1 to Alt+7 out to Grove, and leaves the rest to the shell', () => {
+    render(TerminalPanel, { sessionId: SID });
+    expect(shellGets('F6')).toBe(false);
+    expect(shellGets('F6', { shiftKey: true })).toBe(false);
+    for (const key of ['1', '2', '3', '4', '5', '6', '7']) expect(shellGets(key, { altKey: true })).toBe(false);
+
+    for (const key of ['Tab', 'Escape', 'F5']) expect(shellGets(key)).toBe(true);
+    for (const key of ['r', 'b', 'n', 'g', 'l', 'f', 'c']) expect(shellGets(key, { ctrlKey: true })).toBe(true);
+    for (const key of ['8', 'm', 't', 'e']) expect(shellGets(key, { altKey: true })).toBe(true);
+    // AltGr, which types a character.
+    expect(shellGets('@', { ctrlKey: true, altKey: true, code: 'Digit2' })).toBe(true);
+  });
+
+  it('copies with Ctrl+C when something is selected, then interrupts again', () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    try {
+      render(TerminalPanel, { sessionId: SID });
+      xterm.selection = 'npm test';
+      expect(shellGets('c', { ctrlKey: true })).toBe(false);
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('npm test');
+      expect(xterm.selection).toBe('');
+      expect(shellGets('c', { ctrlKey: true })).toBe(true);
+      expect(writeText).toHaveBeenCalledOnce();
+    } finally {
+      xterm.selection = '';
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves Ctrl+V to the browser, which pastes', () => {
+    render(TerminalPanel, { sessionId: SID });
+    const paste = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true });
+    expect(xterm.keys!(paste)).toBe(false);
+    expect(paste.defaultPrevented).toBe(false);
+  });
+
+  it('says how to leave, where F6 and Alt+4 come in too', () => {
+    const { container } = render(TerminalPanel, { sessionId: SID });
+    const input = container.querySelector('textarea')!;
+    expect(input).toHaveAttribute('data-region-focus');
+    expect(input).toHaveAccessibleDescription('F6 leaves the terminal');
+  });
+
+  it('keeps the keyboard on the toolbar as Kill and Try again go', async () => {
+    const { findByRole, getByRole, getByText } = render(TerminalPanel, { sessionId: SID });
+    const kill = await findByRole('button', { name: 'Kill' });
+    kill.focus();
+    await fireEvent.click(kill);
+    await waitFor(() => expect(getByText('Stopped')).toBeInTheDocument());
+    await waitFor(() => expect(getByRole('button', { name: 'Restart' })).toHaveFocus());
+
+    mockGroveBench.ptySpawn.mockResolvedValueOnce({ ok: false, error: 'No shell.' });
+    await fireEvent.click(getByRole('button', { name: 'Restart' }));
+    const again = await findByRole('button', { name: 'Try again' });
+    again.focus();
+    await fireEvent.click(again);
+    await waitFor(() => expect(getByRole('button', { name: 'Restart' })).toHaveFocus());
   });
 });

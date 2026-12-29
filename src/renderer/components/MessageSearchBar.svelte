@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import HighlightedText from './HighlightedText.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { menuItem, menuPanel } from '$lib/components/ui/menu/index.js';
+  import { comboboxAria, optionId } from '$lib/combobox.js';
   import { cn } from '$lib/utils.js';
   import XIcon from '@lucide/svelte/icons/x';
   import type { EventSearchHit } from '../../shared/types.js';
@@ -22,6 +23,9 @@
   let selected = $state(0);
   let loading = $state(false);
   let inputEl: HTMLInputElement;
+  let listEl = $state<HTMLElement>();
+  const uid = $props.id();
+  const listId = `${uid}-results`;
 
   // Monotonic request token so a slow earlier search can't overwrite a newer one.
   let reqToken = 0;
@@ -56,13 +60,20 @@
     if (hit) onjump(hit);
   }
 
+  /** Move the selection with the keys, and keep it in view. */
+  function move(by: 1 | -1) {
+    if (!hits.length) return;
+    selected = (selected + by + hits.length) % hits.length;
+    void tick().then(() => listEl?.children[selected]?.scrollIntoView?.({ block: 'nearest' }));
+  }
+
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      if (hits.length) selected = (selected + 1) % hits.length;
+      move(1);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (hits.length) selected = (selected - 1 + hits.length) % hits.length;
+      move(-1);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       jumpTo(selected);
@@ -95,11 +106,13 @@
       onkeydown={handleKeydown}
       type="text"
       placeholder="Search full history..."
+      aria-label="Search full history"
+      {...comboboxAria(hits.length > 0, listId, optionId(listId, selected))}
       class="flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground min-w-0"
     />
 
     {#if query.trim()}
-      <span class="text-muted-foreground whitespace-nowrap">
+      <span class="text-muted-foreground whitespace-nowrap" role="status">
         {#if loading}
           searching…
         {:else if hits.length > 0}
@@ -120,10 +133,15 @@
   </div>
 
   {#if hits.length > 0}
-    <div class={cn(menuPanel(), 'absolute left-0 right-0 top-full z-40 max-h-72 overflow-y-auto border-t-0 py-0')}>
+    <!-- Not Tab stops: the arrow keys in the box choose, Enter goes. -->
+    <div bind:this={listEl} id={listId} role="listbox" aria-label="Matches" tabindex="-1" class={cn(menuPanel(), 'absolute left-0 right-0 top-full z-40 max-h-72 overflow-y-auto border-t-0 py-0')}>
       {#each hits as hit, i (hit.eventIndex)}
         <button
           type="button"
+          role="option"
+          id={optionId(listId, i)}
+          aria-selected={i === selected}
+          tabindex="-1"
           onclick={() => jumpTo(i)}
           onmouseenter={() => (selected = i)}
           class={cn(menuItem(), 'items-baseline px-3 py-1.5 border-b border-b-border/50 last:border-b-0', i === selected && 'bg-accent text-accent-foreground')}

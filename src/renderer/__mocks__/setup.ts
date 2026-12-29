@@ -18,6 +18,12 @@ configure({ asyncUtilTimeout: 5000 });
 // which fails the run. Let it fire while the page still exists.
 afterAll(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
 
+// jsdom has no scrollIntoView, which bits-ui calls on a list's picked option a
+// moment after the list opens or changes. A test that stands in for it only
+// while it runs can miss a late call on a busy machine, and the error fails
+// the run with every test passing.
+Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+
 // ─── localStorage mock ───
 const localStorageMock = (() => {
   let store: Record<string, string> = {};
@@ -277,6 +283,7 @@ const mockGroveBench = {
   previewCommand: vi.fn(() => Promise.resolve()),
   previewSetViewport: vi.fn(),
   previewSnapshot: vi.fn(() => Promise.resolve(null as string | null)),
+  previewFocus: vi.fn(() => Promise.resolve(true)),
   previewAgentFrame: vi.fn(() => Promise.resolve(null as { version: number; dataUrl: string } | null)),
   previewClearSignIns: vi.fn(() => Promise.resolve()),
   previewGetStates: vi.fn(() => Promise.resolve({} as Record<string, { user: import('../../shared/types.js').PreviewPageState | null; agent: import('../../shared/types.js').PreviewPageState | null }>)),

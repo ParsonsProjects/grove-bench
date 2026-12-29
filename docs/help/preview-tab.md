@@ -24,9 +24,13 @@ Every page in a project shares one set of cookies and site storage: both pages o
 - Click a localhost link in the thread (in agent output, markdown or the Terminal tab). `Ctrl+click` opens it in your system browser instead
 - When a dev server prints its address in the Terminal tab or in the agent's output, the address shows up in the empty Preview tab. Click it to open it
 
-The toolbar has back, forward, reload, **Open in system browser**, **Developer tools** and **Clear sign-ins**. Right-click the page for copy, paste, back, reload and **Inspect Element**.
+The toolbar has back, forward, reload, **Go to page**, **Open in system browser**, **Developer tools** and **Clear sign-ins**. Right-click the page for copy, paste, back, reload and **Inspect Element**.
 
 When a page can't load, the tab says why. For example, a refused connection usually means the dev server isn't running.
+
+## Using it from the keyboard
+
+Your page is a view of its own, so `Tab` doesn't go from the toolbar into it. Press `Enter` on **Go to page** (the keyboard button after the address), or press `Alt+5` until it has the focus. Opening an address with `Enter` goes into the page too, once it shows. `F6` leaves the page for the next part of the window, `Shift+F6` for the previous one, and `Ctrl+L` goes to the address bar.
 
 ## Keys inside the page
 
@@ -37,9 +41,12 @@ When a page can't load, the tab says why. For example, a refused connection usua
 | `F12` or `Ctrl+Shift+I` | Developer tools |
 | `Alt+Left` / `Alt+Right` | Back / forward |
 | `Ctrl+L` or `Alt+D` | Go to the address bar |
-| `Alt+1` to `Alt+7`, `Alt+M`, `Alt+T`, `Alt+E`, `Ctrl+B`, `Ctrl+N`, `Ctrl+Shift+T`, `Ctrl+,` | Grove Bench shortcuts, as usual |
+| `F6` / `Shift+F6` | Leave the page |
+| `Alt+1` to `Alt+7`, `Alt+M`, `Alt+T`, `Alt+E`, `Ctrl+B`, `Ctrl+G`, `Ctrl+N`, `Ctrl+Shift+A`, `Ctrl+Shift+T`, `Ctrl+,`, `F1` | Grove Bench shortcuts, as usual |
 
-`Ctrl+R` reloads the page while the page has focus. Elsewhere in Grove Bench it still opens the thread finder.
+Reload, back, forward, the address bar and `F12` work from the toolbar as well.
+
+`Ctrl+R` reloads the page while the page has focus. Elsewhere in Grove Bench, the toolbar included, it still opens the thread finder.
 
 ## The agent's browser
 

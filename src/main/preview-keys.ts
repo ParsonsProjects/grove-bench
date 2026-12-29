@@ -9,6 +9,8 @@ import { isGroveWindowShortcut } from '../shared/grove-shortcuts.js';
 export interface KeyInput {
   type: string;
   key: string;
+  /** The key's place, for other layouts. */
+  code?: string;
   control: boolean;
   shift: boolean;
   alt: boolean;
@@ -34,7 +36,7 @@ export function previewKeyAction(input: KeyInput): PreviewKeyAction | null {
   if (alt && !ctrl && key === 'ArrowRight') return { kind: 'page', command: 'forward' };
   if ((ctrl && !alt && !shift && lower === 'l') || (alt && !ctrl && lower === 'd')) return { kind: 'focusAddress' };
 
-  if (isGroveWindowShortcut({ key, ctrl, shift, alt })) return { kind: 'grove' };
+  if (isGroveWindowShortcut({ key, code: input.code, ctrl, shift, alt })) return { kind: 'grove' };
   return null;
 }
 

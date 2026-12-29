@@ -48,6 +48,7 @@
   {#if !headless}
   <button
     onclick={() => expanded = !expanded}
+    aria-expanded={expanded}
     class="w-full flex items-center gap-2 text-left text-xs hover:bg-accent/30 -ml-1 pl-1 py-0.5"
   >
     <span class="text-muted-foreground font-bold">{toolName}</span>
@@ -59,7 +60,7 @@
     {:else if result !== undefined}
       <span class="text-muted-foreground">done</span>
     {/if}
-    <span class="text-muted-foreground transition-transform {expanded ? 'rotate-90' : ''}">&rsaquo;</span>
+    <span class="text-muted-foreground transition-transform {expanded ? 'rotate-90' : ''}" aria-hidden="true">&rsaquo;</span>
   </button>
   {/if}
 
@@ -70,7 +71,7 @@
       {#if result !== undefined}
         <div class="text-muted-foreground mt-1 mb-0.5">{isError ? 'error' : 'output'}</div>
         <div class="relative group/gen-out">
-          <CopyButton text={result} class="absolute top-1 right-1 opacity-0 group-hover/gen-out:opacity-100" />
+          <CopyButton text={result} class="absolute top-1 right-1 opacity-0 group-hover/gen-out:opacity-100 focus-visible:opacity-100" />
           <pre class="overflow-x-auto max-h-64 overflow-y-auto p-2 bg-card whitespace-pre-wrap
             {isError ? 'text-red-300' : 'text-muted-foreground'}">{result}</pre>
         </div>

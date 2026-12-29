@@ -8,6 +8,7 @@
   import { fly } from 'svelte/transition';
   import PlayIcon from '@lucide/svelte/icons/play';
   import XIcon from '@lucide/svelte/icons/x';
+  import { toastTimer } from '../lib/toast-timer.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { cutOffReasonText } from '../../shared/cut-off.js';
@@ -40,7 +41,7 @@
 
 {#if threads.length > 0}
   <!-- Placed by the toast stack in App.svelte. -->
-  <div transition:fly={{ y: 8, duration: 140 }} data-testid="cut-off-toast">
+  <div transition:fly={{ y: 8, duration: 140 }} {@attach toastTimer(null, () => {})} data-testid="cut-off-toast">
     <div class="bg-popover border border-border shadow-xl">
       <Notice tone="warning" title={one ? '1 turn was cut off' : `${threads.length} turns were cut off`} layout="stacked">
         {#snippet actions()}

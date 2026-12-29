@@ -4,6 +4,7 @@ import { render, cleanup, screen, fireEvent, within } from '@testing-library/sve
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { threadItemsStore } from '../stores/threadItems.svelte.js';
 
 import StatusBarActivity from './StatusBarActivity.svelte';
@@ -113,5 +114,49 @@ describe('StatusBarActivity', () => {
     const popup = await openPopup();
     await vi.waitFor(() => expect(mockGroveBench.getThreadItems).toHaveBeenCalled());
     expect(within(popup).queryByRole('button', { name: /Tasks|Files/ })).toBeNull();
+  });
+
+  it('keeps the keyboard in the popup as it turns to the tasks and back', async () => {
+    render(StatusBarActivity, { sessionId: ACTIVE });
+    const popup = await openPopup();
+    const tasks = await within(popup).findByRole('button', { name: /Tasks/ });
+    tasks.focus();
+    await fireEvent.click(tasks);
+    const back = within(popup).getByRole('button', { name: 'Activity' });
+    await vi.waitFor(() => expect(back).toHaveFocus());
+    await fireEvent.click(back);
+    await vi.waitFor(() => expect(within(popup).getByRole('button', { name: /Tasks/ })).toHaveFocus());
+  });
+
+  it('goes to the next task as one is dismissed, then to its own button', async () => {
+    const task = { status: 'completed', totalTokens: 0, toolUses: 0, durationMs: 0 } as const;
+    backgroundTaskStore.tasksBySession = { [ACTIVE]: {
+      a: { ...task, taskId: 'a', description: 'first' }, b: { ...task, taskId: 'b', description: 'second' },
+    } };
+    render(StatusBarActivity, { sessionId: ACTIVE });
+    const popup = await openPopup();
+    const dismiss = () => within(popup).getAllByRole('button', { name: 'Dismiss' });
+    dismiss()[0].focus();
+    await fireEvent.click(dismiss()[0]);
+    await vi.waitFor(() => expect(dismiss()).toHaveLength(1));
+    await vi.waitFor(() => expect(dismiss()[0]).toHaveFocus());
+    await fireEvent.click(dismiss()[0]);
+    await vi.waitFor(() => expect(screen.getByTestId('activity')).toHaveFocus());
+    backgroundTaskStore.tasksBySession = {};
+  });
+
+  it('Show puts the keyboard on the request', async () => {
+    messageStore.messagesBySession = { [ACTIVE]: [{ kind: 'permission', id: 'p1', resolved: false }] } as never;
+    const request = document.body.appendChild(document.createElement('div'));
+    request.dataset.waiting = ACTIVE;
+    request.innerHTML = '<button>Allow</button><button data-waiting-focus>Deny</button>';
+    render(StatusBarActivity, { sessionId: ACTIVE });
+    const show = within(await openPopup()).getByRole('button', { name: 'Show' });
+    show.focus();
+    await fireEvent.click(show);
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Deny' })).toHaveFocus());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByRole('button', { name: 'Deny' })).toHaveFocus();
+    request.remove();
   });
 });

@@ -2,6 +2,7 @@
   import { settingsStore } from '../../stores/settings.svelte.js';
   import { store } from '../../stores/sessions.svelte.js';
   import { DEFAULT_REPO_COLORS } from '../../lib/repo-colors.js';
+  import { moveFocus } from '../../lib/return-focus.js';
   import * as Select from '$lib/components/ui/select/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
@@ -161,7 +162,10 @@
               <Button
                 variant="link"
                 size="inline"
-                onclick={() => {
+                onclick={(e: MouseEvent) => {
+                  // This button goes; the colour it reset is beside it
+                  const row = (e.currentTarget as HTMLElement).closest('li');
+                  void moveFocus(() => row?.querySelector('input'));
                   const { [repo]: _, ...rest } = settingsStore.draft.repoColors;
                   settingsStore.draft.repoColors = rest;
                 }}

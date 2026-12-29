@@ -10,6 +10,7 @@
   import type { ToolView } from '../../shared/tool-view.js';
   import { isMarkdownFile } from '../../shared/attachments.js';
   import { openWorktreeFile } from '$lib/worktree-files.js';
+  import { keepFocus } from '../lib/return-focus.js';
   import { changesFocusStore } from '../stores/changesFocus.svelte.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
 
@@ -48,6 +49,9 @@
   let heldBack = $derived(!!quick?.large && !shown);
   /** "Compare line by line" was clicked: work it out in full. */
   let compared = $state(false);
+  let diffEl = $state<HTMLElement>();
+  /** "Show edit" and "Compare line by line" go once pressed: on to the edit. */
+  const toDiff = () => void keepFocus(() => diffEl);
 
   let shownDiff = $derived(!quick || heldBack ? null : fullEditDiff(view, filePath, compared ? null : quick.diff));
   let diffLines = $derived(shownDiff?.lines ?? []);
@@ -135,7 +139,7 @@
           class="text-foreground/80 hover:text-primary hover:underline cursor-pointer"
           title="Open in editor"
         >{filePath}</button>
-        <CopyButton text={filePath} class="opacity-0 group-hover/diff-hdr:opacity-100 shrink-0" />
+        <CopyButton text={filePath} class="opacity-0 group-hover/diff-hdr:opacity-100 focus-visible:opacity-100 shrink-0" />
       {/if}
       {#if pending && !headless}
         <Pulse />
@@ -143,7 +147,7 @@
         <span class="text-destructive">error</span>
       {:else if heldBack || diffLines.length > 0}
         <div class="ml-auto flex items-center gap-3">
-          <CopyButton text={copyContent} class="opacity-0 group-hover/diff-hdr:opacity-100" />
+          <CopyButton text={copyContent} class="opacity-0 group-hover/diff-hdr:opacity-100 focus-visible:opacity-100" />
           {#if isMarkdown}
             <Button
               variant="quiet"
@@ -198,9 +202,9 @@
 
 {#snippet diffBody()}
   {#if heldBack}
-    <LargeDiffNotice kind="edit" size={editSize(view)} label={view.path ? `Show edit to ${view.path}` : undefined} onShow={() => (shown = true)} />
+    <LargeDiffNotice kind="edit" size={editSize(view)} label={view.path ? `Show edit to ${view.path}` : undefined} onShow={() => { shown = true; toDiff(); }} />
   {:else}
-    {#if shownDiff && !shownDiff.linedUp}<OldThenNewNotice diff={shownDiff} label={view.path ? `Compare edit to ${view.path} line by line` : undefined} onCompare={() => (compared = true)} />{/if}
-    <DiffView lines={diffLines} {sideBySide} {filePath} deferHighlight />
+    {#if shownDiff && !shownDiff.linedUp}<OldThenNewNotice diff={shownDiff} label={view.path ? `Compare edit to ${view.path} line by line` : undefined} onCompare={() => { compared = true; toDiff(); }} />{/if}
+    <div bind:this={diffEl} tabindex="-1"><DiffView lines={diffLines} {sideBySide} {filePath} deferHighlight /></div>
   {/if}
 {/snippet}

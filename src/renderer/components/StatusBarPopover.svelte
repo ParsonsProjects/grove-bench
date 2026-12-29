@@ -14,14 +14,19 @@
    * the prompt must still reach them. A menu over it (DropdownMenu,
    * ContextMenu) takes Escape first: the key closes that, not the panel.
    *
+   * Tabbed out of, it closes, as it would lie over what has the keyboard. A
+   * choice that closes it takes the button pressed with it, so the keyboard
+   * goes back to the trigger, unless something else has taken it by then.
+   *
    * Closes when it unmounts too: a chip that goes away and comes back (the
    * pending tools count, say) must not reopen its popover by itself.
    */
-  import { onDestroy, type Snippet } from 'svelte';
+  import { onDestroy, tick, type Snippet } from 'svelte';
   import { fly } from 'svelte/transition';
   import { cn } from '$lib/utils.js';
   import { menuPanel } from '$lib/components/ui/menu/index.js';
   import { aboveBar, keepInViewport } from '../lib/keep-in-viewport.js';
+  import { keepFocus } from '../lib/return-focus.js';
 
   let {
     open = $bindable(false),
@@ -70,6 +75,28 @@
 
   let root = $state<HTMLDivElement | null>(null);
 
+  const triggerButton = () =>
+    root?.querySelector<HTMLElement>('[data-popover-trigger]') ?? root?.querySelector<HTMLElement>('button');
+
+  // Before the panel goes: is the keyboard in it?
+  $effect.pre(() => {
+    if (open || !root?.contains(document.activeElement)) return;
+    // A tick late, so what the choice opened comes first.
+    void tick().then(() => keepFocus(triggerButton));
+  });
+
+  /** Drawn over the page by something in the panel, or asked by it: still
+   *  part of it. */
+  const PART_OF_IT = '[role="menu"], [role="listbox"], [aria-modal="true"]';
+
+  function onfocusout(e: FocusEvent) {
+    const to = e.relatedTarget;
+    // Nothing has it now (what had it went), or a box around all this does (a
+    // click on the panel's text): neither is leaving.
+    if (!open || !(to instanceof Element) || !root || root.contains(to) || to.contains(root)) return;
+    if (!to.closest(PART_OF_IT)) open = false;
+  }
+
   $effect(() => {
     if (!open) return;
     const onClick = (e: MouseEvent) => {
@@ -87,12 +114,14 @@
       // (Not only the mark: the page runs pending updates between listeners
       // on a real key press, so the menu may be gone by the time this looks.)
       if (e.defaultPrevented || root?.querySelector('[role="menu"]')) return;
+      // A text box with its list of choices showing closes that first.
+      if (root?.querySelector('[role="combobox"][aria-expanded="true"]:focus')) return;
       open = false;
       const focused = document.activeElement;
       if (focused && focused !== document.body && !root?.contains(focused)) return;
       e.stopPropagation();
       if (focused && root?.contains(focused)) {
-        (root.querySelector<HTMLElement>('[data-popover-trigger]') ?? root.querySelector<HTMLElement>('button'))?.focus();
+        triggerButton()?.focus();
       }
     };
     window.addEventListener('click', onClick);
@@ -114,7 +143,7 @@
   ));
 </script>
 
-<div bind:this={root} class="{anchored ? 'relative' : ''} {className}">
+<div bind:this={root} {onfocusout} class="{anchored ? 'relative' : ''} {className}">
   {@render trigger()}
   <!-- One block, not an {#if animate} inside {#if open}: a transition is
        local, so it only plays when its own block opens or closes. -->

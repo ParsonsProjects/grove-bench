@@ -4,8 +4,9 @@
   import { threadWorking } from '../lib/thread-working.js';
   import { prStore } from '../stores/pr.svelte.js';
   import { branchPickerRows } from '../lib/branch-picker.js';
+  import { comboboxAria, optionId } from '../lib/combobox.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
-  import { menuItem, menuPanel } from '$lib/components/ui/menu/index.js';
+  import { menuItem, menuItemActive, menuPanel } from '$lib/components/ui/menu/index.js';
   import { cn } from '$lib/utils.js';
   import CheckIcon from '@lucide/svelte/icons/check';
   import PlusIcon from '@lucide/svelte/icons/plus';
@@ -39,6 +40,8 @@
   ]);
   /** `highlighted`, kept in range when the fetch shortens the list. */
   let active = $derived(Math.min(highlighted, options.length - 1));
+  const uid = $props.id();
+  const listId = `${uid}-branches`;
 
   onMount(() => {
     inputEl?.focus();
@@ -96,6 +99,8 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
+    // An input method's own keys (Enter takes its suggestion).
+    if (e.isComposing) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       void move(1);
@@ -126,6 +131,8 @@
       spellcheck="false"
       class="w-full bg-transparent text-foreground placeholder:text-muted-foreground outline-none font-mono"
       placeholder="Switch to a branch, or type a new name"
+      aria-label="Branch to switch to"
+      {...comboboxAria(true, listId, active >= 0 ? optionId(listId, active) : undefined)}
     />
   </div>
 
@@ -138,20 +145,26 @@
   <!-- Above the list: the popover grows upward from the status bar, so
        anything added below the rows would slide them under the cursor. -->
   {#if error}
-    <div class="px-2 py-1.5 border-b border-border text-red-400 break-words">{error}</div>
+    <div class="px-2 py-1.5 border-b border-border text-red-400 break-words" role="alert">{error}</div>
   {/if}
 
-  <div class="max-h-64 overflow-y-auto py-1" bind:this={listEl}>
+  <!-- mousedown is cancelled so a click leaves the keyboard in the box. -->
+  <div class="max-h-64 overflow-y-auto py-1" bind:this={listEl} id={listId} role="listbox" tabindex="-1" aria-label="Branches" onmousedown={(e) => e.preventDefault()}>
     {#if loading}
       <div class="px-2 py-3 text-muted-foreground text-center">Loading branches…</div>
     {:else}
       {#each options as opt, i (opt.create ? `+${opt.name}` : opt.name)}
         <button
+          type="button"
+          role="option"
+          id={optionId(listId, i)}
+          tabindex="-1"
+          aria-selected={i === active}
           data-index={i}
           onclick={() => switchTo(opt.name, opt.create)}
           onmouseenter={() => highlighted = i}
           disabled={switching}
-          class={cn(menuItem(), i === active && 'bg-accent text-accent-foreground')}
+          class={cn(menuItem(), i === active && menuItemActive)}
           title={opt.create
             ? 'Create this branch from the current commit and switch to it. Uncommitted changes come along.'
             : opt.name}
@@ -160,7 +173,7 @@
             {#if opt.create}
               <PlusIcon class="size-3" aria-hidden="true" />
             {:else if opt.name === currentBranch}
-              <CheckIcon class="size-3" aria-hidden="true" />
+              <CheckIcon class="size-3" aria-hidden="true" /><span class="sr-only">This thread's branch:</span>
             {/if}
           </span>
           {#if opt.create}

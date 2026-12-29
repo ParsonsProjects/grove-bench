@@ -30,6 +30,10 @@
   import { usageStore } from '../stores/usage.svelte.js';
   import { dayDividers, dayStart } from '$lib/message-dates.js';
   import { whileShown } from '$lib/while-shown.js';
+  import { matchesKey, modalOpen } from '$lib/keyboard-shortcuts.js';
+  import { provideMessageActions } from '$lib/message-actions.js';
+  import { keepFocus } from '$lib/return-focus.js';
+  import { focusAfterAnswer, isWaiting, requestLosesKeyboard, waitingText } from '$lib/waiting-request.js';
   import { sessionRepoColor } from '$lib/session-repo-color.js';
   import { sessionSpriteState } from '$lib/session-sprite-state.js';
   import type { Bookmark, EventSearchHit } from '../../shared/types.js';
@@ -39,6 +43,8 @@
 
   /** One lightbox for the thread's images, which steps through them all. */
   const threadImages = provideThreadImages();
+  let contextMenu = $state<{ openFor: (msgId: string, button: HTMLElement) => void }>();
+  provideMessageActions((msgId, button) => contextMenu?.openFor(msgId, button));
 
   let scrollContainer = $state<HTMLDivElement>();
   let shouldAutoScroll = $state(true);
@@ -56,6 +62,14 @@
   let streamingThinking = $derived(messageStore.getStreamingThinking(sessionId));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let activity = $derived(messageStore.getActivity(sessionId));
+
+  // ─── What the agent waits on you for ───
+  let waiting = $derived(messageStore.needsInput(sessionId) ? allMessages.filter(isWaiting) : []);
+  // Before drawing: an answered request's buttons go, and the keyboard with them.
+  $effect.pre(() => {
+    const now = waiting;
+    untrack(() => { if (requestLosesKeyboard(scrollContainer, now)) void focusAfterAnswer(sessionId); });
+  });
 
   // View mode — Detailed shows everything; Summary draws each turn with its
   // steps folded behind a summary line; Focus shows only assistant text,
@@ -187,8 +201,11 @@
     // whose prompt joins it.
     const id = row?.dataset.msgId ?? row?.querySelector<HTMLElement>('[data-msg-id]')?.dataset.msgId;
     const before = row ? placeOf(row, id).getBoundingClientRect().top : 0;
+    const hadKeyboard = !!el?.contains(document.activeElement);
     change();
     await tick();
+    // The "Load older" button may have gone, with the keyboard on it.
+    if (hadKeyboard) void keepFocus(() => el);
     if (!el || !row) return;
     const now = row.isConnected ? row : id ? rowHolding(el, id) : undefined;
     if (!now) return;
@@ -543,6 +560,31 @@
     jumpScrolling = false;
   }
 
+  /** The lowest scrollTop since a key scrolled up while following: not
+   *  following again until the reader is back at the very end. An arrow key
+   *  moves less than FOLLOW_PX, so new output would undo every press. */
+  let keyedUpTo: number | null = null;
+
+  function handleScrollerKey(e: KeyboardEvent) {
+    endJumpScroll();
+    if (e.altKey || e.metaKey || e.defaultPrevented || !scrollContainer) return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, [data-comment-box]')) return;
+    if (e.key === 'End' && !e.shiftKey) {
+      // Follow from here: the browser would stop where the end was as the key
+      // was pressed, short of what is still being written.
+      e.preventDefault();
+      scrollToBottom();
+      return;
+    }
+    if (scrollContainer.scrollTop <= 0) return;
+    // Space on a control presses it.
+    const up = e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home'
+      || (e.key === ' ' && e.shiftKey && e.target === scrollContainer);
+    if (!up) return;
+    keyedUpTo = scrollContainer.scrollTop;
+    shouldAutoScroll = false;
+  }
+
   /** The reader's own wheel or click: any jump's scroll is over, and a
    *  bookmark's ring goes (not on a key, which may be Ctrl+C). */
   function readerMoved() {
@@ -794,14 +836,41 @@
     return composerKey && marks ? marks.rangeOf(composerKey) : undefined;
   });
 
+  /** What had the keyboard when the comment box opened. */
+  let commentFrom: Element | null = null;
+
+  /** The box went: back to what opened it, or else to its message. */
+  function leaveComment(msgId: string | null | undefined) {
+    const from = commentFrom === document.body ? null : commentFrom;
+    commentFrom = null;
+    void keepFocus(
+      () => from,
+      () => (msgId ? scrollContainer?.querySelector(`[data-message-actions="${CSS.escape(msgId)}"]`) : null),
+      () => scrollContainer,
+    );
+  }
+
+  function saveComposer() {
+    const msgId = composer?.msgId;
+    threadCommentStore.saveDraft(sessionId);
+    leaveComment(msgId);
+  }
+
+  function cancelComposer() {
+    const msgId = composer?.msgId;
+    threadCommentStore.closeDraft(sessionId);
+    leaveComment(msgId);
+  }
+
   /** Comment on a passage selected in the thread (SelectionMenu, the
-   *  right-click menu). */
+   *  right-click menu), or on a whole message (its Message actions). */
   function startComment(selection: { text: string; msgId: string; links: FoundLink[]; range: Range }) {
     const row = scrollContainer?.querySelector(`[data-msg-id="${selection.msgId}"]`);
     const found = row ? quoteOf(row, selection.range) : null;
     if (!found) return;
     const msg = thread.find((m) => m.id === selection.msgId);
     composerOpened++;
+    commentFrom = document.activeElement;
     threadCommentStore.openDraft(sessionId, {
       id: null,
       msgId: selection.msgId,
@@ -815,15 +884,17 @@
   }
 
   function deleteComposer() {
-    const id = composer?.id;
+    const { id, msgId } = composer ?? {};
     threadCommentStore.closeDraft(sessionId);
     if (id) threadCommentStore.remove(sessionId, id);
+    leaveComment(msgId);
   }
 
   function openComment(id: string) {
     const c = comments.find((x) => x.id === id);
     if (!c || composer?.id === id) return;
     composerOpened++;
+    commentFrom = document.activeElement;
     threadCommentStore.openDraft(sessionId, {
       id: c.id,
       msgId: c.msgId,
@@ -901,9 +972,22 @@
     return marks?.rangeOf(key);
   }
 
+  /** What had the keyboard when the search opened. */
+  let searchFrom: Element | null = null;
+
+  function openSearch() {
+    searchFrom = document.activeElement;
+    searchOpen = true;
+  }
+
+  /** The keyboard goes back where it was, or to the thread, where the arrow
+   *  keys scroll, when the search went to a match. */
   function closeSearch() {
+    const from = currentMatchId === null && searchFrom !== document.body ? searchFrom : scrollContainer;
     searchOpen = false;
+    searchFrom = null;
     currentMatchId = null;
+    void keepFocus(() => from);
   }
 
   function handleSearchKeydown(e: KeyboardEvent) {
@@ -912,10 +996,11 @@
     // chat is in view (a tab with no room beside it hides this pane the same way).
     if (!threadOpen) return;
     if (!messageStore.isThreadShown(sessionId)) return;
-    if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+    // Behind a dialog it would take the keyboard from it.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && matchesKey(e, 'f') && !modalOpen()) {
       e.preventDefault();
-      searchOpen = !searchOpen;
-      if (!searchOpen) currentMatchId = null;
+      if (searchOpen) closeSearch();
+      else openSearch();
     }
     if (e.key === 'Escape') {
       fallbackBookmark = null;
@@ -1036,7 +1121,12 @@
     const { scrollTop, scrollHeight, clientHeight } = scrollContainer;
     // Hidden: no layout, so this says nothing about where the user is.
     if (clientHeight === 0) return;
-    shouldAutoScroll = scrollHeight - scrollTop - clientHeight < FOLLOW_PX;
+    const below = scrollHeight - scrollTop - clientHeight;
+    if (keyedUpTo !== null) {
+      const back = below < 2 && scrollTop > keyedUpTo;
+      keyedUpTo = back ? null : Math.min(keyedUpTo, scrollTop);
+    }
+    shouldAutoScroll = keyedUpTo === null && below < FOLLOW_PX;
     if (!shouldAutoScroll && scrollTop < clientHeight) void loadOlderOnScroll();
   }
 
@@ -1044,6 +1134,8 @@
     if (scrollContainer) {
       followLatest();
       scrollContainer.scrollTop = scrollContainer.scrollHeight;
+      // The button goes.
+      void keepFocus(() => scrollContainer);
     }
   }
 
@@ -1054,6 +1146,7 @@
    *  a jump's smooth scroll passes near the bottom and would lose its target. */
   function followLatest() {
     shouldAutoScroll = true;
+    keyedUpTo = null;
     visibleCount = Math.max(PAGE_SIZE, filledCount);
   }
 </script>
@@ -1062,10 +1155,20 @@
   <MessageSearchBar {sessionId} onclose={closeSearch} onjump={handleJump} />
 {/if}
 
+<!-- Only its text changes, so it is said when the waiting starts and when
+     how much waits changes, not on every message. -->
+<div role="status" class="sr-only">{waitingText(waiting)}</div>
+
 <div class="flex-1 relative overflow-hidden">
-<!-- svelte-ignore a11y_no_static_element_interactions -->
+<!-- A Tab stop, so the arrow and Page keys scroll it. Its region (Thread,
+     WorkspacePane) names the pane; this names what's in it. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
-  class="pixel-bg h-full overflow-y-auto overflow-x-hidden py-3 relative {column ? 'thread-column' : 'thread-wide px-4'}"
+  role="group"
+  aria-label="Messages"
+  tabindex="0"
+  data-region-focus
+  class="pixel-bg h-full overflow-y-auto overflow-x-hidden py-3 relative outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset {column ? 'thread-column' : 'thread-wide px-4'}"
   data-thread-width={column ? 'column' : 'wide'}
   class:flex={arrival !== null}
   class:flex-col={arrival !== null}
@@ -1076,7 +1179,7 @@
   onmousedown={readerMoved}
   onclick={openCommentAt}
   onwheel={readerMoved}
-  onkeydown={endJumpScroll}
+  onkeydown={handleScrollerKey}
   ontouchstart={endJumpScroll}
 >
   <!-- Clipped to the view: the dots reach 726px down, and unclipped they
@@ -1115,7 +1218,7 @@
         variant="subtle"
         size="xs"
         onclick={loadOlderEvents}
-        disabled={isLoadingOlderEvents}
+        busy={isLoadingOlderEvents}
         class="bg-card/80"
       >
         {isLoadingOlderEvents ? 'Loading...' : `\u2191 Load ${unloadedEventCount} older events from history`}
@@ -1324,8 +1427,8 @@
         layout={marksLayout}
         bind:body={composer.body}
         isNew={composer.id === null}
-        onsave={() => threadCommentStore.saveDraft(sessionId)}
-        oncancel={() => threadCommentStore.closeDraft(sessionId)}
+        onsave={saveComposer}
+        oncancel={cancelComposer}
         ondelete={composer.id === null ? undefined : deleteComposer}
       />
     {/key}
@@ -1352,7 +1455,7 @@
         <Button
           variant="quiet"
           size="icon-2xs"
-          onclick={() => missingCommentId = null}
+          onclick={() => { missingCommentId = null; void keepFocus(() => scrollContainer); }}
           title="Dismiss"
           aria-label="Dismiss"
         ><XIcon /></Button>
@@ -1369,7 +1472,7 @@
         <Button
           variant="quiet"
           size="icon-2xs"
-          onclick={() => fallbackBookmark = null}
+          onclick={() => { fallbackBookmark = null; void keepFocus(() => scrollContainer); }}
           title="Dismiss"
           aria-label="Dismiss"
         ><XIcon /></Button>
@@ -1382,7 +1485,7 @@
 </div>
 
 <SelectionMenu {sessionId} container={scrollContainer} oncomment={startComment} />
-<ActivityContextMenu {sessionId} container={scrollContainer} oncomment={startComment} />
+<ActivityContextMenu bind:this={contextMenu} {sessionId} container={scrollContainer} oncomment={startComment} />
 <LazyImageLightbox images={threadImages} />
 
 <style>

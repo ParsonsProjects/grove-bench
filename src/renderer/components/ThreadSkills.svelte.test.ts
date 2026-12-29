@@ -225,8 +225,8 @@ describe('ThreadSkills', () => {
     await fireEvent.contextMenu(card, { clientX: 10, clientY: 20 });
     expect(screen.getByRole('menu', { name: 'deploy' })).toBeInTheDocument();
     expect(screen.getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['Edit SKILL.md', 'Open folder', 'Who can use it…', 'Disable']);
-    await fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('menu')).toBeNull();
+    await fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     expect(skillsPanelStore.open).toBe(true);
   });
 
@@ -359,6 +359,46 @@ describe('ThreadSkills', () => {
     // Still open, to try something else.
     expect(screen.getByRole('group', { name: 'Who can use triage' })).toBeInTheDocument();
     store.setError(null);
+  });
+
+  it("puts the keyboard in a card's menu, and back on its button after Escape", async () => {
+    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+    thread('claude-code');
+    mockGroveBench.listSkills.mockResolvedValue(many);
+    render(ThreadSkills, { sessionId: 't1' });
+    const more = await screen.findByRole('button', { name: 'More for triage' });
+    more.focus();
+    await press('Enter'); // which a real button turns into a click
+    await fireEvent.click(more);
+    // By focus, not by role: once placed, the menu counts as hidden in jsdom, which has no layout
+    await waitFor(() => expect(document.activeElement).toHaveTextContent('Edit SKILL.md'));
+    expect(document.activeElement).toHaveAttribute('role', 'menuitem');
+    await press('ArrowDown');
+    expect(document.activeElement).toHaveTextContent('Open folder');
+    await press('Escape');
+    await waitFor(() => expect(more).toHaveFocus());
+    expect(skillsPanelStore.open).toBe(true);
+  });
+
+  it('moves the keyboard into "Who can use it", and back to the card when it closes', async () => {
+    thread('claude-code');
+    mockGroveBench.listSkills.mockResolvedValue(many);
+    render(ThreadSkills, { sessionId: 't1' });
+    await choose('triage', 'Who can use it…');
+    const form = screen.getByRole('group', { name: 'Who can use triage' });
+    await waitFor(() => expect(form).toContainElement(document.activeElement as HTMLElement));
+    expect(document.activeElement).toHaveAttribute('role', 'radio');
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'More for triage' })).toHaveFocus());
+  });
+
+  it('goes back to the card of the skill that was edited', async () => {
+    thread('claude-code');
+    mockGroveBench.listSkills.mockResolvedValue(many);
+    skillsPanelStore.lastEdited = 'triage';
+    render(ThreadSkills, { sessionId: 't1' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'More for triage' })).toHaveFocus());
+    expect(skillsPanelStore.lastEdited).toBeNull();
   });
 
   it('closes "Who can use it" on Escape or Cancel', async () => {

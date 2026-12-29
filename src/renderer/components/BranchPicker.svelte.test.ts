@@ -131,4 +131,25 @@ describe('BranchPicker', () => {
 
     expect(onclose).toHaveBeenCalled();
   });
+
+  it('is a combobox over a list: the arrows move what it points at', async () => {
+    renderPicker();
+    await flush();
+    const box = screen.getByRole('combobox', { name: 'Branch to switch to' });
+    const active = () => document.getElementById(box.getAttribute('aria-activedescendant')!);
+    expect(document.getElementById(box.getAttribute('aria-controls')!)).toBe(screen.getByRole('listbox', { name: 'Branches' }));
+    const first = active();
+    expect(first).toHaveAttribute('aria-selected', 'true');
+    await fireEvent.keyDown(box, { key: 'ArrowDown' });
+    expect(active()).not.toBe(first);
+    expect(screen.getAllByRole('option', { selected: true })).toEqual([active()]);
+  });
+
+  it('says why a switch was refused at once', async () => {
+    mockGroveBench.switchBranch.mockResolvedValue({ success: false, error: 'You have unsaved changes' });
+    renderPicker();
+    await flush();
+    await fireEvent.click(screen.getByText('feat-b'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('unsaved changes');
+  });
 });

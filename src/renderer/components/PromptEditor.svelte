@@ -2,7 +2,8 @@
   import type { Snippet } from 'svelte';
   import { tick, untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
-  import { focusLost } from '../lib/return-focus.js';
+  import { focusLost, keepFocus } from '../lib/return-focus.js';
+  import { comboboxAria, optionId } from '../lib/combobox.js';
   import { interruptTurn } from '../lib/interrupt-turn.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
@@ -12,9 +13,9 @@
   import { lazyComponent } from '../lib/lazy-component.js';
   import { canCompact } from '../lib/agent-commands.js';
   import MessageQueue from './MessageQueue.svelte';
+  import SlashMenu from './SlashMenu.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
-  import * as Command from '$lib/components/ui/command/index.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import CheckIcon from '@lucide/svelte/icons/check';
   import CornerDownRightIcon from '@lucide/svelte/icons/corner-down-right';
@@ -109,6 +110,8 @@
   let pickerQuery = $state('');
   let atStartIndex = $state(-1);
   let pickerRef: FilePickerPopup | undefined = $state();
+  /** The row the file picker is on, for aria-activedescendant. */
+  let pickerActiveId = $state<string>();
   // The @ file picker (and fuse.js, which only it uses here) loads the first
   // time @ is typed.
   const loadFilePicker = lazyComponent(() => import('./FilePickerPopup.svelte'));
@@ -205,6 +208,16 @@
       ? allCommands.filter((c) => c.name.toLowerCase().includes(commandQuery.toLowerCase()))
       : allCommands,
   );
+
+  let commandRows = $derived(filteredCommands.map((c) => ({ ...c, label: c.name })));
+
+  const uid = $props.id();
+  const pickerListId = `${uid}-files`;
+  const commandListId = `${uid}-commands`;
+  /** The open list, for a screen reader: the file picker takes the keys first. */
+  let listAria = $derived(pickerOpen
+    ? comboboxAria(true, pickerListId, pickerActiveId)
+    : comboboxAria(commandPickerOpen && filteredCommands.length > 0, commandListId, optionId(commandListId, commandSelectedIndex)));
 
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
 
@@ -373,6 +386,9 @@
   const PICKER_KEYS = new Set(['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
 
   function handleKeydown(e: KeyboardEvent) {
+    // Keys that belong to an input method (Japanese, Chinese): Enter there
+    // takes its suggestion, not this message.
+    if (e.isComposing) return;
     if (pickerOpen && pickerRef) {
       if (pickerRef.handleKeydown(e)) return;
     } else if (pickerOpen) {
@@ -399,7 +415,7 @@
         commandSelectedIndex = (commandSelectedIndex - 1 + filteredCommands.length) % filteredCommands.length;
         return;
       }
-      if (e.key === 'Tab') {
+      if (e.key === 'Tab' && !e.shiftKey) {
         e.preventDefault();
         const cmd = filteredCommands[commandSelectedIndex];
         if (cmd) {
@@ -408,7 +424,7 @@
         }
         return;
       }
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         const cmd = filteredCommands[commandSelectedIndex];
         if (cmd) {
@@ -449,6 +465,13 @@
     if (e.key === 'Tab' && showSuggestion && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       useSuggestion(suggestion!);
+      return;
+    }
+
+    // Tab goes on out of the box: a list left open would lie over the thread.
+    if (e.key === 'Tab') {
+      closePicker();
+      closeCommandPicker();
       return;
     }
 
@@ -515,6 +538,7 @@
     pickerOpen = false;
     pickerQuery = '';
     atStartIndex = -1;
+    pickerActiveId = undefined;
   }
 
   function closeCommandPicker() {
@@ -561,6 +585,15 @@
 
   function handleStop() {
     interruptTurn(sessionId);
+    // Stop goes with the turn.
+    void keepFocus(() => textarea);
+  }
+
+  /** The send button: with the message gone it is off, and an off button
+   *  drops the keyboard. */
+  function sendFromButton(e: MouseEvent) {
+    handleSubmit({ steer: steersWith(e.altKey) });
+    if (!canSend) refocus();
   }
 
   // ─── Drag & Drop ───
@@ -680,6 +713,8 @@
         bind:this={pickerRef}
         {sessionId}
         query={pickerQuery}
+        listId={pickerListId}
+        bind:activeId={pickerActiveId}
         onselect={selectFile}
         onclose={closePicker}
       />
@@ -688,28 +723,14 @@
 
   <!-- Slash command autocomplete -->
   {#if commandPickerOpen && filteredCommands.length > 0}
-    <div class="absolute bottom-full left-4 mb-1 z-50 w-80">
-      <Command.Root shouldFilter={false} class="border border-border shadow-xl">
-        <Command.List class="max-h-48">
-          <Command.Group heading="Commands">
-            {#each filteredCommands as cmd, i (i)}
-              <Command.Item
-                value={cmd.name}
-                onSelect={() => selectCommand(cmd)}
-                data-selected={i === commandSelectedIndex || undefined}
-                class={i === commandSelectedIndex ? 'bg-accent text-accent-foreground' : ''}
-              >
-                <span class="font-mono text-primary">{cmd.name}</span>
-                {#if cmd.description}
-                  <span class="ms-auto truncate text-xs text-muted-foreground">{cmd.description}</span>
-                {/if}
-              </Command.Item>
-            {/each}
-          </Command.Group>
-          <Command.Empty>No matching commands</Command.Empty>
-        </Command.List>
-      </Command.Root>
-    </div>
+    <SlashMenu
+      items={commandRows}
+      heading="Commands"
+      listId={commandListId}
+      bind:selected={commandSelectedIndex}
+      onpick={(i: number) => selectCommand(filteredCommands[i])}
+      class="left-4 w-80"
+    />
   {/if}
 
   <!-- Drop overlay -->
@@ -778,6 +799,9 @@
           ? (enterSteers ? 'Message (Enter steers, Alt+Enter queues)' : 'Message (Enter queues, Alt+Enter steers)')
           : willQueue ? 'Message (Enter to queue, sent when free)' : 'Message (@ files, / commands, ! shell)')}
       aria-keyshortcuts={showSuggestion ? 'Tab' : undefined}
+      aria-label={queuedEdit ? 'Queued message' : 'Message'}
+      {...listAria}
+      data-region-focus
       rows="1"
       class="w-full grow basis-auto min-h-9 bg-transparent px-3 py-2 text-sm text-foreground
         placeholder:text-muted-foreground resize-none focus:outline-none
@@ -813,7 +837,7 @@
       <Button
         variant="default"
         size="icon-sm"
-        onclick={(e: MouseEvent) => handleSubmit({ steer: steersWith(e.altKey) })}
+        onclick={sendFromButton}
         disabled={!canSend}
         title={queuedEdit
           ? 'Save it in its place in the queue'

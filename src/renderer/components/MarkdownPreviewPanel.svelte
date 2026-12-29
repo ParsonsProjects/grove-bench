@@ -1,8 +1,7 @@
 <script module lang="ts">
-  /** The opening (dock.svelte: nextOpening) it last took the keyboard for:
-   *  mounting again for the same one (its thread's pane coming back) leaves
-   *  the keyboard where it is. */
-  let focusedOpening = 0;
+  import { DrawerFocus } from '../lib/return-focus.js';
+
+  const keyboard = new DrawerFocus();
 </script>
 
 <script lang="ts">
@@ -49,12 +48,9 @@
   });
 
   // Focused when opened, so Esc and the arrow keys work on it at once.
-  $effect(() => {
-    const opening = markdownPreviewStore.opening;
-    if (!contentEl || opening === focusedOpening) return;
-    focusedOpening = opening;
-    contentEl.focus({ preventScroll: true });
-  });
+  // Closed, it gives the keyboard back.
+  $effect(() => { if (contentEl) keyboard.take(contentEl, markdownPreviewStore.opening); });
+  $effect(() => { if (contentEl) return () => void keyboard.giveBack(() => markdownPreviewStore.open); });
 </script>
 
 {#if markdownPreviewStore.open}
@@ -82,7 +78,7 @@
         </Button>
       {/snippet}
     </PanelHeader>
-    <div class="flex-1 overflow-y-auto px-6 py-4 text-sm outline-none" tabindex="-1" bind:this={contentEl}>
+    <div class="flex-1 overflow-y-auto px-6 py-4 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset" tabindex="-1" bind:this={contentEl} data-region-focus>
       {#if codeView}
         <!-- The gutter fits the last line's number. -->
         <!-- eslint-disable-next-line svelte/no-at-html-tags -- codeFileHtml escapes each line, or sanitizes highlight.js output with DOMPurify -->

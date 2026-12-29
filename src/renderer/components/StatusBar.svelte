@@ -14,7 +14,7 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
-  import { CONTROL_IDS } from '../../shared/types.js';
+  import { controlForKey, controlSpoken, findControl } from '../lib/control-shortcuts.js';
   import { contextUsage } from '../lib/context-usage.js';
   import SessionControlsPopover from './SessionControlsPopover.svelte';
   import ContextGrove from './ContextGrove.svelte';
@@ -62,19 +62,17 @@
     // via CSS), so ignore shortcuts unless this is the active conversation.
     // Otherwise Alt+M/T/E cycles the control on every open conversation.
     if (store.activeSessionId !== sessionId) return;
-    if (e.altKey && e.key.toLowerCase() === 'm') {
-      e.preventDefault();
-      messageStore.cycleControl(sessionId, CONTROL_IDS.permissionMode);
-    }
-    if (e.altKey && e.key.toLowerCase() === 't') {
-      e.preventDefault();
-      messageStore.cycleControl(sessionId, CONTROL_IDS.thinking);
-    }
-    if (e.altKey && e.key.toLowerCase() === 'e') {
-      e.preventDefault();
-      messageStore.cycleControl(sessionId, CONTROL_IDS.effort);
-    }
+    const controlId = controlForKey(e);
+    if (!controlId) return;
+    e.preventDefault();
+    messageStore.cycleControl(sessionId, controlId);
+    const control = findControl(messageStore.getControlDescriptors(sessionId), controlId);
+    spoken = controlSpoken(control, control && messageStore.getControlValue(sessionId, control.id));
   }
+
+  /** What the last of those shortcuts set, said to a screen reader: the
+   *  keyboard is in the message box, not on the button that shows it. */
+  let spoken = $state('');
 
   onMount(() => window.addEventListener('keydown', handleKeydown));
   onDestroy(() => window.removeEventListener('keydown', handleKeydown));
@@ -95,4 +93,5 @@
   <StatusBarActivity {sessionId} />
   <span class="flex-1"></span>
   <StatusBarContext {sessionId} {contextWindow} />
+  <span class="sr-only" role="status">{spoken}</span>
 </div>

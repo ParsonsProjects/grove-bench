@@ -49,11 +49,11 @@
     });
   });
 
-  const canAdd = $derived(!!title.trim() && !!repo && !saving);
+  const canAdd = $derived(!!title.trim() && !!repo);
 
   async function submit(e?: Event) {
     e?.preventDefault();
-    if (!canAdd) return;
+    if (!canAdd || saving) return;
     if (followUpsStore.openIn(repo) >= FOLLOW_UP_LIMITS.openPerProject) {
       message = {
         tone: 'warning',
@@ -148,7 +148,7 @@
       </form>
       <Dialog.Footer>
         <Button variant="secondary" size="sm" onclick={() => followUpsStore.closeAdd()}>Cancel</Button>
-        <Button type="submit" form="new-follow-up" size="sm" disabled={!canAdd}>Add follow-up</Button>
+        <Button type="submit" form="new-follow-up" size="sm" disabled={!canAdd} busy={saving}>Add follow-up</Button>
       </Dialog.Footer>
     </Dialog.Content>
   </Dialog.Root>

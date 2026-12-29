@@ -23,6 +23,7 @@ class PreviewStore {
 
   private streamTails = new Map<string, string>();
   private focusAddressHandlers = new Map<string, () => void>();
+  private leavePageHandlers = new Map<string, () => void>();
   private started = false;
   /** Whether the user is looking at the agent's page right now (set by the panel). */
   private watchingAgent = new Set<string>();
@@ -139,15 +140,27 @@ class PreviewStore {
     };
   }
 
+  /** The panel registers how to take the keyboard as it leaves your page. */
+  onLeavePage(sessionId: string, handler: () => void): () => void {
+    this.leavePageHandlers.set(sessionId, handler);
+    return () => {
+      if (this.leavePageHandlers.get(sessionId) === handler) this.leavePageHandlers.delete(sessionId);
+    };
+  }
+
   private handleKey(sessionId: string, key: PreviewKeyForward): void {
     if (key.action === 'focusAddress') {
       this.focusAddressHandlers.get(sessionId)?.();
       return;
     }
+    // Grove still has the keyboard where it was before you clicked into the
+    // page (the message box, say). It was in this panel: F6 goes on from
+    // here, and a dialog that closes gives it back here.
+    this.leavePageHandlers.get(sessionId)?.();
     // A Grove shortcut pressed inside the page: replay it so the usual
     // window keydown handlers (tab switching, bookmarks, ...) run.
     window.dispatchEvent(new KeyboardEvent('keydown', {
-      key: key.key, ctrlKey: key.ctrlKey, shiftKey: key.shiftKey, altKey: key.altKey, metaKey: key.metaKey,
+      key: key.key, code: key.code, ctrlKey: key.ctrlKey, shiftKey: key.shiftKey, altKey: key.altKey, metaKey: key.metaKey,
       bubbles: true, cancelable: true,
     }));
   }
@@ -161,6 +174,7 @@ class PreviewStore {
     delete this.agentUnseenBySession[sessionId];
     this.streamTails.delete(sessionId);
     this.focusAddressHandlers.delete(sessionId);
+    this.leavePageHandlers.delete(sessionId);
     this.watchingAgent.delete(sessionId);
   }
 }

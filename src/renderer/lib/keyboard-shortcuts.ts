@@ -11,11 +11,38 @@ export const TAB_BY_KEY: Record<string, WorkspaceTab> = {
 };
 
 /**
+ * Whether a key press is the letter `letter`, whatever Caps Lock and Shift do
+ * to its case. A layout with no Latin letters (Russian, Greek) goes by where
+ * the key is instead; one that only moves them (AZERTY, Dvorak) goes by the
+ * letter it types.
+ */
+export function matchesKey(e: { key: string; code?: string }, letter: string): boolean {
+  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase() === letter;
+  return e.key.length === 1 && e.key > '\u007f' && e.code === `Key${letter.toUpperCase()}`;
+}
+
+/**
  * Map an Alt+<n> keyboard event to the workspace tab it selects, or null if the
  * event isn't a tab shortcut. Pure so the tab-switch wiring can be unit-tested
  * without mounting a component.
+ *
+ * AZERTY types a digit only with Shift, so the key's place counts too. The
+ * number pad doesn't: there, Alt and digits type a character by its code.
  */
-export function parseTabShortcut(e: { altKey: boolean; key: string }): WorkspaceTab | null {
-  if (!e.altKey) return null;
-  return TAB_BY_KEY[e.key] ?? null;
+export function parseTabShortcut(e: { altKey: boolean; key: string; code?: string; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }): WorkspaceTab | null {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.code?.startsWith('Numpad')) return null;
+  const digit = e.shiftKey ? undefined : /^Digit(\d)$/.exec(e.code ?? '')?.[1];
+  return TAB_BY_KEY[e.key] ?? (digit ? TAB_BY_KEY[digit] : undefined) ?? null;
+}
+
+/** How many dialogs are open over the page, not counting one on its way out. */
+export function modalCount(): number {
+  return [...document.querySelectorAll('[aria-modal="true"]:not([data-state="closed"])')]
+    .filter((el) => el.checkVisibility?.() ?? true).length;
+}
+
+/** A dialog is over the page. Shortcuts that act on the page (or open
+ *  something else over it) wait: the user can't see what they would do. */
+export function modalOpen(): boolean {
+  return modalCount() > 0;
 }

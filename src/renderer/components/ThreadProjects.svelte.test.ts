@@ -111,6 +111,12 @@ describe('The projects in a thread', () => {
     await openProjects();
     await fireEvent.click(screen.getByRole('button', { name: 'Add a project…' }));
     expect(linkedStore.linkDialogFor).toBe(SID);
+    // Where the dialog returns the keyboard: the row that opened it is gone.
+    linkedStore.linkDialogFor = null;
+    await fireEvent.click(screen.getByTestId('thread-project-button'));
+    screen.getByRole('button', { name: 'Add a project…' }).focus();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add a project…' }));
+    expect(screen.getByTestId('thread-project-button')).toHaveFocus();
     expect(groveBench().getLinkedStatus).not.toHaveBeenCalled();
 
     cleanup();

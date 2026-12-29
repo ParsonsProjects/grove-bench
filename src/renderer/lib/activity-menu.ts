@@ -39,6 +39,9 @@ export interface ActivityMenuTarget {
   link?: string;
   /** The Activity row under the pointer. */
   message?: ChatMessage;
+  /** The text of the whole message, when the menu is the Message actions
+   *  button's: it offers to comment on and bookmark all of it. */
+  whole?: Range;
 }
 
 /** Read the menu target from the DOM around `el`. Code blocks and tables are
@@ -70,6 +73,18 @@ export function readActivityTarget(
   const message = msgId ? messages.find((m) => m.id === msgId) : undefined;
   if (message) target.message = message;
   return target;
+}
+
+/** The menu target of a message's Message actions button: all of the message,
+ *  whatever is selected. */
+export function wholeMessageTarget(msgId: string, container: Element, messages: readonly ChatMessage[]): ActivityMenuTarget {
+  const message = messages.find((m) => m.id === msgId);
+  const row = [...container.querySelectorAll('[data-msg-id]')].find((el) => el.getAttribute('data-msg-id') === msgId);
+  if (!message || !row) return { message };
+  const whole = document.createRange();
+  // Its text, without a prompt's time beside it.
+  whole.selectNodeContents(row.querySelector('.markdown-content') ?? row);
+  return { message, whole };
 }
 
 export type ActivityMenuAction =
@@ -170,6 +185,15 @@ export function activityMenuEntries(target: ActivityMenuTarget): ActivityMenuEnt
   if (target.link) element.push(copy('Copy link', target.link));
   groups.push(element);
   if (target.message) groups.push(messageEntries(target.message));
+  if (target.whole && target.message && 'text' in target.message && target.message.text.trim()) {
+    const { id: msgId, text } = target.message;
+    // The message as written: its links are in it.
+    const all = { text, msgId, links: [], range: target.whole };
+    groups.push([
+      { label: 'Comment on this message', action: { kind: 'comment', ...all } },
+      { label: 'Bookmark this message', action: { kind: 'bookmark', ...all } },
+    ]);
+  }
 
   return groups
     .filter((group) => group.length > 0)

@@ -4,17 +4,11 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import XIcon from '@lucide/svelte/icons/x';
+  import { toastTimer } from '../lib/toast-timer.js';
 
-  // Auto-dismiss; errors linger longer so they aren't missed
-  $effect(() => {
-    if (memoryStore.toast) {
-      const timer = setTimeout(
-        () => (memoryStore.toast = null),
-        memoryStore.toast.kind === 'error' ? 10_000 : 6_000,
-      );
-      return () => clearTimeout(timer);
-    }
-  });
+  /** Errors linger longer so they aren't missed. */
+  const hold = (toast: NonNullable<typeof memoryStore.toast>) =>
+    toastTimer(toast.kind === 'error' ? 10_000 : 6_000, () => (memoryStore.toast = null));
 
   function openPanel() {
     memoryStore.panelOpen = true;
@@ -25,12 +19,15 @@
 {#if memoryStore.toast}
   {@const toast = memoryStore.toast}
   <!-- Placed by the toast stack in App.svelte. -->
-  <div transition:fly={{ y: 8, duration: 140 }}>
+  <div transition:fly={{ y: 8, duration: 140 }} {@attach hold(toast)}>
     <div class="bg-popover border border-border shadow-xl">
       <Notice tone={toast.kind === 'error' ? 'danger' : toast.kind === 'success' ? 'success' : 'info'}>
         {#snippet actions()}
           {#if toast.showView}
             <Button size="2xs" variant="link" onclick={openPanel}>View</Button>
+          {/if}
+          {#if toast.review}
+            <Button size="2xs" variant="link" onclick={() => memoryStore.reviewCompaction()}>Review</Button>
           {/if}
           <Button size="icon-2xs" variant="quiet" aria-label="Dismiss" onclick={() => (memoryStore.toast = null)}>
             <XIcon />

@@ -31,6 +31,12 @@ describe('samplePoints', () => {
 describe('isCovered', () => {
   const bounds = { x: 0, y: 0, width: 800, height: 600 };
 
+  it("ignores the side panel's resize handle, which lies over the first pixels", () => {
+    const host = document.createElement('div');
+    const handle = document.createElement('div');
+    expect(isCovered(bounds, host, (x) => (x < 5 ? handle : host))).toBe(false);
+  });
+
   it('is false when every point hits the host or its children', () => {
     const host = document.createElement('div');
     const child = document.createElement('img');

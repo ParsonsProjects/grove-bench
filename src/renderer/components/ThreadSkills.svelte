@@ -9,8 +9,8 @@
    * Grove manages, also turning them off and on, and suggestions mined from
    * past threads.
    */
-  import { onMount } from 'svelte';
-  import { Portal } from 'bits-ui';
+  import { onMount, tick } from 'svelte';
+  import { DropdownMenu } from 'bits-ui';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
@@ -25,11 +25,13 @@
   import { startSkillThread } from '../lib/skill-thread.js';
   import type { SkillPromptOpts } from '../lib/skill-prompt.js';
   import { lazyComponent } from '../lib/lazy-component.js';
+  import { focusWhenDone, keepFocus, moveFocus } from '../lib/return-focus.js';
   import type { SkillInfo, SkillReach, SkillSharing, SkillSuggestion } from '../../shared/types.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
+  import { menuItem, menuPanel, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import XIcon from '@lucide/svelte/icons/x';
@@ -41,7 +43,6 @@
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
   import SkillCard from './SkillCard.svelte';
-  import ContextMenu from './ContextMenu.svelte';
 
   let { sessionId }: { sessionId: string } = $props();
 
@@ -84,6 +85,20 @@
       diskSkills = await window.groveBench.listSkills(sessionId, repoPath) ?? [];
     } catch { /* keep the last snapshot */ }
   }
+
+  // ─── Where the keyboard goes when the control it was on goes ───
+
+  let suggestButton = $state<HTMLElement | null>(null);
+  let addButton = $state<HTMLElement | null>(null);
+  /** A button on a skill's card, by the skill's name. */
+  const cardButton = (kind: 'more' | 'run' | 'enable', name: string) =>
+    [...document.querySelectorAll<HTMLElement>(`[data-skill-${kind}]`)].find((b) => b.getAttribute(`data-skill-${kind}`) === name);
+  /** The card's ⋯ button, or its main one when it has no menu. */
+  const cardButtons = (name: string) => [
+    () => cardButton('more', name),
+    () => cardButton('enable', name),
+    () => cardButton('run', name),
+  ];
 
   // ─── Who can use a skill ───
 
@@ -159,7 +174,8 @@
   let reachForm = $state<({ skill: SkillInfo } & SkillReach) | null>(null);
   let reachBusy = $state(false);
   /** What the last change did, until dismissed. */
-  let reachDone = $state<string | null>(null);
+  let reachDone = $state<{ skill: string; text: string } | null>(null);
+  let reachEl = $state<HTMLElement | null>(null);
 
   function openReach(skill: SkillInfo) {
     reachDone = null;
@@ -186,25 +202,39 @@
     const form = reachForm;
     if (!form?.skill.path || reachBusy || !reachPlan) return;
     reachBusy = true;
+    const focus = focusWhenDone();
     try {
       await window.groveBench.setSkillReach(sessionId, repoPath, form.skill.path, { agents: form.agents, projects: form.projects });
       // Other agents and projects may have it now, in a new thread's list too.
       draftStore.forgetSkills();
       const copied = form.skill.source === 'project' && form.projects === 'all';
       const where = form.projects === 'all' ? 'all your projects' : 'this project';
-      reachDone = copied
+      const text = copied
         ? `"${form.skill.name}" is in all your projects now, ${form.agents === 'all' ? 'for every agent' : `in ${agentName}'s own folder`}. The project keeps its copy for your team.`
           + (managed ? ` ${agentName} uses yours where both are.` : '')
         : form.agents === 'all'
           ? `"${form.skill.name}" is for every agent in ${where} now.`
           : `"${form.skill.name}" is back in ${folderOf(form.skill.path)} now.`;
+      reachDone = { skill: form.skill.name, text };
       reachForm = null;
+      await focus(...cardButtons(form.skill.name));
     } catch (err) {
       store.setError(`Couldn't change who can use "${form.skill.name}": ${stripIpcErrorPrefix(errorMessage(err))}`);
     } finally {
       reachBusy = false;
-      void refresh();
+      const at = document.activeElement;
+      await refresh();
+      // A skill now in all your projects moves to another section, where its
+      // card is a new one.
+      await tick();
+      if (at && !at.isConnected) void focus(...cardButtons(form.skill.name));
     }
+  }
+
+  function closeReach() {
+    const name = reachForm?.skill.name;
+    reachForm = null;
+    if (name) void moveFocus(...cardButtons(name));
   }
 
   /** Escape closes the form before it closes the drawer. */
@@ -212,12 +242,16 @@
     if (e.key !== 'Escape') return;
     e.preventDefault();
     e.stopPropagation();
-    reachForm = null;
+    closeReach();
   }
 
   // ─── A card's menu (⋯, or right-click): what doesn't fit on it ───
 
-  let menu = $state<{ x: number; y: number; skill: SkillInfo } | null>(null);
+  /** The open menu: its skill, and the ⋯ button or the point it opens at. */
+  let menu = $state<{ skill: SkillInfo; anchor: HTMLElement | { getBoundingClientRect: () => DOMRect } } | null>(null);
+  /** Where the keyboard goes as the menu closes, when what was chosen opened
+   *  something. Otherwise it goes back where it was. */
+  let afterMenu: (() => Element | null | undefined) | null = null;
 
   /** What a skill's menu offers. Turning one off sits apart: it's not about
    *  its file. */
@@ -226,7 +260,14 @@
     if (skill.path && skill.source !== 'session') {
       items.push({ label: 'Edit SKILL.md', action: () => skillsPanelStore.editSkill(sessionId, skill) });
       items.push({ label: 'Open folder', action: () => void showFolder(skill) });
-      items.push({ label: 'Who can use it…', action: () => openReach(skill), disabled: reachBusy });
+      items.push({
+        label: 'Who can use it…',
+        action: () => {
+          openReach(skill);
+          afterMenu = () => reachEl?.querySelector('[role="radio"][aria-checked="true"]:not(:disabled)');
+        },
+        disabled: reachBusy,
+      });
     }
     if (managed && !disabledSkills.includes(skill.name)) {
       items.push({ label: 'Disable', action: () => void setSkillEnabled(skill.name, false), disabled: skillsBusy[skill.name], separator: items.length > 0 });
@@ -245,26 +286,30 @@
     }
   }
 
-  /** Under the card's ⋯ button. */
-  function openMenuBelow(e: MouseEvent, skill: SkillInfo) {
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    menu = { x: rect.left, y: rect.bottom + 2, skill };
+  /** Under the card's ⋯ button, which also closes it. */
+  function toggleMenu(e: MouseEvent, skill: SkillInfo) {
+    const anchor = e.currentTarget as HTMLElement;
+    menu = menu?.anchor === anchor ? null : { skill, anchor };
   }
 
   /** At the pointer, on a right-click on the card. */
   function openMenuAt(e: MouseEvent, skill: SkillInfo) {
     if (menuItems(skill).length === 0) return;
     e.preventDefault();
-    menu = { x: e.clientX, y: e.clientY, skill };
+    const point = new DOMRect(e.clientX, e.clientY, 0, 0);
+    menu = { skill, anchor: { getBoundingClientRect: () => point } };
   }
 
   async function setSkillEnabled(name: string, enabled: boolean) {
+    const focus = focusWhenDone();
     skillsBusy = { ...skillsBusy, [name]: true };
     try {
       await settingsStore.setSkillDisabled(name, !enabled);
     } catch { /* settingsStore.error carries the message */ }
     finally {
       skillsBusy = { ...skillsBusy, [name]: false };
+      // Enable goes once pressed, and ⋯ with it when Disable was all it had
+      void focus(...cardButtons(name));
     }
   }
 
@@ -317,6 +362,16 @@
     }
   }
 
+  /** Dismissed from its ✕: on to the one that takes its place. */
+  function dismissFromList(id: string) {
+    const at = suggestions.findIndex((s) => s.id === id);
+    void dismissSkillSuggestion(id);
+    void moveFocus(
+      () => [...document.querySelectorAll('[data-suggestion-dismiss]')].at(Math.min(at, suggestions.length - 1)),
+      () => suggestButton,
+    );
+  }
+
   async function dismissSkillSuggestion(id: string) {
     suggestions = suggestions.filter((s) => s.id !== id);
     try {
@@ -361,7 +416,12 @@
     void agentsStore.load();
     // The rest (links, what only Claude Code has) once the agent list says
     // this is a Claude Code thread: the effect above.
-    void refreshSkills();
+    const edited = skillsPanelStore.lastEdited;
+    skillsPanelStore.lastEdited = null;
+    const focus = focusWhenDone();
+    void refreshSkills().then(() => {
+      if (edited) void focus(...cardButtons(edited));
+    });
     void refreshSuggestions();
   });
 </script>
@@ -374,15 +434,17 @@
        the other tab; the rest stay grey. -->
   {#if managed}
     <Button
+      bind:ref={suggestButton}
       variant="subtle"
       size="2xs"
       onclick={analyzeSuggestions}
-      disabled={analyzingSuggestions}
+      busy={analyzingSuggestions}
       title="Mine this project's thread history for recurring workflows and suggest skills"
     ><SparklesIcon />{analyzingSuggestions ? 'Scanning…' : 'Suggest'}</Button>
   {/if}
   <Button variant="subtle" size="icon-2xs" onclick={refresh} title="Re-scan skill directories" aria-label="Refresh skills"><RefreshIcon /></Button>
   <Button
+    bind:ref={addButton}
     variant="subtle-primary"
     size="2xs"
     onclick={() => { addSkillOpen = true; }}
@@ -397,18 +459,19 @@
 {#if suggestNote}
   <Notice tone={suggestNote.failed ? 'danger' : 'info'} class="mb-3 break-words">
     {#snippet actions()}
-      <Button variant="quiet" size="icon-2xs" onclick={() => { suggestNote = null; }} title="Dismiss" aria-label="Dismiss"><XIcon /></Button>
+      <Button variant="quiet" size="icon-2xs" onclick={() => { suggestNote = null; void moveFocus(() => suggestButton); }} title="Dismiss" aria-label="Dismiss"><XIcon /></Button>
     {/snippet}
     {suggestNote.text}
   </Notice>
 {/if}
 
 {#if reachDone}
+  {@const done = reachDone}
   <Notice tone="success" class="mb-3">
     {#snippet actions()}
-      <Button variant="quiet" size="icon-2xs" onclick={() => { reachDone = null; }} title="Dismiss" aria-label="Dismiss"><XIcon /></Button>
+      <Button variant="quiet" size="icon-2xs" onclick={() => { const { skill } = done; reachDone = null; void moveFocus(...cardButtons(skill), () => addButton); }} title="Dismiss" aria-label="Dismiss"><XIcon /></Button>
     {/snippet}
-    {reachDone}
+    {done.text}
   </Notice>
 {/if}
 
@@ -458,7 +521,7 @@
             {/if}
             {#if reachForm && reachForm.skill.name === skill.name}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-              <div class="mt-2 pt-2 border-t border-border space-y-2" role="group" aria-label="Who can use {skill.name}" onkeydown={closeReachOnEscape}>
+              <div bind:this={reachEl} class="mt-2 pt-2 border-t border-border space-y-2" role="group" aria-label="Who can use {skill.name}" onkeydown={closeReachOnEscape}>
                 {#if managed}
                   <div class="flex items-center gap-2">
                     <span class="w-14 shrink-0">Agents</span>
@@ -478,8 +541,8 @@
                 </div>
                 <p class="text-foreground">{reachPlan || 'No change.'}</p>
                 <div class="flex justify-end gap-2">
-                  <Button variant="subtle" size="2xs" onclick={() => { reachForm = null; }}>Cancel</Button>
-                  <Button variant="subtle-primary" size="2xs" onclick={applyReach} disabled={!reachPlan || reachBusy}>{reachBusy ? 'Applying…' : 'Apply'}</Button>
+                  <Button variant="subtle" size="2xs" onclick={closeReach}>Cancel</Button>
+                  <Button variant="subtle-primary" size="2xs" onclick={applyReach} busy={reachBusy} disabled={!reachPlan}>{reachBusy ? 'Applying…' : 'Apply'}</Button>
                 </div>
               </div>
             {/if}
@@ -488,6 +551,7 @@
                 <Button
                   variant="subtle-primary"
                   size="2xs"
+                  data-skill-run={skill.name}
                   onclick={() => runSkill(skill)}
                   disabled={skill.worktreeOnly}
                   title={skill.worktreeOnly
@@ -510,13 +574,14 @@
             {#snippet end()}
               <!-- A turned-off skill's one action stays in view. -->
               {#if managed && disabled}
-                <Button variant="subtle-primary" size="2xs" onclick={() => setSkillEnabled(skill.name, true)} disabled={skillsBusy[skill.name]} title="Re-enable this skill">Enable</Button>
+                <Button variant="subtle-primary" size="2xs" data-skill-enable={skill.name} onclick={() => setSkillEnabled(skill.name, true)} busy={skillsBusy[skill.name]} title="Re-enable this skill">Enable</Button>
               {/if}
               {#if menuItems(skill).length > 0}
                 <Button
                   variant="quiet"
                   size="icon-2xs"
-                  onclick={(e: MouseEvent) => openMenuBelow(e, skill)}
+                  data-skill-more={skill.name}
+                  onclick={(e: MouseEvent) => toggleMenu(e, skill)}
                   title="More actions"
                   aria-label="More for {skill.name}"
                   aria-haspopup="menu"
@@ -557,7 +622,7 @@
                 ? 'Start a new thread in the project folder where the agent writes this skill, with the mined evidence as notes'
                 : 'Start a new thread on a branch of its own where the agent writes this skill, with the mined evidence as notes'}
             >Ask agent</Button>
-            <Button variant="subtle" size="icon-2xs" onclick={() => dismissSkillSuggestion(suggestion.id)} title="Dismiss — this suggestion won't come back" aria-label="Dismiss suggestion"><XIcon /></Button>
+            <Button variant="subtle" size="icon-2xs" data-suggestion-dismiss onclick={() => dismissFromList(suggestion.id)} title="Dismiss — this suggestion won't come back" aria-label="Dismiss suggestion"><XIcon /></Button>
           </div>
           <div class="text-muted-foreground text-micro ml-3" title={suggestion.evidence.join('\n')}>{suggestion.rationale}</div>
         </div>
@@ -575,20 +640,53 @@
   {/if}
 </p>
 
-<!-- On the page, not in the drawer: the drawer is the box a fixed menu
-     inside it would be placed in, so it would open off to the right. -->
-{#if menu}
-  <Portal>
-    <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.skill)} label={menu.skill.name} onclose={() => { menu = null; }} />
-  </Portal>
-{/if}
+<!-- Bits UI's menu rather than ContextMenu, which leaves the keyboard in a
+     dialog it opens over: this one takes it from the drawer's focus trap and
+     gives it back, so a screen reader reads each item. -->
+<DropdownMenu.Root bind:open={() => menu !== null, (open) => { if (!open) menu = null; }}>
+  {#if menu}
+    {@const { skill, anchor } = menu}
+    <DropdownMenu.Portal>
+      <DropdownMenu.Content
+        customAnchor={anchor}
+        align="start"
+        sideOffset={2}
+        collisionPadding={4}
+        aria-label={skill.name}
+        class={menuPanel({ padding: 'list', class: 'z-[60] min-w-[160px] whitespace-nowrap outline-none' })}
+        onInteractOutside={(e: PointerEvent) => {
+          // Its ⋯ button closes it itself, on the click that follows
+          if (anchor instanceof HTMLElement && anchor.contains(e.target as Node)) e.preventDefault();
+        }}
+        onCloseAutoFocus={(e: Event) => {
+          if (!afterMenu) return;
+          e.preventDefault();
+          void moveFocus(afterMenu);
+          afterMenu = null;
+        }}
+      >
+        {#each menuItems(skill) as item (item.label)}
+          {#if item.separator}<DropdownMenu.Separator class={menuSeparator} />{/if}
+          <DropdownMenu.Item disabled={item.disabled} onSelect={item.action} class={menuItem({ class: 'data-disabled:opacity-50' })}>
+            {item.label}
+          </DropdownMenu.Item>
+        {/each}
+      </DropdownMenu.Content>
+    </DropdownMenu.Portal>
+  {/if}
+</DropdownMenu.Root>
 
 {#if addSkillOpen}
   {#await loadAddSkillDialog() then AddSkillDialog}
     <AddSkillDialog
       {sessionId}
       initial={addSkillInitial}
-      onclose={() => { addSkillOpen = false; addSkillInitial = null; }}
+      onclose={() => {
+        addSkillOpen = false;
+        addSkillInitial = null;
+        // A suggestion's Create goes once the skill is made
+        void keepFocus(() => addButton);
+      }}
       oncreated={(skill) => {
         void refresh();
         // A created suggestion is resolved — drop it from the list for good.

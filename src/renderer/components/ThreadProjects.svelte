@@ -27,7 +27,11 @@
   import RemoveProjectDialog from './RemoveProjectDialog.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
 
-  let { sessionId }: { sessionId: string } = $props();
+  let { sessionId, onopen = (tab) => messageStore.setActiveTab(sessionId, tab) }: {
+    sessionId: string;
+    /** Opens the thread's work, and moves the keyboard to it if it's lost. */
+    onopen?: (tab: 'changes' | 'pr') => void;
+  } = $props();
 
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   let project = $derived(session ? store.repoDisplayName(session.repoPath) : '');
@@ -83,13 +87,28 @@
   function go(row: Row, tab: 'changes' | 'pr') {
     open = false;
     linkedStore.show(sessionId, row.linked ? row.repo : null);
-    messageStore.setActiveTab(sessionId, tab);
+    onopen(tab);
+  }
+
+  let rootEl = $state<HTMLElement | null>(null);
+
+  /** Close the list for a dialog. The keyboard goes back to its button first:
+   *  that is where the dialog returns it, as the row that was pressed goes. */
+  function leaveFor(dialog: () => void) {
+    if (rootEl?.contains(document.activeElement)) rootEl.querySelector<HTMLElement>('[data-popover-trigger]')?.focus();
+    open = false;
+    dialog();
+  }
+
+  /** Tabbed out of: it closes, as it would lie over what has the keyboard. */
+  function onfocusout(e: FocusEvent) {
+    if (e.relatedTarget instanceof Node && !rootEl?.contains(e.relatedTarget)) open = false;
   }
 
   function rowMenu(row: Row) {
     return [
       { label: 'Open folder', disabled: row.missing, onclick: () => void window.groveBench.openSessionFolder(sessionId, row.linked ? row.repo : undefined) },
-      ...(row.linked?.status ? [{ label: 'Remove from this thread…', tone: 'destructive' as const, separator: true, onclick: () => { open = false; removing = row.repo; } }] : []),
+      ...(row.linked?.status ? [{ label: 'Remove from this thread…', tone: 'destructive' as const, separator: true, onclick: () => leaveFor(() => { removing = row.repo; }) }] : []),
     ];
   }
 </script>
@@ -97,6 +116,7 @@
 {#if linked.length === 0 && !canAdd}
   <span class="text-xs text-muted-foreground truncate shrink-[3] min-w-0" title={session?.repoPath}>{project}</span>
 {:else}
+  <div class="contents" bind:this={rootEl} {onfocusout}>
   <StatusBarPopover bind:open side="below" align="left" surface="list" panelClass="w-md max-h-[70vh] overflow-y-auto" class="-ml-1.5 min-w-20 shrink-[2]" label="Projects in this thread" testid="thread-projects">
     {#snippet trigger()}
       <Button
@@ -143,11 +163,12 @@
     </ul>
     {#if canAdd}
       <div class={menuSeparator}></div>
-      <button type="button" class={menuItem()} onclick={() => { open = false; linkedStore.openLinkDialog(sessionId); }} title="The agent works in it too, on this branch name, in a folder of the thread's own">
+      <button type="button" class={menuItem()} onclick={() => leaveFor(() => linkedStore.openLinkDialog(sessionId))} title="The agent works in it too, on this branch name, in a folder of the thread's own">
         <PlusIcon class="size-3.5" />Add a project…
       </button>
     {/if}
   </StatusBarPopover>
+  </div>
 {/if}
 
 {#if removing && removingStatus}

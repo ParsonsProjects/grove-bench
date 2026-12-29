@@ -243,6 +243,60 @@ describe('FollowUpsDrawer', () => {
     await waitFor(() => expect(screen.getByRole('complementary', { name: 'Follow-ups' })).toContainElement(document.activeElement as HTMLElement));
   });
 
+  it('goes to the next one when one is done, and to its heading button when one folds', async () => {
+    store.sessions = [{ id: 's9', branch: 'b9', repoPath: '/repo-a', status: 'running' }] as any;
+    followUpsStore.list = [fu({ id: 'aaaaaa' }), fu({ id: 'bbbbbb' }), fu({ id: 'cccccc', startedSessionIds: ['s9'] })];
+    vi.spyOn(followUpsStore, 'setDone').mockImplementation(async (id) => {
+      followUpsStore.list = followUpsStore.list.map((f) => (f.id === id ? { ...f, doneAt: 1 } : f));
+    });
+    render(FollowUpsDrawer);
+    const card = (id: string) => document.querySelector<HTMLElement>(`[data-follow-up="${id}"]`)!;
+    const done = within(card('aaaaaa')).getByRole('button', { name: 'Done' });
+    done.focus();
+    await fireEvent.click(done);
+    await waitFor(() => expect(card('bbbbbb')).toHaveFocus());
+
+    for (const name of ['Add tests for refresh', 'Show less of Add tests for refresh']) {
+      const toggle = within(card('cccccc')).getByRole('button', { name });
+      toggle.focus();
+      await fireEvent.click(toggle);
+      await waitFor(() => expect(card('cccccc').querySelector('[data-fold]')).toHaveFocus());
+      expect(toggle).not.toBeInTheDocument();
+    }
+  });
+
+  it('leaves Esc to an open priority list', async () => {
+    followUpsStore.list = [fu()];
+    render(FollowUpsDrawer);
+    const trigger = screen.getByRole('combobox', { name: /Priority of/ });
+    trigger.focus();
+    await fireEvent.keyDown(trigger, { key: 'Enter' });
+    await screen.findByRole('option', { name: 'Low' });
+    await fireEvent.keyDown(trigger, { key: 'Escape' });
+    expect(followUpsStore.drawerOpen).toBe(true);
+    await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'));
+    await fireEvent.keyDown(trigger, { key: 'Escape' });
+    expect(followUpsStore.drawerOpen).toBe(false);
+  });
+
+  it('puts the keyboard on the one it was opened to show, once', async () => {
+    followUpsStore.list = [fu({ id: 'aaaaaa' }), fu({ id: 'bbbbbb' })];
+    followUpsStore.reveal('bbbbbb');
+    const { unmount } = render(FollowUpsDrawer);
+    await waitFor(() => expect(document.querySelector('[data-follow-up="bbbbbb"]')).toHaveFocus());
+    // Moved to another thread's dock: the keyboard is elsewhere by then.
+    unmount();
+    const other = document.body.appendChild(document.createElement('button'));
+    try {
+      other.focus();
+      render(FollowUpsDrawer);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(other).toHaveFocus();
+    } finally {
+      other.remove();
+    }
+  });
+
   it('gives the keyboard back when it closes', async () => {
     const before = document.createElement('button');
     document.body.append(before);

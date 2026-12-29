@@ -11,6 +11,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import XIcon from '@lucide/svelte/icons/x';
+  import { toastTimer } from '../lib/toast-timer.js';
 
   let {
     text,
@@ -30,15 +31,12 @@
   // Once: its text stays the same while it shows (keyed by the message).
   let el: HTMLElement;
   onMount(() => { height = el.offsetHeight; });
-
-  $effect(() => {
-    const timer = setTimeout(() => ondismiss(), timeout);
-    return () => clearTimeout(timer);
-  });
 </script>
 
 <div
   bind:this={el}
+  {@attach toastTimer(timeout, () => ondismiss())}
+  data-region
   class="fixed bottom-24 right-4 z-[100] pointer-events-auto max-w-md animate-in"
   role="presentation"
   onpointerdown={(e) => e.stopPropagation()}

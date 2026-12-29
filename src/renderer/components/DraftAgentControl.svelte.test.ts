@@ -117,4 +117,20 @@ describe('DraftAgentControl', () => {
     expect(draftStore.draft).toMatchObject({ model: 'haiku', controls: { permissionMode: 'plan' } });
     expect(screen.getByTitle(/Agent settings/)).toHaveTextContent('Haiku · Plan');
   });
+
+  it('Alt+M changes the mode and says which, but not behind a dialog', async () => {
+    render(DraftAgentControl);
+    const said = () => screen.getByRole('status');
+    expect(said()).toHaveTextContent(/^$/);
+    await fireEvent.keyDown(window, { key: 'm', code: 'KeyM', altKey: true });
+    expect(draftStore.draft?.controls).toMatchObject({ permissionMode: 'plan' });
+    expect(said()).toHaveTextContent('Mode: Plan');
+
+    const dialog = document.body.appendChild(document.createElement('div'));
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    await fireEvent.keyDown(window, { key: 'm', code: 'KeyM', altKey: true });
+    dialog.remove();
+    expect(draftStore.draft?.controls).toMatchObject({ permissionMode: 'plan' });
+  });
 });

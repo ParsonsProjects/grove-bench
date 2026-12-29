@@ -9,6 +9,7 @@
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import type { ThreadImages } from '$lib/thread-images.svelte.js';
+  import { keepFocus } from '../lib/return-focus.js';
   import ContextMenu from './ContextMenu.svelte';
   import Toast from './Toast.svelte';
   import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
@@ -21,13 +22,22 @@
   let current = $derived(images.current);
   let count = $derived(images.list.length);
   let index = $derived(images.index ?? 0);
+  let previous = $state<HTMLElement | null>(null);
+  let next = $state<HTMLElement | null>(null);
+
+  /** At either end one of the two buttons greys: the keyboard goes on to the other. */
+  function step(by: -1 | 1) {
+    const at = document.activeElement;
+    images.step(by);
+    if (at === previous || at === next) void keepFocus(() => at, () => (at === next ? previous : next));
+  }
 
   // On the window, not the dialog: a button that turns disabled (Next, at
   // the last image) drops the focus to the page.
   function onkeydown(e: KeyboardEvent) {
     if (!current || e.defaultPrevented || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
     e.preventDefault();
-    images.step(e.key === 'ArrowLeft' ? -1 : 1);
+    step(e.key === 'ArrowLeft' ? -1 : 1);
   }
 </script>
 
@@ -40,11 +50,11 @@
       <div class="flex items-center gap-1 min-w-0 pr-8">
         <Dialog.Title class="flex-1 min-w-0 text-xs font-normal text-muted-foreground truncate">{shown.label}</Dialog.Title>
         {#if count > 1}
-          <Button size="icon-xs" variant="quiet" aria-label="Previous image" title="Previous image (Left arrow)" disabled={index === 0} onclick={() => images.step(-1)}>
+          <Button size="icon-xs" variant="quiet" bind:ref={previous} aria-label="Previous image" title="Previous image (Left arrow)" disabled={index === 0} onclick={() => step(-1)}>
             <ChevronLeftIcon />
           </Button>
           <span class="text-caption text-muted-foreground tabular-nums whitespace-nowrap" data-testid="lightbox-position">{index + 1} of {count}</span>
-          <Button size="icon-xs" variant="quiet" aria-label="Next image" title="Next image (Right arrow)" disabled={index === count - 1} onclick={() => images.step(1)}>
+          <Button size="icon-xs" variant="quiet" bind:ref={next} aria-label="Next image" title="Next image (Right arrow)" disabled={index === count - 1} onclick={() => step(1)}>
             <ChevronRightIcon />
           </Button>
         {/if}

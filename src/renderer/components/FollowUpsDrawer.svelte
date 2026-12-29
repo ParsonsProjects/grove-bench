@@ -2,6 +2,9 @@
   import { DrawerFocus } from '../lib/return-focus.js';
 
   const keyboard = new DrawerFocus();
+  /** The reveal (followUpsStore.revealCount) it last took the keyboard for:
+   *  the drawer moving to another thread's dock doesn't take it again. */
+  let focusedReveal = 0;
 </script>
 
 <script lang="ts">
@@ -24,6 +27,8 @@
   import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { formatAge } from '../../shared/format-age.js';
+  import { keepFocus } from '../lib/return-focus.js';
+  import { heldFocus, nearestLeft, pickerHasEscape, type HeldFocus } from '../lib/list-focus.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
   import { followUpEndedBranch, followUpPriority, followUpPrompt, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
   import CopyButton from './CopyButton.svelte';
@@ -37,6 +42,10 @@
   import ListTodoIcon from '@lucide/svelte/icons/list-todo';
   import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
   import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
+
+  /** Cards can take the keyboard (tabindex -1), when one is revealed or the
+   *  one before it goes. */
+  const CARD_FOCUS = 'outline-none focus-visible:ring-1 focus-visible:ring-ring';
 
   /** The one picked in the sidebar's tiles comes first. */
   let picked = $derived(pickedProjectStore.path);
@@ -125,31 +134,58 @@
     listEl.scrollTop = followUpsStore.scrollTop;
   });
 
-  // The follow-up the drawer was opened to show (a board card's link), in view.
-  $effect(() => {
-    const id = followUpsStore.revealId;
-    // Again on each reveal, the same follow-up included.
-    void followUpsStore.revealCount;
-    if (!listEl || !id) return;
-    // Ids are short hex (main/follow-ups.ts), safe in a selector as they are.
-    listEl.querySelector<HTMLElement>(`[data-follow-up="${id}"]`)?.scrollIntoView?.({ block: 'nearest' });
-  });
-
   // Focused as it opens, so Esc and the arrow keys work on it.
   let listEl = $state<HTMLDivElement | null>(null);
   $effect(() => { if (listEl) keyboard.take(listEl, followUpsStore.opening); });
   $effect(() => { if (listEl) return () => void keyboard.giveBack(() => followUpsStore.drawerOpen); });
-  /** What last had the keyboard in here. */
-  let lastFocused: Element | null = null;
+
+  // The follow-up the drawer was opened to show (a board card's link), in
+  // view and with the keyboard. After the list took it, which notes where it
+  // was before.
   $effect(() => {
-    void [projects, followUpsStore.unfolded, asking]; // each can take a focused button away
-    void keyboard.keep(listEl, lastFocused);
+    const id = followUpsStore.revealId;
+    // Again on each reveal, the same follow-up included.
+    const reveal = followUpsStore.revealCount;
+    if (!listEl || !id) return;
+    // Ids are short hex (main/follow-ups.ts), safe in a selector as they are.
+    const card = listEl.querySelector<HTMLElement>(`[data-follow-up="${id}"]`);
+    card?.scrollIntoView?.({ block: 'nearest' });
+    if (!card || reveal === focusedReveal) return;
+    focusedReveal = reveal;
+    card.focus({ preventScroll: true });
+  });
+
+  // Each of these can take a focused button away: the keyboard stays by the
+  // card it was on (on the button that folds or unfolds it, when it was that),
+  // or goes to the next card once that one is done, closed or deleted. To the
+  // card, not its button, so holding Enter doesn't end them all.
+  let held: (HeldFocus & { id: string | null; open: boolean }) | null = null;
+  $effect.pre(() => {
+    void [projects, followUpsStore.unfolded, asking];
+    const at = heldFocus(listEl, '[data-follow-up]');
+    held = at && { ...at, id: at.item?.getAttribute('data-follow-up') ?? null, open: !at.item?.hasAttribute('data-ended') };
+  });
+  $effect(() => {
+    void [projects, followUpsStore.unfolded, asking];
+    const was = held;
+    held = null;
+    if (!was) return;
+    // Drawn again in its other form, but not once it moved between the open
+    // ones and the done ones: that is another part of the list.
+    const again = () => (was.id ? listEl?.querySelector(`[data-follow-up="${was.id}"]${was.open ? ':not([data-ended])' : '[data-ended]'}`) : null);
+    void keepFocus(
+      () => was.el,
+      () => (was.el.hasAttribute('data-fold') ? again()?.querySelector('[data-fold]') : null),
+      again,
+      () => nearestLeft(was),
+      () => listEl,
+    );
   });
 
   // Esc closes it from inside only: in the message box beside it, Esc is
   // the box's own.
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (e.key !== 'Escape' || e.defaultPrevented || pickerHasEscape(e)) return;
     e.stopPropagation();
     followUpsStore.toggleDrawer(false);
   }
@@ -189,9 +225,10 @@
   <!-- A thread was started from it and closed before the work was done. -->
   {@const startedBefore = !started && !!f.startedSessionIds?.length}
   <article
-    class="mb-2 border bg-card/80 p-2 {followUpsStore.revealId === f.id ? 'border-ring' : followUpPriority(f) === 'high' ? 'border-amber-500/50' : 'border-border'}"
+    class="mb-2 border bg-card/80 p-2 {CARD_FOCUS} {followUpsStore.revealId === f.id ? 'border-ring' : followUpPriority(f) === 'high' ? 'border-amber-500/50' : 'border-border'}"
     aria-label={f.title}
     aria-current={followUpsStore.revealId === f.id ? 'true' : undefined}
+    tabindex="-1"
     data-follow-up={f.id}
   >
     <div class="flex items-start gap-1">
@@ -205,6 +242,7 @@
           title="Show it on two lines again: a thread is working on it"
           aria-label="Show less of {f.title}"
           aria-expanded="true"
+          data-fold
         ><ChevronUpIcon /></Button>
       {/if}
     </div>
@@ -276,9 +314,10 @@
      it until that thread finishes. Its title shows the whole card. -->
 {#snippet workingCard(f: FollowUp, started: string)}
   <article
-    class="mb-1.5 border px-2 py-1 bg-card/40 {followUpsStore.revealId === f.id ? 'border-ring' : 'border-border/60'}"
+    class="mb-1.5 border px-2 py-1 bg-card/40 {CARD_FOCUS} {followUpsStore.revealId === f.id ? 'border-ring' : 'border-border/60'}"
     aria-label="{f.title}, in progress"
     aria-current={followUpsStore.revealId === f.id ? 'true' : undefined}
+    tabindex="-1"
     data-follow-up={f.id}
   >
     <button
@@ -287,6 +326,7 @@
       onclick={() => followUpsStore.toggleUnfolded(f.id)}
       title="Show all of it"
       aria-expanded="false"
+      data-fold
     >
       <span class="w-1.5 h-1.5 shrink-0 bg-status-working" aria-hidden="true"></span>
       <span class="truncate">{f.title}</span>
@@ -329,10 +369,12 @@
   {@const note = closed ? f.closeReason : f.doneNote}
   {@const branch = followUpEndedBranch(f)}
   <article
-    class="mt-1 mb-2 border p-2 {followUpsStore.revealId === f.id ? 'border-ring' : 'border-border/60'}"
+    class="mt-1 mb-2 border p-2 {CARD_FOCUS} {followUpsStore.revealId === f.id ? 'border-ring' : 'border-border/60'}"
     aria-label="{f.title}, {closed ? 'closed' : 'done'}"
     aria-current={followUpsStore.revealId === f.id ? 'true' : undefined}
+    tabindex="-1"
     data-follow-up={f.id}
+    data-ended
   >
     <div class="text-xs text-muted-foreground break-words {closed ? '' : 'line-through'}">{f.title}</div>
     <div class="mt-0.5 text-caption text-muted-foreground">
@@ -375,7 +417,6 @@
     aria-label="Follow-ups"
     tabindex="-1"
     onkeydown={handleKeydown}
-    onfocusin={(e) => { if (e.target instanceof Element) lastFocused = e.target; }}
   >
     <PanelHeader>
       <h2 class="flex items-center gap-2 font-medium text-foreground">
@@ -401,8 +442,9 @@
     </PanelHeader>
 
     <div
-      class="flex-1 overflow-y-auto px-3 py-2 outline-none"
+      class="flex-1 overflow-y-auto px-3 py-2 outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
       tabindex="-1"
+      data-region-focus
       bind:this={listEl}
       onscroll={() => { if (listEl && restoredEl === listEl) followUpsStore.scrollTop = listEl.scrollTop; }}
     >

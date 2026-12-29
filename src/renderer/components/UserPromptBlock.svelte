@@ -1,6 +1,8 @@
 <script lang="ts">
   import MarkdownBlock from './MarkdownBlock.svelte';
   import ImageAttachments from './ImageAttachments.svelte';
+  import MessageActionsButton from './MessageActionsButton.svelte';
+  import { messageActions } from '$lib/message-actions.js';
   import AttachmentIcon from './AttachmentIcon.svelte';
   import { formatFileSize } from '$lib/file-attachments.js';
   import { formatSentTime } from '$lib/message-dates.js';
@@ -12,6 +14,7 @@
 
   let {
     sessionId,
+    msgId,
     text,
     files,
     images,
@@ -22,6 +25,8 @@
     onRewind,
   }: {
     sessionId: string;
+    /** Its message, for the Message actions menu. */
+    msgId?: string;
     text: string;
     /** Text files attached to the message, shown as chips that open their
      *  content in the Focus panel. */
@@ -40,6 +45,10 @@
      *  with a checkpoint (a uuid) get one. */
     onRewind?: () => void;
   } = $props();
+
+  /** The Message actions menu is here, and has Rewind in it: one Tab stop a
+   *  message is enough, so the Rewind button leaves that to it. */
+  const inMenu = messageActions() !== undefined;
 
   /** Saved files that turned out to be gone (the folder was cleared). */
   let missing = $state<Record<string, true>>({});
@@ -124,6 +133,7 @@
       variant="quiet"
       size="icon-xs"
       onclick={onRewind}
+      tabindex={inMenu && msgId ? -1 : undefined}
       class="ml-2 -my-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
       title="Rewind to this message"
       aria-label="Rewind to this message"
@@ -133,6 +143,7 @@
       </svg>
     </Button>
   {/if}
+  {#if msgId && (text.trim() || onRewind)}<MessageActionsButton {msgId} class="ml-1 group-hover:opacity-100" />{/if}
 </div>
 
 <style>

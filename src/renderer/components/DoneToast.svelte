@@ -6,15 +6,18 @@
    */
   import { threadActionsStore } from '../stores/threadActions.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { toastTimer } from '../lib/toast-timer.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Kbd } from '$lib/components/ui/kbd/index.js';
 
   let done = $derived(threadActionsStore.finished);
 
+  const hold = (current: typeof done) =>
+    toastTimer(8000, () => { if (threadActionsStore.finished === current) threadActionsStore.finished = null; });
+
+  // Opened again another way (Ctrl+Shift+T, its row): nothing left to undo.
   $effect(() => {
-    const current = done;
-    if (!current) return;
-    const timer = setTimeout(() => { if (threadActionsStore.finished === current) threadActionsStore.finished = null; }, 8000);
-    return () => clearTimeout(timer);
+    if (done && store.activeSessionId === done.id) threadActionsStore.finished = null;
   });
 
   function undo() {
@@ -25,8 +28,9 @@
 
 {#if done}
   <!-- Placed by the toast stack in App.svelte. -->
-  <div role="status" class="animate-in flex max-w-full items-center gap-3 bg-popover border border-border shadow-xl pl-3 pr-1.5 py-1.5 text-xs text-foreground">
+  <div role="status" {@attach hold(done)} class="animate-in flex max-w-full items-center gap-3 bg-popover border border-border shadow-xl pl-3 pr-1.5 py-1.5 text-xs text-foreground">
     <span class="truncate">Done with {done.label}</span>
-    <Button size="xs" variant="subtle-primary" onclick={undo}>Undo</Button>
+    <Button size="xs" variant="subtle-primary" onclick={undo} aria-keyshortcuts="Control+Shift+T">Undo</Button>
+    <Kbd keys="Ctrl+Shift+T" class="pr-1.5" />
   </div>
 {/if}

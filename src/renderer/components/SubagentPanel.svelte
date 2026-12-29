@@ -1,8 +1,7 @@
 <script module lang="ts">
-  /** The opening (dock.svelte: nextOpening) it last took the keyboard for:
-   *  mounting again for the same one (its thread's pane coming back) leaves
-   *  the keyboard where it is. */
-  let focusedOpening = 0;
+  import { DrawerFocus } from '../lib/return-focus.js';
+
+  const keyboard = new DrawerFocus();
 </script>
 
 <script lang="ts">
@@ -15,6 +14,7 @@
   import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
   import { subagentPanelStore } from '../stores/subagentPanel.svelte.js';
   import { agentCallInput, filterVisibleMessages, threadMessages } from '../lib/message-view.js';
+  import { pickerHasEscape } from '../lib/list-focus.js';
   import { toolViewOf, toolViewSummary } from '../../shared/tool-view.js';
   import ThreadMessage from './ThreadMessage.svelte';
   import LazyImageLightbox from './LazyImageLightbox.svelte';
@@ -82,19 +82,15 @@
   }
 
   // Focused when opened (a subagent, or the one that started it), so Esc
-  // and the arrow keys work on it at once.
-  $effect(() => {
-    const opening = subagentPanelStore.opening;
-    if (!scroller || opening === focusedOpening) return;
-    focusedOpening = opening;
-    scroller.focus({ preventScroll: true });
-  });
+  // and the arrow keys work on it at once. Closed, it gives the keyboard back.
+  $effect(() => { if (scroller) keyboard.take(scroller, subagentPanelStore.opening); });
+  $effect(() => { if (scroller) return () => void keyboard.giveBack(() => subagentPanelStore.open); });
 
   // Esc closes it from inside only: in the message box beside it, Esc is
-  // the box's own. Not when a menu in it took the key (bits-ui marks it
-  // handled).
+  // the box's own. Not when something in it took the key (a dialog, the
+  // view picker's list).
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (e.key !== 'Escape' || e.defaultPrevented || pickerHasEscape(e)) return;
     e.stopPropagation();
     subagentPanelStore.close();
   }
@@ -149,7 +145,7 @@
       </Button>
     </div>
 
-    <div class="flex-1 overflow-y-auto overflow-x-hidden px-4 py-3 outline-none" tabindex="-1" bind:this={scroller} onscroll={handleScroll}>
+    <div class="flex-1 overflow-y-auto overflow-x-hidden px-4 py-3 outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset" tabindex="-1" bind:this={scroller} onscroll={handleScroll} data-region-focus>
       {#if input.prompt}
         <div class="mb-2 border-l-4 border-border pl-3">
           <button

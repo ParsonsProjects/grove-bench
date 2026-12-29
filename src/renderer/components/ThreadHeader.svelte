@@ -86,9 +86,21 @@
   // Another thread opened over this one: its menu is for this one.
   $effect(() => { if (store.activeSessionId !== sessionId) menuOpen = false; });
 
+  let menuEl = $state<HTMLElement | null>(null);
+
+  /** The row that was pressed goes with the menu, so the keyboard goes back
+   *  to the menu's button first: a dialog the action opens returns it there. */
   function run(action: () => void) {
+    if (menuEl?.contains(document.activeElement)) menuEl.querySelector<HTMLElement>('[data-popover-trigger]')?.focus();
     menuOpen = false;
     action();
+  }
+
+  /** Tabbed out of: it closes, as it would lie over what has the keyboard.
+   *  The view's own list, which is drawn over the page, is still part of it. */
+  function menuFocusOut(e: FocusEvent) {
+    const to = e.relatedTarget;
+    if (to instanceof Element && !menuEl?.contains(to) && !to.closest('[data-slot="select-content"]')) menuOpen = false;
   }
 
   /** The goal's card is over the chat, so bring that back if it's covered. */
@@ -107,7 +119,7 @@
 
 <header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
   <h1 class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
-  <ThreadProjects {sessionId} />
+  <ThreadProjects {sessionId} {onopen} />
   <div class="ml-auto flex items-center gap-0.5 shrink-0">
     {#if covered}
       <!-- What the chat is up to, while it can't be seen. -->
@@ -185,6 +197,7 @@
         </Button>
       {/if}
     </div>
+    <div class="contents" bind:this={menuEl} onfocusout={menuFocusOut}>
     <StatusBarPopover bind:open={menuOpen} side="below" align="right" surface="list" panelClass="w-72 max-h-[70vh] overflow-y-auto" label="About this thread" testid="thread-menu">
       {#snippet trigger()}
         <Button
@@ -250,5 +263,6 @@
         <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} onclick={() => run(item.action)}>{item.label}</button>
       {/each}
     </StatusBarPopover>
+    </div>
   </div>
 </header>

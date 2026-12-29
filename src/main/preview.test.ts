@@ -83,6 +83,62 @@ describe('PreviewManager.closeAgentPage', () => {
   });
 });
 
+describe('PreviewManager: the keyboard and your page', () => {
+  function setUp() {
+    const m = new PreviewManager();
+    const send = vi.fn();
+    const grove = { focus: vi.fn(), send, getZoomFactor: () => 1 };
+    const wc = Object.assign(new EventEmitter(), { focus: vi.fn(), isFocused: vi.fn(() => true), isDestroyed: vi.fn(() => false), reload: vi.fn() });
+    const view = { webContents: wc, setBounds: vi.fn(), setVisible: vi.fn() };
+    const entry = { sessionId: 's1', agent: null, user: { view, visible: false }, viewport: null };
+    const internals = m as unknown as { entries: Map<string, unknown>; window: unknown; wireUserExtras: (entry: unknown, wc: unknown) => void };
+    internals.window = { isDestroyed: () => false, webContents: grove };
+    internals.entries.set('s1', entry);
+    internals.wireUserExtras(entry, wc);
+    const press = (key: string, over = {}) => {
+      const event = { preventDefault: vi.fn() };
+      wc.emit('before-input-event', event, { type: 'keyDown', key, code: key, control: false, shift: false, alt: false, meta: false, ...over });
+      return event;
+    };
+    return { m, wc, grove, send, press };
+  }
+
+  it('goes into the page only while it is on screen', () => {
+    const { m, wc } = setUp();
+    expect(m.focusPage('s1')).toBe(false);
+    m.setViewport('s1', { x: 0, y: 0, width: 100, height: 100 });
+    expect(m.focusPage('s1')).toBe(true);
+    expect(wc.focus).toHaveBeenCalledOnce();
+
+    m.setViewport('s1', null);
+    expect(m.focusPage('s1')).toBe(false);
+    expect(m.focusPage('unknown')).toBe(false);
+    m.setViewport('s1', { x: 0, y: 0, width: 100, height: 100 });
+    wc.isDestroyed.mockReturnValue(true);
+    expect(m.focusPage('s1')).toBe(false);
+    expect(wc.focus).toHaveBeenCalledOnce();
+  });
+
+  it('comes back to Grove with F6 and Shift+F6, which Grove then acts on', () => {
+    const { grove, send, press } = setUp();
+    for (const shift of [false, true]) {
+      const event = press('F6', { shift });
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenLastCalledWith('preview:key', 's1', { action: 'key', key: 'F6', code: 'F6', ctrlKey: false, shiftKey: shift, altKey: false, metaKey: false });
+    }
+    expect(grove.focus).toHaveBeenCalledTimes(2);
+    // First, or the key would act on a window without the keyboard.
+    expect(grove.focus.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]);
+  });
+
+  it('leaves Tab and typing to the page', () => {
+    const { grove, send, press } = setUp();
+    for (const key of ['Tab', 'a', 'Escape']) expect(press(key).preventDefault).not.toHaveBeenCalled();
+    expect(grove.focus).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
 describe('PreviewManager: a new agent page\'s first load', () => {
   type WarmUp = (entry: unknown, page: unknown) => Promise<void>;
 

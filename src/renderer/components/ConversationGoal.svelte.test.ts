@@ -238,3 +238,18 @@ describe('goalStore.autoGenerate', () => {
     }
   });
 });
+
+describe('ConversationGoal with the keyboard', () => {
+  it('goes back to Edit when the edit is saved or cancelled', async () => {
+    await renderWith(goal());
+    for (const key of ['Escape', 'Enter']) {
+      const edit = await screen.findByRole('button', { name: 'Edit the goal' });
+      edit.focus();
+      await fireEvent.click(edit);
+      const box = await screen.findByRole('textbox', { name: 'Thread goal' });
+      await waitFor(() => expect(box).toHaveFocus());
+      await fireEvent.keyDown(box, { key });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Edit the goal' })).toHaveFocus());
+    }
+  });
+});
