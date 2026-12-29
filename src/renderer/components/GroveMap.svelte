@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { store } from '../stores/sessions.svelte.js';
   import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
   import AgentSprite from './AgentSprite.svelte';
@@ -10,13 +10,16 @@
   import { AGENT_SPRITES, SPRITE_W, type AgentSpriteState } from '../lib/agent-sprite.js';
   import { layoutGroveMap, MAP_SCALE, type MapProject, type MapThread } from '../lib/grove-map.js';
   import { SCENE, BLOOMS, type MapTime } from '../lib/grove-map-art.js';
+  import { focusMessageBox } from '../lib/return-focus.js';
+  import { takeFocusOnShow } from '../lib/list-focus.js';
   import { prefersLight, onColorSchemeChange } from '../lib/terminal-theme.js';
 
   /**
    * The grove map (alpha, Settings > Grove map): the landing when no thread
    * is open, in place of the Pick a thread list. The same open threads, as
    * people at desks in a room per project (lib/grove-map.ts lays it out).
-   * Click someone to open their thread; drag the map to look around.
+   * Click someone to open their thread; drag the map to look around. Each
+   * person is a button, so Tab and Enter do it too.
    *
    * The scenery is one canvas, drawn at one pixel per art unit and scaled up
    * with crisp edges. The people are the grove characters (AgentSprite),
@@ -168,10 +171,13 @@
     drag = null;
   }
 
+  onMount(() => void takeFocusOnShow(() => viewport));
+
   function open(id: string) {
     if (dragged) return;
     store.activeSessionId = id;
     store.clearNeedsAttention(id);
+    focusMessageBox(id);
   }
 </script>
 
@@ -181,7 +187,7 @@
 >
   <div class="flex items-center flex-wrap gap-x-3 gap-y-1 px-3 py-2 border-b border-border shrink-0">
     <h1 class="font-pixel text-base text-foreground/90">Pick a thread</h1>
-    <p class="text-caption text-muted-foreground">Click someone to open their thread, or choose one from the sidebar. Drag the map to look around.</p>
+    <p class="text-caption text-muted-foreground">Click someone to open their thread, or choose one from the sidebar. Drag the map to look around, or go from one to the next with Tab.</p>
   </div>
 
   <div
@@ -231,6 +237,7 @@
               aria-label="{seat.name}: {AGENT_SPRITES[seat.state].label}"
               title={seat.name}
               data-seat={seat.id}
+              data-region-focus
               onclick={() => open(seat.id)}
             >
               {#if seat.screen}

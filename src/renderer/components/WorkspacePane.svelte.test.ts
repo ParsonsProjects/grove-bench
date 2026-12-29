@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
-import { flushSync } from 'svelte';
+import { flushSync, tick } from 'svelte';
 import { IDLE_TURN, mockGroveBench } from '../__mocks__/setup.js';
 import type { ThreadTurnState } from '../../shared/types.js';
 import WorkspacePane from './WorkspacePane.svelte';
@@ -48,14 +48,15 @@ describe('WorkspacePane in a conversation without git', () => {
     render(WorkspacePane, { sessionId: 'n1' });
     expect(await screen.findByText('Changes needs git')).toBeInTheDocument();
     expect(screen.getByText(/This thread runs without git, so there is nothing to compare/)).toBeInTheDocument();
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    // In the panel: the chat has a status of its own, for a screen reader.
+    expect(within(document.querySelector<HTMLElement>('[data-dock]')!).queryByRole('status')).not.toBeInTheDocument();
     expect(mockGroveBench.getGitStatus).not.toHaveBeenCalled();
   });
 
   it('warns in the Changes tab when git is not installed', async () => {
     store.prerequisites = { git: { available: false }, agents };
     render(WorkspacePane, { sessionId: 'n1' });
-    const warning = await screen.findByRole('status');
+    const warning = await waitFor(() => within(document.querySelector<HTMLElement>('[data-dock]')!).getByRole('status'));
     expect(warning).toHaveTextContent("Git isn't installed.");
     expect(screen.getByRole('button', { name: 'Download Git' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Re-check' })).toBeInTheDocument();
@@ -267,6 +268,41 @@ describe('WorkspacePane with room for both', () => {
     expect(messageStore.getActiveTab(SID)).toBe('activity');
   });
 
+  it('opens a panel by key without moving the keyboard, goes in on the same key again, and back to the message box with Alt+1', async () => {
+    render(WorkspacePane, { sessionId: SID });
+    resize!(1100);
+    const box = await waitFor(() => document.querySelector<HTMLElement>('[aria-label="Message box"] textarea')!);
+    box.focus();
+    await fireEvent.keyDown(window, { key: '7', altKey: true });
+    await tick();
+    expect(box).toHaveFocus();
+    await fireEvent.keyDown(window, { key: '7', altKey: true });
+    await waitFor(() => expect(document.activeElement?.closest('[data-dock]')).not.toBeNull());
+    await fireEvent.keyDown(window, { key: '1', altKey: true });
+    await waitFor(() => expect(box).toHaveFocus());
+
+    // From the chat too, where something else has it.
+    screen.getByRole('button', { name: 'Done' }).focus();
+    await fireEvent.keyDown(window, { key: '1', altKey: true });
+    await waitFor(() => expect(box).toHaveFocus());
+  });
+
+  it('moves the keyboard to the panel, or the message box, when what opened or closed it has gone', async () => {
+    render(WorkspacePane, { sessionId: SID });
+    resize!(1100);
+    // As What next? does: its button goes as the tab opens.
+    messageStore.setActiveTab(SID, 'preview');
+    await waitFor(() => expect(document.querySelector('[data-work-tabs] [aria-current]')).toHaveFocus());
+
+    dockStore.workFull = true;
+    flushSync();
+    const back = screen.getByTitle('Back to the thread (Alt+1)');
+    back.focus();
+    await fireEvent.click(back);
+    await waitFor(() => expect(document.querySelector('[aria-label="Message box"] textarea')).toHaveFocus());
+    dockStore.workFull = false;
+  });
+
   it('keeps Changes open when a message is sent beside it, and goes back to the thread when it covers it', async () => {
     render(WorkspacePane, { sessionId: SID });
     resize!(1100);
@@ -332,8 +368,11 @@ describe('WorkspacePane creating a pull request', () => {
     await waitFor(() => expect(title).toHaveValue('Feat a')); // filled in from the branch
     await fireEvent.input(title, { target: { value: 'My PR' } });
 
+    // The dialog is over the page, so the key does nothing behind it
     await fireEvent.keyDown(title, { key: '1', altKey: true });
-    expect(messageStore.getActiveTab('n1')).toBe('activity');
+    expect(messageStore.getActiveTab('n1')).toBe('pr');
+    messageStore.setActiveTab('n1', 'activity');
+    await tick();
     expect(screen.getByLabelText('Title')).toHaveValue('My PR');
 
     // Closing the thread drops it, so it isn't there when it opens again.

@@ -4,12 +4,12 @@
 	import type { VariantProps } from "tailwind-variants";
 
 	export const buttonVariants = tv({
-		base: "focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive inline-flex shrink-0 items-center justify-center gap-2 text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:ring-[3px] disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+		base: "focus-visible:border-ring focus-visible:ring-ring aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive inline-flex shrink-0 items-center justify-center gap-2 text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:ring-[3px] disabled:opacity-50 [a]:aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
 		variants: {
 			variant: {
 				default: "bg-primary text-primary-foreground hover:bg-primary/90",
 				destructive:
-					"bg-destructive hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/60 text-destructive-foreground",
+					"bg-destructive hover:bg-destructive/90 dark:bg-destructive/60 text-destructive-foreground",
 				secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
 				link: "text-primary underline-offset-4 hover:underline disabled:hover:no-underline",
 				// A link that opens a web page or another app: blue goes, green acts.
@@ -60,6 +60,9 @@
 		WithElementRef<HTMLAnchorAttributes> & {
 			variant?: ButtonVariant;
 			size?: ButtonSize;
+			/** What it started is still running. It can't be pressed, but unlike
+			 *  `disabled` it keeps the keyboard, which would otherwise be lost. */
+			busy?: boolean;
 		};
 </script>
 
@@ -72,9 +75,21 @@
 		href = undefined,
 		type = "button",
 		disabled,
+		busy = false,
+		onclick,
 		children,
 		...restProps
 	}: ButtonProps = $props();
+
+	function onButtonClick(e: MouseEvent & { currentTarget: EventTarget & HTMLButtonElement }) {
+		if (busy) {
+			// Not a form's submit either
+			e.preventDefault();
+			e.stopPropagation();
+			return;
+		}
+		(onclick as HTMLButtonAttributes["onclick"])?.(e);
+	}
 </script>
 
 {#if href}
@@ -86,6 +101,7 @@
 		aria-disabled={disabled}
 		role={disabled ? "link" : undefined}
 		tabindex={disabled ? -1 : undefined}
+		onclick={onclick as HTMLAnchorAttributes["onclick"]}
 		{...restProps}
 	>
 		{@render children?.()}
@@ -97,6 +113,9 @@
 		class={cn(buttonVariants({ variant, size }), className)}
 		{type}
 		{disabled}
+		aria-disabled={busy || undefined}
+		aria-busy={busy || undefined}
+		onclick={onButtonClick}
 		{...restProps}
 	>
 		{@render children?.()}

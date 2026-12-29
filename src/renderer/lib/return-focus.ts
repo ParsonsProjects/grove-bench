@@ -1,9 +1,11 @@
 import { tick } from 'svelte';
 import { store } from '../stores/sessions.svelte.js';
 
-/** Nothing has the keyboard: what had it left the page. */
+/** Nothing has the keyboard: what had it left the page, or was disabled
+ *  (Chromium names a disabled button as the active element until it next draws). */
 export function focusLost(): boolean {
-  return !document.activeElement || document.activeElement === document.body;
+  const active = document.activeElement;
+  return !active || active === document.body || active.matches(':disabled');
 }
 
 /** Give the keyboard back to what had it before a panel opened, or to the
@@ -11,6 +13,56 @@ export function focusLost(): boolean {
 export function returnFocus(to: Element | null): void {
   if (to instanceof HTMLElement && to !== document.body && to.isConnected) to.focus({ preventScroll: true });
   if (focusLost() && store.activeSessionId) store.messageBoxFocus = store.activeSessionId;
+}
+
+type Candidate = () => Element | null | undefined;
+
+function focusFirst(candidates: Candidate[]): boolean {
+  for (const find of candidates) {
+    const el = find();
+    if (!(el instanceof HTMLElement) || !el.isConnected || el.matches(':disabled')) continue;
+    el.focus();
+    if (document.activeElement === el) return true;
+  }
+  return false;
+}
+
+/** After a control has gone (its row was closed, its button gave way to
+ *  another): once the page is updated, put the keyboard on the first of these
+ *  that can take it, or else in the open thread's message box. Does nothing
+ *  if something still has the keyboard, so it is safe to call after any
+ *  action, also one made with the mouse. */
+export async function keepFocus(...candidates: Candidate[]): Promise<void> {
+  await tick();
+  if (focusLost() && !focusFirst(candidates)) returnFocus(null);
+}
+
+/** Once the page is updated, move the keyboard to the first of these that can
+ *  take it, wherever it is now. For content that swaps inside a dialog, whose
+ *  focus trap has already sent it to the dialog's first control. */
+export async function moveFocus(...candidates: Candidate[]): Promise<void> {
+  await tick();
+  focusFirst(candidates);
+}
+
+/** How often a key or the mouse was pressed, to tell whether the user went on
+ *  to something else while an action ran. */
+let presses = 0;
+for (const type of ['keydown', 'pointerdown']) {
+  window.addEventListener(type, (e) => { if (!(e instanceof KeyboardEvent && e.repeat)) presses++; }, true);
+}
+
+/** For an action that takes a while: call it as the action starts, and what
+ *  it returns once done, as `moveFocus`. If the user pressed something in
+ *  between, the keyboard stays where they took it, unless it was lost. */
+export function focusWhenDone(): (...candidates: Candidate[]) => Promise<void> {
+  const at = presses;
+  return (...candidates) => (presses === at ? moveFocus(...candidates) : keepFocus(...candidates));
+}
+
+/** Put the keyboard in a thread's message box, once it shows. */
+export function focusMessageBox(sessionId: string | null = store.activeSessionId): void {
+  if (sessionId) store.messageBoxFocus = sessionId;
 }
 
 /** The keyboard while a drawer (Bookmarks, Follow-ups) is open. One per
@@ -39,12 +91,5 @@ export class DrawerFocus {
   goTo(sessionId: string): void {
     this.returnTo = null;
     store.messageBoxFocus = sessionId;
-  }
-
-  /** The button or box with the keyboard may have gone with a change to the
-   *  list: keep the keyboard in the drawer, so Esc still closes it. */
-  async keep(list: HTMLElement | null, last: Element | null): Promise<void> {
-    await tick();
-    if (last && !last.isConnected && focusLost()) list?.focus({ preventScroll: true });
   }
 }

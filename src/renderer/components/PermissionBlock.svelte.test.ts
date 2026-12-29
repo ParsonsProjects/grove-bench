@@ -447,3 +447,39 @@ describe('PermissionBlock shows what is being approved', () => {
     expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
   });
 });
+
+describe('PermissionBlock with the keyboard', () => {
+  it('says on its group what is asked, as its buttons only say Allow and Deny', () => {
+    render(PermissionBlock, { ...props, toolCategory: 'bash', resolved: false });
+    expect(screen.getByRole('group', { name: 'Agent wants to run a command: npm install zod' })).toBeInTheDocument();
+  });
+
+  it('goes back to "Approve and start fresh" when its question is cancelled', async () => {
+    render(PermissionBlock, { ...props, toolName: 'ExitPlanMode', toolInput: {}, isPlanExecution: true, planText: '# Plan', resolved: false });
+    const fresh = screen.getByRole('button', { name: /start fresh/ });
+    fresh.focus();
+    await fireEvent.click(fresh);
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: /start fresh/ })).toHaveFocus());
+  });
+
+  it('says whether the plan shows', async () => {
+    render(PermissionBlock, { ...props, toolName: 'ExitPlanMode', toolInput: {}, isPlanExecution: true, planText: '# Plan', resolved: false });
+    const toggle = screen.getByRole('button', { name: 'hide plan' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('goes on to a large edit once it shows', async () => {
+    const { container } = render(PermissionBlock, {
+      ...props, toolName: 'Write', toolInput: { file_path: 'a.js', content: 'x'.repeat(150_000) }, toolCategory: 'edit', resolved: false,
+    });
+    const showEdit = screen.getByRole('button', { name: 'Show edit to a.js' });
+    showEdit.focus();
+    await fireEvent.click(showEdit);
+    await vi.waitFor(() => expect(document.activeElement?.matches('[tabindex="-1"]')).toBe(true));
+    expect(container.contains(document.activeElement)).toBe(true);
+  });
+});

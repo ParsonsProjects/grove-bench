@@ -18,6 +18,8 @@
   import type { FilterField, ViewFilter } from '../../shared/sidebar-views.js';
   import { FIELD_LABELS, choiceLabel, countView, type ThreadFacts, type ViewContext } from '../lib/thread-views.js';
   import { lazyComponent } from '../lib/lazy-component.js';
+  import { focusInto } from '../lib/regions.js';
+  import { keepFocus } from '../lib/return-focus.js';
   import type { BaseView, ViewsStore } from '../stores/views.svelte.js';
   import { menuItem, menuLabel, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -94,6 +96,7 @@
   let filterButton = $state<HTMLElement | null>(null);
   let menuList = $state<HTMLDivElement | null>(null);
   let deleteBox = $state<HTMLDivElement | null>(null);
+  let bar = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
     if (!menuOpen) mode = 'list';
@@ -109,6 +112,29 @@
   $effect(() => {
     if (mode === 'delete') deleteBox?.querySelector<HTMLElement>('button')?.focus();
   });
+
+  // Tabbed out of, a popover closes, rather than stay over the list. Each
+  // is in the same box as its button (StatusBarPopover).
+  $effect(() => {
+    if (!menuOpen && !filterOpen && !displayOpen) return;
+    const onFocus = (e: FocusEvent) => {
+      const left = (testid: string) => {
+        const box = bar?.querySelector(`[data-testid="${testid}"]`)?.parentElement;
+        return !!box && e.target instanceof Node && !box.contains(e.target);
+      };
+      if (menuOpen && left('view-menu')) menuOpen = false;
+      if (filterOpen && left('view-filter')) filterOpen = false;
+      if (displayOpen && left('view-display')) displayOpen = false;
+    };
+    document.addEventListener('focusin', onFocus);
+    return () => document.removeEventListener('focusin', onFocus);
+  });
+
+  /** Filter and Display take the keyboard as they open: from the views menu,
+   *  the row that opened them has gone. */
+  function takeFocus(panel: HTMLElement) {
+    focusInto(panel);
+  }
 
   /** The menu's rows, top to bottom: views, then actions. */
   function menuRows(): HTMLElement[] {
@@ -135,6 +161,13 @@
     menuOpen = false;
     await tick();
     pickerButton?.focus();
+  }
+
+  /** Close the menu for something it opens. The view's name gets the keyboard
+   *  first, so a dialog gives it back there when it closes. */
+  function leaveMenu() {
+    pickerButton?.focus();
+    menuOpen = false;
   }
 
   async function askName(next: 'new' | 'rename') {
@@ -168,14 +201,23 @@
     saveAsInput?.select();
   }
 
+  // The Changed line's buttons go with it: back to the view's name.
+  const keepOnPicker = () => keepFocus(() => pickerButton);
+
   function confirmSaveAs() {
     store.saveAsNew(saveAsName);
     savingAs = false;
+    void keepOnPicker();
+  }
+
+  function cancelSaveAs() {
+    savingAs = false;
+    void keepFocus(() => bar?.querySelector('[data-save-as]'), () => pickerButton);
   }
 
   function saveAsKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter') { e.preventDefault(); confirmSaveAs(); }
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); savingAs = false; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelSaveAs(); }
   }
 
   $effect(() => {
@@ -191,7 +233,7 @@
 
   /** From the views menu: opened once this click is over, as from a chip. */
   function openFromMenu(which: 'filter' | 'display') {
-    menuOpen = false;
+    leaveMenu();
     if (which === 'filter') { openFilter(); return; }
     filterOpen = false;
     setTimeout(() => { displayOpen = true; });
@@ -227,7 +269,7 @@
   <span tabindex="-1" class="absolute size-0" onfocus={() => pickerButton?.focus()} data-popover-trigger></span>
 {/snippet}
 
-<div class={inline ? 'flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0' : 'px-3 pt-2 flex flex-col gap-1.5'} data-view-bar>
+<div class={inline ? 'flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0' : 'px-3 pt-2 flex flex-col gap-1.5'} data-view-bar bind:this={bar}>
   <div class="flex items-center {inline ? 'gap-1' : 'gap-0.5'} {inline ? 'w-64 max-w-full' : ''}">
     <StatusBarPopover bind:open={menuOpen} side="below" surface="list" panelClass="w-64 max-h-[70vh] overflow-auto" class="min-w-0 flex-1" label="Views" testid="view-menu">
       {#snippet trigger()}
@@ -322,7 +364,7 @@
         {/if}
         {#if menuExtra}
           <div class={menuSeparator}></div>
-          {@render menuExtra(() => { menuOpen = false; })}
+          {@render menuExtra(leaveMenu)}
         {/if}
         </div>
       {/if}
@@ -352,7 +394,7 @@
       {#await loadFilter()}
         <p class="text-xs text-muted-foreground">Loading…</p>
       {:then Filter}
-        <Filter {store} {facts} {ctx} {hiddenValues} {everything} />
+        <div use:takeFocus><Filter {store} {facts} {ctx} {hiddenValues} {everything} /></div>
       {:catch}
         <p class="text-xs text-destructive">The filter could not load. Restart Grove Bench to try again.</p>
       {/await}
@@ -379,7 +421,7 @@
       {#await loadDisplay()}
         <p class="text-xs text-muted-foreground">Loading…</p>
       {:then Display}
-        <Display />
+        <div use:takeFocus><Display /></div>
       {:catch}
         <p class="text-xs text-destructive">Display could not load. Restart Grove Bench to try again.</p>
       {/await}
@@ -399,12 +441,12 @@
           class="{inputClass} flex-1 min-w-0 py-0.5"
         />
         <Button size="2xs" onclick={confirmSaveAs}>Save</Button>
-        <Button variant="subtle" size="2xs" onclick={() => { savingAs = false; }}>Cancel</Button>
+        <Button variant="subtle" size="2xs" onclick={cancelSaveAs}>Cancel</Button>
       {:else}
         <span class={inline ? 'mr-1' : 'mr-auto'}>Changed</span>
-        <Button variant="subtle-primary" size="2xs" onclick={() => store.save()}>Save</Button>
-        <Button variant="subtle" size="2xs" onclick={startSaveAs}>Save as new</Button>
-        <Button variant="subtle" size="2xs" onclick={() => store.revert()}>Revert</Button>
+        <Button variant="subtle-primary" size="2xs" onclick={() => { store.save(); void keepOnPicker(); }}>Save</Button>
+        <Button variant="subtle" size="2xs" onclick={startSaveAs} data-save-as>Save as new</Button>
+        <Button variant="subtle" size="2xs" onclick={() => { store.revert(); void keepOnPicker(); }}>Revert</Button>
       {/if}
     </div>
   {/if}

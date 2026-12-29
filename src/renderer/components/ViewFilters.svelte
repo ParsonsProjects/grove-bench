@@ -10,6 +10,7 @@
   import { FIELD_LABELS, fieldChoices, type ThreadFacts, type ViewContext } from '../lib/thread-views.js';
   import type { BaseView, ViewsStore } from '../stores/views.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { keepFocus } from '../lib/return-focus.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
 
   let { store, facts, ctx, hiddenValues = {}, everything }: {
@@ -51,12 +52,23 @@
     });
   }
 
+  let box = $state<HTMLElement | null>(null);
+  const removeButton = (i: number) => [...(box?.querySelectorAll('[data-remove-rule]') ?? [])].at(i);
+
+  /** The rule goes with its button: on to the next one's, or Add filter. */
   function removeRule(i: number) {
     store.edit((v) => { v.filters.splice(i, 1); });
+    void keepFocus(() => removeButton(i), () => removeButton(-1), () => box?.querySelector('[data-add-rule]'));
+  }
+
+  /** A value no longer there goes from the list once taken out. */
+  function dropValue(i: number, value: string) {
+    toggleValue(i, value);
+    void keepFocus(() => removeButton(i));
   }
 </script>
 
-<div class="flex flex-col gap-2" data-view-filter>
+<div class="flex flex-col gap-2" data-view-filter bind:this={box}>
   {#if view.filters.length > 1}
     <div class="flex items-center gap-1.5 text-xs text-muted-foreground">
       <span>Show threads that match</span>
@@ -93,7 +105,7 @@
           <Segmented.Item value="is">is</Segmented.Item>
           <Segmented.Item value="not">is not</Segmented.Item>
         </Segmented.Root>
-        <Button variant="quiet-destructive" size="icon-2xs" onclick={() => removeRule(i)} aria-label="Remove the {FIELD_LABELS[rule.field]} filter" title="Remove this filter">
+        <Button variant="quiet-destructive" size="icon-2xs" onclick={() => removeRule(i)} data-remove-rule aria-label="Remove the {FIELD_LABELS[rule.field]} filter" title="Remove this filter">
           <XIcon />
         </Button>
       </div>
@@ -113,7 +125,7 @@
           <button
             type="button"
             aria-pressed="true"
-            onclick={() => toggleValue(i, gone)}
+            onclick={() => dropValue(i, gone)}
             class="px-1.5 py-0.5 text-caption border border-primary bg-accent text-muted-foreground line-through"
             title="No longer there. Click to take it out of the filter"
           >{gone}</button>
@@ -135,7 +147,7 @@
     <p class="text-xs text-muted-foreground">{everything}</p>
   {/if}
 
-  <Button variant="subtle" size="xs" class="self-start" onclick={addRule} disabled={view.filters.length >= 20}>
+  <Button variant="subtle" size="xs" class="self-start" onclick={addRule} data-add-rule disabled={view.filters.length >= 20}>
     <PlusIcon />Add filter
   </Button>
 </div>

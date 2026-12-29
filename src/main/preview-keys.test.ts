@@ -36,8 +36,21 @@ describe('previewKeyAction', () => {
     expect(previewKeyAction(key('T', { control: true, shift: true }))).toEqual({ kind: 'grove' });
     // Mode, thinking and effort.
     for (const k of ['m', 't', 'e']) expect(previewKeyAction(key(k, { alt: true }))).toEqual({ kind: 'grove' });
+    expect(previewKeyAction(key('A', { control: true, shift: true }))).toEqual({ kind: 'grove' });
+    // The next part of the window, or the one before.
+    expect(previewKeyAction(key('F6'))).toEqual({ kind: 'grove' });
+    expect(previewKeyAction(key('F6', { shift: true }))).toEqual({ kind: 'grove' });
     // Help.
     expect(previewKeyAction(key('F1'))).toEqual({ kind: 'grove' });
+  });
+
+  it('goes by where the key is on other layouts, but not on the number pad', () => {
+    expect(previewKeyAction(key('т', { control: true, code: 'KeyN' }))).toEqual({ kind: 'grove' });
+    expect(previewKeyAction(key('é', { alt: true, code: 'Digit2' }))).toEqual({ kind: 'grove' });
+    // A layout that moves the letters: by the letter it types.
+    expect(previewKeyAction(key('x', { control: true, code: 'KeyB' }))).toBeNull();
+    // Alt and digits there type a character by its code.
+    expect(previewKeyAction(key('2', { alt: true, code: 'Numpad2' }))).toBeNull();
   });
 
   it('keeps Ctrl+R and Ctrl+F in the page', () => {

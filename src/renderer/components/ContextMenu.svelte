@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { menuPanel, menuItem, menuSeparator } from '$lib/components/ui/menu/index.js';
+  import { menuPanel, menuItem, menuItemActive, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { cn } from '$lib/utils.js';
   import TodoMark from './TodoMark.svelte';
 
@@ -34,11 +34,21 @@
   /** Highlighted item, shared by mouse hover and the arrow keys. -1 = none. */
   let activeIndex = $state(-1);
 
+  /** The arrow keys chose the highlighted item: it gets the focus ring, which
+   *  one under the pointer doesn't need. */
+  let byKey = $state(false);
+  /** It opened over a text box, where Space, Home and End are for the text. */
+  let overText = false;
+
   // When any item has an icon, the others get an empty slot so labels line up.
   let hasIcons = $derived(items.some((item) => item.icon));
 
   /** What had focus before the menu took it, to give it back. */
   let returnTo: HTMLElement | null = null;
+
+  function openedByKey(from: Element | null): boolean {
+    return !!from && from !== document.body && from.matches(':focus-visible');
+  }
 
   /** Take focus, so a screen reader reads the menu and, through
    *  aria-activedescendant, each item the arrow keys reach. Not from a text
@@ -46,6 +56,13 @@
    *  which keeps focus inside itself. */
   function takeFocus() {
     const from = document.activeElement;
+    overText = !!from?.closest('input, textarea, select, [contenteditable]');
+    // Opened from the keyboard (Shift+F10, Enter on a ⋯ button): start on
+    // the first item, as a native menu does.
+    if (!overText && openedByKey(from)) {
+      activeIndex = step(1);
+      byKey = true;
+    }
     if (from?.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return;
     returnTo = from instanceof HTMLElement ? from : null;
     menuEl?.focus({ preventScroll: true });
@@ -96,9 +113,18 @@
       e.preventDefault();
       e.stopPropagation();
       activeIndex = step(e.key === 'ArrowDown' ? 1 : -1);
-    } else if (e.key === 'Enter') {
+      byKey = true;
+    } else if (!overText && (e.key === 'Home' || e.key === 'End')) {
       e.preventDefault();
       e.stopPropagation();
+      activeIndex = -1;
+      activeIndex = step(e.key === 'Home' ? 1 : -1);
+      byKey = true;
+    } else if (e.key === 'Enter' || (!overText && e.key === ' ')) {
+      e.preventDefault();
+      e.stopPropagation();
+      // Still held from opening the menu
+      if (e.repeat) return;
       const item = items[activeIndex];
       if (item) choose(item);
       else close();
@@ -181,11 +207,12 @@
       disabled={item.disabled}
       aria-disabled={item.disabled || undefined}
       onclick={() => choose(item)}
-      onmouseenter={() => activeIndex = item.disabled ? -1 : i}
+      onmouseenter={() => { activeIndex = item.disabled ? -1 : i; byKey = false; }}
       class={cn(
         menuItem({ tone: item.variant === 'destructive' ? 'destructive' : 'default' }),
         item.disabled && 'cursor-default',
         // The highlighted row (hover or arrow keys) looks like a hovered one.
+        i === activeIndex && byKey && menuItemActive,
         i === activeIndex && (item.variant === 'destructive' ? 'bg-destructive/10' : 'bg-accent text-accent-foreground'),
       )}
     >

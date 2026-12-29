@@ -5,12 +5,15 @@
   import { agentsStore } from '../../stores/agents.svelte.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import * as Select from '$lib/components/ui/select/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import SettingsGroup from './SettingsGroup.svelte';
   import McpAddDialog from './McpAddDialog.svelte';
+  import { keepFocus, moveFocus } from '../../lib/return-focus.js';
+  import { heldFocus, nearestLeft, type HeldFocus } from '../../lib/list-focus.js';
   import PlusIcon from '@lucide/svelte/icons/plus';
 
   /** Agents whose MCP config Grove can edit, and the one the section shows
@@ -58,6 +61,45 @@
     confirmingRemove = null;
   });
 
+  function endConfirm(name: string) {
+    confirmingRemove = null;
+    void moveFocus(() => list?.querySelector(`[data-mcp-remove="${CSS.escape(name)}"]`));
+  }
+
+  /** What the list on screen was read for. A refresh of the same agent and
+   *  project leaves it, and the keyboard on it, in place; another's servers
+   *  never show under the one picked now. */
+  const listFor = $derived(JSON.stringify([mcpConfigStore.adapterType, mcpConfigStore.cwd]));
+  let shownFor = $state<string | null>(null);
+  $effect(() => {
+    if (!mcpConfigStore.loading && mcpConfigStore.loaded) shownFor = listFor;
+  });
+  const showLoading = $derived(mcpConfigStore.loading && (mcpConfigStore.servers.length === 0 || shownFor !== listFor));
+
+  // A removed server's row goes: on to the one that takes its place.
+  let list = $state<HTMLElement | null>(null);
+  let addButton = $state<HTMLElement | null>(null);
+  let held: HeldFocus | null = null;
+  $effect.pre(() => {
+    void mcpConfigStore.servers;
+    held = heldFocus(list, 'li');
+  });
+  $effect(() => {
+    void mcpConfigStore.servers;
+    if (held?.item && !held.item.isConnected) {
+      const next = nearestLeft(held);
+      void moveFocus(() => next?.querySelector('button'), () => addButton);
+    }
+    held = null;
+  });
+
+  /** Load another list. Its picker is off meanwhile, which drops the
+   *  keyboard: give it back after. */
+  async function pick(load: Promise<void>, pickerId: string) {
+    await load;
+    void keepFocus(() => document.getElementById(pickerId));
+  }
+
   /** The agent's own wording for configured servers. */
   let rules = $derived(mcpAgent?.mcp?.config);
 
@@ -103,11 +145,11 @@
         </p>
       </div>
       <div class="flex items-center gap-1 shrink-0">
-        <Button variant="quiet" size="xs" onclick={() => mcpConfigStore.refresh()} disabled={mcpConfigStore.loading}>
-          Refresh
+        <Button variant="quiet" size="xs" onclick={() => mcpConfigStore.refresh()} busy={mcpConfigStore.loading}>
+          {mcpConfigStore.loading ? 'Refreshing...' : 'Refresh'}
         </Button>
         <span data-setting="mcp-add">
-          <Button variant="subtle-primary" size="xs" onclick={() => (adding = true)}>
+          <Button bind:ref={addButton} variant="subtle-primary" size="xs" onclick={() => (adding = true)}>
             <PlusIcon class="size-3.5" aria-hidden="true" />
             Add server
           </Button>
@@ -123,7 +165,7 @@
     {#if mcpAgents.length > 1}
       <div class="flex items-center gap-2 max-w-xl">
         <Label for="settings-mcp-agent" class="text-xs w-16 shrink-0">Agent</Label>
-        <Select.Root type="single" value={mcpAgent?.id ?? ''} onValueChange={(v) => { if (v) void mcpConfigStore.showAgent(v); }}>
+        <Select.Root type="single" value={mcpAgent?.id ?? ''} onValueChange={(v) => { if (v) void pick(mcpConfigStore.showAgent(v), 'settings-mcp-agent'); }}>
           <Select.Trigger id="settings-mcp-agent" class="w-full" disabled={mcpConfigStore.loading}>
             <span class="truncate">{mcpAgent?.displayName ?? 'Select an agent...'}</span>
           </Select.Trigger>
@@ -142,7 +184,7 @@
       <Select.Root
         type="single"
         value={mcpConfigStore.cwd ?? NO_PROJECT}
-        onValueChange={(v) => { if (v) void mcpConfigStore.showProject(v === NO_PROJECT ? undefined : v); }}
+        onValueChange={(v) => { if (v) void pick(mcpConfigStore.showProject(v === NO_PROJECT ? undefined : v), 'settings-mcp-project'); }}
       >
         <Select.Trigger id="settings-mcp-project" class="w-full" disabled={mcpConfigStore.loading} title={mcpConfigStore.cwd}>
           <span class="truncate">{mcpConfigStore.cwd ? store.repoDisplayName(mcpConfigStore.cwd) : 'None (user servers only)'}</span>
@@ -158,7 +200,7 @@
       <Notice tone="danger"><p class="whitespace-pre-wrap">{listError}</p></Notice>
     {/if}
 
-    {#if mcpConfigStore.loading}
+    {#if showLoading}
       <div class="flex items-center justify-center py-6 text-muted-foreground">
         <Pulse class="mr-2" />
         <span class="text-sm">Checking MCP server health. This can take a few seconds...</span>
@@ -168,7 +210,7 @@
         <p class="text-sm text-muted-foreground text-center py-4">No MCP servers configured yet.</p>
       {/if}
     {:else}
-      <ul class="flex flex-col gap-1.5" aria-label="Configured MCP servers">
+      <ul bind:this={list} class="flex flex-col gap-1.5" aria-label="Configured MCP servers">
         {#each mcpConfigStore.servers as server (server.name)}
           {@const unapproved = server.status === 'needs-approval' || server.status === 'rejected'}
           <li class="flex items-center gap-2.5 border border-border px-2.5 py-2">
@@ -194,24 +236,20 @@
               <!-- Owned by something else (e.g. a plugin): the agent can't remove it -->
               <Badge tone="muted">{server.managedBy.label}</Badge>
             {:else if confirmingRemove === server.name}
-              <span class="text-xs text-foreground shrink-0">Remove {server.name}?</span>
-              <Button
-                variant="destructive"
-                size="xs"
+              <Confirm
+                class="shrink-0 justify-end text-right"
+                message="Remove {server.name}?"
+                confirm="Remove"
                 disabled={mcpConfigStore.actionInProgress !== null}
-                onclick={() => { confirmingRemove = null; void mcpConfigStore.remove(server.name); }}
-              >
-                Remove
-              </Button>
-              <Button variant="quiet" size="xs" onclick={() => (confirmingRemove = null)}>
-                Cancel
-              </Button>
+                onconfirm={() => { endConfirm(server.name); void mcpConfigStore.remove(server.name); }}
+                oncancel={() => endConfirm(server.name)}
+              />
             {:else}
               {#if unapproved && mcpConfigStore.cwd && rules?.approvalHint}
                 <Button
                   variant="subtle"
                   size="xs"
-                  disabled={mcpConfigStore.actionInProgress !== null}
+                  busy={mcpConfigStore.actionInProgress !== null}
                   onclick={() => mcpConfigStore.approve(server.name)}
                   title="Approve for this project and its threads"
                 >
@@ -221,7 +259,8 @@
               <Button
                 variant="outline-destructive"
                 size="xs"
-                disabled={mcpConfigStore.actionInProgress !== null}
+                data-mcp-remove={server.name}
+                busy={mcpConfigStore.actionInProgress !== null}
                 onclick={() => (confirmingRemove = server.name)}
               >
                 {mcpConfigStore.actionInProgress === server.name && mcpConfigStore.actionKind === 'remove' ? 'Removing...' : 'Remove'}

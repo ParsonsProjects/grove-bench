@@ -68,6 +68,36 @@ describe('LinkProjectDialog', () => {
     expect(store.sessions[0].linkedRepos).toEqual(['/code/shared', '/code/billing']);
   });
 
+  it('picks with the arrow keys, as one stop for Tab', async () => {
+    store.repos = [...store.repos, '/code/docs'];
+    render(LinkProjectDialog, { sessionId: SID });
+    const [first, second] = screen.getAllByRole('option');
+    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+    expect([first.tabIndex, second.tabIndex]).toEqual([0, -1]);
+    first.focus();
+    await press('ArrowDown');
+    expect(first).toHaveAttribute('aria-selected', 'true');
+    await press('ArrowDown');
+    expect(second).toHaveAttribute('aria-selected', 'true');
+    expect(second).toHaveFocus();
+    expect([first.tabIndex, second.tabIndex]).toEqual([-1, 0]);
+    await press('Home');
+    expect(first).toHaveFocus();
+  });
+
+  it('goes to the message box when what opened it has gone', async () => {
+    store.activeSessionId = SID;
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const { unmount } = render(LinkProjectDialog, { sessionId: SID });
+    await waitFor(() => expect(opener).not.toHaveFocus());
+    opener.remove();
+    unmount();
+    await waitFor(() => expect(store.messageBoxFocus).toBe(SID));
+    store.messageBoxFocus = null;
+    store.activeSessionId = null;
+  });
+
   it('waits for the turn to end, and says why main refused', async () => {
     messageStore.setIsRunning(SID, true);
     render(LinkProjectDialog, { sessionId: SID });

@@ -65,6 +65,21 @@ describe('ScheduleForm', () => {
     skillsPanelStore.close();
   });
 
+  it('goes back to the field it was on when the question about its changes is cancelled', async () => {
+    skillsPanelStore.editSchedule('/repo', existing);
+    render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose: vi.fn() });
+    await waitFor(() => expect(mockGroveBench.listAgentSkills).toHaveBeenCalled());
+    const note = screen.getByLabelText<HTMLTextAreaElement>(/Note/);
+    await fireEvent.input(note, { target: { value: 'Something else' } });
+    await waitFor(() => expect(skillsPanelStore.formDirty).toBe(true));
+    note.focus();
+    skillsPanelStore.leaveForm(); // Escape
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus());
+    skillsPanelStore.pendingDiscard = null; // Escape again
+    await waitFor(() => expect(note).toHaveFocus());
+    skillsPanelStore.close();
+  });
+
   it('edits a schedule and saves a plain copy of it, then goes back', async () => {
     const onclose = vi.fn();
     render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose });

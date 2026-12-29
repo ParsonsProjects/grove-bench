@@ -7,7 +7,7 @@ import { tv } from './utils.js';
  * it needs you; `open` marks the one whose popover is showing.
  */
 export const lozenge = tv({
-  base: 'relative inline-flex h-5 min-w-0 shrink-0 items-center gap-1.5 border px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 [&_svg]:shrink-0',
+  base: 'relative inline-flex h-5 min-w-0 shrink-0 items-center gap-1.5 border px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:shrink-0',
   variants: {
     tone: {
       default: 'border-input text-muted-foreground hover:bg-accent hover:text-foreground',

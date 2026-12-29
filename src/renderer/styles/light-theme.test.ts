@@ -128,6 +128,16 @@ describe('light theme', () => {
     }
   });
 
+  it('keeps the focus ring at 3:1 on every background, in both themes', () => {
+    const dark = css.slice(css.indexOf(':root {'), css.indexOf('@media (prefers-color-scheme: light)'));
+    const darkVars = new Map([...dark.matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6});/g)].map((m) => [m[1], m[2]]));
+    for (const [theme, vars] of [['dark', darkVars], ['light', lightVars()]] as const) {
+      for (const on of ['--background', '--card', '--popover', '--sidebar', '--accent']) {
+        expect({ theme, on, ok: contrast(vars.get('--ring')!, vars.get(on)!) >= 3 }).toEqual({ theme, on, ok: true });
+      }
+    }
+  });
+
   it("keeps each Notice tone's title at 4.5:1 on its own tinted background", () => {
     const vars = lightVars();
     const colour = (name: string) => vars.get(/-\d+$/.test(name) ? `--color-${name}` : `--${name}`)!;

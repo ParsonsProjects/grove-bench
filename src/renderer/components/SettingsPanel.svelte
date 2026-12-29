@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { Tabs } from 'bits-ui';
+  import { moveFocus } from '../lib/return-focus.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { pluginStore } from '../stores/plugins.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
@@ -123,6 +124,16 @@
     return SETTINGS_SECTIONS.find((s) => s.id === id)?.grove ?? id;
   }
 
+  /** Follow a link from one section to another. The link goes with its
+   *  section, so the keyboard moves to the new one's tab. */
+  function showSection(id: SettingsSectionId) {
+    section = id;
+    void moveFocus(
+      () => document.getElementById(`settings-tab-${id}`),
+      () => content?.querySelector('[role="tabpanel"][data-state="active"]'),
+    );
+  }
+
   /** Open a search result: its section, scrolled to the setting. */
   async function goTo(entry: SettingsEntry) {
     section = entry.section;
@@ -239,6 +250,7 @@
             {#each visibleSections as s (s.id)}
               <Tabs.Trigger
                 value={s.id}
+                id="settings-tab-{s.id}"
                 class="w-full text-left px-3 py-1.5 text-sm border-l-2 border-transparent text-muted-foreground transition-colors hover:text-foreground hover:bg-accent/30 data-[state=active]:border-primary data-[state=active]:bg-accent/50 data-[state=active]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span class="block">
@@ -256,7 +268,7 @@
 
       <div bind:this={content} class="flex-1 min-w-0 overflow-y-auto">
         {#each visibleSections as s (s.id)}
-          <Tabs.Content value={s.id} class="px-6 py-5 outline-none">
+          <Tabs.Content value={s.id} class="px-6 py-5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
             {#if section === s.id}
               <div class="flex flex-col gap-8">
                 <div>
@@ -283,7 +295,7 @@
                 {:else if s.id === 'agents'}
                   <AgentSettings />
                 {:else if s.id === 'permissions'}
-                  <PermissionSettings ongoto={(id) => (section = id)} onhelp={openHelp} />
+                  <PermissionSettings ongoto={showSection} onhelp={openHelp} />
                 {:else if s.id === 'git'}
                   <GitSettings />
                 {:else if s.id === 'notifications'}
@@ -293,7 +305,7 @@
                 {:else if s.id === 'usage'}
                   <div data-setting="usage-report"><UsageReport /></div>
                 {:else if s.id === 'background'}
-                  <BackgroundSettings ongoto={(id) => (section = id)} />
+                  <BackgroundSettings ongoto={showSection} />
                 {:else if s.id === 'mcp'}
                   <McpSettings />
                 {:else if s.id === 'plugins'}

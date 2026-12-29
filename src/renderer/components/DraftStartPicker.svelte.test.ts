@@ -112,4 +112,52 @@ describe('DraftStartPicker', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Project folder' }));
     await waitFor(() => expect(draftStore.draft?.start).toEqual({ kind: 'folder' }));
   });
+
+  describe('base branch suggestions', () => {
+    async function openBase(typed = '') {
+      render(DraftStartPicker, { onclose: vi.fn() });
+      const box = screen.getByLabelText('Base branch');
+      box.focus();
+      await fireEvent.input(box, { target: { value: typed } });
+      await screen.findByRole('listbox', { name: 'Branches' });
+      return box;
+    }
+
+    it('are picked with the arrows and Enter', async () => {
+      const box = await openBase();
+      expect(box).toHaveAttribute('role', 'combobox');
+      expect(box).not.toHaveAttribute('aria-activedescendant');
+      await fireEvent.keyDown(box, { key: 'ArrowDown' });
+      await fireEvent.keyDown(box, { key: 'ArrowDown' });
+      const second = screen.getAllByRole('option')[1];
+      expect(second).toHaveAttribute('aria-selected', 'true');
+      expect(box).toHaveAttribute('aria-activedescendant', second.id);
+      const name = second.textContent!.trim();
+      await fireEvent.keyDown(box, { key: 'Enter' });
+      expect(box).toHaveValue(name);
+      expect(box).toHaveFocus();
+      expect(screen.queryByRole('listbox')).toBeNull();
+    });
+
+    it('leave what was typed on Enter with none picked', async () => {
+      const box = await openBase('fix');
+      await fireEvent.keyDown(box, { key: 'Enter' });
+      expect(box).toHaveValue('fix');
+    });
+
+    it('close on Escape, which goes no further, and when the box loses the keyboard', async () => {
+      const box = await openBase();
+      const outer = vi.fn();
+      document.body.addEventListener('keydown', outer);
+      await fireEvent.keyDown(box, { key: 'Escape' });
+      document.body.removeEventListener('keydown', outer);
+      expect(outer).not.toHaveBeenCalled();
+      expect(screen.queryByRole('listbox')).toBeNull();
+
+      await fireEvent.keyDown(box, { key: 'ArrowDown' });
+      expect(screen.getByRole('listbox')).toBeInTheDocument();
+      screen.getByLabelText('Branch name').focus();
+      await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+    });
+  });
 });

@@ -59,7 +59,7 @@ If more groups are left, the summary says so: press **Compact** again to continu
 
 While a run goes, the panel lists each model call: whether it is running, done, rejected (with the reason), failed or cancelled, the files it reads, the model the agent says it answered with (an agent that doesn't offer the model you picked uses its own), and how long it took, split into waiting for the agent to start and the model writing its reply, with the prompt's and reply's sizes. **Prompt** shows what the call was sent. After the run, the list stays under **Last run's model calls**. The same timings go to the performance log (`memory compact` lines), so you can tell whether a slow run is spent starting the agent or waiting on the model.
 
-Before a run changes anything, the previous contents are saved as a timestamped snapshot inside the memory folder (the 5 most recent snapshots are kept). A step whose result would destroy most of its files, or write a file over 16 KB, is rejected and the rest of the run carries on. After a run, a summary lists every file that was rewritten or removed with the reason, and **Undo** restores the snapshot, reverting the whole run in one click. **Backups** (the clock with an arrow, next to Compact) lists all snapshots: use **View** to inspect a snapshot's files before restoring it. Restoring takes a snapshot of the current state first, so the restore itself can be undone.
+Before a run changes anything, the previous contents are saved as a timestamped snapshot inside the memory folder (the 5 most recent snapshots are kept). A step whose result would destroy most of its files, or write a file over 16 KB, is rejected and the rest of the run carries on. After a run, a summary lists every file that was rewritten or removed with the reason, and **Undo** restores the snapshot, reverting the whole run in one click. The summary opens by itself only while Project Memory is open and you aren't typing in it. Otherwise a notification offers it with **Review**, and so does the panel until you open it. **Backups** (the clock with an arrow, next to Compact) lists all snapshots: use **View** to inspect a snapshot's files before restoring it. Restoring takes a snapshot of the current state first, so the restore itself can be undone.
 
 The Memory panel shows a budget meter (**Agent prompt budget**): how much of the 16 KB memory budget the conventions and the index take in the agent's system prompt, and when the last compaction changed something. If the index outgrows the budget, the meter says how many files were left out of it. The agent can still find those with `memory_search` or `memory_list`, but only if it thinks to look, so compact or clean up when you see it.
 
@@ -70,7 +70,7 @@ The Memory panel shows a budget meter (**Agent prompt budget**): how much of the
 ## Managing Memory
 
 - **Browse** — Select a project and click through folders and files to read their contents
-- **Edit** — Click the edit button to modify a memory file's content. Leaving with unsaved changes asks first, and if an agent or a compaction changed the file meanwhile, Save asks before writing over it
+- **Edit** — Click the edit button to modify a memory file's content. `Ctrl+S` saves. Leaving with unsaved changes asks first, and if an agent or a compaction changed the file meanwhile, Save asks before writing over it
 - **Create** — Use the + button to add a new memory file. A name that's already taken is refused
 - **Delete** — Remove outdated or incorrect memory files
 

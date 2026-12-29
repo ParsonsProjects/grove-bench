@@ -20,8 +20,9 @@ export function sameBounds(a: PreviewBounds | null, b: PreviewBounds | null): bo
 }
 
 /** A grid of points across the box, inset from the edges so borders and
- *  neighbouring elements don't count. */
-export function samplePoints(bounds: PreviewBounds, cols = 8, rows = 6, inset = 3): Array<[number, number]> {
+ *  neighbouring elements don't count. The side panel's resize handle
+ *  (SideDock) reaches 4px over the page's left edge, hence 5. */
+export function samplePoints(bounds: PreviewBounds, cols = 8, rows = 6, inset = 5): Array<[number, number]> {
   const points: Array<[number, number]> = [];
   const w = Math.max(0, bounds.width - inset * 2);
   const h = Math.max(0, bounds.height - inset * 2);

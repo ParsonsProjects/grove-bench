@@ -35,6 +35,7 @@
   // Track selections per question (index in questions array → selected option indices)
   let selections = $state<Record<number, Set<number>>>({});
   let freeformText = $state('');
+  const uid = $props.id();
 
   function toggleOption(qIdx: number, optIdx: number, multiSelect: boolean) {
     const current = selections[qIdx] ?? new Set();
@@ -128,7 +129,11 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<div class="py-1 my-1 border-l-4 {resolved ? 'border-border' : 'border-status-attention'} pl-3">
+<div
+  class="py-1 my-1 border-l-4 {resolved ? 'border-border' : 'border-status-attention'} pl-3"
+  data-request={requestId}
+  data-waiting={resolved ? undefined : sessionId}
+>
   {#each questions as q, qIdx (qIdx)}
     <div class={qIdx > 0 ? 'mt-3' : ''}>
       <div class="flex items-center gap-2 text-xs">
@@ -138,10 +143,10 @@
         <span class="{resolved ? 'text-muted-foreground' : 'text-status-attention'} font-bold">question</span>
         <span class="text-foreground font-medium">{q.header}</span>
       </div>
-      <p class="text-sm text-foreground mt-1 whitespace-pre-line break-words">{q.question}</p>
+      <p id="{uid}-{qIdx}" class="text-sm text-foreground mt-1 whitespace-pre-line break-words">{q.question}</p>
 
       {#if q.options.length > 0}
-        <div class="flex flex-col gap-1 mt-2">
+        <div class="flex flex-col gap-1 mt-2" role="group" aria-labelledby="{uid}-{qIdx}" aria-describedby={!resolved && q.multiSelect ? `${uid}-${qIdx}-many` : undefined}>
           {#each q.options as opt, optIdx (optIdx)}
             {#if resolved}
               <!-- Resolved: show which option was picked -->
@@ -159,6 +164,7 @@
               <button
                 onclick={() => toggleOption(qIdx, optIdx, q.multiSelect)}
                 aria-keyshortcuts={numberKeys && optIdx < 9 ? String(optIdx + 1) : undefined}
+                aria-pressed={isSelected(qIdx, optIdx)}
                 class="text-left text-xs px-3 py-1.5 border transition-colors cursor-pointer
                   {isSelected(qIdx, optIdx)
                     ? 'border-primary bg-primary/10 text-foreground'
@@ -174,7 +180,7 @@
           {/each}
         </div>
         {#if !resolved && q.multiSelect}
-          <p class="text-xs text-muted-foreground mt-1">Select one or more options</p>
+          <p id="{uid}-{qIdx}-many" class="text-xs text-muted-foreground mt-1">Select one or more options</p>
         {/if}
       {/if}
     </div>
@@ -200,6 +206,7 @@
         bind:value={freeformText}
         onkeydown={handleKeydown}
         placeholder="Or type a custom response..."
+        aria-label="Your own answer"
         class="flex-1 text-xs bg-card border border-border h-8 px-2 py-1 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
       />
       <Button

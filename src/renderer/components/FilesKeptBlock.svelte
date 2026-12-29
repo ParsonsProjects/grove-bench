@@ -38,7 +38,8 @@
     <Button
       size="2xs"
       variant="link"
-      disabled={busy || running}
+      {busy}
+      disabled={running}
       title={running ? 'Waits for the agent to finish its turn' : 'Put these files back. The ones they replace are kept.'}
       onclick={bringBack}
     >

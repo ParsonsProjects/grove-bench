@@ -20,6 +20,8 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { onDestroy } from 'svelte';
+  import { keepFocus } from '../lib/return-focus.js';
+  import { keepPanelFocus } from '../lib/panel-focus.svelte.js';
   import { prStore, updateBranchNote } from '../stores/pr.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { parseCheckoutId } from '../../shared/checkout-id.js';
@@ -111,6 +113,26 @@
       retrying = false;
     }
   }
+
+  // ── The keyboard ──
+  let rootEl = $state<HTMLElement | null>(null);
+  let branchButton = $state<HTMLElement | null>(null);
+  /** Where it goes when the control that had it went: the next step, or the
+   *  branch at the top. */
+  const placeFor = [
+    () => rootEl?.querySelector('[data-region-focus]:not(:disabled)'),
+    () => branchButton,
+    () => rootEl?.querySelector('button:not(:disabled)'),
+  ];
+  const onlost = () => void keepFocus(...placeFor);
+  // What GitHub, git or the agent says next can take a control away too.
+  keepPanelFocus(
+    () => rootEl,
+    () => [prInfo, track.next, prStore.getActionOptions(id), working, pushing],
+    // Follow: the PR followed before is in the list now, with its own.
+    (was) => (was.getAttribute('aria-label')?.startsWith('Follow #') ? rootEl?.querySelector('[aria-label^="Follow #"]') : null),
+    ...placeFor,
+  );
 
   // ── The branch ──
   let branchPickerOpen = $state(false);
@@ -242,25 +264,27 @@
     const open = prInfo.state === 'OPEN';
     const method = prStore.mergeMethod(id, prOptions?.methods);
     const items: DropdownItem[] = [];
-    if (open && !prInfo.isDraft) items.push({ label: 'Mark as draft', detail: 'Stops it being merged for now', onclick: () => void prAction('Marking as draft', () => prStore.setDraft(id, true)) });
-    if (open && prInfo.isDraft) items.push({ label: 'Mark ready for review', onclick: () => void prAction('Marking ready', () => prStore.setDraft(id, false)) });
+    // One action at a time. The menu's button stays on: it has the keyboard.
+    const disabled = !!prActionState?.busy;
+    if (open && !prInfo.isDraft) items.push({ disabled, label: 'Mark as draft', detail: 'Stops it being merged for now', onclick: () => void prAction('Marking as draft', () => prStore.setDraft(id, true)) });
+    if (open && prInfo.isDraft) items.push({ disabled, label: 'Mark ready for review', onclick: () => void prAction('Marking ready', () => prStore.setDraft(id, false)) });
     if (open && !prInfo.autoMerge && prOptions?.canEnableAutoMerge) {
-      items.push({ label: 'Turn on auto-merge', detail: `Merges once nothing stops it (${method === 'merge' ? 'merge commit' : method})`, onclick: () => void prAction('Turning on auto-merge', () => prStore.setAutoMerge(id, true, method)) });
+      items.push({ disabled, label: 'Turn on auto-merge', detail: `Merges once nothing stops it (${method === 'merge' ? 'merge commit' : method})`, onclick: () => void prAction('Turning on auto-merge', () => prStore.setAutoMerge(id, true, method)) });
     }
-    if (open && prInfo.autoMerge && prOptions?.canDisableAutoMerge !== false) items.push({ label: 'Turn off auto-merge', onclick: () => void prAction('Turning off auto-merge', () => prStore.setAutoMerge(id, false)) });
+    if (open && prInfo.autoMerge && prOptions?.canDisableAutoMerge !== false) items.push({ disabled, label: 'Turn off auto-merge', onclick: () => void prAction('Turning off auto-merge', () => prStore.setAutoMerge(id, false)) });
     if (open && prOptions?.canUpdateBranch) {
-      items.push({ label: 'Update branch', detail: `Merges ${prInfo.baseRefName ?? 'the base branch'} into it on GitHub`, onclick: () => void prAction('Updating branch', async () => updateBranchNote(await prStore.updateBranch(id, false))) });
+      items.push({ disabled, label: 'Update branch', detail: `Merges ${prInfo.baseRefName ?? 'the base branch'} into it on GitHub`, onclick: () => void prAction('Updating branch', async () => updateBranchNote(await prStore.updateBranch(id, false))) });
     }
     if (prInfo.state === 'MERGED' && prOptions?.canDeleteBranch && prOptions.stackedPrs === 0 && !prStore.branchDeleted(id)) {
-      items.push({ label: 'Delete branch on GitHub', detail: 'The thread keeps its own copy', onclick: () => void prAction('Deleting branch', async () => (await prStore.deletePrBranch(id)).note) });
+      items.push({ disabled, label: 'Delete branch on GitHub', detail: 'The thread keeps its own copy', onclick: () => void prAction('Deleting branch', async () => (await prStore.deletePrBranch(id)).note) });
     }
-    if (prInfo.state === 'CLOSED') items.push({ label: 'Reopen PR', onclick: () => void prAction('Reopening', () => prStore.setOpen(id, true)) });
-    if (open) items.push({ label: 'Close PR', detail: 'Without merging. You can reopen it', tone: 'destructive', separator: items.length > 0, onclick: () => void prAction('Closing', () => prStore.setOpen(id, false)) });
+    if (prInfo.state === 'CLOSED') items.push({ disabled, label: 'Reopen PR', onclick: () => void prAction('Reopening', () => prStore.setOpen(id, true)) });
+    if (open) items.push({ disabled, label: 'Close PR', detail: 'Without merging. You can reopen it', tone: 'destructive', separator: items.length > 0, onclick: () => void prAction('Closing', () => prStore.setOpen(id, false)) });
     return items;
   });
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col">
+<div class="flex min-h-0 flex-1 flex-col" bind:this={rootEl}>
   <!-- Stays put while the rest scrolls, and outside the scroller, which
        would cut its list of branches off. -->
   <div class="shrink-0 border-b border-border">
@@ -277,6 +301,8 @@
             <!-- Not dimmed while it can't be pressed: it is also what says
                  which branch this is. -->
             <Button
+              bind:ref={branchButton}
+              data-region-focus={track.next?.action ? undefined : ''}
               variant="subtle"
               size="sm"
               class="max-w-full min-w-0 text-foreground disabled:opacity-100 disabled:hover:text-foreground"
@@ -297,7 +323,7 @@
             {repoPath}
             currentBranch={branch}
             direct={session?.direct === true}
-            onclose={() => (branchPickerOpen = false)}
+            onclose={() => { branchPickerOpen = false; void keepFocus(() => branchButton); }}
           />
         </StatusBarPopover>
       {/if}
@@ -305,7 +331,7 @@
         <span class="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground">
           {syncText}
           {#if gitSync.ahead > 0 && track.next?.step !== 'push'}
-            <Button size="2xs" variant="subtle" onclick={doPush} disabled={pushing} title="Push this branch's commits to its upstream">
+            <Button size="2xs" variant="subtle" onclick={doPush} busy={pushing} title="Push this branch's commits to its upstream">
               {pushing ? 'Pushing…' : 'Push'}
             </Button>
           {/if}
@@ -340,7 +366,7 @@
       <Badge tone={PR_TONE[prWord]} class="mt-0.5 shrink-0">{prWord}</Badge>
       <span class="ml-auto flex shrink-0 items-center gap-1">
         {#if prMenuItems.length > 0}
-          <DropdownMenu label="More actions" items={prMenuItems} align="right" disabled={!!prActionState?.busy}><EllipsisIcon /></DropdownMenu>
+          <DropdownMenu label="More actions" items={prMenuItems} align="right"><EllipsisIcon /></DropdownMenu>
         {/if}
         <Button
           variant="external"
@@ -412,5 +438,6 @@
     onretrypush={retryPush}
     onask={ask}
     oncreatepr={() => (prStore.creatingPrFor = id)}
+    {onlost}
   />
 </div>

@@ -103,4 +103,14 @@ describe('ReviewRequests', () => {
     expect(screen.queryByRole('button', { name: 'Review #7' })).toBeNull();
     reviewRequestsStore.toggleFold();
   });
+
+  it('gives the keyboard to the message box when it opens a closed thread, as its line goes', async () => {
+    reviewRequestsStore.byRepo = { '/repo-a': [pr(7)] };
+    store.sessions = [{ id: 's7', repoPath: '/repo-a', branch: 'b7', status: 'stopped' } as never];
+    render(ReviewRequests);
+    await fireEvent.click(screen.getByRole('button', { name: 'Open the thread for #7' }));
+    expect(store.activeSessionId).toBe('s7');
+    expect(store.messageBoxFocus).toBe('s7');
+    store.messageBoxFocus = null;
+  });
 });

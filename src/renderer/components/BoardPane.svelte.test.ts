@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 
@@ -26,8 +26,13 @@ function useBoardView(patch: Partial<BoardView> = {}): void {
   boardViewsStore.activeId = view.id;
 }
 
+/** The board takes the keyboard as it shows, which would close a popover
+ *  opened in the same moment (no user is that fast). */
+const settled = () => waitFor(() => expect(document.body).not.toHaveFocus());
+
 /** Opens the Display popover and waits for it to load. */
 async function openDisplay(): Promise<HTMLElement> {
+  await settled();
   await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
   const popover = await screen.findByTestId('view-display');
   await within(popover).findByRole('combobox', { name: 'Lanes' });
@@ -73,6 +78,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   boardStore.close();
   boardViewsStore.resetForTests();
   boardStore.query = '';
@@ -119,6 +125,44 @@ describe('BoardPane', () => {
     await fireEvent.click(document.querySelector('[data-board-card="quiet"]')!);
     expect(store.activeSessionId).toBe('quiet');
     expect(boardStore.open).toBe(false);
+  });
+
+  it('keeps the keyboard on a card whose thread changes column', async () => {
+    render(BoardPane);
+    document.querySelector<HTMLElement>('[data-board-card="work"]')!.focus();
+    messageStore.isRunning = {};
+    await waitFor(() => expect(column('review')).toContain('work'));
+    await waitFor(() => expect(document.querySelector('[data-board-card="work"]')).toHaveFocus());
+  });
+
+  it('goes to the next follow-up when one is done, and to a card after the last', async () => {
+    followUpsStore.list = ['aaaaaa', 'bbbbbb'].map((id) => ({ id, repoPath: '/web', title: `Work ${id}`, details: '', createdAt: 1 }));
+    vi.spyOn(followUpsStore, 'setDone').mockImplementation(async (id) => { followUpsStore.list = followUpsStore.list.filter((f) => f.id !== id); });
+    render(BoardPane);
+    const done = async (id: string) => {
+      const button = within(document.querySelector<HTMLElement>(`[data-board-follow-up="${id}"]`)!).getByRole('button', { name: 'Done' });
+      button.focus();
+      await fireEvent.click(button);
+    };
+    await done('aaaaaa');
+    await waitFor(() => expect(document.querySelector('[data-board-follow-up="bbbbbb"]')).toHaveFocus());
+    await done('bbbbbb');
+    await waitFor(() => expect(document.querySelector('[data-board-card="work"]')).toHaveFocus());
+  });
+
+  it("takes the keyboard as it shows when what had it is gone, and leaves another control's alone", async () => {
+    const { unmount } = render(BoardPane);
+    await waitFor(() => expect(document.querySelector('[data-board-card="work"]')).toHaveFocus());
+    unmount();
+    const other = document.body.appendChild(document.createElement('button'));
+    try {
+      other.focus();
+      render(BoardPane);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(other).toHaveFocus();
+    } finally {
+      other.remove();
+    }
   });
 
   it('says so in an empty column', () => {
@@ -194,6 +238,7 @@ describe('BoardPane', () => {
 
   it('does not offer Closed in the Status filter: the board shows open threads only', async () => {
     render(BoardPane);
+    await settled();
     await fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
     const filter = await screen.findByTestId('view-filter');
     await fireEvent.click(await within(filter).findByRole('button', { name: 'Add filter' }));

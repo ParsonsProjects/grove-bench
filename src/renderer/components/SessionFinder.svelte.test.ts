@@ -8,6 +8,7 @@ import PromptEditor from './PromptEditor.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
+import { helpStore } from '../stores/help.svelte.js';
 import { memoryStore } from '../stores/memory.svelte.js';
 import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
@@ -385,6 +386,61 @@ describe('SessionFinder and the keyboard', () => {
     expect(store.activeSessionId).toBe('s1');
     await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus());
     expect(store.messageBoxFocus).toBeNull();
+  });
+
+  it('moves the highlighted row with the arrows, Home, End and the page keys, keeping it in view', async () => {
+    store.sessions = Array.from({ length: 20 }, (_, i) => ({ id: `t${i}`, branch: `b${i}`, repoPath: '/repo-a', status: 'running', lastActiveAt: 100 - i })) as any;
+    render(SessionFinder, { onclose: vi.fn() });
+    const box = screen.getByRole('combobox', { name: /Search threads/ });
+    const options = screen.getAllByRole('option');
+    const scrolled = options.map((o) => (o.scrollIntoView = vi.fn()));
+    const at = () => options.findIndex((o) => o.id === box.getAttribute('aria-activedescendant') && o.getAttribute('aria-selected') === 'true');
+    expect(box).toHaveAttribute('aria-controls', screen.getByRole('listbox').id);
+    expect(at()).toBe(0);
+    for (const [key, row] of [['ArrowDown', 1], ['PageDown', 9], ['End', 19], ['ArrowDown', 19], ['PageUp', 11], ['ArrowUp', 10], ['Home', 0]] as const) {
+      await fireEvent.keyDown(box, { key });
+      expect([key, at()]).toEqual([key, row]);
+      if (row > 0) expect(scrolled[row]).toHaveBeenCalled();
+    }
+    // Shift+Home selects what was typed.
+    expect(await fireEvent.keyDown(box, { key: 'Home', shiftKey: true })).toBe(true);
+  });
+
+  it('takes the row a pointer moves over, but not one scrolled under it', async () => {
+    render(SessionFinder, { onclose: vi.fn() });
+    const row = screen.getAllByRole('option')[1];
+    const move = (movementX: number) => fireEvent(row, new MouseEvent('mousemove', { bubbles: true, movementX }));
+    await move(0);
+    expect(row).toHaveAttribute('aria-selected', 'false');
+    await move(3);
+    expect(row).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it("picks on a click with no button, as a screen reader's, and once with one", async () => {
+    const onclose = vi.fn();
+    render(SessionFinder, { onclose });
+    const row = screen.getAllByRole('option')[1];
+    await fireEvent.click(row);
+    expect(store.activeSessionId).toBe('s2');
+    await fireEvent.click(row);
+    expect(onclose).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a page the place the keyboard was, to go back to', async () => {
+    const before = document.createElement('button');
+    document.body.append(before);
+    let had: Element | null = null;
+    const show = vi.spyOn(helpStore, 'show').mockImplementation(() => { had = document.activeElement; });
+    try {
+      before.focus();
+      render(SessionFinder, { onclose: vi.fn() });
+      await typeQuery('help');
+      await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+      expect(show).toHaveBeenCalled();
+      expect(had).toBe(before);
+    } finally {
+      before.remove();
+    }
   });
 
   it('goes to a project\'s page or a part of Settings by name', async () => {

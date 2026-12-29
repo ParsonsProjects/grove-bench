@@ -2,7 +2,7 @@
   import ContextMenu from './ContextMenu.svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
-  import { activityMenuEntries, readActivityTarget, type ActivityMenuAction, type ActivityMenuEntry } from '$lib/activity-menu.js';
+  import { activityMenuEntries, readActivityTarget, wholeMessageTarget, type ActivityMenuAction, type ActivityMenuEntry } from '$lib/activity-menu.js';
   import { bookmarkSelection } from '$lib/bookmark-selection.js';
   import { writeRichText } from '$lib/clipboard.js';
 
@@ -22,6 +22,15 @@
 
   let menu = $state<{ x: number; y: number; entries: ActivityMenuEntry[] } | null>(null);
 
+  /** Open a message's menu under its Message actions button. */
+  export function openFor(msgId: string, button: HTMLElement) {
+    if (!container) return;
+    const entries = activityMenuEntries(wholeMessageTarget(msgId, container, messageStore.getMessages(sessionId)));
+    if (entries.length === 0) return;
+    const rect = button.getBoundingClientRect();
+    menu = { x: rect.left, y: rect.bottom, entries };
+  }
+
   $effect(() => {
     const el = container;
     if (!el) return;
@@ -31,6 +40,13 @@
       // data-own-menu (image thumbnails) their own. Theirs can't stop this
       // one: Svelte handles oncontextmenu at the app's root, after this.
       if (target.closest('input, textarea, select, [contenteditable], [data-own-menu]')) return;
+      // The same menu as a press on it.
+      const actions = target.closest<HTMLElement>('[data-message-actions]');
+      if (actions?.dataset.messageActions) {
+        e.preventDefault();
+        openFor(actions.dataset.messageActions, actions);
+        return;
+      }
       const entries = activityMenuEntries(readActivityTarget(target, el, messageStore.getMessages(sessionId)));
       if (entries.length === 0) return;
       e.preventDefault();

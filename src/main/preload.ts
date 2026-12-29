@@ -354,6 +354,7 @@ const api: GroveBenchAPI = {
   previewSetViewport: (sessionId: string, bounds: import('../shared/types.js').PreviewBounds | null) =>
     ipcRenderer.send(IPC.PREVIEW_SET_VIEWPORT, sessionId, bounds),
   previewSnapshot: (sessionId: string) => ipcRenderer.invoke(IPC.PREVIEW_SNAPSHOT, sessionId),
+  previewFocus: (sessionId: string) => ipcRenderer.invoke(IPC.PREVIEW_FOCUS, sessionId),
   previewAgentFrame: (sessionId: string, sinceVersion: number) =>
     ipcRenderer.invoke(IPC.PREVIEW_AGENT_FRAME, sessionId, sinceVersion),
   previewGetStates: () => ipcRenderer.invoke(IPC.PREVIEW_GET_STATES),

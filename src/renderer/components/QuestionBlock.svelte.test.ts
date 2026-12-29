@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, screen, fireEvent, within } from '@testing-library/svelte';
 
 import QuestionBlock from './QuestionBlock.svelte';
 import { PROMPT_KEY_GUARD_MS } from '../lib/prompt-keys.js';
@@ -114,5 +114,17 @@ describe('QuestionBlock with only its own answers', () => {
     await fireEvent.click(answer);
     expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'Postgres', ['Postgres']);
     resolve.mockRestore();
+  });
+});
+
+describe('QuestionBlock for a screen reader', () => {
+  it('groups the answers under their question, and says which are chosen', async () => {
+    render(QuestionBlock, { ...props, resolved: false });
+    const group = screen.getByRole('group', { name: 'Which database should the tests use?' });
+    const [sqlite, postgres] = within(group).getAllByRole('button');
+    expect(sqlite).toHaveAttribute('aria-pressed', 'false');
+    await fireEvent.click(postgres);
+    expect(sqlite).toHaveAttribute('aria-pressed', 'false');
+    expect(postgres).toHaveAttribute('aria-pressed', 'true');
   });
 });

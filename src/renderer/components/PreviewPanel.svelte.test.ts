@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
+import { tick } from 'svelte';
 import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import PreviewPanel from './PreviewPanel.svelte';
@@ -87,6 +88,113 @@ describe('PreviewPanel', () => {
     previewStore.applyState('s1', 'user', page({ url: 'http://localhost:5173/about' }));
     render(PreviewPanel, { sessionId: 's1', active: true });
     expect(screen.getByRole('textbox', { name: 'Address' })).toHaveValue('http://localhost:5173/about');
+  });
+
+  describe('the keyboard', () => {
+    // jsdom has no layout: the page's box is given one, with nothing over it.
+    const realRect = Element.prototype.getBoundingClientRect;
+    const realFromPoint = document.elementFromPoint;
+    beforeEach(() => {
+      Element.prototype.getBoundingClientRect = () => new DOMRect(0, 40, 600, 400);
+      document.elementFromPoint = () => document.querySelector('.absolute.inset-0');
+    });
+    afterEach(() => {
+      Element.prototype.getBoundingClientRect = realRect;
+      document.elementFromPoint = realFromPoint;
+    });
+    const address = () => screen.getByRole('textbox', { name: 'Address' });
+    async function open(value: string) {
+      address().focus();
+      await fireEvent.input(address(), { target: { value } });
+      await fireEvent.submit(address().closest('form')!);
+    }
+
+    it('goes into your page with Go to page', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      const go = screen.getByRole('button', { name: 'Go to page' });
+      expect(go).toHaveAttribute('data-region-focus');
+      await fireEvent.click(go);
+      expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1');
+    });
+
+    it('goes from the address into the page once it is on screen', async () => {
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      await open('localhost:5173');
+      expect(address()).toHaveFocus();
+      expect(mockGroveBench.previewFocus).not.toHaveBeenCalled();
+      previewStore.applyState('s1', 'user', page({ loading: true }));
+      await waitFor(() => expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1'));
+      expect(address()).toHaveValue('http://localhost:5173/');
+    });
+
+    it('stays put when you went on to something else first, or the page is the agent\'s', async () => {
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      await open('localhost:5173');
+      screen.getByRole('button', { name: 'Clear sign-ins' }).focus();
+      previewStore.applyState('s1', 'user', page());
+      await waitFor(() => expect(mockGroveBench.previewSetViewport).toHaveBeenCalled());
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      expect(mockGroveBench.previewFocus).not.toHaveBeenCalled();
+
+      previewStore.setMode('s1', 'agent');
+      await tick();
+      await open('localhost:5173');
+      expect(address()).toHaveFocus();
+      expect(mockGroveBench.previewFocus).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Go to page' })).toBeNull();
+    });
+
+    it('comes back to the panel as it leaves the page', () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      expect(document.body).toHaveFocus();
+      (previewStore as unknown as { handleKey: (id: string, k: unknown) => void }).handleKey('s1', {
+        action: 'key', key: 'F6', code: 'F6', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false,
+      });
+      expect(screen.getByRole('button', { name: 'Go to page' })).toHaveFocus();
+    });
+
+    it('takes the browser keys only while the keyboard is in the panel', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      await fireEvent.keyDown(document.body, { key: 'F5' });
+      expect(mockGroveBench.previewCommand).not.toHaveBeenCalled();
+
+      address().focus();
+      for (const [key, over, command] of [
+        ['F5', {}, 'reload'], ['F5', { ctrlKey: true }, 'hardReload'], ['F12', {}, 'devtools'],
+        ['ArrowLeft', { altKey: true }, 'back'], ['ArrowRight', { altKey: true }, 'forward'],
+      ] as const) {
+        await fireEvent.keyDown(address(), { key, ...over });
+        expect(mockGroveBench.previewCommand).toHaveBeenLastCalledWith('s1', 'user', command);
+      }
+      await fireEvent.keyDown(address(), { key: 'ArrowLeft' });
+      expect(mockGroveBench.previewCommand).toHaveBeenCalledTimes(5);
+    });
+
+    it('keeps the keyboard as Reload turns into Stop, and as a seen address opens', async () => {
+      previewStore.noteText('s1', 'http://localhost:5173/');
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      screen.getByRole('button', { name: 'http://localhost:5173/' }).focus();
+      previewStore.applyState('s1', 'user', page());
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Go to page' })).toHaveFocus());
+
+      const reload = screen.getByRole('button', { name: 'Reload' });
+      reload.focus();
+      previewStore.applyState('s1', 'user', page({ loading: true }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Stop loading' })).toHaveFocus());
+    });
+
+    it('puts the page\'s address back with Esc, without leaving it', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      address().focus();
+      await fireEvent.input(address(), { target: { value: 'typo' } });
+      await fireEvent.keyDown(address(), { key: 'Escape' });
+      await waitFor(() => expect(address()).toHaveValue('http://localhost:5173/'));
+      expect(address()).toHaveFocus();
+    });
   });
 
   it('enables back and forward from the page state', () => {

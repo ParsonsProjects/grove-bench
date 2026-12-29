@@ -910,16 +910,18 @@ export interface ClaudeModelCaps {
 /**
  * Models that reject turning thinking off, matched by prefix, so
  * 'claude-fable-5' also covers Fable 5.1 and 5.2. The SDK's model rows don't
- * say this, so it is the one model fact Grove still keeps itself. Sonnet 5.5
- * answers thinking: disabled with a 400 (its way to turn thinking off,
- * between_tools, isn't one Grove sends). Haiku 5.5 is not here: it takes
- * disabled at effort high or below.
+ * say this, so it is the one model fact Grove still keeps itself. Opus 5.6 and
+ * Sonnet 5.6 have no way to turn thinking off. Sonnet 5.5 answers thinking:
+ * disabled with a 400 (its way to turn thinking off, between_tools, isn't one
+ * Grove sends). Haiku 5.5 is not here: it takes disabled at effort high or
+ * below.
  */
-const THINKING_ALWAYS_ON = ['claude-fable-5', 'claude-opus-5-5', 'claude-sonnet-5-5'];
+const THINKING_ALWAYS_ON = ['claude-fable-5', 'claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-6'];
 
 /**
- * A model the SDK hasn't described: a thread on a model it no longer lists,
- * a custom id, or any model before the first read. Nothing is offered or
+ * A model the SDK has never described to Grove: a custom id, or any model
+ * before the first read. (One it stops listing keeps its description, see
+ * LearnedModel.retired.) Nothing is offered or
  * sent (no effort, no thinking setting), so Claude Code uses the model's own
  * defaults rather than Grove guessing, say, adaptive thinking for a Haiku
  * that only takes fixed budgets. `thinkingOff` false here means no Thinking
@@ -1093,6 +1095,9 @@ export interface LearnedModel {
   /** The context window a turn on this model last reported (modelUsage).
    *  The SDK's model rows don't give it. */
   contextWindow?: number;
+  /** The SDK listed it once and no longer does (a newer model took its
+   *  alias). It isn't offered, but threads still on it keep its controls. */
+  retired?: true;
 }
 
 const learnedModelSchema = z.object({
@@ -1104,6 +1109,7 @@ const learnedModelSchema = z.object({
   fastMode: z.boolean(),
   autoMode: z.boolean(),
   contextWindow: z.number().int().positive().optional(),
+  retired: z.literal(true).optional(),
 });
 
 /** The family new conversations start on when the user hasn't picked a model:
@@ -1183,7 +1189,7 @@ function baseModelId(id: string): string {
   return id.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
 }
 
-/** The listed model a turn's usage entry is for: by its key (the id the turn
+/** The known model a turn's usage entry is for: by its key (the id the turn
  *  sent), else its canonical (pricing) id, which drops the date. Ids are
  *  compared whole, without date or suffix, so a model missing from the list
  *  never takes the window of one whose id it starts with. */
@@ -2027,6 +2033,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    *  change them (the ACP registry's) doesn't notify. */
   private modelsDevShown = '';
 
+  /** Every model the SDK has described, the retired ones too. */
   private learnedModels(): LearnedModel[] | null {
     if (this.learned === undefined) {
       try {
@@ -2038,6 +2045,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return this.learned;
   }
 
+  /** The models the SDK lists now: what the pickers offer and defaults use. */
+  private listedModels(): LearnedModel[] {
+    return (this.learnedModels() ?? []).filter((m) => !m.retired);
+  }
+
   /** What the SDK reported for `model`, matching dated or suffixed ids by the
    *  longest known prefix. */
   private learnedFor(model: string | null | undefined): LearnedModel | undefined {
@@ -2045,7 +2057,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   getModels(): ModelInfo[] {
-    return (this.learnedModels() ?? []).map((m) => {
+    return this.listedModels().map((m) => {
       const contextWindow = m.contextWindow ?? this.guessedContextWindow(m.id);
       return { id: m.id, label: m.label, family: 'Claude', ...(contextWindow ? { contextWindow } : {}) };
     });
@@ -2068,12 +2080,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   private modelsDevSignature(): string {
-    return JSON.stringify((this.learnedModels() ?? []).map((m) => this.modelsDevContext(m.id) ?? null));
+    return JSON.stringify(this.listedModels().map((m) => this.modelsDevContext(m.id) ?? null));
   }
 
   /** The SDK's current Haiku, so background tasks follow new Haiku releases. */
   get backgroundModel(): string {
-    return this.learnedModels()?.find((m) => m.alias === BACKGROUND_ALIAS)?.id ?? BACKGROUND_ALIAS;
+    return this.listedModels().find((m) => m.alias === BACKGROUND_ALIAS)?.id ?? BACKGROUND_ALIAS;
   }
 
   getControls(model?: string | null): ControlDescriptor[] {
@@ -2124,8 +2136,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.notifyModelsChanged();
   }
 
-  /** Record the SDK's model rows. Saves and notifies only when the list
-   *  changed. Returns whether it did. */
+  /** Record the SDK's model rows. A model they no longer have is kept, as
+   *  retired: a thread saves the model it started on, and without its
+   *  description would lose its effort, speed, auto mode and thinking
+   *  summaries. Saves and notifies only when the list changed. Returns
+   *  whether it did. */
   learnModels(rows: readonly SdkModelInfo[]): boolean {
     const previous = this.learnedModels() ?? [];
     // The rows have no context size: keep the ones turns reported.
@@ -2134,13 +2149,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       return contextWindow ? { ...m, contextWindow } : m;
     });
     if (models.length === 0) return false;
+    for (const p of previous) {
+      if (!models.some((m) => m.id === p.id)) models.push({ ...p, retired: true });
+    }
     if (JSON.stringify(models) === JSON.stringify(previous)) return false;
     this.setLearned(models);
     return true;
   }
 
   /** Record the context window each model in a result's `modelUsage`
-   *  reported, for the listed models (usageModel). Saves and notifies only
+   *  reported, for the models it knows (usageModel). Saves and notifies only
    *  when one changed. Returns whether one did. */
   learnContextWindows(usage: Readonly<Record<string, { contextWindow?: number; canonicalModel?: string }>>): boolean {
     const learned = this.learnedModels();

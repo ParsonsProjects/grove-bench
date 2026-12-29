@@ -5,6 +5,7 @@
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
+  import { keepFocus, moveFocus } from '../lib/return-focus.js';
   import XIcon from '@lucide/svelte/icons/x';
   import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
   import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
@@ -41,6 +42,46 @@
   function secondsLeft(sendAt: number): number {
     return Math.max(1, Math.ceil((sendAt - now) / 1000));
   }
+  let root = $state<HTMLElement | null>(null);
+  const rows = () => [...(root?.querySelectorAll<HTMLElement>('[data-queued]') ?? [])];
+  const rowOf = (id: string) => rows().find((r) => r.dataset.queued === id);
+  const nameOf = (button: Element) => button.getAttribute('aria-label') ?? button.textContent?.trim();
+  /** The button with this name, or the first one: a row's own text. */
+  function buttonIn(el: Element | undefined | null, name?: string | null): HTMLElement | undefined {
+    const all = [...(el?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])];
+    return name ? all.find((b) => nameOf(b) === name) : all[0];
+  }
+
+  // A message leaves the queue when it's removed, sent or merged, and also
+  // by itself once the agent is free. If the keyboard was on it, it goes to
+  // the same button of the message that took its place, then to the message box.
+  $effect.pre(() => {
+    void [queue.map((q) => q.id), steers.map((s) => s.phase), undo, paused, isRunning];
+    const at = document.activeElement;
+    const list = at && root?.contains(at) ? at.closest('[data-testid="message-queue"]') : null;
+    if (!at || !root?.contains(at)) return;
+    // The Undo toast: nothing takes its place.
+    if (!list) { void keepFocus(); return; }
+    const name = nameOf(at);
+    const row = at.closest<HTMLElement>('[data-queued]');
+    const id = row?.dataset.queued ?? '';
+    const index = row ? rows().indexOf(row) : 0;
+    const inPlace = () => rows()[Math.min(index, rows().length - 1)];
+    void keepFocus(
+      () => buttonIn(rowOf(id), name),
+      () => row && buttonIn(inPlace(), name),
+      () => buttonIn(inPlace()),
+    );
+  });
+
+  /** Move a message, with the keyboard still on it: at the end of the queue
+   *  the button pressed is off, so it goes to the other one. */
+  function move(id: string, by: -1 | 1) {
+    messageStore.moveQueuedMessage(sessionId, id, by);
+    const [same, other] = by === -1 ? ['Move up', 'Move down'] : ['Move down', 'Move up'];
+    void moveFocus(() => buttonIn(rowOf(id), same), () => buttonIn(rowOf(id), other));
+  }
+
   /** The message shown in full. The others show their first line. */
   let openId = $state<string | null>(null);
 
@@ -55,7 +96,7 @@
   }
 </script>
 
-<div class="relative">
+<div class="relative" bind:this={root}>
   {#if queue.length > 0 || steers.length > 0}
     <div class="px-4 pt-2" data-testid="message-queue">
       <div class="flex items-center gap-2 text-xs text-muted-foreground mb-1">
@@ -108,7 +149,7 @@
               <Button
                 variant="link"
                 size="inline"
-                onclick={() => messageStore.takeBackSteer(sessionId, steer.id)}
+                onclick={() => { messageStore.takeBackSteer(sessionId, steer.id); void keepFocus(); }}
                 title="Put it back in the message box"
               >Take back</Button>
             {:else}
@@ -121,6 +162,7 @@
           {@const more = moreLines(item.displayText)}
           {@const editing = edit?.id === item.id}
           <li
+            data-queued={item.id}
             class="flex {open ? 'items-start' : 'items-center'} gap-2 text-xs border border-border/70 px-2 py-1
               {editing ? 'border-l-2 border-l-primary bg-accent' : 'bg-card/60'}"
           >
@@ -177,7 +219,7 @@
             <Button
               variant="quiet"
               size="icon-2xs"
-              onclick={() => messageStore.moveQueuedMessage(sessionId, item.id, -1)}
+              onclick={() => move(item.id, -1)}
               disabled={i === 0}
               class="-my-0.5"
               title="Move up"
@@ -186,7 +228,7 @@
             <Button
               variant="quiet"
               size="icon-2xs"
-              onclick={() => messageStore.moveQueuedMessage(sessionId, item.id, 1)}
+              onclick={() => move(item.id, 1)}
               disabled={i === queue.length - 1}
               class="-my-0.5"
               title="Move down"

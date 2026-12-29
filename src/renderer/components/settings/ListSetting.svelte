@@ -4,6 +4,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import XIcon from '@lucide/svelte/icons/x';
+  import { moveFocus } from '../../lib/return-focus.js';
 
   type Issue = { error: string } | { hint: string } | null;
 
@@ -44,11 +45,23 @@
     // A hint already shown for this text: the second Add means it.
     if (found && !(hint && 'hint' in found)) {
       issue = found;
+      // An error turns Add off, and this is what to fix
+      if ('error' in found) input?.focus();
       return;
     }
     onadd(trimmed);
     value = '';
     issue = null;
+    // Ready for the next one: Add is off again now the field is empty.
+    input?.focus();
+  }
+
+  /** Remove an item, and stay by it: its button now removes the next one,
+   *  unless it was the last. */
+  function remove(index: number, e: MouseEvent) {
+    const list = (e.currentTarget as HTMLElement).closest('ul');
+    onremove(index);
+    void moveFocus(() => [...(list?.isConnected ? list.querySelectorAll('button') : [])].at(Math.min(index, items.length - 1)), () => input);
   }
 
   function useExample(example: string) {
@@ -86,7 +99,7 @@
           <Button
             size="icon-xs"
             variant="quiet-destructive"
-            onclick={() => onremove(i)}
+            onclick={(e: MouseEvent) => remove(i, e)}
             aria-label="{removeLabel} {item}"
           >
             <XIcon aria-hidden="true" />

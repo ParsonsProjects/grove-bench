@@ -139,7 +139,8 @@ describe('SkillEditor', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(skillsPanelStore.edit?.text).toBe('changed');
     // Back to the text, so typing or Ctrl+S carries on.
-    expect(await textbox()).toHaveFocus();
+    const box = await textbox();
+    await waitFor(() => expect(box).toHaveFocus());
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     expect(skillsPanelStore.edit).toBeNull();

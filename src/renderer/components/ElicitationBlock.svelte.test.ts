@@ -82,9 +82,9 @@ describe('ElicitationBlock', () => {
     await fireEvent.click(open);
 
     expect(window.groveBench.openExternal).toHaveBeenCalledTimes(1);
-    expect(open).toBeDisabled();
+    expect(open).toHaveAttribute('aria-disabled', 'true');
     // A decline now would answer a page that is already opening
-    expect(screen.getByRole('button', { name: 'Decline' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-disabled', 'true');
     opened();
     await vi.waitFor(() => expect(window.groveBench.respondToElicitation).toHaveBeenCalledWith('s1', 'e5', { action: 'accept' }));
   });

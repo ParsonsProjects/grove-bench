@@ -1728,7 +1728,7 @@ export type PreviewCommand = 'back' | 'forward' | 'reload' | 'hardReload' | 'sto
 /** A key pressed in your page that Grove should handle. */
 export type PreviewKeyForward =
   | { action: 'focusAddress' }
-  | { action: 'key'; key: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
+  | { action: 'key'; key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
 
 /** What starting a thread's terminal did; `error` says why it didn't. */
 export type PtySpawnResult = { ok: true } | { ok: false; error: string };
@@ -2139,6 +2139,8 @@ export interface GroveBenchAPI {
   previewSetViewport(sessionId: string, bounds: PreviewBounds | null): void;
   /** A picture of your page (JPEG data URL), shown while an overlay covers it. */
   previewSnapshot(sessionId: string): Promise<string | null>;
+  /** Put the keyboard in your page. False when it isn't on screen. */
+  previewFocus(sessionId: string): Promise<boolean>;
   /** The agent's page as a JPEG data URL, or null when it hasn't changed since
    *  `sinceVersion` (or doesn't exist). */
   previewAgentFrame(sessionId: string, sinceVersion: number): Promise<{ version: number; dataUrl: string } | null>;
@@ -3228,6 +3230,7 @@ export const IPC = {
   PREVIEW_COMMAND: 'preview:command',
   PREVIEW_SET_VIEWPORT: 'preview:setViewport',
   PREVIEW_SNAPSHOT: 'preview:snapshot',
+  PREVIEW_FOCUS: 'preview:focus',
   PREVIEW_AGENT_FRAME: 'preview:agentFrame',
   PREVIEW_GET_STATES: 'preview:getStates',
   PREVIEW_CLEAR_SIGN_INS: 'preview:clearSignIns',

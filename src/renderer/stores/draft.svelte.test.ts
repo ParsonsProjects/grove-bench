@@ -465,6 +465,21 @@ describe('draftStore other projects the thread works in', () => {
   });
 });
 
+describe('draftStore.cycleControl', () => {
+  it('steps to the next option and round again, by id or by what the control stands in for', async () => {
+    mockGroveBench.getAdapterControls.mockResolvedValue([
+      { id: 'reasoning', role: 'effort', label: 'Reasoning', default: 'low', options: [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }] },
+    ]);
+    draftStore.open('/repo/one');
+    await settle();
+    expect(draftStore.cycleControl('effort')?.id).toBe('reasoning');
+    expect(draftStore.controlValue('reasoning')).toBe('high');
+    draftStore.cycleControl('effort');
+    expect(draftStore.controlValue('reasoning')).toBe('low');
+    expect(draftStore.cycleControl('permissionMode')).toBeUndefined();
+  });
+});
+
 describe('draftStore.start', () => {
   it('creates the conversation, sends the message and clears the draft', async () => {
     const addUserMessage = vi.spyOn(messageStore, 'addUserMessage');
@@ -477,6 +492,8 @@ describe('draftStore.start', () => {
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
     expect(addUserMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
     expect(store.activeSessionId).toBe('new1');
+    // The keyboard goes to the thread's message box, as the draft's is gone.
+    expect(store.messageBoxFocus).toBe('new1');
     expect(store.sessions.find((s) => s.id === 'new1')?.displayName).toBeTruthy();
     expect(draftStore.draft).toBeNull();
     // The chat shows the agent walking to its bench until the first reply.

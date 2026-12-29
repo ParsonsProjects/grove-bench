@@ -65,7 +65,7 @@
   const edge = $derived(waiting || (prNeedsYou && !unread) ? 'border-status-attention/60' : unread ? 'border-status-unread/70' : 'border-border');
 </script>
 
-<div class="w-full min-w-0 flex flex-col bg-card border {edge}" data-board-card-unread={unread || undefined} data-board-card-pr-needs-you={prNeedsYou || undefined}>
+<div class="w-full min-w-0 flex flex-col bg-card border {edge}" data-board-card-unread={unread || undefined} data-board-card-pr-needs-you={prNeedsYou || undefined} data-board-item={id}>
 <button
   type="button"
   onclick={onopen}
@@ -74,6 +74,7 @@
   title="{label}. Click to open the thread"
   aria-label={label}
   data-board-card={id}
+  data-region-focus
 >
   <span class="flex items-center gap-2 min-w-0 w-full">
     {#if settingsStore.current.groveCharacters}

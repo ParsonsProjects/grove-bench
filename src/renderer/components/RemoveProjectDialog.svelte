@@ -87,7 +87,7 @@
     {/if}
     <Dialog.Footer>
       <Button variant="secondary" onclick={onclose} disabled={removing}>Cancel</Button>
-      <Button variant="destructive" onclick={remove} disabled={checking || removing || isRunning}>
+      <Button variant="destructive" onclick={remove} busy={removing} disabled={checking || isRunning}>
         {removing ? 'Removing…' : checking ? 'Checking…' : 'Remove'}
       </Button>
     </Dialog.Footer>

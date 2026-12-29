@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
   import { messageStore, type ChatToolCallMessage } from '../stores/messages.svelte.js';
   import DiffView from './DiffView.svelte';
   import { parseDiffLines } from '../lib/diff-parse.js';
@@ -32,7 +32,9 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { PanelHeader } from '$lib/components/ui/panel-header/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
-  import { menuPanel, menuItem } from '$lib/components/ui/menu/index.js';
+  import { menuPanel, menuItem, menuItemActive } from '$lib/components/ui/menu/index.js';
+  import { matchesKey } from '../lib/keyboard-shortcuts.js';
+  import { focusMessageBox, keepFocus, moveFocus } from '../lib/return-focus.js';
   import { ipcErrorText } from '$lib/mcp-errors.js';
 
   /**
@@ -180,7 +182,13 @@
       const ordered = visibleEntries;
       const idx = ordered.findIndex(e => fileKey(e) === fileKey(entry));
       const following = ordered.slice(idx + 1).find(e => !isViewed(e)) ?? ordered.slice(0, idx).find(e => !isViewed(e));
-      if (following) { selectFile(following); scrollSidebarItemIntoView(fileKey(following)); }
+      if (following) {
+        const inDiff = !!diffContainer?.contains(document.activeElement);
+        selectFile(following);
+        scrollSidebarItemIntoView(fileKey(following));
+        // Marked with x from the diff: on to the next file's first line.
+        if (inDiff) void moveFocus(() => diffView?.tabStop(), selectedRow);
+      }
     }
   }
 
@@ -249,22 +257,32 @@
     scrollSidebarItemIntoView(key);
   }
 
+  const uid = $props.id();
+  const optionId = (i: number) => `${uid}-match-${i}`;
+  async function moveInDropdown(to: number) {
+    dropdownIndex = to;
+    await tick();
+    document.getElementById(optionId(to))?.scrollIntoView?.({ block: 'nearest' });
+  }
+
   function handleSearchKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && searchQuery) {
+      // Clears the filter and stays in the box.
+      e.preventDefault();
+      searchQuery = '';
+      return;
+    }
     if (!showDropdown) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      dropdownIndex = Math.min(dropdownIndex + 1, dropdownEntries.length - 1);
+      void moveInDropdown(Math.min(dropdownIndex + 1, dropdownEntries.length - 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      dropdownIndex = Math.max(dropdownIndex - 1, 0);
+      void moveInDropdown(Math.max(dropdownIndex - 1, 0));
     } else if (e.key === 'Enter' && dropdownIndex >= 0 && dropdownIndex < dropdownEntries.length) {
       e.preventDefault();
       selectDropdownEntry(dropdownEntries[dropdownIndex]);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      searchQuery = '';
-      searchFocused = false;
-      searchInputEl?.blur();
+      void moveFocus(selectedRow, () => fileListEl);
     }
   }
 
@@ -292,6 +310,31 @@
   // so a working tree that changes mid-turn updates like a live diff view
   // instead of blanking and reloading on every git status refresh.
   let lastSourceKey = '';
+  /** The files as listed before the last status, in the order shown. */
+  let listedBefore: string[] = [];
+
+  /** The file to select when the selected one has left the list: the same
+   *  file staged or unstaged meanwhile, else the next one that was listed,
+   *  or the one before. */
+  function followSelection(list: GitStatusEntry[], keys: Set<string>): string | null {
+    const gone = selectedFileKey;
+    if (gone === null) return null;
+    const moved = list.find((e) => `${e.filePath}:${!e.staged}` === gone);
+    if (moved) return fileKey(moved);
+    const at = listedBefore.indexOf(gone);
+    if (at < 0) return null;
+    return listedBefore.slice(at + 1).find((k) => keys.has(k)) ?? listedBefore.slice(0, at).findLast((k) => keys.has(k)) ?? null;
+  }
+
+  // A new status can take away what has the keyboard: the row of a file just
+  // staged, its button, the commit box. It then goes to the selected file.
+  let panelEl = $state<HTMLElement | null>(null);
+  let hadKeyboard = false;
+  $effect.pre(() => {
+    void entries;
+    hadKeyboard = !!panelEl?.contains(document.activeElement);
+  });
+
   $effect(() => {
     const list = entries;
     const key = sourceKey;
@@ -324,10 +367,13 @@
       // Auto-select first file if no selection or selection no longer exists:
       // a conflict, if there is one, as it waits on you.
       if (list.length > 0 && (selectedFileKey === null || !currentKeys.has(selectedFileKey))) {
-        selectedFileKey = fileKey(list.find(e => e.status === 'conflicted') ?? list[0]);
+        selectedFileKey = (scopeChanged ? null : followSelection(list, currentKeys))
+          ?? fileKey(list.find(e => e.status === 'conflicted') ?? list[0]);
       } else if (list.length === 0) {
         selectedFileKey = null;
       }
+      listedBefore = railEntries.map(fileKey);
+      if (hadKeyboard) void keepFocus(selectedRow, () => fileListEl);
 
       refreshDiffs(true);
     });
@@ -462,34 +508,57 @@
   // Hunk navigation
   let diffContainer = $state<HTMLDivElement | null>(null);
   let hunkIdx = $state(0);
+  /** "3 edits" in the diff's header, which shows the Edit History. */
+  let editsButton = $state<HTMLElement | null>(null);
 
+  let diffView = $state<{ tabStop(): HTMLElement | null; goToHunk(hunk: Element, focus: boolean): void }>();
+
+  /** Scrolls to a hunk and moves the diff's Tab stop there, with the
+   *  keyboard if it is in the diff. */
   function gotoHunk(dir: 1 | -1) {
     if (!diffContainer) return;
-    const hunks = diffContainer.querySelectorAll('[data-hunk]');
+    const hunks = [...diffContainer.querySelectorAll('[data-hunk]')];
     if (hunks.length === 0) return;
+    const at = document.activeElement;
+    const inDiff = !!at && diffContainer.contains(at);
+    // From the line the keyboard is on, which the arrow keys may have moved.
+    if (inDiff) hunkIdx = hunks.findLastIndex((h) => h.compareDocumentPosition(at) & Node.DOCUMENT_POSITION_FOLLOWING);
     hunkIdx = Math.max(0, Math.min(hunks.length - 1, hunkIdx + dir));
-    (hunks[hunkIdx] as HTMLElement)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const hunk = hunks[hunkIdx];
+    diffView?.goToHunk(hunk, inDiff);
+    hunk.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   }
 
-  // Diff-pane keyboard shortcuts. Only act when this pane is actually visible
-  // (offsetParent is null while the tab is hidden via `display:none`) and the user
-  // isn't typing into an input/textarea.
+  /** After something in the diff pane has gone: its line, else the file. */
+  function keepInPanel(...first: (() => Element | null | undefined)[]) {
+    void keepFocus(...first, () => diffView?.tabStop(), selectedRow, () => fileListEl);
+  }
+
+  function isTextField(el: Element): boolean {
+    return el.matches('input:not([type="checkbox"], [type="radio"]), textarea, select, [contenteditable]:not([contenteditable="false"])');
+  }
+
+  // Letter keys, for the selected file. Only pressed inside this panel: one
+  // pressed in the thread list, a menu or a dialog (the panel's own ones are
+  // drawn outside it) must not stage a file. A click on the diff's text puts
+  // the keyboard in the panel (its tabindex), so they work after that too.
   function handleShortcuts(e: KeyboardEvent) {
-    if (!diffContainer || diffContainer.offsetParent === null) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const t = e.target as HTMLElement | null;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-    if (!selectedEntry) return;
-    switch (e.key) {
-      case 'n': e.preventDefault(); gotoHunk(1); break;
-      case 'p': e.preventDefault(); gotoHunk(-1); break;
-      case 'v': e.preventDefault(); sideBySide = !sideBySide; break;
-      case 's': if (hasStaging && !resolveBlocked) { e.preventDefault(); selectedEntry.staged ? unstageEntry(selectedEntry) : stageEntry(selectedEntry); } break;
-      case 'x': e.preventDefault(); toggleViewed(selectedEntry); break;
-      default: {
-        const extra = shortcuts[e.key];
-        if (extra) { e.preventDefault(); extra(selectedEntry); }
-      }
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!(e.target instanceof Element) || !panelEl?.contains(e.target) || isTextField(e.target)) return;
+    if (!diffContainer || !selectedEntry) return;
+    if (matchesKey(e, 'n')) { e.preventDefault(); gotoHunk(1); }
+    else if (matchesKey(e, 'p')) { e.preventDefault(); gotoHunk(-1); }
+    else if (e.repeat) return;
+    else if (matchesKey(e, 'v')) { e.preventDefault(); sideBySide = !sideBySide; }
+    else if (matchesKey(e, 'x')) { e.preventDefault(); toggleViewed(selectedEntry); }
+    else if (matchesKey(e, 's')) {
+      if (!hasStaging || resolveBlocked) return;
+      e.preventDefault();
+      if (selectedEntry.staged) unstageEntry(selectedEntry);
+      else stageEntry(selectedEntry);
+    } else {
+      const extra = shortcuts[e.key];
+      if (extra) { e.preventDefault(); extra(selectedEntry); }
     }
   }
 
@@ -620,7 +689,11 @@
     return out.join('\n');
   }
 
-  function onAddComment(anchor: { side: 'old' | 'new'; lineNum: number; text: string; shiftKey: boolean }) {
+  function onAddComment(anchor: { side: 'old' | 'new'; lineNum: number; text: string; shiftKey: boolean; range?: CommentAnchor }) {
+    if (anchor.range) {
+      composer = { side: anchor.range.side, startLine: anchor.range.startLine, endLine: anchor.range.endLine };
+      return;
+    }
     if (composer && anchor.shiftKey && composer.side === anchor.side) {
       composer = {
         side: composer.side,
@@ -658,6 +731,7 @@
       reviewStore.clearComments(reviewKey);
       composer = null;
       messageStore.showThread(sessionId);
+      keepInPanel();
     } finally {
       sendingReview = false;
     }
@@ -667,6 +741,13 @@
     messageStore.appendToPrompt(sessionId, buildReviewPrompt(comments));
     reviewStore.clearComments(reviewKey);
     composer = null;
+    focusMessageBox(sessionId);
+  }
+  function discardReview() {
+    if (!confirm('Discard all review comments?')) return;
+    reviewStore.clearComments(reviewKey);
+    composer = null;
+    keepInPanel();
   }
 
   /** A Markdown file as it is now, rendered, in the Focus panel. */
@@ -715,6 +796,9 @@
    *  reads it. The filter box's own list of matches keeps its arrow keys. */
   function handleFileListKeydown(e: KeyboardEvent) {
     if (visibleEntries.length === 0 || e.defaultPrevented) return;
+    // The commit message and the choice of scope sit in the list too, and
+    // have their own use for the arrow keys.
+    if (e.target instanceof Element && e.target.closest('textarea, [role="radiogroup"]')) return;
     const currentIdx = visibleEntries.findIndex(entry => fileKey(entry) === selectedFileKey);
 
     if (e.key === 'ArrowDown') {
@@ -737,6 +821,8 @@
   function sidebarItem(key: string): HTMLElement | null {
     return fileListEl?.querySelector<HTMLElement>(`[data-file-key="${CSS.escape(key)}"]`) ?? null;
   }
+
+  const selectedRow = () => (selectedFileKey === null ? null : sidebarItem(selectedFileKey));
 
   function scrollSidebarItemIntoView(key: string) {
     requestAnimationFrame(() => {
@@ -767,6 +853,7 @@
     data-viewed={viewed ? 'true' : undefined}
     data-changed-since-viewed={changed ? 'true' : undefined}
     aria-current={isSelected ? 'true' : undefined}
+    data-region-focus={isSelected ? '' : undefined}
     class="relative w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left border-l-2 transition-colors
       {isSelected ? 'bg-sidebar-accent text-sidebar-accent-foreground border-primary' : 'border-transparent hover:bg-sidebar-accent/50'}
       {viewed && !isSelected ? 'text-muted-foreground' : ''}"
@@ -801,6 +888,7 @@
     <div class="flex items-center w-full bg-card/30 group/sec">
       <button
         onclick={() => toggleSection(sectionKey)}
+        aria-expanded={!collapsedSections.has(sectionKey)}
         class="flex items-center gap-2 px-3 py-1 text-xs font-medium text-muted-foreground hover:text-foreground flex-1 min-w-0 text-left"
       >
         <svg class="w-2.5 h-2.5 transition-transform {collapsedSections.has(sectionKey) ? '' : 'rotate-90'}" fill="currentColor" viewBox="0 0 20 20">
@@ -810,9 +898,9 @@
         <span class="text-muted-foreground">{count}</span>
       </button>
       {#if mode === 'stage' && onStageAll}
-        <Button size="2xs" variant="quiet" onclick={() => onStageAll(entries)} class="mr-1 opacity-0 group-hover/sec:opacity-100">stage all</Button>
+        <Button size="2xs" variant="quiet" onclick={() => onStageAll(entries)} class="mr-1 opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100">stage all</Button>
       {:else if mode === 'unstage' && onUnstageAll}
-        <Button size="2xs" variant="quiet" onclick={() => onUnstageAll(entries)} class="mr-1 opacity-0 group-hover/sec:opacity-100">unstage all</Button>
+        <Button size="2xs" variant="quiet" onclick={() => onUnstageAll(entries)} class="mr-1 opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100">unstage all</Button>
       {/if}
     </div>
   {/if}
@@ -838,7 +926,7 @@
         <Notice tone="danger" class="max-w-md text-left">
           {#snippet actions()}
             {#if onRefresh}
-              <Button size="2xs" variant="subtle" onclick={onRefresh} disabled={isLoading}>
+              <Button size="2xs" variant="subtle" onclick={onRefresh} busy={isLoading}>
                 {isLoading ? 'Trying…' : 'Try again'}
               </Button>
             {/if}
@@ -870,7 +958,7 @@
 
 <!-- Beside a thread the panel can be 350px wide: the file list then sits over
      the diff instead of taking half its width. -->
-<div class="@container flex-1 flex overflow-hidden">
+<div bind:this={panelEl} tabindex="-1" class="@container flex-1 flex overflow-hidden outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset">
 <div class="flex-1 min-w-0 flex overflow-hidden {collapsed ? '' : 'flex-col @2xl:flex-row'}">
   <!-- Left: File sidebar -->
   <!-- Rows are buttons, each read out as it gets focus. The arrow keys work
@@ -901,6 +989,7 @@
             data-file-key={key}
             data-viewed={viewed ? 'true' : undefined}
             aria-current={isSelected ? 'true' : undefined}
+            data-region-focus={isSelected ? '' : undefined}
             aria-label="{badge.name}{entry.staged ? ', staged' : ''}, {entry.filePath}{viewed ? ', viewed' : ''}"
             title="{entry.filePath}{entry.staged ? ' (staged)' : entry.status === 'conflicted' ? ' (conflict)' : ''}"
             class="w-full h-6 flex items-center justify-center text-xs font-bold border-l-2 transition-colors
@@ -926,8 +1015,14 @@
               onblur={() => { setTimeout(() => searchFocused = false, 150); }}
               onkeydown={handleSearchKeydown}
               type="text"
+              role="combobox"
+              aria-label="Filter files"
+              aria-autocomplete="list"
+              aria-expanded={showDropdown}
+              aria-controls={showDropdown ? `${uid}-matches` : undefined}
+              aria-activedescendant={showDropdown && dropdownIndex >= 0 ? optionId(dropdownIndex) : undefined}
               placeholder="Filter files..."
-              class="w-full text-xs bg-background/50 border border-border/50 px-2 py-1 pl-7 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary/50"
+              class="w-full text-xs bg-background/50 border border-border/50 px-2 py-1 pl-7 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
             />
             {#if searchQuery}
               <Button
@@ -946,15 +1041,20 @@
 
             <!-- Dropdown -->
             {#if showDropdown}
-              <div class="{menuPanel({ padding: 'list' })} absolute left-0 right-0 top-full mt-1 max-h-56 overflow-y-auto z-50">
+              <div id="{uid}-matches" role="listbox" aria-label="Matching files" class="{menuPanel({ padding: 'list' })} absolute left-0 right-0 top-full mt-1 max-h-56 overflow-y-auto z-50">
                 {#each dropdownEntries as entry, i (entry.filePath + ':' + entry.staged)}
                   {@const badge = statusBadge(entry.status)}
                   <button
+                    id={optionId(i)}
+                    role="option"
+                    aria-selected={i === dropdownIndex}
+                    tabindex="-1"
                     onmousedown={() => selectDropdownEntry(entry)}
                     onmouseenter={() => dropdownIndex = i}
-                    class={menuItem({ selected: i === dropdownIndex })}
+                    class="{menuItem()} {i === dropdownIndex ? menuItemActive : ''}"
                   >
-                    <span class="font-bold {badge.color} shrink-0">{badge.label}</span>
+                    <span class="font-bold {badge.color} shrink-0" aria-hidden="true">{badge.label}</span>
+                    <span class="sr-only">{badge.name}</span>
                     <span class="truncate">
                       <span class="text-muted-foreground">{dirPath(entry.filePath)}</span><span class="text-foreground">{fileName(entry.filePath)}</span>
                     </span>
@@ -994,7 +1094,7 @@
           {/if}
         </div>
         {#if viewedCount > 0}
-          <div class="text-micro text-green-400 mt-1 flex items-center gap-1" title="Files marked viewed (press x on the selected file)">
+          <div class="text-micro text-green-400 mt-1 flex items-center gap-1" title="Files marked viewed (press X on the selected file)">
             <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
             {viewedCount} of {entries.length} viewed
           </div>
@@ -1080,13 +1180,15 @@
           <span class="text-xs text-muted-foreground truncate">← {selectedEntry.origPath}</span>
         {/if}
 
-        <CopyButton text={selectedEntry.filePath} class="opacity-0 group-hover/diff-hdr:opacity-100 shrink-0" />
+        <CopyButton text={selectedEntry.filePath} class="opacity-0 group-hover/diff-hdr:opacity-100 focus-visible:opacity-100 shrink-0" />
 
         {#if history && history.edits.length > 0}
           <Button
+            bind:ref={editsButton}
             size="xs"
             variant="quiet"
             onclick={() => toggleEditHistory(key)}
+            aria-expanded={historyExpanded}
             class={historyExpanded ? 'text-foreground' : ''}
             title="Show individual edits from this thread"
           >
@@ -1111,17 +1213,17 @@
         {#snippet actions()}
           <div class="flex items-center gap-2">
             {#if selectedHunkCount > 1 && !diffHeldBack}
-              <div class="flex items-center" title="Jump between hunks">
-                <Button size="icon-xs" variant="quiet" onclick={() => gotoHunk(-1)} aria-label="Previous hunk">
+              <div class="flex items-center">
+                <Button size="icon-xs" variant="quiet" onclick={() => gotoHunk(-1)} title="Previous hunk (P)" aria-label="Previous hunk" aria-keyshortcuts="p">
                   <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7" /></svg>
                 </Button>
-                <Button size="icon-xs" variant="quiet" onclick={() => gotoHunk(1)} aria-label="Next hunk">
+                <Button size="icon-xs" variant="quiet" onclick={() => gotoHunk(1)} title="Next hunk (N)" aria-label="Next hunk" aria-keyshortcuts="n">
                   <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
                 </Button>
               </div>
             {/if}
-            <label class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer select-none" title="Mark this file as viewed (x). Clears automatically if the file changes again.">
-              <input type="checkbox" checked={isViewed(selectedEntry)} onchange={() => toggleViewed(selectedEntry)} class="accent-green-500" />
+            <label class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer select-none" title="Mark this file as viewed (X). Clears automatically if the file changes again.">
+              <input type="checkbox" checked={isViewed(selectedEntry)} onchange={() => toggleViewed(selectedEntry)} aria-keyshortcuts="x" class="accent-green-500" />
               Viewed
               {#if changedSinceViewed(selectedEntry)}
                 <span class="text-micro text-amber-500">· changed since</span>
@@ -1130,7 +1232,7 @@
             {#if !hasStaging}
               <!-- No staging for this source (branch scope / checkpoints): the diff doesn't map onto the index. -->
             {:else if selectedEntry.staged}
-              <Button size="xs" variant="subtle" onclick={() => unstageEntry(selectedEntry)} title="Unstage this file">
+              <Button size="xs" variant="subtle" onclick={() => unstageEntry(selectedEntry)} title="Unstage this file (S)" aria-keyshortcuts="s">
                 Unstage
               </Button>
             {:else if selectedEntry.status === 'conflicted'}
@@ -1141,16 +1243,17 @@
                 disabled={resolveBlocked !== null}
                 title={resolveBlocked === 'markers'
                   ? 'It still has conflict markers (<<<<<<< and >>>>>>>). Edit them out first, or ask the agent to'
-                  : 'Mark the conflict resolved: stage the file as it is now (git add)'}
+                  : 'Mark the conflict resolved: stage the file as it is now, with git add (S)'}
+                aria-keyshortcuts="s"
               >
                 Mark resolved
               </Button>
             {:else}
-              <Button size="xs" variant="subtle-primary" onclick={() => stageEntry(selectedEntry)} title="Stage this file">
+              <Button size="xs" variant="subtle-primary" onclick={() => stageEntry(selectedEntry)} title="Stage this file (S)" aria-keyshortcuts="s">
                 Stage
               </Button>
             {/if}
-            <Button size="xs" variant="quiet" onclick={() => sideBySide = !sideBySide} class="select-none">
+            <Button size="xs" variant="quiet" onclick={() => sideBySide = !sideBySide} title={sideBySide ? 'Show the changes in one column (V)' : 'Show the old and new file side by side (V)'} aria-keyshortcuts="v" class="select-none">
               {sideBySide ? 'unified' : 'side-by-side'}
             </Button>
             {#if onRefresh}
@@ -1160,7 +1263,7 @@
                 onclick={onRefresh}
                 title="Refresh"
                 aria-label="Refresh"
-                disabled={isLoading}
+                busy={isLoading}
               >
                 <svg class="size-3.5 {isLoading ? 'animate-spin' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -1181,9 +1284,10 @@
         {:else if diffResult?.kind === 'tooLarge'}
           <Notice tone="neutral"><p>Too large to show here ({diffResult.atLeast ? 'over ' : ''}{formatFileSize(diffResult.bytes)}).</p></Notice>
         {:else if diffHeldBack}
-          <LargeDiffNotice kind="diff" size={selectedDiffSize} onShow={() => (largeDiffShown = { ...largeDiffShown, [key]: true })} />
+          <LargeDiffNotice kind="diff" size={selectedDiffSize} onShow={() => { largeDiffShown = { ...largeDiffShown, [key]: true }; keepInPanel(); }} />
         {:else if diffLines.length > 0}
           <DiffView
+            bind:this={diffView}
             lines={displayLines}
             {sideBySide}
             deferHighlight={selectedDiffLarge || isLargeDiff({ lines: displayLines.length, chars: selectedDiffSize.chars })}
@@ -1202,7 +1306,7 @@
         {:else if key in diffErrors}
           <Notice tone="danger" class="items-center">
             {#snippet actions()}
-              <Button size="2xs" variant="subtle" onclick={() => loadDiff(selectedEntry, true)}>Try again</Button>
+              <Button size="2xs" variant="subtle" onclick={() => void loadDiff(selectedEntry, true).then(() => keepInPanel())}>Try again</Button>
             {/snippet}
             <p class="break-words">Couldn't load the diff: {diffErrors[key]}</p>
           </Notice>
@@ -1228,9 +1332,9 @@
                   </div>
                   {#if held}
                     <!-- Held back before its diff is worked out in full. -->
-                    <LargeDiffNotice kind="edit" size={info.size} label={`Show ${edit.toolName} #${idx + 1}`} onShow={() => (largeEditShown = { ...largeEditShown, [edit.id]: true })} />
+                    <LargeDiffNotice kind="edit" size={info.size} label={`Show ${edit.toolName} #${idx + 1}`} onShow={() => { largeEditShown = { ...largeEditShown, [edit.id]: true }; keepInPanel(() => editsButton); }} />
                   {:else if editDiff}
-                    {#if !editDiff.linedUp}<OldThenNewNotice diff={editDiff} label={`Compare ${edit.toolName} #${idx + 1} line by line`} onCompare={() => (editCompared = { ...editCompared, [edit.id]: true })} />{/if}
+                    {#if !editDiff.linedUp}<OldThenNewNotice diff={editDiff} label={`Compare ${edit.toolName} #${idx + 1} line by line`} onCompare={() => { editCompared = { ...editCompared, [edit.id]: true }; keepInPanel(() => editsButton); }} />{/if}
                     <!-- Idle-time colouring, as in the thread: a page of edits draws at once. -->
                     <DiffView lines={editDiff.lines} sideBySide={false} maxHeight="300px" filePath={selectedEntry.filePath} deferHighlight />
                   {/if}
@@ -1246,7 +1350,7 @@
           <span class="text-muted-foreground">across {new Set(comments.map(c => c.filePath)).size} file{new Set(comments.map(c => c.filePath)).size === 1 ? '' : 's'}</span>
           <div class="ml-auto flex items-center gap-1.5">
             {#if reviewBarActions}{@render reviewBarActions()}{/if}
-            <Button size="2xs" variant="outline-destructive" onclick={() => { if (confirm('Discard all review comments?')) { reviewStore.clearComments(reviewKey); composer = null; } }}>Discard</Button>
+            <Button size="2xs" variant="outline-destructive" onclick={discardReview}>Discard</Button>
             <Button size="2xs" variant="subtle" onclick={reviewToPrompt} title="Put the batched comments into the prompt so you can edit before sending">To prompt</Button>
             <Button size="2xs" onclick={sendReview} disabled={sendingReview} title="Send all comments to the agent as one prompt (queued if it is busy)">
               Send to agent

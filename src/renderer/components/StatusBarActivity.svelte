@@ -24,6 +24,8 @@
   import { formatResetTime } from '../lib/reset-time.js';
   import { formatTokens } from '../lib/context-usage.js';
   import { whileShown } from '../lib/while-shown.js';
+  import { keepFocus } from '../lib/return-focus.js';
+  import { focusWaitingRequest } from '../lib/waiting-request.js';
   import { lozenge, lozengeMark } from '../lib/lozenge.js';
   import { taskProgress } from '../../shared/thread-items.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -127,6 +129,14 @@
   let view = $state<'summary' | 'tasks'>('summary');
   $effect(() => { if (!open) view = 'summary'; });
 
+  let backButton = $state<HTMLElement | null>(null);
+  let tasksRow = $state<HTMLElement | null>(null);
+  /** Turn the page. What was pressed goes with the old one. */
+  function show(page: typeof view) {
+    view = page;
+    void keepFocus(() => (page === 'tasks' ? backButton : tasksRow));
+  }
+
   let lozengeTitle = $derived(
     `${now.word}${toolSeconds ? ` (${toolSeconds}s)` : ''}${rateMark ? ', rate limit warning' : ''}. Click for tools, background tasks, tasks, files and usage`,
   );
@@ -138,6 +148,17 @@
     } catch (err) {
       bgTaskStopError = errorMessage(err);
     }
+  }
+
+  let bgTasksEl = $state<HTMLElement | null>(null);
+  let lozengeButton = $state<HTMLElement | null>(null);
+  /** The row goes with its button: on to the task that took its place. */
+  function dismissBgTask(taskId: string, index: number) {
+    backgroundTaskStore.remove(sessionId, taskId);
+    void keepFocus(() => {
+      const left = bgTasksEl?.querySelectorAll('[data-task-action]');
+      return left?.[Math.min(index, left.length - 1)];
+    }, () => lozengeButton);
   }
 
   // Hidden, the popup's lists keep what they last showed (whileShown), so
@@ -156,7 +177,7 @@
 
   function showThread() {
     open = false;
-    messageStore.showThread(sessionId);
+    void focusWaitingRequest(sessionId);
   }
 </script>
 
@@ -175,6 +196,7 @@
 <StatusBarPopover bind:open label="Activity" panelClass="w-80 max-h-[70vh] overflow-y-auto" testid="activity-popup">
   {#snippet trigger()}
     <button
+      bind:this={lozengeButton}
       onclick={() => (open = !open)}
       class={lozenge({ tone: needsInput ? 'attention' : 'default', open, class: 'max-w-24 @xl:max-w-32' })}
       aria-label="Activity: {now.word}"
@@ -191,7 +213,7 @@
   {/snippet}
 
   {#if view === 'tasks' && tasks.length > 0}
-    <button class="flex items-center gap-0.5 mb-2 text-muted-foreground hover:text-foreground transition-colors" onclick={() => (view = 'summary')}>
+    <button bind:this={backButton} class="flex items-center gap-0.5 mb-2 text-muted-foreground hover:text-foreground transition-colors" onclick={() => show('summary')}>
       <ChevronLeftIcon class="size-3" />Activity
     </button>
     <StatusBarTasks {sessionId} {tasks} eventIndex={items?.tasksEventIndex ?? null} onjump={() => (open = false)} />
@@ -273,8 +295,8 @@
         {#if bgTaskStopError}
           <Notice tone="danger" class="mb-2 break-words">Could not stop task: {bgTaskStopError}</Notice>
         {/if}
-        <div class="space-y-2 max-h-64 overflow-y-auto">
-          {#each backgroundTasks as task (task.taskId)}
+        <div bind:this={bgTasksEl} class="space-y-2 max-h-64 overflow-y-auto">
+          {#each backgroundTasks as task, i (task.taskId)}
             <div class="border border-border/50 p-2">
               <div class="flex items-center gap-2 mb-1">
                 {#if task.status === 'running'}
@@ -299,29 +321,23 @@
                   <span class="text-foreground font-medium truncate flex-1">{task.description || task.taskId}</span>
                 {/if}
                 <span class="text-muted-foreground shrink-0 capitalize">{task.status}</span>
-                {#if task.status === 'running'}
-                  <Button
-                    variant="quiet-destructive"
-                    size="icon-2xs"
-                    onclick={() => stopBgTask(task.taskId)}
-                    disabled={task.stopping}
-                    class="disabled:cursor-wait"
-                    title={task.stopping ? 'Stopping…' : 'Stop task'}
-                    aria-label={task.stopping ? 'Stopping task' : 'Stop task'}
-                  >
+                <!-- One button: it keeps the keyboard as the task stops. -->
+                <Button
+                  variant={task.status === 'running' ? 'quiet-destructive' : 'quiet'}
+                  size="icon-2xs"
+                  onclick={() => (task.status === 'running' ? stopBgTask(task.taskId) : dismissBgTask(task.taskId, i))}
+                  busy={task.status === 'running' && task.stopping}
+                  class="aria-disabled:cursor-wait"
+                  title={task.status !== 'running' ? 'Dismiss' : task.stopping ? 'Stopping…' : 'Stop task'}
+                  aria-label={task.status !== 'running' ? 'Dismiss' : task.stopping ? 'Stopping task' : 'Stop task'}
+                  data-task-action
+                >
+                  {#if task.status === 'running'}
                     <svg class="w-3 h-3" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="8" height="8" /></svg>
-                  </Button>
-                {:else}
-                  <Button
-                    variant="quiet"
-                    size="icon-2xs"
-                    onclick={() => backgroundTaskStore.remove(sessionId, task.taskId)}
-                    title="Dismiss"
-                    aria-label="Dismiss"
-                  >
+                  {:else}
                     <XIcon />
-                  </Button>
-                {/if}
+                  {/if}
+                </Button>
               </div>
               {#if task.summary}
                 <p class="text-muted-foreground text-micro mb-1 line-clamp-2">{task.summary}</p>
@@ -350,7 +366,7 @@
       <!-- Each opens its list in the popup, with a way back. -->
       <div class="mt-3 pt-1 border-t border-border -mx-3">
         {#if tasks.length > 0}
-          <button onclick={() => (view = 'tasks')} class={menuItem({ class: 'px-3 justify-between' })} title="The agent's to-do list">
+          <button bind:this={tasksRow} onclick={() => show('tasks')} class={menuItem({ class: 'px-3 justify-between' })} title="The agent's to-do list">
             <span class="text-muted-foreground">Tasks</span>
             <span class="flex items-center gap-1 text-foreground">{progress.done} of {progress.total} done<ChevronRightIcon class="size-3 text-muted-foreground" /></span>
           </button>

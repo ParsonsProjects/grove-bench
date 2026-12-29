@@ -12,6 +12,7 @@
   import { draftStore } from '../stores/draft.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { reviewRequestsStore } from '../stores/reviewRequests.svelte.js';
+  import { focusMessageBox } from '../lib/return-focus.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -43,6 +44,8 @@
     notice = '';
     store.activeSessionId = sessionId;
     store.clearNeedsAttention(sessionId);
+    // Its line goes from here once the thread is open.
+    focusMessageBox(sessionId);
   }
 
   function holdText(hold: Exclude<ReviewHold, { kind: 'thread' }>): string {
@@ -72,7 +75,7 @@
         variant="quiet"
         size="icon-2xs"
         onclick={() => void reviewRequestsStore.refresh()}
-        disabled={reviewRequestsStore.busy}
+        busy={reviewRequestsStore.busy}
         class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 {reviewRequestsStore.busy ? 'opacity-100' : ''}"
         title="Look again for pull requests that ask you for a review"
         aria-label="Refresh Waiting for my review"

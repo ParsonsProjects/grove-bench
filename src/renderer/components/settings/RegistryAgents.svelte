@@ -59,7 +59,7 @@
   <div class="flex items-center gap-2 text-xs">
     <p class="font-medium text-foreground flex-1">From the ACP Registry</p>
     {#if settingsStore.current.onlineCatalogs}
-      <Button variant="link" size="inline" disabled={refreshing} onclick={refresh}>
+      <Button variant="link" size="inline" busy={refreshing} onclick={refresh}>
         {refreshing ? 'Checking…' : 'Check for new agents'}
       </Button>
     {/if}
@@ -113,9 +113,9 @@
                 {:else if agent.launch}
                   {@const launch = agent.launch}
                   <Button variant="link" size="inline" onclick={() => onUse({ name: agent.name, command: launch.command, args: launch.args })}>Use</Button>
-                  <span class="text-muted-foreground">Fills in the form below with <code>{[launch.command, ...launch.args].join(' ')}</code>, which downloads the package the first time it starts.</span>
+                  <span class="text-muted-foreground">Fills in the form above with <code>{[launch.command, ...launch.args].join(' ')}</code>, which downloads the package the first time it starts.</span>
                 {:else}
-                  <span class="text-muted-foreground">After downloading, add it below with the path to the program.</span>
+                  <span class="text-muted-foreground">After downloading, add it above with the path to the program.</span>
                 {/if}
                 {#if agent.website}
                   {@const site = agent.website}

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { parseTabShortcut, TAB_BY_KEY } from './keyboard-shortcuts.js';
+import { afterEach, describe, it, expect } from 'vitest';
+import { matchesKey, modalCount, modalOpen, parseTabShortcut, TAB_BY_KEY } from './keyboard-shortcuts.js';
 import { isGroveWindowShortcut } from '../../shared/grove-shortcuts.js';
 
 describe('parseTabShortcut', () => {
@@ -20,6 +20,51 @@ describe('parseTabShortcut', () => {
   it('returns null for unrelated keys', () => {
     expect(parseTabShortcut({ altKey: true, key: '8' })).toBeNull();
     expect(parseTabShortcut({ altKey: true, key: 'a' })).toBeNull();
+  });
+
+  it('goes by the key on a layout that types digits with Shift (AZERTY)', () => {
+    expect(parseTabShortcut({ altKey: true, key: 'é', code: 'Digit2' })).toBe('changes');
+    expect(parseTabShortcut({ altKey: true, shiftKey: true, key: '2', code: 'Digit2' })).toBe('changes');
+  });
+
+  it('leaves Alt codes on the number pad, and AltGr, alone', () => {
+    expect(parseTabShortcut({ altKey: true, key: '2', code: 'Numpad2' })).toBeNull();
+    expect(parseTabShortcut({ altKey: true, ctrlKey: true, key: '2', code: 'Digit2' })).toBeNull();
+    expect(parseTabShortcut({ altKey: true, shiftKey: true, key: '@', code: 'Digit2' })).toBeNull();
+  });
+});
+
+describe('matchesKey', () => {
+  it('ignores case, so Caps Lock changes nothing', () => {
+    expect(matchesKey({ key: 'r', code: 'KeyR' }, 'r')).toBe(true);
+    expect(matchesKey({ key: 'R', code: 'KeyR' }, 'r')).toBe(true);
+  });
+
+  it('goes by the letter typed where a layout moves the letters (Dvorak)', () => {
+    expect(matchesKey({ key: 'p', code: 'KeyR' }, 'r')).toBe(false);
+    expect(matchesKey({ key: 'r', code: 'KeyO' }, 'r')).toBe(true);
+  });
+
+  it('goes by the key where a layout has no Latin letters', () => {
+    expect(matchesKey({ key: 'к', code: 'KeyR' }, 'r')).toBe(true);
+    expect(matchesKey({ key: 'к', code: 'KeyR' }, 'b')).toBe(false);
+  });
+
+  it('does not take a named key or punctuation for a letter', () => {
+    expect(matchesKey({ key: 'Process', code: 'KeyR' }, 'r')).toBe(false);
+    expect(matchesKey({ key: ';', code: 'KeyR' }, 'r')).toBe(false);
+  });
+});
+
+describe('modalCount', () => {
+  afterEach(() => { document.body.innerHTML = ''; });
+
+  it('counts dialogs over the page, but not popovers or one closing', () => {
+    expect(modalOpen()).toBe(false);
+    document.body.innerHTML = '<div role="dialog"></div><div role="dialog" aria-modal="true" data-state="closed"></div>';
+    expect(modalOpen()).toBe(false);
+    document.body.innerHTML = '<div role="dialog" aria-modal="true" data-state="open"></div><div role="dialog" aria-modal="true"></div>';
+    expect(modalCount()).toBe(2);
   });
 });
 

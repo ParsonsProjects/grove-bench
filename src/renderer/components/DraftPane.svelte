@@ -25,18 +25,20 @@
   import GitNotice from './GitNotice.svelte';
   import DraftAgentControl from './DraftAgentControl.svelte';
   import DraftWhere from './DraftWhere.svelte';
+  import SlashMenu from './SlashMenu.svelte';
   import ContextGrove from './ContextGrove.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
-  import * as Command from '$lib/components/ui/command/index.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import PaperclipIcon from '@lucide/svelte/icons/paperclip';
   import XIcon from '@lucide/svelte/icons/x';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { errorMessage } from '../../shared/error-message.js';
+  import { comboboxAria, optionId } from '../lib/combobox.js';
+  import { keepFocus } from '../lib/return-focus.js';
 
   let textEl = $state<HTMLTextAreaElement | null>(null);
 
@@ -74,7 +76,16 @@
     } catch (e) {
       signInError = errorMessage(e);
     }
+    void keepFocus(checkButton, () => textEl);
   }
+  async function recheck() {
+    await prerequisitesStore.refresh();
+    void keepFocus(checkButton, () => textEl);
+  }
+  /** The form's button. It goes while credentials are checked, so the
+   *  keyboard is put back on it when they are still missing. */
+  let credentialsEl = $state<HTMLElement | null>(null);
+  const checkButton = () => credentialsEl?.querySelector('[data-check-sign-in]');
 
   function retryAgents() {
     agentsTried = false;
@@ -166,6 +177,14 @@
   // Focus the message box once credentials are sorted.
   $effect(() => {
     if (credentials === 'ready') textEl?.focus();
+  });
+
+  // Asked for again while it is open (New in the sidebar, Ctrl+N).
+  let focusRequest = untrack(() => draftStore.focusRequest);
+  $effect(() => {
+    if (draftStore.focusRequest === focusRequest) return;
+    focusRequest = draftStore.focusRequest;
+    if (document.activeElement !== textEl) void focusEnd();
   });
 
   // ─── Drag & Drop ───
@@ -323,6 +342,10 @@
   let slashIndex = $state(0);
   const slashOpen = $derived(slashQuery !== null && !slashClosed);
   const slashSkills = $derived(slashQuery === null ? [] : draftStore.skills.filter((s) => s.name.toLowerCase().includes(slashQuery)));
+  const slashRows = $derived(slashSkills.map((s) => ({ name: s.name, label: `/${s.name}`, description: s.description })));
+  const uid = $props.id();
+  const slashListId = `${uid}-skills`;
+  const slashAria = $derived(comboboxAria(slashOpen && slashSkills.length > 0, slashListId, optionId(slashListId, slashIndex)));
 
   function handleInput(box: HTMLTextAreaElement) {
     const wasOpen = slashOpen;
@@ -365,7 +388,7 @@
       slashIndex = (slashIndex + step + slashSkills.length) % slashSkills.length;
       return true;
     }
-    if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !e.isComposing) {
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
       e.preventDefault();
       pickSlashSkill(slashSkills[Math.min(slashIndex, slashSkills.length - 1)].name);
       return true;
@@ -374,8 +397,12 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    // Keys that belong to an input method: Enter there takes its suggestion.
+    if (e.isComposing) return;
     if (handleSlashKey(e)) return;
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    // Tab goes on out of the box: the list would lie over the chat.
+    if (e.key === 'Tab') slashClosed = true;
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (canStart) void draftStore.start();
       else if (startBlocker) nudged = true;
@@ -410,7 +437,7 @@
         <Button
           variant="quiet"
           size="icon-2xs"
-          onclick={() => draftStore.leaveGroup()}
+          onclick={() => { draftStore.leaveGroup(); void keepFocus(() => textEl); }}
           title="Start it outside the group"
           aria-label="Don't add to {groupName}"
         >
@@ -445,7 +472,7 @@
         {@const installed = agentStatus?.available !== false}
         {@const needsInstall = !installed && !!agentStatus?.installRequired}
         {@const signedOut = installed && agentStatus?.authenticated === false && !agentStatus?.apiKey?.saved}
-        <div class="m-auto w-full max-w-md flex flex-col gap-4 bg-background border border-border p-4">
+        <div bind:this={credentialsEl} class="m-auto w-full max-w-md flex flex-col gap-4 bg-background border border-border p-4">
           <p class="text-sm text-foreground">
             {#if needsInstall}
               {agentName} isn't installed on this computer.
@@ -515,9 +542,9 @@
           {/if}
           <div class="flex justify-end gap-2">
             {#if installed && agentStatus?.signInCheckable}
-              <Button variant="subtle-primary" size="sm" onclick={checkSignIn}>Check sign-in</Button>
+              <Button variant="subtle-primary" size="sm" onclick={checkSignIn} data-check-sign-in>Check sign-in</Button>
             {:else}
-              <Button variant="subtle-primary" size="sm" onclick={() => prerequisitesStore.refresh()}>Re-check</Button>
+              <Button variant="subtle-primary" size="sm" onclick={recheck} data-check-sign-in>Re-check</Button>
             {/if}
           </div>
         </div>
@@ -575,37 +602,27 @@
 
     <div class="mx-4 mb-3 mt-3 min-h-0 relative flex flex-col bg-card border border-input focus-within:border-ring" data-message-box>
       {#if slashOpen}
-        <div class="absolute bottom-full left-0 mb-1 z-50 w-96 max-w-full">
-      <Command.Root shouldFilter={false} class="border border-border shadow-xl">
-        <Command.List class="max-h-64">
-          {#if slashSkills.length > 0}
-            <Command.Group heading="Start with a skill">
-              {#each slashSkills as skill, i (skill.name)}
-                <Command.Item
-                  value={skill.name}
-                  onSelect={() => pickSlashSkill(skill.name)}
-                  data-selected={i === slashIndex || undefined}
-                  class={i === slashIndex ? 'bg-accent text-accent-foreground' : ''}
-                >
-                  <span class="font-mono text-primary shrink-0">/{skill.name}</span>
-                  {#if skill.description}
-                    <span class="ms-auto min-w-0 truncate text-xs text-muted-foreground" title={skill.description}>{skill.description}</span>
-                  {/if}
-                </Command.Item>
-              {/each}
-            </Command.Group>
-          {:else if draftStore.lookingForSkills}
-            <p class="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
-              <Pulse size="xs" /> Looking for skills…
-            </p>
-          {:else}
-            <p class="px-3 py-2 text-xs text-muted-foreground">
-              {draftStore.skills.length > 0 ? 'No skill matches.' : `${agentName || 'This agent'} has no skills in this project.`}
-            </p>
-          {/if}
-        </Command.List>
-      </Command.Root>
-        </div>
+        <SlashMenu
+          items={slashRows}
+          heading="Start with a skill"
+          listId={slashListId}
+          bind:selected={slashIndex}
+          onpick={(i: number) => pickSlashSkill(slashSkills[i].name)}
+          listClass="max-h-64"
+          class="left-0 w-96 max-w-full"
+        >
+          {#snippet empty()}
+            {#if draftStore.lookingForSkills}
+              <p class="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
+                <Pulse size="xs" /> Looking for skills…
+              </p>
+            {:else}
+              <p class="px-3 py-2 text-xs text-muted-foreground">
+                {draftStore.skills.length > 0 ? 'No skill matches.' : `${agentName || 'This agent'} has no skills in this project.`}
+              </p>
+            {/if}
+          {/snippet}
+        </SlashMenu>
       {/if}
       <textarea
         bind:this={textEl}
@@ -616,6 +633,8 @@
         spellcheck={settingsStore.current.spellcheck}
         rows="1"
         aria-label="First message"
+        {...slashAria}
+        data-region-focus
         {placeholder}
         class="block w-full min-h-9 max-h-[45vh] bg-transparent px-3 py-2 text-sm text-foreground field-sizing-content
           placeholder:text-muted-foreground resize-none focus:outline-none font-mono"

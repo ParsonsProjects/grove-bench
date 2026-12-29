@@ -15,6 +15,7 @@ import { arrivalScene } from './arrivalScene.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
+import { findControl } from '../lib/control-shortcuts.js';
 import { attachmentPayload, type AttachedFile } from '../lib/file-attachments.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 import { trackEvent } from '../lib/analytics.js';
@@ -176,6 +177,10 @@ class DraftStore {
    *  shown until its sidebar row opens it again or a thread opens. */
   aside = $state(false);
 
+  /** Counts the times the draft was asked for, so one already on screen
+   *  puts the keyboard back in its message box (DraftPane). */
+  focusRequest = $state(0);
+
   /** Guards against an older agent-info load landing after a newer one. */
   private infoRequest = 0;
   /** The agent and project `skills` is being loaded for. */
@@ -242,6 +247,7 @@ class DraftStore {
     }
     sessionStore.activeSessionId = null;
     this.aside = false;
+    this.focusRequest++;
     // The draft takes the main pane, so the board (alpha) gives way.
     boardStore.close();
   }
@@ -251,6 +257,7 @@ class DraftStore {
     if (!this.draft) return;
     sessionStore.activeSessionId = null;
     this.aside = false;
+    this.focusRequest++;
     boardStore.close();
   }
 
@@ -508,6 +515,17 @@ class DraftStore {
     this.draft.controls = { ...this.draft.controls, [controlId]: value };
   }
 
+  /** Step a control to its next option (Alt+M, Alt+T, Alt+E), as
+   *  messageStore.cycleControl does for a thread. The control it changed, or
+   *  undefined when the agent has none for it. */
+  cycleControl(controlId: string): ControlDescriptor | undefined {
+    const control = findControl(this.descriptors, controlId);
+    if (!control?.options.length) return undefined;
+    const at = control.options.findIndex((o) => o.value === this.controlValue(control.id));
+    this.setControl(control.id, control.options[(at + 1) % control.options.length].value);
+    return control;
+  }
+
   /** Where the draft runs. The mode stays as it is: a PR starts on the
    *  saved default like any branch (it used to switch to Plan, but a branch
    *  with an open PR is only listed as the PR, so your own branches did too). */
@@ -756,6 +774,8 @@ class DraftStore {
       ...(placeholderName ? { displayName: placeholderName } : {}),
       ...(!direct && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
     }, focus);
+    // The draft's box goes, so the keyboard waits for the thread's.
+    if (focus) sessionStore.messageBoxFocus = id;
     const stopsBefore = messageStore.userStopCount(id);
     if (sent) {
       // The chat shows the agent walking to its bench until the first reply.

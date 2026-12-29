@@ -15,6 +15,8 @@
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
+  import { keepFocus } from '../lib/return-focus.js';
+  import { heldFocus, nearestLeft, type HeldFocus } from '../lib/list-focus.js';
   import { markdownWithLinks } from '$lib/selection-links.js';
   import CopyButton from './CopyButton.svelte';
   import BookmarkLinks from './BookmarkLinks.svelte';
@@ -57,20 +59,45 @@
     noteDraft = b.note ?? '';
   }
 
+  /** The bookmark whose note is being saved. */
+  let savingId: string | null = null;
+
+  /** Enter, or leaving the box. The box also loses the keyboard as it goes:
+   *  after Esc that mustn't save what was dropped, nor after Enter save twice. */
   async function saveNote(b: Bookmark) {
-    await bookmarkStore.updateNote(b.id, noteDraft.trim());
-    editingId = null;
+    if (editingId !== b.id || savingId === b.id) return;
+    savingId = b.id;
+    try {
+      await bookmarkStore.updateNote(b.id, noteDraft.trim());
+      if (editingId === b.id) editingId = null;
+    } finally {
+      savingId = null;
+    }
   }
 
   // Focused as it opens (Ctrl+B), so Esc and the arrow keys work on it.
   let listEl = $state<HTMLDivElement | null>(null);
   $effect(() => { if (listEl) keyboard.take(listEl, bookmarkStore.opening); });
   $effect(() => { if (listEl) return () => void keyboard.giveBack(() => bookmarkStore.drawerOpen); });
-  /** What last had the keyboard in here. */
-  let lastFocused: Element | null = null;
+  // Each of these can take a focused button or box away: the keyboard stays
+  // by the bookmark it was on, or the one after it once that is deleted.
+  let held: HeldFocus | null = null;
+  $effect.pre(() => {
+    void [groups, editingId];
+    held = heldFocus(listEl, '[data-bookmark]');
+  });
   $effect(() => {
-    void [groups, editingId]; // each can take a focused button or box away
-    void keyboard.keep(listEl, lastFocused);
+    void [groups, editingId];
+    const was = held;
+    held = null;
+    if (!was) return;
+    void keepFocus(
+      () => was.el,
+      () => (was.item?.isConnected ? was.item.querySelector('[data-note]') : null),
+      () => (was.item?.isConnected ? was.item : null),
+      () => nearestLeft(was),
+      () => listEl,
+    );
   });
 
   // Esc closes it from inside only: in the message box beside it, Esc is
@@ -91,7 +118,6 @@
     tabindex="-1"
     data-own-keys
     onkeydown={handleKeydown}
-    onfocusin={(e) => { if (e.target instanceof Element) lastFocused = e.target; }}
   >
     <PanelHeader>
       <h2 class="flex items-center gap-2 font-medium text-foreground">
@@ -109,7 +135,7 @@
       {/snippet}
     </PanelHeader>
 
-    <div class="flex-1 overflow-y-auto px-3 py-2 outline-none" tabindex="-1" bind:this={listEl}>
+    <div class="flex-1 overflow-y-auto px-3 py-2 outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset" tabindex="-1" bind:this={listEl} data-region-focus>
       {#if groups.length === 0}
         <p class="text-xs text-muted-foreground mt-4 text-center">
           No bookmarks yet. Select text in a thread and click <em>Bookmark</em>.
@@ -131,7 +157,13 @@
               <div class="text-caption text-muted-foreground mb-1 truncate">{session.sessionLabel}</div>
 
               {#each session.bookmarks as b (b.id)}
-                <div class="group mb-2 border border-border bg-card/80 p-2">
+                <div
+                  class="group mb-2 border border-border bg-card/80 p-2 outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  role="group"
+                  aria-label="Bookmark: {b.selectedText.slice(0, 80)}"
+                  tabindex="-1"
+                  data-bookmark={b.id}
+                >
                   <pre class="whitespace-pre-wrap break-words text-xs text-foreground/90 max-h-24 overflow-y-auto m-0">{b.selectedText}</pre>
 
                   <BookmarkLinks bookmark={b} />
@@ -147,7 +179,7 @@
                       onblur={() => saveNote(b)}
                     />
                   {:else if b.note}
-                    <button class="mt-1 text-caption text-muted-foreground italic text-left w-full hover:text-foreground" onclick={() => startEdit(b)}>
+                    <button class="mt-1 text-caption text-muted-foreground italic text-left w-full hover:text-foreground" onclick={() => startEdit(b)} data-note>
                       {b.note}
                     </button>
                   {/if}
@@ -165,6 +197,7 @@
                         size="2xs"
                         onclick={() => startEdit(b)}
                         title="Add note"
+                        data-note
                       >Note</Button>
                     {/if}
                     <!-- With its links written in, as To prompt does. -->

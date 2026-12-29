@@ -18,7 +18,7 @@
   import { menuItem, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { cn } from '$lib/utils.js';
 
-  let { agentId, agentName, agents, onagent, started = false, models, model, onmodel, controls, valueOf, oncontrol, shortcuts = false, initial = 'model' }: {
+  let { agentId, agentName, agents, onagent, started = false, models, model, onmodel, controls, valueOf, oncontrol, initial = 'model' }: {
     agentId: string;
     agentName: string;
     agents: { id: string; displayName: string; stage?: string }[];
@@ -31,8 +31,6 @@
     controls: readonly ControlDescriptor[];
     valueOf: (controlId: string) => string | undefined;
     oncontrol: (controlId: string, value: string) => void;
-    /** Alt+M and the rest work here, so say so. */
-    shortcuts?: boolean;
     /** The line that starts open: 'model', 'usage', 'agent' or a control. */
     initial?: string;
   } = $props();
@@ -71,7 +69,7 @@
 
 {#each controls as ctl (ctl.id)}
   {@const current = chosen(ctl)}
-  {@const keys = shortcuts ? controlShortcut(ctl) : undefined}
+  {@const keys = controlShortcut(ctl)}
   {#if inline(ctl)}
     <div class="flex items-center gap-2 px-3 py-1" title={current?.description}>
       <span class="text-muted-foreground">{ctl.label}</span>

@@ -71,6 +71,20 @@ Each view's **Rows show** (in Display) turns these parts on or off, and a row le
 
 Click a thread to switch to it. The workspace will show that thread's activity, changes, and terminal. Click the open thread again to deselect it and go back to the landing screen, or to your new thread if you have one being written.
 
+### From the keyboard
+
+`F6` moves between the parts of the window, the thread list among them. The list is one `Tab` stop, folded to its rail or not:
+
+- `Up` and `Down` move through the threads and headings, `Home` and `End` go to the first and last
+- `Enter` opens the thread and puts you in its message box
+- `Delete` does what the row's **✕** or bin does: closes an open thread (asking first if it is still working), or deletes a closed one (always asking first)
+- `Shift+F10`, or the menu key, opens the [context menu](#context-menu) of a thread, a group's heading or a project's tile
+- `Enter` on a heading folds it, and `Tab` from a heading goes on to its own buttons
+
+If the thread you are on moves to another heading, you move with it. If it goes from the list, you land on the next one.
+
+To change the sidebar's width, drag its right edge, or go to it with `Tab` (after the buttons at the foot) and press `Left` or `Right`, or `Home` and `End` for the narrowest and widest.
+
 ## Waiting for my review
 
 Under the list, **Waiting for my review** lists the open pull requests in your projects that ask you, or a team you're on, for a review, newest first, with each one's author and whether it is a draft. It needs the GitHub CLI (`gh`), signed in. With more than one project, each pull request sits under its project's name. The section is hidden while there are none.
@@ -131,7 +145,7 @@ To put a thread aside, whether it's done or you'll come back to it later, click 
 
 ## Context Menu
 
-Right-click a thread to access:
+Right-click a thread, or press `Shift+F10` on it, to access:
 
 - **Mark as To Do** or **Clear To Do**: flag the thread to come back to, or clear the flag (see Coming back to a thread above)
 - **Mark as Unread** or **Mark as Read**: show an open thread as unread until you next open it, or clear that
@@ -143,7 +157,7 @@ Right-click a thread to access:
 - **New Group…**, **Add to**, **Move to**, **Remove from**: put the thread in a group, or take it out (see Groups above)
 - **Delete Thread**: remove the thread and its copy of the project, and optionally its branch. It warns first when files have uncommitted changes, or, if you also delete the branch, when the branch has commits its base branch doesn't have. Commits in a PR that was merged into the base branch don't count, even if it was squashed: it says which PR has them. A thread that also works in other projects takes its copies of them with it, and it checks those the same way; their branches are deleted too only if the thread made them. If it can't check (the thread's copy is broken or gone, the project has no branch by the base branch's name, or git doesn't answer within 15 seconds), it says so, and **Delete** waits until you tick **Delete anyway**
 
-Hovering a row shows its full name and, when goals are on (see [The thread](thread-tab.md)), what the thread is trying to get done. Hovering it, or moving to it with Tab, also shows a quick button: an **✕** to close an open thread (it asks first if the thread is still working), or a bin to delete a closed one (it always asks first).
+Hovering a row shows its full name and, when goals are on (see [The thread](thread-tab.md)), what the thread is trying to get done. Hovering it, or moving to it from the keyboard, also shows a quick button (`Delete` presses it): an **✕** to close an open thread (it asks first if the thread is still working), or a bin to delete a closed one (it always asks first).
 
 Closing or deleting the thread you have open takes you back to the landing screen. Only **Done** opens another thread in its place.
 

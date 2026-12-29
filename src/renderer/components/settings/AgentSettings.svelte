@@ -26,6 +26,7 @@
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import MarkdownBlock from '../MarkdownBlock.svelte';
   import { lazyComponent } from '$lib/lazy-component.js';
+  import { keepFocus, moveFocus } from '../../lib/return-focus.js';
   import { joinArgs, splitArgs } from '$lib/split-args.js';
   import XIcon from '@lucide/svelte/icons/x';
   import PlusIcon from '@lucide/svelte/icons/plus';
@@ -222,6 +223,7 @@
   }
 
   // The user's own ACP agents (read at launch).
+  let acpNameInput = $state<HTMLElement | null>(null);
   let acpName = $state('');
   let acpCommand = $state('');
   let acpArgs = $state('');
@@ -230,6 +232,15 @@
     acpName = agent.name;
     acpCommand = agent.command;
     acpArgs = joinArgs(agent.args);
+    void moveFocus(() => acpNameInput);
+  }
+  /** Remove an agent, and stay by it: its button now removes the next one,
+   *  unless it was the last. */
+  function removeAcpAgent(index: number, e: MouseEvent) {
+    const list = (e.currentTarget as HTMLElement).closest('ul');
+    settingsStore.removeAcpAgent(index);
+    const last = settingsStore.draft.acpAgents.length - 1;
+    void moveFocus(() => [...(list?.isConnected ? list.querySelectorAll('button') : [])].at(Math.min(index, last)), () => acpNameInput);
   }
   function addAcpAgent() {
     const command = acpCommand.trim();
@@ -242,6 +253,8 @@
     acpName = '';
     acpCommand = '';
     acpArgs = '';
+    // Add is off again now the form is empty
+    acpNameInput?.focus();
   }
 </script>
 
@@ -281,7 +294,7 @@
     {#snippet actions()}
       {#if agent.addsAccounts}
         <span data-setting="claude-accounts">
-          <Button variant="subtle-primary" size="xs" onclick={() => (addingAccount = true)}>
+          <Button data-add-account variant="subtle-primary" size="xs" onclick={() => (addingAccount = true)}>
             <PlusIcon aria-hidden="true" />
             Add account
           </Button>
@@ -399,7 +412,8 @@
 {#if removingAccount?.account}
   {@const account = removingAccount.account}
   <Dialog.Root open onOpenChange={(o) => { if (!o) removingAccount = null; }}>
-    <Dialog.Content class="sm:max-w-md">
+    <!-- The account's Remove button goes with it -->
+    <Dialog.Content class="sm:max-w-md" onCloseAutoFocus={() => void keepFocus(() => document.querySelector('[data-add-account]'))}>
       <Dialog.Header>
         <Dialog.Title>Remove the {account.name} account?</Dialog.Title>
         <Dialog.Description>
@@ -565,7 +579,7 @@
             <Button
               size="icon-xs"
               variant="quiet-destructive"
-              onclick={() => settingsStore.removeAcpAgent(i)}
+              onclick={(e: MouseEvent) => removeAcpAgent(i, e)}
               aria-label="Remove agent {agent.name}"
             >
               <XIcon aria-hidden="true" />
@@ -575,7 +589,7 @@
       </ul>
     {/if}
     <div class="flex items-center gap-2 max-w-2xl">
-      <Input type="text" bind:value={acpName} placeholder="Name" aria-label="Agent name" class="w-32" />
+      <Input type="text" bind:ref={acpNameInput} bind:value={acpName} placeholder="Name" aria-label="Agent name" class="w-32" />
       <Input type="text" bind:value={acpCommand} placeholder="Command" aria-label="Agent command" class="w-40" />
       <Input
         type="text"

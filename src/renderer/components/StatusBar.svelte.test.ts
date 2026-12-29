@@ -62,6 +62,20 @@ describe('StatusBar keyboard shortcuts', () => {
 
     expect(cycle).not.toHaveBeenCalled();
   });
+
+  it('says what the shortcut set, to a screen reader', async () => {
+    messageStore.controlsBySession[ACTIVE] = {
+      descriptors: [{ id: 'effort', label: 'Effort', default: 'high', options: [{ value: 'high', label: 'High' }, { value: 'max', label: 'Max' }] }],
+      values: {},
+    };
+    vi.spyOn(messageStore, 'cycleControl').mockImplementation(() => {
+      messageStore.controlsBySession[ACTIVE].values = { effort: 'max' };
+    });
+    render(StatusBar, { props: { sessionId: ACTIVE } });
+    await fireEvent.keyDown(window, { key: 'e', altKey: true });
+    expect(screen.getByText('Effort: Max')).toHaveAttribute('role', 'status');
+    delete messageStore.controlsBySession[ACTIVE];
+  });
 });
 
 describe('StatusBar rate limit', () => {

@@ -15,6 +15,7 @@
   import { draftStore } from '../stores/draft.svelte.js';
   import { SKILL_GROUPS } from '../lib/skill-groups.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { focusWhenDone, moveFocus } from '../lib/return-focus.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -44,12 +45,17 @@
     if (!current?.skill.path) return;
     error = '';
     stale = false;
+    const focus = focusWhenDone();
     try {
       const file = await window.groveBench.readSkill(current.sessionId, repoPath, current.skill.path);
       // Left, or opened another skill, while it read.
       if (skillsPanelStore.edit !== current) return;
       current.file = file;
       current.text = file.content;
+      // The keyboard was on the skill's menu, or on Reload: both have gone.
+      await focus(() => textarea);
+      // At the top, where reading starts, not after the text just filled in
+      if (document.activeElement === textarea) textarea?.setSelectionRange(0, 0);
     } catch (e) {
       if (skillsPanelStore.edit === current) error = message(e);
     }
@@ -96,6 +102,18 @@
       void save();
     }
   }
+
+  // Cancel or Escape on "Discard your changes?" goes back to the text. (On
+  // Discard this editor goes, and the list takes the keyboard.)
+  let asked = false;
+  $effect(() => {
+    if (skillsPanelStore.pendingDiscard) {
+      asked = true;
+    } else if (asked) {
+      asked = false;
+      void moveFocus(() => textarea);
+    }
+  });
 
   onMount(() => { void load(); });
 </script>
@@ -155,7 +173,7 @@
         message="Discard your changes to {edit.skill.name}?"
         confirm="Discard"
         onconfirm={() => skillsPanelStore.discardChanges()}
-        oncancel={() => { skillsPanelStore.pendingDiscard = null; textarea?.focus(); }}
+        oncancel={() => { skillsPanelStore.pendingDiscard = null; }}
       />
     {:else}
       <div class="flex items-center gap-2">
@@ -171,7 +189,8 @@
           variant="subtle-primary"
           size="xs"
           onclick={save}
-          disabled={!edit.file || saving || !skillsPanelStore.unsaved}
+          busy={saving}
+          disabled={!edit.file || !skillsPanelStore.unsaved}
           title="Save SKILL.md (Ctrl+S)"
         >{saving ? 'Saving…' : 'Save'}</Button>
       </div>

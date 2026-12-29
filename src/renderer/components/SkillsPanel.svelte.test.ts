@@ -71,6 +71,18 @@ describe('SkillsPanel', () => {
     expect(skillsPanelStore.open).toBe(false);
   });
 
+  it('answers a delete question with Escape before closing', async () => {
+    schedulesStore.list = [{ id: 's1', repoPath: '/repo/a', agentId: 'claude-code', skill: 'triage', note: '', start: 'new', permissionMode: '', timing: { kind: 'every', hours: 2 }, maxOpen: 1, paused: false, scheduledFrom: 0, checkedThrough: 0, sessionIds: [] }];
+    skillsPanelStore.showScheduled('/repo/a');
+    render(SkillsPanel);
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete the automation for triage' }));
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(skillsPanelStore.open).toBe(true);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete the automation for triage' })).toHaveFocus());
+    expect(skillsPanelStore.confirmDeleteId).toBeNull();
+    schedulesStore.list = [];
+  });
+
   it('moves focus to the open tab, and keeps it in the drawer', async () => {
     const outside = document.createElement('button');
     document.body.appendChild(outside);

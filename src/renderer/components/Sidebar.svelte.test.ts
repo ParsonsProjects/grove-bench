@@ -3135,3 +3135,288 @@ describe('Sidebar board switch (alpha)', () => {
     expect(board).toHaveAttribute('aria-pressed', 'true');
   });
 });
+
+describe('Sidebar from the keyboard', () => {
+  beforeEach(() => {
+    useView(DEFAULT_VIEW_ID, { views: starterViews() });
+    store.sessions = [
+      { id: 'a', branch: 'a', repoPath: '/repo-a', status: 'running', displayName: 'Alpha', lastActiveAt: 9 },
+      { id: 'b', branch: 'b', repoPath: '/repo-a', status: 'running', displayName: 'Beta', lastActiveAt: 5 },
+      { id: 'c', branch: 'c', repoPath: '/repo-a', status: 'running', displayName: 'Gamma', lastActiveAt: 1 },
+    ] as any;
+    store.activeSessionId = 'b';
+    store.messageBoxFocus = null;
+  });
+  afterEach(() => {
+    store.messageBoxFocus = null;
+    store.needsAttention = {};
+    panelStore.collapsed = {};
+  });
+
+  const row = (name: string) => screen.getByText(name).closest('button')!;
+  const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement!, { key, ...init });
+  const stops = () => [...document.querySelectorAll<HTMLElement>('[data-view-list] button')].filter((b) => b.tabIndex >= 0);
+  /** Onto a row as the arrow keys get there, not as a click does. */
+  const goTo = async (name: string) => {
+    row(name).focus();
+    await press('Shift');
+  };
+
+  it('is one Tab stop, on the open thread, with the arrow keys through headings and rows', async () => {
+    await renderSidebar();
+    expect(stops()).toEqual([row('Beta')]);
+    expect(row('Beta')).toHaveAttribute('data-region-focus');
+
+    row('Beta').focus();
+    await press('ArrowDown');
+    expect(row('Gamma')).toHaveFocus();
+    expect(stops()).toEqual([row('Gamma')]);
+    await press('Home');
+    expect(document.activeElement).toBe(document.querySelector('[data-view-heading="status"] button'));
+    await press('End');
+    expect(row('Gamma')).toHaveFocus();
+  });
+
+  it("Tab goes on from a heading to its own buttons, which the other headings leave out", async () => {
+    useView('projects');
+    store.repos = ['/repo-a', '/repo-b'];
+    await renderSidebar();
+    const remove = screen.getByRole('button', { name: 'Remove project repo-a' });
+    expect(remove.tabIndex).toBe(-1);
+    row('Beta').focus();
+    await press('Home');
+    expect(remove.tabIndex).toBe(0);
+    expect(screen.getByRole('button', { name: 'Remove project repo-b' }).tabIndex).toBe(-1);
+    remove.focus();
+    await press('ArrowDown');
+    expect(row('Alpha')).toHaveFocus();
+  });
+
+  it('follows a thread whose row moves to another heading', async () => {
+    await renderSidebar();
+    await goTo('Gamma');
+    const before = row('Gamma');
+    store.markNeedsAttention('c');
+    await waitFor(() => expect(row('Gamma')).toHaveFocus());
+    expect(row('Gamma')).not.toBe(before);
+  });
+
+  it("doesn't take the keyboard for a row that moves while it is elsewhere, or that was clicked", async () => {
+    const elsewhere = document.createElement('input');
+    document.body.append(elsewhere);
+    try {
+      await renderSidebar();
+      await goTo('Gamma');
+      elsewhere.focus();
+      store.markNeedsAttention('c');
+      await tick();
+      await tick();
+      expect(elsewhere).toHaveFocus();
+
+      // A click's focus isn't :focus-visible, which jsdom goes by the last key for.
+      const clicked = row('Beta');
+      clicked.matches = () => false;
+      clicked.focus();
+      store.markNeedsAttention('b');
+      await tick();
+      await tick();
+      expect(document.body).toHaveFocus();
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
+  it('Delete closes the thread and goes to the next one, or the one before', async () => {
+    await renderSidebar();
+    await goTo('Alpha');
+    await press('Delete', { repeat: true });
+    expect(mockGroveBench.closeSession).not.toHaveBeenCalled();
+    await press('Delete');
+    expect(mockGroveBench.closeSession).toHaveBeenCalledWith('a');
+    await waitFor(() => expect(row('Beta')).toHaveFocus());
+    await press('End');
+    await press('Delete');
+    await waitFor(() => expect(row('Beta')).toHaveFocus());
+  });
+
+  it('Delete asks before deleting a closed thread, then goes to the next', async () => {
+    store.sessions = store.sessions.map((s) => ({ ...s, status: 'stopped', direct: true })) as any;
+    store.activeSessionId = null;
+    useView('projects');
+    await renderSidebar();
+    expect(row('Alpha')).toHaveAttribute('aria-description', expect.stringContaining('Delete deletes it, after asking'));
+    await goTo('Alpha');
+    await press('Delete');
+    const dialog = await screen.findByRole('dialog', { name: 'Delete thread?' });
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+    confirm.focus();
+    await fireEvent.click(confirm);
+    await waitFor(() => expect(row('Beta')).toHaveFocus());
+    expect(mockGroveBench.destroySession).toHaveBeenCalledWith('a', false);
+  });
+
+  it('Enter opens the thread and asks for its message box, and never closes the open one', async () => {
+    await renderSidebar();
+    row('Gamma').focus();
+    await press('Enter');
+    expect(store.activeSessionId).toBe('c');
+    expect(store.messageBoxFocus).toBe('c');
+    // Until the box is there, the row keeps the keyboard.
+    expect(row('Gamma')).toHaveFocus();
+    await press('Enter');
+    expect(store.activeSessionId).toBe('c');
+  });
+
+  it('gives the message box the keyboard once it asks, or keeps it on the row when the box can\'t take it', async () => {
+    await renderSidebar();
+    row('Gamma').focus();
+    await press('Enter');
+    const blurred = vi.fn();
+    row('Gamma').addEventListener('blur', blurred);
+    store.messageBoxFocus = null; // what PromptEditor does as it takes the keyboard
+    await waitFor(() => expect(blurred).toHaveBeenCalled());
+    await waitFor(() => expect(row('Gamma')).toHaveFocus());
+  });
+
+  it('drops the message box once you move on before the thread is ready', async () => {
+    await renderSidebar();
+    row('Gamma').focus();
+    await press('Enter');
+    await press('ArrowUp');
+    expect(store.messageBoxFocus).toBeNull();
+    expect(row('Beta')).toHaveFocus();
+  });
+
+  it('works the same on the rail', async () => {
+    panelStore.collapsed = { sidebar: true };
+    const { container } = await renderSidebar();
+    const dot = (id: string) => container.querySelector<HTMLElement>(`[data-rail-session="${id}"]`)!;
+    expect(['a', 'b', 'c'].map((id) => dot(id).tabIndex)).toEqual([-1, 0, -1]);
+    dot('b').focus();
+    await press('ArrowDown');
+    const next = document.activeElement as HTMLElement;
+    expect(next).toHaveAttribute('data-rail-session');
+    expect(next).not.toBe(dot('b'));
+    await press('Enter');
+    expect(store.messageBoxFocus).toBe(next.dataset.railSession);
+  });
+
+  it('resizes with the arrow keys on its edge, and saves it', async () => {
+    await renderSidebar();
+    const edge = screen.getByRole('separator', { name: 'Sidebar width' });
+    edge.focus();
+    await press('ArrowRight');
+    expect(edge).toHaveAttribute('aria-valuenow', '324');
+    expect(mockGroveBench.setSidebarWidth).toHaveBeenLastCalledWith(324);
+    await press('Home');
+    expect(mockGroveBench.setSidebarWidth).toHaveBeenLastCalledWith(240);
+  });
+
+  it('moves to the other toggle as the sidebar folds and unfolds', async () => {
+    const { container } = await renderSidebar();
+    // jsdom has no layout: say what the hidden class hides.
+    const hidden = vi.fn(function (this: Element) { return !this.closest('.hidden'); });
+    Element.prototype.checkVisibility = hidden;
+    try {
+      const fold = screen.getByLabelText('Collapse sidebar');
+      fold.focus();
+      await fireEvent.click(fold);
+      const unfold = container.querySelector<HTMLElement>('[data-rail] [data-panel-toggle="sidebar"]')!;
+      await waitFor(() => expect(unfold).toHaveFocus());
+      await fireEvent.click(unfold);
+      await waitFor(() => expect(screen.getByLabelText('Collapse sidebar')).toHaveFocus());
+    } finally {
+      delete (Element.prototype as Partial<Element>).checkVisibility;
+    }
+  });
+
+  it('goes to the board and back on the same button', async () => {
+    settingsStore.current = { ...settingsStore.current, boardView: true };
+    try {
+      await renderSidebar();
+      const board = () => screen.getByRole('button', { name: 'Board' });
+      board().focus();
+      await fireEvent.click(board());
+      await waitFor(() => expect(board()).toHaveFocus());
+      await fireEvent.click(board());
+      await waitFor(() => expect(board()).toHaveFocus());
+      expect(board()).toHaveAttribute('data-board-switch');
+    } finally {
+      boardStore.close();
+      settingsStore.current = { ...settingsStore.current, boardView: false };
+    }
+  });
+
+  it('names the fields in the Rename and clean-up dialogs', async () => {
+    await renderSidebar();
+    await fireEvent.contextMenu(row('Beta'));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Rename Thread' });
+    expect(within(dialog).getByRole('textbox', { name: 'Thread name' })).toHaveValue('Beta');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await fireEvent.click(screen.getByTitle('Clean up old threads'));
+    expect(await screen.findByRole('spinbutton', { name: 'Inactive for' })).toBeInTheDocument();
+  });
+});
+
+describe('Sidebar view bar and focus', () => {
+  const picker = () => document.querySelector('[data-view-picker]') as HTMLElement;
+  async function choose(name: string | RegExp) {
+    picker().focus();
+    await fireEvent.click(picker());
+    await fireEvent.click(screen.getByRole('button', { name }));
+  }
+
+  it('Filter and Display take the keyboard as they open', async () => {
+    // Their panel, not the control: jsdom says a select isn't a Tab stop.
+    await renderSidebar();
+    await choose('Display');
+    await waitFor(() => expect(document.querySelector('[data-view-display]')).toContainElement(document.activeElement as HTMLElement));
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(picker()).toHaveFocus());
+    await choose(/^Filter/);
+    await waitFor(() => expect(document.querySelector('[data-view-filter]')).toContainElement(document.activeElement as HTMLElement));
+  });
+
+  it('goes to Add filter once the last rule is removed', async () => {
+    await renderSidebar();
+    await choose(/^Filter/);
+    const remove = await screen.findByRole('button', { name: /^Remove the .* filter$/ });
+    remove.focus();
+    await fireEvent.click(remove);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add filter' })).toHaveFocus());
+  });
+
+  it('closes the views menu when the keyboard leaves it', async () => {
+    await renderSidebar();
+    await fireEvent.click(picker());
+    expect(screen.getByRole('dialog', { name: 'Views' })).toBeInTheDocument();
+    screen.getByRole('button', { name: 'Search threads' }).focus();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Views' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Search threads' })).toHaveFocus();
+  });
+
+  it("puts the keyboard on the view's name when the Changed line goes, and back on Save as new after Escape", async () => {
+    await renderSidebar();
+    const change = async () => {
+      sidebarViewsStore.edit((v) => { v.order = 'name'; });
+      await tick();
+    };
+    const click = async (name: string) => {
+      const button = screen.getByRole('button', { name });
+      button.focus();
+      await fireEvent.click(button);
+    };
+    await change();
+    await click('Save as new');
+    const name = await screen.findByRole('textbox', { name: 'New view name' });
+    await waitFor(() => expect(name).toHaveFocus());
+    await fireEvent.keyDown(name, { key: 'Escape' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save as new' })).toHaveFocus());
+    await click('Revert');
+    await waitFor(() => expect(picker()).toHaveFocus());
+    await change();
+    await click('Save');
+    await waitFor(() => expect(picker()).toHaveFocus());
+  });
+});

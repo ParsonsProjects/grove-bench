@@ -5,6 +5,8 @@
   import { agentsStore } from '../../stores/agents.svelte.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
+  import { moveFocus } from '../../lib/return-focus.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Textarea } from '$lib/components/ui/textarea/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
@@ -90,6 +92,26 @@
     onclose();
   }
 
+  const typed = $derived([name, command, args, env, headers, json].some((text) => text.trim() !== ''));
+  /** Closing would drop what was typed: ask before Escape, the X or a click
+   *  outside does. Cancel says it will, so it just does. */
+  let asking = $state(false);
+  let askedFrom: Element | null = null;
+
+  function requestClose() {
+    if (!typed) {
+      close();
+      return;
+    }
+    askedFrom = document.activeElement === document.body ? null : document.activeElement;
+    asking = true;
+  }
+
+  function keepEditing() {
+    asking = false;
+    void moveFocus(() => askedFrom, () => nameInput);
+  }
+
   async function addFromJson() {
     if (!jsonParsed?.ok || !canAddJson || mcpConfigStore.actionInProgress) return;
     const servers = jsonParsed.servers;
@@ -139,11 +161,18 @@
   }
 </script>
 
-<Dialog.Root bind:open onOpenChange={(o) => { if (!o) close(); }}>
+<!-- Bound through functions, so a close it holds back to ask leaves it open. -->
+<Dialog.Root bind:open={() => open, (o) => { if (!o) requestClose(); }}>
   <Dialog.Content
     class="sm:max-w-xl max-h-[85vh] flex flex-col"
     onInteractOutside={(e) => e.preventDefault()}
     onOpenAutoFocus={(e) => { e.preventDefault(); nameInput?.focus(); }}
+    onEscapeKeydown={(e: KeyboardEvent) => {
+      // A second Escape answers the question with Cancel.
+      if (!asking) return;
+      e.preventDefault();
+      keepEditing();
+    }}
   >
     <Dialog.Header>
       <Dialog.Title>Add MCP server</Dialog.Title>
@@ -304,18 +333,22 @@
       {/if}
     </div>
 
-    <Dialog.Footer>
-      <Button variant="secondary" onclick={close}>Cancel</Button>
-      {#if addMode === 'form'}
-        <Button onclick={addServer} disabled={!canAdd || mcpConfigStore.actionInProgress !== null}>
-          {mcpConfigStore.actionKind === 'add' && mcpConfigStore.actionInProgress === name.trim() ? 'Adding...' : 'Add server'}
-        </Button>
-      {:else}
-        {@const count = jsonParsed?.ok ? jsonParsed.servers.length : 0}
-        <Button onclick={addFromJson} disabled={!canAddJson || mcpConfigStore.actionInProgress !== null}>
-          {mcpConfigStore.actionKind === 'add' ? 'Adding...' : count > 1 ? `Add ${count} servers` : 'Add server'}
-        </Button>
-      {/if}
-    </Dialog.Footer>
+    {#if asking}
+      <Confirm size="sm" class="justify-end" message="Discard what you typed?" confirm="Discard" onconfirm={close} oncancel={keepEditing} />
+    {:else}
+      <Dialog.Footer>
+        <Button variant="secondary" onclick={close}>Cancel</Button>
+        {#if addMode === 'form'}
+          <Button onclick={addServer} busy={mcpConfigStore.actionInProgress !== null} disabled={!canAdd}>
+            {mcpConfigStore.actionKind === 'add' && mcpConfigStore.actionInProgress === name.trim() ? 'Adding...' : 'Add server'}
+          </Button>
+        {:else}
+          {@const count = jsonParsed?.ok ? jsonParsed.servers.length : 0}
+          <Button onclick={addFromJson} busy={mcpConfigStore.actionInProgress !== null} disabled={!canAddJson}>
+            {mcpConfigStore.actionKind === 'add' ? 'Adding...' : count > 1 ? `Add ${count} servers` : 'Add server'}
+          </Button>
+        {/if}
+      </Dialog.Footer>
+    {/if}
   </Dialog.Content>
 </Dialog.Root>

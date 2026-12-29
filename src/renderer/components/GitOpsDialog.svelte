@@ -16,6 +16,7 @@
   import { candidateBranches, squashMessageFrom, describeOpResult, type BranchCandidate } from '../lib/git-ops.js';
   import type { CommitEntry } from '../../shared/types.js';
   import { errorMessage } from '../../shared/error-message.js';
+  import { moveFocus } from '../lib/return-focus.js';
 
   export type GitOpMode = 'rebase' | 'squash' | 'cherry-pick';
 
@@ -27,6 +28,8 @@
   let baseBranch = $state('');
   let candidates = $state<BranchCandidate[]>([]);
   let busy = $state(false);
+  let runButton = $state<HTMLElement | null>(null);
+  let closeButton = $state<HTMLElement | null>(null);
   let result = $state<{ ok: boolean; text: string } | null>(null);
 
   // Rebase
@@ -135,12 +138,16 @@
     } catch (e) {
       result = { ok: false, text: errorMessage(e) };
     } finally {
+      const onRun = document.activeElement === runButton;
       busy = false;
+      // Nothing left to run (squashed, the last commit picked): the button
+      // is off, which would drop the keyboard.
+      if (onRun && !canRun) void moveFocus(() => closeButton);
     }
   }
 
   let canRun = $derived.by(() => {
-    if (busy || agentBusy) return false;
+    if (agentBusy) return false;
     if (mode === 'rebase') return !!rebaseOnto.trim();
     if (mode === 'squash') return !!squashBase.trim() && !!squashMessage.trim() && squashCommits.length >= 2;
     return !!pickSha;
@@ -279,10 +286,10 @@
         {/if}
 
         <Dialog.Footer>
-          <Button variant="secondary" onclick={() => { open = false; onclose(); }}>
+          <Button bind:ref={closeButton} variant="secondary" onclick={() => { open = false; onclose(); }}>
             Close
           </Button>
-          <Button onclick={run} disabled={!canRun}>
+          <Button bind:ref={runButton} onclick={run} {busy} disabled={!busy && !canRun}>
             {#if busy}
               <span class="inline-flex items-center gap-1.5">
                 <Pulse motion="spin" size="sm" tone="current" />

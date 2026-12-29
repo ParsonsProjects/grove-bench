@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 
 import MessageQueue from './MessageQueue.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
+import { store } from '../stores/sessions.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 
 const SID = 'q1';
@@ -176,5 +177,54 @@ describe('MessageQueue', () => {
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'update the README\nwith details', undefined, undefined);
     expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['/compact']);
     expect(screen.queryByText('Resume')).not.toBeInTheDocument();
+  });
+
+  describe('keeps the keyboard', () => {
+    function queue(...texts: string[]) {
+      messageStore.setIsRunning(SID, true);
+      for (const t of texts) messageStore.submitMessage(SID, { displayText: t, outgoing: t });
+      render(MessageQueue, { props: { sessionId: SID } });
+    }
+    const inRow = (text: string, name: string) =>
+      within(screen.getByText(text).closest('li')!).getByRole('button', { name });
+    async function press(button: HTMLElement) {
+      button.focus();
+      await fireEvent.click(button);
+    }
+
+    beforeEach(() => { store.activeSessionId = SID; store.messageBoxFocus = null; });
+    afterEach(() => { store.activeSessionId = null; store.messageBoxFocus = null; });
+
+    it('on the message moved, on the other arrow once it is at the end', async () => {
+      queue('one', 'two', 'three');
+      await press(inRow('three', 'Move up'));
+      await waitFor(() => expect(inRow('three', 'Move up')).toHaveFocus());
+      await press(inRow('three', 'Move up'));
+      await waitFor(() => expect(inRow('three', 'Move down')).toHaveFocus());
+    });
+
+    it('on the next message when one is removed, and in the message box after the last', async () => {
+      queue('one', 'two');
+      await press(inRow('one', 'Remove queued message'));
+      await waitFor(() => expect(inRow('two', 'Remove queued message')).toHaveFocus());
+      await press(inRow('two', 'Remove queued message'));
+      await waitFor(() => expect(store.messageBoxFocus).toBe(SID));
+    });
+
+    it('when a message goes by itself', async () => {
+      queue('one', 'two');
+      inRow('one', 'Edit').focus();
+      messageStore.removeQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+      await waitFor(() => expect(inRow('two', 'Edit')).toHaveFocus());
+    });
+
+    it('in the message box after Clear queue and after Undo', async () => {
+      queue('one', 'two');
+      await press(screen.getByText('Clear queue'));
+      await waitFor(() => expect(store.messageBoxFocus).toBe(SID));
+      store.messageBoxFocus = null;
+      await press(screen.getByText('Undo'));
+      await waitFor(() => expect(store.messageBoxFocus).toBe(SID));
+    });
   });
 });

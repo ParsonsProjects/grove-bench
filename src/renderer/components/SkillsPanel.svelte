@@ -22,6 +22,7 @@
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import { schedulesStore } from '../stores/schedules.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { moveFocus } from '../lib/return-focus.js';
   import ThreadSkills from './ThreadSkills.svelte';
   import SkillEditor from './SkillEditor.svelte';
   import ScheduledSkills from './ScheduledSkills.svelte';
@@ -33,11 +34,13 @@
   let openedOn: string | null = null;
   let content = $state<HTMLElement | null>(null);
 
+  const openTab = () => content?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+
   /** Focus starts on the open tab, ahead of what it holds. */
   function focusTab(e: Event) {
     e.preventDefault();
     openedOn = store.activeSessionId;
-    requestAnimationFrame(() => content?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+    requestAnimationFrame(() => openTab()?.focus());
   }
 
   /** Focus goes back where it was, unless a thread started from the drawer
@@ -46,9 +49,15 @@
     if (store.activeSessionId !== openedOn) e.preventDefault();
   }
 
-  /** Escape leaves the skill editor or the schedule form first, asking
-   *  about unsaved changes, then closes the drawer. */
+  /** Escape answers a schedule's delete question with Cancel, or leaves the
+   *  skill editor or the schedule form, asking about unsaved changes, and
+   *  only then closes the drawer. */
   function closeFormFirst(e: KeyboardEvent) {
+    if (skillsPanelStore.tab === 'scheduled' && schedulesStore.list.some((s) => s.id === skillsPanelStore.confirmDeleteId)) {
+      e.preventDefault();
+      skillsPanelStore.confirmDeleteId = null;
+      return;
+    }
     if (!skillsPanelStore.edit && !skillsPanelStore.form) return;
     e.preventDefault();
     // A second Escape answers "Discard your changes?" with Cancel.
@@ -95,7 +104,14 @@
             <Tabs.Root
               bind:value={() => skillsPanelStore.tab, (v) => {
                 if (v !== 'thread' && v !== 'scheduled') return;
-                skillsPanelStore.unlessUnsaved(() => { skillsPanelStore.tab = v; skillsPanelStore.form = null; skillsPanelStore.edit = null; });
+                skillsPanelStore.unlessUnsaved(() => {
+                  skillsPanelStore.tab = v;
+                  skillsPanelStore.form = null;
+                  skillsPanelStore.edit = null;
+                  skillsPanelStore.lastEdited = null;
+                  // After "Discard your changes?", whose buttons have gone
+                  void moveFocus(openTab);
+                });
               }}
               class="flex-1 min-h-0 flex flex-col"
             >
@@ -103,7 +119,7 @@
                 <Tabs.Trigger value="thread">This thread</Tabs.Trigger>
                 <Tabs.Trigger value="scheduled">Automations{schedulesStore.list.length ? ` (${schedulesStore.list.length})` : ''}</Tabs.Trigger>
               </Tabs.List>
-              <Tabs.Content value="thread" class="flex-1 overflow-y-auto px-4 py-3 text-xs outline-none">
+              <Tabs.Content value="thread" class="flex-1 overflow-y-auto px-4 py-3 text-xs">
                 {#if skillsPanelStore.edit}
                   <SkillEditor />
                 {:else if activeId}
@@ -114,7 +130,7 @@
                   <p class="text-xs text-muted-foreground mt-4 text-center">Open a thread to see its agent's skills.</p>
                 {/if}
               </Tabs.Content>
-              <Tabs.Content value="scheduled" class="flex-1 overflow-y-auto px-4 py-3 text-xs outline-none">
+              <Tabs.Content value="scheduled" class="flex-1 overflow-y-auto px-4 py-3 text-xs">
                 <ScheduledSkills />
               </Tabs.Content>
             </Tabs.Root>

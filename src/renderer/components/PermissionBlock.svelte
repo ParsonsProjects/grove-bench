@@ -12,7 +12,9 @@
   import LargeDiffNotice from './LargeDiffNotice.svelte';
   import OldThenNewNotice from './OldThenNewNotice.svelte';
   import { editSize } from '../lib/diff-highlight.js';
-  import { toolLabel } from '$lib/tool-names.js';
+  import { approvalRequest, toolLabel } from '$lib/tool-names.js';
+  import { focusAfterAnswer, keyboardIn } from '$lib/waiting-request.js';
+  import { keepFocus } from '$lib/return-focus.js';
   import MarkdownBlock from './MarkdownBlock.svelte';
   import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
@@ -89,6 +91,9 @@
   let editHeldBack = $derived(!!quickDiff?.large && !editShown);
   /** "Compare line by line" was clicked: work it out in full. */
   let editCompared = $state(false);
+  let diffEl = $state<HTMLElement>();
+  /** "Show edit" and "Compare line by line" go once pressed: on to the edit. */
+  const toDiff = () => void keepFocus(() => diffEl);
   let shownDiff = $derived(!quickDiff || editHeldBack ? null : fullEditDiff(view, filePath, editCompared ? null : quickDiff.diff));
   let diffLines = $derived(shownDiff?.lines ?? []);
   let alwaysAllow = $derived(alwaysAllowLabel(toolName, toolCategory));
@@ -101,11 +106,28 @@
   let viewTarget = $derived(toolViewSummary(view));
   /** "Approve and start fresh…" clears the conversation, so it asks first. */
   let confirmFresh = $state(false);
+  let freshButton = $state<HTMLElement | null>(null);
+
+  let root = $state<HTMLElement>();
+  /** What a screen reader says on reaching a button: Deny alone doesn't say what. */
+  let about = $derived(`Agent ${approvalRequest(toolName, isPlanExecution ? { ...view, kind: 'plan' } : view)}${viewTarget ? `: ${viewTarget}` : ''}`);
+
+  /** Before the buttons go: answered with the keyboard, it goes on to the
+   *  next request, or the message box. */
+  function answered() {
+    if (keyboardIn(root)) void focusAfterAnswer(sessionId);
+  }
+
+  function cancelFresh() {
+    confirmFresh = false;
+    void keepFocus(() => freshButton);
+  }
 
   /** Answer the prompt. Then, on the Needs me view, the next thread opens
    *  (docs/inbox-plan.md), unless `next` is false. */
   async function decide(kind: 'allow' | 'allowAlways' | 'deny', message?: string, next = true) {
     if (submitting) return;
+    answered();
     submitting = true;
     pendingDecision = kind === 'deny' ? 'deny' : 'allow';
     const before = next ? orderBeforeAnswer() : [];
@@ -127,6 +149,7 @@
   /** Clear the conversation and re-send the plan as a fresh prompt */
   async function clearAndExecute() {
     if (!planText || submitting) return;
+    answered();
     submitting = true;
     pendingDecision = 'deny';
     try {
@@ -262,7 +285,14 @@
   {/if}
 {/snippet}
 
-<div class="py-1 my-1 border-l-4 {borderColor} pl-3">
+<div
+  bind:this={root}
+  class="py-1 my-1 border-l-4 {borderColor} pl-3"
+  role="group"
+  aria-label={about}
+  data-request={requestId}
+  data-waiting={isResolved ? undefined : sessionId}
+>
   <div class="flex items-center gap-2 text-xs">
     {#if settingsStore.current.groveCharacters}
       <AgentSprite state={spriteState} seed={sessionId} projectColor={sessionRepoColor(sessionId)} scale={isResolved ? 2 : 3} />
@@ -287,8 +317,8 @@
         title={`${filePath}\nOpen in editor`}
       >{@render fileName(filePath)}</button>
     {:else if !isBashTool}
-      {@const about = viewTarget || summarizeInput(toolInput)}
-      {@const target = otherCommand && otherCommand.startsWith(about) ? '' : about}
+      {@const named = viewTarget || summarizeInput(toolInput)}
+      {@const target = otherCommand && otherCommand.startsWith(named) ? '' : named}
       {#if target && target === view.path}
         <span class="text-muted-foreground min-w-0 flex-1 flex" title={target}>{@render fileName(target)}</span>
       {:else}
@@ -329,11 +359,11 @@
   <!-- Inline diff preview for Edit/Write (only while awaiting approval) -->
   {#if !isResolved && editHeldBack}
     <div class="mt-1">
-      <LargeDiffNotice kind="edit" size={editSize(view)} label={filePath ? `Show edit to ${filePath}` : 'Show edit'} onShow={() => (editShown = true)} />
+      <LargeDiffNotice kind="edit" size={editSize(view)} label={filePath ? `Show edit to ${filePath}` : 'Show edit'} onShow={() => { editShown = true; toDiff(); }} />
     </div>
   {:else if !isResolved && isEditTool && diffLines.length > 0}
-    <div class="mt-1">
-      {#if shownDiff && !shownDiff.linedUp}<OldThenNewNotice diff={shownDiff} label={filePath ? `Compare edit to ${filePath} line by line` : undefined} onCompare={() => (editCompared = true)} />{/if}
+    <div class="mt-1" bind:this={diffEl} tabindex="-1">
+      {#if shownDiff && !shownDiff.linedUp}<OldThenNewNotice diff={shownDiff} label={filePath ? `Compare edit to ${filePath} line by line` : undefined} onCompare={() => { editCompared = true; toDiff(); }} />{/if}
       <ClippedPreview what="edit">
         {#snippet children(maxHeight)}
           <DiffView lines={diffLines} {sideBySide} {maxHeight} {filePath} deferHighlight />
@@ -347,6 +377,7 @@
       variant="quiet"
       size="inline"
       onclick={() => toggled = !expanded}
+      aria-expanded={expanded}
       class="text-xs mt-1"
     >
       {expanded ? 'hide' : 'show'} plan
@@ -366,6 +397,7 @@
       variant="quiet"
       size="inline"
       onclick={() => toggled = !expanded}
+      aria-expanded={expanded}
       class="text-xs mt-1"
     >
       {expanded ? 'hide' : 'show'} details
@@ -398,7 +430,7 @@
             variant="outline-success"
             size="sm"
             busy={submitting}
-            oncancel={() => (confirmFresh = false)}
+            oncancel={cancelFresh}
             onconfirm={clearAndExecute}
           />
         {:else}
@@ -407,11 +439,11 @@
             Approve{#if keysLive}<Kbd keys="A" aria-hidden="true" />{/if}
           </Button>
           {#if planText}
-            <Button variant="subtle" size="sm" onclick={() => confirmFresh = true} disabled={submitting} title="Clear this thread's messages and send the plan as a new first message, so the agent starts with a clean context. Asks first.">
+            <Button bind:ref={freshButton} variant="subtle" size="sm" onclick={() => confirmFresh = true} disabled={submitting} title="Clear this thread's messages and send the plan as a new first message, so the agent starts with a clean context. Asks first.">
               Approve and start fresh…
             </Button>
           {/if}
-          <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting} aria-keyshortcuts={keysLive ? 'D' : undefined} title="Don't start yet. Type below to say what to change in the plan.">
+          <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting} data-waiting-focus aria-keyshortcuts={keysLive ? 'D' : undefined} title="Don't start yet. Type below to say what to change in the plan.">
             Keep planning{#if keysLive}<Kbd keys="D" aria-hidden="true" />{/if}
           </Button>
         {/if}
@@ -422,6 +454,7 @@
           bind:value={replyText}
           onkeydown={handleReplyKeydown}
           placeholder="Reply to continue planning..."
+          aria-label="Reply to continue planning"
           class="flex-1 text-xs bg-card border border-border h-8 px-2 py-1 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
         />
         <Button
@@ -445,7 +478,7 @@
             {alwaysAllow.label}{#if keysLive}<Kbd keys="Shift+A" aria-hidden="true" />{/if}
           </Button>
         {/if}
-        <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting} aria-keyshortcuts={keysLive ? 'D' : undefined}>
+        <Button variant="outline-destructive" size="sm" onclick={() => deny()} disabled={submitting} data-waiting-focus aria-keyshortcuts={keysLive ? 'D' : undefined}>
           Deny{#if keysLive}<Kbd keys="D" aria-hidden="true" />{/if}
         </Button>
       </div>

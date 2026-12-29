@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -11,6 +12,7 @@
   import { store } from '../stores/sessions.svelte.js';
   import { draftStore } from '../stores/draft.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { moveFocus } from '../lib/return-focus.js';
   import type { SkillPromptOpts } from '../lib/skill-prompt.js';
   import type { SkillInfo } from '../../shared/types.js';
   import { errorMessage } from '../../shared/error-message.js';
@@ -93,13 +95,40 @@
     onaskagent(skill);
   }
 
-  function handleOpenChange(isOpen: boolean) {
-    if (!isOpen) close();
+  const typed = $derived(
+    name !== (prefill?.name ?? '') || description !== (prefill?.description ?? '') || instructions !== (prefill?.instructions ?? ''),
+  );
+  /** Closing would drop what was typed: ask before Escape, the X or a click
+   *  outside does. Cancel says it will, so it just does. */
+  let asking = $state(false);
+  let askedFrom: Element | null = null;
+
+  function requestClose() {
+    if (!typed) {
+      close();
+      return;
+    }
+    askedFrom = document.activeElement === document.body ? null : document.activeElement;
+    asking = true;
+  }
+
+  function keepEditing() {
+    asking = false;
+    void moveFocus(() => askedFrom, () => document.getElementById('skill-name'));
   }
 </script>
 
-<Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content class="max-w-lg">
+<!-- Bound through functions, so a close it holds back to ask leaves it open. -->
+<Dialog.Root bind:open={() => open, (o) => { if (!o) requestClose(); }}>
+  <Dialog.Content
+    class="max-w-lg"
+    onEscapeKeydown={(e: KeyboardEvent) => {
+      // A second Escape answers the question with Cancel.
+      if (!asking) return;
+      e.preventDefault();
+      keepEditing();
+    }}
+  >
     <Dialog.Header>
       <Dialog.Title>Add skill</Dialog.Title>
       <Dialog.Description>
@@ -183,31 +212,35 @@
         </Notice>
       {/if}
 
-      <Dialog.Footer>
-        <Button variant="secondary" onclick={close}>
-          Cancel
-        </Button>
-        <Button
-          variant="secondary"
-          onclick={handleAskAgent}
-          disabled={!canSendToAgent}
-          title={scope === 'project' && !folderProject
-            ? 'Start a new thread on a branch of its own where the agent drafts and writes the skill (instructions above become optional notes)'
-            : 'Start a new thread in the project folder where the agent drafts and writes the skill (instructions above become optional notes)'}
-        >
-          Ask agent to write it
-        </Button>
-        <Button onclick={handleCreate} disabled={!canCreate || creating}>
-          {#if creating}
-            <span class="inline-flex items-center gap-1.5">
-              <Pulse motion="spin" size="sm" tone="current" />
-              Creating…
-            </span>
-          {:else}
-            Create skill
-          {/if}
-        </Button>
-      </Dialog.Footer>
+      {#if asking}
+        <Confirm size="sm" class="justify-end" message="Discard this skill?" confirm="Discard" onconfirm={close} oncancel={keepEditing} />
+      {:else}
+        <Dialog.Footer>
+          <Button variant="secondary" onclick={close}>
+            Cancel
+          </Button>
+          <Button
+            variant="secondary"
+            onclick={handleAskAgent}
+            disabled={!canSendToAgent}
+            title={scope === 'project' && !folderProject
+              ? 'Start a new thread on a branch of its own where the agent drafts and writes the skill (instructions above become optional notes)'
+              : 'Start a new thread in the project folder where the agent drafts and writes the skill (instructions above become optional notes)'}
+          >
+            Ask agent to write it
+          </Button>
+          <Button onclick={handleCreate} busy={creating} disabled={!canCreate}>
+            {#if creating}
+              <span class="inline-flex items-center gap-1.5">
+                <Pulse motion="spin" size="sm" tone="current" />
+                Creating…
+              </span>
+            {:else}
+              Create skill
+            {/if}
+          </Button>
+        </Dialog.Footer>
+      {/if}
     </div>
   </Dialog.Content>
 </Dialog.Root>

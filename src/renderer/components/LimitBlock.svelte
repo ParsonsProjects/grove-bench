@@ -50,7 +50,14 @@
   }
 </script>
 
-<div class="py-1 my-1 border-l-4 {resolved ? 'border-border' : 'border-status-attention'} pl-3" data-testid="limit-block">
+<div
+  class="py-1 my-1 border-l-4 {resolved ? 'border-border' : 'border-status-attention'} pl-3"
+  role="group"
+  aria-label="Limit reached"
+  data-request={requestId}
+  data-waiting={resolved ? undefined : sessionId}
+  data-testid="limit-block"
+>
   <div class="flex items-center gap-2 text-xs">
     <span class="{resolved ? 'text-muted-foreground' : 'text-status-attention'} font-bold">limit reached</span>
   </div>
@@ -63,10 +70,10 @@
     <div class="text-xs mt-2 text-muted-foreground">{resolvedLabel}</div>
   {:else}
     <div class="flex flex-wrap items-center gap-2 mt-2">
-      <Button variant="outline-success" size="sm" onclick={() => respond('continue')} disabled={busy}>
+      <Button variant="outline-success" size="sm" onclick={() => respond('continue')} {busy}>
         Continue for {grant}
       </Button>
-      <Button variant="quiet" size="sm" onclick={() => respond('stop')} disabled={busy}>Stop the turn</Button>
+      <Button variant="quiet" size="sm" onclick={() => respond('stop')} {busy} data-waiting-focus>Stop the turn</Button>
       <Button variant="link" size="inline" class="text-xs" onclick={() => settingsStore.openAt('limits')}>Change limits</Button>
     </div>
   {/if}

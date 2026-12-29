@@ -19,8 +19,6 @@
   function sameList(a: string[], b: string[]): boolean {
     return a.length === b.length && a.every((p, i) => p === b[i]);
   }
-
-  let nextId = 0;
 </script>
 
 <script lang="ts">
@@ -28,24 +26,29 @@
   import { untrack } from 'svelte';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
-  import { menuItem, menuPanel } from '$lib/components/ui/menu/index.js';
+  import { menuItem, menuItemActive, menuPanel } from '$lib/components/ui/menu/index.js';
   import { cn } from '$lib/utils.js';
+  import { optionId } from '$lib/combobox.js';
   import FileIcon from '@lucide/svelte/icons/file';
   import FolderIcon from '@lucide/svelte/icons/folder';
 
   let {
     sessionId,
     query,
+    listId,
+    activeId = $bindable(),
     onselect,
     onclose,
   }: {
     sessionId: string;
     query: string;
+    /** The list's id, for the message box's aria-controls. */
+    listId: string;
+    /** The id of the row the keys are on, when there is one. */
+    activeId?: string;
     onselect: (path: string) => void;
     onclose: () => void;
   } = $props();
-
-  const listId = `file-picker-${nextId++}`;
 
   // Raw: the list is replaced wholesale, never mutated, and Fuse reads every
   // entry per search — a deep proxy would add a trap per property access.
@@ -114,7 +117,14 @@
     row?.scrollIntoView?.({ block: 'nearest' });
   });
 
+  $effect(() => {
+    activeId = !loading && results.items.length > 0 ? optionId(listId, selectedIndex) : undefined;
+  });
+
   export function handleKeydown(e: KeyboardEvent): boolean {
+    // With Shift the keys are the box's own: a new line, back a control,
+    // selecting text.
+    if (e.shiftKey && e.key !== 'Escape') return false;
     const count = results.items.length;
     const next = moveSelection(e.key, selectedIndex, count);
     if (next !== null) {
@@ -163,11 +173,11 @@
         <div
           role="option"
           tabindex="-1"
-          id="{listId}-{i}"
+          id={optionId(listId, i)}
           data-index={i}
           aria-selected={i === selectedIndex}
           title={item.entry.path}
-          class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selectedIndex && 'bg-accent text-accent-foreground')}
+          class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selectedIndex && menuItemActive)}
           onmousemove={() => { if (selectedIndex !== i) selectedIndex = i; }}
           onmousedown={(e) => { e.preventDefault(); onselect(item.entry.path); }}
         >
