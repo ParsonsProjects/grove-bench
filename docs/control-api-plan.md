@@ -2,7 +2,7 @@
 
 > **Status: draft, not started.** Grove grows a trigger type each time a source matters (timing, follow-ups, a GitHub label that was built and taken out). This plan stops that: Grove offers one local way for other programs to drive it, and triggers live outside it. Grove stays the place work runs and is limited; it never needs to know what Linear, Jira or a webhook is.
 
-Assumed use, as in `docs/inbox-plan.md`: a Claude subscription, the laptop on, one person.
+Assumed use, as in `docs/inbox-plan.md`: a Claude subscription, the laptop on, one person. The files below that `main` doesn't have yet (`docs/inbox-plan.md`, the automation gate, the follow-up trigger) come with #350.
 
 ## The problem
 
@@ -28,7 +28,7 @@ Assumed use, as in `docs/inbox-plan.md`: a Claude subscription, the laptop on, o
 
 - **Actions are defined once**, as `grove-tools.ts` defines tools: a name, a zod input shape, a description and a `run`. A new file, `control-actions.ts`.
 - **They are served as one MCP server, `grove-control`**, over the same Streamable HTTP code as `grove-mcp-http.ts`, but long-lived: one server for the app, started when the setting is on, not one per agent query.
-- **The CLI is a thin MCP client.** `grove <action> --flag value` (for example `grove followup add --project grove-bench --tag linear:agent-ready --title "…"`) reads the address and token from the control file, calls the tool and prints the result as JSON. Scripts and schedulers (Windows Task Scheduler, n8n, a cron job) use the CLI. Agents and MCP-aware tools connect to `grove-control` directly.
+- **The CLI is a thin MCP client.** `grove <action> --flag value` (for example `grove followup add --project grove-bench --tag linear:agent-ready --title "…"`) reads the address from the control file and its token from the `GROVE_CONTROL_TOKEN` environment variable, calls the tool and prints the result as JSON. Scripts and schedulers (Windows Task Scheduler, n8n, a cron job) use the CLI. Agents and MCP-aware tools connect to `grove-control` directly.
 - **No REST API besides it** in v1. MCP is already bundled and gives schemas and descriptions for free. A second transport can come later if a caller can't speak MCP.
 
 ### What main does and what the window does
@@ -55,7 +55,9 @@ The way a source starts work is to **add a follow-up**, not to start an agent:
 
 1. A follow-up gains `tags?: string[]` (free text, such as `linear:agent-ready`) and `source?: { name: string; url?: string; id?: string }`, shown on its card. Grove reads neither: they are for matching and for you.
 2. The follow-up trigger gains an optional tag: **Follow-up** with tag `linear:agent-ready` starts that automation's skill only for follow-ups that have the tag. Priority still applies.
-3. An adapter (a script, a scheduled job, a relay for webhooks) turns "ticket got label X" into `grove followup add … --tag …`. Adding a follow-up that is already open with the same `source.id` returns it, as a same-title one is returned now, so a poller can run every few minutes.
+3. An adapter (a script, a scheduled job, a relay for webhooks) turns "ticket got label X" into `grove followup add … --tag …`. An item Grove has seen before is never added twice (**Seen items**, below), so a poller can run every few minutes.
+
+**Seen items.** Grove keeps every `source.id` it has taken, by project and source name, apart from the follow-ups themselves. `followup_add` with one it has seen adds nothing and returns `existing`, with the follow-up's state (open, done, closed or removed). Checking only open follow-ups isn't enough: an agent marks its follow-up done when the work is on a branch, while the ticket stays open and labelled until the PR merges. Today's title check covers that for two weeks (`endedLately` in `follow-ups.ts`), and not at all once the ticket is renamed or the follow-up is removed, so the next check would start the work again. To do an item again, **Reopen** its follow-up and start it yourself; an adapter that means new work on the same ticket sends a new id (the ticket's id and what changed). Ids are small, so they are kept until the project is removed from Grove.
 
 That keeps one path for automatic work: the drawer shows what came in, the queue shows what waits, and the cap, plan limits, Pause and the loop guard all apply. `thread_start` exists for callers that want a thread now, and it goes through the gate too.
 
@@ -63,12 +65,13 @@ That keeps one path for automatic work: the drawer shows what came in, the queue
 
 - **Off by default.** Settings › Automations: **Let other programs control Grove Bench**, with what that allows.
 - **Loopback only**, with the Host check of `grove-mcp-http.ts`.
-- **A token in a file**: `%APPDATA%\grove-bench\control.json` holds the port and token, written when the server starts, readable by your Windows account. The trust boundary is your account: a program running as you can already run `claude` itself, so the token stops web pages and other users, not your own programs. Rotating it is a button beside the setting.
-- **Two kinds of token**, from the same file: `read` (the Read group only) and `full`. Handing a tool the read token lets it watch Grove without starting anything.
-- **Every call is logged** (`control.log`, rotated like the app log): when, the caller's name (the client name MCP sends), the action and whether it was allowed.
+- **A token for each caller, made by you.** In Settings you name the caller (`linear-to-grove`) and pick what it may do; Grove shows its token once and keeps only a hash of it. You give it to the program as an environment variable, or in Windows Credential Manager. Each can be revoked on its own. `%APPDATA%\grove-bench\control.json` holds only the port, never a token.
+- **Three scopes**: `read` (the Read group only), `add` (Read, and `followup_add`) and `full`. An adapter needs `add` and nothing more: with it, a program can queue work but not start a thread, change an automation or lift Pause.
+- **This is not a wall against your own agents.** An agent in a Grove thread runs as you, so it can read any file or environment variable you can, and a token kept in a file by default would hand every thread the way to start more. Not writing one anywhere makes it harder to come by, and `add` limits what a leaked one does: at most, follow-ups that an automation starts within the cap, the plan limits and Pause. Only make a `full` token for something you run by hand, and don't keep it where threads run. The setting's help says this in as many words.
+- **Every call is logged** (`control.log`, rotated like the app log): when, the caller's name (from its token, not the client name MCP sends, which anyone can set), the action and whether it was allowed.
 - **Threads started through it say so**: the thread's header shows **Started by `<caller>`** as it shows an automation's chip, and they count as automation threads for the cap and the loop guard, so what they leave doesn't start more automatically.
 - **Text from callers is your instruction.** Grove doesn't strip or wrap it: it can't know the format, and choosing what a source sends is the adapter's job, which you wrote or picked. The help says so plainly.
-- **Agents in Grove threads don't get `grove-control`** unless you add it to an agent yourself. A thread able to start threads is a loop and a way round the cap's intent.
+- **Grove doesn't give its agents `grove-control`.** You can add it to an agent yourself, with a token. A thread able to start threads is a loop and a way round the cap's intent.
 
 ### Adapters: anyone can write one, often with an LLM
 
@@ -77,10 +80,10 @@ The control API is small on purpose, so that a person (or an agent working for o
 **The contract.** An adapter that brings work in:
 
 1. **Adds follow-ups, never threads.** It calls `followup_add`; an automation decides what starts. `thread_start` is for callers that mean "now", not for sources.
-2. **Gives each item a stable `source.id`** (the platform's own id, not its title or number, which change), so polling every few minutes adds nothing twice.
+2. **Gives each item a stable `source.id`** (the platform's own id, not its title or number, which change), so polling every few minutes adds nothing twice, even once the work is done (**Seen items**, above).
 3. **Picks items by something a person controls**: a label, an assignee, a status a person sets. Never "every new ticket": tickets are often written by customers or outsiders, and everything an adapter adds is read as your instruction. This is the only gate, so the help and the skill below say it plainly.
 4. **Tags with `<platform>:<what picked it>`**, such as `linear:agent-ready` or `sentry:assigned-to-me`, so automations can match it and you can see where it came from.
-5. **Keeps keys out of the file**: an environment variable, or Windows Credential Manager. Never in the script, never in the follow-up.
+5. **Keeps keys out of the file**, Grove's token included: an environment variable, or Windows Credential Manager. Never in the script, never in the follow-up.
 6. **Handles the platform's limits**: pagination, rate limits (back off on 429), and a clear message on a bad key.
 7. **Supports a dry run**: with `--dry-run` it prints what it would add and calls nothing that changes data.
 8. **Fails loudly and changes nothing on error**: an exit code other than 0 and one line saying why, so whatever runs it can show that it stopped.
@@ -107,8 +110,8 @@ The control API is small on purpose, so that a person (or an agent working for o
 
 ## Phases
 
-1. **The server and reads.** `control-actions.ts`, the long-lived `grove-control` server, the setting, `control.json`, the log, the Read group, and the CLI. Proves the transport with nothing that starts work.
-2. **Follow-ups in, by tag.** `tags` and `source` on follow-ups (saved, shown, kept when edited), `followup_add` through the API with `source.id` dedupe and the checks above, `--dry-run`, and the tag on the follow-up trigger in the form. The Linear-label case works end to end with the appendix's script. Then the `write-source-adapter` skill and the adapter contract in the help.
+1. **The server and reads.** `control-actions.ts`, the long-lived `grove-control` server, the setting, the callers' tokens and scopes, `control.json`, the log, the Read group, and the CLI. Proves the transport with nothing that starts work.
+2. **Follow-ups in, by tag.** `tags` and `source` on follow-ups (saved, shown, kept when edited), `followup_add` through the API with the seen items and the checks above, `--dry-run`, and the tag on the follow-up trigger in the form. The Linear-label case works end to end with the appendix's script. Then the `write-source-adapter` skill and the adapter contract in the help.
 3. **Automations and the gate.** `automation_*` and `automations_pause/resume`.
 4. **Threads.** `thread_start` through the window and the gate, then `thread_send` and the model, mode and stop actions. **Started by** on the thread.
 
@@ -116,7 +119,7 @@ Each phase ships on its own; later ones can wait.
 
 ## Decisions to make
 
-1. **One server or a second token kind per caller?** v1 has `read` and `full` for everyone. Per-caller tokens (named, revocable) cost a small list in Settings. Worth it once more than one tool calls Grove.
+1. **Can Grove tell its own agents' calls apart?** On Windows it could look up which process owns a connection and refuse one started by its agent host. It costs native code, and an agent can still get round it by having something else make the call (a scheduled task, say). Leaning: not in v1; the scopes limit the damage instead.
 2. **Does `thread_start` take a mode that skips asking?** Automations already can (an automation's mode is yours to set). Refusing it for API starts is safer; allowing it matches automations. Leaning: allow it only for the `full` token, logged, and off unless a second setting is on.
 3. **CLI name and install.** A `grove` command on PATH needs the installer to add it, or ship it as `GroveBench.exe --control …` handed over through `second-instance`. The second avoids PATH but ties the CLI to the app's start-up time.
 4. **Tags: free text or declared?** Free text is simplest; a list of known tags in Settings catches typos in triggers. Leaning: free text, with the form suggesting tags already seen.
@@ -130,7 +133,7 @@ Each phase ships on its own; later ones can wait.
 
 ## Appendix: an example adapter
 
-A Linear poller for phase 2, written against the API as this plan proposes it (`control.json`, `grove-control`, and `followup_add` with `tags` and `source`), so it won't run until then. It follows the contract except the dry run and backing off on HTTP 429, which a real one would add. Linear details: a personal API key goes in `Authorization` with no `Bearer` ([Linear](https://linear.app/developers/graphql)), and the label filter is from Linear's filtering docs ([Linear](https://linear.app/developers/filtering)). Priority 1 to 4 as urgent, high, normal and low comes from third-party API docs ([sim.ai](https://docs.sim.ai/tools/linear)); Linear's UI calls 3 Medium ([Linear](https://linear.app/docs/priority)).
+A Linear poller for phase 2, written against the API as this plan proposes it (`control.json`, a token with the `add` scope, `grove-control`, and `followup_add` with `tags` and `source`), so it won't run until then. It follows the contract except the dry run and backing off on HTTP 429, which a real one would add. Linear details: a personal API key goes in `Authorization` with no `Bearer` ([Linear](https://linear.app/developers/graphql)), and the label filter is from Linear's filtering docs ([Linear](https://linear.app/developers/filtering)). Priority 1 to 4 as urgent, high, normal and low comes from third-party API docs ([sim.ai](https://docs.sim.ai/tools/linear)); Linear's UI calls 3 Medium ([Linear](https://linear.app/docs/priority)).
 
 ```ts
 /**
@@ -146,7 +149,9 @@ A Linear poller for phase 2, written against the API as this plan proposes it (`
  * `followup_add` tool's `tags` and `source` fields are as the plan proposes.
  *
  * Run every few minutes (Windows Task Scheduler, cron, n8n), for example:
- *   LINEAR_API_KEY=lin_api_... npx tsx linear-to-grove.ts
+ *   npx tsx linear-to-grove.ts
+ * with LINEAR_API_KEY and GROVE_CONTROL_TOKEN set (from Settings, with the
+ * "add" scope).
  */
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -216,10 +221,9 @@ function grovePriority(p: number): 'high' | 'normal' | 'low' {
 
 interface ControlFile {
   url: string; // http://127.0.0.1:<port>/mcp/grove-control
-  token: string; // the "full" token: adding a follow-up changes data
 }
 
-/** Where Grove writes its control address and token, once the setting is on. */
+/** Where Grove writes its control address, once the setting is on. */
 async function readControlFile(): Promise<ControlFile> {
   const appData = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming');
   const file = path.join(appData, 'grove-bench', 'control.json');
@@ -231,11 +235,12 @@ async function readControlFile(): Promise<ControlFile> {
 }
 
 async function connectToGrove(): Promise<Client> {
-  const { url, token } = await readControlFile();
+  const token = process.env.GROVE_CONTROL_TOKEN;
+  if (!token) throw new Error('Set GROVE_CONTROL_TOKEN to a token with the "add" scope, from Grove Bench\'s settings.');
+  const { url } = await readControlFile();
   const transport = new StreamableHTTPClientTransport(new URL(url), {
     requestInit: { headers: { Authorization: `Bearer ${token}` } },
   });
-  // The name shows in Grove's control log and as "Started by" on threads.
   const client = new Client({ name: 'linear-to-grove', version: '1.0.0' });
   await client.connect(transport);
   return client;
@@ -250,8 +255,8 @@ async function main(): Promise<void> {
   const grove = await connectToGrove();
   try {
     for (const issue of issues) {
-      // Safe to repeat every poll: Grove returns the open follow-up that
-      // already has this source id instead of adding another.
+      // Safe to repeat every poll: Grove adds nothing for a source id it has
+      // seen before, even once that follow-up is done.
       const result = await grove.callTool({
         name: 'followup_add',
         arguments: {
