@@ -35,7 +35,7 @@ src/
     window-state.ts    # Window position/size persistence
     close-to-tray.ts   # Closing the window hides it in the tray (setting), with the tray icon and menu, and a one-time offer
     memory.ts          # Project memory system
-    memory-autosave.ts # Auto-save memory on interval
+    memory-autosave.ts # Saves what a thread taught to memory, after its turns (at most every 3 minutes)
     project-trust.ts   # Asks once per project before a thread uses the project's own agent settings, when those run something without asking; then only about something new or changed. Trust given in Claude Code itself counts
     follow-ups.ts      # Work agents leave for later threads (follow-ups.json), for the grove-followups tools, the Follow-ups drawer and the board's Follow-ups column
     skill-schedules.ts # Skills run in a new thread on a schedule (docs/skill-schedules-plan.md)
@@ -80,6 +80,7 @@ src/
     styles/            # CSS
   shared/
     types.ts           # Shared types between main/renderer
+    memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)
     cut-off.ts         # Turns cut off when Grove Bench stopped: finding them in a history, the Continue prompt, the notice's words
 docs/                  # Design docs, user stories, ui-kit.md, brand/ (logo files)

@@ -11,19 +11,18 @@ import type {
   MemoryCompactionStepUpdate,
   MemoryStatsResult,
 } from '../../shared/types.js';
-import { errorMessage } from '../../shared/error-message.js';
 import { ipcErrorText } from '../lib/mcp-errors.js';
-import { store } from './sessions.svelte.js';
+import { store as sessionStore } from './sessions.svelte.js';
 import { modalCount } from '../lib/keyboard-shortcuts.js';
 
 export interface MemoryToast {
   kind: 'success' | 'info' | 'error';
   message: string;
-  /** Offer a "View" action that opens the memory panel. */
-  showView?: boolean;
-  /** Offer a "Review" action that opens the finished compaction's summary
-   *  (memoryStore.reviewCompaction). Its Undo is only in that dialog, so a
-   *  key meant for something else can't press it. */
+  /** The project it is about, which View opens the memory panel on. */
+  repo: string;
+  /** Offer "Review", which opens the finished compaction's summary
+   *  (memoryStore.reviewCompaction), instead of "View". Its Undo is only in
+   *  that dialog, so a key meant for something else can't press it. */
   review?: boolean;
 }
 
@@ -32,6 +31,28 @@ function typing(): boolean {
   const el = document.activeElement;
   return el instanceof HTMLElement && (el.isContentEditable || el.matches('input, textarea'));
 }
+
+/** A thread note in Clean up notes: one still in sessions/, or an archived one. */
+export interface OldNote {
+  path: string;
+  title: string;
+  /** Where it is, or for an archived note, where it was. */
+  shownPath: string;
+  archived: boolean;
+  /** When it was last touched (epoch ms), or 0 when nothing says. */
+  ts: number;
+}
+
+/** What a run that changed nothing says in place of main's short reasons.
+ *  The rest (nothing to merge, no files) aren't problems. */
+const RUN_PROBLEMS: Record<string, string> = {
+  'already in progress': 'a compaction of this project is already running',
+  'agent gone': "its agent isn't available any more",
+  'adapter cannot generate text': "its agent can't run compaction",
+  'unparseable plan': "the agent's plan couldn't be read",
+};
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 class MemoryStore {
   files = $state<MemoryEntry[]>([]);
@@ -49,19 +70,30 @@ class MemoryStore {
    *  projects meanwhile; cancel, progress, the result and its Undo stay
    *  with this one. */
   compactingRepo = $state<string | null>(null);
-  compactMessage = $state<string | null>(null);
+  /** What the last action in the panel came to, when it went well. */
+  message = $state<string | null>(null);
+  /** Why the last run failed, or was refused, and its project. Kept until it
+   *  is dismissed or another run starts, so it's there when the panel is
+   *  opened again after the toast has gone. */
+  runProblem = $state<{ repo: string; text: string } | null>(null);
   backups = $state<MemoryBackupInfo[]>([]);
+  backupsLoading = $state(false);
+  /** What went wrong in the Backups dialog, shown there: the panel's own
+   *  error is behind it. */
+  backupsError = $state<string | null>(null);
   stats = $state<MemoryStatsResult | null>(null);
   /** Result of the last manual compaction, until it is kept or undone: drives
-   *  the change-summary dialog and its Undo. */
+   *  the summary dialog and its Undo. */
   lastCompaction = $state<MemoryCompactionStatus | null>(null);
-  /** The change-summary dialog is open. It opens by itself only in the memory
-   *  panel with nothing being typed; otherwise a toast and a line in the
-   *  panel offer it, so it never takes keys meant for something else. */
+  /** The summary dialog is open. It opens by itself only in the memory panel
+   *  with nothing being typed; otherwise a toast and a line in the panel
+   *  offer it, so it never takes keys meant for something else. */
   compactionReviewOpen = $state(false);
   /** Project lastCompaction belongs to, which its Undo restores. */
   lastCompactionRepo = $state<string | null>(null);
   undoing = $state(false);
+  /** Why Undo failed, shown in the summary dialog it was pressed in. */
+  undoError = $state<string | null>(null);
   /** Preview of one backup snapshot's contents, keyed to backupPreviewId. */
   backupPreviewId = $state<string | null>(null);
   backupPreviewFiles = $state<MemoryBackupFile[]>([]);
@@ -69,6 +101,8 @@ class MemoryStore {
 
   /** Whether the memory panel dialog is open — global so the status bar and toasts can open it. */
   panelOpen = $state(false);
+  /** The project the panel should open on, set by openPanelOn and used once. */
+  private requestedRepo: string | null = null;
   /** Current stage of the running compaction pass, from main-process events. */
   compactStage = $state<MemoryCompactionStage | null>(null);
   /** How many merge steps of how many have ended, while compactStage is 'merging'. */
@@ -87,7 +121,9 @@ class MemoryStore {
   compactPreview = $state<MemoryCompactionPreview | null>(null);
   compactPreviewLoading = $state(false);
   /** Project compactPreview is for. */
-  private compactPreviewRepo: string | null = null;
+  compactPreviewRepo = $state<string | null>(null);
+  /** The model picked for the run the reopened dialog replaces. */
+  compactPreviewModel = $state<string | undefined>(undefined);
   /** The dialog was reopened because memory changed after it first opened:
    *  the run sent nothing, and the prompt shown now is the new one. */
   compactPreviewChanged = $state(false);
@@ -96,6 +132,9 @@ class MemoryStore {
 
   private elapsedTimer: ReturnType<typeof setInterval> | null = null;
   private eventsSubscribed = false;
+  /** Counts file reads and project switches, so a read that answers late is
+   *  dropped: its text could be another project's file of the same name. */
+  private reads = 0;
 
   /** Seconds since the manual compaction started — the panel's "still alive" ticker. */
   get compactElapsedSeconds(): number {
@@ -150,91 +189,102 @@ class MemoryStore {
   }
 
   /**
-   * Session notes last updated before the cutoff, oldest first.
-   * Notes without a parseable updatedAt get ts=0 and are listed first as "unknown date" —
-   * they are surfaced for the user to decide on, never silently excluded.
+   * Thread notes, current and archived, last touched more than `days` ago,
+   * oldest first. Ones with no known date come first, at ts 0: the user
+   * decides on those. None when `days` isn't a positive number, so a field
+   * cleared to type a new one never means every note.
    */
-  sessionNotesOlderThan(days: number): Array<MemoryEntry & { ts: number }> {
+  notesOlderThan(days: number | null): OldNote[] {
+    if (days === null || !(days > 0)) return [];
     const cutoff = Date.now() - days * 86_400_000;
-    return this.files
-      .filter(f => f.folder.startsWith('sessions'))
-      .map(f => ({ ...f, ts: Date.parse(f.updatedAt) || 0 }))
-      .filter(f => f.ts < cutoff)
-      .sort((a, b) => a.ts - b.ts);
+    const current = this.files
+      .filter((f) => f.folder.startsWith('sessions'))
+      .map((f) => ({ path: f.relativePath, title: f.title, shownPath: f.relativePath, archived: false, ts: Date.parse(f.touchedAt) || 0 }));
+    const archived = this.archived
+      .map((n) => ({ path: n.relativePath, title: n.title, shownPath: n.originalPath, archived: true, ts: Date.parse(n.updatedAt || n.archivedAt) || 0 }));
+    return [...current, ...archived].filter((n) => n.ts < cutoff).sort((a, b) => a.ts - b.ts);
+  }
+
+  /** Open the panel on a project, instead of the one it would pick itself. */
+  openPanelOn(repo: string | null) {
+    this.requestedRepo = repo;
+    this.panelOpen = true;
+  }
+
+  /** The project openPanelOn asked for, once. */
+  takeRequestedRepo(): string | null {
+    const repo = this.requestedRepo;
+    this.requestedRepo = null;
+    return repo !== null && sessionStore.repos.includes(repo) ? repo : null;
   }
 
   async loadForRepo(repoPath: string) {
     if (repoPath !== this.compactPreviewRepo) this.closeCompactPreview();
+    if (repoPath !== this.activeRepo) {
+      // Never another project's files, even while its own load or fail to.
+      this.files = [];
+      this.stats = null;
+    }
+    this.reads++;
     this.activeRepo = repoPath;
     this.loading = true;
     this.error = null;
     this.selectedFile = null;
-    this.compactMessage = null;
+    this.message = null;
     this.backups = [];
     this.archived = [];
+    await this.refresh(repoPath);
+    if (this.activeRepo === repoPath) this.loading = false;
+  }
+
+  /** Read a project's files, archive and meter again, if the panel shows it.
+   *  An answer for a project the panel has left is dropped. */
+  private async refresh(repo: string) {
+    if (this.activeRepo !== repo) return;
     try {
-      this.files = await window.groveBench.memoryList(repoPath);
+      const files = await window.groveBench.memoryList(repo);
+      if (this.activeRepo === repo) this.files = files;
     } catch (e) {
-      this.error = errorMessage(e);
-    } finally {
-      this.loading = false;
+      if (this.activeRepo === repo) this.error = `Couldn't list the memory files: ${ipcErrorText(e)}`;
     }
-    await Promise.all([this.loadStats(), this.loadArchived(repoPath)]);
+    await Promise.all([this.loadStats(repo), this.loadArchived(repo)]);
   }
 
-  /** The Archived folder's notes, for `repo` (the panel's project). A failure
-   *  leaves the folder empty rather than putting an error over the panel's
-   *  own files, and an answer for a project the panel has left is dropped. */
-  async loadArchived(repo = this.activeRepo) {
-    if (!repo) return;
-    try {
-      const notes = await window.groveBench.memoryListArchived(repo);
-      if (this.activeRepo === repo) this.archived = notes;
-    } catch {
-      if (this.activeRepo === repo) this.archived = [];
-    }
+  /** The Archived folder's notes. A failure leaves the folder empty rather
+   *  than putting an error over the panel's own files. */
+  private async loadArchived(repo: string) {
+    const notes = await window.groveBench.memoryListArchived(repo).catch(() => []);
+    if (this.activeRepo === repo) this.archived = notes;
   }
 
-  async loadStats() {
-    if (!this.activeRepo) return;
-    try {
-      this.stats = await window.groveBench.memoryStats(this.activeRepo);
-    } catch {
-      this.stats = null; // meter is decorative — never surface an error for it
-    }
+  private async loadStats(repo: string) {
+    // The meter is only a guide, so a failure hides it without an error.
+    const stats = await window.groveBench.memoryStats(repo).catch(() => null);
+    if (this.activeRepo === repo) this.stats = stats;
   }
 
-  async readFile(relativePath: string) {
-    if (!this.activeRepo) return;
-    this.loading = true;
-    this.error = null;
-    try {
-      const content = await window.groveBench.memoryRead(this.activeRepo, relativePath);
-      this.selectedFile = { path: relativePath, content: content ?? '' };
-    } catch (e) {
-      this.error = errorMessage(e);
-    } finally {
-      this.loading = false;
-    }
-  }
-
-  /** Show an archived thread note, read-only. */
-  async readArchivedNote(relativePath: string) {
-    await this.readFile(relativePath);
-    if (this.selectedFile?.path === relativePath) this.selectedFile = { ...this.selectedFile, archived: true };
-  }
-
-  /** Delete an archived thread note: the only copy, as backups don't hold them. */
-  async deleteArchivedNote(relativePath: string) {
+  async readFile(relativePath: string, archived = false) {
     const repo = this.activeRepo;
     if (!repo) return;
+    const read = ++this.reads;
+    this.loading = true;
     this.error = null;
+    this.message = null;
     try {
-      await window.groveBench.memoryDeleteArchived(repo, relativePath);
-      if (this.selectedFile?.path === relativePath) this.selectedFile = null;
-      await this.loadArchived(repo);
+      const content = await window.groveBench.memoryRead(repo, relativePath);
+      if (read !== this.reads) return;
+      if (content !== null) {
+        this.selectedFile = { path: relativePath, content, ...(archived ? { archived } : {}) };
+      } else {
+        // An agent may have deleted it, or it was archived, since the list was read.
+        this.selectedFile = null;
+        this.error = `Couldn't read ${relativePath}. It may have been deleted or archived just now.`;
+        await this.refresh(repo);
+      }
     } catch (e) {
-      this.error = errorMessage(e);
+      if (read === this.reads) this.error = `Couldn't read ${relativePath}: ${ipcErrorText(e)}`;
+    } finally {
+      if (read === this.reads) this.loading = false;
     }
   }
 
@@ -247,6 +297,7 @@ class MemoryStore {
     if (!repo) return 'failed';
     this.saving = true;
     this.error = null;
+    this.message = null;
     try {
       if (!(await window.groveBench.memoryWrite(repo, relativePath, content, before))) return 'refused';
     } catch (e) {
@@ -257,12 +308,31 @@ class MemoryStore {
     }
     if (this.activeRepo !== repo) return 'saved';
     this.selectedFile = { path: relativePath, content };
-    try {
-      this.files = await window.groveBench.memoryList(repo);
-    } catch (e) {
-      this.error = ipcErrorText(e);
-    }
+    await this.refresh(repo);
     return 'saved';
+  }
+
+  /**
+   * Delete files of `repo`: the project shown when the user was asked, which
+   * the panel may have left since. An archived note is the only copy, and has
+   * its own call. One that is already gone counts as deleted.
+   */
+  async deleteFiles(repo: string, targets: Array<Pick<OldNote, 'path' | 'shownPath' | 'archived'>>) {
+    this.error = null;
+    this.message = null;
+    const failed: string[] = [];
+    for (const { path, shownPath, archived } of targets) {
+      try {
+        await (archived ? window.groveBench.memoryDeleteArchived(repo, path) : window.groveBench.memoryDelete(repo, path));
+        if (this.activeRepo === repo && this.selectedFile?.path === path) this.selectedFile = null;
+      } catch (e) {
+        failed.push(`${shownPath} (${ipcErrorText(e)})`);
+      }
+    }
+    await this.refresh(repo);
+    const deleted = targets.length - failed.length;
+    if (deleted > 0) this.message = `Deleted ${targets.length === 1 ? targets[0].shownPath : count(deleted, 'note')}.`;
+    if (failed.length > 0) this.error = `Couldn't delete ${failed.join(', ')}.`;
   }
 
   /** Show what a run would use (agent, model, planning prompt) before it
@@ -280,7 +350,7 @@ class MemoryStore {
         this.compactPreviewRepo = repo;
       }
     } catch (e) {
-      this.error = errorMessage(e);
+      if (this.activeRepo === repo) this.error = `Couldn't prepare the compaction: ${ipcErrorText(e)}`;
     } finally {
       this.compactPreviewLoading = false;
     }
@@ -290,6 +360,7 @@ class MemoryStore {
     this.compactPreview = null;
     this.compactPreviewRepo = null;
     this.compactPreviewChanged = false;
+    this.compactPreviewModel = undefined;
   }
 
   /** Run what the confirm dialog shows: its project, its agent and its
@@ -303,7 +374,8 @@ class MemoryStore {
     this.compacting = true;
     this.compactingRepo = repo;
     this.error = null;
-    this.compactMessage = null;
+    this.message = null;
+    this.runProblem = null;
     this.dismissCompaction();
     this.toast = null;
     this.compactSteps = [];
@@ -322,35 +394,16 @@ class MemoryStore {
         outdated = true;
         this.compactSteps = [];
         this.compactStepsRepo = null;
-      } else if (status.compacted) {
-        this.lastCompaction = status;
-        this.lastCompactionRepo = repo;
-        this.compactionReviewOpen = this.panelOpen && !typing() && modalCount() <= 1; // the panel is one
-        // The panel offers it too, but only while it shows this project.
-        if (!this.compactionReviewOpen && !(this.panelOpen && this.compactionIsHere)) {
-          this.toast = { kind: 'success', message: this.compactionSummary, review: true };
-        }
-      } else if (status.error) {
-        const message = `Compaction failed: ${status.error}`;
-        if (this.panelOpen) this.error = message;
-        else this.toast = { kind: 'error', message };
-      } else if (status.skippedReason === 'cancelled') {
-        if (this.panelOpen) this.compactMessage = 'Compaction cancelled';
-        else this.toast = { kind: 'info', message: 'Compaction cancelled' };
       } else {
-        const message = `Nothing to compact${status.skippedReason ? ` (${status.skippedReason})` : ''}`;
-        if (this.panelOpen) this.compactMessage = message;
-        else this.toast = { kind: 'info', message };
+        this.finishRun(repo, status);
       }
-      // Refresh the view only if it still shows this project.
       if (this.activeRepo === repo) {
-        this.selectedFile = null;
-        this.files = await window.groveBench.memoryList(repo);
-        await Promise.all([this.loadStats(), this.loadArchived(repo)]);
+        const gone = [...status.filesChanged, ...(status.archivedNotes ?? [])];
+        if (this.selectedFile && gone.includes(this.selectedFile.path)) this.selectedFile = null;
+        await this.refresh(repo);
       }
     } catch (e) {
-      if (this.panelOpen) this.error = errorMessage(e);
-      else this.toast = { kind: 'error', message: errorMessage(e) };
+      this.failRun(repo, `Compaction failed: ${ipcErrorText(e)}`);
     } finally {
       this.stopElapsedTimer();
       this.compacting = false;
@@ -360,13 +413,58 @@ class MemoryStore {
     // prompt, which runs only once confirmed.
     if (outdated && this.panelOpen && this.activeRepo === repo) {
       await this.openCompactPreview();
-      if (this.compactPreview) this.compactPreviewChanged = true;
+      if (this.compactPreview) {
+        this.compactPreviewChanged = true;
+        if (this.compactPreview.agentId === preview.agentId) this.compactPreviewModel = model;
+      }
     }
   }
 
-  /** The name of the project the last compaction was for. */
-  get compactionProject(): string {
-    return this.lastCompactionRepo ? store.repoDisplayName(this.lastCompactionRepo) : '';
+  /** Say how a run ended: in the panel, or in a toast while it's closed. */
+  private finishRun(repo: string, status: MemoryCompactionStatus) {
+    const archived = status.archivedNotes?.length ?? 0;
+    const also = (archived > 0 ? ` ${count(archived, 'old thread note')} ${archived === 1 ? 'was' : 'were'} archived.` : '')
+      + (status.tooLarge?.length ? ` Too large to merge: ${status.tooLarge.join(', ')}.` : '');
+    const reason = status.skippedReason;
+    const rejected = status.rejectedMerges ?? 0;
+    if (status.compacted) {
+      this.lastCompaction = status;
+      this.lastCompactionRepo = repo;
+      this.compactionReviewOpen = this.panelOpen && !typing() && modalCount() <= 1; // the panel is one
+      // The panel offers it too, but only while it shows this project.
+      if (!this.compactionReviewOpen && !(this.panelOpen && this.compactionIsHere)) {
+        this.toast = { kind: 'success', message: this.compactionSummary, repo, review: true };
+      }
+    } else if (status.error) {
+      this.failRun(repo, `Compaction failed: ${status.error}${/[.!?]$/.test(status.error) ? '' : '.'}${also}`);
+    } else if (reason === 'cancelled') {
+      this.sayRun(repo, `Compaction cancelled. Nothing was changed.${also}`);
+    } else if (rejected > 0) {
+      this.failRun(repo, `Nothing was changed: ${count(rejected, 'merge')} ${rejected === 1 ? 'was' : 'were'} rejected. The model calls say why.${also}`);
+    } else if (reason && RUN_PROBLEMS[reason]) {
+      this.failRun(repo, `Nothing was changed: ${RUN_PROBLEMS[reason]}.${also}`);
+    } else {
+      this.sayRun(repo, `Nothing to compact: ${reason === 'no memory files' ? reason : 'no files overlap or lack a description'}.${also}`);
+    }
+  }
+
+  private failRun(repo: string, text: string) {
+    this.runProblem = { repo, text };
+    if (!this.panelOpen) this.showToast(repo, 'error', text);
+  }
+
+  private sayRun(repo: string, text: string) {
+    if (this.panelOpen) this.message = this.named(repo, text);
+    else this.showToast(repo, 'info', text);
+  }
+
+  private showToast(repo: string, kind: MemoryToast['kind'], text: string) {
+    this.toast = { kind, message: `${sessionStore.repoDisplayName(repo)}: ${text}`, repo };
+  }
+
+  /** `text`, opening with the project's name when the panel shows another one. */
+  named(repo: string, text: string): string {
+    return repo === this.activeRepo ? text : `${sessionStore.repoDisplayName(repo)}: ${text}`;
   }
 
   /** The last compaction was for the project the panel shows. */
@@ -376,16 +474,15 @@ class MemoryStore {
 
   /** What the last compaction did, in one line. */
   get compactionSummary(): string {
-    const count = this.lastCompaction?.filesChanged.length ?? 0;
-    const where = this.compactionProject ? ` for ${this.compactionProject}` : '';
-    return `Memory compacted${where}: ${count} ${count === 1 ? 'file' : 'files'} changed.`;
+    const where = this.lastCompactionRepo ? ` for ${sessionStore.repoDisplayName(this.lastCompactionRepo)}` : '';
+    return `Memory compacted${where}: ${count(this.lastCompaction?.filesChanged.length ?? 0, 'file')} changed.`;
   }
 
   /** Open the last compaction's summary, over the memory panel. */
   reviewCompaction() {
     this.toast = null;
     if (!this.lastCompaction) return;
-    this.panelOpen = true;
+    if (!this.panelOpen) this.openPanelOn(this.lastCompactionRepo);
     this.compactionReviewOpen = true;
   }
 
@@ -393,6 +490,7 @@ class MemoryStore {
   dismissCompaction() {
     this.lastCompaction = null;
     this.compactionReviewOpen = false;
+    this.undoError = null;
   }
 
   /** Ask the main process to abort the running compaction pass. */
@@ -403,130 +501,103 @@ class MemoryStore {
       await window.groveBench.memoryCompactCancel(repo);
       // compact()'s pending promise resolves with the cancelled status
     } catch (e) {
-      this.error = errorMessage(e);
+      this.error = `Couldn't cancel the compaction: ${ipcErrorText(e)}`;
     }
   }
 
-  /** Roll back the last manual compaction via its pre-apply snapshot. */
+  /** Put back what the last run changed. Files changed again since then are
+   *  left alone, and named. */
   async undoCompaction() {
     const backupId = this.lastCompaction?.backupId;
     const repo = this.lastCompactionRepo;
     if (!repo || !backupId || this.undoing) return;
     this.undoing = true;
+    this.undoError = null;
     this.error = null;
     try {
-      const status = await window.groveBench.memoryRestoreBackup(repo, backupId);
-      if (status.restored) {
-        const where = this.activeRepo === repo ? '' : ` for ${this.compactionProject}`;
-        this.dismissCompaction();
-        this.compactMessage = `Compaction undone${where}`;
-        if (this.activeRepo === repo) {
-          this.selectedFile = null;
-          this.files = await window.groveBench.memoryList(repo);
-          await this.loadStats();
-        }
-      } else {
-        this.error = status.error ?? 'Undo failed';
+      const status = await window.groveBench.memoryUndoCompaction(repo, backupId);
+      if (!status.restored) {
+        this.undoError = `Couldn't undo: ${status.error ?? 'no reason given'}`;
+        return;
+      }
+      this.dismissCompaction();
+      const kept = status.keptNewer ?? [];
+      this.message = this.named(repo, `Compaction undone: ${count(status.filesChanged.length, 'file')} put back.${
+        kept.length > 0 ? ` Kept as ${kept.length === 1 ? 'it is now, because it' : 'they are now, because they'} changed after the run: ${kept.join(', ')}.` : ''}`);
+      if (status.failed?.length) this.error = this.named(repo, `Couldn't put back ${status.failed.join(', ')}.`);
+      if (this.activeRepo === repo) {
+        this.selectedFile = null;
+        await this.refresh(repo);
       }
     } catch (e) {
-      this.error = errorMessage(e);
+      this.undoError = `Couldn't undo: ${ipcErrorText(e)}`;
     } finally {
       this.undoing = false;
     }
   }
 
-  async previewBackup(backupId: string) {
-    if (!this.activeRepo) return;
-    if (this.backupPreviewId === backupId) {
-      // Toggle off
-      this.backupPreviewId = null;
-      this.backupPreviewFiles = [];
-      this.backupPreviewFile = null;
-      return;
-    }
-    this.error = null;
+  async previewBackup(repo: string, backupId: string) {
+    const hide = this.backupPreviewId === backupId;
+    this.backupPreviewId = null;
+    this.backupPreviewFiles = [];
+    this.backupPreviewFile = null;
+    this.backupsError = null;
+    if (hide) return;
     try {
-      this.backupPreviewFiles = await window.groveBench.memoryBackupPreview(this.activeRepo, backupId);
+      this.backupPreviewFiles = await window.groveBench.memoryBackupPreview(repo, backupId);
       this.backupPreviewId = backupId;
-      this.backupPreviewFile = null;
     } catch (e) {
-      this.error = errorMessage(e);
+      this.backupsError = `Couldn't open the backup: ${ipcErrorText(e)}`;
     }
   }
 
-  async readBackupFile(backupId: string, path: string) {
-    if (!this.activeRepo) return;
+  async readBackupFile(repo: string, backupId: string, path: string) {
+    this.backupsError = null;
     try {
-      const content = await window.groveBench.memoryReadBackupFile(this.activeRepo, backupId, path);
+      const content = await window.groveBench.memoryReadBackupFile(repo, backupId, path);
       this.backupPreviewFile = { path, content: content ?? '(unreadable)' };
     } catch (e) {
-      this.error = errorMessage(e);
+      this.backupsError = `Couldn't read ${path}: ${ipcErrorText(e)}`;
     }
   }
 
-  async loadBackups() {
-    if (!this.activeRepo) return;
-    this.error = null;
+  async loadBackups(repo: string) {
+    this.backups = [];
+    this.backupsLoading = true;
+    this.backupsError = null;
     this.backupPreviewId = null;
     this.backupPreviewFiles = [];
     this.backupPreviewFile = null;
     try {
-      this.backups = await window.groveBench.memoryListBackups(this.activeRepo);
+      this.backups = await window.groveBench.memoryListBackups(repo);
     } catch (e) {
-      this.error = errorMessage(e);
+      this.backupsError = `Couldn't list the backups: ${ipcErrorText(e)}`;
+    } finally {
+      this.backupsLoading = false;
     }
   }
 
-  async restoreBackup(backupId: string) {
-    if (!this.activeRepo) return;
+  /** Whether it was restored; if not, `backupsError` says why. */
+  async restoreBackup(repo: string, backupId: string): Promise<boolean> {
+    this.backupsError = null;
     this.error = null;
-    this.compactMessage = null;
+    this.message = null;
     try {
-      const status = await window.groveBench.memoryRestoreBackup(this.activeRepo, backupId);
-      if (status.restored) {
-        this.compactMessage = `Restored ${status.filesChanged.length} files from backup`;
+      const status = await window.groveBench.memoryRestoreBackup(repo, backupId);
+      if (!status.restored) {
+        this.backupsError = `Couldn't restore the backup: ${status.error ?? 'no reason given'}`;
+        return false;
+      }
+      this.message = `Backup restored: ${count(status.filesChanged.length, 'file')} changed.`;
+      if (status.failed?.length) this.error = `Couldn't restore ${status.failed.join(', ')}.`;
+      if (this.activeRepo === repo) {
         this.selectedFile = null;
-        this.files = await window.groveBench.memoryList(this.activeRepo);
-        this.backups = await window.groveBench.memoryListBackups(this.activeRepo);
-        await this.loadStats();
-      } else {
-        this.error = status.error ?? 'Restore failed';
+        await this.refresh(repo);
       }
+      return true;
     } catch (e) {
-      this.error = errorMessage(e);
-    }
-  }
-
-  async deleteFile(relativePath: string) {
-    if (!this.activeRepo) return;
-    this.error = null;
-    try {
-      await window.groveBench.memoryDelete(this.activeRepo, relativePath);
-      if (this.selectedFile?.path === relativePath) {
-        this.selectedFile = null;
-      }
-      this.files = await window.groveBench.memoryList(this.activeRepo);
-    } catch (e) {
-      this.error = errorMessage(e);
-    }
-  }
-
-  async deleteFiles(relativePaths: string[]) {
-    if (!this.activeRepo || relativePaths.length === 0) return;
-    this.error = null;
-    this.compactMessage = null;
-    try {
-      for (const p of relativePaths) {
-        await window.groveBench.memoryDelete(this.activeRepo, p);
-      }
-      if (this.selectedFile && relativePaths.includes(this.selectedFile.path)) {
-        this.selectedFile = null;
-      }
-      this.files = await window.groveBench.memoryList(this.activeRepo);
-      this.compactMessage = `Deleted ${relativePaths.length} thread ${relativePaths.length === 1 ? 'note' : 'notes'}`;
-      await this.loadStats();
-    } catch (e) {
-      this.error = errorMessage(e);
+      this.backupsError = `Couldn't restore the backup: ${ipcErrorText(e)}`;
+      return false;
     }
   }
 }

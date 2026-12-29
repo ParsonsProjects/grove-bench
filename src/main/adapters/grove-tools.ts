@@ -105,10 +105,13 @@ function titleAndDescription(title: string, description: string): string {
  *  archived note labelled with where it was and that it may be out of date. */
 export function formatMemorySearch(query: string, result: MemorySearchResult, scope: MemorySearchScope): string {
   const { hits } = result;
+  const ignored = result.ignored?.length
+    ? ` The query was too long, so these weren't searched: ${result.ignored.slice(0, 10).join(', ')}.`
+    : '';
   if (hits.length === 0) {
     const where = scope === 'only' ? 'No archived thread note' : 'No memory file';
     const hint = scope === 'exclude' ? ' Archived thread notes were left out.' : '';
-    return `${where} matches "${query}".${hint} memory_list shows every file.`;
+    return `${where} matches "${query}".${hint} memory_list shows every file.${ignored}`;
   }
   const total = Math.max(result.total, hits.length);
   const lines = [total > hits.length
@@ -125,7 +128,7 @@ export function formatMemorySearch(query: string, result: MemorySearchResult, sc
     lines.push(`- ${label}: ${titleAndDescription(hit.title, hit.description)}`);
     if (hit.snippet) lines.push(`  ${hit.snippet}`);
   }
-  lines.push('Read a file with memory_read.');
+  lines.push(`Read a file with memory_read.${ignored}`);
   return lines.join('\n');
 }
 
@@ -146,13 +149,13 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
         shape: {
           path: z.string().describe('Relative path within the memory directory, e.g. "repo/overview.md"'),
         },
-        run: async ({ path }: { path: string }) => {
+        run: ({ path }: { path: string }) => guarded(async () => {
           const content = ops.read(path);
           if (content === null) {
             return { content: [{ type: 'text', text: `File not found: ${path}` }], isError: true };
           }
           return text(content);
-        },
+        }),
         annotations: { readOnlyHint: true },
       },
       {
@@ -182,13 +185,14 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
         description: 'Write or update a memory file. Notes about one feature, task or bug go in sessions/, which expire; '
           + 'repo/, conventions/ and architecture/ are for knowledge that lasts.',
         shape: {
-          path: z.string().describe('Relative path (must end in .md), e.g. "sessions/current-plan.md"'),
+          path: z.string().describe('Relative path (must end in .md), e.g. "architecture/ipc.md". '
+            + 'Name a plan or thread note after this thread (its branch, say): other threads in the project write to the same folders.'),
           content: z.string().describe('Full file content including YAML frontmatter: title, description (one line, shown in the memory index) and updatedAt'),
         },
-        run: async ({ path, content }: { path: string; content: string }) => {
+        run: ({ path, content }: { path: string; content: string }) => guarded(async () => {
           ops.write(path, content);
           return text(`Written: ${path}`);
-        },
+        }),
         annotations: { destructiveHint: false },
       },
       {
@@ -197,13 +201,13 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
         shape: {
           path: z.string().describe('Relative path of the file to delete'),
         },
-        run: async ({ path }: { path: string }) => {
+        run: ({ path }: { path: string }) => guarded(async () => {
           const deleted = ops.delete(path);
           return {
             content: [{ type: 'text', text: deleted ? `Deleted: ${path}` : `Not found: ${path}` }],
             isError: !deleted,
           };
-        },
+        }),
         annotations: { destructiveHint: true },
       },
     ],

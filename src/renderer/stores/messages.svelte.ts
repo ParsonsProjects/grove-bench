@@ -106,6 +106,9 @@ export interface ChatSystemMessage {
   id: string;
   text: string;
   level?: 'warning';
+  /** What auto-save wrote to memory. Not a step of the turn it lands in, so
+   *  Summary shows it instead of folding it away. */
+  memorySaved?: boolean;
 }
 
 export interface ChatErrorMessage {
@@ -2441,6 +2444,18 @@ class MessageStore {
           this.noteContextChange(sessionId);
           delete this.usageBySession[sessionId];
           delete this.contextWindowBySession[sessionId];
+        }
+        break;
+
+      case 'memory_autosave':
+        // Only what was written: a save that starts or finds nothing says nothing.
+        if (event.status === 'completed' && event.filesWritten?.length) {
+          this.pushMessage(sessionId, {
+            kind: 'system',
+            id: nextId(),
+            text: `Saved to memory: ${event.filesWritten.join(', ')}`,
+            memorySaved: true,
+          });
         }
         break;
 

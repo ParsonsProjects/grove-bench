@@ -24,14 +24,6 @@
       "count": 1
     }
   },
-  "src/renderer/components/MemoryPanel.svelte": {
-    "@typescript-eslint/no-unsafe-argument": {
-      "count": 1
-    },
-    "@typescript-eslint/no-unsafe-assignment": {
-      "count": 2
-    }
-  },
   "src/renderer/components/PromptEditor.svelte": {
     "@typescript-eslint/no-unsafe-call": {
       "count": 1

@@ -445,6 +445,7 @@ class AgentSessionManager {
     // user's own addition.
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
+      threadId: id,
       cwd,
       repoPath,
       userAppend: userAppendPrompt,
@@ -1031,20 +1032,10 @@ class AgentSessionManager {
 
         if (event.type === 'usage') session.compacted = null;
 
-        // Auto-save memories before compaction wipes context
+        // Save what's new to memory: a long turn may compact before it ends
         if (event.type === 'compact_boundary') {
           session.compacted = { postTokens: event.postTokens };
-          memoryAutosave.triggerAutoSave({
-            sessionId: session.id,
-            repoPath: session.repoPath,
-            cwd: session.worktreePath,
-            events: session.eventHistory,
-            branchName: session.branch,
-            adapterType: session.adapter.id,
-            onStatus: (status, filesWritten) => {
-              emit({ type: 'memory_autosave', status, filesWritten });
-            },
-          });
+          memoryAutosave.triggerAutoSave(this.autoSaveOptions(session));
           // After compaction, remind the agent to re-read its plan/todo from memory:
           // only files this thread read or wrote, not other threads' plans in the project.
           const planFiles = memory.listMemoryFiles(session.repoPath)
@@ -1119,10 +1110,8 @@ class AgentSessionManager {
     if (this.stoppedRuns.has(handle)) return;
 
     // destroySession closed the query: the session is being torn down and its
-    // worktree removed. Don't flip status, fire callbacks, or start a memory
-    // extraction (which would spawn a subprocess with cwd inside the worktree
-    // and hold it locked while removal runs). A turn the close or delete cut
-    // short gets its process_exit from shutDown.
+    // worktree removed. Don't flip status or fire callbacks. A turn the close
+    // or delete cut short gets its process_exit from shutDown.
     if (session.destroying) {
       logger.debug(`[runQuery] session=${id} event loop ended during destroy`);
       return;
@@ -1152,21 +1141,23 @@ class AgentSessionManager {
         durationMs: session.lastResult?.durationMs,
       });
     }
+  }
 
-    // Trigger memory auto-save (fire-and-forget, runs in background)
-    memoryAutosave.triggerAutoSaveImmediate({
+  /** What a memory auto-save reads, and the line it leaves in the thread when
+   *  it saved something. A save can outlive the session it started in, so the
+   *  line goes to the thread as it is by then (closed and reopened, say). */
+  private autoSaveOptions(session: ManagedSession): memoryAutosave.AutoSaveOptions {
+    const { id } = session;
+    return {
       sessionId: id,
       repoPath: session.repoPath,
-      cwd: session.worktreePath,
       events: session.eventHistory,
       branchName: session.branch,
       adapterType: session.adapter.id,
-      onStatus: (status, filesWritten) => {
-        emit({ type: 'memory_autosave', status, filesWritten });
+      onSaved: (filesWritten) => {
+        (this.sessions.get(id) ?? session).emit?.({ type: 'memory_autosave', status: 'completed', filesWritten });
       },
-    }).catch(err => {
-      logger.warn(`[memory-autosave] Auto-save failed for session ${id}: ${err}`);
-    });
+    };
   }
 
   /** A turn's result from `handle`'s run: list the files the turn made, count
@@ -1234,6 +1225,10 @@ class AgentSessionManager {
         emit({ ...event, isError: false, errors: undefined });
       } else {
         emit(event);
+        // Save what the turn taught to memory, in the background. One that
+        // failed or was stopped waits for the next that finishes, which reads
+        // it too.
+        if (!event.isError) void memoryAutosave.triggerTurnAutoSave(this.autoSaveOptions(session));
       }
     } finally {
       if (session.resultLogging === logging) session.resultLogging = undefined;
@@ -2411,6 +2406,7 @@ class AgentSessionManager {
    *  memory, follow-ups, caveman mode and the user's own addition. */
   private rebuildAppendPrompt(session: ManagedSession): void {
     const parts = appendedSystemPromptParts({
+      threadId: session.id,
       cwd: session.worktreePath,
       repoPath: session.repoPath,
       userAppend: session.userAppendPrompt,
@@ -2763,10 +2759,11 @@ class AgentSessionManager {
       return;
     }
 
-    // Cancel any pending auto-save debounce
-    memoryAutosave.cancelAutoSave(id);
-
     await this.shutDown(session, 'Session destroyed');
+
+    // Drop any auto-save, waiting or running. After the shutdown, which can
+    // still log a turn's result and so ask for one.
+    memoryAutosave.cancelAutoSave(id);
 
     // Clean up checkpoint refs
     await session.checkpoints.cleanup(id, session.worktreePath).catch(err => {
@@ -3334,17 +3331,7 @@ class AgentSessionManager {
     if (session) {
       // Save memories before wiping history
       if (session.eventHistory.length > 0) {
-        memoryAutosave.triggerAutoSave({
-          sessionId: id,
-          repoPath: session.repoPath,
-          cwd: session.worktreePath,
-          events: session.eventHistory,
-          branchName: session.branch,
-          adapterType: session.adapter.id,
-          onStatus: (status, filesWritten) => {
-            session.emit?.({ type: 'memory_autosave', status, filesWritten });
-          },
-        });
+        memoryAutosave.triggerAutoSave(this.autoSaveOptions(session));
       }
       this.saveThreadLimitsBeforeCut(session);
       void this.events.replace(session, []);

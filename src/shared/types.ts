@@ -2170,6 +2170,7 @@ export interface GroveBenchAPI {
   /** `before`: only write if the file still holds this (null: only if there
    *  is no such file). False when it doesn't; without it, always writes. */
   memoryWrite(repoPath: string, relativePath: string, content: string, before?: string | null): Promise<boolean>;
+  /** False when there is no such file. Rejects when it couldn't be deleted. */
   memoryDelete(repoPath: string, relativePath: string): Promise<boolean>;
   memoryCompactPreview(repoPath: string): Promise<MemoryCompactionPreview>;
   memoryCompact(repoPath: string, options: MemoryCompactionOptions): Promise<MemoryCompactionStatus>;
@@ -2177,6 +2178,9 @@ export interface GroveBenchAPI {
   onMemoryCompactEvent(callback: (event: MemoryCompactionEvent) => void): () => void;
   memoryListBackups(repoPath: string): Promise<MemoryBackupInfo[]>;
   memoryRestoreBackup(repoPath: string, backupId: string): Promise<MemoryRestoreStatus>;
+  /** Undo a compaction run: put back only the files that run changed, and
+   *  only where they are still as it left them. */
+  memoryUndoCompaction(repoPath: string, backupId: string): Promise<MemoryRestoreStatus>;
   memoryStats(repoPath: string): Promise<MemoryStatsResult>;
   memoryBackupPreview(repoPath: string, backupId: string): Promise<MemoryBackupFile[]>;
   memoryReadBackupFile(repoPath: string, backupId: string, relativePath: string): Promise<string | null>;
@@ -2689,6 +2693,10 @@ export interface MemoryEntry {
   /** One line from frontmatter, shown in the agent's memory index. */
   description?: string;
   updatedAt: string;     // ISO date from frontmatter
+  /** When it was last touched (ISO): the later of `updatedAt` and the file's
+   *  modification time, so a note just rewritten with an old or missing date
+   *  never looks old. '' when neither is known. */
+  touchedAt: string;
   folder: string;        // e.g. "repo", "conventions", "sessions"
 }
 
@@ -2718,6 +2726,14 @@ export interface MemoryCompactionStatus {
   backupId?: string;
   /** Files that got a description from the planning step. */
   descriptionsAdded?: number;
+  /** Those files' paths. */
+  describedFiles?: string[];
+  /** Thread notes the run archived. Undo doesn't bring them back. */
+  archivedNotes?: string[];
+  /** Merge steps whose result was refused, so nothing of theirs was written. */
+  rejectedMerges?: number;
+  /** Files too large for a merge step to read, left as they are. */
+  tooLarge?: string[];
   /** Merge groups planned but left for the next run. */
   remainingGroups?: number;
   /** Nothing ran: memory changed after the confirm dialog was opened, so the
@@ -2825,6 +2841,10 @@ export interface MemoryRestoreStatus {
   restored: boolean;
   error?: string;
   filesChanged: string[];   // paths written or deleted by the restore
+  /** Paths the restore couldn't write or delete. */
+  failed?: string[];
+  /** Undo only: files changed again since the run, left as they are now. */
+  keptNewer?: string[];
 }
 
 // ─── Bookmarks ───
@@ -3166,6 +3186,7 @@ export const IPC = {
   MEMORY_COMPACT_EVENT: 'memory:compactEvent',
   MEMORY_LIST_BACKUPS: 'memory:listBackups',
   MEMORY_RESTORE_BACKUP: 'memory:restoreBackup',
+  MEMORY_UNDO_COMPACTION: 'memory:undoCompaction',
   MEMORY_STATS: 'memory:stats',
   MEMORY_BACKUP_PREVIEW: 'memory:backupPreview',
   MEMORY_BACKUP_READ_FILE: 'memory:backupReadFile',

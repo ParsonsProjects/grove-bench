@@ -6,6 +6,7 @@ import { tick } from 'svelte';
 import MemoryPanel from './MemoryPanel.svelte';
 import { memoryStore } from '../stores/memory.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
+import type { ArchivedMemoryNote, MemoryCompactionStatus } from '../../shared/types.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -57,10 +58,10 @@ describe('MemoryPanel', () => {
       render(MemoryPanel, { open: true, onclose: vi.fn() });
       const folder = await screen.findByText('archived/ (1)');
       expect(mockGroveBench.memoryListArchived).toHaveBeenCalledWith('/repo-a');
-      expect(screen.queryByRole('button', { name: 'Fix IPC timeout' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Fix IPC timeout sessions/fix-ipc.md' })).not.toBeInTheDocument();
 
       await fireEvent.click(folder);
-      expect(await screen.findByRole('button', { name: 'Fix IPC timeout' })).toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: 'Fix IPC timeout sessions/fix-ipc.md' })).toBeInTheDocument();
     });
 
     it('shows an archived note read-only, and deletes it only once confirmed', async () => {
@@ -68,20 +69,20 @@ describe('MemoryPanel', () => {
       mockGroveBench.memoryRead.mockResolvedValueOnce('# Fix IPC timeout\nThe preload waited.');
       render(MemoryPanel, { open: true, onclose: vi.fn() });
       await fireEvent.click(await screen.findByText('archived/ (1)'));
-      await fireEvent.click(await screen.findByRole('button', { name: 'Fix IPC timeout' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Fix IPC timeout sessions/fix-ipc.md' }));
 
       expect(await screen.findByText(/The preload waited/)).toBeInTheDocument();
       expect(mockGroveBench.memoryRead).toHaveBeenCalledWith('/repo-a', NOTE.relativePath);
-      expect(screen.getByText(/was sessions\/fix-ipc\.md/)).toBeInTheDocument();
+      expect(screen.getByText(/Read-only/)).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
 
       await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-      expect(await screen.findByText('Delete Archived Note?')).toBeInTheDocument();
+      expect(await screen.findByText('Delete archived note?')).toBeInTheDocument();
       expect(mockGroveBench.memoryDeleteArchived).not.toHaveBeenCalled();
       expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
 
       mockGroveBench.memoryListArchived.mockResolvedValue([]);
-      const dialog = screen.getByRole('dialog', { name: 'Delete Archived Note?' });
+      const dialog = screen.getByRole('dialog', { name: 'Delete archived note?' });
       await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
       await waitFor(() => expect(mockGroveBench.memoryDeleteArchived).toHaveBeenCalledWith('/repo-a', NOTE.relativePath));
       await waitFor(() => expect(screen.queryByText('archived/ (1)')).not.toBeInTheDocument());
@@ -117,7 +118,7 @@ describe('MemoryPanel', () => {
 
   it('shows what Compact would run, and runs nothing until Start', async () => {
     mockGroveBench.memoryList.mockResolvedValue([
-      { relativePath: 'repo/a.md', title: 'A', updatedAt: '', folder: 'repo' },
+      { relativePath: 'repo/a.md', title: 'A', updatedAt: '', touchedAt: '', folder: 'repo' },
     ]);
     mockGroveBench.memoryCompactPreview.mockResolvedValueOnce({
       agentId: 'claude-code', agentName: 'Claude Agent', model: 'claude-haiku-4-5', fileCount: 1, totalBytes: 200,
@@ -134,7 +135,7 @@ describe('MemoryPanel', () => {
     expect(mockGroveBench.memoryCompactPreview).toHaveBeenCalledWith('/repo-a');
     expect(mockGroveBench.memoryCompact).not.toHaveBeenCalled();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Start compacting' }));
     await waitFor(() => expect(mockGroveBench.memoryCompact).toHaveBeenCalledWith('/repo-a', { agentId: 'claude-code', planDigest: 'digest-1' }));
   });
 
@@ -194,7 +195,7 @@ describe('MemoryPanel', () => {
   });
 
   describe('editing', () => {
-    const FILES = ['notes', 'other'].map((n) => ({ relativePath: `repo/${n}.md`, title: n, updatedAt: '', folder: 'repo' }));
+    const FILES = ['notes', 'other'].map((n) => ({ relativePath: `repo/${n}.md`, title: n, updatedAt: '', touchedAt: '', folder: 'repo' }));
 
     async function startEdit(text?: string) {
       mockGroveBench.memoryList.mockResolvedValue(FILES);
@@ -246,7 +247,7 @@ describe('MemoryPanel', () => {
       const ask = async (answer: string) => {
         button('Delete').focus();
         await fireEvent.click(button('Delete'));
-        const dialog = within(await screen.findByRole('dialog', { name: 'Delete Memory File?' }));
+        const dialog = within(await screen.findByRole('dialog', { name: 'Delete memory file?' }));
         await fireEvent.click(dialog.getByRole('button', { name: answer }));
       };
       await ask('Cancel');
@@ -337,6 +338,260 @@ describe('MemoryPanel', () => {
       await fireEvent.keyDown(name, { key: 'Enter' });
       await waitFor(() => expect(screen.queryByRole('textbox', { name: 'File name' })).toBeNull());
       expect(memoryStore.selectedFile?.path).toBe('repo/overview-2.md');
+    });
+  });
+
+  /** Files as main lists them: last touched `age` days ago. */
+  const file = (relativePath: string, age: number | null = 1) => {
+    const touchedAt = age === null ? '' : new Date(Date.now() - age * 86_400_000).toISOString();
+    return { relativePath, title: relativePath.split('/').pop()!.replace('.md', ''), updatedAt: touchedAt, touchedAt, folder: relativePath.split('/')[0] };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  const byName = (name: string | RegExp) => screen.findByRole('button', { name });
+
+  /** Start a run that ends when told to. */
+  async function startRun() {
+    mockGroveBench.memoryCompactPreview.mockResolvedValueOnce({
+      agentId: 'c', agentName: 'C', model: 'haiku', fileCount: 1, totalBytes: 9, maxGroups: 6, parallelMerges: 3,
+      plan: { systemPrompt: 'P', userMessage: 'M' }, planDigest: 'd',
+    });
+    let finish!: (status: MemoryCompactionStatus) => void;
+    mockGroveBench.memoryCompact.mockReturnValueOnce(new Promise<MemoryCompactionStatus>((r) => { finish = r; }));
+    await memoryStore.openCompactPreview();
+    const run = memoryStore.compact();
+    return { finish: async (status: Partial<MemoryCompactionStatus>) => { finish({ compacted: false, filesChanged: [], ...status }); await run; await settle(); } };
+  }
+
+  afterEach(() => {
+    memoryStore.dismissCompaction();
+    memoryStore.runProblem = null;
+    memoryStore.error = null;
+    memoryStore.selectedFile = null;
+  });
+
+  it('deletes the file it asked about, even when a thread of another project opens meanwhile', async () => {
+    mockGroveBench.memoryList.mockResolvedValue([file('repo/overview.md')]);
+    mockGroveBench.memoryRead.mockResolvedValueOnce('text');
+    render(MemoryPanel, { open: true, onclose: vi.fn() });
+    await fireEvent.click(await byName('overview'));
+    await fireEvent.click(await byName('Delete'));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete memory file?' });
+    expect(dialog).toHaveTextContent('Delete repo/overview.md from repo-a?');
+
+    store.activeSessionId = 'b1';
+    await settle();
+    expect(memoryStore.activeRepo).toBe('/repo-a');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(mockGroveBench.memoryDelete.mock.calls).toEqual([['/repo-a', 'repo/overview.md']]));
+  });
+
+  it('puts the keyboard in the text on Edit, on Edit after Save, and on the next file after Delete', async () => {
+    mockGroveBench.memoryList.mockResolvedValue([file('repo/a.md'), file('repo/b.md')]);
+    mockGroveBench.memoryRead.mockResolvedValueOnce('text');
+    render(MemoryPanel, { open: true, onclose: vi.fn() });
+    await fireEvent.click(await byName('a'));
+    expect(await byName('a')).toHaveAttribute('aria-current', 'true');
+    await fireEvent.click(await byName('Edit'));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Edit repo/a.md' })).toHaveFocus());
+    await fireEvent.click(await byName('Save'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toHaveFocus());
+
+    await fireEvent.click(await byName('Delete'));
+    mockGroveBench.memoryList.mockResolvedValue([file('repo/b.md')]);
+    await fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete memory file?' })).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'b' })).toHaveFocus());
+  });
+
+  it('dates a saved edit, and saves again against what it wrote', async () => {
+    mockGroveBench.memoryList.mockResolvedValue([file('repo/a.md')]);
+    mockGroveBench.memoryRead.mockResolvedValueOnce('---\ntitle: "A"\nupdatedAt: "2020-01-01T00:00:00.000Z"\n---\n\nbody\n');
+    render(MemoryPanel, { open: true, onclose: vi.fn() });
+    await fireEvent.click(await byName('a'));
+    await fireEvent.click(await byName('Edit'));
+    await fireEvent.click(await byName('Save'));
+    await waitFor(() => expect(mockGroveBench.memoryWrite).toHaveBeenCalledTimes(1));
+    const written = memoryStore.selectedFile!.content;
+    expect(written).toContain(`updatedAt: "${new Date().getUTCFullYear()}`);
+    await fireEvent.click(await byName('Edit'));
+    await fireEvent.click(await byName('Save'));
+    await waitFor(() => expect(mockGroveBench.memoryWrite).toHaveBeenLastCalledWith('/repo-a', 'repo/a.md', expect.any(String), written));
+  });
+
+  it('refuses a file name Windows would hide', async () => {
+    render(MemoryPanel, { open: true, onclose: vi.fn() });
+    await fireEvent.click(await byName('New memory file'));
+    const name = await screen.findByRole('textbox', { name: 'File name' });
+    await fireEvent.input(name, { target: { value: 'Release: steps' } });
+    await fireEvent.keyDown(name, { key: 'Enter' });
+    expect(await screen.findByRole('alert')).toHaveTextContent("File names can't contain");
+    expect(mockGroveBench.memoryWrite).not.toHaveBeenCalled();
+  });
+
+  it('keeps Cancel and the progress beside an error', async () => {
+    mockGroveBench.memoryList.mockResolvedValue([file('repo/a.md')]);
+    render(MemoryPanel, { open: true, onclose: vi.fn() });
+    await byName('a');
+    const run = await startRun();
+    mockGroveBench.memoryWrite.mockRejectedValueOnce(new Error('EBUSY'));
+    await memoryStore.writeFile('repo/a.md', 'x', 'y');
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save repo/a.md: EBUSY");
+    await fireEvent.click(await byName('Cancel the compaction of repo-a'));
+    expect(mockGroveBench.memoryCompactCancel).toHaveBeenCalledWith('/repo-a');
+    await run.finish({ skippedReason: 'cancelled' });
+  });
+
+  describe('Clean up notes', () => {
+    const ticked = () => screen.getAllByRole('checkbox').filter((b) => b.getAttribute('aria-checked') === 'true').length;
+
+    async function openCleanup(files: ReturnType<typeof file>[], archived: ArchivedMemoryNote[] = []) {
+      mockGroveBench.memoryList.mockImplementation(() => Promise.resolve(files.map((f) => ({ ...f }))));
+      mockGroveBench.memoryListArchived.mockResolvedValue(archived);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.files).toHaveLength(files.length));
+      await waitFor(() => expect(memoryStore.archived).toHaveLength(archived.length));
+      await fireEvent.click(await byName('Clean up notes'));
+      await screen.findByRole('dialog', { name: 'Clean up thread notes' });
+    }
+
+    it('keeps a note unticked when a run ends and the files are read again', async () => {
+      await openCleanup([file('sessions/keep.md', 60), file('sessions/old.md', 90)]);
+      const run = await startRun();
+      await byName('Delete 2 notes');
+      await fireEvent.click(screen.getByRole('checkbox', { name: /keep/ }));
+      await byName('Delete 1 note');
+      await run.finish({ skippedReason: 'nothing to merge or describe' });
+      expect(ticked()).toBe(1);
+
+      await fireEvent.click(await byName('Delete 1 note'));
+      await fireEvent.click(await byName('Delete'));
+      await waitFor(() => expect(mockGroveBench.memoryDelete.mock.calls).toEqual([['/repo-a', 'sessions/old.md']]));
+    });
+
+    it.each(['', '-30', '0', '1.5'])('lists and deletes nothing for a cutoff of "%s"', async (value) => {
+      await openCleanup([file('sessions/today.md', 0.01), file('sessions/old.md', 90)]);
+      await byName('Delete 1 note');
+      await fireEvent.input(screen.getByRole('spinbutton', { name: 'Older than, in days' }), { target: { value } });
+      expect(await byName('Delete 0 notes')).toBeDisabled();
+      expect(screen.queryByRole('checkbox')).toBeNull();
+      expect(screen.getByText('Enter a whole number of days, 1 or more.')).toBeInTheDocument();
+    });
+
+    it('puts the keyboard back on Delete when the question is cancelled', async () => {
+      await openCleanup([file('sessions/old.md', 90)]);
+      await fireEvent.click(await byName('Delete 1 note'));
+      await screen.findByRole('alert');
+      await fireEvent.click(screen.getAllByRole('button', { name: 'Cancel' })[0]);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Delete 1 note' })).toHaveFocus());
+      expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
+    });
+
+    it('leaves a note with no known date unticked', async () => {
+      await openCleanup([file('sessions/undated.md', null)]);
+      expect(await byName('Delete 0 notes')).toBeDisabled();
+      expect(screen.getByText(/unknown date/)).toBeInTheDocument();
+    });
+
+    it('lists archived notes too, marked, and deletes them through the archive', async () => {
+      const at = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+      const path = '_pruned-sessions/1-sessions__spike.md';
+      await openCleanup([file('sessions/recent.md', 10)], [
+        { relativePath: path, originalPath: 'sessions/spike.md', title: 'Spike', description: '', updatedAt: at(45), archivedAt: at(15) },
+      ]);
+      expect(screen.getByRole('checkbox', { name: /Spike.*sessions\/spike\.md.*archived/s })).toBeInTheDocument();
+      // 90 and 180 would list nothing.
+      expect(screen.getAllByRole('radio').map((r) => r.textContent?.trim())).toEqual(['7', '30']);
+
+      await fireEvent.click(await byName('Delete 1 note'));
+      expect(screen.getByRole('alert')).toHaveTextContent('Delete 1 note (1 archived) for good?');
+      await fireEvent.click(await byName('Delete'));
+      await waitFor(() => expect(mockGroveBench.memoryDeleteArchived.mock.calls).toEqual([['/repo-a', path]]));
+      expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when a run ends', () => {
+    const DONE: Partial<MemoryCompactionStatus> = {
+      compacted: true,
+      backupId: 'snap-1',
+      filesChanged: ['repo/a.md', 'repo/b.md', 'repo/c.md', 'sessions/old.md'],
+      changes: [{ action: 'update', path: 'repo/a.md', reason: 'took in b' }, { action: 'delete', path: 'repo/b.md', reason: '' }],
+      describedFiles: ['repo/a.md', 'repo/c.md'],
+      archivedNotes: ['sessions/old.md'],
+      rejectedMerges: 1,
+      tooLarge: ['architecture/log.md'],
+    };
+
+    it('opens nothing over the thread while the panel is closed', async () => {
+      const { rerender } = render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.activeRepo).toBe('/repo-a'));
+      const run = await startRun();
+      memoryStore.panelOpen = false;
+      await rerender({ open: false });
+      await run.finish(DONE);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(memoryStore.toast?.message).toBe('Memory compacted for repo-a: 4 files changed.');
+
+      await rerender({ open: true });
+      expect(screen.queryByRole('dialog', { name: 'Memory compacted' })).toBeNull();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+      expect(await screen.findByRole('dialog', { name: 'Memory compacted' })).toBeInTheDocument();
+    });
+
+    it('lists everything it did, never with the keyboard on Undo', async () => {
+      // tabbable needs a layout, which jsdom has none of, to find the buttons.
+      const rects = vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{ width: 1, height: 1 }] as never);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.activeRepo).toBe('/repo-a'));
+      await (await startRun()).finish(DONE);
+      const dialog = await screen.findByRole('dialog', { name: 'Memory compacted' });
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Keep changes' })).toHaveFocus());
+      rects.mockRestore();
+
+      expect(within(dialog).getAllByRole('listitem').map((li) => li.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+        'rewritten repo/a.md took in b', 'removed repo/b.md', 'described repo/c.md', 'archived sessions/old.md',
+      ]);
+      expect(dialog).toHaveTextContent('repo-a: 4 files changed.');
+      expect(dialog).toHaveTextContent("It doesn't bring back archived notes.");
+      expect(dialog).toHaveTextContent('1 merge was rejected');
+      expect(dialog).toHaveTextContent('Too large to merge, left as they are: architecture/log.md.');
+    });
+  });
+
+  describe('Backups', () => {
+    const BACKUP = { id: 'b1', createdAt: '2026-08-29T09:15:02.000Z', fileCount: 2 };
+    const date = new Date(BACKUP.createdAt).toLocaleString();
+
+    it('says when they could not be listed, and tries again', async () => {
+      mockGroveBench.memoryListBackups.mockRejectedValueOnce(new Error('EACCES: no access')).mockResolvedValueOnce([BACKUP]);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.activeRepo).toBe('/repo-a'));
+      await fireEvent.click(await byName('Backups'));
+      expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't list the backups: EACCES: no access");
+      expect(screen.queryByText(/No backups yet/)).toBeNull();
+      await fireEvent.click(await byName('Try again'));
+      expect(await byName(`Restore the backup from ${date}`)).toBeEnabled();
+
+      await fireEvent.click(await byName(`Restore the backup from ${date}`));
+      await fireEvent.click(within(screen.getByText(/Replace the current/).parentElement!).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: `Restore the backup from ${date}` })).toHaveFocus());
+    });
+
+    it("can't be restored during a run, and says so in the dialog when a restore fails", async () => {
+      mockGroveBench.memoryListBackups.mockResolvedValueOnce([BACKUP]);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.activeRepo).toBe('/repo-a'));
+      const run = await startRun();
+      await fireEvent.click(await byName('Backups'));
+      const restore = await byName(`Restore the backup from ${date}`);
+      expect(restore).toBeDisabled();
+      await run.finish({ skippedReason: 'cancelled' });
+      expect(restore).toBeEnabled();
+
+      await fireEvent.click(restore);
+      mockGroveBench.memoryRestoreBackup.mockResolvedValueOnce({ restored: false, error: 'Backup is empty', filesChanged: [] });
+      await fireEvent.click(await byName('Restore'));
+      expect(await screen.findByText("Couldn't restore the backup: Backup is empty")).toBeInTheDocument();
+      expect(mockGroveBench.memoryRestoreBackup).toHaveBeenCalledWith('/repo-a', 'b1');
     });
   });
 });

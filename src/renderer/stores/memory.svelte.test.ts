@@ -1,15 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { memoryStore } from './memory.svelte.js';
+import { store as sessionStore } from './sessions.svelte.js';
 import type { MemoryCompactionPreview, MemoryCompactionStatus, MemoryCompactionStep, MemoryEntry } from '../../shared/types.js';
 
 const DAY = 86_400_000;
+
+const daysAgo = (days: number | null) => (days === null ? '' : new Date(Date.now() - days * DAY).toISOString());
 
 function entry(relativePath: string, ageDays: number | null): MemoryEntry {
   return {
     relativePath,
     title: relativePath.split('/').pop()!.replace('.md', ''),
-    updatedAt: ageDays === null ? '' : new Date(Date.now() - ageDays * DAY).toISOString(),
+    updatedAt: daysAgo(ageDays),
+    touchedAt: daysAgo(ageDays),
     folder: relativePath.split('/')[0],
   };
 }
@@ -21,7 +25,8 @@ beforeEach(() => {
   memoryStore.selectedFile = null;
   memoryStore.activeRepo = '/repo';
   memoryStore.error = null;
-  memoryStore.compactMessage = null;
+  memoryStore.message = null;
+  memoryStore.runProblem = null;
   memoryStore.dismissCompaction();
   memoryStore.backupPreviewId = null;
   memoryStore.backupPreviewFiles = [];
@@ -30,68 +35,132 @@ beforeEach(() => {
   memoryStore.toast = null;
 });
 
-describe('sessionNotesOlderThan', () => {
-  it('returns only session notes past the cutoff, oldest first', () => {
+describe('notesOlderThan', () => {
+  const paths = (days: number | null) => memoryStore.notesOlderThan(days).map((n) => n.path);
+
+  it('returns only thread notes past the cutoff, oldest first', () => {
     memoryStore.files = [
       entry('sessions/recent.md', 5),
       entry('sessions/old.md', 60),
       entry('sessions/ancient.md', 200),
-      entry('repo/overview.md', 300), // non-session, never included
+      entry('repo/overview.md', 300), // not a thread note, never included
     ];
-
-    const result = memoryStore.sessionNotesOlderThan(30);
-
-    expect(result.map(n => n.relativePath)).toEqual(['sessions/ancient.md', 'sessions/old.md']);
+    expect(paths(30)).toEqual(['sessions/ancient.md', 'sessions/old.md']);
+    expect(paths(365)).toEqual([]);
   });
 
-  it('includes notes with unparseable timestamps, listed first', () => {
+  it('goes by when a note was last touched, not by the date written in it', () => {
     memoryStore.files = [
-      entry('sessions/old.md', 60),
-      entry('sessions/undated.md', null),
+      { ...entry('sessions/just-rewritten.md', 200), touchedAt: daysAgo(0) },
+      { ...entry('sessions/no-date-inside.md', null), touchedAt: daysAgo(1) },
     ];
-
-    const result = memoryStore.sessionNotesOlderThan(30);
-
-    expect(result.map(n => n.relativePath)).toEqual(['sessions/undated.md', 'sessions/old.md']);
-    expect(result[0].ts).toBe(0);
+    expect(paths(30)).toEqual([]);
   });
 
-  it('returns an empty list when nothing is old enough', () => {
-    memoryStore.files = [entry('sessions/recent.md', 2)];
-    expect(memoryStore.sessionNotesOlderThan(30)).toEqual([]);
+  it('lists notes with no known date first', () => {
+    memoryStore.files = [entry('sessions/old.md', 60), entry('sessions/undated.md', null)];
+    expect(paths(30)).toEqual(['sessions/undated.md', 'sessions/old.md']);
+    expect(memoryStore.notesOlderThan(30)[0].ts).toBe(0);
+  });
+
+  it('includes archived notes, under the path they had', () => {
+    memoryStore.archived = [{
+      relativePath: '_pruned-sessions/1-sessions__a.md', originalPath: 'sessions/a.md', title: 'A', description: '',
+      updatedAt: daysAgo(90), archivedAt: daysAgo(60),
+    }];
+    expect(memoryStore.notesOlderThan(30)).toMatchObject([{ path: '_pruned-sessions/1-sessions__a.md', shownPath: 'sessions/a.md', archived: true }]);
+    expect(paths(120)).toEqual([]);
+  });
+
+  it.each([null, 0, -30, NaN])('lists nothing for a cutoff of %s', (days) => {
+    memoryStore.files = [entry('sessions/a.md', 1), entry('sessions/old.md', 60)];
+    expect(paths(days)).toEqual([]);
   });
 });
 
 describe('deleteFiles', () => {
-  it('deletes each path, refreshes the list, and reports a message', async () => {
+  const target = (path: string, archived = false) => ({ path, shownPath: path, archived });
+
+  it('deletes each file, reads the project again, and says so', async () => {
     const remaining = [entry('sessions/kept.md', 1)];
     mockGroveBench.memoryList.mockResolvedValueOnce(remaining);
 
-    await memoryStore.deleteFiles(['sessions/a.md', 'sessions/b.md']);
+    await memoryStore.deleteFiles('/repo', [target('sessions/a.md'), target('_pruned-sessions/1-b.md', true)]);
 
-    expect(mockGroveBench.memoryDelete).toHaveBeenCalledTimes(2);
-    expect(mockGroveBench.memoryDelete).toHaveBeenCalledWith('/repo', 'sessions/a.md');
-    expect(mockGroveBench.memoryDelete).toHaveBeenCalledWith('/repo', 'sessions/b.md');
+    expect(mockGroveBench.memoryDelete.mock.calls).toEqual([['/repo', 'sessions/a.md']]);
+    expect(mockGroveBench.memoryDeleteArchived.mock.calls).toEqual([['/repo', '_pruned-sessions/1-b.md']]);
     expect(memoryStore.files).toEqual(remaining);
-    expect(memoryStore.compactMessage).toBe('Deleted 2 thread notes');
+    expect(mockGroveBench.memoryStats).toHaveBeenCalledWith('/repo');
+    expect(memoryStore.message).toBe('Deleted 2 notes.');
   });
 
   it('clears the selected file when it was among those deleted', async () => {
     memoryStore.selectedFile = { path: 'sessions/a.md', content: 'x' };
-    await memoryStore.deleteFiles(['sessions/a.md']);
+    await memoryStore.deleteFiles('/repo', [target('sessions/a.md')]);
     expect(memoryStore.selectedFile).toBeNull();
   });
 
-  it('does nothing for an empty list', async () => {
-    await memoryStore.deleteFiles([]);
-    expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
-    expect(mockGroveBench.memoryList).not.toHaveBeenCalled();
+  it('carries on past a file it cannot delete, and names it', async () => {
+    mockGroveBench.memoryDelete.mockRejectedValueOnce(new Error("Error invoking remote method 'memory:delete': Error: EBUSY: locked"));
+    memoryStore.selectedFile = { path: 'sessions/a.md', content: 'x' };
+    await memoryStore.deleteFiles('/repo', [target('sessions/a.md'), target('sessions/b.md')]);
+    expect(memoryStore.error).toBe("Couldn't delete sessions/a.md (EBUSY: locked).");
+    expect(memoryStore.message).toBe('Deleted 1 note.');
+    expect(memoryStore.selectedFile?.path).toBe('sessions/a.md');
+    expect(mockGroveBench.memoryList).toHaveBeenCalledWith('/repo');
   });
 
-  it('surfaces IPC errors', async () => {
-    mockGroveBench.memoryDelete.mockRejectedValueOnce(new Error('disk gone'));
-    await memoryStore.deleteFiles(['sessions/a.md']);
-    expect(memoryStore.error).toBe('disk gone');
+  it('says nothing was deleted when nothing was', async () => {
+    mockGroveBench.memoryDelete.mockRejectedValueOnce(new Error('EBUSY'));
+    await memoryStore.deleteFiles('/repo', [target('repo/a.md')]);
+    expect(memoryStore.message).toBeNull();
+    expect(memoryStore.error).toContain('repo/a.md (EBUSY)');
+  });
+
+  it('deletes in the project it was asked for, not the one shown by now', async () => {
+    memoryStore.activeRepo = '/other';
+    memoryStore.selectedFile = { path: 'repo/a.md', content: 'x' };
+    await memoryStore.deleteFiles('/repo', [target('repo/a.md')]);
+    expect(mockGroveBench.memoryDelete).toHaveBeenCalledWith('/repo', 'repo/a.md');
+    expect(memoryStore.selectedFile?.path).toBe('repo/a.md');
+    expect(mockGroveBench.memoryList).not.toHaveBeenCalled();
+  });
+});
+
+describe('reading and switching project', () => {
+  it('drops a read that answers after the panel moved to another project', async () => {
+    let answer!: (text: string) => void;
+    mockGroveBench.memoryRead.mockReturnValueOnce(new Promise<string>((r) => { answer = r; }));
+    const reading = memoryStore.readFile('repo/overview.md');
+    await memoryStore.loadForRepo('/other');
+    answer('text of /repo');
+    await reading;
+    expect(memoryStore.selectedFile).toBeNull();
+    expect(memoryStore.loading).toBe(false);
+  });
+
+  it('never shows the last project\'s files when the next one\'s can\'t be listed', async () => {
+    memoryStore.files = [entry('repo/a.md', 1)];
+    mockGroveBench.memoryList.mockRejectedValueOnce(new Error('disk gone'));
+    await memoryStore.loadForRepo('/other');
+    expect(memoryStore.files).toEqual([]);
+    expect(memoryStore.error).toContain('disk gone');
+  });
+
+  it('says a file is gone instead of opening it blank', async () => {
+    memoryStore.files = [entry('repo/a.md', 1)];
+    mockGroveBench.memoryRead.mockResolvedValueOnce(null);
+    await memoryStore.readFile('repo/a.md');
+    expect(memoryStore.selectedFile).toBeNull();
+    expect(memoryStore.error).toContain("Couldn't read repo/a.md");
+    expect(memoryStore.files).toEqual([]);
+  });
+
+  it('reads the meter again after a save and a delete', async () => {
+    await memoryStore.writeFile('conventions/a.md', 'x', 'y');
+    expect(mockGroveBench.memoryStats).toHaveBeenCalledTimes(1);
+    await memoryStore.deleteFiles('/repo', [{ path: 'conventions/a.md', shownPath: 'conventions/a.md', archived: false }]);
+    expect(mockGroveBench.memoryStats).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -128,7 +197,7 @@ describe('compact result and undo', () => {
     expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
     expect(memoryStore.compactionReviewOpen).toBe(true);
     expect(memoryStore.toast).toBeNull();
-    expect(memoryStore.compactMessage).toBeNull();
+    expect(memoryStore.message).toBeNull();
   });
 
   it('offers the summary in a toast when the panel is closed, and keeps it until reviewed', async () => {
@@ -138,7 +207,7 @@ describe('compact result and undo', () => {
 
     await memoryStore.compact();
     expect(memoryStore.compactionReviewOpen).toBe(false);
-    expect(memoryStore.toast).toEqual({ kind: 'success', message: 'Memory compacted for repo: 1 file changed.', review: true });
+    expect(memoryStore.toast).toEqual({ kind: 'success', message: 'Memory compacted for repo: 1 file changed.', repo: '/repo', review: true });
 
     memoryStore.reviewCompaction();
     expect(memoryStore.toast).toBeNull();
@@ -181,13 +250,33 @@ describe('compact result and undo', () => {
 
   it('shows a message instead of the dialog when nothing was compacted', async () => {
     mockGroveBench.memoryCompact.mockResolvedValueOnce({
-      compacted: false, skippedReason: 'below threshold', filesChanged: [],
+      compacted: false, skippedReason: 'nothing to merge or describe', filesChanged: [], archivedNotes: ['sessions/a.md'],
     });
 
     await confirmAndCompact();
 
     expect(memoryStore.lastCompaction).toBeNull();
-    expect(memoryStore.compactMessage).toContain('below threshold');
+    expect(memoryStore.message).toBe('Nothing to compact: no files overlap or lack a description. 1 old thread note was archived.');
+    expect(memoryStore.runProblem).toBeNull();
+  });
+
+  it.each([
+    [{ rejectedMerges: 2, skippedReason: '2 merge results were rejected' }, 'Nothing was changed: 2 merges were rejected.'],
+    [{ skippedReason: 'unparseable plan' }, "Nothing was changed: the agent's plan couldn't be read."],
+  ])('shows a refused result as a problem, not as nothing to compact: %o', async (status, text) => {
+    mockGroveBench.memoryCompact.mockResolvedValueOnce({ compacted: false, filesChanged: [], ...status });
+    await confirmAndCompact();
+    expect(memoryStore.message).toBeNull();
+    expect(memoryStore.runProblem?.text).toContain(text);
+  });
+
+  it('keeps why a run failed when the panel is opened again, until the next run', async () => {
+    mockGroveBench.memoryCompact.mockResolvedValueOnce({ compacted: false, error: 'planning timed out after 300s', filesChanged: [] });
+    await confirmAndCompact();
+    await memoryStore.loadForRepo('/repo');
+    expect(memoryStore.runProblem).toEqual({ repo: '/repo', text: 'Compaction failed: planning timed out after 300s.' });
+    await confirmAndCompact();
+    expect(memoryStore.runProblem).toBeNull();
   });
 
   it('shows an error, not "Nothing to compact", when the pass failed', async () => {
@@ -198,8 +287,8 @@ describe('compact result and undo', () => {
     await confirmAndCompact();
 
     expect(memoryStore.lastCompaction).toBeNull();
-    expect(memoryStore.compactMessage).toBeNull();
-    expect(memoryStore.error).toContain('timed out');
+    expect(memoryStore.message).toBeNull();
+    expect(memoryStore.runProblem?.text).toContain('timed out');
   });
 
   it('reports a cancelled pass as "Compaction cancelled", not as nothing-to-compact', async () => {
@@ -209,7 +298,7 @@ describe('compact result and undo', () => {
 
     await confirmAndCompact();
 
-    expect(memoryStore.compactMessage).toBe('Compaction cancelled');
+    expect(memoryStore.message).toContain('Compaction cancelled');
     expect(memoryStore.error).toBeNull();
   });
 
@@ -219,12 +308,12 @@ describe('compact result and undo', () => {
     memoryStore.panelOpen = false;
 
     mockGroveBench.memoryCompact.mockResolvedValueOnce({
-      compacted: false, skippedReason: 'below threshold', filesChanged: [],
+      compacted: false, skippedReason: 'nothing to merge or describe', filesChanged: [],
     });
     await memoryStore.compact();
-    expect(memoryStore.compactMessage).toBeNull();
-    expect(memoryStore.toast?.kind).toBe('info');
-    expect(memoryStore.toast?.message).toContain('below threshold');
+    expect(memoryStore.message).toBeNull();
+    expect(memoryStore.toast).toMatchObject({ kind: 'info', repo: '/repo' });
+    expect(memoryStore.toast?.message).toContain('repo: Nothing to compact');
 
     mockGroveBench.memoryCompact.mockResolvedValueOnce({
       compacted: false, error: 'compaction timed out after 300s', filesChanged: [],
@@ -236,6 +325,20 @@ describe('compact result and undo', () => {
     expect(memoryStore.error).toBeNull();
     expect(memoryStore.toast?.kind).toBe('error');
     expect(memoryStore.toast?.message).toContain('timed out');
+  });
+
+  it("opens the panel on the run's project to review it", async () => {
+    await openPreview();
+    memoryStore.panelOpen = false;
+    mockGroveBench.memoryCompact.mockResolvedValueOnce({ compacted: true, filesChanged: ['repo/a.md'], backupId: 'snap-1' });
+    await memoryStore.compact();
+
+    sessionStore.repos = ['/other', '/repo'];
+    memoryStore.reviewCompaction();
+    expect(memoryStore.panelOpen).toBe(true);
+    expect(memoryStore.takeRequestedRepo()).toBe('/repo');
+    expect(memoryStore.takeRequestedRepo()).toBeNull();
+    sessionStore.repos = [];
   });
 
   it('cancelCompact forwards to the main process while a pass is running', async () => {
@@ -284,9 +387,10 @@ describe('compact result and undo', () => {
       expect(mockGroveBench.memoryList).not.toHaveBeenCalled();
       expect(memoryStore.files.map((f) => f.relativePath)).toEqual(['repo/b.md']);
 
-      mockGroveBench.memoryRestoreBackup.mockResolvedValueOnce({ restored: true, filesChanged: ['repo/a.md'] });
+      mockGroveBench.memoryUndoCompaction.mockResolvedValueOnce({ restored: true, filesChanged: ['repo/a.md'] });
       await memoryStore.undoCompaction();
-      expect(mockGroveBench.memoryRestoreBackup).toHaveBeenCalledWith('/repo-a', 'bk-a');
+      expect(mockGroveBench.memoryUndoCompaction).toHaveBeenCalledWith('/repo-a', 'bk-a');
+      expect(memoryStore.message).toContain('repo-a: Compaction undone');
       expect(mockGroveBench.memoryList).not.toHaveBeenCalled();
     });
   });
@@ -436,33 +540,47 @@ describe('compact result and undo', () => {
       const fresh = { ...preview, plan: { systemPrompt: 'You are planning NEW', userMessage: 'Plan the clean-up.' }, planDigest: 'digest-2' };
       mockGroveBench.memoryCompactPreview.mockResolvedValueOnce(fresh);
 
-      await memoryStore.compact();
+      await memoryStore.compact('claude-sonnet-4-5');
 
+      expect(memoryStore.compactPreviewModel).toBe('claude-sonnet-4-5');
       expect(memoryStore.compactPreview).toEqual(fresh);
       expect(memoryStore.compactPreviewChanged).toBe(true);
-      expect(memoryStore.compactMessage).toBeNull();
+      expect(memoryStore.message).toBeNull();
       expect(memoryStore.compacting).toBe(false);
     });
   });
 
-  it('undoCompaction restores the recorded snapshot and clears the result', async () => {
-    mockGroveBench.memoryCompact.mockResolvedValueOnce({
-      compacted: true, filesChanged: ['repo/a.md'], backupId: 'snap-1',
+  describe('undoCompaction', () => {
+    beforeEach(async () => {
+      mockGroveBench.memoryCompact.mockResolvedValueOnce({ compacted: true, filesChanged: ['repo/a.md'], backupId: 'snap-1' });
+      await confirmAndCompact();
     });
-    await confirmAndCompact();
-    mockGroveBench.memoryRestoreBackup.mockResolvedValueOnce({ restored: true, filesChanged: ['repo/a.md'] });
 
-    await memoryStore.undoCompaction();
+    it('undoes that run and names the files it left alone', async () => {
+      mockGroveBench.memoryUndoCompaction.mockResolvedValueOnce({ restored: true, filesChanged: ['repo/a.md'], keptNewer: ['repo/b.md'] });
+      await memoryStore.undoCompaction();
+      expect(mockGroveBench.memoryUndoCompaction).toHaveBeenCalledWith('/repo', 'snap-1');
+      expect(memoryStore.lastCompaction).toBeNull();
+      expect(memoryStore.message).toBe('Compaction undone: 1 file put back. Kept as it is now, because it changed after the run: repo/b.md.');
+    });
 
-    expect(mockGroveBench.memoryRestoreBackup).toHaveBeenCalledWith('/repo', 'snap-1');
-    expect(memoryStore.lastCompaction).toBeNull();
-    expect(memoryStore.compactMessage).toBe('Compaction undone');
+    it('says why it failed where Undo was pressed, and can be tried again', async () => {
+      mockGroveBench.memoryUndoCompaction.mockResolvedValueOnce({ restored: false, error: 'Unknown backup: snap-1', filesChanged: [] });
+      await memoryStore.undoCompaction();
+      expect(memoryStore.undoError).toContain('Unknown backup');
+      expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
+    });
+
+    it('is still offered after the panel loads a project again', async () => {
+      await memoryStore.loadForRepo('/other');
+      expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
+    });
   });
 
   it('undoCompaction is a no-op without a backupId', async () => {
     memoryStore.lastCompaction = { compacted: true, filesChanged: [] };
     await memoryStore.undoCompaction();
-    expect(mockGroveBench.memoryRestoreBackup).not.toHaveBeenCalled();
+    expect(mockGroveBench.memoryUndoCompaction).not.toHaveBeenCalled();
   });
 });
 
@@ -470,25 +588,25 @@ describe('backup preview', () => {
   it('loads a snapshot file list and toggles off on second call', async () => {
     mockGroveBench.memoryBackupPreview.mockResolvedValue([{ path: 'repo/a.md', bytes: 100 }]);
 
-    await memoryStore.previewBackup('snap-1');
+    await memoryStore.previewBackup('/repo', 'snap-1');
     expect(memoryStore.backupPreviewId).toBe('snap-1');
     expect(memoryStore.backupPreviewFiles).toHaveLength(1);
 
-    await memoryStore.previewBackup('snap-1');
+    await memoryStore.previewBackup('/repo', 'snap-1');
     expect(memoryStore.backupPreviewId).toBeNull();
     expect(memoryStore.backupPreviewFiles).toEqual([]);
   });
 
   it('reads a single snapshot file for display', async () => {
     mockGroveBench.memoryReadBackupFile.mockResolvedValueOnce('archived content');
-    await memoryStore.readBackupFile('snap-1', 'repo/a.md');
+    await memoryStore.readBackupFile('/repo', 'snap-1', 'repo/a.md');
     expect(mockGroveBench.memoryReadBackupFile).toHaveBeenCalledWith('/repo', 'snap-1', 'repo/a.md');
     expect(memoryStore.backupPreviewFile).toEqual({ path: 'repo/a.md', content: 'archived content' });
   });
 
   it('shows a snapshot file it cannot read as unreadable', async () => {
     mockGroveBench.memoryReadBackupFile.mockResolvedValueOnce(null);
-    await memoryStore.readBackupFile('snap-1', 'repo/a.md');
+    await memoryStore.readBackupFile('/repo', 'snap-1', 'repo/a.md');
     expect(memoryStore.backupPreviewFile).toEqual({ path: 'repo/a.md', content: '(unreadable)' });
   });
 });
@@ -529,7 +647,7 @@ describe('archived notes', () => {
 
   it('reads one as an archived file', async () => {
     mockGroveBench.memoryRead.mockResolvedValueOnce('old text');
-    await memoryStore.readArchivedNote(NOTE.relativePath);
+    await memoryStore.readFile(NOTE.relativePath, true);
     expect(memoryStore.selectedFile).toEqual({ path: NOTE.relativePath, content: 'old text', archived: true });
   });
 
@@ -537,7 +655,7 @@ describe('archived notes', () => {
     memoryStore.archived = [NOTE];
     memoryStore.selectedFile = { path: NOTE.relativePath, content: 'x', archived: true };
     mockGroveBench.memoryListArchived.mockResolvedValueOnce([]);
-    await memoryStore.deleteArchivedNote(NOTE.relativePath);
+    await memoryStore.deleteFiles('/repo', [{ path: NOTE.relativePath, shownPath: NOTE.originalPath, archived: true }]);
     expect(mockGroveBench.memoryDeleteArchived).toHaveBeenCalledWith('/repo', NOTE.relativePath);
     expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
     expect(memoryStore.selectedFile).toBeNull();
@@ -548,7 +666,8 @@ describe('archived notes', () => {
     memoryStore.archived = [NOTE];
     memoryStore.selectedFile = { path: NOTE.relativePath, content: 'x', archived: true };
     mockGroveBench.memoryDeleteArchived.mockRejectedValueOnce(new Error('EBUSY: resource busy or locked'));
-    await memoryStore.deleteArchivedNote(NOTE.relativePath);
+    mockGroveBench.memoryListArchived.mockResolvedValueOnce([NOTE]);
+    await memoryStore.deleteFiles('/repo', [{ path: NOTE.relativePath, shownPath: NOTE.originalPath, archived: true }]);
     expect(memoryStore.error).toContain('EBUSY');
     expect(memoryStore.selectedFile).toEqual({ path: NOTE.relativePath, content: 'x', archived: true });
     expect(memoryStore.archived).toEqual([NOTE]);

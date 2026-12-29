@@ -2725,6 +2725,10 @@ export function registerHandlers() {
     return memoryCompact.restoreBackup(repoPath, backupId);
   });
 
+  ipcMain.handle(IPC.MEMORY_UNDO_COMPACTION, (_event, repoPath: string, backupId: string) => {
+    return memoryCompact.undoCompaction(repoPath, backupId);
+  });
+
   ipcMain.handle(IPC.MEMORY_STATS, (_event, repoPath: string) => {
     return { ...memory.getMemoryStats(repoPath), ...memoryCompact.getCompactionInfo(repoPath) };
   });

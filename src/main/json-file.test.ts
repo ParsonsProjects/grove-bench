@@ -69,6 +69,18 @@ describe('writeFileAtomicSync', () => {
     expect(fs.readdirSync(dir)).toEqual(['state.json']);
   });
 
+  it('leaves the old file intact and cleans up when the disk fills up', () => {
+    fs.writeFileSync(file, 'old');
+    const write = fs.writeFileSync;
+    vi.spyOn(fs, 'writeFileSync').mockImplementationOnce((target) => {
+      write(target, 'ne');
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    });
+    expect(() => writeFileAtomicSync(file, 'new')).toThrow('ENOSPC');
+    expect(fs.readFileSync(file, 'utf8')).toBe('old');
+    expect(fs.readdirSync(dir)).toEqual(['state.json']);
+  });
+
   it('retries a rename blocked by a brief lock', () => {
     const rename = fs.renameSync;
     vi.spyOn(fs, 'renameSync')

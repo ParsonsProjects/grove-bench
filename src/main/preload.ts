@@ -444,6 +444,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.MEMORY_LIST_BACKUPS, repoPath),
   memoryRestoreBackup: (repoPath: string, backupId: string) =>
     ipcRenderer.invoke(IPC.MEMORY_RESTORE_BACKUP, repoPath, backupId),
+  memoryUndoCompaction: (repoPath: string, backupId: string) =>
+    ipcRenderer.invoke(IPC.MEMORY_UNDO_COMPACTION, repoPath, backupId),
   memoryStats: (repoPath: string) =>
     ipcRenderer.invoke(IPC.MEMORY_STATS, repoPath),
   memoryBackupPreview: (repoPath: string, backupId: string) =>

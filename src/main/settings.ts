@@ -31,7 +31,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   defaultAgent: '', // empty = the open thread's agent, else Claude Code
 
   // Memory
-  memoryAutoSave: true,
+  memoryAutoSave: false, // off: each save is a model call the user pays for
   memoryCompactTimeoutSeconds: 300,
   backgroundModels: {},
 
