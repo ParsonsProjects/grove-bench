@@ -19,7 +19,7 @@
   <CheckboxSetting
     setting="memory-auto-save"
     label="Auto-save project memory"
-    description="As a thread goes on, save what was learned about the project, and notes on the thread, to memory. Uses the agent's background model, at most every 3 minutes per thread."
+    description="As a thread goes on, save what was learned about the project, and notes on the thread, to memory. Each save is a call to the agent's background model, on your plan or API key, at most every 3 minutes per thread."
     bind:checked={settingsStore.draft.memoryAutoSave}
   />
   <NumberSetting

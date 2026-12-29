@@ -66,6 +66,11 @@ describe('loadSettings', () => {
     expect(s.adapterDefaults).toEqual({});
   });
 
+  it('starts with memory auto-save off, and keeps it on for a file that has it on', () => {
+    expect(validateSettings({}).memoryAutoSave).toBe(false);
+    expect(validateSettings({ memoryAutoSave: true }).memoryAutoSave).toBe(true);
+  });
+
   it('starts with no alpha agents turned on, and drops a malformed list', () => {
     mockReadFileSync.mockImplementation(() => { throw enoent(); });
     expect(loadSettings().enabledAlphaAgents).toEqual([]);

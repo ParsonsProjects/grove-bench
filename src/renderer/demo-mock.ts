@@ -135,7 +135,7 @@ const SETTINGS = {
   claudeAccounts: [],
   enabledAlphaAgents: [],
   defaultAgent: '',
-  memoryAutoSave: true,
+  memoryAutoSave: false,
   memoryCompactTimeoutSeconds: 300,
   backgroundModels: {},
   autoInstallDeps: false,

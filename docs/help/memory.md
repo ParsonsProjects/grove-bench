@@ -30,7 +30,9 @@ Memory is organized into four folders:
 
 ## Auto-Save
 
-With **Auto-save project memory** on, a background model reads what's new in a thread and saves what's worth keeping. It runs after a turn finishes, once the thread has three messages from you or a fair amount of work, at most every 3 minutes per thread. It also runs before a `/clear` and when the agent compacts its context. Each save is one call to the agent's **Background model**, so it uses your plan or API key. The thread shows a line when something was saved.
+Auto-save is off until you turn on **Auto-save project memory** in **Settings → Background work (Tending)**, as it uses your plan or API key. Without it, agents still save notes themselves with their memory tools.
+
+With it on, a background model reads what's new in a thread and saves what's worth keeping. It runs after a turn finishes, once the thread has three messages from you or a fair amount of work, at most every 3 minutes per thread. It also runs before a `/clear` and when the agent compacts its context. Each save is one call to the agent's **Background model**. The thread shows a line when something was saved.
 
 It gets what's new since the last save, up to 48 KB, your messages first. It doesn't get every memory file. It gets the full text of the ones that matter, up to 24 KB: the thread's own note, files the thread read or wrote, conventions/, then files whose title or description matches the conversation. The rest are listed in an index. It only rewrites files it was shown in full and that haven't changed since, and it refuses to cut a file down drastically. For a file it only saw in the index, it can add a short section at the end under a dated heading ("## Added 2026-10-12"), which compaction later merges in.
 
@@ -78,7 +80,7 @@ The Memory panel shows a budget meter (**Agent prompt budget**): how much of the
 
 **Clean up notes** lists thread notes older than a cutoff (a whole number of days, 1 or more) so you can check exactly what will be removed before deleting it. Archived notes are listed too, marked as archived. Notes with no known date come first, unticked. This deletes memory files only: your threads in the sidebar are never touched. Unlike compaction, deleting thread notes is permanent, as backups don't include them. (To remove old *threads*, use **Clean up old threads** in the sidebar.)
 
-**Auto-save project memory** (on by default) and **Compaction timeout** are in **Settings → Background work (Tending)**.
+**Auto-save project memory** (off by default) and **Compaction timeout** are in **Settings → Background work (Tending)**.
 
 ## Managing Memory
 
