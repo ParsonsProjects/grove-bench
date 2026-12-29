@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { activityMenuEntries, readActivityTarget } from './activity-menu.js';
+import { activityMenuEntries, readActivityTarget, wholeMessageTarget } from './activity-menu.js';
 import type { ChatMessage } from '../stores/messages.svelte.js';
 
 const labels = (entries: ReturnType<typeof activityMenuEntries>) => entries.map((e) => e.label);
@@ -160,5 +160,23 @@ describe('readActivityTarget links', () => {
     const [local, web] = container.querySelectorAll('a');
     expect(readActivityTarget(local, container, []).link).toBe('C:\\wt\\report.pdf');
     expect(readActivityTarget(web, container, []).link).toBe('https://example.com');
+  });
+});
+
+describe('wholeMessageTarget', () => {
+  const message: ChatMessage = { kind: 'text', id: 'm1', text: 'Use [Redis](https://redis.io)', uuid: 'a1' };
+
+  it('comments on and bookmarks all of a message, whatever is selected', () => {
+    const container = document.createElement('div');
+    container.innerHTML = '<div data-msg-id="m1"><div class="markdown-content"><p>Use <a href="https://redis.io">Redis</a></p></div><time>12:00</time></div>';
+    const target = wholeMessageTarget('m1', container, [message]);
+    expect(target.whole!.toString()).toBe('Use Redis');
+    const entries = activityMenuEntries(target);
+    expect(labels(entries)).toEqual(['Copy message', 'Comment on this message', 'Bookmark this message']);
+    expect(entries[1].action).toEqual({ kind: 'comment', text: message.text, msgId: 'm1', links: [], range: target.whole });
+  });
+
+  it('is left out of a right-click, which has the selection', () => {
+    expect(labels(activityMenuEntries({ message }))).toEqual(['Copy message']);
   });
 });

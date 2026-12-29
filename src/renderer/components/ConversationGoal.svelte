@@ -10,6 +10,7 @@
    * there is no card: the header's ⋯ menu adds one.
    */
   import { tick, untrack } from 'svelte';
+  import { keepFocus } from '$lib/return-focus.js';
   import { goalStore } from '../stores/goals.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
@@ -30,6 +31,7 @@
   let expanded = $state(false);
   let draft = $state('');
   let input = $state<HTMLInputElement>();
+  let editButton = $state<HTMLElement | null>(null);
 
   // Also on each turn start and end, so a read that failed is tried again
   // (load does nothing once the goal is in).
@@ -75,9 +77,11 @@
   }
 
   /** With no goal the card only says why writing one failed. */
-  function close() {
-    if (goal.text || generating) void goalStore.setHidden(sessionId, true);
+  async function close() {
+    if (goal.text || generating) await goalStore.setHidden(sessionId, true);
     else goalStore.clearError(sessionId);
+    // The card goes: on to the message box.
+    void keepFocus();
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -86,11 +90,13 @@
     if (e.key === 'Enter') {
       e.preventDefault();
       void commit();
+      void keepFocus(() => editButton);
     } else if (e.key === 'Escape') {
       // Only cancels the edit: the Escape doesn't reach other handlers.
       e.preventDefault();
       e.stopPropagation();
       editing = false;
+      void keepFocus(() => editButton);
     }
   }
 </script>
@@ -135,14 +141,14 @@
         {/if}
         <!-- 24px buttons: as tall as the text's first line with its padding. -->
         <div class="flex items-center gap-0.5 shrink-0">
-          <Button variant="quiet" size="icon-xs" onclick={startEdit} title="Edit the goal" aria-label="Edit the goal">
+          <Button bind:ref={editButton} variant="quiet" size="icon-xs" onclick={startEdit} title="Edit the goal" aria-label="Edit the goal">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </Button>
           <Button
             variant="quiet"
             size="icon-xs"
             onclick={() => goalStore.refresh(sessionId)}
-            disabled={generating}
+            busy={generating}
             title="Write a new goal from the thread so far (one background model call)"
             aria-label="Refresh the goal"
           >

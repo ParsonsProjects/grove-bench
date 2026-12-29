@@ -5,6 +5,7 @@
   import { Confirm } from '$lib/components/ui/confirm/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
+  import { moveFocus } from '../lib/return-focus.js';
   import { formatFileSize } from '$lib/file-attachments.js';
 
   let { repo, onclose }: {
@@ -18,6 +19,8 @@
 
   let askingId = $state<string | null>(null);
   let restoring = $state(false);
+  /** The Restore button the question came from, which gets the keyboard back. */
+  let askedFrom: Element | null = null;
   /** Main refuses a restore during a run, whose steps would write over it. */
   const running = $derived(memoryStore.compacting && memoryStore.compactingRepo === repo);
 
@@ -30,8 +33,13 @@
     restoring = true;
     const restored = await memoryStore.restoreBackup(repo, id);
     restoring = false;
-    askingId = null;
     if (restored) onclose();
+    else closeQuestion();
+  }
+
+  function closeQuestion() {
+    askingId = null;
+    void moveFocus(() => askedFrom);
   }
 </script>
 
@@ -79,10 +87,11 @@
                 <Button
                   size="xs"
                   variant="subtle"
-                  disabled={running || restoring}
+                  busy={restoring}
+                  disabled={running}
                   title={running ? 'Wait for the compaction to end' : undefined}
                   aria-label="Restore the backup from {date}"
-                  onclick={() => { askingId = backup.id; }}
+                  onclick={(e: MouseEvent) => { askedFrom = e.currentTarget as Element; askingId = backup.id; }}
                 >
                   Restore
                 </Button>
@@ -96,7 +105,7 @@
                 busy={restoring}
                 disabled={running}
                 onconfirm={() => restore(backup.id)}
-                oncancel={() => { askingId = null; }}
+                oncancel={closeQuestion}
               />
             {/if}
             {#if open}

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
 // MarkdownBlock calls DOMPurify.addHook at module load, and DOMPurify's
@@ -120,6 +120,33 @@ describe('SubagentPanel', () => {
     expect(panel.contains(document.activeElement)).toBe(true);
     pressEsc(document.activeElement!);
     expect(subagentPanelStore.open).toBe(false);
+  });
+
+  it('gives the keyboard back when it closes', async () => {
+    const before = document.body.appendChild(document.createElement('button'));
+    try {
+      before.focus();
+      render(SubagentPanel);
+      subagentPanelStore.show(SID, 'tu-agent');
+      await waitFor(() => expect(before).not.toHaveFocus());
+      pressEsc(document.activeElement!);
+      await waitFor(() => expect(before).toHaveFocus());
+    } finally {
+      before.remove();
+    }
+  });
+
+  it('leaves Esc to its view picker while the list is open', async () => {
+    subagentPanelStore.show(SID, 'tu-agent');
+    const { getByLabelText } = render(SubagentPanel);
+    await tick();
+    const picker = getByLabelText(/Subagent view/);
+    picker.focus();
+    await fireEvent.keyDown(picker, { key: 'Enter' });
+    await waitFor(() => expect(picker).toHaveAttribute('aria-expanded', 'true'));
+    pressEsc(picker);
+    expect(subagentPanelStore.open).toBe(true);
+    await waitFor(() => expect(picker).toHaveAttribute('aria-expanded', 'false'));
   });
 
   it('leaves Esc to a dialog or menu open in it', async () => {

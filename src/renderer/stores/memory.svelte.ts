@@ -13,12 +13,23 @@ import type {
 } from '../../shared/types.js';
 import { ipcErrorText } from '../lib/mcp-errors.js';
 import { store as sessionStore } from './sessions.svelte.js';
+import { modalCount } from '../lib/keyboard-shortcuts.js';
 
 export interface MemoryToast {
   kind: 'success' | 'info' | 'error';
   message: string;
   /** The project it is about, which View opens the memory panel on. */
   repo: string;
+  /** Offer "Review", which opens the finished compaction's summary
+   *  (memoryStore.reviewCompaction), instead of "View". Its Undo is only in
+   *  that dialog, so a key meant for something else can't press it. */
+  review?: boolean;
+}
+
+/** The keyboard is in something being filled in. */
+function typing(): boolean {
+  const el = document.activeElement;
+  return el instanceof HTMLElement && (el.isContentEditable || el.matches('input, textarea'));
 }
 
 /** A thread note in Clean up notes: one still in sessions/, or an archived one. */
@@ -71,8 +82,13 @@ class MemoryStore {
    *  error is behind it. */
   backupsError = $state<string | null>(null);
   stats = $state<MemoryStatsResult | null>(null);
-  /** Result of the last manual compaction, for the summary dialog and its Undo. */
+  /** Result of the last manual compaction, until it is kept or undone: drives
+   *  the summary dialog and its Undo. */
   lastCompaction = $state<MemoryCompactionStatus | null>(null);
+  /** The summary dialog is open. It opens by itself only in the memory panel
+   *  with nothing being typed; otherwise a toast and a line in the panel
+   *  offer it, so it never takes keys meant for something else. */
+  compactionReviewOpen = $state(false);
   /** Project lastCompaction belongs to, which its Undo restores. */
   lastCompactionRepo = $state<string | null>(null);
   undoing = $state(false);
@@ -360,8 +376,7 @@ class MemoryStore {
     this.error = null;
     this.message = null;
     this.runProblem = null;
-    this.lastCompaction = null;
-    this.undoError = null;
+    this.dismissCompaction();
     this.toast = null;
     this.compactSteps = [];
     this.compactStepsRepo = repo;
@@ -405,9 +420,7 @@ class MemoryStore {
     }
   }
 
-  /** Say how a run ended. With the panel closed that is a toast, never a
-   *  dialog: one would take the keyboard from whatever is being typed. The
-   *  summary waits for the panel. */
+  /** Say how a run ended: in the panel, or in a toast while it's closed. */
   private finishRun(repo: string, status: MemoryCompactionStatus) {
     const archived = status.archivedNotes?.length ?? 0;
     const also = (archived > 0 ? ` ${count(archived, 'old thread note')} ${archived === 1 ? 'was' : 'were'} archived.` : '')
@@ -417,7 +430,11 @@ class MemoryStore {
     if (status.compacted) {
       this.lastCompaction = status;
       this.lastCompactionRepo = repo;
-      if (!this.panelOpen) this.showToast(repo, 'success', `Memory compacted: ${count(status.filesChanged.length, 'file')} changed.`);
+      this.compactionReviewOpen = this.panelOpen && !typing() && modalCount() <= 1; // the panel is one
+      // The panel offers it too, but only while it shows this project.
+      if (!this.compactionReviewOpen && !(this.panelOpen && this.compactionIsHere)) {
+        this.toast = { kind: 'success', message: this.compactionSummary, repo, review: true };
+      }
     } else if (status.error) {
       this.failRun(repo, `Compaction failed: ${status.error}${/[.!?]$/.test(status.error) ? '' : '.'}${also}`);
     } else if (reason === 'cancelled') {
@@ -450,6 +467,32 @@ class MemoryStore {
     return repo === this.activeRepo ? text : `${sessionStore.repoDisplayName(repo)}: ${text}`;
   }
 
+  /** The last compaction was for the project the panel shows. */
+  get compactionIsHere(): boolean {
+    return !!this.lastCompaction && this.lastCompactionRepo === this.activeRepo;
+  }
+
+  /** What the last compaction did, in one line. */
+  get compactionSummary(): string {
+    const where = this.lastCompactionRepo ? ` for ${sessionStore.repoDisplayName(this.lastCompactionRepo)}` : '';
+    return `Memory compacted${where}: ${count(this.lastCompaction?.filesChanged.length ?? 0, 'file')} changed.`;
+  }
+
+  /** Open the last compaction's summary, over the memory panel. */
+  reviewCompaction() {
+    this.toast = null;
+    if (!this.lastCompaction) return;
+    if (!this.panelOpen) this.openPanelOn(this.lastCompactionRepo);
+    this.compactionReviewOpen = true;
+  }
+
+  /** Close the summary and keep what the compaction did. */
+  dismissCompaction() {
+    this.lastCompaction = null;
+    this.compactionReviewOpen = false;
+    this.undoError = null;
+  }
+
   /** Ask the main process to abort the running compaction pass. */
   async cancelCompact() {
     const repo = this.compactingRepo;
@@ -477,7 +520,7 @@ class MemoryStore {
         this.undoError = `Couldn't undo: ${status.error ?? 'no reason given'}`;
         return;
       }
-      this.lastCompaction = null;
+      this.dismissCompaction();
       const kept = status.keptNewer ?? [];
       this.message = this.named(repo, `Compaction undone: ${count(status.filesChanged.length, 'file')} put back.${
         kept.length > 0 ? ` Kept as ${kept.length === 1 ? 'it is now, because it' : 'they are now, because they'} changed after the run: ${kept.join(', ')}.` : ''}`);

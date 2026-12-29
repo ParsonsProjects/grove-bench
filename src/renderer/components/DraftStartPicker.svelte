@@ -5,14 +5,15 @@
    * The middle of the Where it runs popup (DraftWhere), which also says what
    * the choice means. Choices apply as they're made.
    */
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { store } from '../stores/sessions.svelte.js';
   import { draftStore, type DraftStart } from '../stores/draft.svelte.js';
   import type { OpenPrSummary } from '../../shared/types.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
-  import { menuItem, menuPanel } from '$lib/components/ui/menu/index.js';
+  import { menuItem, menuItemActive, menuPanel } from '$lib/components/ui/menu/index.js';
   import { tabTrigger } from '$lib/components/ui/tabs/index.js';
   import { cn } from '$lib/utils.js';
+  import { comboboxAria, optionId } from '../lib/combobox.js';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -131,6 +132,45 @@
     return list.slice(0, 50);
   });
 
+  const uid = $props.id();
+  const baseListId = `${uid}-base`;
+  const baseShown = $derived(baseListOpen && baseMatches.length > 0);
+  /** The suggestion the arrow keys are on. None at first, so Enter leaves
+   *  what was typed (a commit hash, say). */
+  let baseActive = $state(-1);
+  let baseListEl = $state<HTMLElement | null>(null);
+
+  function closeBaseList() {
+    baseListOpen = false;
+    baseActive = -1;
+  }
+
+  function pickBase(name: string) {
+    setNew({ baseBranch: name });
+    closeBaseList();
+  }
+
+  async function onBaseKeydown(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && baseMatches.length > 0) {
+      e.preventDefault();
+      const n = baseMatches.length;
+      if (!baseShown) baseListOpen = true;
+      baseActive = e.key === 'ArrowDown' ? (baseActive + 1) % n : (baseActive <= 0 ? n : baseActive) - 1;
+      await tick();
+      // Not implemented in jsdom.
+      baseListEl?.children[baseActive]?.scrollIntoView?.({ block: 'nearest' });
+    } else if (e.key === 'Enter' && baseShown && baseMatches[baseActive]) {
+      e.preventDefault();
+      pickBase(baseMatches[baseActive]);
+    } else if (e.key === 'Escape' && baseShown) {
+      // The list only: the popup around it leaves this key alone.
+      e.preventDefault();
+      e.stopPropagation();
+      closeBaseList();
+    }
+  }
+
   function chooseTab(next: Tab) {
     tab = next;
     if (next === 'new' && start?.kind !== 'new') {
@@ -190,19 +230,27 @@
           id="draft-base"
           type="text"
           value={newStart?.baseBranch ?? ''}
-          oninput={(e) => { setNew({ baseBranch: e.currentTarget.value }); baseListOpen = true; }}
+          oninput={(e) => { setNew({ baseBranch: e.currentTarget.value }); baseListOpen = true; baseActive = -1; }}
           onfocus={() => baseListOpen = true}
-          onblur={() => setTimeout(() => baseListOpen = false, 150)}
+          onblur={closeBaseList}
+          onkeydown={onBaseKeydown}
+          {...comboboxAria(baseShown, baseListId, baseActive >= 0 ? optionId(baseListId, baseActive) : undefined)}
           placeholder="branch, tag, or commit hash"
           class="w-full bg-background border border-input px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         />
-        {#if baseListOpen && baseMatches.length > 0}
-          <div class="{menuPanel()} absolute z-10 bottom-full left-0 right-0 mb-1 max-h-32 overflow-y-auto">
-            {#each baseMatches as b (b)}
+        {#if baseShown}
+          <!-- mousedown is cancelled so a click leaves the keyboard in the box,
+               which closes this when it loses it. -->
+          <div bind:this={baseListEl} id={baseListId} role="listbox" tabindex="-1" aria-label="Branches" onmousedown={(e) => e.preventDefault()} class="{menuPanel()} absolute z-10 bottom-full left-0 right-0 mb-1 max-h-32 overflow-y-auto">
+            {#each baseMatches as b, i (b)}
               <button
                 type="button"
-                class={menuItem({ selected: b === newStart?.baseBranch })}
-                onmousedown={(e) => { e.preventDefault(); setNew({ baseBranch: b }); baseListOpen = false; }}
+                role="option"
+                id={optionId(baseListId, i)}
+                tabindex="-1"
+                aria-selected={i === baseActive}
+                class={cn(menuItem({ selected: b === newStart?.baseBranch }), i === baseActive && menuItemActive)}
+                onclick={() => pickBase(b)}
               >
                 <span class="truncate">{b}</span>
               </button>

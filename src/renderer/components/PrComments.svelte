@@ -21,6 +21,7 @@
   import { commentMarkdown, commentThreads, moreOnGitHub, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
   import { isTrustedAssociation } from '../lib/pr-watch.js';
   import { timeAgo } from '../lib/time-ago.js';
+  import { keepFocus } from '../lib/return-focus.js';
   import type { PrInfo } from '../../shared/types.js';
   import { parseCheckoutId } from '../../shared/checkout-id.js';
   import AgentAsk from './AgentAsk.svelte';
@@ -84,9 +85,30 @@
     changesFocusStore.open(threadId, { path, ...(linkedRepo ? { linkedRepo } : {}) });
   }
 
-  /** The replies of others go with it, so a new one brings it back. */
+  let openList = $state<HTMLElement | null>(null);
+  let settledList = $state<HTMLElement | null>(null);
+  let settledToggle = $state<HTMLElement | null>(null);
+
+  /** The replies of others go with it, so a new one brings it back. Its card
+   *  goes to the other list: the keyboard goes on to the same button of the
+   *  card that takes its place, or the last one, so you can go down the list. */
   function dismiss(thread: PrCommentThread, on: boolean) {
+    const at = (on ? open : settled).findIndex((t) => t.id === thread.id);
+    const buttons = () => [...((on ? openList : settledList)?.children ?? [])].map((card) => card.querySelector('[data-put-away]'));
     prStore.setDismissed(id, thread.comments.map((c) => c.id), on);
+    void keepFocus(
+      () => buttons().slice(at).find((b) => b !== null),
+      () => buttons().findLast((b) => b !== null),
+      () => settledToggle,
+      () => openList?.querySelector('[data-put-away]'),
+    );
+  }
+
+  let section = $state<HTMLElement | null>(null);
+  async function readAgain() {
+    await prStore.loadComments(id, true);
+    // It worked, and the button went.
+    void keepFocus(() => section?.querySelector('button:not(:disabled)'));
   }
 
   /** A long comment shows its start until asked for the rest. */
@@ -151,11 +173,11 @@
     {/each}
     {#if prOpen && !thread.resolved}
       <div class="flex items-center gap-2">
-        <AgentAsk {id} size="2xs" variant="subtle" label={wasSent ? 'Send again' : 'Send to agent'} title="Ask the agent to answer this" name={which} {asked} disabled={sending} onclick={() => onsend(thread)} />
+        <AgentAsk {id} size="2xs" variant="subtle" label={wasSent ? 'Send again' : 'Send to agent'} title="Ask the agent to answer this" name={which} {asked} busy={sending} onclick={() => onsend(thread)} />
         {#if isDismissed(thread)}
-          <Button size="2xs" variant="quiet" onclick={() => dismiss(thread, false)} aria-label="Bring back: {which}">Bring back</Button>
+          <Button size="2xs" variant="quiet" onclick={() => dismiss(thread, false)} data-put-away aria-label="Bring back: {which}">Bring back</Button>
         {:else}
-          <Button size="2xs" variant="quiet" onclick={() => dismiss(thread, true)} aria-label="Dismiss: {which}" title="Put it away here. Nothing changes on GitHub, and it comes back if anyone else replies">Dismiss</Button>
+          <Button size="2xs" variant="quiet" onclick={() => dismiss(thread, true)} data-put-away aria-label="Dismiss: {which}" title="Put it away here. Nothing changes on GitHub, and it comes back if anyone else replies">Dismiss</Button>
         {/if}
         {#if wasSent && !asked}<span class="text-caption text-muted-foreground">sent to the agent</span>{/if}
       </div>
@@ -167,27 +189,27 @@
   {#if read?.failed}
     <p class="text-amber-500" role="status">
       Couldn't read the comments{read.list ? ', so these may be old' : ''}.
-      <Button variant="link" size="inline" onclick={() => void prStore.loadComments(id, true)}>Try again</Button>
+      <Button variant="link" size="inline" onclick={() => void readAgain()}>Try again</Button>
     </p>
   {/if}
   {#if open.length > 0}
-    <ul class="flex flex-col gap-2">{#each open as thread (thread.id)}{@render card(thread)}{/each}</ul>
+    <ul class="flex flex-col gap-2" bind:this={openList}>{#each open as thread (thread.id)}{@render card(thread)}{/each}</ul>
   {/if}
   {#if moreOnGitHub(list)}
     <p class="text-muted-foreground">There are more than fit here. The rest are on GitHub.</p>
   {/if}
   {#if settled.length > 0}
-    <Button variant="link" size="inline" class="self-start" aria-expanded={showSettled} onclick={() => { showSettled = !showSettled; }}>
+    <Button bind:ref={settledToggle} variant="link" size="inline" class="self-start" aria-expanded={showSettled} onclick={() => { showSettled = !showSettled; }}>
       {showSettled ? 'Hide' : 'Show'} {settledText}
     </Button>
     {#if showSettled}
-      <ul class="flex flex-col gap-2 opacity-70">{#each settled as thread (thread.id)}{@render card(thread)}{/each}</ul>
+      <ul class="flex flex-col gap-2 opacity-70" bind:this={settledList}>{#each settled as thread (thread.id)}{@render card(thread)}{/each}</ul>
     {/if}
   {/if}
   {#if prOpen}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground">
       {#if offerAll && open.length > 1}
-        <AgentAsk {id} variant="subtle" label={sending ? 'Reading…' : sendAllLabel} title="Ask the agent to answer the comments that are left" asked={prStore.commentsAskState(id)} disabled={sending} onclick={onsendall} />
+        <AgentAsk {id} variant="subtle" label={sending ? 'Reading…' : sendAllLabel} title="Ask the agent to answer the comments that are left" asked={prStore.commentsAskState(id)} busy={sending} onclick={onsendall} />
       {/if}
       <label class="flex cursor-pointer items-center gap-1.5 hover:text-foreground" title="When repository collaborators leave new review feedback, send a turn to address it. A busy thread gets it once it is free">
         <Checkbox class="size-3.5" checked={auto.addressReviews} onCheckedChange={(v) => prStore.setAuto(id, { addressReviews: v === true })} />

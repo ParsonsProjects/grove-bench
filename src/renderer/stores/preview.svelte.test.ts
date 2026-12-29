@@ -105,12 +105,26 @@ describe('previewStore', () => {
       const listener = (e: KeyboardEvent) => seen.push(e);
       window.addEventListener('keydown', listener);
       (previewStore as unknown as { handleKey: (id: string, k: unknown) => void }).handleKey('s1', {
-        action: 'key', key: '1', ctrlKey: false, shiftKey: false, altKey: true, metaKey: false,
+        action: 'key', key: '1', code: 'Digit1', ctrlKey: false, shiftKey: false, altKey: true, metaKey: false,
       });
       window.removeEventListener('keydown', listener);
       expect(seen).toHaveLength(1);
       expect(seen[0].key).toBe('1');
       expect(seen[0].altKey).toBe(true);
+      expect(seen[0].code).toBe('Digit1');
+    });
+
+    it('lets the panel take the keyboard before the shortcut acts, so F6 goes on from there', () => {
+      const order: string[] = [];
+      const listener = () => order.push('shortcut');
+      window.addEventListener('keydown', listener);
+      const off = previewStore.onLeavePage('s1', () => order.push('panel'));
+      (previewStore as unknown as { handleKey: (id: string, k: unknown) => void }).handleKey('s1', {
+        action: 'key', key: 'F6', code: 'F6', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false,
+      });
+      off();
+      window.removeEventListener('keydown', listener);
+      expect(order).toEqual(['panel', 'shortcut']);
     });
   });
 

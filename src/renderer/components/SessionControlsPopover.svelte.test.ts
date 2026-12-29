@@ -361,4 +361,16 @@ describe('SessionControlsPopover', () => {
     await fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('moves the keyboard to Cancel when it asks to switch, and back to the Agent line', async () => {
+    await openPopover();
+    await unfold('Agent');
+    const codex = screen.getByRole('button', { name: /Codex/ });
+    codex.focus();
+    await fireEvent.click(codex);
+    const cancel = await screen.findByRole('button', { name: 'Cancel' });
+    await waitFor(() => expect(cancel).toHaveFocus());
+    await fireEvent.click(cancel);
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Agent Claude Agent/ })).toHaveFocus());
+  });
 });

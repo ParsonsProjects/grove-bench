@@ -8,6 +8,7 @@
   import { Confirm } from '$lib/components/ui/confirm/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
+  import { moveFocus } from '../lib/return-focus.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
 
@@ -39,6 +40,7 @@
 
   /** The notes the question names: exactly those are deleted. */
   let asking = $state<OldNote[] | null>(null);
+  let deleteButton = $state<HTMLElement | null>(null);
 
   function setDays(value: string | number | null) {
     days = value;
@@ -108,11 +110,11 @@
 
     {#if asking}
       {@const list = asking}
-      <Confirm message={question(list)} confirm="Delete" size="sm" onconfirm={() => ondelete(list)} oncancel={() => { asking = null; }} />
+      <Confirm message={question(list)} confirm="Delete" size="sm" onconfirm={() => ondelete(list)} oncancel={() => { asking = null; void moveFocus(() => deleteButton); }} />
     {:else}
       <Dialog.Footer>
         <Button size="sm" variant="subtle" onclick={onclose}>Cancel</Button>
-        <Button size="sm" variant="outline-destructive" disabled={picked.length === 0} onclick={() => { asking = [...picked]; }}>
+        <Button size="sm" variant="outline-destructive" bind:ref={deleteButton} disabled={picked.length === 0} onclick={() => { asking = [...picked]; }}>
           Delete {countNotes(picked.length)}
         </Button>
       </Dialog.Footer>

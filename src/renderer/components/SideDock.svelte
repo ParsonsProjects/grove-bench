@@ -25,6 +25,7 @@
   import type { Snippet } from 'svelte';
   import MarkdownPreviewPanel from './MarkdownPreviewPanel.svelte';
   import BookmarksDrawer from './BookmarksDrawer.svelte';
+  import { resizeByKey } from '../lib/resize-keys.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
 
@@ -127,6 +128,18 @@
     window.addEventListener('blur', end);
   }
 
+  /** The arrow keys on the edge, as dragging it does. */
+  function resizeKeydown(e: KeyboardEvent) {
+    const room = dockEl?.parentElement?.getBoundingClientRect().width;
+    if (!top || !dockEl || !room) return;
+    const next = resizeByKey(e.key, dockEl.getBoundingClientRect().width, {
+      min: DOCK_MIN_WIDTH, max: Math.max(DOCK_MIN_WIDTH, room - DOCK_THREAD_MIN_WIDTH), edge: 'left',
+    });
+    if (next === null) return;
+    e.preventDefault();
+    dockStore.setWidth(top, next);
+  }
+
   /** Panels open here but under the one showing stay mounted, hidden, so
    *  they come back scrolled where they were. */
   function paneClass(panel: DockPanel): string {
@@ -142,17 +155,10 @@
     style:min-width={covering ? undefined : `${DOCK_MIN_WIDTH}px`}
     style:max-width={covering || room ? undefined : `calc(100% - ${DOCK_THREAD_MIN_WIDTH}px)`}
     data-dock={top}
+    role="region"
+    aria-label="Beside the thread"
+    data-region
   >
-    {#if !covering}
-    <!-- Drag the left edge to resize. -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      onpointerdown={startResize}
-      class="absolute top-0 left-0 w-1.5 h-full cursor-col-resize z-10 -ml-0.5
-        {resizing ? 'bg-primary/40' : 'hover:bg-primary/25'} transition-colors"
-      title="Drag to resize"
-    ></div>
-    {/if}
     {#if work}
       <div class={paneClass('work')}>{@render work()}</div>
     {/if}
@@ -183,6 +189,25 @@
           </Notice>
         {/await}
       </div>
+    {/if}
+    {#if !covering}
+    <!-- The left edge: drag it to resize, or use the arrow keys on it. Last,
+         so the panel's own controls come first. A
+         focusable separator is a widget (ARIA), which Svelte doesn't know. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <div
+      onpointerdown={startResize}
+      onkeydown={resizeKeydown}
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      aria-label="Panel width"
+      aria-valuenow={parseInt(width ?? '', 10) || undefined}
+      aria-valuemin={DOCK_MIN_WIDTH}
+      class="absolute top-0 left-0 w-1.5 h-full cursor-col-resize z-10 -ml-0.5
+        {resizing ? 'bg-primary/40' : 'hover:bg-primary/25'} outline-none focus-visible:bg-ring transition-colors"
+      title="Drag to resize, or use the arrow keys"
+    ></div>
     {/if}
   </div>
 {/if}

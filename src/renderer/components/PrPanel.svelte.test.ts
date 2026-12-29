@@ -240,11 +240,11 @@ describe('The Branch button and tab', () => {
     expect(window.groveBench.sendMessage).not.toHaveBeenCalled();
     expect(messageStore.getQueue(ACTIVE)).toHaveLength(1);
     expect(messageStore.getActiveTab(ACTIVE)).toBe('pr');
-    expect(within(nextNotice()).getByRole('button', { name: 'Queued' })).toBeDisabled();
+    expect(within(nextNotice()).getByRole('button', { name: 'Queued' })).toHaveAttribute('aria-disabled', 'true');
 
     // Taken out of the queue, it can be asked for again.
     messageStore.removeQueuedMessage(ACTIVE, messageStore.getQueue(ACTIVE)[0].id);
-    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Fix with agent' })).toBeEnabled());
+    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Fix with agent' })).not.toHaveAttribute('aria-disabled'));
 
     // Its turn comes: the agent is on it, until that turn ends.
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Fix with agent' }));
@@ -252,9 +252,9 @@ describe('The Branch button and tab', () => {
     messageStore.flushQueue(ACTIVE);
     expect(window.groveBench.sendMessage).toHaveBeenCalledTimes(1);
     messageStore.setIsRunning(ACTIVE, true);
-    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'The agent is on it' })).toBeDisabled());
+    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'The agent is on it' })).toHaveAttribute('aria-disabled', 'true'));
     messageStore.setIsRunning(ACTIVE, false);
-    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Fix with agent' })).toBeEnabled());
+    await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Fix with agent' })).not.toHaveAttribute('aria-disabled'));
   });
 
   it("can't ask an agent that isn't running, and says why", async () => {
@@ -331,7 +331,7 @@ describe('The Branch button and tab', () => {
 
     await fireEvent.click(within(row('checks')).getByRole('button', { name: 'Rerun failed jobs' }));
     expect(window.groveBench.rerunPrFailedJobs).toHaveBeenCalledWith(ACTIVE, 'o/r', '900');
-    await waitFor(() => expect(within(row('checks')).getByRole('button', { name: 'Rerun requested' })).toBeDisabled());
+    await waitFor(() => expect(within(row('checks')).getByRole('button', { name: 'Rerun requested' })).toHaveAttribute('aria-disabled', 'true'));
 
     // GitHub has started it: the run is going, so the mark goes.
     vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ checks: { total: 1, passed: 0, failed: 0, pending: 1 } })]);
@@ -365,7 +365,7 @@ describe('The Branch button and tab', () => {
 
     await closeBranch();
     await openBranch();
-    expect(screen.getByRole('button', { name: 'Pushing…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pushing…' })).toHaveAttribute('aria-disabled', 'true');
     done();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Pushing…' })).toBeNull());
     expect(window.groveBench.push).toHaveBeenCalledOnce();
@@ -410,7 +410,7 @@ describe('The Branch button and tab', () => {
 
       await closeBranch();
       await openBranch();
-      expect(screen.getByRole('button', { name: 'Reading…' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Reading…' })).toHaveAttribute('aria-disabled', 'true');
 
       // Sent while you look at your changes, it doesn't take you off them.
       await closeBranch();
@@ -456,10 +456,10 @@ describe('The Branch button and tab', () => {
         expect(sentText()).toContain('src/a.ts:12');
         expect(sentText()).toContain('Will do');
         expect(sentText()).not.toContain('changelog');
-        expect(within(cards()[0]).getByRole('button', { name: /^The agent is on it/ })).toBeDisabled();
+        expect(within(cards()[0]).getByRole('button', { name: /^The agent is on it/ })).toHaveAttribute('aria-disabled', 'true');
 
         messageStore.isRunning = {};
-        expect(await within(cards()[0]).findByRole('button', { name: /^Send again/ })).toBeEnabled();
+        expect(await within(cards()[0]).findByRole('button', { name: /^Send again/ })).not.toHaveAttribute('aria-disabled');
         await fireEvent.click(await within(comments()).findByRole('button', { name: 'Send the other 1' }));
         await waitFor(() => expect(sentText()).toContain('changelog'));
         expect(sentText()).not.toContain('src/a.ts:12');
@@ -477,14 +477,14 @@ describe('The Branch button and tab', () => {
       await openBranch();
       await waitFor(() => expect(cards()).toHaveLength(2));
       await fireEvent.click(within(cards()[0]).getByRole('button', { name: /^Send to agent/ }));
-      expect(within(cards()[0]).getByRole('button', { name: /^Queued/ })).toBeDisabled();
+      expect(within(cards()[0]).getByRole('button', { name: /^Queued/ })).toHaveAttribute('aria-disabled', 'true');
       // Not sent yet, should the app close or the message be taken back.
       expect(prStore.getSentComments(ACTIVE)).toEqual([]);
 
       await fireEvent.click(within(comments()).getByRole('button', { name: 'Send the other 1' }));
       await waitFor(() => expect(messageStore.getQueue(ACTIVE)).toHaveLength(2));
       expect(messageStore.getQueue(ACTIVE)[1].outgoing).not.toContain('src/a.ts:12');
-      expect(await within(comments()).findByRole('button', { name: 'Queued' })).toBeDisabled();
+      expect(await within(comments()).findByRole('button', { name: 'Queued' })).toHaveAttribute('aria-disabled', 'true');
 
       messageStore.setIsRunning(ACTIVE, false);
       messageStore.mergeQueue(ACTIVE);
@@ -540,6 +540,109 @@ describe('The Branch button and tab', () => {
       expect(cards()[0].querySelector('img, video, [src]')).toBeNull();
       expect(within(cards()[0]).getByRole('link', { name: 'shot' })).toHaveAttribute('href', 'https://evil.example/a.png');
       expect(cards()[0].textContent).not.toContain('hidden');
+    });
+  });
+
+  describe('the keyboard', () => {
+    const press = async (el: HTMLElement) => { el.focus(); await fireEvent.click(el); };
+
+    it('goes on to the next comment as you dismiss one, then to those put away', async () => {
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue(['ann', 'bob', 'cy'].map((author) => (
+        { id: `comment-${author}`, author, authorAssociation: 'MEMBER', createdAt: '2026-01-01T00:00:00Z', url: 'u', body: 'Look here' })));
+      try {
+        await renderWithPrs(pr());
+        await openBranch();
+        await press(await screen.findByRole('button', { name: "Dismiss: ann's comment" }));
+        await waitFor(() => expect(screen.getByRole('button', { name: "Dismiss: bob's comment" })).toHaveFocus());
+        await press(screen.getByRole('button', { name: "Dismiss: cy's comment" }));
+        await waitFor(() => expect(screen.getByRole('button', { name: "Dismiss: bob's comment" })).toHaveFocus());
+        await press(screen.getByRole('button', { name: "Dismiss: bob's comment" }));
+        const putAway = screen.getByRole('button', { name: 'Show 3 dismissed' });
+        await waitFor(() => expect(putAway).toHaveFocus());
+
+        await press(putAway);
+        await press(screen.getByRole('button', { name: "Bring back: ann's comment" }));
+        await waitFor(() => expect(screen.getByRole('button', { name: "Bring back: bob's comment" })).toHaveFocus());
+      } finally {
+        vi.mocked(window.groveBench.getPrReviewComments).mockReset();
+      }
+    });
+
+    it('stays on the merge while it runs, then goes to the next step', async () => {
+      let done!: (r: { merged: boolean; branchDeleted: boolean }) => void;
+      vi.mocked(window.groveBench.mergePr).mockImplementationOnce(() => new Promise((resolve) => { done = resolve; }));
+      await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean', headSha: 'abc1234' }));
+      await openBranch();
+      await press(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' }));
+      await press(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+      expect(await within(nextNotice()).findByRole('button', { name: 'Merging…' })).toHaveFocus();
+
+      vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ state: 'MERGED', headSha: 'abc1234' })]);
+      done({ merged: true, branchDeleted: true });
+      await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Done' })).toHaveFocus());
+    });
+
+    it('goes back to Merge anyway when that confirm is cancelled', async () => {
+      vi.mocked(window.groveBench.getPrActionOptions).mockResolvedValueOnce({ ...OPTIONS, canMergeAsAdmin: true });
+      await renderWithPrs(pr({ reviewDecision: 'REVIEW_REQUIRED', mergeState: 'blocked', headSha: 'abc1234' }));
+      await openBranch();
+      await press(await within(nextNotice()).findByRole('button', { name: /Merge anyway/ }));
+      await press(within(nextNotice()).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: /Merge anyway/ })).toHaveFocus());
+    });
+
+    it('stays on the ⋯ menu while its action runs, which greys the others', async () => {
+      let done!: () => void;
+      vi.mocked(window.groveBench.setPrOpen).mockImplementationOnce(() => new Promise<void>((resolve) => { done = resolve; }));
+      await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean' }));
+      await openBranch();
+      const more = screen.getByRole('button', { name: 'More actions' });
+      await press(more);
+      await press(screen.getByRole('menuitem', { name: /Close PR/ }));
+      expect(more).toHaveFocus();
+      expect(more).toBeEnabled();
+      done();
+    });
+
+    it('goes from Create PR to the next step of the PR it made, as the dialog closes', async () => {
+      vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+      vi.mocked(window.groveBench.createPr).mockImplementationOnce(async () => {
+        vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ reviewDecision: 'APPROVED', mergeState: 'clean', headSha: 'abc1234' })]);
+        return pr();
+      });
+      renderButton();
+      await openBranch();
+      await press(await screen.findByRole('button', { name: 'Create PR manually…' }));
+      const view = render(CreatePrDialog, { props: { id: ACTIVE, onclose: () => { view.unmount(); } } });
+      const dialog = await screen.findByRole('dialog', { name: 'Create Pull Request' });
+      await fireEvent.input(within(dialog).getByLabelText('Title'), { target: { value: 'My PR' } });
+      await press(within(dialog).getByRole('button', { name: 'Create PR' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create Pull Request' })).toBeNull());
+      await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Squash and merge' })).toHaveFocus());
+    });
+
+    it('stays among the other PRs as Follow swaps them', async () => {
+      await renderWithPrs(pr(), pr({ number: 70, title: 'Stacked' }));
+      await openBranch();
+      await press(screen.getByRole('button', { name: 'Follow #70' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Follow #42' })).toHaveFocus());
+    });
+
+    it('takes a place in the panel when a new answer from GitHub removes its button, and not from elsewhere', async () => {
+      const failing = pr({ checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['e2e'] });
+      await renderWithPrs(failing);
+      await openBranch();
+      within(nextNotice()).getByRole('button', { name: 'Fix with agent' }).focus();
+      vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ checks: { total: 1, passed: 0, failed: 0, pending: 1 } })]);
+      await prStore.refresh(ACTIVE, true);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Fix with agent' })).toBeNull());
+      await waitFor(() => expect(screen.getByRole('region', { name: 'Branch' })).toContainElement(document.activeElement as HTMLElement));
+
+      (document.activeElement as HTMLElement).blur();
+      vi.mocked(window.groveBench.getPrs).mockResolvedValue([failing]);
+      await prStore.refresh(ACTIVE, true);
+      await screen.findByRole('button', { name: 'Fix with agent' });
+      expect(document.body).toHaveFocus();
     });
   });
 
@@ -606,12 +709,12 @@ describe('The Branch button and tab', () => {
     // Enter pressed twice must not merge.
     await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Cancel' })).toHaveFocus());
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
-    expect(await within(nextNotice()).findByRole('button', { name: 'Merging…' })).toBeDisabled();
+    expect(await within(nextNotice()).findByRole('button', { name: 'Merging…' })).toHaveAttribute('aria-disabled', 'true');
 
     await closeBranch();
     expect(screen.queryByTestId('next')).toBeNull();
     await openBranch();
-    expect(within(nextNotice()).getByRole('button', { name: 'Merging…' })).toBeDisabled();
+    expect(within(nextNotice()).getByRole('button', { name: 'Merging…' })).toHaveAttribute('aria-disabled', 'true');
     await closeBranch();
 
     try {
@@ -718,9 +821,12 @@ describe('The Branch button and tab', () => {
     await closeBranch();
     await openBranch();
     expect(within(screen.getByTestId('pr-block')).getByRole('status')).toHaveTextContent('Closing…');
-    expect(screen.getByRole('button', { name: 'More actions' })).toBeDisabled();
+    const more = screen.getByRole('button', { name: 'More actions' });
+    await fireEvent.click(more);
+    expect(screen.getByRole('menuitem', { name: /Close PR/ })).toBeDisabled();
+    await fireEvent.click(more);
     // One at a time: no merge while it closes.
-    expect(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' })).toBeDisabled();
+    expect(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' })).toHaveAttribute('aria-disabled', 'true');
     await closeBranch();
     try {
       fail(new Error('HTTP 502'));

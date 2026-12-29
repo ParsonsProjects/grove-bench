@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { store } from '../../stores/sessions.svelte.js';
   import { prerequisitesStore } from '../../stores/prerequisites.svelte.js';
   import ApiKeyField from '../ApiKeyField.svelte';
@@ -7,6 +8,7 @@
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import { hasSignIn, signInKind, type SignInKind } from '$lib/sign-in-state.js';
   import { errorMessage } from '../../../shared/error-message.js';
+  import { moveFocus } from '../../lib/return-focus.js';
 
   /** One agent's Sign-in row in Settings > Agents: where its sign-in stands,
    *  then the ways in, each in its own block: the agent's CLI sign-in, which
@@ -63,6 +65,7 @@
    *  core check again, which for Claude reads `claude auth status`. */
   async function check() {
     failure = null;
+    const from = document.activeElement;
     let message = '';
     try {
       if (status?.available && status.signInCheckable) {
@@ -83,11 +86,15 @@
       message = errorMessage(e);
     }
     if (message) failure = { message, kind };
+    // Signed in, the ways in fold away with the button that checked
+    await tick();
+    if (from && !from.isConnected) void moveFocus(() => root?.querySelector('summary'), () => root?.querySelector('button'));
   }
+  let root = $state<HTMLElement | null>(null);
 </script>
 
 {#snippet checkButton(label: string)}
-  <Button variant="subtle-primary" size="sm" disabled={prerequisitesStore.checking} onclick={check}>{label}</Button>
+  <Button variant="subtle-primary" size="sm" busy={prerequisitesStore.checking} onclick={check}>{label}</Button>
 {/snippet}
 
 {#snippet ways()}
@@ -150,7 +157,7 @@
 {/snippet}
 
 {#if status && kind}
-  <div data-setting="credentials" class="flex flex-col gap-3">
+  <div bind:this={root} data-setting="credentials" class="flex flex-col gap-3">
     <div class="flex flex-col gap-1.5">
       <h5 class="text-sm leading-none font-medium text-foreground">Sign-in</h5>
       <p class="text-xs text-foreground" data-testid="sign-in-state">{statusLine}</p>

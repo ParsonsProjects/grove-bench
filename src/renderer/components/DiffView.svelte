@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { untrack } from 'svelte';
   import type { CommentAnchor, DiffLine, SideBySideRow, ContextGap, ReviewComment } from '../lib/diff-types.js';
   import { intralineRanges } from '../lib/diff-highlight.js';
 
@@ -78,6 +79,7 @@
   import { languageForPath, highlightLine, highlightLineUncached, linesToColour, markRanges } from '../lib/diff-highlight.js';
   import { whenOnScreen } from '../lib/code-highlight.js';
   import { EXPAND_STEP } from '../lib/diff-context.js';
+  import { keepFocus, moveFocus } from '../lib/return-focus.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { conflictMarkers, conflictSideLabel, type ConflictMarker } from '../lib/conflict-markers.js';
   import type { GitOperation } from '../../shared/types.js';
@@ -112,8 +114,9 @@
     comments?: ReviewComment[];
     /** Open comment composer (rendered under `composer.endLine`). */
     composer?: CommentAnchor | null;
-    /** Called from the line gutter "+" button; `shiftKey` asks to extend the open composer's range. */
-    onAddComment?: (anchor: { side: 'old' | 'new'; lineNum: number; text: string; shiftKey: boolean }) => void;
+    /** Called from the line gutter "+" button; `shiftKey` asks to extend the open composer's range,
+     *  `range` gives the lines picked with Shift and the arrow keys. */
+    onAddComment?: (anchor: { side: 'old' | 'new'; lineNum: number; text: string; shiftKey: boolean; range?: CommentAnchor }) => void;
     onSaveComment?: (body: string) => void;
     onCancelComment?: () => void;
     onUpdateComment?: (id: string, body: string) => void;
@@ -184,7 +187,169 @@
     return !!composer && lineNum !== undefined && composer.side === side && composer.endLine === lineNum;
   }
   function inComposerRange(side: 'old' | 'new', lineNum: number | undefined): boolean {
-    return !!composer && lineNum !== undefined && composer.side === side && lineNum >= composer.startLine && lineNum <= composer.endLine;
+    const range = picked ?? composer;
+    return !!range && lineNum !== undefined && range.side === side && lineNum >= range.startLine && lineNum <= range.endLine;
+  }
+
+  // ── The keyboard in the diff ──
+  // One Tab stop for the whole diff, as it can have 2,000 "+" buttons: the
+  // arrow keys walk them and the hidden-lines buttons. Every one of them is
+  // drawn with tabindex -1 and the stop is moved by hand, so moving it
+  // doesn't make Svelte look at every line.
+  const LINE = '.diff-add-comment';
+  const STOPS = `${LINE}, [data-expander] button`;
+  let stop: HTMLElement | null = null;
+  /** The line the stop is on, to find it again once the diff is redrawn. */
+  let stopLine: { side: string; line: string } | null = null;
+  let stopFile = '';
+  /** The keyboard was in the diff before it was redrawn, or in its open
+   *  comment box, which is drawn again when its line moves. */
+  let hadKeyboard = false;
+  let hadBox: (() => Element | null | undefined) | null = null;
+  /** Lines picked with Shift and the arrow keys, from the one it started on. */
+  let picked = $state.raw<(CommentAnchor & { from: number }) | null>(null);
+  /** The text of the lines picked, to tell when an edit put others there. */
+  let pickedText = '';
+  function textOf(range: CommentAnchor): string {
+    return lines
+      .filter((l) => {
+        const at = l.type === 'hunk' || l.type === 'header' || l.type === 'expander' ? undefined
+          : range.side === 'old' ? l.oldLineNum : l.newLineNum;
+        return at !== undefined && at >= range.startLine && at <= range.endLine;
+      })
+      .map((l) => l.text)
+      .join('\n');
+  }
+
+  function lineButton(side: string, line: number | string | undefined): HTMLElement | null {
+    return root?.querySelector<HTMLElement>(`${LINE}[data-side="${side}"][data-line="${line}"]`) ?? null;
+  }
+  function asStop(el: EventTarget | null): HTMLElement | null {
+    return el instanceof HTMLElement && el.matches(STOPS) && root?.contains(el) ? el : null;
+  }
+  function setStop(el: HTMLElement | null) {
+    if (stop && stop !== el) stop.tabIndex = -1;
+    stop = el;
+    if (!el) return;
+    el.tabIndex = 0;
+    if (el.dataset.side && el.dataset.line) stopLine = { side: el.dataset.side, line: el.dataset.line };
+  }
+  $effect.pre(() => {
+    void lines;
+    void sideBySide;
+    hadKeyboard = !!root?.contains(document.activeElement);
+    hadBox = !hadKeyboard ? null : [openComposer, openEditBox].find((box) => box() === document.activeElement) ?? null;
+  });
+  $effect(() => {
+    void lines;
+    void sideBySide;
+    void canComment;
+    if (!root) return;
+    if (filePath !== stopFile) {
+      stopFile = filePath;
+      stopLine = null;
+      picked = null;
+    }
+    // The agent edited the file: these line numbers are other code now
+    const range = untrack(() => picked);
+    if (range && textOf(range) !== pickedText) picked = null;
+    setStop((stopLine && (asStop(document.activeElement) ?? lineButton(stopLine.side, stopLine.line)))
+      ?? root.querySelector<HTMLElement>(LINE) ?? root.querySelector<HTMLElement>(STOPS));
+    if (hadKeyboard) void keepFocus(() => hadBox?.(), () => stop);
+  });
+
+  /** The diff's Tab stop, for a panel to put the keyboard in the diff. */
+  export function tabStop(): HTMLElement | null {
+    return stop;
+  }
+  /** Move the Tab stop to a hunk's first line, and with `focus` the keyboard. */
+  export function goToHunk(hunk: Element, focus: boolean) {
+    if (!root?.contains(hunk)) return;
+    const first = [...root.querySelectorAll<HTMLElement>(LINE)].find((b) => hunk.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!first) return;
+    setStop(first);
+    if (focus) first.focus({ preventScroll: true });
+  }
+
+  /** The stop the arrow keys go on from: the one with the keyboard, or, once
+   *  Page Down has scrolled it out of view, the first one in view. */
+  function indexInView(stops: HTMLElement[], from: HTMLElement): number {
+    const at = stops.indexOf(from);
+    const view = root?.parentElement?.getBoundingClientRect();
+    const box = from.getBoundingClientRect();
+    if (!view || (box.bottom >= view.top && box.top <= view.bottom)) return at;
+    let low = 0;
+    let high = stops.length - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (stops[mid].getBoundingClientRect().top < view.top) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
+  function diffKeydown(e: KeyboardEvent) {
+    const from = asStop(e.target);
+    if (!from || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Escape') {
+      if (!picked && !composer) return;
+      e.preventDefault();
+      if (picked) picked = null;
+      else onCancelComment?.();
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const stops = [...root!.querySelectorAll<HTMLElement>(STOPS)];
+    if (e.shiftKey) {
+      if (e.key.startsWith('Arrow')) pickTo(stops, from, e.key === 'ArrowUp' ? -1 : 1);
+      return;
+    }
+    const at = stops.indexOf(from);
+    const seen = indexInView(stops, from);
+    const to = e.key === 'Home' ? 0 : e.key === 'End' ? stops.length - 1
+      : seen !== at ? seen : at + (e.key === 'ArrowUp' ? -1 : 1);
+    stops[to]?.focus();
+  }
+
+  /** Shift+Up/Down: take the next line on this side of the diff into the
+   *  range Enter will comment on, or the last one out of it. */
+  function pickTo(stops: HTMLElement[], from: HTMLElement, dir: 1 | -1) {
+    const side = from.dataset.side;
+    if (side !== 'old' && side !== 'new') return;
+    let i = stops.indexOf(from) + dir;
+    while (stops[i] && stops[i].dataset.side !== side) i += dir;
+    const next = stops[i];
+    if (!next) return;
+    const start = picked?.from ?? Number(from.dataset.line);
+    const line = Number(next.dataset.line);
+    picked = { side, from: start, startLine: Math.min(start, line), endLine: Math.max(start, line) };
+    pickedText = textOf(picked);
+    next.focus();
+  }
+
+  function diffFocusin(e: FocusEvent) {
+    const el = asStop(e.target);
+    if (!el) return;
+    setStop(el);
+    // Moved on without Shift: the lines picked are no longer wanted.
+    if (!picked) return;
+    const head = picked.from === picked.startLine ? picked.endLine : picked.startLine;
+    if (el.dataset.side !== picked.side || Number(el.dataset.line) !== head) picked = null;
+  }
+
+  function expand(gap: ContextGap, dir: 'up' | 'down' | 'all') {
+    // The button can go with the lines it hid: the stop is then the first
+    // of them (or, opened upwards, the one next to the hunk below).
+    stopLine = { side: 'new', line: String(dir === 'up' ? gap.toNew : gap.fromNew) };
+    onExpand?.(gap, dir);
+  }
+
+  const openComposer = () => root?.querySelector('[data-review-composer] textarea');
+  const openEditBox = () => root?.querySelector('[data-review-comment] textarea');
+  /** Back to the line a comment box or card was on, once it has gone. */
+  function backToLine(at: { side: 'old' | 'new'; endLine: number } | null) {
+    void keepFocus(() => at && lineButton(at.side, at.endLine), () => stop);
   }
 
   // Composer draft lives here so the textarea keeps its text across re-renders
@@ -208,21 +373,41 @@
   function submitDraft() {
     const body = draft.trim();
     if (!body) return;
+    const at = composer;
     onSaveComment?.(body);
     draft = '';
+    backToLine(at);
+  }
+  function cancelDraft() {
+    const at = composer;
+    onCancelComment?.();
+    backToLine(at);
   }
   function draftKeydown(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); submitDraft(); }
-    else if (e.key === 'Escape') { e.preventDefault(); onCancelComment?.(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancelDraft(); }
   }
-  function startEdit(c: ReviewComment) { editingId = c.id; editDraft = c.body; }
+  function startEdit(c: ReviewComment) {
+    editingId = c.id;
+    editDraft = c.body;
+    void moveFocus(openEditBox);
+  }
   function commitEdit() {
     if (editingId && editDraft.trim()) onUpdateComment?.(editingId, editDraft.trim());
+    endEdit();
+  }
+  function endEdit() {
+    const at = comments.find((c) => c.id === editingId) ?? null;
     editingId = null;
+    backToLine(at);
+  }
+  function removeComment(c: ReviewComment) {
+    onRemoveComment?.(c.id);
+    backToLine(c);
   }
   function editKeydown(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); commitEdit(); }
-    else if (e.key === 'Escape') { e.preventDefault(); editingId = null; }
+    else if (e.key === 'Escape') { e.preventDefault(); endEdit(); }
   }
 
   function gapLabel(gap: ContextGap): string {
@@ -242,19 +427,19 @@
   {@const n = gap.toNew - gap.fromNew + 1}
   <div data-expander class="flex items-center gap-1 text-micro text-cyan-300/80 bg-cyan-950/10 border-y border-cyan-900/20 px-2 py-0.5 select-none">
     {#if n <= EXPAND_STEP}
-      <button onclick={() => onExpand?.(gap, 'all')} class="flex items-center gap-1 hover:text-cyan-200 px-1" title="Show {n} hidden lines">
+      <button tabindex="-1" onclick={() => expand(gap, 'all')} class="flex items-center gap-1 hover:text-cyan-200 px-1" title="Show {n} hidden lines">
         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l4-4 4 4m0 6l-4 4-4-4"/></svg>
         {gapLabel(gap)}
       </button>
     {:else}
-      <button onclick={() => onExpand?.(gap, 'down')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines below the previous hunk" aria-label="Expand down">
+      <button tabindex="-1" onclick={() => expand(gap, 'down')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines below the previous hunk" aria-label="Expand down">
         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
       </button>
-      <button onclick={() => onExpand?.(gap, 'up')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines above the next hunk" aria-label="Expand up">
+      <button tabindex="-1" onclick={() => expand(gap, 'up')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines above the next hunk" aria-label="Expand up">
         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
       </button>
       <span class="ml-1">{gapLabel(gap)}</span>
-      <button onclick={() => onExpand?.(gap, 'all')} class="hover:text-cyan-200 px-1 ml-1" title="Show all hidden lines">all</button>
+      <button tabindex="-1" onclick={() => expand(gap, 'all')} class="hover:text-cyan-200 px-1 ml-1" title="Show all hidden lines">all</button>
     {/if}
   </div>
 {/snippet}
@@ -262,10 +447,18 @@
 {#snippet addButton(side: 'old' | 'new', lineNum: number | undefined, text: string)}
   {#if canComment && lineNum !== undefined}
     <button
-      onclick={(e) => onAddComment?.({ side, lineNum, text, shiftKey: e.shiftKey })}
+      onclick={(e) => {
+        onAddComment?.({ side, lineNum, text, shiftKey: e.shiftKey, range: picked ?? undefined });
+        picked = null;
+        // Not `autofocus`: Svelte skips it while anything has the
+        // keyboard, here this button.
+        void moveFocus(openComposer);
+      }}
+      tabindex="-1"
       data-side={side}
-      class="diff-add-comment absolute left-0 top-0 h-full w-6 flex items-center justify-center bg-primary text-primary-foreground text-caption leading-none opacity-0 group-hover/line:opacity-100 focus:opacity-100"
-      title="Add a review comment on this line (shift-click to extend the open comment's range)"
+      data-line={lineNum}
+      class="diff-add-comment absolute left-0 top-0 h-full w-6 flex items-center justify-center bg-primary text-primary-foreground text-caption leading-none opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100"
+      title="Add a review comment on this line (for several lines, hold Shift and press Up or Down first, or shift-click to extend the open comment)"
       aria-label="Add comment on line {lineNum}"
     >+</button>
   {/if}
@@ -278,14 +471,14 @@
         <span>Line {c.startLine === c.endLine ? c.startLine : `${c.startLine}–${c.endLine}`}{c.side === 'old' ? ' (removed)' : ''}</span>
         <span class="ml-auto flex items-center gap-2">
           <Button size="inline" variant="quiet" onclick={() => startEdit(c)}>edit</Button>
-          <Button size="inline" variant="quiet-destructive" onclick={() => onRemoveComment?.(c.id)}>delete</Button>
+          <Button size="inline" variant="quiet-destructive" onclick={() => removeComment(c)}>delete</Button>
         </span>
       </div>
       {#if editingId === c.id}
         <div class="p-2 space-y-1">
-          <textarea bind:value={editDraft} onkeydown={editKeydown} rows="2" class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 focus:outline-none focus:border-primary/50 resize-y"></textarea>
+          <textarea bind:value={editDraft} aria-label="Edit comment" onkeydown={editKeydown} rows="2" class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 focus:outline-none focus:border-primary resize-y"></textarea>
           <div class="flex gap-1 justify-end">
-            <Button size="2xs" variant="subtle" onclick={() => editingId = null}>Cancel</Button>
+            <Button size="2xs" variant="subtle" onclick={endEdit}>Cancel</Button>
             <Button size="2xs" onclick={commitEdit}>Save</Button>
           </div>
         </div>
@@ -303,18 +496,17 @@
         Comment on line {composer.startLine === composer.endLine ? composer.startLine : `${composer.startLine}–${composer.endLine}`}
         <span>· shift-click another line's + to extend</span>
       </div>
-      <!-- svelte-ignore a11y_autofocus -->
       <textarea
         bind:value={draft}
         onkeydown={draftKeydown}
         rows="2"
-        autofocus
+        aria-label="Review comment"
         placeholder="What should the agent change here?"
-        class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 placeholder:text-muted-foreground focus:outline-none focus:border-primary/50 resize-y"
+        class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-y"
       ></textarea>
       <div class="flex items-center gap-1 justify-end">
         <span class="text-micro text-muted-foreground mr-auto">Ctrl+Enter to add</span>
-        <Button size="2xs" variant="subtle" onclick={() => onCancelComment?.()}>Cancel</Button>
+        <Button size="2xs" variant="subtle" onclick={cancelDraft}>Cancel</Button>
         <Button size="2xs" onclick={submitDraft} disabled={!draft.trim()}>Add comment</Button>
       </div>
     </div>
@@ -323,7 +515,9 @@
 
 {#if lines.length > 0}
   {#if sideBySide}
-    <div bind:this={root} class="overflow-x-auto overflow-y-auto text-xs font-mono" style:max-height={maxHeight}>
+    <!-- Keys pressed on the buttons in it. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div bind:this={root} onkeydown={diffKeydown} onfocusin={diffFocusin} class="overflow-x-auto overflow-y-auto text-xs font-mono" style:max-height={maxHeight}>
       <table class="w-full border-collapse table-fixed">
         <colgroup>
           <col class="w-8" />
@@ -384,7 +578,9 @@
       </table>
     </div>
   {:else}
-    <div bind:this={root} class="overflow-x-auto overflow-y-auto text-xs font-mono" style:max-height={maxHeight}>
+    <!-- Keys pressed on the buttons in it. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div bind:this={root} onkeydown={diffKeydown} onfocusin={diffFocusin} class="overflow-x-auto overflow-y-auto text-xs font-mono" style:max-height={maxHeight}>
       {#each lines as line, idx (idx)}
         {#if line.type === 'hunk'}
           <div data-hunk="true" class="text-cyan-400 bg-cyan-950/20 px-2 py-0.5">{line.text}</div>

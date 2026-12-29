@@ -7,10 +7,18 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
+  import { keepFocus } from '../lib/return-focus.js';
 
-  let { status, repo, onclose }: { status: MemoryCompactionStatus; repo: string; onclose: () => void } = $props();
+  let { status, repo, onclose, back }: {
+    status: MemoryCompactionStatus;
+    repo: string;
+    onclose: () => void;
+    /** Takes the keyboard on closing if what had it before (the run's
+     *  Cancel, Review) is gone. */
+    back: () => HTMLElement | null;
+  } = $props();
 
-  let content = $state<HTMLElement | null>(null);
+  let keepButton = $state<HTMLElement | null>(null);
 
   interface Row { label: string; tone: BadgeTone; path: string; reason?: string }
   /** Every file the run touched. One that was described and then merged is
@@ -34,17 +42,16 @@
 </script>
 
 <Dialog.Root open={true} onOpenChange={(o) => { if (!o) onclose(); }}>
-  <!-- Focus goes to the dialog itself: on Undo, its first button, one press
-       of Enter or Space would revert the run. -->
+  <!-- Starts on Keep changes, not on Undo, so a stray key changes nothing. -->
   <Dialog.Content
-    bind:ref={content}
-    class="sm:max-w-lg max-h-[90vh] flex flex-col outline-none"
-    onOpenAutoFocus={(e: Event) => { e.preventDefault(); content?.focus(); }}
+    class="sm:max-w-lg max-h-[90vh] flex flex-col"
+    onOpenAutoFocus={(e: Event) => { e.preventDefault(); keepButton?.focus(); }}
+    onCloseAutoFocus={() => void keepFocus(back)}
   >
     <Dialog.Header>
       <Dialog.Title>Memory compacted</Dialog.Title>
       <Dialog.Description>
-        {store.repoDisplayName(repo)}: {rows.length} {rows.length === 1 ? 'file' : 'files'} changed.
+        {store.repoDisplayName(repo)}: {status.filesChanged.length} {status.filesChanged.length === 1 ? 'file' : 'files'} changed.
         Undo puts back what this run changed.{archived > 0 ? " It doesn't bring back archived notes." : ''}
       </Dialog.Description>
     </Dialog.Header>
@@ -87,11 +94,12 @@
         size="sm"
         variant="subtle"
         onclick={() => memoryStore.undoCompaction()}
-        disabled={memoryStore.undoing || memoryStore.compacting || !status.backupId}
+        busy={memoryStore.undoing}
+        disabled={memoryStore.compacting || !status.backupId}
       >
         {memoryStore.undoing ? 'Undoing...' : 'Undo'}
       </Button>
-      <Button size="sm" onclick={onclose}>Keep changes</Button>
+      <Button size="sm" bind:ref={keepButton} onclick={onclose}>Keep changes</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

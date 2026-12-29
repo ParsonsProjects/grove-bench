@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
 import AgentMonitorDialog from './AgentMonitorDialog.svelte';
@@ -110,6 +110,16 @@ describe('AgentMonitorDialog', () => {
     expect(mockGroveBench.stopBackgroundTask).toHaveBeenCalledWith('work', 'sh1');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Interrupt the turn in Sidebar revamp' }));
     expect(mockGroveBench.stopSession).toHaveBeenCalledWith('work');
+  });
+
+  it('keeps the keyboard by a row whose Stop button goes', async () => {
+    const dialog = await openMonitor();
+    const stop = within(dialog).getByRole('button', { name: 'Interrupt the turn in Fix OAuth refresh' });
+    stop.focus();
+    await fireEvent.click(stop);
+    await waitFor(() => expect(stop).not.toBeInTheDocument());
+    // Its row went too, as nothing runs in it: the one before it.
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Show npm start' })).toHaveFocus());
   });
 
   it("shows a subagent's ask, and opens the thread it is in", async () => {

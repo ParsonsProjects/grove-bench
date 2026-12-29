@@ -720,3 +720,34 @@ describe('DraftPane follow-ups', () => {
     await waitFor(() => expect(listed()).toBeNull());
   });
 });
+
+describe('DraftPane keyboard', () => {
+  it('puts the keyboard back in the message box when the draft is asked for again', async () => {
+    render(DraftPane);
+    const box = screen.getByLabelText('First message');
+    await waitFor(() => expect(box).toHaveFocus());
+    box.blur();
+    draftStore.show();
+    await waitFor(() => expect(box).toHaveFocus());
+  });
+
+  it('is a combobox over the skills while they are listed, and Tab closes the list', async () => {
+    mockGroveBench.listAgentSkills.mockResolvedValue([
+      { name: 'review', description: 'Review a PR', command: '/review' }, { name: 'release', description: 'Ship it', command: '/release' },
+    ] as never);
+    draftStore.forgetSkills();
+    render(DraftPane);
+    const box = screen.getByLabelText<HTMLTextAreaElement>('First message');
+    expect(box).not.toHaveAttribute('role');
+    await fireEvent.input(box, { target: { value: '/re' } });
+    await screen.findAllByRole('option');
+    await fireEvent.keyDown(box, { key: 'ArrowDown' });
+    const at = () => document.getElementById(box.getAttribute('aria-activedescendant') ?? '');
+    await waitFor(() => expect(at()).toHaveAttribute('aria-selected', 'true'));
+    expect(at()).toBe(screen.getAllByRole('option')[1]);
+
+    expect(await fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(box).toHaveValue('/re');
+  });
+});

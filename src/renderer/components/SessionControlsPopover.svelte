@@ -20,12 +20,14 @@
   import AgentSettingsTrigger from './AgentSettingsTrigger.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { keepFocus } from '../lib/return-focus.js';
   import { Button } from '$lib/components/ui/button/index.js';
 
   export interface ModelOption { value: string; label: string; contextWindow?: number }
 
   let { sessionId, modelOptions = [] }: { sessionId: string; modelOptions?: ModelOption[] } = $props();
 
+  const uid = $props.id();
   let open = $state(false);
   /** The line it opens on: the plan usage when an alert sent you here. */
   let initial = $state('model');
@@ -92,6 +94,22 @@
   $effect(() => { if (!open) { switchTo = null; switchError = ''; } });
   let running = $derived(messageStore.getIsRunning(sessionId));
 
+  // The settings and the question take each other's place, and the button
+  // that was pressed goes with them.
+  let switchEl = $state<HTMLElement | null>(null);
+  let settingsEl = $state<HTMLElement | null>(null);
+  function askSwitch(id: string) {
+    switchTo = agentChoices.find((a) => a.id === id) ?? null;
+    void keepFocus(() => switchEl?.querySelector('[data-cancel]'));
+  }
+  function cancelSwitch() {
+    switchTo = null;
+    switchError = '';
+    initial = 'agent';
+    // The Agent line, which is the one open.
+    void keepFocus(() => settingsEl?.querySelector('[aria-expanded="true"]'));
+  }
+
   /** Hand this conversation to another agent (main's switchAgent). */
   async function switchAgent(adapterId: string, transcript: boolean) {
     switching = true;
@@ -138,29 +156,30 @@
     <!-- In place of the settings until it's answered. Switching sends the
          thread to another provider only if the user picks the transcript
          button, which says so. -->
-    <div class="flex flex-col gap-2 px-3 py-2" role="group" aria-label="Switch agent">
-      <p class="font-medium text-foreground">Switch this thread to {target.displayName}?</p>
-      <p class="text-muted-foreground">
+    <div bind:this={switchEl} class="flex flex-col gap-2 px-3 py-2" role="group" aria-label="Switch agent" aria-describedby="{uid}-switch {uid}-what">
+      <p id="{uid}-switch" class="font-medium text-foreground">Switch this thread to {target.displayName}?</p>
+      <p id="{uid}-what" class="text-muted-foreground">
         The thread, its files and checkpoints stay. {target.displayName} can get a short transcript with your next message, to carry on
         where {agentName} left off: your messages, {agentName}'s replies and the files changed. That transcript goes to {target.displayName}'s provider.
         {#if running}The turn that is running now stops.{/if}
       </p>
       {#if switchError}<p class="text-destructive" role="alert">{switchError}</p>{/if}
       <div class="flex flex-col items-start gap-1.5">
-        <Button size="xs" disabled={switching} onclick={() => switchAgent(target.id, true)}>Switch and send the transcript</Button>
-        <Button variant="subtle" size="xs" disabled={switching} onclick={() => switchAgent(target.id, false)}>Switch without it</Button>
+        <Button size="xs" busy={switching} onclick={() => switchAgent(target.id, true)}>Switch and send the transcript</Button>
+        <Button variant="subtle" size="xs" busy={switching} onclick={() => switchAgent(target.id, false)}>Switch without it</Button>
         <span class="flex items-center gap-2">
           <Button variant="link" size="xs" class="px-0" onclick={() => startWithAgent(target.id)}>New thread instead</Button>
-          <Button variant="quiet" size="xs" onclick={() => { switchTo = null; switchError = ''; }}>Cancel</Button>
+          <Button variant="quiet" size="xs" onclick={cancelSwitch} data-cancel>Cancel</Button>
         </span>
       </div>
     </div>
   {:else}
+    <div class="contents" bind:this={settingsEl}>
     <AgentSettingsPanel
       agentId={agentType}
       {agentName}
       agents={agentChoices}
-      onagent={(id) => { switchTo = agentChoices.find((a) => a.id === id) ?? null; }}
+      onagent={askSwitch}
       started
       models={modelOptions}
       {model}
@@ -168,8 +187,8 @@
       {controls}
       valueOf={(id: string) => messageStore.getControlValue(sessionId, id)}
       oncontrol={choose}
-      shortcuts
       {initial}
     />
+    </div>
   {/if}
 </StatusBarPopover>

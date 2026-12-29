@@ -41,6 +41,18 @@ Click any file to see its diff. Two view modes are available:
 
 **open in Changes** on an edit in the [thread](thread-tab.md) opens this tab at that file, in the project it's in: the thread's own, or a linked one. If you chose **Uncommitted** and the file isn't there (the agent committed it), the tab switches to **All changes**, which has it. If the file isn't in the list (the edit was undone, or git ignores the file), the line above the list says so, and the tab stays as it is. **Back to the thread**, at the right of that line, closes the panel and takes you back to the thread; it goes once you leave the tab another way.
 
+## Reviewing from the keyboard
+
+`Alt+2` opens the tab, and pressing it again puts you on the selected file. In the file list, `Up` and `Down` move from file to file.
+
+The diff is one stop for `Tab`. In it:
+
+- `Up` and `Down` move from line to line, `Home` and `End` go to the ends, and `Page Up` and `Page Down` scroll
+- `Enter` comments on the line. Hold `Shift` and press `Up` or `Down` first to pick several lines
+- `Ctrl+Enter` saves the comment and `Esc` closes it, back on the line
+
+While you're anywhere in this tab, except in a text box, these work on the selected file: `N` and `P` go to the next and previous part of the diff, `S` stages or unstages it (in **Uncommitted**), `V` switches between unified and side-by-side, and `X` marks it viewed and goes on to the next one. **Changes by turn** has the same keys, except `S`.
+
 ## File Search
 
 Use the **Filter files** box at the top of the file list to filter files by name. This is helpful when the agent has modified many files.

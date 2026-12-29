@@ -45,6 +45,11 @@ class SkillsPanelStore {
   /** What runs once the editor's or the schedule form's unsaved changes are
    *  dropped, while it asks. */
   pendingDiscard = $state<(() => void) | null>(null);
+  /** The schedule whose Delete asks "are you sure?", in the Scheduled tab. */
+  confirmDeleteId = $state<string | null>(null);
+  /** The skill last opened in the editor, by name: the list, drawn again as
+   *  the editor goes, puts the keyboard back on its card and clears this. */
+  lastEdited: string | null = null;
   /** The This thread tab's sections folded away, kept while the app runs. */
   collapsed = $state<SkillGroupId[]>([]);
   /** The This thread tab's search, kept while a skill is edited. */
@@ -83,6 +88,7 @@ class SkillsPanelStore {
     this.form = null;
     this.pendingDiscard = null;
     this.edit = { sessionId, skill, file: null, text: '' };
+    this.lastEdited = skill.name;
     this.open = true;
   }
 
@@ -134,6 +140,8 @@ class SkillsPanelStore {
     this.formDirty = false;
     this.edit = null;
     this.pendingDiscard = null;
+    this.confirmDeleteId = null;
+    this.lastEdited = null;
     this.query = '';
   }
 }

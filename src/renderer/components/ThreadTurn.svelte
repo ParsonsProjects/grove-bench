@@ -21,9 +21,10 @@
   import { formatTurnTime, isWorkStep, retryLinks, showsImagesFolded, tallyTurn, type Turn, type TurnStatus } from '$lib/turns.js';
   import { writtenImageOf } from '$lib/written-image.js';
   import { formatSentTime } from '$lib/message-dates.js';
-  import { approvalRequest } from '$lib/tool-names.js';
+  import { isWaiting, waitingFor as waitingForRequest } from '$lib/waiting-request.js';
+  import { keepFocus } from '$lib/return-focus.js';
   import { formatUsd } from '../../shared/limits.js';
-  import { toolViewOf, toolViewSummary } from '../../shared/tool-view.js';
+  import { toolViewOf } from '../../shared/tool-view.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import TurnStep from './TurnStep.svelte';
@@ -81,6 +82,25 @@
   } = $props();
 
   let section = $state<HTMLElement>();
+  let foldedLine = $state<HTMLElement>();
+  let foldButton = $state<HTMLElement | null>(null);
+  let summaryLine = $state<HTMLElement>();
+
+  /** Each of these gives way to the other, and the keyboard goes along. */
+  function fold(to: boolean) {
+    onfold(to);
+    void keepFocus(() => (to ? foldedLine : foldButton));
+  }
+
+  /** The line goes: on to the first step it stood for. */
+  function showEarlier() {
+    const first = shown.find(isFolded)?.id;
+    onallsteps?.();
+    void keepFocus(
+      () => (first ? section?.querySelector(`[data-msg-id="${CSS.escape(first)}"] button`) : null),
+      () => summaryLine,
+    );
+  }
 
   let links = $derived(retryLinks(turn.msgs));
   let tally = $derived(tallyTurn(turn.msgs, links));
@@ -122,7 +142,9 @@
 
   /** Runs of steps and of what stays in view, in order, and where earlier
    *  steps are left out. With the steps folded, only a step's images stay
-   *  (showsImagesFolded). */
+   *  (showsImagesFolded). A request that waits is a run of its own: answering
+   *  the one before it would otherwise draw it again, and drop what is typed
+   *  in it and the keyboard. */
   type Segment = { kind: 'work' | 'view'; msgs: ChatMessage[] } | { kind: 'earlier'; count: number };
   let segments = $derived.by(() => {
     const out: Segment[] = [];
@@ -137,7 +159,7 @@
       if (step && !workOpen && !showsImagesFolded(msg)) continue;
       const kind = step && workOpen ? 'work' : 'view';
       const last = out[out.length - 1];
-      if (last && last.kind === kind) last.msgs.push(msg);
+      if (last && last.kind === kind && !isWaiting(msg) && !isWaiting(last.msgs[0])) last.msgs.push(msg);
       else out.push({ kind, msgs: [msg] });
     }
     return out;
@@ -164,18 +186,8 @@
    *  (sessionSubtitle), and what it would act on. */
   let waitingFor = $derived.by((): { what: string; target?: string } | null => {
     if (status !== 'attention') return null;
-    const msg = turn.msgs.findLast((m) => (m.kind === 'permission' || m.kind === 'question' || m.kind === 'elicitation' || m.kind === 'limit') && !m.resolved);
-    switch (msg?.kind) {
-      case 'permission': {
-        const view = toolViewOf(msg);
-        const what = approvalRequest(msg.toolName, view);
-        return { what: what.charAt(0).toUpperCase() + what.slice(1), target: toolViewSummary(view) || undefined };
-      }
-      case 'question': return { what: 'Waiting for your answer' };
-      case 'elicitation': return { what: 'Waiting for your input' };
-      case 'limit': return { what: 'Paused at a limit' };
-      default: return { what: 'Waiting for you' };
-    }
+    const msg = turn.msgs.findLast(isWaiting);
+    return msg ? waitingForRequest(msg) : { what: 'Waiting for you' };
   });
 
   let label = $derived.by(() => {
@@ -250,12 +262,13 @@
 <section bind:this={section} data-turn={turn.id} class="my-3">
   {#if folded && turn.prompt}
     <button
+      bind:this={foldedLine}
       type="button"
       data-msg-id={turn.prompt.id}
       class="w-full flex items-center gap-2 px-3 py-1 border-l-2 border-border text-xs text-left hover:bg-accent/50"
       aria-expanded="false"
       title="Open this turn"
-      onclick={() => onfold(false)}
+      onclick={() => fold(false)}
     >
       <ChevronRightIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span class="text-primary select-none" aria-hidden="true">&gt;</span>
@@ -276,13 +289,14 @@
         <div class="flex-1 min-w-0">{@render row(turn.prompt, 'detailed', undefined)}</div>
         {#if !running}
           <Button
+            bind:ref={foldButton}
             variant="quiet"
             size="icon-2xs"
             class="mt-2.5 mr-1 shrink-0"
             title="Fold this turn to one line"
             aria-label="Fold this turn"
             aria-expanded="true"
-            onclick={() => onfold(true)}
+            onclick={() => fold(true)}
           ><ChevronUpIcon /></Button>
         {/if}
       </div>
@@ -290,6 +304,7 @@
 
     {#if hasWork || running}
       <button
+        bind:this={summaryLine}
         type="button"
         class="w-full {SUMMARY} text-left hover:bg-accent/50"
         aria-expanded={workOpen}
@@ -306,7 +321,7 @@
     {#each segments as seg (seg.kind === 'earlier' ? 'earlier' : seg.msgs[0].id)}
       {#if seg.kind === 'earlier'}
         <div class="ml-[18px] pl-3 border-l border-border text-xs">
-          <Button variant="quiet" size="inline" onclick={() => onallsteps?.()}>
+          <Button variant="quiet" size="inline" onclick={showEarlier}>
             {seg.count === 1 ? 'Show 1 earlier step' : `Show ${seg.count} earlier steps`}
           </Button>
         </div>

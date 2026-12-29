@@ -33,7 +33,7 @@ const m = vi.hoisted(() => {
       'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'copyProjectFiles', 'unlinkProject',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
-    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject'),
+    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage'),
     adapterRegistry: fns('get', 'getDefault', 'getBuiltInDefault', 'list'),
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects'),
@@ -969,6 +969,14 @@ describe('conversation lifecycle', () => {
   it('SESSION_RESUME fails when the worktree is gone', async () => {
     m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(undefined);
     await expect(invoke(IPC.SESSION_RESUME, 'gone', '/repo')).rejects.toThrow('Worktree gone not found');
+  });
+
+  it('PREVIEW_FOCUS puts the keyboard in the thread\'s page, and takes only a thread id', () => {
+    m.previewManager.focusPage.mockReturnValueOnce(true);
+    expect(invoke(IPC.PREVIEW_FOCUS, 's1')).toBe(true);
+    expect(m.previewManager.focusPage).toHaveBeenCalledWith('s1');
+    expect(() => invoke(IPC.PREVIEW_FOCUS, { id: 's1' })).toThrow('Invalid preview request');
+    expect(m.previewManager.focusPage).toHaveBeenCalledOnce();
   });
 
   it('SESSION_CLOSE stops the preview, terminal and agent', async () => {

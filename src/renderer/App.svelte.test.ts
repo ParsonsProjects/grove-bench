@@ -121,6 +121,25 @@ describe('App shortcuts', () => {
     }
   });
 
+  it('goes to the landing with Ctrl+G, and the keyboard with it', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/repo']);
+    getOpenTabs.mockClear();
+    render(App);
+    await vi.waitFor(() => expect(mockGroveBench.setOpenTabs).toHaveBeenCalled(), { timeout: 5000 });
+    store.sessions = [{ id: 'a', branch: 'feat-a', displayName: 'Fix it', repoPath: '/repo', status: 'running' }] as typeof store.sessions;
+    store.activeSessionId = 'a';
+    flushSync();
+    (document.activeElement as HTMLElement).blur();
+    try {
+      await fireEvent.keyDown(window, { key: 'g', ctrlKey: true });
+      expect(store.activeSessionId).toBeNull();
+      await vi.waitFor(() => expect(document.activeElement?.closest('main')).not.toBeNull());
+    } finally {
+      mockGroveBench.listRepos.mockResolvedValue([]);
+    }
+  });
+
   it('opens and closes the agent monitor with Ctrl+Shift+A', async () => {
     mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
     render(App);

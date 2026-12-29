@@ -42,6 +42,12 @@
   ];
   let groups = $derived(GROUPS.map((g) => ({ title: g.title, files: (files ?? []).filter(g.has) })).filter((g) => g.files.length > 0));
 
+  /** What F6 and Alt+7 land on: the first file still there. */
+  let firstKey = $derived.by(() => {
+    const first = groups.flatMap((g) => g.files).find((f) => !missing[threadFileKey(f)]);
+    return first && threadFileKey(first);
+  });
+
   /** An image in the list as the lightbox and its menu show it. */
   function shown(f: ThreadFile): ShownImage | null {
     const image = threadFileImage(f);
@@ -139,6 +145,7 @@
               onclick={() => openFile(f)}
               oncontextmenu={src && !gone ? (e) => openMenu(e, f) : undefined}
               data-own-menu={src && !gone ? '' : undefined}
+              data-region-focus={key === firstKey ? '' : undefined}
               disabled={gone}
               class="group/open flex items-center gap-2 min-w-0 flex-1 text-left disabled:opacity-60"
               title={openTitle(f, name)}

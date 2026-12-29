@@ -1,10 +1,12 @@
 <script lang="ts">
   import { timeAgo } from '../lib/time-ago.js';
-  import { tick, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import { memoryStore, type OldNote } from '../stores/memory.svelte.js';
   import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
+  import { matchesKey } from '../lib/keyboard-shortcuts.js';
+  import { focusWhenDone, moveFocus } from '../lib/return-focus.js';
   import { effectiveCompactTimeoutSeconds } from '../../shared/compact-timeout.js';
   import { memoryPathProblem, stampUpdatedAt } from '../../shared/memory-file.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -42,12 +44,14 @@
   const unsaved = $derived(edit !== null && edit.text !== edit.before);
   /** A question about the edit: discard it and then do `then`, or save it over
    *  a file that changed meanwhile. */
-  let asking = $state<{ kind: 'discard'; then: () => void } | { kind: 'overwrite' } | null>(null);
+  let asking = $state<{ kind: 'discard'; then: () => void; back?: () => Element | null | undefined } | { kind: 'overwrite' } | null>(null);
   const shownPath = $derived(edit?.path ?? memoryStore.selectedFile?.path ?? null);
   let showNewFile = $state(false);
   let newFilePath = $state('');
   let newFileError = $state('');
   let newFileFolder = $state('repo');
+  /** The New file dialog closed because it made the file. */
+  let createdFile = false;
   /** The file a delete is asked about, with its project: the panel must never
    *  answer for a file of the same name in another one. */
   let pendingDelete = $state<{ repo: string; path: string; shownPath: string; archived: boolean } | null>(null);
@@ -62,7 +66,7 @@
   let editButton = $state<HTMLElement | null>(null);
   let newFileButton = $state<HTMLElement | null>(null);
   let newFileInput = $state<HTMLElement | null>(null);
-  let cancelRunButton = $state<HTMLElement | null>(null);
+  let compactButton = $state<HTMLElement | null>(null);
   let tree = $state<HTMLElement | null>(null);
 
   const compactStageLabels: Record<string, string> = {
@@ -108,7 +112,7 @@
   /** A dialog over the panel is about the project shown, so the panel stays
    *  on it when another thread opens under them (a notification, the finder). */
   const dialogOpen = $derived(showNewFile || !!pendingDelete || !!backupsRepo || !!cleanupRepo
-    || !!viewingStep || !!memoryStore.compactPreview || !!memoryStore.lastCompaction);
+    || !!viewingStep || !!memoryStore.compactPreview || memoryStore.compactionReviewOpen);
   /** Whether this opening of the panel has loaded a project yet. */
   let loaded = false;
 
@@ -126,10 +130,14 @@
     });
   });
 
-  /** Leave the edit, asking first if it has unsaved changes, then do `then`. */
-  function leaveEdit(then: () => void) {
+  const fileRows = () => [...(tree?.querySelectorAll<HTMLElement>('[data-path]') ?? [])];
+  const fileRow = (path: string | undefined) => fileRows().find((row) => row.dataset.path === path);
+
+  /** Leave the edit, asking first if it has unsaved changes, then do `then`.
+   *  `back` is where the keyboard goes once the question was answered. */
+  function leaveEdit(then: () => void, back?: () => Element | null | undefined) {
     if (unsaved) {
-      asking = { kind: 'discard', then };
+      asking = { kind: 'discard', then, back };
       return;
     }
     edit = null;
@@ -137,15 +145,16 @@
     then();
   }
 
-  function discardEdit(then: () => void) {
+  function discardEdit(then: () => void, back?: () => Element | null | undefined) {
     edit = null;
     asking = null;
     then();
+    if (back) void moveFocus(back);
   }
 
   function keepEditing() {
     asking = null;
-    void tick().then(() => editBox?.focus());
+    void moveFocus(() => editBox);
   }
 
   function requestClose() {
@@ -154,7 +163,7 @@
 
   function selectFile(path: string, archived = false) {
     if (path === edit?.path) return;
-    leaveEdit(() => void memoryStore.readFile(path, archived));
+    leaveEdit(() => void memoryStore.readFile(path, archived), () => fileRow(path));
   }
 
   /** The archived note shown, when the file shown is one. */
@@ -171,8 +180,9 @@
     if (!memoryStore.selectedFile || memoryStore.selectedFile.archived) return;
     const { path, content } = memoryStore.selectedFile;
     edit = { path, before: content, text: content };
-    await tick();
-    editBox?.focus();
+    await moveFocus(() => editBox);
+    // At the top, where reading starts, not after the text just filled in
+    editBox?.setSelectionRange(0, 0);
   }
 
   /** Save the edit. If the file isn't as it was when the edit started (an
@@ -181,17 +191,24 @@
     const current = edit;
     if (!current || memoryStore.saving) return;
     asking = null;
+    const focus = focusWhenDone();
     // Dated now, so a note just edited isn't archived as an old one.
     const result = await memoryStore.writeFile(current.path, stampUpdatedAt(current.text), over ? undefined : current.before);
     if (edit !== current) return;
     if (result === 'saved') {
       edit = null;
       asking = null;
-      await tick();
-      editButton?.focus();
+      void focus(() => editButton);
     } else if (result === 'refused') {
       asking = { kind: 'overwrite' };
     }
+  }
+
+  /** Ctrl+S saves the edit from anywhere in the panel, as in the skill editor. */
+  function saveOnCtrlS(e: KeyboardEvent) {
+    if (!edit || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !matchesKey(e, 's')) return;
+    e.preventDefault();
+    if (!asking) void saveEdit();
   }
 
   function cancelEdit() {
@@ -202,10 +219,10 @@
 
   /** Show the file whose edit was left, with the keyboard on its Edit button. */
   async function showFile(path: string | undefined) {
+    const focus = focusWhenDone();
     if (path && memoryStore.files.some((f) => f.relativePath === path)) await memoryStore.readFile(path);
     else memoryStore.selectedFile = null;
-    await tick();
-    (editButton ?? newFileButton)?.focus();
+    void focus(() => editButton, () => fileRow(path), () => newFileButton);
   }
 
   function openNewFile() {
@@ -213,6 +230,7 @@
       newFilePath = '';
       newFileFolder = 'repo';
       newFileError = '';
+      createdFile = false;
       showNewFile = true;
     });
   }
@@ -233,9 +251,8 @@
       // Said in the dialog, where the name can be changed.
       memoryStore.error = null;
     } else {
+      createdFile = true;
       showNewFile = false;
-      await tick();
-      editButton?.focus();
     }
   }
 
@@ -255,35 +272,20 @@
     const { repo, path } = pendingDelete;
     const target = pendingDelete;
     pendingDelete = null;
-    const treeRows = () => [...(tree?.querySelectorAll<HTMLElement>('[data-path]') ?? [])];
-    const at = Math.max(0, treeRows().findIndex((row) => row.dataset.path === path));
+    const at = Math.max(0, fileRows().findIndex((row) => row.dataset.path === path));
+    const focus = focusWhenDone();
     await memoryStore.deleteFiles(repo, [target]);
-    await tick();
     // The row that took its place, or the last one.
-    const rows = treeRows();
-    (rows[Math.min(at, rows.length - 1)] ?? newFileButton)?.focus();
+    void focus(() => { const rows = fileRows(); return rows[Math.min(at, rows.length - 1)]; }, () => newFileButton);
   }
 
   function switchRepo(repoPath: string) {
-    leaveEdit(() => void memoryStore.loadForRepo(repoPath));
-  }
-
-  async function startCompaction(model: string | undefined) {
-    const run = memoryStore.compact(model);
-    await tick();
-    // Compact is disabled while it runs, so it can't take the focus back.
-    cancelRunButton?.focus();
-    await run;
+    leaveEdit(() => void memoryStore.loadForRepo(repoPath), () => document.getElementById('memory-project'));
   }
 
   async function deleteNotes(repo: string, notes: OldNote[]) {
     cleanupRepo = null;
     await memoryStore.deleteFiles(repo, notes);
-  }
-
-  function closeSummary() {
-    memoryStore.lastCompaction = null;
-    memoryStore.undoError = null;
   }
 
   // ─── Budget meter ───
@@ -325,6 +327,7 @@
       e.preventDefault();
       keepEditing();
     }}
+    onkeydown={saveOnCtrlS}
   >
     <Dialog.Header>
       <Dialog.Title>Project memory</Dialog.Title>
@@ -457,7 +460,7 @@
               <span class="text-xs text-muted-foreground truncate" title={edit.path}>{edit.path}</span>
               <div class="flex items-center gap-1 shrink-0">
                 <Button size="sm" variant="quiet" onclick={cancelEdit} disabled={!!asking}>Cancel</Button>
-                <Button size="sm" onclick={() => saveEdit()} disabled={memoryStore.saving || !!asking}>
+                <Button size="sm" onclick={() => saveEdit()} busy={memoryStore.saving} disabled={!!asking}>
                   {memoryStore.saving ? 'Saving...' : 'Save'}
                 </Button>
               </div>
@@ -470,7 +473,7 @@
                   ? `Discard your changes to ${edit.path}?`
                   : `${edit.path} was changed or removed while you were editing it. Save your version over it?`}
                 confirm={question.kind === 'discard' ? 'Discard' : 'Save over it'}
-                onconfirm={() => { if (question.kind === 'discard') discardEdit(question.then); else void saveEdit(true); }}
+                onconfirm={() => { if (question.kind === 'discard') discardEdit(question.then, question.back); else void saveEdit(true); }}
                 oncancel={keepEditing}
               />
             {/if}
@@ -539,14 +542,19 @@
           <Button
             size="2xs"
             variant="outline-destructive"
-            bind:ref={cancelRunButton}
-            onclick={() => memoryStore.cancelCompact()}
+            onclick={() => { void memoryStore.cancelCompact(); void moveFocus(() => compactButton); }}
             aria-label="Cancel the compaction of {compactingName}"
             title="Stop now. Steps already finished stay applied, and Undo reverts them."
           >
             Cancel
           </Button>
         </div>
+      {:else if memoryStore.compactionIsHere && !memoryStore.compactionReviewOpen}
+        <!-- It finished while something was being typed, or with the panel closed -->
+        <p class="text-xs text-muted-foreground" role="status">
+          {memoryStore.compactionSummary}
+          <Button variant="link" size="inline" class="text-xs" onclick={() => memoryStore.reviewCompaction()}>Review</Button>
+        </p>
       {/if}
 
       {#if compactSteps.length > 0}
@@ -568,8 +576,10 @@
         <Button
           size="sm"
           variant="subtle"
+          bind:ref={compactButton}
           onclick={() => memoryStore.openCompactPreview()}
-          disabled={memoryStore.compacting || memoryStore.compactPreviewLoading || memoryStore.files.length === 0}
+          busy={memoryStore.compacting || memoryStore.compactPreviewLoading}
+          disabled={memoryStore.files.length === 0}
           title={memoryStore.compacting
             ? `Compacting ${compactingName}`
             : 'Merge overlapping notes, resolve contradictions, and describe files that have no description. Shows what it will use before it starts.'}
@@ -602,7 +612,16 @@
 
 {#if showNewFile}
   <Dialog.Root open={true} onOpenChange={(o) => { if (!o) showNewFile = false; }}>
-    <Dialog.Content class="max-w-xs" onOpenAutoFocus={(e: Event) => { e.preventDefault(); newFileInput?.focus(); }}>
+    <Dialog.Content
+      class="max-w-xs"
+      onOpenAutoFocus={(e: Event) => { e.preventDefault(); newFileInput?.focus(); }}
+      onCloseAutoFocus={(e: Event) => {
+        // Back to New, or on to the file it made. (The control that had the
+        // keyboard may be the question about unsaved changes, now gone.)
+        e.preventDefault();
+        void moveFocus(() => (createdFile ? editButton : null), () => newFileButton);
+      }}
+    >
       <Dialog.Header>
         <Dialog.Title>New memory file</Dialog.Title>
       </Dialog.Header>
@@ -641,7 +660,7 @@
       </div>
       <Dialog.Footer>
         <Button size="sm" variant="subtle" onclick={() => showNewFile = false}>Cancel</Button>
-        <Button size="sm" onclick={createNewFile} disabled={!newFilePath.trim() || memoryStore.saving}>Create</Button>
+        <Button size="sm" onclick={createNewFile} busy={memoryStore.saving} disabled={!newFilePath.trim()}>Create</Button>
       </Dialog.Footer>
     </Dialog.Content>
   </Dialog.Root>
@@ -654,7 +673,7 @@
     project={store.repoDisplayName(memoryStore.compactPreviewRepo ?? '')}
     changed={memoryStore.compactPreviewChanged}
     model={memoryStore.compactPreviewModel}
-    onstart={startCompaction}
+    onstart={(model: string | undefined) => memoryStore.compact(model)}
     oncancel={() => memoryStore.closeCompactPreview()}
   />
 {/if}
@@ -680,8 +699,13 @@
 {/if}
 
 <!-- Only over the open panel: a run that ends with it closed says so in a toast. -->
-{#if open && memoryStore.lastCompaction && memoryStore.lastCompactionRepo}
-  <MemorySummaryDialog status={memoryStore.lastCompaction} repo={memoryStore.lastCompactionRepo} onclose={closeSummary} />
+{#if open && memoryStore.compactionReviewOpen && memoryStore.lastCompaction && memoryStore.lastCompactionRepo}
+  <MemorySummaryDialog
+    status={memoryStore.lastCompaction}
+    repo={memoryStore.lastCompactionRepo}
+    onclose={() => memoryStore.dismissCompaction()}
+    back={() => compactButton}
+  />
 {/if}
 
 {#if backupsRepo}

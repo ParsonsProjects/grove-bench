@@ -22,6 +22,7 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
   import { errorMessage } from '../../shared/error-message.js';
+  import { keepFocus, moveFocus } from '../lib/return-focus.js';
 
   /**
    * The Changes tab: git status (the whole branch since its base, by
@@ -177,6 +178,7 @@
     return reviewStore.getComments(sessionId).filter((c) => (c.context ?? '') === (commentContext ?? ''));
   });
   let reviewOpen = $state(false);
+  let reviewButton = $state<HTMLElement | null>(null);
   const loadPrReviewDialog = lazyComponent(() => import('./PrReviewDialog.svelte'));
   let posted = $state<{ prNumber: number; event: PrReviewEvent; result: PrReviewSubmitResult } | null>(null);
 
@@ -250,6 +252,7 @@
   let pushing = $state(false);
   let generatingMsg = $state(false);
   let commitError = $state('');
+  let commitBoxEl = $state<HTMLElement | null>(null);
 
   async function generateMessage() {
     if (generatingMsg || committing || stagedEntries.length === 0) return;
@@ -276,6 +279,8 @@
       await gitStatusStore.commit(sessionId, commitMessage);
       committed = true;
       commitMessage = '';
+      // Commit can't be pressed with no message, and would drop the keyboard.
+      if (commitBoxEl?.contains(document.activeElement)) void moveFocus(() => commitBoxEl?.querySelector('textarea'));
       if (andPush) {
         pushing = true;
         await prStore.push(sessionId);
@@ -329,10 +334,10 @@
 
 {#snippet sidebarTop()}
   <!-- Reads the scope from the store, so a switch that fails leaves the
-       toggle where it was. Spans the sidebar, each option taking half. -->
+       toggle where it was. Not disabled while it switches, which would drop
+       the keyboard: setScope ignores a second pick meanwhile. Spans the sidebar, each option taking half. -->
   <Segmented.Root
     bind:value={() => (isBranchScope ? 'branch' : 'working'), (v) => setScope(v as DiffScope)}
-    disabled={switchingScope}
     aria-label="Diff scope"
     class="flex-1 min-w-0"
   >
@@ -369,20 +374,22 @@
 
 {#snippet commitBox()}
   {#if canCommit}
-    <div class="border-t border-border p-2 shrink-0 space-y-1.5">
+    <div bind:this={commitBoxEl} class="border-t border-border p-2 shrink-0 space-y-1.5">
       <div class="relative">
         <textarea
           bind:value={commitMessage}
+          aria-label="Commit message"
           placeholder={generatingMsg ? 'Generating…' : 'Commit message…'}
           rows="2"
           onkeydown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void doCommit(); } }}
-          class="w-full text-xs bg-background/50 border border-border/50 px-2 py-1 pr-6 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary/50 resize-none"
+          class="w-full text-xs bg-background/50 border border-border/50 px-2 py-1 pr-6 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-none"
         ></textarea>
         <Button
           size="icon-2xs"
           variant="quiet"
           onclick={generateMessage}
-          disabled={generatingMsg || committing || stagedEntries.length === 0}
+          busy={generatingMsg || committing}
+          disabled={stagedEntries.length === 0}
           class="absolute right-0.5 top-0.5 disabled:cursor-not-allowed"
           title="Generate a commit message from the staged changes"
           aria-label="Generate a commit message from the staged changes"
@@ -406,7 +413,8 @@
         <Button
           size="xs"
           onclick={() => doCommit()}
-          disabled={!commitMessage.trim() || committing || mergeConflicts}
+          busy={committing}
+          disabled={!committing && (!commitMessage.trim() || mergeConflicts)}
           class="flex-1 disabled:cursor-not-allowed"
           title={mergeConflicts ? 'Mark each conflict resolved first' : undefined}
         >
@@ -416,7 +424,8 @@
           size="xs"
           variant="subtle"
           onclick={() => doCommit(true)}
-          disabled={!commitMessage.trim() || committing || mergeConflicts}
+          busy={committing}
+          disabled={!committing && (!commitMessage.trim() || mergeConflicts)}
           class="disabled:cursor-not-allowed"
           title="Commit staged files, then push the branch to origin"
         >
@@ -435,7 +444,7 @@
         {@const done = posted}
         <Notice tone="success" class="px-2 py-1.5">
           {#snippet actions()}
-            <Button size="icon-2xs" variant="quiet" onclick={() => posted = null} aria-label="Dismiss" title="Dismiss">
+            <Button size="icon-2xs" variant="quiet" onclick={() => { posted = null; void keepFocus(() => reviewButton); }} aria-label="Dismiss" title="Dismiss">
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
             </Button>
           {/snippet}
@@ -462,6 +471,7 @@
         {/if}
       </div>
       <Button
+        bind:ref={reviewButton}
         size="xs"
         onclick={() => reviewOpen = true}
         class="w-full"
@@ -499,7 +509,7 @@
       size="xs"
       variant="outline-destructive"
       onclick={() => confirmEntry = entry}
-      disabled={reverting}
+      busy={reverting}
       title={isUntracked ? 'Delete this untracked file' : 'Revert this file to its state before changes'}
     >
       {#if reverting}

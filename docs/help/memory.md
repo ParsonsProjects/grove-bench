@@ -67,7 +67,7 @@ While a run goes, **Model calls** in the panel opens to a list of each one: whet
 
 Before a run changes anything, the files are saved as a timestamped snapshot inside the memory folder (the 5 most recent are kept). If the snapshot can't be saved, nothing is changed. A step is rejected, and the rest of the run carries on, when its result would leave under 15% of the text, only delete files, write a file over 16 KB or use a name Windows doesn't allow. If a merged file can't be written, the files it came from are kept.
 
-After a run, a summary lists every file that was rewritten, removed, given a description or archived, with the reason for each merge, and says how many merges were rejected. If every merge was rejected, the panel says nothing was changed. Why a run failed stays in the panel until you dismiss it or start another. If the panel is closed, a message with a **View** button says the run is done.
+After a run, a summary lists every file that was rewritten, removed, given a description or archived, with the reason for each merge, and says how many merges were rejected. If every merge was rejected, the panel says nothing was changed. Why a run failed stays in the panel until you dismiss it or start another. The summary opens by itself only while Project memory is open and you aren't typing in it. Otherwise a notification offers it with **Review**, and so does the panel until you open it.
 
 - **Undo** puts back the files that run changed. A file someone changed again since then is left alone, and Undo tells you which. Thread notes the run archived stay archived.
 - **Backups** lists all snapshots: use **View** to see a snapshot's files before restoring it. **Restore** replaces everything in repo/, conventions/ and architecture/ with the snapshot, including changes made since. It takes a snapshot of the current state first, so the restore itself can be reversed.
@@ -83,7 +83,7 @@ The Memory panel shows a budget meter (**Agent prompt budget**): how much of the
 ## Managing Memory
 
 - **Browse** — Select a project and click through folders and files to read their contents
-- **Edit** — Click **Edit** to change a memory file. Saving sets the `updatedAt` in its frontmatter. Leaving with unsaved changes asks first, and if an agent or a compaction changed the file meanwhile, Save asks before writing over it
+- **Edit** — Click **Edit** to change a memory file. `Ctrl+S` saves. Saving sets the `updatedAt` in its frontmatter. Leaving with unsaved changes asks first, and if an agent or a compaction changed the file meanwhile, Save asks before writing over it
 - **Create** — Use the + button to add a new memory file. A name that's already taken is refused, as is one Windows doesn't allow: no `< > : " | ? *`, no dot or space at the end, and no device names such as `con`
 - **Delete** — Remove outdated or incorrect memory files
 

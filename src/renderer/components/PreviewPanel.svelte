@@ -10,6 +10,7 @@
   import BotIcon from '@lucide/svelte/icons/bot';
   import GlobeIcon from '@lucide/svelte/icons/globe';
   import LogOutIcon from '@lucide/svelte/icons/log-out';
+  import KeyboardIcon from '@lucide/svelte/icons/keyboard';
   import { previewStore, type PreviewMode } from '../stores/preview.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
@@ -18,9 +19,11 @@
   import { isCovered, sameBounds, toBounds, tooltipCovers } from '$lib/preview-viewport.js';
   import { loadErrorHint } from '$lib/preview-text.js';
   import { ipcErrorText } from '$lib/mcp-errors.js';
+  import { matchesKey, modalOpen } from '$lib/keyboard-shortcuts.js';
+  import { keepPanelFocus } from '$lib/panel-focus.svelte.js';
   import { formatAge } from '../../shared/format-age.js';
   import { emulationBadges } from '../../shared/preview-emulation.js';
-  import type { PreviewBounds } from '../../shared/types.js';
+  import type { PreviewBounds, PreviewCommand } from '../../shared/types.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -42,8 +45,14 @@
   let groveAgent = $derived(settingsStore.current.groveCharacters ? conversationAgent(sessionId) : null);
 
   let address = $state('');
-  let addressFocused = $state(false);
+  /** You are typing in the address bar, so it doesn't follow the page. */
+  let addressEditing = $state(false);
   let addressEl: HTMLInputElement | undefined = $state();
+  let panelEl: HTMLDivElement | undefined = $state();
+  let enterEl = $state<HTMLElement | null>(null);
+  /** An address was opened with Enter: the keyboard goes on into the page
+   *  once it is on screen, unless you do something else first. */
+  let enterWhenShown = false;
   let navError = $state('');
   /** Shown for a few seconds after Clear sign-ins. */
   let signedOut = $state(false);
@@ -60,7 +69,7 @@
   // Keep the address bar on the page's URL unless the user is editing it.
   $effect(() => {
     const url = page?.url ?? '';
-    if (!addressFocused) address = url === 'about:blank' ? '' : url;
+    if (!addressEditing) address = url === 'about:blank' ? '' : url;
   });
 
   $effect(() => {
@@ -73,6 +82,18 @@
     addressEl?.focus();
     addressEl?.select();
   }));
+
+  // As the keyboard leaves your page it lands here: on the way back in.
+  $effect(() => previewStore.onLeavePage(sessionId, () => {
+    if (!panelEl?.contains(document.activeElement)) (enterEl ?? addressEl)?.focus();
+  }));
+
+  keepPanelFocus(
+    () => panelEl,
+    () => [mode, page?.url, page?.error, page?.crashed, page?.canGoBack, page?.canGoForward],
+    () => enterEl,
+    () => addressEl,
+  );
 
   // ─── Your page: keep the native view over the content area ───
 
@@ -122,6 +143,10 @@
     const frame = (time: number) => {
       raf = requestAnimationFrame(frame);
       if (hiding) return;
+      if (enterWhenShown && shown) {
+        enterWhenShown = false;
+        if (document.activeElement === addressEl) enterPage();
+      }
       const bounds = toBounds(host.getBoundingClientRect());
       const moved = !sameBounds(bounds, lastBounds);
       lastBounds = bounds;
@@ -205,7 +230,25 @@
   async function submitAddress(e: SubmitEvent) {
     e.preventDefault();
     if (!address.trim()) return;
-    if (await go(mode, address)) addressEl?.blur();
+    const target = mode;
+    if (!(await go(target, address))) return;
+    // The keyboard stays here until the page can take it: one that can't
+    // load leaves you at its address. The agent's is view only.
+    addressEditing = false;
+    enterWhenShown = target === 'user' && document.activeElement === addressEl;
+  }
+
+  /** Esc: the page's own address again, still in the box, as browsers do. */
+  async function undoAddress() {
+    addressEditing = false;
+    await tick();
+    addressEl?.select();
+  }
+
+  /** Put the keyboard in your page. It is a native view over this one, so
+   *  Tab doesn't get there. */
+  function enterPage() {
+    window.groveBench.previewFocus(sessionId).catch(() => { /* page may be gone */ });
   }
 
   function setMode(next: PreviewMode) {
@@ -240,18 +283,35 @@
     }
   }
 
-  function cmd(command: 'back' | 'forward' | 'reload' | 'stop' | 'devtools') {
+  function cmd(command: PreviewCommand) {
     previewStore.command(sessionId, mode, command);
   }
 
+  /** The browser keys the toolbar's tooltips name, as in the page itself
+   *  (main's previewKeyAction). */
+  function browserKey(e: KeyboardEvent, ctrl: boolean): PreviewCommand | null {
+    if (e.key === 'F5' && !e.altKey) return ctrl || e.shiftKey ? 'hardReload' : 'reload';
+    if (e.key === 'F12' && !ctrl && !e.altKey && !e.shiftKey) return 'devtools';
+    if (e.altKey && !ctrl && !e.shiftKey && e.key === 'ArrowLeft') return 'back';
+    if (e.altKey && !ctrl && !e.shiftKey && e.key === 'ArrowRight') return 'forward';
+    return null;
+  }
+
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (!active) return;
+    if (!active || modalOpen()) return;
     const ctrl = e.ctrlKey || e.metaKey;
-    if ((ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'l') || (e.altKey && !ctrl && e.key.toLowerCase() === 'd')) {
+    if ((ctrl && !e.altKey && !e.shiftKey && matchesKey(e, 'l')) || (e.altKey && !ctrl && matchesKey(e, 'd'))) {
       e.preventDefault();
       addressEl?.focus();
       addressEl?.select();
+      return;
     }
+    // Only with the keyboard in this panel: elsewhere they aren't the page's.
+    if (!panelEl?.contains(document.activeElement)) return;
+    const command = browserKey(e, ctrl);
+    if (!command) return;
+    e.preventDefault();
+    if (page?.url && !e.repeat) cmd(command);
   }
 </script>
 
@@ -293,7 +353,7 @@
   {/if}
 {/snippet}
 
-<div class="flex flex-col h-full min-h-0">
+<div class="flex flex-col h-full min-h-0" bind:this={panelEl}>
   <!-- Toolbar. Not a PanelHeader (it holds the address field), so it
        matches one: same edge, fill, padding and height. -->
   <div class="flex items-center gap-1 px-3 py-1 min-h-8 border-b border-border bg-card/50 shrink-0">
@@ -321,32 +381,41 @@
     <Button size="icon-xs" variant="quiet" onclick={() => cmd('forward')} disabled={!page?.canGoForward} title="Forward (Alt+Right)" aria-label="Forward">
       <ArrowRightIcon />
     </Button>
-    {#if page?.loading}
-      <Button size="icon-xs" variant="quiet" onclick={() => cmd('stop')} title="Stop loading" aria-label="Stop loading">
-        <XIcon />
-      </Button>
-    {:else}
-      <Button size="icon-xs" variant="quiet" onclick={() => cmd('reload')} disabled={!page?.url} title="Reload (F5)" aria-label="Reload">
-        <RotateCwIcon />
-      </Button>
-    {/if}
+    <!-- One button, so the keyboard stays on it as it turns into the other. -->
+    <Button
+      size="icon-xs"
+      variant="quiet"
+      onclick={() => cmd(page?.loading ? 'stop' : 'reload')}
+      disabled={!page?.loading && !page?.url}
+      title={page?.loading ? 'Stop loading' : 'Reload (F5)'}
+      aria-label={page?.loading ? 'Stop loading' : 'Reload'}
+    >
+      {#if page?.loading}<XIcon />{:else}<RotateCwIcon />{/if}
+    </Button>
 
     <form class="flex-1 min-w-0" onsubmit={submitAddress}>
       <input
         bind:this={addressEl}
         bind:value={address}
-        onfocus={() => { addressFocused = true; }}
-        onblur={() => { addressFocused = false; }}
-        onkeydown={(e) => { if (e.key === 'Escape') { addressEl?.blur(); } }}
+        onfocus={() => { addressEditing = true; }}
+        oninput={() => { addressEditing = true; enterWhenShown = false; }}
+        onblur={() => { addressEditing = false; enterWhenShown = false; }}
+        data-region-focus={showUserView ? undefined : ''}
+        onkeydown={(e) => { if (e.key === 'Escape') void undoAddress(); }}
         type="text"
         spellcheck="false"
         autocomplete="off"
         placeholder={mode === 'user' ? 'localhost:3000, a URL, or a file in this worktree (Ctrl+L)' : "Local URL for the agent's page, e.g. localhost:5173"}
         aria-label="Address"
-        class="block w-full h-6 bg-background border border-border px-2 py-0.5 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary/60"
+        class="block w-full h-6 bg-background border border-border px-2 py-0.5 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
       />
     </form>
 
+    {#if showUserView}
+      <Button bind:ref={enterEl} size="icon-xs" variant="quiet" onclick={enterPage} data-region-focus title="Put the keyboard in the page. F6 leaves it, and Ctrl+L goes to the address" aria-label="Go to page">
+        <KeyboardIcon />
+      </Button>
+    {/if}
     {#if mode === 'agent' && agent?.url}
       <Button size="icon-xs" variant="subtle" onclick={openAgentPageInYours} title="Open in yours: load this address in your page, where you can click around" aria-label="Open in yours">
         <UserIcon />

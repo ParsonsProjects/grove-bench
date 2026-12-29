@@ -409,7 +409,9 @@
     right: 0;
   }
   .markdown-content :global(.code-block-wrapper:hover .code-copy-btn),
-  .markdown-content :global(.table-wrapper:hover .table-copy-btn) {
+  .markdown-content :global(.table-wrapper:hover .table-copy-btn),
+  .markdown-content :global(.code-copy-btn:focus-visible),
+  .markdown-content :global(.table-copy-btn:focus-visible) {
     opacity: 1;
   }
   .markdown-content :global(.code-copy-btn:hover),

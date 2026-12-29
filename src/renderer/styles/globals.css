@@ -521,9 +521,18 @@
   }
 }
 
+/* Windows' contrast themes drop box shadows, which is what a focus ring is,
+   so there a focused control gets a real outline instead. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px;
+  }
+}
+
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
   }
   body {
     @apply bg-background;

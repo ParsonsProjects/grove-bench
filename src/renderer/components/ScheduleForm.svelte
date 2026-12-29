@@ -21,6 +21,7 @@
   import { agentsStore } from '../stores/agents.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { moveFocus } from '../lib/return-focus.js';
   import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type SkillScheduleInput } from '../../shared/skill-schedules.js';
   import { CONTROL_IDS, type ControlOption, type PermissionMode, type SkillInfo } from '../../shared/types.js';
 
@@ -99,7 +100,23 @@
   });
   onDestroy(() => { skillsPanelStore.formDirty = false; });
 
+  let cancelButton = $state<HTMLElement | null>(null);
+  /** What had the keyboard when "Discard your changes?" took it. */
+  let askedFrom: Element | null = null;
+  $effect.pre(() => {
+    if (skillsPanelStore.pendingDiscard) askedFrom = document.activeElement;
+  });
+  // Cancel or Escape goes back there, or to Cancel if that has gone.
+  $effect(() => {
+    if (skillsPanelStore.pendingDiscard || !askedFrom) return;
+    const from = askedFrom === document.body ? null : askedFrom;
+    askedFrom = null;
+    void moveFocus(() => from, () => cancelButton);
+  });
+
   onMount(() => {
+    // The button that opened the form went with the list it replaces.
+    void moveFocus(() => document.getElementById('schedule-agent'));
     // Agents load on first use, and nothing may have used them yet.
     void agentsStore.load().then(() => {
       if (!editing.agentId) editing.agentId = agentsStore.defaultId ?? '';
@@ -278,10 +295,11 @@
       {#if saveBlocker}
         <span id="schedule-save-blocker" class="text-caption text-muted-foreground mr-auto">{saveBlocker}</span>
       {/if}
-      <Button variant="subtle" size="sm" onclick={() => skillsPanelStore.unlessUnsaved(onclose)}>Cancel</Button>
+      <Button bind:ref={cancelButton} variant="subtle" size="sm" onclick={() => skillsPanelStore.unlessUnsaved(onclose)}>Cancel</Button>
       <Button
         size="sm"
-        disabled={saving || !!saveBlocker}
+        busy={saving}
+        disabled={!!saveBlocker}
         onclick={save}
         title={saveBlocker ?? undefined}
         aria-describedby={saveBlocker ? 'schedule-save-blocker' : undefined}

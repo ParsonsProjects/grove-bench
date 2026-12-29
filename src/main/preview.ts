@@ -567,7 +567,7 @@ export class PreviewManager {
       win.webContents.focus();
       const forward: PreviewKeyForward = action.kind === 'focusAddress'
         ? { action: 'focusAddress' }
-        : { action: 'key', key: input.key, ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt, metaKey: input.meta };
+        : { action: 'key', key: input.key, code: input.code, ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt, metaKey: input.meta };
       win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, forward);
     });
 
@@ -710,6 +710,16 @@ export class PreviewManager {
       page.view.setVisible(false);
       page.visible = false;
     }
+  }
+
+  /** Put the keyboard in your page: it is a view of its own, which Tab in
+   *  Grove never reaches. Only while it's on screen, so typing can't go to a
+   *  hidden page; false says it stayed in Grove. */
+  focusPage(sessionId: string): boolean {
+    const page = this.entries.get(sessionId)?.user;
+    if (!page?.visible || page.view.webContents.isDestroyed()) return false;
+    page.view.webContents.focus();
+    return true;
   }
 
   /** A picture of your page while it's on screen, for the renderer to show

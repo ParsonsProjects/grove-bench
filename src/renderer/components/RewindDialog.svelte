@@ -194,12 +194,13 @@
     {/if}
 
     <Dialog.Footer>
-      <Button variant="subtle" disabled={rewinding} onclick={() => handleOpenChange(false)}>
+      <Button variant="subtle" busy={rewinding} onclick={() => handleOpenChange(false)}>
         Cancel
       </Button>
       <Button
         variant="destructive"
-        disabled={!selectedId || rewinding || filesUnseen}
+        busy={rewinding}
+        disabled={!selectedId || filesUnseen}
         onclick={handleRewind}
       >
         {rewinding ? 'Rewinding…' : 'Rewind'}

@@ -32,6 +32,26 @@ describe('DoneToast', () => {
     expect(store.activeSessionId).toBeNull();
   });
 
+  it('names the shortcut that does the same, and goes once that was used', () => {
+    store.sessions = [{ id: 's1', branch: 'b', repoPath: '/repo', status: 'stopped' }] as never;
+    threadActionsStore.finished = { id: 's1', label: 'Fix the login' };
+    render(DoneToast);
+    expect(screen.getByText('Ctrl+Shift+T')).toBeInTheDocument();
+    store.activeSessionId = 's1';
+    flushSync();
+    expect(threadActionsStore.finished).toBeNull();
+  });
+
+  it('waits while the keyboard is on Undo', () => {
+    vi.useFakeTimers();
+    threadActionsStore.finished = { id: 's1', label: 'Fix the login' };
+    render(DoneToast);
+    screen.getByRole('button', { name: 'Undo' }).focus();
+    vi.advanceTimersByTime(20_000);
+    flushSync();
+    expect(threadActionsStore.finished).not.toBeNull();
+  });
+
   it('goes by itself', () => {
     vi.useFakeTimers();
     threadActionsStore.finished = { id: 's1', label: 'Fix the login' };

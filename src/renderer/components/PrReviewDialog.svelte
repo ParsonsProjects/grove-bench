@@ -42,11 +42,12 @@
   let body = $state('');
   let submitting = $state(false);
   let error = $state('');
+  let summaryBox = $state<HTMLTextAreaElement | null>(null);
 
   /** GitHub only lets a PR's author comment on it. */
   let ownPr = $derived(pr.viewerIsAuthor === true);
   let needsSummary = $derived(event !== 'APPROVE');
-  let canSubmit = $derived(!submitting && (!needsSummary || body.trim().length > 0));
+  let canSubmit = $derived(!needsSummary || body.trim().length > 0);
   // Taken when the dialog opens: comments added behind it aren't in the count.
   const sent = untrack(() => comments.map((c) => ({ ...c })));
 
@@ -59,7 +60,7 @@
   }
 
   async function submit() {
-    if (!canSubmit) return;
+    if (submitting || !canSubmit) return;
     submitting = true;
     error = '';
     try {
@@ -92,6 +93,7 @@
     showCloseButton={!submitting}
     escapeKeydownBehavior={submitting ? 'ignore' : 'close'}
     interactOutsideBehavior={submitting ? 'ignore' : 'close'}
+    onOpenAutoFocus={(e: Event) => { e.preventDefault(); summaryBox?.focus(); }}
   >
     <Dialog.Header>
       <Dialog.Title>Review PR #{pr.number}</Dialog.Title>
@@ -125,12 +127,11 @@
         <Label for="pr-review-body" class="mb-1 block">
           Summary{#if !needsSummary}<span class="text-muted-foreground font-normal"> (optional)</span>{/if}
         </Label>
-        <!-- svelte-ignore a11y_autofocus -->
         <textarea
+          bind:this={summaryBox}
           id="pr-review-body"
           bind:value={body}
           rows="5"
-          autofocus
           placeholder={needsSummary ? 'What should the author know? (Markdown)' : 'Anything to add? (Markdown)'}
           onkeydown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void submit(); } }}
           class="w-full text-sm bg-background border border-input px-3 py-2 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring resize-y"
@@ -154,6 +155,7 @@
         <Button variant="subtle" onclick={close} disabled={submitting}>Cancel</Button>
         <Button
           onclick={submit}
+          busy={submitting}
           disabled={!canSubmit}
           title={needsSummary && !body.trim() ? 'Write a summary to comment or request changes' : undefined}
         >

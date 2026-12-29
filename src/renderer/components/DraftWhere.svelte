@@ -10,6 +10,7 @@
   import { draftStore } from '../stores/draft.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { lozenge } from '../lib/lozenge.js';
+  import { keepFocus } from '../lib/return-focus.js';
   import DraftStartPicker from './DraftStartPicker.svelte';
   import PopupRow from './PopupRow.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
@@ -23,6 +24,14 @@
   let openRow = $state<'project' | 'linked' | null>(null);
   $effect(() => { if (!open) openRow = null; });
   const toggle = (row: 'project' | 'linked') => { openRow = openRow === row ? null : row; };
+
+  let projectEl = $state<HTMLElement | null>(null);
+  function pickProject(repo: string) {
+    draftStore.setRepo(repo);
+    openRow = null;
+    // The list folds with what was pressed: back to its line.
+    void keepFocus(() => projectEl?.querySelector('button'));
+  }
 
   const draft = $derived(draftStore.draft);
   const start = $derived(draft?.start);
@@ -90,11 +99,12 @@
       </button>
     {/snippet}
 
+    <div class="contents" bind:this={projectEl}>
     <PopupRow label="Project" value={project} title={draft.repoPath} open={openRow === 'project'} ontoggle={store.repos.length > 1 ? () => toggle('project') : undefined}>
       {#each store.repos as repo (repo)}
         <button
           type="button"
-          onclick={() => { draftStore.setRepo(repo); openRow = null; }}
+          onclick={() => pickProject(repo)}
           class={menuItem({ selected: repo === draft.repoPath, class: 'pl-3' })}
           aria-pressed={repo === draft.repoPath}
           title={repo}
@@ -103,6 +113,7 @@
         </button>
       {/each}
     </PopupRow>
+    </div>
 
     {#key draft.repoPath}
       <DraftStartPicker onclose={() => { open = false; }} />

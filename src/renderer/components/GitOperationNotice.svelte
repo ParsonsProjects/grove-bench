@@ -5,6 +5,7 @@
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { keepFocus } from '../lib/return-focus.js';
   import { operationNext, operationTitle } from '../lib/git-operation.js';
   import type { GitOperation } from '../../shared/types.js';
 
@@ -19,6 +20,7 @@
   let busy = $state<'continue' | 'abort' | null>(null);
   let confirming = $state(false);
   let error = $state('');
+  let abortButton = $state<HTMLElement | null>(null);
   // An error is dropped once git moves on a step. One from a Continue that
   // moved on and then stopped is about the step it moved to: the store
   // reloads before the call settles, so that step is in by then.
@@ -28,8 +30,14 @@
     error = '';
   });
 
-  async function act(which: 'continue' | 'abort') {
+  /** The question goes: back to the button that asked it. */
+  function answered() {
     confirming = false;
+    void keepFocus(() => abortButton);
+  }
+
+  async function act(which: 'continue' | 'abort') {
+    if (confirming) answered();
     busy = which;
     error = '';
     try {
@@ -39,6 +47,8 @@
       error = stripIpcErrorPrefix(e instanceof Error ? e.message : String(e));
     } finally {
       busy = null;
+      // Done, and this notice gone with its buttons.
+      void keepFocus(() => abortButton);
     }
   }
 
@@ -50,7 +60,8 @@
     <Button
       size="2xs"
       variant="link"
-      disabled={conflicts > 0 || running || busy !== null}
+      disabled={conflicts > 0 || running}
+      busy={busy !== null}
       title={conflicts > 0 ? 'Mark each conflict resolved first' : running ? WAITS : `git ${operation.kind} --continue`}
       onclick={() => act('continue')}
     >
@@ -59,7 +70,7 @@
   {/if}
   <!-- Past a commit made by hand, git's abort wouldn't take the branch back. -->
   {#if !operation.byHand}
-    <Button size="2xs" variant="quiet" disabled={running || busy !== null} title={running ? WAITS : undefined} onclick={() => (confirming = true)}>
+    <Button bind:ref={abortButton} size="2xs" variant="quiet" disabled={running} busy={busy !== null} title={running ? WAITS : undefined} onclick={() => (confirming = true)}>
       {busy === 'abort' ? 'Aborting…' : 'Abort'}
     </Button>
   {/if}
@@ -70,7 +81,7 @@
     class="shrink-0 border-b border-border px-3 py-2"
     message={`Abort the ${operation.kind}? The branch goes back to how it was before it started, and the conflicts you resolved are lost.`}
     confirm={`Abort ${operation.kind}`}
-    oncancel={() => (confirming = false)}
+    oncancel={answered}
     onconfirm={() => act('abort')}
   />
 {:else}

@@ -43,9 +43,6 @@
     }
   },
   "src/renderer/components/SettingsPanel.svelte": {
-    "@typescript-eslint/no-unsafe-assignment": {
-      "count": 2
-    },
     "@typescript-eslint/no-unsafe-call": {
       "count": 1
     },
@@ -53,7 +50,7 @@
       "count": 1
     },
     "@typescript-eslint/no-unsafe-return": {
-      "count": 3
+      "count": 1
     }
   },
   "src/renderer/components/Sidebar.svelte": {

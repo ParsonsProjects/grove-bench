@@ -9,6 +9,7 @@
    * when run again links to that run (`link`).
    */
   import type { ChatMessage } from '../stores/messages.svelte.js';
+  import MessageActionsButton from './MessageActionsButton.svelte';
   import ThreadMessage from './ThreadMessage.svelte';
   import ImageAttachments from './ImageAttachments.svelte';
   import MarkdownBlock from './MarkdownBlock.svelte';
@@ -83,8 +84,9 @@
 
 {#if msg.kind === 'text'}
   <!-- A note while working: smaller than the answer it leads to. -->
-  <div class="py-0.5 pl-5 text-xs text-foreground">
+  <div class="py-0.5 pl-5 text-xs text-foreground relative group/note">
     <MarkdownBlock content={msg.text} {sessionId} />
+    <MessageActionsButton msgId={msg.id} class="absolute right-0 bottom-0 z-10 bg-card group-hover/note:opacity-100" />
   </div>
 {:else if line}
   <div class="flex items-center gap-2 text-xs leading-5 min-w-0 {flash ? 'ring-1 ring-ring' : ''}">

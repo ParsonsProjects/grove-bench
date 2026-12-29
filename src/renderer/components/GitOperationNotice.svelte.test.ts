@@ -56,6 +56,14 @@ describe('GitOperationNotice', () => {
     expect(mockGroveBench.abortGitOperation).toHaveBeenCalledWith(SID, 'rebase');
   });
 
+  it('gives the keyboard back to Abort when the question is cancelled', async () => {
+    render(GitOperationNotice, { sessionId: SID, operation: REBASE, conflicts: 1 });
+    await fireEvent.click(screen.getByRole('button', { name: 'Abort' }));
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Abort' })).toHaveFocus());
+  });
+
   it('leaves finishing a merge to the commit box, in Uncommitted', () => {
     const merge = { kind: 'merge' as const, incoming: 'main', branch: 'feat' };
     gitStatusStore.scopeBySession = { [SID]: { scope: 'working' } };

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { PanelHeader } from '$lib/components/ui/panel-header/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -25,6 +26,8 @@
   import { threadSubtitle } from '../lib/thread-subtitle.js';
   import { threadLabel } from '../lib/thread-label.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
+  import { keepFocus } from '../lib/return-focus.js';
+  import { heldFocus, nearestLeft, takeFocusOnShow, type HeldFocus } from '../lib/list-focus.js';
   import {
     BOARD_COLUMNS,
     BOARD_COLUMN_LABELS,
@@ -195,6 +198,36 @@
   /** A follow-up belongs to a project, so there has to be one to add it to. */
   const canAddFollowUp = $derived(store.repos.length > 0);
 
+  let boardEl = $state<HTMLDivElement>();
+  onMount(() => void takeFocusOnShow(() => boardEl));
+
+  // A card that changes column (its agent finished a turn) is drawn again
+  // there, and one marked done goes: the keyboard follows the first, and
+  // moves to the next card in the column from the second.
+  let held: (HeldFocus & { onFollowUp: boolean }) | null = null;
+  $effect.pre(() => {
+    void lanes;
+    const column = document.activeElement?.closest('[data-board-column]');
+    const at = boardEl?.contains(column ?? null) ? heldFocus(column, '[data-board-item]') : null;
+    held = at?.item ? { ...at, onFollowUp: at.el.hasAttribute('data-board-card-follow-up') } : null;
+  });
+  $effect(() => {
+    void lanes;
+    const was = held;
+    held = null;
+    if (!was) return;
+    const cardButton = (item: Element | null | undefined) => item?.querySelector('[data-board-card]') ?? item;
+    const again = () => boardEl?.querySelector(`[data-board-item="${CSS.escape(was.item?.getAttribute('data-board-item') ?? '')}"]`);
+    void keepFocus(
+      () => was.el,
+      () => (was.onFollowUp ? again()?.querySelector('[data-board-card-follow-up]') : null),
+      () => cardButton(again()),
+      () => cardButton(nearestLeft(was)),
+      () => boardEl?.querySelector('[data-board-card]'),
+      () => boardEl?.querySelector('[data-board-back]'),
+    );
+  });
+
   /** What the Follow-ups column says with no card in it. */
   const followUpsEmpty = $derived(
     followUpsHidden ? 'Hidden by this view: follow-ups only have a project, and it filters on more than that.'
@@ -231,7 +264,7 @@
   const setPriority = (f: FollowUp, priority: FollowUpPriority) => save(() => followUpsStore.setPriority(f.id, priority));
 </script>
 
-<div class="flex flex-col h-full min-h-0 bg-background" data-board>
+<div bind:this={boardEl} class="flex flex-col h-full min-h-0 bg-background" data-board>
   <!-- wrap: the text filter goes to a row of its own when the pane is too
        narrow for it beside the title. -->
   <PanelHeader wrap>
@@ -282,7 +315,8 @@
       {/if}
     </div>
   {:else}
-    <div class="flex-1 min-h-0 overflow-auto px-3 pb-3">
+    <!-- scroll-pt: a card the keyboard comes to stops below the headings. -->
+  <div class="flex-1 min-h-0 overflow-auto px-3 pb-3 scroll-pt-16">
       {#if notice}
         <Notice tone={notice.tone} class="mt-3 break-words">
           {notice.text}

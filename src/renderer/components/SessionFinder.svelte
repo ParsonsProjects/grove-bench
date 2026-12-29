@@ -26,7 +26,7 @@
   import StatusDot from './StatusDot.svelte';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
-  import { menuPanel } from '$lib/components/ui/menu/index.js';
+  import { menuItemActive, menuPanel } from '$lib/components/ui/menu/index.js';
   import type { CrossSessionSearchHit } from '../../shared/types.js';
 
   let { onclose }: { onclose: (selectedId?: string) => void } = $props();
@@ -34,6 +34,11 @@
   let query = $state('');
   let selectedIndex = $state(0);
   let inputEl: HTMLInputElement;
+  let listEl: HTMLDivElement;
+  const uid = $props.id();
+  /** What the box names as its list, and as the row the arrow keys are on. */
+  const listId = `${uid}-list`;
+  const rowId = (index: number) => `${uid}-row-${index}`;
 
   /** Message hits kept per conversation, and in total. */
   const HITS_PER_CONVERSATION = 3;
@@ -173,6 +178,9 @@
 
   function selectPage(page: FinderPage) {
     opened = true; // the page takes the keyboard
+    // From where it was before the finder, so closing the page gives it back
+    // there: this box is gone by then.
+    if (before instanceof HTMLElement && before !== document.body && before.isConnected) before.focus({ preventScroll: true });
     onclose();
     page.open();
   }
@@ -185,7 +193,38 @@
   $effect(() => {
     const _q = query;
     selectedIndex = 0;
+    if (listEl) listEl.scrollTop = 0;
   });
+
+  /** How many rows Page Up and Page Down go: about what the list shows. */
+  const PAGE_ROWS = 8;
+
+  /** The keys move the highlighted row, and the list scrolls to keep it in
+   *  view (the pointer's row already is). */
+  async function moveTo(index: number) {
+    selectedIndex = Math.max(0, Math.min(index, totalResults - 1));
+    await tick();
+    // The first row's heading too.
+    if (selectedIndex === 0) listEl.scrollTop = 0;
+    else document.getElementById(rowId(selectedIndex))?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /** The row under a pointer that moved. Not one the keys scrolled under a
+   *  resting pointer, which the browser also reports as entered. */
+  function pointAt(e: MouseEvent, index: number) {
+    if (e.movementX || e.movementY) selectedIndex = index;
+  }
+
+  /** The mouse picks as the button goes down; a click with no button (a
+   *  screen reader's) picks too, once. */
+  function rowActions(select: () => void) {
+    return {
+      onmousedown: (e: MouseEvent) => { e.preventDefault(); select(); },
+      onclick: () => { if (!opened) select(); },
+    };
+  }
+
+  const rowClass = (index: number) => (index === selectedIndex ? `${menuItemActive} text-accent-foreground` : 'text-popover-foreground/80 hover:bg-accent/50');
 
   function sessionLabelFor(sessionId: string): { repoName: string; label: string } {
     const s = store.sessions.find((x) => x.id === sessionId);
@@ -225,10 +264,20 @@
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      selectedIndex = Math.max(0, Math.min(selectedIndex + 1, totalResults - 1));
+      void moveTo(selectedIndex + 1);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      selectedIndex = Math.max(selectedIndex - 1, 0);
+      void moveTo(selectedIndex - 1);
+    } else if (e.key === 'PageDown') {
+      e.preventDefault();
+      void moveTo(selectedIndex + PAGE_ROWS);
+    } else if (e.key === 'PageUp') {
+      e.preventDefault();
+      void moveTo(selectedIndex - PAGE_ROWS);
+    } else if ((e.key === 'Home' || e.key === 'End') && !e.shiftKey && !e.ctrlKey) {
+      // With Shift or Ctrl they still move in the text.
+      e.preventDefault();
+      void moveTo(e.key === 'Home' ? 0 : totalResults - 1);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (totalResults > 0) selectAt(selectedIndex);
@@ -269,25 +318,34 @@
         bind:this={inputEl}
         bind:value={query}
         type="text"
+        role="combobox"
+        aria-label="Search threads, messages and pages"
+        aria-autocomplete="list"
+        aria-expanded={totalResults > 0}
+        aria-controls={listId}
+        aria-activedescendant={totalResults > 0 ? rowId(selectedIndex) : undefined}
         placeholder="Search threads, messages and pages..."
         class="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
       />
     </div>
 
-    <div class="max-h-96 overflow-y-auto overflow-x-hidden">
-      {#if totalResults === 0 && !contentLoading}
-        <div class="px-3 py-4 text-xs text-muted-foreground text-center">No matches found</div>
-      {:else}
-        {#if pageResults.length > 0}
+    {#if totalResults === 0 && !contentLoading}
+      <div class="px-3 py-4 text-xs text-muted-foreground text-center" role="status">No matches found</div>
+    {/if}
+    <div bind:this={listEl} id={listId} class="max-h-96 overflow-y-auto overflow-x-hidden scroll-py-1" role="listbox" aria-label="Results">
+      {#if pageResults.length > 0}
+        <div role="group" aria-label="Go to">
           <SectionLabel class="px-3 pt-2 pb-1">Go to</SectionLabel>
           <!-- By place: two projects' folders can share a name. -->
           {#each pageResults as page, i (i)}
             <button
+              id={rowId(i)}
+              role="option"
+              aria-selected={i === selectedIndex}
               tabindex="-1"
-              class="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 transition-colors
-                {i === selectedIndex ? 'bg-accent text-accent-foreground' : 'text-popover-foreground/80 hover:bg-accent/50'}"
-              onmousedown={(e) => { e.preventDefault(); selectPage(page); }}
-              onmouseenter={() => selectedIndex = i}
+              class="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 transition-colors {rowClass(i)}"
+              {...rowActions(() => selectPage(page))}
+              onmousemove={(e) => pointAt(e, i)}
               data-finder-page
             >
               <ArrowRightIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -295,19 +353,23 @@
               {#if page.project}<span class="truncate text-muted-foreground">{page.project}</span>{/if}
             </button>
           {/each}
-        {/if}
-        {#if sessionResults.length > 0}
+        </div>
+      {/if}
+      {#if sessionResults.length > 0}
+        <div role="group" aria-label="Threads">
           <SectionLabel class="px-3 pt-2 pb-1">Threads</SectionLabel>
           {#each sessionResults as entry, n (entry.id)}
             {@const i = pageResults.length + n}
             {@const isActive = store.activeSessionId === entry.id}
             {@const detail = detailLine(entry, query)}
             <button
+              id={rowId(i)}
+              role="option"
+              aria-selected={i === selectedIndex}
               tabindex="-1"
-              class="w-full text-left px-3 py-2 text-xs flex flex-col gap-0.5 transition-colors
-                {i === selectedIndex ? 'bg-accent text-accent-foreground' : 'text-popover-foreground/80 hover:bg-accent/50'}"
-              onmousedown={(e) => { e.preventDefault(); selectSession(entry); }}
-              onmouseenter={() => selectedIndex = i}
+              class="w-full text-left px-3 py-2 text-xs flex flex-col gap-0.5 transition-colors {rowClass(i)}"
+              {...rowActions(() => selectSession(entry))}
+              onmousemove={(e) => pointAt(e, i)}
             >
               <div class="flex items-center gap-2">
                 <StatusDot state={spriteStateOf(entry.id)} />
@@ -331,9 +393,11 @@
               {/if}
             </button>
           {/each}
-        {/if}
+        </div>
+      {/if}
 
-        {#if query.trim().length >= 2 && (contentHits.length > 0 || contentLoading)}
+      {#if query.trim().length >= 2 && (contentHits.length > 0 || contentLoading)}
+        <div role="group" aria-label="In messages">
           <SectionLabel class="px-3 pt-2 pb-1 border-t border-border/50 flex items-center gap-2">
             In messages
             {#if contentLoading}
@@ -344,11 +408,13 @@
             {@const i = pageResults.length + sessionResults.length + j}
             {@const src = sessionLabelFor(hit.sessionId)}
             <button
+              id={rowId(i)}
+              role="option"
+              aria-selected={i === selectedIndex}
               tabindex="-1"
-              class="w-full text-left px-3 py-2 text-xs flex flex-col gap-0.5 transition-colors
-                {i === selectedIndex ? 'bg-accent text-accent-foreground' : 'text-popover-foreground/80 hover:bg-accent/50'}"
-              onmousedown={(e) => { e.preventDefault(); selectHit(hit); }}
-              onmouseenter={() => selectedIndex = i}
+              class="w-full text-left px-3 py-2 text-xs flex flex-col gap-0.5 transition-colors {rowClass(i)}"
+              {...rowActions(() => selectHit(hit))}
+              onmousemove={(e) => pointAt(e, i)}
             >
               <div class="flex items-center gap-2 min-w-0">
                 <span class="text-micro uppercase font-semibold shrink-0 {KIND_COLORS[hit.kind] ?? 'text-muted-foreground'}">{hit.kind}</span>
@@ -359,7 +425,7 @@
               <span class="text-muted-foreground truncate min-w-0 max-w-full pl-3.5"><HighlightedText text={hit.snippet} {query} words={!!hit.wordsApart} /></span>
             </button>
           {/each}
-        {/if}
+        </div>
       {/if}
     </div>
 

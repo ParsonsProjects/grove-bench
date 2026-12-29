@@ -103,8 +103,11 @@ beforeEach(() => {
   mockGroveBench.checkPrerequisites.mockImplementation(() => Promise.resolve(store.prerequisites ?? { git: { available: true }, agents: {} }));
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // An edit saves itself a moment later: let it, or it lands in the next test.
+  mockGroveBench.saveSettings.mockResolvedValue(undefined);
+  await settingsStore.save();
   agentsStore.list = [];
   agentsStore.loaded = false;
 });
@@ -129,6 +132,8 @@ describe('SettingsPanel default permission mode', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Grovekeepers (Agents)' }));
     expect(await screen.findByText('Default permission mode')).toBeInTheDocument();
+    // The link went with its section
+    await waitFor(() => expect(screen.getByRole('tab', { name: /Agents/ })).toHaveFocus());
   });
 
   it('lists the agent\'s own modes, with Grove Bench\'s under its own heading and no Bypass', async () => {
@@ -293,6 +298,22 @@ describe('SettingsPanel permission rules', () => {
     expect(field).toHaveValue('shell(git push *)');
     expect(field).toHaveFocus();
     expect(mockGroveBench.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('stays by a removed rule: on the next one, the one before, then the field', async () => {
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), toolDenyRules: ['a*', 'b*', 'c*'].map((p) => ({ pattern: `shell(${p})` })) });
+    const field = await openRules();
+    const remove = async (rule: string) => {
+      const button = screen.getByRole('button', { name: `Remove deny rule shell(${rule})` });
+      button.focus();
+      await fireEvent.click(button);
+    };
+    await remove('b*');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove deny rule shell(c*)' })).toHaveFocus());
+    await remove('c*');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove deny rule shell(a*)' })).toHaveFocus());
+    await remove('a*');
+    await waitFor(() => expect(field).toHaveFocus());
   });
 
   it('marks a saved rule that never matches', async () => {
@@ -983,6 +1004,9 @@ describe('SettingsPanel MCP servers', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
     expect(mockGroveBench.mcpConfigRemove).not.toHaveBeenCalled();
     expect(screen.getByText('Remove github?')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove' })).toHaveFocus());
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
 
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     // The section names the agent it shows (the default one here).
@@ -1083,8 +1107,31 @@ describe('SettingsPanel plugins', () => {
     expect(mockGroveBench.pluginUninstall).not.toHaveBeenCalled();
     expect(screen.getByText('Remove lint?')).toBeInTheDocument();
 
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove' })).toHaveFocus());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(mockGroveBench.pluginUninstall).toHaveBeenCalledWith('lint@market'));
+  });
+
+  it('keeps the keyboard on a plugin turned off, and moves on when one is removed', async () => {
+    const plugin = (name: string, enabled = true) => ({ id: `${name}@market`, version: '1.0.0', scope: 'user', enabled });
+    const list = (...installed: object[]) => mockGroveBench.pluginList.mockResolvedValue({ installed, available: [] } as never);
+    list(plugin('fmt'), plugin('lint'));
+    await renderPanel();
+    await openSection('Plugins');
+    const off = (await screen.findAllByRole('button', { name: 'Disable' }))[0];
+    off.focus();
+    list(plugin('fmt', false), plugin('lint'));
+    await fireEvent.click(off);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enable' })).toHaveFocus());
+
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    list(plugin('lint'));
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Disable' })).toHaveFocus());
+    expect(screen.queryByText('fmt')).toBeNull();
   });
 
   it("says the list didn't load, not that there are no plugins", async () => {
@@ -1109,7 +1156,7 @@ describe('SettingsPanel plugins', () => {
     await openSection('Plugins');
     await fireEvent.click(await screen.findByRole('tab', { name: 'Discover' }));
     await fireEvent.click((await screen.findAllByRole('button', { name: 'Install' }))[0]);
-    expect(await screen.findByRole('button', { name: 'Installing…' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Installing…' })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getAllByRole('button', { name: 'Install' })).toHaveLength(1);
 
     fail(new Error("Error invoking remote method 'plugin:install': Error: network down"));

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
-import { createRawSnippet } from 'svelte';
+import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { createRawSnippet, tick } from 'svelte';
 import StatusBarPopover from './StatusBarPopover.svelte';
 
 const trigger = createRawSnippet(() => ({ render: () => '<button>Open</button>' }));
@@ -114,5 +114,62 @@ describe('StatusBarPopover', () => {
     } finally {
       Element.prototype.animate = realAnimate;
     }
+  });
+
+  it('gives the keyboard back to the trigger when a choice inside closes it', async () => {
+    const { rerender } = render(StatusBarPopover, { open: true, trigger, children });
+    screen.getByRole('button', { name: 'Inside' }).focus();
+    await rerender({ open: false });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open' })).toHaveFocus());
+  });
+
+  it('leaves the keyboard with what the choice opened', async () => {
+    const box = document.body.appendChild(document.createElement('input'));
+    const { rerender } = render(StatusBarPopover, { open: true, trigger, children });
+    screen.getByRole('button', { name: 'Inside' }).focus();
+    await rerender({ open: false });
+    box.focus();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(box).toHaveFocus();
+    box.remove();
+  });
+
+  it('closes when the keyboard moves out of it, but not into a menu drawn over it, nor when nothing has it', async () => {
+    renderOpen();
+    const inside = screen.getByRole('button', { name: 'Inside' });
+    const menu = document.body.appendChild(document.createElement('div'));
+    menu.setAttribute('role', 'menu');
+    menu.tabIndex = -1;
+    const outside = document.body.appendChild(document.createElement('button'));
+
+    inside.focus();
+    inside.blur();
+    await tick();
+    expect(screen.queryByTestId('panel')).not.toBeNull();
+
+    inside.focus();
+    menu.focus();
+    await tick();
+    expect(screen.queryByTestId('panel')).not.toBeNull();
+
+    inside.focus();
+    outside.focus();
+    await tick();
+    expect(screen.queryByTestId('panel')).toBeNull();
+    expect(outside).toHaveFocus();
+    menu.remove();
+    outside.remove();
+  });
+
+  it('leaves Escape to a text box with its list of choices showing', async () => {
+    const combo = createRawSnippet(() => ({ render: () => '<input role="combobox" aria-expanded="true" aria-controls="x" />' }));
+    render(StatusBarPopover, { open: true, trigger, children: combo, testid: 'panel' });
+    const box = screen.getByRole('combobox');
+    box.focus();
+    await fireEvent.keyDown(box, { key: 'Escape' });
+    expect(screen.queryByTestId('panel')).not.toBeNull();
+    box.setAttribute('aria-expanded', 'false');
+    await fireEvent.keyDown(box, { key: 'Escape' });
+    expect(screen.queryByTestId('panel')).toBeNull();
   });
 });

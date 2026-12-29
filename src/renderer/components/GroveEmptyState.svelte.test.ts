@@ -114,6 +114,7 @@ describe('GroveEmptyState', () => {
     await fireEvent.click(screen.getByRole('button', { name: /feat-b/ }));
     expect(store.activeSessionId).toBe('b');
     expect(store.needsAttention.b).toBeUndefined();
+    expect(store.messageBoxFocus).toBe('b');
   });
 
   it('lists exactly the sidebar Conversations, in the sidebar sort order', () => {

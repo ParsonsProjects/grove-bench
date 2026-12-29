@@ -81,6 +81,9 @@
   import { panelStore } from '../stores/panels.svelte.js';
   import type { LinkedProjectStatus, SessionStatus, PrInfo } from '../../shared/types.js';
   import { limitedQueue } from '../lib/limited-queue.js';
+  import { navFollow, navStep, type NavItem } from '../lib/thread-list-nav.js';
+  import { focusLost, focusMessageBox, keepFocus } from '../lib/return-focus.js';
+  import { resizeByKey } from '../lib/resize-keys.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { splitSkillLine } from '../../shared/skill-line.js';
   import { deriveSessionName } from '../../shared/session-name.js';
@@ -152,6 +155,14 @@
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+  }
+
+  function resizeKeydown(e: KeyboardEvent) {
+    const next = resizeByKey(e.key, sidebarWidth, { min: SIDEBAR_MIN, max: SIDEBAR_MAX, edge: 'right' });
+    if (next === null) return;
+    e.preventDefault();
+    sidebarWidth = next;
+    window.groveBench.setSidebarWidth(next);
   }
 
   // Fetch conversation previews for sessions whose messages aren't loaded in the
@@ -1032,6 +1043,9 @@
     try {
       await window.groveBench.removeRepo(repoPath);
       store.removeRepo(repoPath);
+      // Its tile, which asked, is gone. From its heading, the list finds
+      // the keyboard's next place itself (followRow).
+      if (!inList) void keepFocus(...['[data-project-tile="all"]', '[data-view-picker]'].map((s) => () => sidebar?.querySelector(s)));
       // A draft can't start in a project that's gone.
       if (draftStore.draft?.repoPath === repoPath) draftStore.discard();
     } catch (e) {
@@ -1210,6 +1224,8 @@
   // where the user scrolled it after that.
   $effect(() => {
     if (!store.activeSessionId) return;
+    // The list's Tab stop goes to it too, unless the keyboard is in the list.
+    if (!inList) navKey = null;
     void tick().then(() => {
       for (const row of sidebar?.querySelectorAll('[aria-current="true"]') ?? []) row.scrollIntoView?.({ block: 'nearest' });
     });
@@ -1232,6 +1248,8 @@
   function toggleClosed() {
     triageFilter = 'all';
     showClosed = !showClosed;
+    // Back goes with the closed list.
+    void keepFocus(() => sidebar?.querySelector('[data-closed-toggle]'), () => sidebar?.querySelector('[data-view-picker]'));
   }
 
   // A thread opened from another project (the finder, a notification, Done)
@@ -1309,6 +1327,185 @@
     return sessionById.get(t.id)?.displayName || `thread ${i + 1}`;
   }
 
+  // ── The keyboard in the list: one Tab stop, and the arrow keys from there ──
+
+  const rowKey = (under: string, id: string) => `row|${under}|${id}`;
+  const headingKey = (key: string) => `heading|${key}`;
+  const railKey = (id: string) => `rail|${id}`;
+
+  /** What Up and Down go through, in order. A thread being deleted is left
+   *  out: its row can't be used any more. */
+  let navItems = $derived.by((): NavItem[] => {
+    const there = (id: string) => sessionById.has(id) && !destroying.has(id);
+    if (collapsed) return store.openConversations.filter((s) => there(s.id)).map((s) => ({ key: railKey(s.id), thread: s.id }));
+    const items: NavItem[] = draftStore.draft ? [{ key: 'draft' }] : [];
+    const addRows = (under: string, threads: ThreadFacts[]) => {
+      for (const t of threads) if (there(t.id)) items.push({ key: rowKey(under, t.id), thread: t.id });
+    };
+    if (layout.kind === 'flat') {
+      addRows('', layout.threads);
+      return items;
+    }
+    for (const g of layout.groups) {
+      items.push({ key: headingKey(g.key) });
+      if (sidebarViewsStore.isFolded(g.key)) continue;
+      if (!g.subgroups) addRows(g.key, g.threads);
+      for (const sub of g.subgroups ?? []) {
+        if (sub.showHeading) items.push({ key: headingKey(sub.key) });
+        if (!sub.showHeading || !sidebarViewsStore.isFolded(sub.key)) addRows(sub.key, sub.threads);
+      }
+    }
+    return items;
+  });
+
+  /** The item the keyboard was last on. */
+  let navKey = $state<string | null>(null);
+  /** The list's one Tab stop: where the keyboard was last, else the open
+   *  thread's row, else the first item. */
+  let navStop = $derived((navItems.find((i) => i.key === navKey)
+    ?? navItems.find((i) => i.thread !== undefined && i.thread === store.activeSessionId)
+    ?? navItems[0])?.key);
+
+  /** The keyboard is on `navKey`, or in a menu or dialog opened from there.
+   *  Not for a row that was clicked: nobody using the mouse expects the
+   *  keyboard to move to another row. */
+  let inList = false;
+  /** The thread opened with Enter, while its message box is still to take
+   *  the keyboard. The row keeps it until then: a thread that is waking or
+   *  loading has no box yet. */
+  let handingOver: string | null = null;
+
+  /** An item's own button: the first in its row or heading. */
+  function navButton(key: string): HTMLElement | null {
+    const item = [...(sidebar?.querySelectorAll<HTMLElement>('[data-nav-key]') ?? [])].find((el) => el.dataset.navKey === key);
+    return item instanceof HTMLButtonElement ? item : item?.querySelector('button') ?? null;
+  }
+
+  const OVER_THE_PAGE = '[role="dialog"], [role="alertdialog"], [role="menu"]';
+
+  // Where the keyboard is: in the list, over it, or gone elsewhere.
+  onMount(() => {
+    const onFocus = (e: FocusEvent) => {
+      if (!(e.target instanceof Element)) return;
+      const key = sidebar?.contains(e.target) ? e.target.closest<HTMLElement>('[data-nav-key]')?.dataset.navKey : undefined;
+      if (handingOver && navItems.find((i) => i.key === key)?.thread !== handingOver) {
+        // Moved on before the thread was ready: it no longer gets the keyboard.
+        if (store.messageBoxFocus === handingOver) store.messageBoxFocus = null;
+        handingOver = null;
+      }
+      if (key !== undefined) {
+        // Back from a dialog on the same row, it still has the keyboard,
+        // even if the dialog was answered with the mouse.
+        inList = (inList && key === navKey) || e.target.matches(':focus-visible');
+        navKey = key;
+      } else if (!e.target.closest(OVER_THE_PAGE)) {
+        inList = false;
+      }
+    };
+    const onPointer = (e: PointerEvent) => {
+      if (e.target instanceof Element && !e.target.closest(OVER_THE_PAGE)) inList = false;
+    };
+    document.addEventListener('focusin', onFocus);
+    document.addEventListener('pointerdown', onPointer, true);
+    return () => {
+      document.removeEventListener('focusin', onFocus);
+      document.removeEventListener('pointerdown', onPointer, true);
+    };
+  });
+
+  // A row moves (its thread went from Working to Idle, or another passed it
+  // in the order) or goes (closed, deleted), and the browser drops the
+  // keyboard with it: put it back on the thread, or on the next one.
+  let navBefore: NavItem[] = [];
+  $effect(() => {
+    const items = navItems;
+    untrack(() => {
+      if (navKey !== null) navKey = navFollow(navBefore, items, navKey);
+      navBefore = items;
+      if (inList) void followRow();
+    });
+  });
+
+  async function followRow() {
+    await tick();
+    // A row being deleted is disabled, and holds the keyboard for nothing.
+    const stuck = document.activeElement instanceof HTMLButtonElement && document.activeElement.disabled;
+    if (inList && navKey !== null && (focusLost() || stuck)) navButton(navKey)?.focus();
+  }
+
+  /** Enter on a row: open the thread and go to its message box. Not the
+   *  click's toggle, which would close the open thread again. */
+  function openFromKeyboard(id: string) {
+    if (store.activeSessionId !== id) toggleSession(id, 1);
+    handingOver = id;
+    focusMessageBox(id);
+  }
+
+  // The message box is there and has asked for the keyboard, which it takes
+  // only from nothing: let go of the row.
+  $effect(() => {
+    const wanted = store.messageBoxFocus;
+    if (!handingOver || wanted === handingOver) return;
+    const id = handingOver;
+    handingOver = null;
+    if (wanted === null && store.activeSessionId === id) void letGo();
+  });
+
+  async function letGo() {
+    const at = document.activeElement;
+    if (!focusLost() && !at?.closest('[data-nav-key]')) return;
+    inList = false;
+    if (at instanceof HTMLElement) at.blur();
+    await tick();
+    await tick();
+    // The box couldn't take it (a panel covers the chat).
+    if (!focusLost()) return;
+    inList = true;
+    void followRow();
+  }
+
+  function navKeydown(e: KeyboardEvent) {
+    if (!(e.target instanceof Element)) return;
+    const key = e.target.closest<HTMLElement>('[data-nav-key]')?.dataset.navKey;
+    if (key === undefined) return;
+    inList = true;
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const to = navStep(navItems, key, e.key);
+    if (to !== null) {
+      e.preventDefault();
+      navButton(to)?.focus();
+      return;
+    }
+    const session = sessionById.get(navItems.find((i) => i.key === key)?.thread ?? '');
+    if (!session || e.target !== navButton(key)) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      // Taken here, or the press would go on to the message box.
+      e.preventDefault();
+      if (!e.repeat) openFromKeyboard(session.id);
+    } else if (e.key === 'Delete') {
+      e.preventDefault();
+      // What the row's ✕ or bin does. Held down, it would go through the
+      // threads one by one.
+      if (e.repeat) return;
+      if (store.isOpenTab(session)) requestClose([session.id]);
+      else requestDestroy(session.id);
+    }
+  }
+
+  /** A row's description for screen readers: its tooltip, then its keys.
+   *  Spread on, as Svelte's types don't have aria-description yet. */
+  function rowDescription(title: string, open: boolean) {
+    return { 'aria-description': `${title.replaceAll('\n', '. ')}. ${open ? 'Delete closes it' : 'Delete deletes it, after asking'}, and Shift+F10 opens its menu.` };
+  }
+
+  /** To the board or back. The button pressed goes with the sidebar's other
+   *  shape, so the keyboard moves to the same one there. */
+  function switchBoard() {
+    if (boardStore.open) boardStore.showList();
+    else boardStore.show();
+    void keepFocus(...['[data-rail-board]', '[data-board-switch]'].map((s) => () => sidebar?.querySelector(s)));
+  }
+
   /** Open follow-ups in the projects still here: a removed project's can't be started. */
   /** The open thread's skills, or the schedules (of the project picked). */
   function openSkills() {
@@ -1333,6 +1530,8 @@
 
 <aside
   bind:this={sidebar}
+  aria-label="Threads"
+  data-region
   class="relative border-r border-sidebar-border flex flex-col bg-sidebar shrink-0"
   style="width: {collapsed ? RAIL_WIDTH : sidebarWidth}px"
 >
@@ -1426,7 +1625,7 @@
   {/snippet}
 
   <!-- A thread's row, in every view and under every heading -->
-  {#snippet sessionRow(session: (typeof store.sessions)[number], opts: RowOpts)}
+  {#snippet sessionRow(session: (typeof store.sessions)[number], opts: RowOpts, key: string)}
     {@const isDestroying = destroying.has(session.id)}
     {@const isStopped = session.status === 'stopped'}
     <!-- Faded a little while its agent is off, matching its character: asleep
@@ -1453,9 +1652,13 @@
     {@const ship = rowShip(session)}
     {@const stage = ship?.track.stage ?? PLAIN_BRANCH}
     {@const branchIconLabel = (session.noGit ? 'In the project folder (no git)' : session.direct ? 'Direct (no worktree)' : 'Worktree') + (ship?.summary ? `: ${ship.summary}` : '')}
-    <!-- The quick action is a sibling of the row button, not inside it: a button can't hold another. -->
+    {@const title = rowTitle(session.id, label, fullSubtitle, shells?.tooltip)}
+    <!-- The quick action is a sibling of the row button, not inside it: a
+         button can't hold another. It isn't a Tab stop: from the keyboard,
+         Delete does the same (navKeydown). -->
     <div
       class="relative group/session"
+      data-nav-key={key}
       oncontextmenu={(e) => { if (isDestroying) { e.preventDefault(); return; } openContextMenu(e, session.id); }}
       role="presentation"
     >
@@ -1463,7 +1666,10 @@
         onclick={(e) => { if (!isDestroying) toggleSession(session.id, e.detail); }}
         disabled={isDestroying}
         aria-current={store.activeSessionId === session.id ? 'true' : undefined}
-        title={rowTitle(session.id, label, fullSubtitle, shells?.tooltip)}
+        tabindex={key === navStop ? 0 : -1}
+        data-region-focus={key === navStop || undefined}
+        {...rowDescription(title, store.isOpenTab(session))}
+        {title}
         class="w-full flex flex-col pl-4 pr-2 py-1.5 text-left transition-colors
           {isDestroying ? 'opacity-50 cursor-not-allowed' : store.activeSessionId === session.id ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent/50'}
           {restFade}"
@@ -1576,6 +1782,7 @@
           <Button
             variant="quiet-destructive"
             size="icon-2xs"
+            tabindex={-1}
             title="Delete thread"
             aria-label="Delete thread {label}"
             onclick={() => requestDestroy(session.id)}
@@ -1590,7 +1797,8 @@
           <Button
             variant="quiet"
             size="icon-2xs"
-            title={`Close thread\n${CLOSE_HINT}`}
+            tabindex={-1}
+            title={`Close thread (Delete)\n${CLOSE_HINT}`}
             aria-label="Close thread {label}"
             aria-describedby="close-conversation-hint"
             onclick={() => requestClose([session.id])}
@@ -1617,7 +1825,8 @@
         <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
       </Button>
     </div>
-    <div class="flex-1 overflow-y-auto overflow-x-hidden py-2">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="flex-1 overflow-y-auto overflow-x-hidden py-2" onkeydown={navKeydown}>
       <button
         type="button"
         onclick={openDraftRow}
@@ -1637,7 +1846,7 @@
       {#if settingsStore.current.boardView}
         <button
           type="button"
-          onclick={() => { if (boardStore.open) boardStore.showList(); else boardStore.show(); }}
+          onclick={switchBoard}
           aria-pressed={boardStore.open}
           class="w-full flex justify-center py-2 transition-colors {boardStore.open ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent/50'}"
           title={boardStore.open ? 'Back to the thread list' : 'Board: your open threads as cards by stage (alpha)'}
@@ -1654,12 +1863,18 @@
         {@const subtitle = rowSubtitle(session)}
         {@const name = `${store.repoDisplayName(session.repoPath)} / ${sessionRowLabel(session)}`}
         {@const shells = describeShells(backgroundShells(session))}
+        {@const title = rowTitle(session.id, name, subtitle, shells?.tooltip)}
+        {@const key = railKey(session.id)}
         <button
+          data-nav-key={key}
+          tabindex={key === navStop ? 0 : -1}
+          data-region-focus={key === navStop || undefined}
+          {...rowDescription(title, true)}
           onclick={(e) => { if (!isDestroying) toggleSession(session.id, e.detail); }}
           oncontextmenu={(e) => { if (isDestroying) { e.preventDefault(); return; } openContextMenu(e, session.id); }}
           disabled={isDestroying}
           aria-current={store.activeSessionId === session.id ? 'true' : undefined}
-          title={rowTitle(session.id, name, subtitle, shells?.tooltip)}
+          {title}
           aria-label={shells ? `${name}, ${shells.summary}` : name}
           data-rail-session={session.id}
           class="relative w-full flex justify-center py-2 transition-colors
@@ -1716,7 +1931,7 @@
           <Button
             variant="quiet"
             size="icon-xs"
-            onclick={() => boardStore.show()}
+            onclick={switchBoard}
             title="Board: your open threads as cards by stage (alpha)"
             aria-label="Board"
             data-board-switch
@@ -1742,7 +1957,9 @@
     {/if}
   {/if}
 
-  <div class="flex-1 overflow-auto px-3 pt-2 pb-3 flex-col {collapsed ? 'hidden' : 'flex'}" data-view-list={view.id}>
+  <!-- Its rows and headings are one Tab stop (navKeydown). -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="flex-1 overflow-auto px-3 pt-2 pb-3 flex-col {collapsed ? 'hidden' : 'flex'}" data-view-list={view.id} onkeydown={navKeydown}>
     <div class="shrink-0">
       <!-- Status chips: what needs me, what is working, what finished while I was away,
            what is open and quiet, and what I flagged to come back to, among the view's
@@ -1788,6 +2005,9 @@
           onclick={openDraftRow}
           class="w-full flex flex-col pl-4 pr-2 py-1.5 text-left transition-colors {draftStore.visible && !boardStore.open ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent/50'}"
           title="New thread, not started yet"
+          data-nav-key="draft"
+          tabindex={navStop === 'draft' ? 0 : -1}
+          data-region-focus={navStop === 'draft' || undefined}
           data-draft-row
         >
           <span class="w-full flex items-center gap-2 min-w-0">
@@ -1804,7 +2024,7 @@
       {#if layout.kind === 'flat'}
         {#each layout.threads as t (t.id)}
           {@const session = sessionById.get(t.id)}
-          {#if session}{@render sessionRow(session, rowOpts())}{/if}
+          {#if session}{@render sessionRow(session, rowOpts(), rowKey('', t.id))}{/if}
         {/each}
       {:else}
         {#each layout.groups as g (g.key)}
@@ -1817,6 +2037,8 @@
               count={g.threads.length}
               counts={headingCounts(g.key)}
               {folded}
+              navKey={headingKey(g.key)}
+              tabStop={navStop === headingKey(g.key)}
               ontoggle={() => sidebarViewsStore.toggleFold(g.key)}
               onremoveproject={requestRemoveRepo}
               onnewthread={openNewAgent}
@@ -1834,6 +2056,8 @@
                       count={sub.threads.length}
                       counts={headingCounts(sub.key)}
                       folded={subFolded}
+                      navKey={headingKey(sub.key)}
+                      tabStop={navStop === headingKey(sub.key)}
                       level={2}
                       ontoggle={() => sidebarViewsStore.toggleFold(sub.key)}
                       onremoveproject={requestRemoveRepo}
@@ -1844,21 +2068,21 @@
                       <div class="pl-3">
                         {#each sub.threads as t, i (t.id)}
                           {@const session = sessionById.get(t.id)}
-                          {#if session}{@render sessionRow(session, rowOpts(branchRowLabel(sub, t, i)))}{/if}
+                          {#if session}{@render sessionRow(session, rowOpts(branchRowLabel(sub, t, i)), rowKey(sub.key, t.id))}{/if}
                         {/each}
                       </div>
                     {/if}
                   {:else}
                     {#each sub.threads as t (t.id)}
                       {@const session = sessionById.get(t.id)}
-                      {#if session}{@render sessionRow(session, rowOpts())}{/if}
+                      {#if session}{@render sessionRow(session, rowOpts(), rowKey(sub.key, t.id))}{/if}
                     {/each}
                   {/if}
                 {/each}
               {:else}
                 {#each g.threads as t (t.id)}
                   {@const session = sessionById.get(t.id)}
-                  {#if session}{@render sessionRow(session, rowOpts())}{/if}
+                  {#if session}{@render sessionRow(session, rowOpts(), rowKey(g.key, t.id))}{/if}
                 {/each}
               {/if}
               {#if g.threads.length === 0}
@@ -1924,13 +2148,23 @@
     <PanelToggle panel="sidebar" label="sidebar" />
   </div>
 
-  <!-- Resize handle: drag to adjust sidebar width (persisted) -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <!-- Resize handle: drag it, or use the arrow keys on it (persisted). Last,
+       so the sidebar's own controls come first. A focusable separator is a
+       widget (ARIA), which Svelte doesn't know. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
     onpointerdown={startResize}
+    onkeydown={resizeKeydown}
+    role="separator"
+    tabindex="0"
+    aria-orientation="vertical"
+    aria-label="Sidebar width"
+    aria-valuenow={sidebarWidth}
+    aria-valuemin={SIDEBAR_MIN}
+    aria-valuemax={SIDEBAR_MAX}
     class="absolute top-0 right-0 w-1.5 h-full cursor-col-resize z-10 -mr-0.5 {collapsed ? 'hidden' : ''}
-      {resizing ? 'bg-primary/40' : 'hover:bg-primary/25'} transition-colors"
-    title="Drag to resize sidebar"
+      {resizing ? 'bg-primary/40' : 'hover:bg-primary/25'} outline-none focus-visible:bg-ring transition-colors"
+    title="Drag to resize the sidebar, or use the arrow keys"
   ></div>
 </aside>
 
@@ -1965,13 +2199,14 @@
   <Dialog.Root open={true} onOpenChange={(o) => { if (!o) renamingSessionId = null; }}>
     <Dialog.Content class="max-w-xs">
       <Dialog.Header>
-        <Dialog.Title>Rename Agent</Dialog.Title>
+        <Dialog.Title>Rename Thread</Dialog.Title>
       </Dialog.Header>
       <!-- svelte-ignore a11y_autofocus -->
       <input
         type="text"
         bind:value={renameValue}
         onkeydown={handleRenameKeydown}
+        aria-label="Thread name"
         class="w-full text-sm bg-card border border-border px-2 py-1.5 text-foreground focus:outline-none focus:border-primary"
         autofocus
       />
@@ -2059,14 +2294,16 @@
         </div>
       {:else}
       <div class="flex items-center gap-2">
-        <Label class="shrink-0">Inactive for</Label>
+        <Label for="cleanup-days" class="shrink-0">Inactive for</Label>
         <input
+          id="cleanup-days"
+          aria-describedby="cleanup-days-unit"
           type="number"
           min="0"
           bind:value={cleanupDays}
           class="w-16 text-sm bg-card border border-border px-2 py-1 text-foreground focus:outline-none focus:border-primary"
         />
-        <span class="text-xs text-muted-foreground">days</span>
+        <span id="cleanup-days-unit" class="text-xs text-muted-foreground">days</span>
         <Segmented.Root
           value={cleanupPresetValue}
           onValueChange={(v) => cleanupDays = v}
@@ -2441,7 +2678,7 @@
         <Button variant="secondary" onclick={() => confirmRemoveRepo = null} disabled={removingRepo}>
           Cancel
         </Button>
-        <Button variant="destructive" onclick={confirmRemoveProject} disabled={linkers.length > 0 || removeRepoChecking || removingRepo || (removeRepoNeedsAnyway && !removeRepoAnyway)}>
+        <Button variant="destructive" onclick={confirmRemoveProject} busy={removingRepo} disabled={linkers.length > 0 || removeRepoChecking || (removeRepoNeedsAnyway && !removeRepoAnyway)}>
           {removingRepo ? 'Removing…' : removeRepoChecking ? 'Checking…' : 'Remove'}
         </Button>
       </Dialog.Footer>

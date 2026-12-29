@@ -41,8 +41,7 @@ async function typeQuery(input: HTMLInputElement, value: string) {
 }
 
 function resultButtons() {
-  // Result rows are buttons that aren't the close button.
-  return screen.getAllByRole('button').filter((b) => b.getAttribute('aria-label') !== 'Close search');
+  return screen.queryAllByRole('option');
 }
 
 describe('MessageSearchBar (dropdown)', () => {
@@ -103,5 +102,28 @@ describe('MessageSearchBar (dropdown)', () => {
     const { input, onclose } = renderBar();
     await fireEvent.keyDown(input, { key: 'Escape' });
     expect(onclose).toHaveBeenCalledOnce();
+  });
+});
+
+describe('MessageSearchBar for a screen reader', () => {
+  it('names the chosen match from the box, scrolls to it, and keeps matches out of the Tab order', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      const { input } = renderBar();
+      await typeQuery(input, 'parser');
+      const [first, second] = resultButtons();
+      expect(input).toHaveAttribute('role', 'combobox');
+      expect(input).toHaveAttribute('aria-activedescendant', first.id);
+      expect(first).toHaveAttribute('tabindex', '-1');
+
+      await fireEvent.keyDown(input, { key: 'ArrowDown' });
+      await tick();
+      expect(input).toHaveAttribute('aria-activedescendant', second.id);
+      expect(second).toHaveAttribute('aria-selected', 'true');
+      expect(scrolled.mock.contexts).toEqual([second]);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
   });
 });

@@ -109,6 +109,25 @@ describe('ThreadHeader', () => {
     expect(threadActionsStore.for('t1')).toEqual([]);
   });
 
+  it('gives the keyboard back to the menu button before an action, and closes the menu when it is tabbed out of', async () => {
+    thread('claude-code');
+    const trigger = () => screen.getByRole('button', { name: 'About this thread' });
+    let had: Element | null = null;
+    const remove = threadActionsStore.provide({ items: () => [{ label: 'Rename', icon: 'rename', action: () => { had = document.activeElement; } }], finish: vi.fn() });
+    render(ThreadHeader, props());
+    await openMenu();
+    (await row(/^Rename/)).focus();
+    await fireEvent.click(await row(/^Rename/));
+    expect(had).toBe(trigger());
+
+    await openMenu();
+    (await row(/^Rename/)).focus();
+    expect(screen.queryByRole('dialog')).not.toBeNull();
+    screen.getByRole('button', { name: 'Done' }).focus();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    remove();
+  });
+
   it('opens its menu when two actions share a name, as with two groups called New group', async () => {
     thread('claude-code');
     const add = { label: 'Add to New group', icon: 'folder' as const, action: vi.fn() };

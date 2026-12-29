@@ -1,5 +1,6 @@
 import { store } from './sessions.svelte.js';
 import { ViewsStore } from './views.svelte.js';
+import { focusMessageBox } from '../lib/return-focus.js';
 import { DEFAULT_BOARD_VIEW_ID, starterBoardViews, type BoardView } from '../../shared/board-views.js';
 
 /** The Board's own saved views (docs/sidebar-views-plan.md, phase 4): which
@@ -51,7 +52,10 @@ class BoardStore {
     if (!this.open) return;
     const back = store.sessions.find((s) => s.id === this.returnTo);
     this.close();
-    if (back && store.isOpenTab(back)) store.activeSessionId = back.id;
+    if (!back || !store.isOpenTab(back)) return;
+    store.activeSessionId = back.id;
+    // The button that did this went with the board.
+    focusMessageBox(back.id);
   }
 
   /** Something else took the main pane: the board closes without going back. */
@@ -60,11 +64,12 @@ class BoardStore {
     this.returnTo = null;
   }
 
-  /** Open a card's thread. */
+  /** Open a card's thread, with the keyboard in its message box. */
   openThread(id: string): void {
     this.close();
     store.activeSessionId = id;
     store.clearNeedsAttention(id);
+    focusMessageBox(id);
   }
 }
 

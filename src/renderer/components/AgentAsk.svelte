@@ -9,7 +9,7 @@
   import { prStore } from '../stores/pr.svelte.js';
   import { threadOf } from '../../shared/checkout-id.js';
 
-  let { id, label, title, name, asked, onclick, size = 'xs', variant = 'default', disabled = false }: {
+  let { id, label, title, name, asked, onclick, size = 'xs', variant = 'default', busy: reading = false, next = false }: {
     /** The checkout it is about (shared/checkout-id.ts). */
     id: string;
     label: string;
@@ -22,7 +22,10 @@
     onclick: () => void;
     size?: 'xs' | '2xs';
     variant?: 'default' | 'subtle';
-    disabled?: boolean;
+    /** What it sends is still being read. */
+    busy?: boolean;
+    /** The tab's next step: F6 into the tab goes to it. */
+    next?: boolean;
   } = $props();
 
   let canAsk = $derived(prStore.canAsk(id));
@@ -37,4 +40,4 @@
   );
 </script>
 
-<Button {size} {variant} {onclick} disabled={disabled || !canAsk || asked !== null} title={hint} aria-label={name ? `${text}: ${name}` : undefined} class="disabled:cursor-not-allowed">{text}</Button>
+<Button {size} {variant} {onclick} disabled={!canAsk} busy={reading || asked !== null} title={hint} aria-label={name ? `${text}: ${name}` : undefined} data-region-focus={next ? '' : undefined} class="disabled:cursor-not-allowed aria-disabled:cursor-not-allowed">{text}</Button>
