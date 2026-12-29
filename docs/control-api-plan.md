@@ -70,6 +70,35 @@ That keeps one path for automatic work: the drawer shows what came in, the queue
 - **Text from callers is your instruction.** Grove doesn't strip or wrap it: it can't know the format, and choosing what a source sends is the adapter's job, which you wrote or picked. The help says so plainly.
 - **Agents in Grove threads don't get `grove-control`** unless you add it to an agent yourself. A thread able to start threads is a loop and a way round the cap's intent.
 
+### Adapters: anyone can write one, often with an LLM
+
+The control API is small on purpose, so that a person (or an agent working for one) can connect a platform Grove has never heard of in an afternoon. That puts the hard parts in code nobody reviews closely, so Grove spells out what an adapter must do and checks what it can.
+
+**The contract.** An adapter that brings work in:
+
+1. **Adds follow-ups, never threads.** It calls `followup_add`; an automation decides what starts. `thread_start` is for callers that mean "now", not for sources.
+2. **Gives each item a stable `source.id`** (the platform's own id, not its title or number, which change), so polling every few minutes adds nothing twice.
+3. **Picks items by something a person controls**: a label, an assignee, a status a person sets. Never "every new ticket": tickets are often written by customers or outsiders, and everything an adapter adds is read as your instruction. This is the only gate, so the help and the skill below say it plainly.
+4. **Tags with `<platform>:<what picked it>`**, such as `linear:agent-ready` or `sentry:assigned-to-me`, so automations can match it and you can see where it came from.
+5. **Keeps keys out of the file**: an environment variable, or Windows Credential Manager. Never in the script, never in the follow-up.
+6. **Handles the platform's limits**: pagination, rate limits (back off on 429), and a clear message on a bad key.
+7. **Supports a dry run**: with `--dry-run` it prints what it would add and calls nothing that changes data.
+8. **Fails loudly and changes nothing on error**: an exit code other than 0 and one line saying why, so whatever runs it can show that it stopped.
+
+**What Grove checks.** `followup_add` refuses a call without a `source.id` from a non-person caller, a tag that isn't `name:value`, and details over the limit, each with a message that says how to put it right. `grove followup add --dry-run` validates without saving. Follow-ups an adapter added show their source and tags in the drawer, so the first run can be checked before an automation acts on them.
+
+**A skill that writes adapters.** Grove ships a skill, `write-source-adapter`, that any agent in a thread can use: "connect Sentry issues assigned to me to Grove". It carries the contract above, the Linear example (appendix), the `grove-control` tool schemas and a checklist the agent works through before it's done: dry run passes, `source.id` is stable, the filter is one a person controls, no key in the file, and how to schedule it. It writes the adapter into a folder you choose, not into a project's code.
+
+**Two ways to bring work in**, both supported:
+
+| | An adapter script | A timed automation with the platform's MCP server |
+|---|---|---|
+| Code | A small script, often generated | None: a skill that looks for work and calls `followup_add` |
+| Cost per check | Nothing | Plan usage on every run |
+| Who picks the items | Fixed rules in code | The agent, each time |
+| Needs | Node (or any language), a scheduler, a key | The platform's MCP server set up in the agent |
+| Fits | Frequent checks, exact rules | Platforms with an MCP server, rare checks, fuzzy rules ("anything that looks like a bug in auth") |
+
 ### Not in this plan
 
 - **Webhooks.** A desktop app has no public address. A webhook source needs a relay (a tunnel, or a small cloud function that adds the follow-up through a tunnel) or a poller. Where "laptop closed" matters, a cloud tool fits better: Linear's agent delegation sends an `AgentSessionEvent` when a ticket is delegated ([Linear](https://linear.app/developers/agent-interaction)), and Claude Code's cloud scheduled tasks start from a schedule, an API call or a GitHub event ([Claude Code](https://code.claude.com/docs/en/routines)).
@@ -79,7 +108,7 @@ That keeps one path for automatic work: the drawer shows what came in, the queue
 ## Phases
 
 1. **The server and reads.** `control-actions.ts`, the long-lived `grove-control` server, the setting, `control.json`, the log, the Read group, and the CLI. Proves the transport with nothing that starts work.
-2. **Follow-ups in, by tag.** `tags` and `source` on follow-ups (saved, shown, kept when edited), `followup_add` through the API with `source.id` dedupe, and the tag on the follow-up trigger in the form. The Linear-label case works end to end with a small poller script.
+2. **Follow-ups in, by tag.** `tags` and `source` on follow-ups (saved, shown, kept when edited), `followup_add` through the API with `source.id` dedupe and the checks above, `--dry-run`, and the tag on the follow-up trigger in the form. The Linear-label case works end to end with the appendix's script. Then the `write-source-adapter` skill and the adapter contract in the help.
 3. **Automations and the gate.** `automation_*` and `automations_pause/resume`.
 4. **Threads.** `thread_start` through the window and the gate, then `thread_send` and the model, mode and stop actions. **Started by** on the thread.
 
@@ -92,8 +121,158 @@ Each phase ships on its own; later ones can wait.
 3. **CLI name and install.** A `grove` command on PATH needs the installer to add it, or ship it as `GroveBench.exe --control …` handed over through `second-instance`. The second avoids PATH but ties the CLI to the app's start-up time.
 4. **Tags: free text or declared?** Free text is simplest; a list of known tags in Settings catches typos in triggers. Leaning: free text, with the form suggesting tags already seen.
 5. **Should reads include thread content** (messages, diffs)? Useful for dashboards, but it's your code and conversations. Leaning: not in v1.
+6. **Does Grove run adapters itself?** Today each adapter needs its own scheduled job, and with five of them nothing shows that one stopped. Grove could keep a list of **sources**: a command and an interval ("`node linear-to-grove.ts` every 5 minutes"), run out of process with no agent, showing when each last ran, how many items it added and its last error, and stopping while automatic work is paused. For: one place to see every source, no scheduler to set up, keys handed in from Grove's encrypted store (`credentials.ts`). Against: Grove runs code you give it on a timer, which is close to what this plan avoids; a source that hangs needs a timeout and a kill (the agent host's `runInAgentHost` already has both); and it only runs while Grove is open, as scheduled jobs needn't. Leaning: yes, after phase 2, if more than one adapter is in use, with the command shown in full when it's added and each run logged.
 
 ## Open questions
 
 - Does any caller need events (a thread finished, a turn needs you) rather than polling `threads_list`? MCP has notifications, but a CLI can't hold them. Possibly a later `grove watch`.
 - How does this sit with `docs/projects-plan.md` as projects change?
+
+## Appendix: an example adapter
+
+A Linear poller for phase 2, written against the API as this plan proposes it (`control.json`, `grove-control`, and `followup_add` with `tags` and `source`), so it won't run until then. It follows the contract except the dry run and backing off on HTTP 429, which a real one would add. Linear details: a personal API key goes in `Authorization` with no `Bearer` ([Linear](https://linear.app/developers/graphql)), and the label filter is from Linear's filtering docs ([Linear](https://linear.app/developers/filtering)). Priority 1 to 4 as urgent, high, normal and low comes from third-party API docs ([sim.ai](https://docs.sim.ai/tools/linear)); Linear's UI calls 3 Medium ([Linear](https://linear.app/docs/priority)).
+
+```ts
+/**
+ * Linear label -> Grove follow-up adapter (example).
+ *
+ * Polls Linear for open issues with a label and adds each one to Grove as a
+ * follow-up tagged `linear:<label>`. An automation in Grove with the trigger
+ * "Follow-up" and tag `linear:agent-ready` then starts its skill for each,
+ * within Grove's cap, plan limits and Pause.
+ *
+ * NOTE: this targets the planned control API (docs/control-api-plan.md),
+ * which isn't built yet: `control.json`, the `grove-control` server and the
+ * `followup_add` tool's `tags` and `source` fields are as the plan proposes.
+ *
+ * Run every few minutes (Windows Task Scheduler, cron, n8n), for example:
+ *   LINEAR_API_KEY=lin_api_... npx tsx linear-to-grove.ts
+ */
+import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+// ─── Settings ───
+
+const LABEL = 'agent-ready';
+/** The Grove project (as Grove names it) the follow-ups go to. */
+const PROJECT = 'grove-bench';
+/** Only this Linear team's issues (its key, e.g. ENG). Empty for all. */
+const TEAM_KEY = 'ENG';
+
+// ─── Linear ───
+
+interface LinearIssue {
+  id: string;
+  identifier: string; // ENG-123
+  title: string;
+  description: string | null;
+  url: string;
+  priority: number; // 0 none, 1 urgent, 2 high, 3 normal/medium, 4 low
+}
+
+const ISSUES_QUERY = `
+  query Labelled($filter: IssueFilter) {
+    issues(first: 50, filter: $filter) {
+      nodes { id identifier title description url priority }
+    }
+  }`;
+
+/** Open issues with the label, in the team if one is set. */
+function issueFilter(): Record<string, unknown> {
+  return {
+    labels: { name: { eq: LABEL } },
+    state: { type: { nin: ['completed', 'canceled'] } },
+    ...(TEAM_KEY ? { team: { key: { eq: TEAM_KEY } } } : {}),
+  };
+}
+
+async function labelledIssues(): Promise<LinearIssue[]> {
+  const apiKey = process.env.LINEAR_API_KEY;
+  if (!apiKey) throw new Error('Set LINEAR_API_KEY to a Linear personal API key.');
+  const res = await fetch('https://api.linear.app/graphql', {
+    method: 'POST',
+    // A personal API key goes in Authorization as is, with no "Bearer".
+    headers: { 'Content-Type': 'application/json', Authorization: apiKey },
+    body: JSON.stringify({ query: ISSUES_QUERY, variables: { filter: issueFilter() } }),
+  });
+  const body = (await res.json()) as { data?: { issues: { nodes: LinearIssue[] } }; errors?: { message: string }[] };
+  if (!res.ok || body.errors?.length) {
+    throw new Error(`Linear: ${body.errors?.map((e) => e.message).join('; ') ?? `HTTP ${res.status}`}`);
+  }
+  return body.data!.issues.nodes;
+}
+
+/** Linear's priority as Grove's follow-up priority. */
+function grovePriority(p: number): 'high' | 'normal' | 'low' {
+  if (p === 1 || p === 2) return 'high';
+  if (p === 4) return 'low';
+  return 'normal';
+}
+
+// ─── Grove ───
+
+interface ControlFile {
+  url: string; // http://127.0.0.1:<port>/mcp/grove-control
+  token: string; // the "full" token: adding a follow-up changes data
+}
+
+/** Where Grove writes its control address and token, once the setting is on. */
+async function readControlFile(): Promise<ControlFile> {
+  const appData = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming');
+  const file = path.join(appData, 'grove-bench', 'control.json');
+  try {
+    return JSON.parse(await readFile(file, 'utf8')) as ControlFile;
+  } catch {
+    throw new Error(`No ${file}: is Grove Bench open, with "Let other programs control Grove Bench" on?`);
+  }
+}
+
+async function connectToGrove(): Promise<Client> {
+  const { url, token } = await readControlFile();
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  // The name shows in Grove's control log and as "Started by" on threads.
+  const client = new Client({ name: 'linear-to-grove', version: '1.0.0' });
+  await client.connect(transport);
+  return client;
+}
+
+// ─── Run ───
+
+async function main(): Promise<void> {
+  const issues = await labelledIssues();
+  if (issues.length === 0) return;
+
+  const grove = await connectToGrove();
+  try {
+    for (const issue of issues) {
+      // Safe to repeat every poll: Grove returns the open follow-up that
+      // already has this source id instead of adding another.
+      const result = await grove.callTool({
+        name: 'followup_add',
+        arguments: {
+          project: PROJECT,
+          title: `${issue.identifier}: ${issue.title}`,
+          details: `${issue.description ?? '(No description.)'}\n\n${issue.url}`,
+          priority: grovePriority(issue.priority),
+          tags: [`linear:${LABEL}`],
+          source: { name: 'Linear', id: issue.id, url: issue.url },
+        },
+      });
+      if (result.isError) console.error(`${issue.identifier}: Grove refused it:`, result.content);
+      else console.log(`${issue.identifier}: added or already there`);
+    }
+  } finally {
+    await grove.close();
+  }
+}
+
+main().catch((e: unknown) => {
+  console.error(e instanceof Error ? e.message : e);
+  process.exit(1);
+});
+```
