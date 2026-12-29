@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { store } from './stores/sessions.svelte.js';
   import { gitStatusStore } from './stores/gitStatus.svelte.js';
   import { messageStore } from './stores/messages.svelte.js';
@@ -35,6 +35,7 @@
   import { matchesKey, modalCount, modalOpen } from './lib/keyboard-shortcuts.js';
   import { cycleRegion, focusInto, letGoOfHidden } from './lib/regions.js';
   import { focusMessageBox } from './lib/return-focus.js';
+  import { guardHeldKeys } from './lib/held-key.js';
   import GroveEmptyState from './components/GroveEmptyState.svelte';
   import FirstSteps from './components/FirstSteps.svelte';
   import GroveWalk from './components/GroveWalk.svelte';
@@ -66,6 +67,9 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { errorMessage } from '../shared/error-message.js';
+
+  // First, so it hears a key before the listeners below and in the panels.
+  onDestroy(guardHeldKeys());
 
   let showAnalyticsConsent = $state(false);
   // Loaded the first time it opens (Ctrl+R or the search button).

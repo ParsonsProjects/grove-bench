@@ -14,7 +14,7 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
-  import { moveFocus } from '../lib/return-focus.js';
+  import { focusWhenDone, moveFocus } from '../lib/return-focus.js';
   import { describeTiming, scheduleNextRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
   import ScheduleForm from './ScheduleForm.svelte';
   import SkillCard from './SkillCard.svelte';
@@ -88,6 +88,7 @@
     const after = others.find((b) => row && row.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     const next = after ?? others.at(-1);
     removing = id;
+    const focus = focusWhenDone();
     try {
       await schedulesStore.remove(id);
     } catch (e) {
@@ -96,7 +97,7 @@
     removing = null;
     skillsPanelStore.confirmDeleteId = null;
     if (!schedulesStore.list.some((s) => s.id === id)) {
-      void moveFocus(() => next, () => button('new', repoPath), () => buttons('new')[0]);
+      void focus(() => next, () => button('new', repoPath), () => buttons('new')[0]);
     }
   }
 

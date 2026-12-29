@@ -17,7 +17,7 @@
   import { agentsStore } from '../stores/agents.svelte.js';
   import { backgroundShells, describeShells } from '../lib/background-shells.js';
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
-  import { keepFocus, moveFocus } from '../lib/return-focus.js';
+  import { focusWhenDone, keepFocus } from '../lib/return-focus.js';
   import { errorMessage } from '../../shared/error-message.js';
 
   let { sessionId }: { sessionId: string } = $props();
@@ -63,6 +63,7 @@
     if (!picked || linking || isRunning) return;
     linking = true;
     error = '';
+    const focus = focusWhenDone();
     try {
       const name = store.repoDisplayName(picked);
       const said = await linkedStore.link(sessionId, picked);
@@ -70,7 +71,7 @@
         // Stays open to say it, with Close.
         linkedName = name;
         warning = said;
-        void moveFocus(() => closeButton); // Add has gone
+        void focus(() => closeButton); // Add has gone
       } else {
         close();
       }

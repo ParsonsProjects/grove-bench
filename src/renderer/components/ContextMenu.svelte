@@ -123,6 +123,8 @@
     } else if (e.key === 'Enter' || (!overText && e.key === ' ')) {
       e.preventDefault();
       e.stopPropagation();
+      // Still held from opening the menu
+      if (e.repeat) return;
       const item = items[activeIndex];
       if (item) choose(item);
       else close();

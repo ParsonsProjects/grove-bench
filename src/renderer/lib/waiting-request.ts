@@ -41,28 +41,6 @@ export function waitingText(waiting: readonly RequestMessage[]): string {
   return `The agent is waiting for you. ${what}${target ? `: ${target}` : ''}`;
 }
 
-/** Call as the keyboard is about to move because of a key press. A key still
- *  held down would press what it moves to as well: allow the next request, or
- *  send what's typed in the message box. Its repeats do nothing until it is
- *  let go. */
-export function ignoreHeldKey(): void {
-  const stop = () => {
-    window.removeEventListener('keydown', onKeydown, true);
-    window.removeEventListener('keyup', onKeyup, true);
-  };
-  const onKeydown = (e: KeyboardEvent) => {
-    if (!e.repeat) { stop(); return; }
-    e.preventDefault();
-    e.stopImmediatePropagation();
-  };
-  // Letting go of Ctrl in Ctrl+Enter leaves Enter held.
-  const onKeyup = (e: KeyboardEvent) => {
-    if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) stop();
-  };
-  window.addEventListener('keydown', onKeydown, true);
-  window.addEventListener('keyup', onKeyup, true);
-}
-
 /** The keyboard is on a control of `block`. Not when the mouse put it there:
  *  a click leaves it on the button too, and a mouse user expects nothing to
  *  move. */
@@ -101,7 +79,6 @@ function focusFirstShown(sessionId: string): boolean {
 export async function focusWaitingRequest(sessionId: string): Promise<boolean> {
   if (!messageStore.needsInput(sessionId)) return false;
   messageStore.showThread(sessionId);
-  ignoreHeldKey();
   await tick();
   return focusFirstShown(sessionId);
 }
@@ -109,7 +86,6 @@ export async function focusWaitingRequest(sessionId: string): Promise<boolean> {
 /** The request with the keyboard was answered, or timed out, and its buttons
  *  go with it: on to the next one waiting, else to the message box. */
 export async function focusAfterAnswer(sessionId: string): Promise<void> {
-  ignoreHeldKey();
   await tick();
   if (focusLost() && !focusFirstShown(sessionId)) focusMessageBox(sessionId);
 }

@@ -138,7 +138,7 @@ describe('compact result and undo', () => {
 
     await memoryStore.compact();
     expect(memoryStore.compactionReviewOpen).toBe(false);
-    expect(memoryStore.toast).toEqual({ kind: 'success', message: 'Memory compacted: 1 file changed.', review: true });
+    expect(memoryStore.toast).toEqual({ kind: 'success', message: 'Memory compacted for repo: 1 file changed.', review: true });
 
     memoryStore.reviewCompaction();
     expect(memoryStore.toast).toBeNull();
@@ -159,6 +159,24 @@ describe('compact result and undo', () => {
     expect(memoryStore.compactionReviewOpen).toBe(false);
     expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
     expect(memoryStore.toast).toBeNull(); // the panel offers it
+  });
+
+  it('is only offered in the panel of its own project, and says which one it was', async () => {
+    const box = document.body.appendChild(document.createElement('textarea'));
+    await openPreview();
+    mockGroveBench.memoryCompact.mockImplementationOnce(async () => {
+      await memoryStore.loadForRepo('/other'); // switched while it ran
+      memoryStore.panelOpen = true;
+      box.focus();
+      return { compacted: true, filesChanged: ['repo/a.md'], backupId: 'snap-1' };
+    });
+
+    await memoryStore.compact();
+    box.remove();
+    expect(memoryStore.compactionIsHere).toBe(false);
+    expect(memoryStore.toast?.message).toBe('Memory compacted for repo: 1 file changed.');
+    await memoryStore.loadForRepo('/repo');
+    expect(memoryStore.compactionIsHere).toBe(true);
   });
 
   it('shows a message instead of the dialog when nothing was compacted', async () => {

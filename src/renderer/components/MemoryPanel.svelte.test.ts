@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, waitFor, screen, fireEvent, within } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
+import { tick } from 'svelte';
 import MemoryPanel from './MemoryPanel.svelte';
 import { memoryStore } from '../stores/memory.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
@@ -169,11 +170,18 @@ describe('MemoryPanel', () => {
 
   it('starts a finished compaction\'s summary on Keep changes, not Undo', async () => {
     render(MemoryPanel, { open: true, onclose: vi.fn() });
+    await waitFor(() => expect(memoryStore.activeRepo).toBe('/repo-a'));
     memoryStore.lastCompaction = { compacted: true, filesChanged: ['repo/a.md'], backupId: 'snap-1' };
+    // Another project's isn't this panel's to offer
+    memoryStore.lastCompactionRepo = '/repo-b';
+    await tick();
+    expect(screen.queryByRole('button', { name: 'Review' })).not.toBeInTheDocument();
+    memoryStore.lastCompactionRepo = '/repo-a';
     // It finished with the panel closed, or over something being typed
     await fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Keep changes' })).toHaveFocus());
     expect(screen.queryByRole('button', { name: 'Review' })).not.toBeInTheDocument();
+    expect(screen.getByText(/^repo-a: 1 file changed/)).toBeInTheDocument();
   });
 
   it('follows the open conversation to another project', async () => {

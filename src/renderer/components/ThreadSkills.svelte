@@ -25,7 +25,7 @@
   import { startSkillThread } from '../lib/skill-thread.js';
   import type { SkillPromptOpts } from '../lib/skill-prompt.js';
   import { lazyComponent } from '../lib/lazy-component.js';
-  import { keepFocus, moveFocus } from '../lib/return-focus.js';
+  import { focusWhenDone, keepFocus, moveFocus } from '../lib/return-focus.js';
   import type { SkillInfo, SkillReach, SkillSharing, SkillSuggestion } from '../../shared/types.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -202,6 +202,7 @@
     const form = reachForm;
     if (!form?.skill.path || reachBusy || !reachPlan) return;
     reachBusy = true;
+    const focus = focusWhenDone();
     try {
       await window.groveBench.setSkillReach(sessionId, repoPath, form.skill.path, { agents: form.agents, projects: form.projects });
       // Other agents and projects may have it now, in a new thread's list too.
@@ -216,7 +217,7 @@
           : `"${form.skill.name}" is back in ${folderOf(form.skill.path)} now.`;
       reachDone = { skill: form.skill.name, text };
       reachForm = null;
-      await moveFocus(...cardButtons(form.skill.name));
+      await focus(...cardButtons(form.skill.name));
     } catch (err) {
       store.setError(`Couldn't change who can use "${form.skill.name}": ${stripIpcErrorPrefix(errorMessage(err))}`);
     } finally {
@@ -226,7 +227,7 @@
       // A skill now in all your projects moves to another section, where its
       // card is a new one.
       await tick();
-      if (at && !at.isConnected) void moveFocus(...cardButtons(form.skill.name));
+      if (at && !at.isConnected) void focus(...cardButtons(form.skill.name));
     }
   }
 
@@ -300,6 +301,7 @@
   }
 
   async function setSkillEnabled(name: string, enabled: boolean) {
+    const focus = focusWhenDone();
     skillsBusy = { ...skillsBusy, [name]: true };
     try {
       await settingsStore.setSkillDisabled(name, !enabled);
@@ -307,7 +309,7 @@
     finally {
       skillsBusy = { ...skillsBusy, [name]: false };
       // Enable goes once pressed, and ⋯ with it when Disable was all it had
-      void moveFocus(...cardButtons(name));
+      void focus(...cardButtons(name));
     }
   }
 
@@ -416,8 +418,9 @@
     // this is a Claude Code thread: the effect above.
     const edited = skillsPanelStore.lastEdited;
     skillsPanelStore.lastEdited = null;
+    const focus = focusWhenDone();
     void refreshSkills().then(() => {
-      if (edited) void moveFocus(...cardButtons(edited));
+      if (edited) void focus(...cardButtons(edited));
     });
     void refreshSuggestions();
   });

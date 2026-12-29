@@ -65,6 +65,20 @@ describe('ContextMenu with a screen reader', () => {
     expect(button).toHaveFocus();
   });
 
+  it("doesn't run its first item with the Enter still held from opening it", async () => {
+    // In a dialog the button keeps focus, so the app's own guard can't tell.
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const button = document.createElement('button');
+    button.matches = (selector) => selector === ':focus-visible';
+    const { rename, onclose } = openFrom(button, dialog);
+    await fireEvent.keyDown(button, { key: 'Enter', repeat: true });
+    expect(rename).not.toHaveBeenCalled();
+    expect(onclose).not.toHaveBeenCalled();
+    await fireEvent.keyDown(button, { key: 'Enter' });
+    expect(rename).toHaveBeenCalledOnce();
+  });
+
   it('starts on the first item when opened from the keyboard, and Home, End and Space work in it', async () => {
     const row = document.createElement('button');
     // jsdom goes by the last key pressed, and there was none.

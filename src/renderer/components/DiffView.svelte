@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { untrack } from 'svelte';
   import type { CommentAnchor, DiffLine, SideBySideRow, ContextGap, ReviewComment } from '../lib/diff-types.js';
   import { intralineRanges } from '../lib/diff-highlight.js';
 
@@ -207,6 +208,18 @@
   let hadBox: (() => Element | null | undefined) | null = null;
   /** Lines picked with Shift and the arrow keys, from the one it started on. */
   let picked = $state.raw<(CommentAnchor & { from: number }) | null>(null);
+  /** The text of the lines picked, to tell when an edit put others there. */
+  let pickedText = '';
+  function textOf(range: CommentAnchor): string {
+    return lines
+      .filter((l) => {
+        const at = l.type === 'hunk' || l.type === 'header' || l.type === 'expander' ? undefined
+          : range.side === 'old' ? l.oldLineNum : l.newLineNum;
+        return at !== undefined && at >= range.startLine && at <= range.endLine;
+      })
+      .map((l) => l.text)
+      .join('\n');
+  }
 
   function lineButton(side: string, line: number | string | undefined): HTMLElement | null {
     return root?.querySelector<HTMLElement>(`${LINE}[data-side="${side}"][data-line="${line}"]`) ?? null;
@@ -237,6 +250,9 @@
       stopLine = null;
       picked = null;
     }
+    // The agent edited the file: these line numbers are other code now
+    const range = untrack(() => picked);
+    if (range && textOf(range) !== pickedText) picked = null;
     setStop((stopLine && (asStop(document.activeElement) ?? lineButton(stopLine.side, stopLine.line)))
       ?? root.querySelector<HTMLElement>(LINE) ?? root.querySelector<HTMLElement>(STOPS));
     if (hadKeyboard) void keepFocus(() => hadBox?.(), () => stop);
@@ -308,6 +324,7 @@
     const start = picked?.from ?? Number(from.dataset.line);
     const line = Number(next.dataset.line);
     picked = { side, from: start, startLine: Math.min(start, line), endLine: Math.max(start, line) };
+    pickedText = textOf(picked);
     next.focus();
   }
 

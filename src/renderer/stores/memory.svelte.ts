@@ -13,6 +13,7 @@ import type {
 } from '../../shared/types.js';
 import { errorMessage } from '../../shared/error-message.js';
 import { ipcErrorText } from '../lib/mcp-errors.js';
+import { store } from './sessions.svelte.js';
 import { modalCount } from '../lib/keyboard-shortcuts.js';
 
 export interface MemoryToast {
@@ -59,7 +60,7 @@ class MemoryStore {
    *  panel offer it, so it never takes keys meant for something else. */
   compactionReviewOpen = $state(false);
   /** Project lastCompaction belongs to, which its Undo restores. */
-  private lastCompactionRepo: string | null = null;
+  lastCompactionRepo = $state<string | null>(null);
   undoing = $state(false);
   /** Preview of one backup snapshot's contents, keyed to backupPreviewId. */
   backupPreviewId = $state<string | null>(null);
@@ -324,8 +325,11 @@ class MemoryStore {
       } else if (status.compacted) {
         this.lastCompaction = status;
         this.lastCompactionRepo = repo;
-        if (!this.panelOpen) this.toast = { kind: 'success', message: this.compactionSummary, review: true };
-        else this.compactionReviewOpen = !typing() && modalCount() <= 1; // the panel is one
+        this.compactionReviewOpen = this.panelOpen && !typing() && modalCount() <= 1; // the panel is one
+        // The panel offers it too, but only while it shows this project.
+        if (!this.compactionReviewOpen && !(this.panelOpen && this.compactionIsHere)) {
+          this.toast = { kind: 'success', message: this.compactionSummary, review: true };
+        }
       } else if (status.error) {
         const message = `Compaction failed: ${status.error}`;
         if (this.panelOpen) this.error = message;
@@ -360,10 +364,21 @@ class MemoryStore {
     }
   }
 
+  /** The name of the project the last compaction was for. */
+  get compactionProject(): string {
+    return this.lastCompactionRepo ? store.repoDisplayName(this.lastCompactionRepo) : '';
+  }
+
+  /** The last compaction was for the project the panel shows. */
+  get compactionIsHere(): boolean {
+    return !!this.lastCompaction && this.lastCompactionRepo === this.activeRepo;
+  }
+
   /** What the last compaction did, in one line. */
   get compactionSummary(): string {
     const count = this.lastCompaction?.filesChanged.length ?? 0;
-    return `Memory compacted: ${count} ${count === 1 ? 'file' : 'files'} changed.`;
+    const where = this.compactionProject ? ` for ${this.compactionProject}` : '';
+    return `Memory compacted${where}: ${count} ${count === 1 ? 'file' : 'files'} changed.`;
   }
 
   /** Open the last compaction's summary, over the memory panel. */
@@ -402,8 +417,9 @@ class MemoryStore {
     try {
       const status = await window.groveBench.memoryRestoreBackup(repo, backupId);
       if (status.restored) {
+        const where = this.activeRepo === repo ? '' : ` for ${this.compactionProject}`;
         this.dismissCompaction();
-        this.compactMessage = 'Compaction undone';
+        this.compactMessage = `Compaction undone${where}`;
         if (this.activeRepo === repo) {
           this.selectedFile = null;
           this.files = await window.groveBench.memoryList(repo);

@@ -223,6 +223,22 @@ describe('DiffView from the keyboard', () => {
     expect(onAddComment).toHaveBeenLastCalledWith(expect.objectContaining({ range: undefined }));
   });
 
+  it('lets the picked lines go when an edit puts other code there', async () => {
+    const onAddComment = vi.fn();
+    const { container, rerender } = render(DiffView, { lines: two, filePath: 'f.ts', onAddComment });
+    container.querySelector<HTMLElement>('.diff-add-comment')!.focus();
+    await press('ArrowDown', { shiftKey: true });
+    // The same diff, read again, keeps them.
+    await rerender({ lines: two.map((l) => ({ ...l })) });
+    await fireEvent.click(document.activeElement!);
+    expect(onAddComment).toHaveBeenLastCalledWith(expect.objectContaining({ range: expect.anything() as unknown }));
+
+    await press('ArrowDown', { shiftKey: true });
+    await rerender({ lines: two.map((l) => ({ ...l, text: `${l.text} // moved` })) });
+    await fireEvent.click(document.activeElement!);
+    expect(onAddComment).toHaveBeenLastCalledWith(expect.objectContaining({ range: undefined }));
+  });
+
   it('keeps the keyboard on its line when the view changes', async () => {
     const { container, rerender } = render(DiffView, { lines: two, filePath: 'f.ts', onAddComment: vi.fn() });
     container.querySelector<HTMLElement>('.diff-add-comment[data-line="7"]')!.focus();

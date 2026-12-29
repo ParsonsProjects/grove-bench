@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { store } from '../stores/sessions.svelte.js';
-import { keepFocus, moveFocus } from './return-focus.js';
+import { focusWhenDone, keepFocus, moveFocus } from './return-focus.js';
 
 const at = () => document.activeElement?.id;
 const byId = (id: string) => () => document.getElementById(id);
@@ -47,6 +47,26 @@ describe('moveFocus', () => {
   it('moves the keyboard even from something else', async () => {
     document.getElementById('a')!.focus();
     await moveFocus(byId('gone'), byId('b'));
+    expect(at()).toBe('b');
+  });
+});
+
+describe('focusWhenDone', () => {
+  it('moves the keyboard when nothing else was pressed meanwhile', async () => {
+    document.getElementById('a')!.focus();
+    const focus = focusWhenDone();
+    await focus(byId('b'));
+    expect(at()).toBe('b');
+  });
+
+  it('leaves it where the user went on to, unless that has gone', async () => {
+    const focus = focusWhenDone();
+    window.dispatchEvent(new Event('pointerdown'));
+    document.getElementById('a')!.focus();
+    await focus(byId('b'));
+    expect(at()).toBe('a');
+    document.getElementById('a')!.remove();
+    await focus(byId('b'));
     expect(at()).toBe('b');
   });
 });

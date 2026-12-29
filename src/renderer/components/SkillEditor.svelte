@@ -15,7 +15,7 @@
   import { draftStore } from '../stores/draft.svelte.js';
   import { SKILL_GROUPS } from '../lib/skill-groups.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
-  import { moveFocus } from '../lib/return-focus.js';
+  import { focusWhenDone, moveFocus } from '../lib/return-focus.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -45,6 +45,7 @@
     if (!current?.skill.path) return;
     error = '';
     stale = false;
+    const focus = focusWhenDone();
     try {
       const file = await window.groveBench.readSkill(current.sessionId, repoPath, current.skill.path);
       // Left, or opened another skill, while it read.
@@ -52,7 +53,7 @@
       current.file = file;
       current.text = file.content;
       // The keyboard was on the skill's menu, or on Reload: both have gone.
-      await moveFocus(() => textarea);
+      await focus(() => textarea);
       // At the top, where reading starts, not after the text just filled in
       if (document.activeElement === textarea) textarea?.setSelectionRange(0, 0);
     } catch (e) {

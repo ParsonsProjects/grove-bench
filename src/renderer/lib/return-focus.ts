@@ -45,6 +45,21 @@ export async function moveFocus(...candidates: Candidate[]): Promise<void> {
   focusFirst(candidates);
 }
 
+/** How often a key or the mouse was pressed, to tell whether the user went on
+ *  to something else while an action ran. */
+let presses = 0;
+for (const type of ['keydown', 'pointerdown']) {
+  window.addEventListener(type, (e) => { if (!(e instanceof KeyboardEvent && e.repeat)) presses++; }, true);
+}
+
+/** For an action that takes a while: call it as the action starts, and what
+ *  it returns once done, as `moveFocus`. If the user pressed something in
+ *  between, the keyboard stays where they took it, unless it was lost. */
+export function focusWhenDone(): (...candidates: Candidate[]) => Promise<void> {
+  const at = presses;
+  return (...candidates) => (presses === at ? moveFocus(...candidates) : keepFocus(...candidates));
+}
+
 /** Put the keyboard in a thread's message box, once it shows. */
 export function focusMessageBox(sessionId: string | null = store.activeSessionId): void {
   if (sessionId) store.messageBoxFocus = sessionId;

@@ -6,7 +6,7 @@
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { matchesKey } from '../lib/keyboard-shortcuts.js';
-  import { keepFocus, moveFocus } from '../lib/return-focus.js';
+  import { focusWhenDone, keepFocus, moveFocus } from '../lib/return-focus.js';
   import { effectiveCompactTimeoutSeconds } from '../../shared/compact-timeout.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Confirm } from '$lib/components/ui/confirm/index.js';
@@ -219,12 +219,13 @@
     const current = edit;
     if (!current || memoryStore.saving) return;
     asking = null;
+    const focus = focusWhenDone();
     const result = await memoryStore.writeFile(current.path, current.text, over ? undefined : current.before);
     if (edit !== current) return;
     if (result === 'saved') {
       edit = null;
       asking = null;
-      void moveFocus(() => editButton);
+      void focus(() => editButton);
     } else if (result === 'refused') {
       asking = { kind: 'overwrite' };
     }
@@ -565,7 +566,7 @@
       <p class="text-xs text-muted-foreground mt-1 ml-4.5">
         You can close this panel: compaction continues in the background, and a notification offers the summary when it finishes.
       </p>
-    {:else if memoryStore.lastCompaction && !memoryStore.compactionReviewOpen}
+    {:else if memoryStore.compactionIsHere && !memoryStore.compactionReviewOpen}
       <!-- It finished while something was being typed, or with the panel closed -->
       <p class="text-xs text-muted-foreground mt-2" role="status">
         {memoryStore.compactionSummary}
@@ -717,7 +718,7 @@
       <Dialog.Header>
         <Dialog.Title>Memory Compacted</Dialog.Title>
         <Dialog.Description>
-          {memoryStore.lastCompaction.filesChanged.length} {memoryStore.lastCompaction.filesChanged.length === 1 ? 'file' : 'files'} changed{#if memoryStore.lastCompaction.descriptionsAdded}, including {memoryStore.lastCompaction.descriptionsAdded} {memoryStore.lastCompaction.descriptionsAdded === 1 ? 'file' : 'files'} given a description{/if}. A snapshot of the previous state was saved: Undo restores it.
+          {memoryStore.compactionProject ? `${memoryStore.compactionProject}: ` : ''}{memoryStore.lastCompaction.filesChanged.length} {memoryStore.lastCompaction.filesChanged.length === 1 ? 'file' : 'files'} changed{#if memoryStore.lastCompaction.descriptionsAdded}, including {memoryStore.lastCompaction.descriptionsAdded} {memoryStore.lastCompaction.descriptionsAdded === 1 ? 'file' : 'files'} given a description{/if}. A snapshot of the previous state was saved: Undo restores it.
         </Dialog.Description>
       </Dialog.Header>
 

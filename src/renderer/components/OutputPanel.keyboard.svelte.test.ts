@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
@@ -14,6 +14,7 @@ import { store } from '../stores/sessions.svelte.js';
 import { bookmarkStore } from '../stores/bookmarks.svelte.js';
 import { threadCommentStore } from '../stores/threadComments.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
+import { guardHeldKeys } from '../lib/held-key.js';
 import { focusWaitingRequest } from '../lib/waiting-request.js';
 
 const SID = 'keyboard-session';
@@ -119,17 +120,20 @@ describe('OutputPanel: answering with the keyboard', () => {
   });
 
   it('ignores a key still held from the answer, until it is let go', async () => {
+    const stop = guardHeldKeys(); // App.svelte's
+    onTestFinished(stop);
     show(prompt, permission(1), permission(2));
     render(OutputPanel, { sessionId: SID });
-    await press(button('r1', 'Allow'));
+    const allow = button('r1', 'Allow');
+    await fireEvent.keyDown(allow, { key: 'Enter' });
+    await press(allow);
     const next = button('r2', 'Deny');
+    expect(next).toHaveFocus();
 
     // False: the press was stopped, so the browser wouldn't click the button.
     expect(await fireEvent.keyDown(next, { key: 'Enter', repeat: true })).toBe(false);
-    expect(await fireEvent.keyDown(next, { key: 'Enter', repeat: true })).toBe(false);
     await fireEvent.keyUp(next, { key: 'Enter' });
     expect(await fireEvent.keyDown(next, { key: 'Enter' })).toBe(true);
-    expect(await fireEvent.keyDown(next, { key: 'Enter', repeat: true })).toBe(true);
   });
 
   it('goes on when a limit is answered, once the main process says so', async () => {
