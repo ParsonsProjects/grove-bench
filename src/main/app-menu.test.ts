@@ -18,7 +18,12 @@ describe('appMenuTemplate', () => {
     expect(roles(false)).not.toContain('reload');
   });
 
+  it('has nothing that closes the window on Ctrl+W, which deletes a word in a terminal', () => {
+    // fileMenu and windowMenu are Electron's own, with Close or Quit in them
+    for (const role of ['close', 'windowMenu', 'fileMenu']) expect(roles(true)).not.toContain(role);
+  });
+
   it('keeps the shortcuts for editing, zoom and the window', () => {
-    for (const role of ['editMenu', 'zoomIn', 'zoomOut', 'resetZoom', 'windowMenu']) expect(roles(true)).toContain(role);
+    for (const role of ['editMenu', 'zoomIn', 'zoomOut', 'resetZoom', 'minimize']) expect(roles(true)).toContain(role);
   });
 });

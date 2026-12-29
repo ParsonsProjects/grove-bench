@@ -22,6 +22,8 @@ export function appMenuTemplate(isPackaged: boolean): MenuItemConstructorOptions
         { role: 'togglefullscreen' },
       ],
     },
-    { role: 'windowMenu' },
+    // Not Electron's windowMenu: its Close shuts the app on Ctrl+W, which
+    // deletes a word in the terminal.
+    { label: 'Window', submenu: [{ role: 'minimize' }] },
   ];
 }
