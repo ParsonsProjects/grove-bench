@@ -17,11 +17,18 @@ const DEFAULT_PROVIDER = 'default';
  * so a conversation that hasn't connected yet (or the first one after a
  * restart) still shows the last known figures.
  */
+/** Tries at reading a provider's saved snapshot before going on without it. */
+const CACHED_READ_TRIES = 3;
+
 class UsageStore {
   byProvider = $state<Record<string, ProviderUsage>>({});
   loading = $state<Record<string, boolean>>({});
   private inflight: Record<string, Promise<void> | undefined> = {};
-  private cachedAsked = new Set<string>();
+  private cachedAsked = new Map<string, Promise<void>>();
+  private cachedRead = new Set<string>();
+  /** Failed reads of the saved snapshot, by provider: after a few it counts
+   *  as read with none, so what waits for it (the automation gate) goes on. */
+  private cachedFailures = new Map<string, number>();
 
   /** Forget everything, saved snapshots included (tests). */
   reset(): void {
@@ -29,6 +36,14 @@ class UsageStore {
     this.loading = {};
     this.inflight = {};
     this.cachedAsked.clear();
+    this.cachedRead.clear();
+    this.cachedFailures.clear();
+  }
+
+  /** Whether the provider's figures are known as well as they can be: here,
+   *  or its saved snapshot read (there may be none). */
+  known(providerId: string): boolean {
+    return !!this.byProvider[providerId] || this.cachedRead.has(providerId);
   }
 
   get(providerId: string): ProviderUsage | null {
@@ -77,15 +92,27 @@ class UsageStore {
    * when nothing newer is here yet. Covers drafts, which have no session to
    * fetch through.
    */
-  async loadCached(providerId: string): Promise<void> {
-    if (this.byProvider[providerId] || this.cachedAsked.has(providerId)) return;
-    this.cachedAsked.add(providerId);
-    try {
-      const cached = await window.groveBench.getCachedUsage(providerId);
-      if (cached && !this.byProvider[providerId]) this.byProvider[providerId] = cached;
-    } catch (e) {
-      console.warn('[usage] cached snapshot failed:', e);
-    }
+  loadCached(providerId: string): Promise<void> {
+    if (this.byProvider[providerId]) return Promise.resolve();
+    // Asked already: that read, still going or done.
+    const asked = this.cachedAsked.get(providerId);
+    if (asked) return asked;
+    const read = (async () => {
+      try {
+        const cached = await window.groveBench.getCachedUsage(providerId);
+        if (cached && !this.byProvider[providerId]) this.byProvider[providerId] = cached;
+        this.cachedRead.add(providerId);
+      } catch (e) {
+        const failures = (this.cachedFailures.get(providerId) ?? 0) + 1;
+        this.cachedFailures.set(providerId, failures);
+        console.warn('[usage] cached snapshot failed:', e);
+        // Asked again next time, up to a few tries: then known as none.
+        if (failures >= CACHED_READ_TRIES) this.cachedRead.add(providerId);
+        else this.cachedAsked.delete(providerId);
+      }
+    })();
+    this.cachedAsked.set(providerId, read);
+    return read;
   }
 
   /**

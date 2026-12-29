@@ -225,11 +225,42 @@ describe('followUpsStore.toggleDrawer', () => {
 });
 
 describe('followUpsStore.started', () => {
-  it("logs a failure rather than throwing: it's only shown in the drawer", async () => {
+  it('asks again while the file is locked', async () => {
+    mockGroveBench.followUpStarted.mockClear();
     mockGroveBench.followUpStarted.mockRejectedValueOnce(new Error('locked'));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await expect(followUpsStore.started('a', 's1')).resolves.toBeUndefined();
+    warn.mockClear();
+    await followUpsStore.started('a', 's1', { retryMs: 0 });
+    expect(mockGroveBench.followUpStarted.mock.calls).toEqual([['a', 's1', false], ['a', 's1', false]]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps asking past the first tries, and logs a failure that lasts rather than throwing', async () => {
+    mockGroveBench.followUpStarted.mockClear();
+    mockGroveBench.followUpStarted.mockRejectedValue(new Error('locked'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(followUpsStore.started('a', 's1', { retryMs: 0, maxAttempts: 8 })).resolves.toBeUndefined();
+    expect(mockGroveBench.followUpStarted).toHaveBeenCalledTimes(8);
     expect(warn).toHaveBeenCalled();
+    mockGroveBench.followUpStarted.mockReset();
+  });
+
+  it('stops asking once the follow-up is deleted', async () => {
+    mockGroveBench.followUpStarted.mockClear();
+    mockGroveBench.followUpStarted.mockRejectedValue(new Error('There is no follow-up a.'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const wasReady = followUpsStore.ready;
+    const was = followUpsStore.list;
+    followUpsStore.ready = true;
+    followUpsStore.list = [];
+    try {
+      await followUpsStore.started('a', 's1', { retryMs: 0 });
+      expect(mockGroveBench.followUpStarted).toHaveBeenCalledTimes(1);
+    } finally {
+      followUpsStore.ready = wasReady;
+      followUpsStore.list = was;
+      mockGroveBench.followUpStarted.mockReset();
+    }
   });
 });
 

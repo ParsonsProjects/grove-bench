@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The line above a thread: its name and its projects (ThreadProjects), then Done, what opens beside it
+   * The line above a thread: its name and its projects (ThreadProjects), the automation that started it if one did (ThreadStartedBy), then Done, what opens beside it
    * (Changes, Branch, Terminal, Preview, and Files once it has some) and the menu with everything else about it.
    * While one of those is open its panel has them all as tabs, so the buttons here go and leave the name their room.
    */
@@ -20,6 +20,7 @@
   import type { WorkspaceTab } from '../lib/keyboard-shortcuts.js';
   import PrButton from './PrButton.svelte';
   import ThreadProjects from './ThreadProjects.svelte';
+  import ThreadStartedBy from './ThreadStartedBy.svelte';
   import ThreadViewSelect from './ThreadViewSelect.svelte';
   import StatusBarMcp from './StatusBarMcp.svelte';
   import StatusBarSkills from './StatusBarSkills.svelte';
@@ -120,6 +121,7 @@
 <header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
   <h1 class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
   <ThreadProjects {sessionId} {onopen} />
+  <ThreadStartedBy {sessionId} />
   <div class="ml-auto flex items-center gap-0.5 shrink-0">
     {#if covered}
       <!-- What the chat is up to, while it can't be seen. -->

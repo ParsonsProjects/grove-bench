@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PERMISSION_MODES } from '../shared/types.js';
+import { FOLLOW_UP_PRIORITIES } from '../shared/follow-ups.js';
 import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
 
 /**
@@ -20,6 +21,11 @@ const timingSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
+const triggerSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('timing') }),
+  z.object({ kind: z.literal('followUp'), priority: z.enum(FOLLOW_UP_PRIORITIES) }),
+]);
+
 const fields = {
   repoPath: z.string().min(1),
   agentId: z.string().min(1, 'Pick an agent'),
@@ -27,13 +33,26 @@ const fields = {
   note: z.string().max(MAX_NOTE_LENGTH, `Keep the note under ${MAX_NOTE_LENGTH} characters`),
   start: z.enum(['new', 'folder']),
   permissionMode: z.union([z.enum(PERMISSION_MODES), z.literal('')]),
+  trigger: triggerSchema.optional(),
   timing: timingSchema,
   maxOpen: z.number({ error: 'Enter how many open threads to allow' }).int('Use a whole number of threads').min(1, 'Allow at least 1 open thread').max(MAX_OPEN_LIMIT, `Allow at most ${MAX_OPEN_LIMIT} open threads`),
   paused: z.boolean(),
 };
 
+/** A trigger other than timing never reads the timing, and the form hides
+ *  it, so an unused timing it can't check doesn't block the save: it is
+ *  kept when well formed, else reset to this. */
+const UNUSED_TIMING = { kind: 'every', hours: 4 } as const;
+
+function withUsableTiming(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return raw;
+  const input = raw as { trigger?: { kind?: unknown }; timing?: unknown };
+  if (!input.trigger || input.trigger.kind === 'timing') return raw;
+  return timingSchema.safeParse(input.timing).success ? raw : { ...input, timing: UNUSED_TIMING };
+}
+
 /** What the schedule form sends: the fields, plus the id when editing. */
-export const scheduleInputSchema = z.object({ ...fields, id: z.string().min(1).optional() }) satisfies z.ZodType<SkillScheduleInput, unknown>;
+export const scheduleInputSchema = z.preprocess(withUsableTiming, z.object({ ...fields, id: z.string().min(1).optional() })) satisfies z.ZodType<SkillScheduleInput, unknown>;
 
 const outcomeSchema = z.object({
   at: z.number(),

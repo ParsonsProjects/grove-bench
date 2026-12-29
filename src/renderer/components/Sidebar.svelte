@@ -87,6 +87,7 @@
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { splitSkillLine } from '../../shared/skill-line.js';
   import { deriveSessionName } from '../../shared/session-name.js';
+  import { onNeedsMe, openFromNeedsMe, openNextInNeedsMe, orderBeforeAnswer } from '../lib/needs-me.js';
   import { onMount, untrack, tick } from 'svelte';
   import { errorMessage } from '../../shared/error-message.js';
 
@@ -616,6 +617,11 @@
       if (clicks < 2) store.activeSessionId = null;
       return;
     }
+    // Needs me opens a thread on what it is waiting for (docs/inbox-plan.md).
+    if (onNeedsMe()) {
+      openFromNeedsMe(id);
+      return;
+    }
     store.activeSessionId = id;
     store.clearNeedsAttention(id);
   }
@@ -668,12 +674,18 @@
   }
 
   /** Done, in the thread's header: close it, and on to the next that needs
-   *  an answer or has news. With nothing left, the landing screen. */
+   *  an answer or has news (on the Needs me view, the next in it). With
+   *  nothing left, the landing screen. */
   function finishThread(id: string) {
     const session = store.sessions.find((s) => s.id === id);
     if (!session) return;
     const label = sessionRowLabel(session);
+    const before = orderBeforeAnswer();
     requestClose([id], () => {
+      if (openNextInNeedsMe(id, before)) {
+        threadActionsStore.finished = { id, label };
+        return;
+      }
       store.activeSessionId = nextThread(projectSessions, id, {
         waiting: (s) => store.isOpenTab(s) && messageStore.needsInput(s.id),
         unread: (s) => store.isUnread(s),
@@ -1518,7 +1530,7 @@
   function tileMenuItems(repo: string) {
     return [
       { label: 'New thread', icon: 'add', action: () => openNewAgent(repo) },
-      { label: 'Scheduled skills', action: () => skillsPanelStore.showScheduled(repo) },
+      { label: 'Automations', action: () => skillsPanelStore.showScheduled(repo) },
       { label: 'Remove project', icon: 'destroy', variant: 'destructive' as const, separator: true, action: () => requestRemoveRepo(repo) },
     ];
   }

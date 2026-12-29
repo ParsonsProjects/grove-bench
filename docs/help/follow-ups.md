@@ -36,11 +36,17 @@ With **Board (alpha)** on, the board's first column, **Follow-ups**, shows the s
 
 A new thread also lists up to three of its project's follow-ups that nobody has started on, under **Left for later**, while its message is empty. Click one to make it the first message.
 
-Click **Start thread**. The new thread opens in the follow-up's project with the follow-up as its first message: the title, the details and a line naming the follow-up, so the agent knows to mark it done. Pick the agent, model and branch as usual, change the message if you like, then send it.
+Click **Start thread**. The new thread opens in the follow-up's project with the follow-up as its first message: the title, the details and a line naming the follow-up, so the agent knows to mark it done. Pick the agent, model and branch as usual, change the message if you like, then send it. If an automation is starting a thread for the same follow-up just then, Grove Bench says so and doesn't start yours: open the automation's thread once it shows. An automation, in turn, leaves a follow-up that already has a thread or one starting.
 
 If you are already writing a new thread, Grove Bench shows that one instead and leaves your message as it is. Send or discard it, then start the follow-up.
 
 Once the thread starts, the follow-up says **Started in** with a link to it, and the button becomes **Start another**. If that thread is closed before the work is done, the follow-up says **Started before** instead, as it does on the board.
+
+## Starting them by themselves
+
+An automation can start a thread for each new follow-up in its project. In the Skills drawer's **Automations** tab, add one (**New automation**, or **Automate** on a skill in **This thread**) or edit one, and pick **Follow-up** under **When**, then which follow-ups: **High priority**, **Normal or high**, or **Any priority**. From then on, each follow-up added to that project, by an agent or by you, starts one thread with the skill, with the follow-up as its task, in the background. Follow-ups that were already listed when you picked it are left for you, and so are those left by a thread that a follow-up started, so automations can't keep starting each other: read one and start it yourself if you want it. Grove Bench keeps that mark on the follow-up, so a restart doesn't forget it. Such a thread can't raise the priority of a follow-up already listed either, as that could bring it into an automation's range. A follow-up left by a thread a timed automation started can still start one.
+
+A follow-up waits, and starts later, while the automation has as many open threads as its limit, while it or automatic work is paused, or while your plan is near the limits in Settings (see [Automatic work](sidebar.md#automatic-work)). The automation says why its next follow-up waits. When a thread fails to start (its agent was removed, say), the automation stops there and says why, and its follow-ups keep waiting: it tries again once you edit it or use **Run now**, or after a restart. **Run now** starts the next waiting one at once, whatever holds it. A follow-up you are starting yourself (its new thread is open, or still starting) is left to you. If you close an automation's thread while it is still starting, the automation doesn't count that as a failure, and leaves that follow-up until Grove Bench restarts. Pausing an automation keeps what it has waiting, and what comes in meanwhile: on **Resume** they start as room allows. Changing what starts it, such as from a time to follow-ups, counts from then, so what was left before waits for you. A new priority doesn't: what was waiting still starts if it is in the new range.
 
 ## Marking one done
 

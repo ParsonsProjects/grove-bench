@@ -7,6 +7,8 @@ import PrButton from './PrButton.svelte';
 import CreatePrDialog from './CreatePrDialog.svelte';
 import PrPanel from './PrPanel.svelte';
 import { store } from '../stores/sessions.svelte.js';
+import { agentsStore } from '../stores/agents.svelte.js';
+import { usageStore } from '../stores/usage.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { linkedStore } from '../stores/linked.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
@@ -18,9 +20,12 @@ import type { PrActionOptions, PrInfo, PrReviewComment } from '../../shared/type
 
 const ACTIVE = 's-active';
 
-beforeEach(() => {
+beforeEach(async () => {
   store.sessions = [{ id: ACTIVE, branch: 'feat-a', repoPath: '/repo', status: 'running', agentType: 'claude-code' }] as typeof store.sessions;
   store.activeSessionId = ACTIVE;
+  // What the automation gate reads before an automatic turn (app start).
+  await agentsStore.load();
+  await usageStore.loadCached('claude-code');
 });
 
 afterEach(() => {

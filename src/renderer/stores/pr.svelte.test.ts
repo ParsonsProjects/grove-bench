@@ -5,6 +5,8 @@ import { prStore, prActionError, updateBranchNote } from './pr.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { messageStore } from './messages.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { automationGate } from './automationGate.svelte.js';
+import { usageStore } from './usage.svelte.js';
 import type { PrInfo, SessionStatus } from '../../shared/types.js';
 import { CI_RERUN_UNANSWERED } from '../../shared/ci-log.js';
 
@@ -33,11 +35,14 @@ async function refreshWith(...prs: PrInfo[]) {
   await prStore.refresh(SID, true);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   prStore.clear(SID);
   sessionStore.needsAttention = {};
   sessionStore.activeSessionId = null;
+  // What the automation gate reads before an automatic turn (app start).
+  await automationGate.warm();
+  await usageStore.loadCached(automationGate.accountOf(sessionStore.sessions.find((s) => s.id === SID)?.agentType));
 });
 
 describe('PR actions', () => {
@@ -923,6 +928,25 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
       expect(turns()).toHaveLength(1);
     } finally {
       limited.mockRestore();
+    }
+  });
+
+  it('holds a queued fix while automations are paused, and sends it on resume', async () => {
+    settingsStore.current = { ...settingsStore.current, automationsPaused: true };
+    try {
+      prStore.setAuto(SID, { fixCi: true });
+      await refreshWith(running('sha-2'));
+      await refreshWith(failing('sha-2'));
+      await settle();
+      expect(turns()).toHaveLength(0);
+      expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'ci_failed' }]);
+
+      settingsStore.current = { ...settingsStore.current, automationsPaused: false };
+      await refreshWith(failing('sha-2'));
+      await settle();
+      expect(turns()).toHaveLength(1);
+    } finally {
+      settingsStore.current = { ...settingsStore.current, automationsPaused: false };
     }
   });
 

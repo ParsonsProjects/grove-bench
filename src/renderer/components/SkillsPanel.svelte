@@ -117,7 +117,7 @@
             >
               <Tabs.List class="px-3 border-b border-border" aria-label="Skills views">
                 <Tabs.Trigger value="thread">This thread</Tabs.Trigger>
-                <Tabs.Trigger value="scheduled">Scheduled{schedulesStore.list.length ? ` (${schedulesStore.list.length})` : ''}</Tabs.Trigger>
+                <Tabs.Trigger value="scheduled">Automations{schedulesStore.list.length ? ` (${schedulesStore.list.length})` : ''}</Tabs.Trigger>
               </Tabs.List>
               <Tabs.Content value="thread" class="flex-1 overflow-y-auto px-4 py-3 text-xs">
                 {#if skillsPanelStore.edit}

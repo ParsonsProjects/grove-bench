@@ -54,10 +54,20 @@ describe('ScheduledSkills', () => {
     const removed = screen.getAllByRole('region')[2];
     expect(within(removed).getByRole('button', { name: 'Run now' })).toBeDisabled();
     expect(within(removed).queryByRole('button', { name: 'Edit' })).toBeNull();
-    expect(within(removed).queryByRole('button', { name: 'Schedule a skill' })).toBeNull();
-    await fireEvent.click(within(removed).getByRole('button', { name: 'Delete the schedule for old-job' }));
+    expect(within(removed).queryByRole('button', { name: 'New automation' })).toBeNull();
+    await fireEvent.click(within(removed).getByRole('button', { name: 'Delete the automation for old-job' }));
     await fireEvent.click(within(removed).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(mockGroveBench.deleteSkillSchedule).toHaveBeenCalledWith('s3'));
+  });
+
+  it('says when a follow-up automation runs, and why its next follow-up waits', () => {
+    schedulesStore.list = [schedule({ trigger: { kind: 'followUp', priority: 'high' } })];
+    schedulesStore.waiting = { s1: 'automations are paused' };
+    render(ScheduledSkills);
+    expect(screen.getByText('When a follow-up is added (high priority)')).toBeInTheDocument();
+    expect(screen.getByText('Next follow-up waits: automations are paused')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run now' })).toHaveAttribute('title', 'Start its next waiting follow-up now, in a new thread');
+    schedulesStore.waiting = {};
   });
 
   it('opens the form to edit a schedule, with a plain copy of its fields', async () => {
@@ -74,7 +84,7 @@ describe('ScheduledSkills', () => {
 
   it('goes from the bin to the question and back, or on to the next schedule', async () => {
     render(ScheduledSkills);
-    const bin = (skill: string) => screen.getByRole('button', { name: `Delete the schedule for ${skill}` });
+    const bin = (skill: string) => screen.getByRole('button', { name: `Delete the automation for ${skill}` });
     await fireEvent.click(bin('work-linear-issue'));
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));

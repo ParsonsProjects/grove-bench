@@ -102,6 +102,14 @@ export interface CreateSessionOpts {
   /** Starting values for the agent's other controls (effort, thinking, …),
    *  keyed by control id. Values the model doesn't offer are ignored. */
   controls?: Record<string, string>;
+  /** The follow-up an automation starts this thread for: main refuses it
+   *  (FOLLOW_UP_ENDED_BEFORE_START) if it has ended, and notes the thread
+   *  against it once it starts. */
+  automationFollowUpId?: string;
+  /** The follow-up you start this thread from: main refuses it
+   *  (FOLLOW_UP_AUTOMATION_STARTING) while an automation starts one for
+   *  it, and notes the thread against it once it starts. */
+  followUpId?: string;
 }
 
 /** 'sleeping': an open conversation whose agent process was shut down after
@@ -1910,7 +1918,9 @@ export interface GroveBenchAPI {
   /** Close one without doing it. setFollowUpDone(id, false) reopens it. */
   closeFollowUp(id: string): Promise<void>;
   setFollowUpPriority(id: string, priority: FollowUpPriority): Promise<void>;
-  followUpStarted(id: string, sessionId: string): Promise<void>;
+  /** `byAutomation`: an automation started the thread, so what its agent
+   *  leaves is marked (FollowUp.fromAutomation). */
+  followUpStarted(id: string, sessionId: string, byAutomation?: boolean): Promise<void>;
   removeFollowUp(id: string): Promise<void>;
   /** What changed in each save, by an agent or another window
    *  (applyFollowUpsChange applies it to the list). */
@@ -2604,6 +2614,19 @@ export interface GroveBenchSettings {
   /** Pause a turn after it has run this many minutes, not counting time
    *  spent waiting on the user. Default 0. */
   turnMinutesLimit: number;
+
+  // The automation gate (shared/automation-gate.ts): asked before Grove
+  // starts work by itself (scheduled skills, PR auto mode).
+  /** No automatic work starts. Set from the status bar. Default false. */
+  automationsPaused: boolean;
+  /** Automatic work stops once the 5-hour plan window reaches this percent.
+   *  0: no limit. Default 60. */
+  automationFiveHourPercent: number;
+  /** The same for the weekly windows. 0: no limit. Default 70. */
+  automationWeeklyPercent: number;
+  /** Threads automations may run at once (working or waiting on you).
+   *  0: no limit. Default 2. */
+  maxAutomationThreads: number;
 
   // Privacy
   /** Enable anonymous usage analytics (PostHog). Off by default. */

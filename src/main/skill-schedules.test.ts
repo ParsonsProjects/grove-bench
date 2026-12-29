@@ -92,6 +92,43 @@ describe('saveSchedule', () => {
     expect(saved.list).toEqual([]);
   });
 
+  it("saves a trigger whatever the hidden timing holds, as nothing reads it", () => {
+    const hidden = { ...input({ trigger: { kind: 'followUp', priority: 'high' } }), timing: { kind: 'every', hours: null } };
+    expect(saveSchedule(hidden as never, 1000)).toMatchObject({ trigger: { kind: 'followUp', priority: 'high' }, timing: { kind: 'every', hours: 4 } });
+    const kept = saveSchedule(input({ trigger: { kind: 'followUp', priority: 'high' }, timing: { kind: 'daily', time: '09:30', weekdaysOnly: true } }), 1000);
+    expect(kept.timing).toEqual({ kind: 'daily', time: '09:30', weekdaysOnly: true });
+    // On the clock the timing is what runs it, so it is still checked.
+    expect(() => saveSchedule({ ...input({ trigger: { kind: 'timing' } }), timing: { kind: 'every', hours: null } })).toThrow('Enter how many hours apart');
+  });
+
+  it('keeps a follow-up trigger, counting it from when it was set, and never runs it by the clock', () => {
+    const first = saveSchedule(input(), 1000);
+    const onFollowUps = saveSchedule({ ...input({ trigger: { kind: 'followUp', priority: 'high' } }), id: first.id }, 5000);
+    expect(onFollowUps).toMatchObject({ trigger: { kind: 'followUp', priority: 'high' }, scheduledFrom: 5000 });
+    // A trigger saved as the timing counts as none.
+    expect(saveSchedule({ ...input({ trigger: { kind: 'timing' } }), id: first.id }, 9000).scheduledFrom).toBe(9000);
+    expect(saveSchedule({ ...input({ trigger: { kind: 'timing' } }), id: first.id }, 12_000).scheduledFrom).toBe(9000);
+    expect(() => saveSchedule({ ...input(), trigger: { kind: 'followUp', priority: 'urgent' } })).toThrow();
+
+    saved.list = [{ ...onFollowUps, scheduledFrom: 0, checkedThrough: 0 }];
+    expect(takeDue(saved.list, 100 * HOUR).run).toEqual([]);
+  });
+
+  it('keeps when a trigger counts from through Pause and Resume, so what waits still starts', () => {
+    const trigger = { kind: 'followUp', priority: 'normal' } as const;
+    const first = saveSchedule(input({ trigger }), 1000);
+    const paused = saveSchedule({ ...input({ trigger, paused: true }), id: first.id }, 5000);
+    expect(paused.scheduledFrom).toBe(1000);
+    expect(saveSchedule({ ...input({ trigger, paused: false }), id: first.id }, 9000).scheduledFrom).toBe(1000);
+  });
+
+  it("keeps a follow-up trigger's start through a change of priority, so what waits for room isn't dropped", () => {
+    const first = saveSchedule(input({ trigger: { kind: 'followUp', priority: 'high' } }), 1000);
+    expect(saveSchedule({ ...input({ trigger: { kind: 'followUp', priority: 'low' } }), id: first.id }, 5000).scheduledFrom).toBe(1000);
+    // Another kind of trigger counts from now.
+    expect(saveSchedule({ ...input({ trigger: { kind: 'timing' } }), id: first.id }, 9000).scheduledFrom).toBe(9000);
+  });
+
   it("won't save over schedules it couldn't read", () => {
     saved.list = null;
     expect(() => saveSchedule(input())).toThrow("can't be read");

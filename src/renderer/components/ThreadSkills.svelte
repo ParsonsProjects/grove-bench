@@ -430,7 +430,7 @@
   <span class="text-xs text-muted-foreground flex-1 min-w-0 truncate">
     {agentsStore.get(agentId)?.displayName ?? agentId} · {store.repoDisplayName(repoPath)}
   </span>
-  <!-- Add skill is the tab's main action, green as Schedule a skill is on
+  <!-- Add skill is the tab's main action, green as New automation is on
        the other tab; the rest stay grey. -->
   {#if managed}
     <Button
@@ -566,9 +566,9 @@
                   size="2xs"
                   onclick={() => skillsPanelStore.editSchedule(repoPath, { agentId, skill: skill.name })}
                   disabled={skill.worktreeOnly}
-                  title={skill.worktreeOnly ? "A scheduled thread won't have this skill until it's committed and merged" : 'Run this skill on a schedule'}
-                  aria-label="Schedule {skill.name}"
-                ><ClockIcon />Schedule</Button>
+                  title={skill.worktreeOnly ? "An automation's thread won't have this skill until it's committed and merged" : 'Run this skill in an automation: on a schedule, or for each follow-up added'}
+                  aria-label="Automate {skill.name}"
+                ><ClockIcon />Automate</Button>
               {/if}
             {/snippet}
             {#snippet end()}

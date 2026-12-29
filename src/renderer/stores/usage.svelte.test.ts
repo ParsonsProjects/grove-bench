@@ -121,6 +121,21 @@ describe('usageStore.loadCached', () => {
     expect(mockGroveBench.getCachedUsage).not.toHaveBeenCalled();
   });
 
+  it('goes on without the saved snapshot after three reads fail', async () => {
+    mockGroveBench.getCachedUsage.mockRejectedValue(new Error('corrupt'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await usageStore.loadCached('claude-code');
+    expect(usageStore.known('claude-code')).toBe(false);
+    await usageStore.loadCached('claude-code');
+    await usageStore.loadCached('claude-code');
+    expect(usageStore.known('claude-code')).toBe(true);
+    await usageStore.loadCached('claude-code');
+
+    expect(mockGroveBench.getCachedUsage).toHaveBeenCalledTimes(3);
+    expect(usageStore.get('claude-code')).toBeNull();
+  });
+
   it('shows the saved snapshot while a refresh fetches a fresh one', async () => {
     mockGroveBench.getCachedUsage.mockResolvedValue(CACHED);
     mockGroveBench.getUsage.mockResolvedValue(null);

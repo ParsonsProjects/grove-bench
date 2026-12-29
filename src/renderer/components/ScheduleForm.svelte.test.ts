@@ -59,7 +59,7 @@ describe('ScheduleForm', () => {
     await waitFor(() => expect(skillsPanelStore.formDirty).toBe(true));
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onclose).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('Discard your changes to this schedule?')).toBeInTheDocument();
+    expect(screen.getByText('Discard your changes to this automation?')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     expect(onclose).toHaveBeenCalledTimes(2);
     skillsPanelStore.close();
@@ -164,6 +164,35 @@ describe('ScheduleForm', () => {
     await fireEvent.input(screen.getByLabelText('Open threads before a run is skipped'), { target: { value: '2' } });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
     expect(screen.queryByText(/Allow from/)).toBeNull();
+  });
+
+  it('runs on follow-ups added, and keeps the timing for if you switch back', async () => {
+    const onclose = vi.fn();
+    render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose });
+    await fireEvent.click(screen.getByRole('radio', { name: 'Follow-up' }));
+    expect(screen.getByLabelText('Which follow-ups')).toHaveTextContent('Normal or high');
+    expect(screen.getByText('Wait while')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('radio', { name: 'Every' }));
+    expect(screen.queryByLabelText('Which follow-ups')).toBeNull();
+    await fireEvent.click(screen.getByRole('radio', { name: 'Follow-up' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onclose).toHaveBeenCalled());
+    expect(structuredClone(mockGroveBench.saveSkillSchedule.mock.calls[0][0])).toEqual({
+      ...existing, trigger: { kind: 'followUp', priority: 'normal' },
+    });
+    cleanup();
+
+    // Back to a timing: the trigger goes, so main reads it as timed.
+    mockGroveBench.saveSkillSchedule.mockClear();
+    const followUp = { ...existing, trigger: { kind: 'followUp' as const, priority: 'high' as const } };
+    render(ScheduleForm, { repoPath: '/repo', initial: followUp, onclose });
+    expect(screen.getByLabelText('Which follow-ups')).toHaveTextContent('High priority');
+    await fireEvent.click(screen.getByRole('radio', { name: 'Daily' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mockGroveBench.saveSkillSchedule).toHaveBeenCalled());
+    const sent = structuredClone(mockGroveBench.saveSkillSchedule.mock.calls[0][0]);
+    expect(sent.trigger).toBeUndefined();
+    expect(sent.timing).toEqual({ kind: 'daily', time: '09:00', weekdaysOnly: true });
   });
 
   it('loads the agents for its picker, as nothing else may have yet', async () => {

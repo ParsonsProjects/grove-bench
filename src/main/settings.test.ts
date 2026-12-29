@@ -414,6 +414,14 @@ describe('validateSettings', () => {
     expect(dropped).toMatchObject({ planUsageAlertPercent: 80, threadSpendLimitUsd: 0, dailySpendLimitUsd: 0, turnToolCallLimit: 0, turnMinutesLimit: 0 });
   });
 
+  it('keeps the automation gate settings, defaulting to unpaused, 60%, 70% and 2 threads', () => {
+    expect(validateSettings({})).toMatchObject({ automationsPaused: false, automationFiveHourPercent: 60, automationWeeklyPercent: 70, maxAutomationThreads: 2 });
+    const kept = validateSettings({ automationsPaused: true, automationFiveHourPercent: 0, automationWeeklyPercent: 95, maxAutomationThreads: 5 });
+    expect(kept).toMatchObject({ automationsPaused: true, automationFiveHourPercent: 0, automationWeeklyPercent: 95, maxAutomationThreads: 5 });
+    const dropped = validateSettings({ automationsPaused: 'yes', automationFiveHourPercent: 120, automationWeeklyPercent: -5, maxAutomationThreads: 1.5 });
+    expect(dropped).toMatchObject({ automationsPaused: false, automationFiveHourPercent: 60, automationWeeklyPercent: 70, maxAutomationThreads: 2 });
+  });
+
   it('shows thinking summaries unless turned off', () => {
     expect(validateSettings({}).showThinkingSummaries).toBe(true);
     expect(validateSettings({ showThinkingSummaries: false }).showThinkingSummaries).toBe(false);

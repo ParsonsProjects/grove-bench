@@ -2,9 +2,10 @@
   import { PIXEL_TREE } from '../lib/pixel-tree.js';
   import UpdateNotification from './UpdateNotification.svelte';
   import AgentMonitorTrigger from './AgentMonitorTrigger.svelte';
+  import TitleBarAutomations from './TitleBarAutomations.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
   import { helpStore } from '../stores/help.svelte.js';
-  import { goHome } from '../lib/go-home.js';
+  import { goHomeOrNeedsMe, onNeedsMe } from '../lib/needs-me.js';
 
   // Help (with every help page) loads when first opened, then stays mounted.
   const loadHelpPanel = lazyComponent(() => import('./HelpPanel.svelte'));
@@ -131,7 +132,10 @@
   }
 </script>
 
-<div class="titlebar flex items-center h-8 bg-card border-b border-border select-none shrink-0 relative overflow-hidden">
+<!-- Not overflow-hidden: the Automatic work popover opens below it. The
+     pixels are clipped on a layer of their own. -->
+<div class="titlebar flex items-center h-8 bg-card border-b border-border select-none shrink-0 relative z-40">
+  <div class="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden="true">
   <!-- Individual pixels: solid grid on left, dissolving to scattered on right -->
   {#each greyPixels as g, i (i)}
     <span
@@ -154,16 +158,18 @@
       "
     ></span>
   {/each}
+  </div>
 
   <div class="flex-1 app-drag px-3 flex items-center h-full relative z-10">
     <!-- The way home: no thread open, so the landing shows (Pick a thread,
-         or the grove map). Only the tree, so the name still drags the
-         window and double-clicks to maximize. -->
+         or the grove map). On the Needs me view, its first thread instead.
+         Only the tree, so the name still drags the window and
+         double-clicks to maximize. -->
     <button
       type="button"
-      onclick={goHome}
+      onclick={goHomeOrNeedsMe}
       class="home-btn -ml-1.5 mr-0.5 h-6 px-1.5 flex items-center hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring transition-colors"
-      title="Pick a thread (Ctrl+G)"
+      title={onNeedsMe() ? 'Next in Needs me (Ctrl+G)' : 'Pick a thread (Ctrl+G)'}
       aria-label="Grove Bench: pick a thread"
       aria-keyshortcuts="Control+G"
     >
@@ -178,6 +184,7 @@
     <UpdateNotification />
   </div>
   <div class="flex items-center h-full relative z-10">
+    <TitleBarAutomations />
     <AgentMonitorTrigger />
     <button
       onclick={() => helpStore.show()}

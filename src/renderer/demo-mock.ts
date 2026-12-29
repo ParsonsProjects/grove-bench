@@ -66,6 +66,14 @@ const demoFollowUps: FollowUp[] = [
     createdAt: now - 27 * 60 * min, fromSessionId: 's-perf', fromLabel: 'claude/perf-audit', fromBranch: 'claude/perf-audit',
     startedSessionIds: ['s-e2e'],
   },
+  // What the work-follow-up automation starts: one started (the sign-in
+  // banner thread), two waiting for room.
+  ...[41, 44, 47].map((n, i): FollowUp => ({
+    id: `fu00${n}`, repoPath: REPO_A,
+    title: ['Retry banner flickers on slow networks', 'Settings search misses aliases', 'Board cards lose focus after drag'][i],
+    details: 'Seen while working on the sign-in banner.', createdAt: now - (30 - i * 10) * min, priority: 'normal',
+    ...(i === 0 ? { startedSessionIds: ['s-oauth-ui'] } : {}),
+  })),
   {
     id: '51ee02', repoPath: REPO_B, title: 'Drop the unused retry helper', details: '',
     createdAt: now - 2 * 24 * 60 * min, doneAt: now - 20 * 60 * min, doneBySessionId: 's-e2e', doneNote: 'Removed retryWithJitter and its test.',
@@ -100,11 +108,18 @@ const CHECKED_OUT: Record<string, Record<string, string>> = {
   },
 };
 
-/** Scheduled skills, kept in memory: one that ran, one paused. */
+/** Scheduled skills, kept in memory: one that ran, one paused, and one
+ *  started by follow-ups. */
 let demoSchedules: SkillSchedule[] = [
   {
+    id: 'sch-follow-ups', repoPath: REPO_A, agentId: 'claude-code', skill: 'work-follow-up', start: 'new', note: '',
+    permissionMode: 'acceptEdits', trigger: { kind: 'followUp', priority: 'normal' }, timing: { kind: 'every', hours: 4 },
+    maxOpen: 1, paused: false, scheduledFrom: now - 2 * 24 * 60 * min, checkedThrough: now - 2 * 24 * 60 * min,
+    lastOutcome: { at: now - 30 * min, sessionId: 's-oauth-ui' }, sessionIds: ['s-oauth-ui'],
+  },
+  {
     id: 'sch-review', repoPath: REPO_A, agentId: 'claude-code', skill: 'code-review', start: 'new',
-    note: 'Review the open PRs labelled agent-made and leave your findings as comments.',
+    note: 'Review the open PRs and leave your findings as comments.',
     permissionMode: 'default', timing: { kind: 'every', hours: 2 }, maxOpen: 2, paused: false,
     scheduledFrom: now - 5 * 60 * min, checkedThrough: now - 60 * min,
     lastOutcome: { at: now - 60 * min, sessionId: 's-sidebar' }, sessionIds: ['s-sidebar'],
@@ -166,6 +181,10 @@ const SETTINGS = {
   dailySpendLimitUsd: 0,
   turnToolCallLimit: 0,
   turnMinutesLimit: 0,
+  automationsPaused: false,
+  automationFiveHourPercent: 60,
+  automationWeeklyPercent: 70,
+  maxAutomationThreads: 2,
   analyticsEnabled: false,
   analyticsPrompted: true,
   crashReportsEnabled: false,
@@ -658,10 +677,11 @@ const api: Record<string, unknown> = {
     f.priority = priority;
     changeFollowUp(f);
   },
-  followUpStarted: async (id: string, sessionId: string) => {
+  followUpStarted: async (id: string, sessionId: string, byAutomation?: boolean) => {
     const f = demoFollowUps.find((x) => x.id === id);
     if (!f) return;
     f.startedSessionIds = [...(f.startedSessionIds ?? []), sessionId];
+    if (byAutomation) f.automationSessionIds = [...(f.automationSessionIds ?? []), sessionId];
     changeFollowUp(f);
   },
   getOpenTabs: async () => [],

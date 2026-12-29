@@ -17,7 +17,7 @@ import {
 import { nextOpening } from './dock.svelte.js';
 
 /** How often, and how many times, to ask again while follow-ups.json can't
- *  be read (a passing lock, usually an antivirus scan). */
+ *  be read or saved (a passing lock, usually an antivirus scan). */
 const LOAD_RETRY_MS = 1000;
 const LOAD_ATTEMPTS = 5;
 
@@ -278,13 +278,32 @@ class FollowUpsStore {
     return this.list.filter((f) => f.repoPath === repoPath && isFollowUpOpen(f)).length;
   }
 
-  /** Note the thread started from it. Only shown in the drawer, so a
-   *  failure is logged, not thrown. */
-  async started(id: string, sessionId: string): Promise<void> {
-    try {
-      await window.groveBench.followUpStarted(id, sessionId);
-    } catch (e) {
-      console.warn("[follow-ups] couldn't note the thread started from a follow-up:", e);
+  /** Note the thread started from it. Asked again while the file is locked
+   *  (an antivirus scan, say): soon at first, then every half minute for as
+   *  long as the follow-up is listed, as the note keeps an automation from
+   *  starting it twice.
+   *  Whoever started it holds it from automations until this resolves
+   *  (draftStore.followUpsInHand). A failure is logged, not thrown. */
+  async started(id: string, sessionId: string, { byAutomation = false, retryMs = LOAD_RETRY_MS, maxAttempts = Infinity } = {}): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await window.groveBench.followUpStarted(id, sessionId, byAutomation);
+        // Here now, ahead of main's change: an automation checking meanwhile
+        // must see it started.
+        const found = this.list.find((f) => f.id === id);
+        if (found && !found.startedSessionIds?.includes(sessionId)) {
+          this.list = applyFollowUpsChange(this.list, { upserted: [{ ...found, startedSessionIds: [...(found.startedSessionIds ?? []), sessionId] }], removed: [] });
+        }
+        return;
+      } catch (e) {
+        if (attempt === LOAD_ATTEMPTS) console.warn("[follow-ups] couldn't note the thread started from a follow-up yet; trying again:", e);
+        // Deleted meanwhile: nothing to note it on, or to hold.
+        if (attempt >= maxAttempts || (this.ready && !this.list.some((f) => f.id === id))) {
+          console.warn("[follow-ups] couldn't note the thread started from a follow-up:", e);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, attempt < LOAD_ATTEMPTS ? retryMs : retryMs * 30));
+      }
     }
   }
 

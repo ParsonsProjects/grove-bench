@@ -50,6 +50,16 @@ export function byFollowUpPriority<T extends Pick<FollowUp, 'priority'>>(list: r
   return [...list].sort((a, b) => rank(a) - rank(b));
 }
 
+/** Main's answer when an automation starts a thread for a follow-up that
+ *  was closed or done meanwhile: nothing was made, and the automation
+ *  just goes on. */
+export const FOLLOW_UP_ENDED_BEFORE_START = 'The follow-up was closed or done before its thread started';
+/** Main's refusal of an automation's start for a follow-up that has a
+ *  thread, or one starting: nothing failed, it is taken. */
+export const FOLLOW_UP_ALREADY_STARTED = 'The follow-up already has a thread, or one is starting';
+/** Main's refusal of your start for a follow-up an automation is starting. */
+export const FOLLOW_UP_AUTOMATION_STARTING = 'An automation is starting a thread for this follow-up. Open its thread once it shows, or wait for it';
+
 export interface FollowUp {
   /** Short, so an agent can type it back (followup_done). */
   id: string;
@@ -70,6 +80,12 @@ export interface FollowUp {
   fromBranch?: string;
   /** The threads started from it, oldest first. */
   startedSessionIds?: string[];
+  /** Those an automation started. */
+  automationSessionIds?: string[];
+  /** Set when a thread an automation started left it: no follow-up
+   *  automation starts it, so one automation can't feed itself or another
+   *  in a loop. Saved, so a restart or a long run doesn't forget it. */
+  fromAutomation?: true;
   /** The project of the thread that added it, when that isn't `repoPath`:
    *  an agent can add one to another project (followup_add's project). */
   fromRepoPath?: string;

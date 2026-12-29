@@ -31,7 +31,7 @@
   import { memoryStore } from './stores/memory.svelte.js';
   import { prerequisitesStore } from './stores/prerequisites.svelte.js';
   import { lazyComponent } from './lib/lazy-component.js';
-  import { goHome } from './lib/go-home.js';
+  import { goHomeOrNeedsMe } from './lib/needs-me.js';
   import { matchesKey, modalCount, modalOpen } from './lib/keyboard-shortcuts.js';
   import { cycleRegion, focusInto, letGoOfHidden } from './lib/regions.js';
   import { focusMessageBox } from './lib/return-focus.js';
@@ -414,7 +414,7 @@
     if (matchesKey(e, 'r')) press(() => { store.finderOpen = !store.finderOpen; }, store.finderOpen);
     else if (matchesKey(e, 'b')) press(() => bookmarkStore.toggleDrawer());
     else if (e.key === ',') press(() => { settingsStore.panelOpen = !settingsStore.panelOpen; }, settingsStore.panelOpen);
-    else if (matchesKey(e, 'g')) press(() => goHome());
+    else if (matchesKey(e, 'g')) press(() => goHomeOrNeedsMe());
     // In the project picked in the tiles, else the open thread's, as New does.
     else if (matchesKey(e, 'n')) press(() => draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? ''));
   }
@@ -515,7 +515,9 @@
     void bookmarkStore.load();
     void groupStore.load();
     void todoStore.load();
-    void followUpsStore.load();
+    // Automations that start follow-ups look again once the list is in:
+    // the check at the end of the restore can come before it.
+    void followUpsStore.load().then(() => schedulesStore.checkFollowUps());
     // Listens before the restore ends: main's scheduler starts after it.
     schedulesStore.init();
     void panelStore.load();

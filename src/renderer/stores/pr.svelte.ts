@@ -16,6 +16,7 @@ import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { automationGate } from './automationGate.svelte.js';
 import { threadWorking } from '../lib/thread-working.js';
 
 const POLL_MS = 60_000;
@@ -1281,7 +1282,7 @@ class PrStore {
       return 'gave_up';
     }
     // One you queued goes first; should it not help, this has another go.
-    if (messageStore.isRateLimited(threadOf(sessionId)) || !this.sessionIdle(sessionId) || this.askState(sessionId, `fix-ci:${prNumber}`)) return 'wait';
+    if (this.mustWait(sessionId) || !this.sessionIdle(sessionId) || this.askState(sessionId, `fix-ci:${prNumber}`)) return 'wait';
     if (!this.fixCiWithAgent(sessionId)) return 'wait';
     this.autoFixAttempts.set(sessionId, { prNumber, attempts: attempts + 1 });
     return 'sent';
@@ -1294,7 +1295,7 @@ class PrStore {
    *  nothing went out now: waiting, none from a collaborator, or the fetch
    *  failed. */
   private autoAddressReviews(sessionId: string, prNumber: number, notSent?: () => void): void {
-    if (messageStore.isRateLimited(threadOf(sessionId)) || this.reviewFetches.has(sessionId)) {
+    if (this.mustWait(sessionId) || this.reviewFetches.has(sessionId)) {
       this.queueAuto(sessionId, prNumber, { comments: true });
       notSent?.();
       return;
@@ -1314,6 +1315,15 @@ class PrStore {
       this.dropPending(sessionId, 'comments');
       notSent?.();
     });
+  }
+
+  /** An automatic turn waits: the thread is at a usage limit, or the
+   *  automation gate is closed (paused, or the plan near the limit set in
+   *  Settings). It goes out once neither holds (runPendingAuto). */
+  private mustWait(sessionId: string): boolean {
+    // sessionId can be a linked project's checkout: the turn goes to its thread.
+    const thread = threadOf(sessionId);
+    return messageStore.isRateLimited(thread) || !automationGate.checkTurn(thread).open;
   }
 
   // ── Auto turns waiting for the thread to be free ──
@@ -1359,7 +1369,7 @@ class PrStore {
 
     const left = this.pendingAuto.get(sessionId);
     if (!left || this.reviewFetches.has(sessionId)) return;
-    if (!this.sessionIdle(sessionId) || messageStore.isRateLimited(threadOf(sessionId))) {
+    if (!this.sessionIdle(sessionId) || this.mustWait(sessionId)) {
       left.free = undefined;
       this.clearSettleTimer(sessionId);
       return;

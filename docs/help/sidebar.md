@@ -2,13 +2,13 @@
 
 The sidebar on the left is your inbox: every open thread, with what needs you first. From the top:
 
-- **Projects** (when you have more than one): a tile for each, with how many of its threads need you. Click one to keep the list, the [board](#board-alpha) and new threads to that project, and **All** (or the tile again) for every project. Opening a thread from another project goes back to **All**. Right-click a tile to start a thread there, open its scheduled skills or remove the project, and click **Add** to add one
-- **Follow-ups**, **Memory** and **Skills**: what belongs to a project rather than to a thread (see [Follow-ups](follow-ups.md), [Project Memory](memory.md) and [Skills](status-bar.md#skills)). Skills opens on the open thread's skills, or on **Scheduled** when no thread is open. With a project picked, Memory opens on it, its follow-ups come first, and the number counts only its own
+- **Projects** (when you have more than one): a tile for each, with how many of its threads need you. Click one to keep the list, the [board](#board-alpha) and new threads to that project, and **All** (or the tile again) for every project. Opening a thread from another project goes back to **All**. Right-click a tile to start a thread there, open its automations or remove the project, and click **Add** to add one
+- **Follow-ups**, **Memory** and **Skills**: what belongs to a project rather than to a thread (see [Follow-ups](follow-ups.md), [Project Memory](memory.md) and [Skills](status-bar.md#skills)). Skills opens on the open thread's skills, or on **Automations** when no thread is open. With a project picked, Memory opens on it, its follow-ups come first, and the number counts only its own
 - **The view in use**, then **Search threads** (`Ctrl+R`), the board (when it's on) and **New** (`Ctrl+N`)
 - **The threads**, and under them the pull requests [waiting for my review](#waiting-for-my-review)
 - At the foot, **how many threads are closed**: click it to list them, then clean-up, settings and the button that folds the sidebar
 
-The list goes through a **view**: a saved way of filtering, grouping and ordering threads. You start with five views. **Open** is the live working set, under a heading for each status: **Needs you** first, then **Error**, **Working**, **Unread** and **Idle**. **Projects** lists each project (a folder, usually a git repository) with all of its threads, closed ones too. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you, with something new, or stopped with an error, and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
+The list goes through a **view**: a saved way of filtering, grouping and ordering threads. You start with five views. **Open** is the live working set, under a heading for each status: **Needs you** first, then **Error**, **Working**, **Unread** and **Idle**. **Projects** lists each project (a folder, usually a git repository) with all of its threads, closed ones too. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you, with something new, or stopped with an error (see [Working through Needs me](#working-through-needs-me)), and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
 
 Search goes to pages as well as threads: type **memory api** or **settings git** and press `Enter`.
 
@@ -25,7 +25,18 @@ Filters you add show as chips under the view's name (one a starter view came wit
 
 The thread you have open is always listed, even when the view's filters leave it out: opening an unread thread in **Needs me** marks it read, but its row stays, and a thread you just started shows in any view. It stays listed after you close it, until you open another thread or pick another view.
 
-Under a heading, a branch gets a heading of its own only when two or more threads share it. Click any heading to fold it; Grove Bench remembers which headings are folded in each view. A project's heading keeps its buttons: the bin removes the project, the clock opens its scheduled skills, and **+** starts a thread in it. A group's heading has **+** to start a thread in the group, the two-box button to ungroup, and its menu on right-click.
+### Working through Needs me
+
+With the sidebar on **Needs me**, threads come to you one after another, from the project picked in the tiles when there is one:
+
+- A thread you open from it shows the Thread tab in **Focus**, so you see what it is waiting for and not every tool call. If you picked a view for that thread since Grove Bench started, it keeps that one. **Detailed** and **Summary** are in the thread's **⋯** menu
+- Answer its prompt (**Allow**, **Deny**, a question's option), with a click or a key (see [Answering from the keyboard](thread-tab.md#answering-from-the-keyboard)), and the next thread in the list opens. With nothing else in the list, you stay on the thread. A thread with a second prompt waiting stays open until you answer that one too. **Keep planning** on a plan, with nothing typed, also leaves you on the thread, so you can say what to change
+- **Done** closes the thread and opens the next one in the list, as an answer does
+- `Ctrl+G`, or the tree logo in the title bar, opens the first thread in the list, or the one after the thread you have open. Press it again to go through them all. With nothing in it, you go back to **Pick a thread** as usual
+
+An answer can't be taken back once the agent has it, so the answered thread's row leaves the list as it starts working, and the one now open is highlighted. On any other view, answering leaves you on the thread and `Ctrl+G` goes to **Pick a thread**. Grove Bench adds **Error** to a saved **Needs me** view that still has the filter it first came with; one you changed stays as you left it.
+
+Under a heading, a branch gets a heading of its own only when two or more threads share it. Click any heading to fold it; Grove Bench remembers which headings are folded in each view. A project's heading keeps its buttons: the bin removes the project, the clock opens its automations, and **+** starts a thread in it. A group's heading has **+** to start a thread in the group, the two-box button to ungroup, and its menu on right-click.
 
 ## Projects
 
@@ -163,5 +174,19 @@ Grove Bench also starts on the landing screen. The threads you had open are list
 - **Clean up old threads** (broom icon) — Review and remove closed threads inactive past a chosen cutoff. Removal deletes the worktree (branches are kept unless you opt in). Threads with uncommitted changes are flagged and left unselected, so nothing with unsaved work is removed unless you explicitly tick it. **Select all** says how many it leaves out for that reason. Threads marked To do show **to do** and are left out the same way, by **Select all** and **Select merged** too. If you tick one yourself, the confirmation says so. When the GitHub CLI is available, each row also shows the state of the pull request on its branch (open, draft, merged, closed or none), and **Select merged** ticks only the threads whose PR has been merged. Running threads are never listed.
 - **Settings** (gear icon, or `Ctrl+,`): open application settings
 - **Fold** (panel icon): fold the sidebar down to its rail
+
+## Automatic work
+
+When Grove has work to start by itself (an automation that isn't paused, or PR auto mode on a thread), the title bar shows **Auto 1/2**, just left of the agent monitor, so you see it on the board too: how many threads from automations are running, and the most at once. A thread counts while it works or waits on your answer to a permission or question, not once it fails or is cut off by a restart. Its dot is blue while one runs and green while none does. After **Pause** it reads **Auto paused**, with a grey dot. It adds how many wait to start, for example **Auto 1/2 · 3 waiting**.
+
+Click it for:
+
+- **Pause** or **Resume**. Paused, no scheduled run starts, no follow-up starts a thread by itself and no PR auto turn goes out. It stays paused after a restart
+- **Threads from automations**: the ones running now. Click one to open it
+- **Waiting to start**: follow-ups that automations will start once there is room, in the order they'll start, each with its automation's skill and why it waits (its automation's open-thread limit, Pause, a plan limit, or its automation is paused). Click one to see it in Follow-ups
+- Each Claude account's plan windows against the limits you set, for example **5-hour 72% of 60%**. A window at its limit is amber and says until when it holds new work. Figures more than 15 minutes old say so. While they are, automations start one thread at a time on that account: the next waits while one from an automation is working, as its turn brings fresh figures. One waiting on you doesn't hold it up
+- **Limits in Settings**, which opens Settings at Fences (Limits & alerts), where the limits are set (see [Settings](settings.md))
+
+What you start or answer yourself is never held, and neither is **Run now** on an automation.
 
 You can also access **Help** (? icon) from the title bar, next to the window controls in the top right.

@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import { MAX_SCHEDULE_SESSIONS, MISSED_AFTER_MS, scheduleDueAt, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
+import { MAX_SCHEDULE_SESSIONS, MISSED_AFTER_MS, scheduleDueAt, scheduleTrigger, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
 import { loadSkillSchedules, saveSkillSchedules, updateSkillSchedules } from './app-state.js';
 import { outcomeInputSchema, scheduleInputSchema } from './skill-schedule-schema.js';
 import { logger } from './logger.js';
@@ -37,7 +37,9 @@ export function listSchedules(): SkillSchedule[] | null {
 }
 
 /** Save a new or edited schedule from the renderer. A new, changed or
- *  resumed timing counts from `now`, so no time before it runs. */
+ *  resumed timing counts from `now`, so no time before it runs. So does a
+ *  new or changed trigger, but not a resumed one: what an automation has
+ *  waiting still starts once it is resumed. */
 export function saveSchedule(raw: unknown, now = Date.now()): SkillSchedule {
   const parsed = scheduleInputSchema.safeParse(raw);
   if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "That schedule can't be saved");
@@ -45,7 +47,18 @@ export function saveSchedule(raw: unknown, now = Date.now()): SkillSchedule {
   const schedules = readAll();
   const old = input.id ? schedules.find((s) => s.id === input.id) : undefined;
   if (input.id && !old) throw new Error('That schedule was deleted');
-  const keep = old && old.paused === input.paused && JSON.stringify(old.timing) === JSON.stringify(input.timing);
+  // A new trigger counts from now too: setting one to follow-ups doesn't
+  // start every follow-up left before. A trigger other than the timing keeps
+  // its start through Pause and Resume, and the timing it doesn't use; a
+  // follow-up trigger keeps it through a change of priority too, or the
+  // follow-ups waiting for room would be dropped by widening it.
+  const before = old ? scheduleTrigger(old) : undefined;
+  const after = scheduleTrigger(input);
+  const sameTrigger = !!before && (JSON.stringify(before) === JSON.stringify(after)
+    || (before.kind === 'followUp' && after.kind === 'followUp'));
+  const takesFollowUps = scheduleTrigger(input).kind !== 'timing';
+  const keep = old && sameTrigger
+    && (takesFollowUps || (old.paused === input.paused && JSON.stringify(old.timing) === JSON.stringify(input.timing)));
   const schedule: SkillSchedule = {
     ...input,
     id: old?.id ?? randomUUID(),
