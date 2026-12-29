@@ -135,7 +135,7 @@
           class="text-foreground/80 hover:text-primary hover:underline cursor-pointer"
           title="Open in editor"
         >{filePath}</button>
-        <CopyButton text={filePath} class="opacity-0 group-hover/diff-hdr:opacity-100 shrink-0" />
+        <CopyButton text={filePath} class="opacity-0 group-hover/diff-hdr:opacity-100 focus-visible:opacity-100 shrink-0" />
       {/if}
       {#if pending && !headless}
         <Pulse />
@@ -143,7 +143,7 @@
         <span class="text-destructive">error</span>
       {:else if heldBack || diffLines.length > 0}
         <div class="ml-auto flex items-center gap-3">
-          <CopyButton text={copyContent} class="opacity-0 group-hover/diff-hdr:opacity-100" />
+          <CopyButton text={copyContent} class="opacity-0 group-hover/diff-hdr:opacity-100 focus-visible:opacity-100" />
           {#if isMarkdown}
             <Button
               variant="quiet"

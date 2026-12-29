@@ -32,6 +32,8 @@
   import { prerequisitesStore } from './stores/prerequisites.svelte.js';
   import { lazyComponent } from './lib/lazy-component.js';
   import { goHome } from './lib/go-home.js';
+  import { matchesKey, modalCount, modalOpen } from './lib/keyboard-shortcuts.js';
+  import { cycleRegion } from './lib/regions.js';
   import GroveEmptyState from './components/GroveEmptyState.svelte';
   import FirstSteps from './components/FirstSteps.svelte';
   import GroveWalk from './components/GroveWalk.svelte';
@@ -366,35 +368,30 @@
   }
 
   function handleGlobalKeydown(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'r') {
+    if (e.key === 'F6' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
-      store.finderOpen = !store.finderOpen;
+      if (!modalOpen()) cycleRegion(e.shiftKey ? -1 : 1);
+      return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'T') {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    // The key is always taken, but behind a dialog it does nothing: what it
+    // opens or changes would be out of sight. A key that opened the dialog
+    // still closes it, unless there is another one over it.
+    const press = (action: () => void, ownDialogOpen = false) => {
       e.preventDefault();
-      reopenLastClosedTab();
+      if (modalCount() <= (ownDialogOpen ? 1 : 0)) action();
+    };
+    if (e.shiftKey) {
+      if (matchesKey(e, 't')) press(() => void reopenLastClosedTab());
+      else if (matchesKey(e, 'a')) press(() => agentMonitorStore.toggle(), agentMonitorStore.open);
+      return;
     }
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'b') {
-      e.preventDefault();
-      bookmarkStore.toggleDrawer();
-    }
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ',') {
-      e.preventDefault();
-      settingsStore.panelOpen = !settingsStore.panelOpen;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
-      e.preventDefault();
-      agentMonitorStore.toggle();
-    }
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g') {
-      e.preventDefault();
-      goHome();
-    }
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === 'n') {
-      e.preventDefault();
-      // In the project picked in the tiles, else the open thread's, as New does.
-      draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? '');
-    }
+    if (matchesKey(e, 'r')) press(() => { store.finderOpen = !store.finderOpen; }, store.finderOpen);
+    else if (matchesKey(e, 'b')) press(() => bookmarkStore.toggleDrawer());
+    else if (e.key === ',') press(() => { settingsStore.panelOpen = !settingsStore.panelOpen; }, settingsStore.panelOpen);
+    else if (matchesKey(e, 'g')) press(() => goHome());
+    // In the project picked in the tiles, else the open thread's, as New does.
+    else if (matchesKey(e, 'n')) press(() => draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? ''));
   }
 
   // Sessions with a resume in flight (Set, not a single id, so resumes of
@@ -635,7 +632,7 @@
   </svelte:boundary>
 
   <!-- relative: DraftUndoToast centres on this pane, not the window. -->
-  <main class="relative flex-1 flex flex-col min-w-0 min-h-0">
+  <main class="relative flex-1 flex flex-col min-w-0 min-h-0" data-region>
     {#if boardStore.open}
       <svelte:boundary onerror={(e) => console.error('Board crashed:', e)}>
         {#await loadBoardPane() then BoardPane}
@@ -818,7 +815,7 @@
 <!-- Toasts share one stack above the message box, so two at once sit one
      above the other instead of on top of each other. An error is apart, as it
      sits above dialogs too: the stack makes room for it. -->
-<div style:margin-bottom={store.error ? `${errorToastHeight + 8}px` : null} class="fixed bottom-24 right-4 z-50 flex max-w-md flex-col items-end gap-2 pointer-events-none *:pointer-events-auto">
+<div style:margin-bottom={store.error ? `${errorToastHeight + 8}px` : null} class="fixed bottom-24 right-4 z-50 flex max-w-md flex-col items-end gap-2 pointer-events-none *:pointer-events-auto" data-region>
   <PlanUsageToast />
   <MemoryToast />
   <CleanupToast />

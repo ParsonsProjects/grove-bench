@@ -283,7 +283,7 @@
       </div>
       {#if editingId === c.id}
         <div class="p-2 space-y-1">
-          <textarea bind:value={editDraft} onkeydown={editKeydown} rows="2" class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 focus:outline-none focus:border-primary/50 resize-y"></textarea>
+          <textarea bind:value={editDraft} onkeydown={editKeydown} rows="2" class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 focus:outline-none focus:border-primary resize-y"></textarea>
           <div class="flex gap-1 justify-end">
             <Button size="2xs" variant="subtle" onclick={() => editingId = null}>Cancel</Button>
             <Button size="2xs" onclick={commitEdit}>Save</Button>
@@ -310,7 +310,7 @@
         rows="2"
         autofocus
         placeholder="What should the agent change here?"
-        class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 placeholder:text-muted-foreground focus:outline-none focus:border-primary/50 resize-y"
+        class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-y"
       ></textarea>
       <div class="flex items-center gap-1 justify-end">
         <span class="text-micro text-muted-foreground mr-auto">Ctrl+Enter to add</span>

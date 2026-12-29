@@ -11,6 +11,8 @@
   import ConversationGoal from './ConversationGoal.svelte';
   import PromptEditor from './PromptEditor.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
+  import { focusMarked } from '../lib/regions.js';
+  import { focusLost, focusMessageBox } from '../lib/return-focus.js';
   import GitNotice from './GitNotice.svelte';
   import LazyTab from './LazyTab.svelte';
   import SideDock from './SideDock.svelte';
@@ -25,7 +27,7 @@
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
   import { threadItemsStore } from '../stores/threadItems.svelte.js';
-  import { parseTabShortcut, type WorkspaceTab } from '$lib/keyboard-shortcuts.js';
+  import { modalOpen, parseTabShortcut, type WorkspaceTab } from '$lib/keyboard-shortcuts.js';
   import { timeSteps, afterNextPaint } from '$lib/perf-timing.js';
   import { tabTrigger } from '$lib/components/ui/tabs/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -178,6 +180,26 @@
     }
   }
 
+  /** Alt+<n>. Opening a panel leaves the keyboard where it is, so a look at
+   *  the changes doesn't interrupt a message; the same key again goes into
+   *  the panel. Alt+1 goes back to the message box. */
+  async function openByKey(tab: WorkspaceTab) {
+    if (tab === 'activity') {
+      switchTab('activity');
+      focusMessageBox(sessionId);
+      return;
+    }
+    const wasShowing = tab === activeTab && dockShowing === 'work';
+    openTab(tab);
+    await tick();
+    if (wasShowing) {
+      if (!focusMarked(tabStrip?.closest('[data-dock]'))) tabStrip?.querySelector<HTMLElement>('[aria-current]')?.focus();
+    } else if (focusLost()) {
+      // It was in the panel this one took the place of.
+      tabStrip?.querySelector<HTMLElement>('[aria-current]')?.focus();
+    }
+  }
+
   function handleKeydown(e: KeyboardEvent) {
     // Every session's WorkspacePane is mounted at once (inactive ones hidden via
     // CSS), so this window listener must ignore events unless this pane is the
@@ -186,7 +208,8 @@
     const tab = parseTabShortcut(e);
     if (!tab) return;
     e.preventDefault();
-    openTab(tab);
+    if (e.repeat || modalOpen()) return;
+    void openByKey(tab);
   }
 
   // Reactively unlock the input whenever the session reaches 'running' (or 'error')
@@ -530,11 +553,11 @@
      a page stays mounted as the window is resized. -->
 <div class="grid h-full bg-background grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]" bind:this={paneEl}>
   <ThreadHeader {sessionId} workOpen={dockShowing === 'work'} {covered} onopen={openFromHeader} />
-  <div class="col-start-1 row-start-2 min-h-0 min-w-0 overflow-hidden flex flex-col {covered ? 'hidden' : ''}" data-thread>
+  <div class="col-start-1 row-start-2 min-h-0 min-w-0 overflow-hidden flex flex-col {covered ? 'hidden' : ''}" role="region" aria-label="Thread" data-region data-thread>
     <ConversationGoal {sessionId} column={readingColumn} />
     <OutputPanel {sessionId} />
   </div>
-  <div class="col-start-1 row-start-3 min-w-0">
+  <div class="col-start-1 row-start-3 min-w-0" role="region" aria-label="Message box" data-region>
     <!-- Stays while Changes, PR, Terminal or Preview covers the chat: sending
          from there brings the chat back (PromptEditor), so the reply shows. -->
     <PromptEditor {sessionId} column={readingColumn && !covered}>

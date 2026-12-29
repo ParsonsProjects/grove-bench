@@ -13,6 +13,41 @@ export function returnFocus(to: Element | null): void {
   if (focusLost() && store.activeSessionId) store.messageBoxFocus = store.activeSessionId;
 }
 
+type Candidate = () => Element | null | undefined;
+
+function focusFirst(candidates: Candidate[]): boolean {
+  for (const find of candidates) {
+    const el = find();
+    if (!(el instanceof HTMLElement) || !el.isConnected) continue;
+    el.focus();
+    if (document.activeElement === el) return true;
+  }
+  return false;
+}
+
+/** After a control has gone (its row was closed, its button gave way to
+ *  another): once the page is updated, put the keyboard on the first of these
+ *  that can take it, or else in the open thread's message box. Does nothing
+ *  if something still has the keyboard, so it is safe to call after any
+ *  action, also one made with the mouse. */
+export async function keepFocus(...candidates: Candidate[]): Promise<void> {
+  await tick();
+  if (focusLost() && !focusFirst(candidates)) returnFocus(null);
+}
+
+/** Once the page is updated, move the keyboard to the first of these that can
+ *  take it, wherever it is now. For content that swaps inside a dialog, whose
+ *  focus trap has already sent it to the dialog's first control. */
+export async function moveFocus(...candidates: Candidate[]): Promise<void> {
+  await tick();
+  focusFirst(candidates);
+}
+
+/** Put the keyboard in a thread's message box, once it shows. */
+export function focusMessageBox(sessionId: string | null = store.activeSessionId): void {
+  if (sessionId) store.messageBoxFocus = sessionId;
+}
+
 /** The keyboard while a drawer (Bookmarks, Follow-ups) is open. One per
  *  drawer, for the app's life: the drawer mounts again whenever it moves to
  *  the thread you switch to, and that leaves the keyboard where it is. */

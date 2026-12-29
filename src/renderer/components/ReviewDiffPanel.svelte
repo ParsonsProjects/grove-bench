@@ -810,9 +810,9 @@
         <span class="text-muted-foreground">{count}</span>
       </button>
       {#if mode === 'stage' && onStageAll}
-        <Button size="2xs" variant="quiet" onclick={() => onStageAll(entries)} class="mr-1 opacity-0 group-hover/sec:opacity-100">stage all</Button>
+        <Button size="2xs" variant="quiet" onclick={() => onStageAll(entries)} class="mr-1 opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100">stage all</Button>
       {:else if mode === 'unstage' && onUnstageAll}
-        <Button size="2xs" variant="quiet" onclick={() => onUnstageAll(entries)} class="mr-1 opacity-0 group-hover/sec:opacity-100">unstage all</Button>
+        <Button size="2xs" variant="quiet" onclick={() => onUnstageAll(entries)} class="mr-1 opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100">unstage all</Button>
       {/if}
     </div>
   {/if}
@@ -927,7 +927,7 @@
               onkeydown={handleSearchKeydown}
               type="text"
               placeholder="Filter files..."
-              class="w-full text-xs bg-background/50 border border-border/50 px-2 py-1 pl-7 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary/50"
+              class="w-full text-xs bg-background/50 border border-border/50 px-2 py-1 pl-7 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
             />
             {#if searchQuery}
               <Button
@@ -1080,7 +1080,7 @@
           <span class="text-xs text-muted-foreground truncate">← {selectedEntry.origPath}</span>
         {/if}
 
-        <CopyButton text={selectedEntry.filePath} class="opacity-0 group-hover/diff-hdr:opacity-100 shrink-0" />
+        <CopyButton text={selectedEntry.filePath} class="opacity-0 group-hover/diff-hdr:opacity-100 focus-visible:opacity-100 shrink-0" />
 
         {#if history && history.edits.length > 0}
           <Button

@@ -15,6 +15,7 @@
   import { store } from '../stores/sessions.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { CONTROL_IDS } from '../../shared/types.js';
+  import { matchesKey, modalOpen } from '../lib/keyboard-shortcuts.js';
   import { contextUsage } from '../lib/context-usage.js';
   import SessionControlsPopover from './SessionControlsPopover.svelte';
   import ContextGrove from './ContextGrove.svelte';
@@ -62,15 +63,18 @@
     // via CSS), so ignore shortcuts unless this is the active conversation.
     // Otherwise Alt+M/T/E cycles the control on every open conversation.
     if (store.activeSessionId !== sessionId) return;
-    if (e.altKey && e.key.toLowerCase() === 'm') {
+    // Not behind a dialog: the mode decides what the agent may do without
+    // asking, and the user couldn't see it change.
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat || modalOpen()) return;
+    if (matchesKey(e, 'm')) {
       e.preventDefault();
       messageStore.cycleControl(sessionId, CONTROL_IDS.permissionMode);
     }
-    if (e.altKey && e.key.toLowerCase() === 't') {
+    if (matchesKey(e, 't')) {
       e.preventDefault();
       messageStore.cycleControl(sessionId, CONTROL_IDS.thinking);
     }
-    if (e.altKey && e.key.toLowerCase() === 'e') {
+    if (matchesKey(e, 'e')) {
       e.preventDefault();
       messageStore.cycleControl(sessionId, CONTROL_IDS.effort);
     }

@@ -376,7 +376,7 @@
           placeholder={generatingMsg ? 'Generating…' : 'Commit message…'}
           rows="2"
           onkeydown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void doCommit(); } }}
-          class="w-full text-xs bg-background/50 border border-border/50 px-2 py-1 pr-6 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary/50 resize-none"
+          class="w-full text-xs bg-background/50 border border-border/50 px-2 py-1 pr-6 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-none"
         ></textarea>
         <Button
           size="icon-2xs"

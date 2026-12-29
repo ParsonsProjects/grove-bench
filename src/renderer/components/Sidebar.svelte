@@ -1333,6 +1333,8 @@
 
 <aside
   bind:this={sidebar}
+  aria-label="Threads"
+  data-region
   class="relative border-r border-sidebar-border flex flex-col bg-sidebar shrink-0"
   style="width: {collapsed ? RAIL_WIDTH : sidebarWidth}px"
 >

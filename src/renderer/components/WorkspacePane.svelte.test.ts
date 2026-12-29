@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
-import { flushSync } from 'svelte';
+import { flushSync, tick } from 'svelte';
 import { IDLE_TURN, mockGroveBench } from '../__mocks__/setup.js';
 import type { ThreadTurnState } from '../../shared/types.js';
 import WorkspacePane from './WorkspacePane.svelte';
@@ -328,8 +328,11 @@ describe('WorkspacePane creating a pull request', () => {
     await waitFor(() => expect(title).toHaveValue('Feat a')); // filled in from the branch
     await fireEvent.input(title, { target: { value: 'My PR' } });
 
+    // The dialog is over the page, so the key does nothing behind it
     await fireEvent.keyDown(title, { key: '1', altKey: true });
-    expect(messageStore.getActiveTab('n1')).toBe('activity');
+    expect(messageStore.getActiveTab('n1')).toBe('pr');
+    messageStore.setActiveTab('n1', 'activity');
+    await tick();
     expect(screen.getByLabelText('Title')).toHaveValue('My PR');
 
     // Closing the thread drops it, so it isn't there when it opens again.

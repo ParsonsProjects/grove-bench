@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, screen, within } from '@testing-library/svelte';
+import { fireEvent, render, cleanup, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
 // MarkdownBlock calls DOMPurify.addHook at module load, and DOMPurify's
@@ -183,7 +183,7 @@ describe('SideDock', () => {
       await tick();
       const dock = container.querySelector<HTMLElement>('[data-dock]')!;
       layout(dock);
-      return { dock, grip: screen.getByTitle('Drag to resize') };
+      return { dock, grip: screen.getByRole('separator', { name: 'Panel width' }) };
     }
 
     it('follows the drag, never narrower than its minimum nor leaving the thread less than its own', async () => {
@@ -197,6 +197,17 @@ describe('SideDock', () => {
       expect(dockStore.widths.focus).toBe(DOCK_MIN_WIDTH);
       pointer(window, 'pointerup', 2000, 0);
       pointer(window, 'pointermove', 300);
+      expect(dockStore.widths.focus).toBe(DOCK_MIN_WIDTH);
+    });
+
+    it('follows the arrow keys on the handle, within the same limits', async () => {
+      const { grip } = await openDock();
+      expect(grip).toHaveAttribute('tabindex', '0');
+      await fireEvent.keyDown(grip, { key: 'ArrowLeft' });
+      expect(dockStore.widths.focus).toBeGreaterThan(500);
+      await fireEvent.keyDown(grip, { key: 'End' });
+      expect(dockStore.widths.focus).toBe(1000 - DOCK_THREAD_MIN_WIDTH);
+      await fireEvent.keyDown(grip, { key: 'Home' });
       expect(dockStore.widths.focus).toBe(DOCK_MIN_WIDTH);
     });
 

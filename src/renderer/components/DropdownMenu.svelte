@@ -16,8 +16,9 @@
 <script lang="ts">
   /**
    * A button that opens a list of choices: a split button's arrow, or a ⋯
-   * menu. Escape or a click outside closes it, and focus goes back to the
-   * button. Escape is marked handled, so a popover around it stays open
+   * menu. The arrow keys, Home and End move through it, from the current
+   * choice or the first. Escape or a click outside closes it, and focus goes
+   * back to the button; Tab closes it and moves on from there. Escape is marked handled, so a popover around it stays open
    * (StatusBarPopover). Built from the kit: its Button, and the menu recipes
    * the other hand-made menus use.
    *
@@ -49,6 +50,7 @@
   let open = $state(false);
   let ref = $state<HTMLDivElement | null>(null);
   let trigger = $state<HTMLElement | null>(null);
+  let menu = $state<HTMLElement | null>(null);
 
   const GAP = 4;
 
@@ -69,6 +71,34 @@
     const width = node.offsetWidth;
     const left = align === 'right' ? button.right - width : button.left;
     style.left = `${Math.max(GAP, Math.min(left, window.innerWidth - width - GAP))}px`;
+    // preventScroll: a scroll around the button closes the list.
+    (node.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)') ?? rows(node)[0])?.focus({ preventScroll: true });
+  }
+
+  function rows(node: HTMLElement): HTMLElement[] {
+    return [...node.querySelectorAll<HTMLElement>('button:not(:disabled)')];
+  }
+
+  function onMenuKeydown(e: KeyboardEvent) {
+    if (!menu) return;
+    if (e.key === 'Tab') {
+      // Back on the button first, so the browser moves on from there.
+      trigger?.focus();
+      open = false;
+      return;
+    }
+    const list = rows(menu);
+    const at = list.indexOf(document.activeElement as HTMLElement);
+    const to = e.key === 'ArrowDown' ? (at + 1) % list.length
+      : e.key === 'ArrowUp' ? (at <= 0 ? list.length : at) - 1
+        : e.key === 'Home' ? 0
+          : e.key === 'End' ? list.length - 1
+            : -1;
+    if (to < 0) return;
+    // Or the panel behind scrolls, which would close the list.
+    e.preventDefault();
+    e.stopPropagation();
+    list[to]?.focus({ preventScroll: true });
   }
 
   function choose(item: DropdownItem) {
@@ -128,13 +158,14 @@
     {@render children()}
   </Button>
   {#if open}
-    <div role="menu" aria-label={label} use:place class="{menuPanel()} fixed z-50 w-64">
+    <div role="menu" tabindex="-1" aria-label={label} bind:this={menu} use:place onkeydown={onMenuKeydown} class="{menuPanel()} fixed z-50 w-64 outline-none">
       {#each items as item (item.label)}
         {#if item.separator}<div class={menuSeparator} role="separator"></div>{/if}
         <button
           type="button"
           role={item.selected === undefined ? 'menuitem' : 'menuitemradio'}
           aria-checked={item.selected}
+          tabindex="-1"
           disabled={item.disabled}
           class="{menuItem({ selected: item.selected === true, tone: item.tone ?? 'default' })} items-start"
           onclick={() => choose(item)}

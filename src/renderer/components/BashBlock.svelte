@@ -87,7 +87,7 @@
   <div class="flex items-center gap-2 group/cmd">
     <span class="text-cyan-400 text-xs select-none font-bold">$</span>
     <code class="text-xs text-foreground flex-1 break-all">{command}</code>
-    <CopyButton text={command} class="opacity-0 group-hover/cmd:opacity-100 shrink-0" />
+    <CopyButton text={command} class="opacity-0 group-hover/cmd:opacity-100 focus-visible:opacity-100 shrink-0" />
     {#if pending}
       <Pulse />
     {:else if isError}
@@ -127,7 +127,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="mt-1 relative group/out" onclick={handleLinkClick}>
-        <CopyButton text={result} class="absolute top-1 right-1 opacity-0 group-hover/out:opacity-100" />
+        <CopyButton text={result} class="absolute top-1 right-1 opacity-0 group-hover/out:opacity-100 focus-visible:opacity-100" />
         {#if hasLinks}
           <!-- eslint-disable-next-line svelte/no-at-html-tags -- linkifyOutput escapes the output first -->
           <pre class="text-xs text-muted-foreground overflow-x-auto max-h-[300px] overflow-y-auto whitespace-pre-wrap {isError ? 'text-red-300' : ''}">{@html linkifyOutput(result)}</pre>
@@ -148,7 +148,7 @@
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="mt-1 relative group/out" onclick={handleLinkClick}>
-      <CopyButton text={result} class="absolute top-1 right-1 opacity-0 group-hover/out:opacity-100" />
+      <CopyButton text={result} class="absolute top-1 right-1 opacity-0 group-hover/out:opacity-100 focus-visible:opacity-100" />
       {#if isLong && collapsed}
         {#if hasLinks}
           <!-- eslint-disable-next-line svelte/no-at-html-tags -- linkifyOutput escapes the output first -->

@@ -89,9 +89,17 @@ All in `src/renderer/lib/components/ui/`. Import from the folder's `index.js`:
 | `PanelHeader` | The bar along the top of a panel or tab: title left, actions right. `wrap` for wide actions: they take a row of their own when they don't fit | `border-b bg-card/50 px-3 py-1.5` divs |
 | `Pulse` | A square that shows something is in progress: a tool running, a thread working, a panel loading. Blue (`working`) by default; `attention` while something waits for you | `w-2.5 h-2.5 bg-primary animate-pulse` spans |
 | `Logo` | The pixel tree, with or without the wordmark | Copies of the tree SVG |
-| `menuPanel`, `menuItem`, `menuLabel`, `menuSeparator` | Class recipes for hand-built popovers and menus, so they match | Copied popover and row classes |
+| `menuPanel`, `menuItem`, `menuItemActive`, `menuLabel`, `menuSeparator` | Class recipes for hand-built popovers and menus, so they match. `menuItemActive` marks the row the arrow keys are on where the keyboard itself stays elsewhere (a list under a text box) | Copied popover and row classes |
 | `tabTrigger`, `segmentedItem`, `segmentedRoot` | Class recipes for a tab strip or segmented control that can't use the component (the workspace tabs, whose shortcuts and panels live elsewhere). Prefer `Tabs` and `Segmented`, which bring the right roles and arrow keys. | Copied tab and option classes |
 | `Dialog`, `Select`, `Command`, `Checkbox`, `Input`, `Textarea`, `Label`, `Separator` | As before (shadcn-svelte on bits-ui) | |
+
+### Keyboard
+
+- The focus ring is `ring-ring` at full strength: at half it is under 3:1. Never use `outline-none` without a `focus-visible` mark in its place, and give a control that is hidden until hovered `focus-visible:opacity-100` too (`focus-visible.test.ts` checks both the strength and the hidden controls).
+- An action that takes a while sets `busy` on its `Button`, not `disabled`: a disabled button drops the keyboard. Keep `disabled` for what can't be done.
+- When a control goes because of what it did (its row closed, another button took its place), call `keepFocus` with what should have the keyboard next, or `moveFocus` inside a dialog (`lib/return-focus.ts`).
+- A window shortcut checks `modalOpen()` first, and compares letters with `matchesKey` (`lib/keyboard-shortcuts.ts`), so Caps Lock and other layouts work.
+- `data-region` marks a part of the window F6 stops at, and `data-region-focus` what takes the keyboard in it (`lib/regions.ts`).
 
 ### Button
 

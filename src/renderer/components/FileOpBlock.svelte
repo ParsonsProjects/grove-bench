@@ -61,7 +61,7 @@
       <span class="text-foreground/80 truncate flex-1">{summary}</span>
     {/if}
     {#if filePath}
-      <CopyButton text={filePath} class="opacity-0 group-hover/fop-hdr:opacity-100 shrink-0" />
+      <CopyButton text={filePath} class="opacity-0 group-hover/fop-hdr:opacity-100 focus-visible:opacity-100 shrink-0" />
     {/if}
     {#if pending}
       <Pulse />
@@ -83,7 +83,7 @@
 
   {#if result !== undefined && (headless || !collapsed)}
     <div class="relative group/fop-out">
-      <CopyButton text={result} class="absolute top-1 right-1 opacity-0 group-hover/fop-out:opacity-100" />
+      <CopyButton text={result} class="absolute top-1 right-1 opacity-0 group-hover/fop-out:opacity-100 focus-visible:opacity-100" />
       <pre class="mt-1 text-xs overflow-x-auto max-h-[300px] overflow-y-auto whitespace-pre-wrap
         {isError ? 'text-red-300' : 'text-muted-foreground'}">{result}</pre>
     </div>
