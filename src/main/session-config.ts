@@ -126,6 +126,8 @@ export function normalizeModelId(raw: string | undefined, adapter: Pick<AgentAda
 
 /** What Grove's addition to the system prompt is built from. */
 export interface AppendedPromptOptions {
+  /** The thread's id, which names its plan file in memory. */
+  threadId: string;
   cwd: string;
   repoPath: string;
   userAppend: string | null;
@@ -166,7 +168,7 @@ export function appendedSystemPromptParts(opts: AppendedPromptOptions): Appended
       + (others ? ' Paths in the other projects listed below stay absolute.' : ''),
   ].join('\n');
   const linkedPrompt = others ? linkedProjectsPrompt(opts.linked!) : null;
-  const memoryPrompt = memory.getMemoryForSystemPrompt(opts.repoPath);
+  const memoryPrompt = memory.getMemoryForSystemPrompt(opts.repoPath, opts.threadId);
   const followUpsPrompt = followUps.followUpsForSystemPrompt(opts.repoPath);
   const cavemanPrompt = getCavemanPrompt(opts.cavemanMode);
   const parts: Array<{ name: string; text: string | null }> = [

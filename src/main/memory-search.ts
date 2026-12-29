@@ -38,10 +38,19 @@ const ARCHIVED_FACTOR = 0.7;
 
 export const DEFAULT_SEARCH_LIMIT = 8;
 export const MAX_SEARCH_LIMIT = 20;
-/** Query words past this many are ignored. */
-const MAX_QUERY_WORDS = 12;
+/** Words of a query past this many, as typed, are ignored. */
+const MAX_QUERY_WORDS = 24;
+/** So are words past this many once split (camelCase parts, Chinese pairs),
+ *  so a pasted text can't make one search slow. */
+const MAX_SPLIT_WORDS = 48;
 /** Longest snippet, in characters. */
 const SNIPPET_CHARS = 200;
+/** How much of one file is indexed and looked at for a snippet: many times
+ *  any normal note, and little enough not to stall the main process. */
+const MAX_SCAN_CHARS = 256 * 1024;
+/** How much of one line a snippet is made from: stripMarkdown gets slow on
+ *  very long lines. */
+const MAX_LINE_CHARS = 2000;
 /** Files stat'ed or read at once, so a large archive doesn't open them all. */
 const IO_BATCH = 64;
 /** Projects whose index is kept between searches; the one searched longest
@@ -65,26 +74,35 @@ const COMMON_WORDS = new Set([
  *  (accents, Devanagari vowel signs) and digits. */
 const WORD_RUN = /[\p{L}\p{M}\p{N}]+/gu;
 
-/** Scripts written without spaces between words. */
-const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const NO_SPACES_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{2,}/gu;
+/** Scripts that don't put a space at every word: Chinese and Japanese put
+ *  none, and Korean joins particles to the word. Script_Extensions (scx), as
+ *  the long vowel mark in サーバー has no script of its own. */
+const NO_SPACES = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u;
+const NO_SPACES_RUN = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]{2,}/gu;
+
+/** Accents on Latin, Greek and Cyrillic letters. Not the marks other scripts
+ *  spell words with. */
+const ACCENTS = /[\u0300-\u036f]/g;
+
+/** An acronym's plural: APIs, URLs. */
+const ACRONYM_PLURAL = /^\p{Lu}{2,}s$/u;
 
 const keep = (w: string) => w.length >= 2 && !COMMON_WORDS.has(w);
 
 /**
  * The words search compares, repeats kept for counting, without one-letter
  * and common words. Text is split into runs of letters, marks and digits in
- * any script, after Unicode normalisation (NFC), so an accent stored as its
- * own character stays in its word. Each run is a word, lower case, and so is
- * each part of a camelCase or PascalCase run: `listMemoryFiles` gives
- * listmemoryfiles, list, memory and files, and `GitHub` gives github, git and
- * hub, so "github" and "git" both find it. Chinese and Japanese, which don't
- * put spaces between words, also give every pair of characters, so a word
- * inside a sentence can be found ("検索" in "メモリ検索の仕組み").
+ * any script, without accents, so "cafe" and "café" are one word. Each run is
+ * a word, lower case, and so is each part of a camelCase or PascalCase run:
+ * `listMemoryFiles` gives listmemoryfiles, list, memory and files, and
+ * `GitHub` gives github, git and hub, so "github" and "git" both find it.
+ * `APIs` also gives api. Chinese, Japanese and Korean also give every pair of
+ * characters, so a word inside a sentence can be found ("検索" in
+ * "メモリ検索の仕組み").
  */
 export function searchWords(text: string): string[] {
   const words: string[] = [];
-  const normal = text.normalize('NFC');
+  const normal = text.normalize('NFD').replace(ACCENTS, '').normalize('NFC');
   const anyNoSpaces = NO_SPACES.test(normal);
   for (const [run] of normal.matchAll(WORD_RUN)) {
     const lower = run.toLowerCase();
@@ -92,11 +110,13 @@ export function searchWords(text: string): string[] {
     if (run !== lower) {
       const parts = run
         .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2')
-        .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
-        .toLowerCase()
+        // Not before a plural's last letter: APIs isn't AP and Is
+        .replace(/(\p{Lu})(\p{Lu}(?!s(?!\p{Ll}))\p{Ll})/gu, '$1 $2')
         .split(' ');
-      if (parts.length > 1) {
-        for (const part of parts) if (keep(part)) words.push(part);
+      for (const part of parts) {
+        const word = part.toLowerCase();
+        if (parts.length > 1 && keep(word)) words.push(word);
+        if (ACRONYM_PLURAL.test(part)) words.push(word.slice(0, -1));
       }
     }
     if (anyNoSpaces && NO_SPACES.test(run)) {
@@ -110,11 +130,34 @@ export function searchWords(text: string): string[] {
   return words;
 }
 
+/** The words to search for, and the ones as typed that are past the limits. */
+function queryWords(query: string): { words: string[]; ignored: string[] } {
+  const words = new Set<string>();
+  const ignored: string[] = [];
+  let typed = 0;
+  for (const [run] of query.normalize('NFC').matchAll(WORD_RUN)) {
+    const split = searchWords(run).filter(w => !words.has(w));
+    if (split.length === 0) continue;
+    const room = typed < MAX_QUERY_WORDS ? MAX_SPLIT_WORDS - words.size : 0;
+    for (const w of split.slice(0, room)) words.add(w);
+    if (split.length > room) ignored.push(oneLine(run, 40));
+    typed++;
+  }
+  return { words: [...words], ignored };
+}
+
+/** A word without its plural s ("worktrees" also finds "worktree"), or null.
+ *  A wrong guess ("statu") is a word no file has. */
+function singular(word: string): string | null {
+  return word.length >= 4 && /[^s]s$/.test(word) ? word.slice(0, -1) : null;
+}
+
 // ─── Archived notes ───
 
 /** An archived note's file name is `<archive time in ms>-<old path, / as __>`,
  *  with `-2`, `-3`… added when two were archived in the same millisecond
- *  (archivePrunedNote in memory-compact.ts). */
+ *  (archivePrunedNote in memory-compact.ts). A `__` that was in the note's own
+ *  name reads as a / too: nothing in the name tells them apart. */
 export function parseArchiveName(name: string): { originalPath: string; archivedAt: string } {
   const match = /^(\d{10,})-(.+?\.md)(?:-\d+)?$/.exec(name) ?? /^(\d{10,})-(.+)$/.exec(name);
   if (!match) return { originalPath: name, archivedAt: '' };
@@ -226,6 +269,16 @@ function rebuildWords(index: ProjectIndex): void {
   index.fileCounts = fileCounts;
 }
 
+/** Folders every project has. Their names say where a file is, not what it's
+ *  about: indexed, "session" would match every note in sessions/. */
+const STANDARD_FOLDER = /^(?:repo|conventions|architecture|sessions)\//;
+
+/** What a file's frontmatter holds besides its keys and dates. */
+function frontmatterText(content: string): string {
+  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)?.[1] ?? '';
+  return block.replace(/^(?:updatedAt|createdAt):.*$/gm, '').replace(/^[\w-]+:/gm, '');
+}
+
 function indexFile(
   index: ProjectIndex,
   relativePath: string,
@@ -234,23 +287,27 @@ function indexFile(
   stat: { mtimeMs: number; size: number },
 ): IndexedFile {
   const fm = memory.parseFrontmatter(content);
-  const shownPath = archived?.originalPath ?? relativePath;
-  const title = own(fm.title || path.posix.basename(shownPath.replace(/\\/g, '/')).replace(/\.md$/, ''));
+  const shownPath = (archived?.originalPath ?? relativePath).replace(/\\/g, '/').replace(/\.md$/, '');
+  const title = own(fm.title || path.posix.basename(shownPath));
   const description = own(fm.description);
   const updatedAt = own(fm.updatedAt);
 
   const counts = new Map<string, number>();
   let length = 0;
-  const add = (text: string, weight: number) => {
+  const add = (text: string, weight: number, except?: Set<string>) => {
     for (const w of searchWords(text)) {
+      if (except?.has(w)) continue;
       counts.set(w, (counts.get(w) ?? 0) + weight);
       length += weight;
     }
   };
   add(title, FIELD_WEIGHT.title);
   add(description, FIELD_WEIGHT.description);
-  add(shownPath, FIELD_WEIGHT.path);
-  add(memory.stripFrontmatter(content), FIELD_WEIGHT.body);
+  // Other keys, and any of the title or description its parser couldn't read,
+  // so no text in the file is out of reach
+  add(frontmatterText(content).slice(0, MAX_SCAN_CHARS), FIELD_WEIGHT.body, new Set(counts.keys()));
+  add(shownPath.replace(STANDARD_FOLDER, ''), FIELD_WEIGHT.path);
+  add(memory.stripFrontmatter(content).slice(0, MAX_SCAN_CHARS), FIELD_WEIGHT.body);
 
   const entries = [...counts].map(([w, n]) => [wordId(index, w), n] as const).sort((a, b) => a[0] - b[0]);
   const ids = new Uint32Array(entries.length);
@@ -416,23 +473,29 @@ export interface MemorySearchHit {
 export interface MemorySearchResult {
   /** The query's words that were searched for. */
   words: string[];
+  /** Words of the query, as typed, that weren't (or not wholly) searched for
+   *  because it was too long. Left out when there are none. */
+  ignored?: string[];
   hits: MemorySearchHit[];
   /** How many files matched, of which `hits` are the best. */
   total: number;
 }
 
-/** The words a query word matches: itself, and longer words that start with
- *  it, the ones in the most files first. */
-function variantsOf(index: ProjectIndex, word: string): Array<{ id: number; factor: number }> {
+/** The words a query word matches: itself, its singular, and longer words
+ *  that start with it, the ones in the most files first. `fileCounts` is how
+ *  many of the files searched have each word. */
+function variantsOf(index: ProjectIndex, word: string, fileCounts: ArrayLike<number>): Array<{ id: number; factor: number }> {
   const variants: Array<{ id: number; factor: number }> = [];
   const exact = index.wordIds.get(word);
-  if (exact !== undefined && index.fileCounts[exact] > 0) variants.push({ id: exact, factor: 1 });
+  if (exact !== undefined && fileCounts[exact] > 0) variants.push({ id: exact, factor: 1 });
+  const one = index.wordIds.get(singular(word) ?? '');
+  if (one !== undefined && fileCounts[one] > 0) variants.push({ id: one, factor: PREFIX_FACTOR });
   if (word.length < PREFIX_MIN_LENGTH) return variants;
   const longer: number[] = [];
   index.words.forEach((w, id) => {
-    if (w.length > word.length && index.fileCounts[id] > 0 && w.startsWith(word)) longer.push(id);
+    if (w.length > word.length && fileCounts[id] > 0 && w.startsWith(word)) longer.push(id);
   });
-  longer.sort((a, b) => index.fileCounts[b] - index.fileCounts[a]);
+  longer.sort((a, b) => fileCounts[b] - fileCounts[a]);
   for (const id of longer.slice(0, MAX_PREFIX_MATCHES)) variants.push({ id, factor: PREFIX_FACTOR });
   return variants;
 }
@@ -462,10 +525,16 @@ function rank(index: ProjectIndex, words: string[], scope: ArchivedScope): Array
   if (files.length === 0) return [];
   const avgLength = files.reduce((sum, f) => sum + f.length, 0) / files.length || 1;
   const total = new Map<IndexedFile, number>();
+  let fileCounts: ArrayLike<number> = index.fileCounts;
+  if (files.length < index.files.size) {
+    const inFiles = new Uint32Array(index.words.length);
+    for (const file of files) for (const id of file.ids) inFiles[id]++;
+    fileCounts = inFiles;
+  }
 
   for (const word of words) {
     const counts = new Map<IndexedFile, number>();
-    for (const { id, factor } of variantsOf(index, word)) {
+    for (const { id, factor } of variantsOf(index, word, fileCounts)) {
       for (const file of files) {
         const count = countIn(file, id);
         if (count > 0) counts.set(file, (counts.get(file) ?? 0) + factor * count);
@@ -486,51 +555,57 @@ function rank(index: ProjectIndex, words: string[], scope: ArchivedScope): Array
       || a.file.relativePath.localeCompare(b.file.relativePath));
 }
 
-/** Whether a word in the text is one of the query's, or starts with one long enough. */
-function matchesQuery(word: string, query: Set<string>): boolean {
-  if (query.has(word)) return true;
-  for (const q of query) {
-    if (q.length >= PREFIX_MIN_LENGTH && word.startsWith(q)) return true;
+/** How many of the query's words a text has: each once, however many words match it. */
+function countMatches(text: string, query: string[]): number {
+  const words = [...new Set(searchWords(text))];
+  return query.filter(q => {
+    const one = singular(q);
+    return words.some(w => w === q || w === one || (q.length >= PREFIX_MIN_LENGTH && w.startsWith(q)));
+  }).length;
+}
+
+/** Where the first matching word starts. Found word by word, as the match
+ *  was: a raw text search would find "auth" inside "OAuth" when only
+ *  "authentication" further on matched. */
+function firstMatch(text: string, query: string[]): number {
+  for (const run of text.matchAll(WORD_RUN)) {
+    if (countMatches(run[0], query) > 0) return run.index;
   }
-  return false;
+  return 0;
 }
 
 /**
  * The body line with the most of the query's words, as plain text, cut to
  * about SNIPPET_CHARS around its first match. '' when no line matches (the
- * file matched on its title, description or path).
+ * file matched on its title, description, path or other frontmatter).
  */
 export function bestSnippet(content: string, words: string[]): string {
-  const query = new Set(words);
   let best = '';
   let bestMatches = 0;
   let inFence = false;
-  for (const raw of memory.stripFrontmatter(content).split('\n')) {
+  for (const raw of memory.stripFrontmatter(content).slice(0, MAX_SCAN_CHARS).split('\n')) {
     if (/^[ \t]*(```|~~~)/.test(raw)) {
       inFence = !inFence;
       continue;
     }
-    const line = (inFence ? raw : stripMarkdown(raw)).normalize('NFC').replace(/\s+/g, ' ').trim();
-    if (!line) continue;
-    const matched = new Set(searchWords(line).filter(w => matchesQuery(w, query)));
-    if (matched.size > bestMatches) {
+    // Most lines stop here, before the slower markdown pass
+    if (countMatches(raw, words) <= bestMatches) continue;
+    let near = raw;
+    if (raw.length > MAX_LINE_CHARS) {
+      const from = Math.max(0, firstMatch(raw, words) - SNIPPET_CHARS);
+      near = raw.slice(from, from + MAX_LINE_CHARS);
+    }
+    const line = (inFence ? near : stripMarkdown(near)).normalize('NFC').replace(/\s+/g, ' ').trim();
+    const matches = countMatches(line, words);
+    if (matches > bestMatches) {
       best = line;
-      bestMatches = matched.size;
+      bestMatches = matches;
     }
   }
-  if (!best) return '';
   if (best.length <= SNIPPET_CHARS) return best;
 
-  // Start a little before the first matching word, at a word boundary. Found
-  // word by word, as the match was: a raw text search would find "auth"
-  // inside "OAuth" when only "authentication" further on matched.
-  let first = 0;
-  for (const run of best.matchAll(WORD_RUN)) {
-    if (searchWords(run[0]).some(w => matchesQuery(w, query))) {
-      first = run.index;
-      break;
-    }
-  }
+  // Start a little before the first matching word, at a word boundary
+  const first = firstMatch(best, words);
   let start = Math.max(0, first - Math.floor(SNIPPET_CHARS / 4));
   if (start > 0) {
     const space = best.indexOf(' ', start);
@@ -547,7 +622,7 @@ export function bestSnippet(content: string, words: string[]): string {
  */
 export async function searchMemory(repoPath: string, query: string, options: MemorySearchOptions = {}): Promise<MemorySearchResult> {
   const started = performance.now();
-  const words = [...new Set(searchWords(query))].slice(0, MAX_QUERY_WORDS);
+  const { words, ignored } = queryWords(query);
   if (words.length === 0) return { words, hits: [], total: 0 };
   const scope = options.archived ?? 'include';
   const limit = Math.min(MAX_SEARCH_LIMIT, Math.max(1, Math.floor(options.limit ?? DEFAULT_SEARCH_LIMIT)));
@@ -576,7 +651,7 @@ export async function searchMemory(repoPath: string, query: string, options: Mem
 
   perfLine('steps', `memory search ${path.basename(repoPath)}: ${Math.round(performance.now() - started)} ms, `
     + `${stats.files} files (${stats.read} read), ${words.length} words, ${matched.length} hits`);
-  return { words, hits, total: matched.length };
+  return { words, ...(ignored.length > 0 ? { ignored } : {}), hits, total: matched.length };
 }
 
 /** A project's archived thread notes, most recently archived first: the

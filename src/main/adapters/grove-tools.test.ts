@@ -65,6 +65,19 @@ describe('formatMemorySearch', () => {
   });
 });
 
+describe('formatMemorySearch with words past the limit', () => {
+  const hit = { relativePath: 'repo/a.md', title: 'A', description: '', updatedAt: '', archived: null, snippet: '', score: 1 };
+  const note = " The query was too long, so these weren't searched: w1, w2, w3, w4, w5, w6, w7, w8, w9, w10.";
+  const ignored = Array.from({ length: 12 }, (_, i) => `w${i + 1}`);
+
+  it('names the first of them, whether or not something matched', () => {
+    expect(formatMemorySearch('x', { words: ['x'], hits: [], total: 0, ignored }, 'include'))
+      .toBe(`No memory file matches "x". memory_list shows every file.${note}`);
+    expect(formatMemorySearch('x', { words: ['x'], hits: [hit], total: 1, ignored }, 'include'))
+      .toMatch(new RegExp(`\\nRead a file with memory_read\\.${note}$`));
+  });
+});
+
 describe('memory_search', () => {
   const ops = (search: MemoryOperations['search']): MemoryOperations => ({
     list: () => [],
@@ -94,5 +107,24 @@ describe('memory_search', () => {
   it('is an error when the search fails', async () => {
     const result = await tool(ops(vi.fn<MemoryOperations['search']>().mockRejectedValue(new Error('disk gone')))).run({ query: 'ipc' });
     expect(result).toEqual({ content: [{ type: 'text', text: 'disk gone' }], isError: true });
+  });
+});
+
+describe('memory_read, memory_write and memory_delete', () => {
+  const fail = (message: string) => () => { throw new Error(message); };
+  const tool = (name: string, ops: Partial<MemoryOperations>) =>
+    memoryServer(ops as MemoryOperations).tools.find((t) => t.name === name)!;
+
+  it('tell the agent why they failed', async () => {
+    expect(await tool('memory_write', { write: fail("File names can't contain :") }).run({ path: 'a:b.md', content: 'x' }))
+      .toEqual({ content: [{ type: 'text', text: "File names can't contain :" }], isError: true });
+    expect(await tool('memory_read', { read: fail('EBUSY') }).run({ path: 'a.md' }))
+      .toEqual({ content: [{ type: 'text', text: 'EBUSY' }], isError: true });
+    expect(await tool('memory_delete', { delete: fail('EBUSY') }).run({ path: 'a.md' }))
+      .toEqual({ content: [{ type: 'text', text: 'EBUSY' }], isError: true });
+  });
+
+  it('suggest no plan file name that threads would share', () => {
+    expect((tool('memory_write', {}).shape.path as { description?: string }).description).not.toMatch(/sessions\/[\w-]+\.md/);
   });
 });

@@ -751,6 +751,13 @@ describe('ingestEvent — error and status', () => {
     expect(messageStore.getMessages(SID)[0]).toMatchObject({ kind: 'system', text: 'No sandbox', level: 'warning' });
   });
 
+  it('says what auto-save wrote to memory, and nothing when it wrote nothing', () => {
+    messageStore.ingestEvent(SID, { type: 'memory_autosave', status: 'started' });
+    messageStore.ingestEvent(SID, { type: 'memory_autosave', status: 'completed', filesWritten: [] });
+    messageStore.ingestEvent(SID, { type: 'memory_autosave', status: 'completed', filesWritten: ['repo/a.md', 'sessions/b.md'] });
+    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'system', text: 'Saved to memory: repo/a.md, sessions/b.md', memorySaved: true }]);
+  });
+
   it('pushes a git identity notice', () => {
     messageStore.ingestEvent(SID, { type: 'git_identity_missing' });
     expect(messageStore.getMessages(SID).map((m) => m.kind)).toEqual(['git_identity_missing']);

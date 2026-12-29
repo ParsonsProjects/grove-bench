@@ -70,7 +70,7 @@ describe('searchWords', () => {
   });
 
   it('keeps words in other scripts', () => {
-    expect(searchWords('Mémoire über 記憶')).toEqual(['mémoire', 'über', '記憶']);
+    expect(searchWords('Mémoire über 記憶')).toEqual(['memoire', 'uber', '記憶']);
   });
 
   it('keeps the marks that are part of a word, as in Hindi', () => {
@@ -78,7 +78,7 @@ describe('searchWords', () => {
   });
 
   it('reads an accent stored as its own character the same as one stored with its letter', () => {
-    expect(searchWords('Me\u0301moire')).toEqual(['mémoire']);
+    expect(searchWords('Me\u0301moire')).toEqual(['memoire']);
     expect(searchWords('Me\u0301moire')).toEqual(searchWords('M\u00e9moire'));
   });
 
@@ -86,6 +86,16 @@ describe('searchWords', () => {
     expect(searchWords('メモリ検索の仕組み')).toEqual(['メモリ検索の仕組み', 'メモ', 'モリ', 'リ検', '検索', '索の', 'の仕', '仕組', '組み']);
     expect(searchWords('検索')).toEqual(['検索']);
     expect(searchWords('Grove検索')).toEqual(['grove検索', '検索']);
+  });
+
+  it('keeps the long vowel mark inside Japanese words', () => {
+    expect(searchWords('サーバーを')).toEqual(['サーバーを', 'サー', 'ーバ', 'バー', 'ーを']);
+  });
+
+  it('reads an acronym\'s plural as the acronym too', () => {
+    expect(searchWords('APIs')).toEqual(['apis', 'api']);
+    expect(searchWords('listURLs')).toEqual(['listurls', 'list', 'urls', 'url']);
+    expect(searchWords('isAString')).toEqual(['isastring', 'string']);
   });
 });
 
@@ -128,6 +138,74 @@ describe('searchMemory', () => {
     put('repo/ja.md', note('メモ', '', 'メモリ検索の仕組みについて'));
     put('repo/other.md', note('Other', '', 'メモリの保存'));
     expect(paths((await searchMemory(REPO, '検索')).hits)).toEqual(['repo/ja.md']);
+  });
+
+  it('finds Japanese words with a long vowel, and Korean words with a particle, inside a sentence', async () => {
+    put('repo/ja.md', note('a', '', '開発サーバーを起動し、データベースを開く'));
+    put('repo/ko.md', note('b', '', '메모리를 저장하고 서버에서 읽는다'));
+    for (const word of ['サーバー', 'データ']) expect(paths((await searchMemory(REPO, word)).hits)).toEqual(['repo/ja.md']);
+    for (const word of ['메모리', '서버']) expect(paths((await searchMemory(REPO, word)).hits)).toEqual(['repo/ko.md']);
+  });
+
+  it('finds a word with or without its accents', async () => {
+    put('repo/a.md', note('a', '', 'Le café à İstanbul'));
+    for (const word of ['cafe', 'café', 'istanbul', 'İstanbul']) expect(paths((await searchMemory(REPO, word)).hits)).toEqual(['repo/a.md']);
+  });
+
+  it('finds the singular for a plural, and an acronym for its plural, below the word itself', async () => {
+    put('repo/one.md', note('a', '', 'Each has one worktree. Public APIs are versioned.'));
+    put('repo/many.md', note('b', '', 'Where the worktrees live, and other things.'));
+    const { hits } = await searchMemory(REPO, 'worktrees');
+    expect(paths(hits)).toEqual(['repo/many.md', 'repo/one.md']);
+    expect(hits[1].snippet).toContain('one worktree');
+    expect(paths((await searchMemory(REPO, 'api')).hits)).toEqual(['repo/one.md']);
+  });
+
+  it('finds text anywhere in the frontmatter, but not its keys', async () => {
+    put('repo/a.md', '---\ntitle: The "zebra" rules\ndescription: >-\n  folded giraffe\ntags: [hippo]\nupdatedAt: 2026-01-01\n---\n\nbody');
+    for (const word of ['zebra', 'giraffe', 'hippo']) expect(paths((await searchMemory(REPO, word)).hits)).toEqual(['repo/a.md']);
+    for (const word of ['tags', 'updatedAt', '2026']) expect((await searchMemory(REPO, word)).hits).toEqual([]);
+  });
+
+  it('doesn\'t match a file on its standard folder or extension, only on a folder of its own', async () => {
+    put('sessions/tray.md', note('Tray', '', 'Closing hides it.'));
+    put('preview/keys.md', note('Keys', '', 'Which ones pass through.'));
+    put('architecture/resume.md', note('Resume', '', 'The provider keeps its own session.'));
+    expect(paths((await searchMemory(REPO, 'session')).hits)).toEqual(['architecture/resume.md']);
+    expect((await searchMemory(REPO, 'md')).hits).toEqual([]);
+    expect(paths((await searchMemory(REPO, 'preview')).hits)).toEqual(['preview/keys.md']);
+  });
+
+  it('counts a query\'s words as typed, and names the ones past the limit', async () => {
+    put('repo/a.md', note('a', '', 'zebra 本番環境'));
+    const names = await searchMemory(REPO, 'getMemoryForSystemPrompt selectExtractionContext triggerAutoSaveImmediate zebra');
+    expect(paths(names.hits)).toEqual(['repo/a.md']);
+    expect(names).not.toHaveProperty('ignored');
+    expect(paths((await searchMemory(REPO, '検索結果が古いままになる原因と本番環境')).hits)).toEqual(['repo/a.md']);
+
+    const many = Array.from({ length: 24 }, (_, i) => `word${i}`).join(' ');
+    const long = await searchMemory(REPO, `${many} the zebra`);
+    expect(long.words).toHaveLength(24);
+    expect(long.ignored).toEqual(['zebra']);
+    // One endless run is cut, not searched whole
+    const run = await searchMemory(REPO, Array.from({ length: 200 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join(''));
+    expect(run.words).toHaveLength(48);
+    expect(run.ignored).toHaveLength(1);
+  });
+
+  it('picks a word\'s longer matches from the files it searches', async () => {
+    for (let i = 0; i < 60; i++) {
+      const word = `inter${String.fromCharCode(97 + i % 26, 97 + Math.floor(i / 26))}`;
+      for (const n of [1, 2]) put(`_pruned-sessions/1775001600000-sessions__${i}-${n}.md`, note('n', '', word));
+    }
+    put('repo/a.md', note('a', '', 'interop'));
+    expect(paths((await searchMemory(REPO, 'inter', { archived: 'exclude' })).hits)).toEqual(['repo/a.md']);
+  });
+
+  it('indexes only the start of a huge file', async () => {
+    put('repo/huge.md', note('Huge', '', `early ${'filler '.repeat(60_000)} zebra`));
+    expect((await searchMemory(REPO, 'early')).total).toBe(1);
+    expect((await searchMemory(REPO, 'zebra')).total).toBe(0);
   });
 
   it('ranks a match in the title above the same word in another file\'s text', async () => {
@@ -241,6 +319,21 @@ describe('bestSnippet', () => {
   it('picks the line with the most query words, as plain text', () => {
     const content = note('T', '', '# Heading about ipc\n\n- The **preload** bridge carries ipc calls\n- Unrelated line');
     expect(bestSnippet(content, ['preload', 'ipc'])).toBe('The preload bridge carries ipc calls');
+  });
+
+  it('counts each query word once, however many words match it', () => {
+    const content = note('T', '', 'Compaction compacts compacted groups.\nThe compact timeout is 5 minutes.');
+    expect(bestSnippet(content, ['compact', 'timeout'])).toBe('The compact timeout is 5 minutes.');
+  });
+
+  it('only cleans up markdown near the match in a very long line', () => {
+    // Unclosed emphasis is what stripMarkdown is slowest on: the whole line takes seconds
+    const long = `${'**a ~~b '.repeat(15_000)} the needle is **here** ${'lorem ipsum '.repeat(300)}`;
+    const started = performance.now();
+    const snippet = bestSnippet(note('T', '', long), ['needle']);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(snippet).toContain('the needle is');
+    expect(snippet.length).toBeLessThanOrEqual(202);
   });
 
   it('is empty when only the title matched', () => {

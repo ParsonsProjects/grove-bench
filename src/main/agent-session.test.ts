@@ -97,9 +97,8 @@ vi.mock('./memory-compact.js', () => ({
 vi.mock('./memory-autosave.js', () => ({
   memoryFilesTouched: vi.fn(() => []),
   triggerAutoSave: vi.fn(),
-  triggerAutoSaveImmediate: vi.fn().mockResolvedValue(undefined),
+  triggerTurnAutoSave: vi.fn().mockResolvedValue(undefined),
   cancelAutoSave: vi.fn(),
-  saveSessionMetadata: vi.fn(),
 }));
 
 vi.mock('./git.js', () => ({
@@ -1247,28 +1246,94 @@ describe('AgentSessionManager event processing', () => {
     });
   });
 
-  it('destroySession does not trigger a memory auto-save from the ended event loop', async () => {
-    const autosave = await import('./memory-autosave.js');
-    vi.mocked(autosave.triggerAutoSaveImmediate).mockClear();
+  describe('memory auto-save after a turn', () => {
+    async function start(id: string) {
+      const autosave = await import('./memory-autosave.js');
+      const save = vi.mocked(autosave.triggerTurnAutoSave);
+      const cancel = vi.mocked(autosave.cancelAutoSave);
+      save.mockClear();
+      cancel.mockClear();
+      const win = makeMockWindow();
+      await sessionManager.createSession({ id, branch: 'main', cwd: '/wt', repoPath: '/repo', window: win, adapterType: 'mock' });
+      await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+      const turn = async (isError = false) => {
+        await sessionManager.sendMessage(id, 'go');
+        mockAdapter.control!.emitEvent({ type: 'assistant_text', text: 'done', uuid: 'a' });
+        mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError });
+        await new Promise((r) => setTimeout(r, 20));
+      };
+      return { save, cancel, win, turn };
+    }
 
-    const win = makeMockWindow();
-    await sessionManager.createSession({
-      id: 'test-destroy-autosave',
-      branch: 'main',
-      cwd: '/repo',
-      repoPath: '/repo',
-      window: win,
-      adapterType: 'mock',
+    it('is asked for as each turn ends, with the result in the history', async () => {
+      const { save, turn } = await start('test-turn-save');
+      let atSave: string[] = [];
+      save.mockImplementationOnce(async (opts) => { atSave = opts.events.map((e) => e.type); });
+      await turn();
+      expect(atSave.at(-1)).toBe('result');
+      await turn();
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(save.mock.calls[1][0]).toMatchObject({ sessionId: 'test-turn-save', repoPath: '/repo', branchName: 'main', adapterType: 'mock' });
+      await sessionManager.destroySession('test-turn-save');
     });
-    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
-    mockAdapter.control!.emitEvent({ type: 'assistant_text', text: 'hi', uuid: 'u1' });
-    await new Promise((r) => setTimeout(r, 20));
 
-    await sessionManager.destroySession('test-destroy-autosave');
-    await new Promise((r) => setTimeout(r, 50));
+    it('is not asked for a turn that failed or was stopped', async () => {
+      const { save, turn } = await start('test-turn-save-failed');
+      await turn(true);
+      await sessionManager.sendMessage('test-turn-save-failed', 'go');
+      sessionManager.getSession('test-turn-save-failed')!.interrupting = true;
+      mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(save).not.toHaveBeenCalled();
+      await sessionManager.destroySession('test-turn-save-failed');
+    });
 
-    expect(autosave.triggerAutoSaveImmediate).not.toHaveBeenCalled();
-    expect(sessionManager.getSession('test-destroy-autosave')).toBeUndefined();
+    it("keeps a waiting save through sleep and close, and drops it when the thread is deleted", async () => {
+      const { save, cancel, turn } = await start('test-turn-save-close');
+      // A save that never finishes keeps nothing awake.
+      save.mockReturnValueOnce(new Promise(() => {}));
+      await turn();
+      expect(await sessionManager.sleepSession('test-turn-save-close')).toBe(true);
+      await sessionManager.closeSession('test-turn-save-close');
+      expect(cancel).not.toHaveBeenCalled();
+      expect(save).toHaveBeenCalledTimes(1);
+      await sessionManager.destroySession('test-turn-save-close');
+      expect(cancel).toHaveBeenCalledWith('test-turn-save-close');
+    });
+
+    it('cancels after a delete has shut the agent down, whose last result may ask for one', async () => {
+      const { save, cancel } = await start('test-turn-save-delete');
+      await sessionManager.sendMessage('test-turn-save-delete', 'go');
+      mockAdapter.pid = 6300;
+      agentTree.kill.mockImplementationOnce(async () => {
+        mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      await sessionManager.destroySession('test-turn-save-delete');
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(cancel.mock.invocationCallOrder.at(-1)).toBeGreaterThan(save.mock.invocationCallOrder[0]);
+    });
+
+    it('leaves one line in the history for what was saved, without counting as activity', async () => {
+      const { save, win, turn } = await start('test-turn-save-line');
+      await turn();
+      const { worktreeManager } = await import('./worktree-manager.js');
+      vi.mocked(worktreeManager.updateLastActive).mockClear();
+      const saved = { type: 'memory_autosave', status: 'completed', filesWritten: ['repo/a.md'] };
+      const { onSaved } = save.mock.calls[0][0];
+      onSaved!(['repo/a.md']);
+      expect(sessionManager.getEventHistory('test-turn-save-line').at(-1)).toEqual(saved);
+      expect(win._send).toHaveBeenCalledWith('agent:event:test-turn-save-line', saved);
+      expect(worktreeManager.updateLastActive).not.toHaveBeenCalled();
+
+      // The thread was closed and opened again before the save finished
+      await sessionManager.closeSession('test-turn-save-line');
+      await start('test-turn-save-line');
+      const before = sessionManager.getEventHistory('test-turn-save-line').length;
+      onSaved!(['repo/a.md']);
+      expect(sessionManager.getEventHistory('test-turn-save-line').slice(before)).toEqual([saved]);
+      await sessionManager.destroySession('test-turn-save-line');
+    });
   });
 
   it('clearEventHistory keeps checkpoint refs and records a clear marker (pre-/clear turns stay restorable)', async () => {
@@ -3044,7 +3109,7 @@ describe('AgentSessionManager.closeSession()', () => {
       .toBeLessThan(vi.mocked(handle.close).mock.invocationCallOrder[0]);
   });
 
-  it('destroying a closed conversation cancels its pending auto-save, without writing a memory note or reading its log', async () => {
+  it('destroying a closed conversation cancels its pending auto-save, without reading its log', async () => {
     await startSession('test-close-memory');
     await sessionManager.closeSession('test-close-memory');
     const { worktreeManager } = await import('./worktree-manager.js');
@@ -3053,28 +3118,23 @@ describe('AgentSessionManager.closeSession()', () => {
     });
     const autosave = await import('./memory-autosave.js');
     vi.mocked(autosave.cancelAutoSave).mockClear();
-    vi.mocked(autosave.saveSessionMetadata).mockClear();
     const readsLog = vi.spyOn(sessionManager, 'getEventHistory');
 
     await sessionManager.destroySession('test-close-memory');
 
     expect(autosave.cancelAutoSave).toHaveBeenCalledWith('test-close-memory');
-    // It would replace auto-save's note for the branch (sessions/<branch>.md).
-    expect(autosave.saveSessionMetadata).not.toHaveBeenCalled();
     expect(readsLog).not.toHaveBeenCalled();
     readsLog.mockRestore();
   });
 
-  it('destroying a live conversation writes no memory note either', async () => {
+  it('destroying a live conversation cancels its auto-save too', async () => {
     await startSession('test-live-memory');
     const autosave = await import('./memory-autosave.js');
     vi.mocked(autosave.cancelAutoSave).mockClear();
-    vi.mocked(autosave.saveSessionMetadata).mockClear();
 
     await sessionManager.destroySession('test-live-memory');
 
     expect(autosave.cancelAutoSave).toHaveBeenCalledWith('test-live-memory');
-    expect(autosave.saveSessionMetadata).not.toHaveBeenCalled();
   });
 
   it('destroying a closed conversation still removes its checkpoint refs', async () => {
@@ -3847,8 +3907,8 @@ describe('AgentSessionManager sleep and wake', () => {
     expect(events).not.toContain('error');
     expect(events).not.toContain('process_exit');
     expect(statusesSent(win, 'test-sleep-quiet')).not.toContain('stopped');
-    const { triggerAutoSaveImmediate } = await import('./memory-autosave.js');
-    expect(triggerAutoSaveImmediate).not.toHaveBeenCalled();
+    const { triggerTurnAutoSave } = await import('./memory-autosave.js');
+    expect(triggerTurnAutoSave).not.toHaveBeenCalled();
 
     await sessionManager.destroySession('test-sleep-quiet');
   });

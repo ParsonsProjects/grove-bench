@@ -1,7 +1,11 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { MemoryEntry } from '../shared/types.js';
+import { memoryPathProblem } from '../shared/memory-file.js';
+import { writeFileAtomicSync } from './json-file.js';
+import { logger } from './logger.js';
 
 // ─── Types ───
 
@@ -16,8 +20,9 @@ const MEMORY_ROOT = () => path.join(app.getPath('userData'), 'memory');
 
 const DEFAULT_FOLDERS = ['repo', 'conventions', 'architecture', 'sessions'];
 
-/** All that memory adds to the system prompt (~4K tokens): the conventions
- *  loaded in full plus the index lines. */
+/** Most that the notes themselves add to the system prompt (~4K tokens): the
+ *  text of the conventions loaded in full plus the index lines. Headings and
+ *  the memory instructions (about 3 KB) come on top. */
 export const MAX_SYSTEM_PROMPT_BYTES = 16 * 1024;
 
 /** conventions/ files load in full up to this many bytes; the rest are only
@@ -47,8 +52,53 @@ export function sanitizeRepoPath(repoPath: string): string {
     .replace(/-+/g, '-');
 }
 
+/** A project's path however it's spelled: letter case and slashes. */
+const repoKey = (repoPath: string) => repoPath.toLowerCase().replace(/[\\/]+/g, '/').replace(/\/$/, '');
+
+/** Each project's memory folder, once its _index.json has settled which. */
+const memoryDirs = new Map<string, string>();
+
+/**
+ * A project's memory folder, named for its path. Two paths can give the same
+ * name (C:\dev\my-app and C:\dev\my\app), so the project that isn't the one
+ * in the folder's _index.json gets a folder with a hash of its path added.
+ */
 export function getMemoryDir(repoPath: string): string {
-  return path.join(MEMORY_ROOT(), sanitizeRepoPath(repoPath));
+  const name = typeof repoPath === 'string' ? sanitizeRepoPath(repoPath) : '';
+  // These would be the folder that holds every project's memory, or one above
+  if (!name || name === '.' || name === '..') throw new Error('Memory needs a project folder');
+
+  const dir = path.join(MEMORY_ROOT(), name);
+  const key = repoKey(repoPath);
+  const cacheKey = `${dir}\0${key}`;
+  const known = memoryDirs.get(cacheKey);
+  if (known) return known;
+
+  const own = `${dir}-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 8)}`;
+  let result = dir;
+  if (fs.existsSync(own)) {
+    result = own;
+  } else {
+    const owner = indexedRepoPath(dir);
+    // Not remembered: another project may still take the folder.
+    if (owner === null) return dir;
+    if (repoKey(owner) !== key) {
+      logger.warn(`[memory] ${dir} holds the memory of ${owner}, so ${repoPath} uses ${own}`);
+      result = own;
+    }
+  }
+  memoryDirs.set(cacheKey, result);
+  return result;
+}
+
+/** The project a memory folder was made for, or null when it doesn't say. */
+function indexedRepoPath(dir: string): string | null {
+  try {
+    const index = JSON.parse(fs.readFileSync(path.join(dir, '_index.json'), 'utf-8')) as Partial<RepoIndex> | null;
+    return typeof index?.repoPath === 'string' && index.repoPath ? index.repoPath : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Hidden folder where expired and pruned thread notes are archived instead
@@ -99,15 +149,40 @@ function validateAndResolvePath(repoPath: string, relativePath: string, access: 
 
 // ─── Frontmatter parsing ───
 
-export function parseFrontmatter(content: string): { title: string; description: string; updatedAt: string } {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!match) return { title: '', description: '', updatedAt: '' };
+/** Its opening line, the lines between and its closing line. Windows tools
+ *  may put a byte order mark first. */
+const FRONTMATTER = /^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---)/;
 
-  const block = match[1];
-  const title = block.match(/^title:\s*"?([^"\n]*)"?/m)?.[1]?.trim() ?? '';
-  const description = block.match(/^description:\s*"?([^"\n]*)"?/m)?.[1]?.trim() ?? '';
-  const updatedAt = block.match(/^updatedAt:\s*"?([^"\n]*)"?/m)?.[1]?.trim() ?? '';
-  return { title, description, updatedAt };
+/** One frontmatter field: its value on one line, and the lines it takes up
+ *  (`end` is the line after). Null when there is none. */
+function readField(lines: string[], name: string): { value: string; start: number; end: number } | null {
+  const start = lines.findIndex(l => l.startsWith(`${name}:`));
+  if (start === -1) return null;
+  // Indented lines carry the value on, with blank ones between them
+  let end = start + 1;
+  for (let i = end; i < lines.length && /^(\s|$)/.test(lines[i]); i++) {
+    if (lines[i].trim()) end = i + 1;
+  }
+  const first = lines[start].slice(name.length + 1).trim();
+  const more = lines.slice(start + 1, end).map(l => l.trim()).filter(Boolean);
+  const value = /^[|>][-+\d]*$/.test(first) ? more.join(' ') : unquote([first, ...more].join(' ').trim());
+  return { value: value.trim(), start, end };
+}
+
+/** A YAML value without its quotes. Agents often leave quotes inside a quoted
+ *  value unescaped, so only the outer pair counts. Of the escapes only \" and
+ *  \\ are read: a path like "src\new" is more likely than a line break. */
+function unquote(text: string): string {
+  const quoted = text.match(/^(["'])(.*)\1(?:\s+#.*)?$/);
+  if (!quoted) return text;
+  const [, quote, inner] = quoted;
+  return quote === '"' ? inner.replace(/\\(["\\])/g, '$1') : inner.replace(/''/g, "'");
+}
+
+export function parseFrontmatter(content: string): { title: string; description: string; updatedAt: string } {
+  const lines = content.match(FRONTMATTER)?.[3].split(/\r?\n/) ?? [];
+  const field = (name: string) => readField(lines, name)?.value ?? '';
+  return { title: field('title'), description: field('description'), updatedAt: field('updatedAt') };
 }
 
 /**
@@ -117,22 +192,20 @@ export function parseFrontmatter(content: string): { title: string; description:
  * frontmatter gets one.
  */
 export function withDescription(content: string, description: string, fallbackTitle: string): string {
-  const quote = (text: string) => `"${oneLine(text, MAX_INDEX_DESCRIPTION_CHARS).replace(/"/g, "'")}"`;
-  const match = content.match(/^---(\r?\n)([\s\S]*?)\r?\n---/);
+  const quote = (text: string) =>
+    `"${oneLine(text, MAX_INDEX_DESCRIPTION_CHARS).replace(/"/g, "'").replace(/\\/g, '\\\\')}"`;
+  const match = content.match(FRONTMATTER);
   if (!match) {
     return `---\ntitle: ${quote(fallbackTitle)}\ndescription: ${quote(description)}\n---\n\n${content.trimStart()}`;
   }
-  const [frontmatter, newline, block] = match;
+  const [frontmatter, open, newline, block, close] = match;
   const lines = block.split(/\r?\n/);
   const line = `description: ${quote(description)}`;
-  const existing = lines.findIndex(l => /^description:/.test(l));
-  if (existing !== -1) {
-    if (lines[existing].replace(/^description:[\s"']*/, '').trim()) return content;
-    lines[existing] = line;
-  } else {
-    lines.splice(lines.findIndex(l => /^title:/.test(l)) + 1, 0, line);
-  }
-  return `---${newline}${lines.join(newline)}${newline}---${content.slice(frontmatter.length)}`;
+  const existing = readField(lines, 'description');
+  if (existing?.value) return content;
+  if (existing) lines.splice(existing.start, existing.end - existing.start, line);
+  else lines.splice(readField(lines, 'title')?.end ?? 0, 0, line);
+  return open + lines.join(newline) + close + content.slice(frontmatter.length);
 }
 
 /** The same memory path however it's spelled: ./ prefix, backslashes, or
@@ -145,7 +218,7 @@ export function memoryPathKey(relativePath: string): string {
 export const isConventions = (e: MemoryEntry) => e.folder.split('/')[0] === 'conventions';
 
 export function stripFrontmatter(content: string): string {
-  return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, '').trim();
+  return content.replace(FRONTMATTER, '').trim();
 }
 
 // ─── Core operations ───
@@ -160,7 +233,7 @@ export function ensureRepoMemory(repoPath: string): void {
   }
 
   const index: RepoIndex = { repoPath, createdAt: new Date().toISOString() };
-  fs.writeFileSync(path.join(dir, '_index.json'), JSON.stringify(index, null, 2));
+  writeFileAtomicSync(path.join(dir, '_index.json'), JSON.stringify(index, null, 2));
 }
 
 /** Every memory file, or only those under `folder` (e.g. 'sessions'), which
@@ -188,7 +261,8 @@ export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[
         walk(fullPath, relPath);
       } else if (item.name.endsWith('.md')) {
         try {
-          entries.push(memoryEntry(relPath, prefix, fs.readFileSync(fullPath, 'utf-8')));
+          const content = fs.readFileSync(fullPath, 'utf-8');
+          entries.push(memoryEntry(relPath, prefix, content, fs.statSync(fullPath).mtimeMs));
         } catch {
           // Skip unreadable files
         }
@@ -200,14 +274,16 @@ export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[
   return entries;
 }
 
-/** A file's index entry, from its frontmatter. */
-function memoryEntry(relativePath: string, folder: string, content: string): MemoryEntry {
+/** A file's index entry, from its frontmatter and modification time. */
+function memoryEntry(relativePath: string, folder: string, content: string, mtimeMs: number): MemoryEntry {
   const { title, description, updatedAt } = parseFrontmatter(content);
+  const touched = Math.max(timestamp(updatedAt), mtimeMs);
   return {
     relativePath,
     title: title || path.basename(relativePath).replace(/\.md$/, ''),
     description,
     updatedAt,
+    touchedAt: touched > 0 ? new Date(touched).toISOString() : '',
     folder: folder || '.',
   };
 }
@@ -233,7 +309,8 @@ export async function readMemoryFilesAsync(repoPath: string): Promise<Array<{ en
       } else if (item.name.endsWith('.md')) {
         try {
           const content = await fs.promises.readFile(fullPath, 'utf-8');
-          files.push({ entry: memoryEntry(relPath, prefix, content), content });
+          const { mtimeMs } = await fs.promises.stat(fullPath);
+          files.push({ entry: memoryEntry(relPath, prefix, content, mtimeMs), content });
         } catch {
           // Skip unreadable files
         }
@@ -245,12 +322,22 @@ export async function readMemoryFilesAsync(repoPath: string): Promise<Array<{ en
   return files;
 }
 
+/** Whether a read or delete failed because there is no such file. Anything
+ *  else (in use, no access) must reach the caller: taken for a missing file,
+ *  a locked one could be written over. */
+function isMissing(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+/** A file's text, or null when there is no such file. Throws when it can't be read. */
 export function readMemoryFile(repoPath: string, relativePath: string): string | null {
   const filePath = validateAndResolvePath(repoPath, relativePath, 'read');
   try {
     return fs.readFileSync(filePath, 'utf-8');
-  } catch {
-    return null;
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
   }
 }
 
@@ -260,10 +347,13 @@ export function writeMemoryFile(repoPath: string, relativePath: string, content:
   }
 
   const filePath = validateAndResolvePath(repoPath, relativePath, 'change');
+  // Only for writing: a file that already has such a name can still be read
+  // and deleted.
+  const problem = memoryPathProblem(relativePath);
+  if (problem) throw new Error(`Can't write ${relativePath}: ${problem}`);
   ensureRepoMemory(repoPath);
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(filePath, content);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  writeFileAtomicSync(filePath, content);
 }
 
 /** Write a file from the Memory panel, unless it isn't as the panel last saw
@@ -280,13 +370,15 @@ export function writeMemoryFileIfUnchanged(repoPath: string, relativePath: strin
   return true;
 }
 
+/** False when there is no such file. Throws when it couldn't be deleted. */
 export function deleteMemoryFile(repoPath: string, relativePath: string): boolean {
   const filePath = validateAndResolvePath(repoPath, relativePath, 'change');
   try {
     fs.unlinkSync(filePath);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (isMissing(err)) return false;
+    throw err;
   }
 }
 
@@ -302,8 +394,7 @@ export function deleteArchivedNote(repoPath: string, relativePath: string): bool
     fs.unlinkSync(path.join(getMemoryDir(repoPath), ARCHIVE_DIR, name));
     return true;
   } catch (err) {
-    // Already gone is not a failure; anything else (in use, no access) is
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if (isMissing(err)) return false;
     throw err;
   }
 }
@@ -341,16 +432,22 @@ function timestamp(iso: string): number {
   return Number.isNaN(t) ? 0 : t;
 }
 
+/** When an entry was updated, for ordering: its own date, or without one when
+ *  the file was written, so a new note with no date doesn't count as oldest. */
+const updatedTime = (e: MemoryEntry) => timestamp(e.updatedAt) || timestamp(e.touchedAt);
+
 /** Folder order, then newest first, then path, so the order is stable. */
 export function byIndexOrder(a: MemoryEntry, b: MemoryEntry): number {
   return folderRank(a) - folderRank(b)
-    || timestamp(b.updatedAt) - timestamp(a.updatedAt)
+    || updatedTime(b) - updatedTime(a)
     || a.relativePath.localeCompare(b.relativePath);
 }
 
 function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+  if (flat.length <= max) return flat;
+  // Never half an emoji: some APIs refuse a prompt with one
+  return `${flat.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`;
 }
 
 /** One line of the memory index: path, title, description and, for a thread
@@ -378,11 +475,15 @@ export function planMemoryPrompt(repoPath: string, files: MemoryEntry[] = listMe
       toIndex.push(entry);
       continue;
     }
-    const content = readMemoryFile(repoPath, entry.relativePath);
-    const body = content ? stripFrontmatter(content) : '';
-    if (!body) continue;
+    let body = '';
+    try {
+      body = stripFrontmatter(readMemoryFile(repoPath, entry.relativePath) ?? '');
+    } catch {
+      // Locked since it was listed: the index still names it
+    }
     const size = bytesOf(body);
-    if (fullBytes + size <= FULL_CONVENTIONS_BYTES) {
+    // One with no text may still have a description, which the index shows
+    if (body && fullBytes + size <= FULL_CONVENTIONS_BYTES) {
       plan.full.push({ entry, body });
       fullBytes += size;
     } else {
@@ -441,7 +542,10 @@ export function getMemoryStats(repoPath: string): MemoryStats {
 
 // ─── System prompt builder ───
 
-export function getMemoryForSystemPrompt(repoPath: string): string {
+/** `threadId` names the file the thread keeps its plan in. All of a project's
+ *  threads share its memory, so one name for all would have them write over
+ *  each other's plans. */
+export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thread'): string {
   const entries = listMemoryFiles(repoPath);
   if (entries.length === 0) return '';
 
@@ -450,7 +554,7 @@ export function getMemoryForSystemPrompt(repoPath: string): string {
 
   if (plan.full.length > 0) {
     sections.push('## Conventions (loaded in full)\n\n'
-      + plan.full.map(({ entry, body }) => `### ${entry.title || entry.relativePath}\n${body}`).join('\n\n'));
+      + plan.full.map(({ entry, body }) => `### ${entry.title}\n${body}\n(File: ${entry.relativePath})`).join('\n\n'));
   }
 
   const lasting = plan.indexed.filter(i => !isSessionNote(i.entry));
@@ -472,7 +576,10 @@ export function getMemoryForSystemPrompt(repoPath: string): string {
 
   let prompt = '';
   if (sections.length > 0) {
-    prompt += '<project_memory>\n' + sections.join('\n\n') + '\n</project_memory>\n\n';
+    // A note that holds the closing tag would end the block early, and the
+    // rest of it would read as Grove's own instructions.
+    const notesText = sections.join('\n\n').replace(/<(?=\s*\/?\s*project_memory)/gi, '&lt;');
+    prompt += '<project_memory>\n' + notesText + '\n</project_memory>\n\n';
   }
 
   prompt += `You have access to Grove memory tools (memory_list, memory_read, memory_search, memory_write, memory_delete)
@@ -497,7 +604,7 @@ WHERE THINGS GO:
 - Memory files use markdown with YAML frontmatter: title, description (one line, under 100 characters, shown in the index so future threads know when to read the file) and updatedAt.
 
 PLANS & TODO LISTS — When working on multi-step tasks or plans:
-- ALWAYS save your current plan and todo list to memory (e.g. "sessions/current-plan.md") before starting work. This is critical because context compaction will erase your working memory.
+- ALWAYS save your current plan and todo list to memory, in "sessions/plan-${threadId}.md", before starting work. That name is this thread's own: other threads in the project share this memory, so don't write to their plan files. This is critical because context compaction will erase your working memory.
 - The todo file should include: the goal, each step with a status (pending/in-progress/done), and any important decisions or blockers.
 - Update the todo file in memory each time you complete a step or the plan changes.
 - After context compaction, immediately use memory_read on your plan/todo file to restore your understanding of where you are.

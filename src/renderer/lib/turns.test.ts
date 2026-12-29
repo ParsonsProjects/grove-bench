@@ -124,6 +124,7 @@ describe('isWorkStep', () => {
     expect(isWorkStep(text('answer'), notes)).toBe(false);
     expect(isWorkStep({ kind: 'permission', id: 'p', requestId: 'r', toolName: 'Bash', toolInput: {}, toolUseId: 'tu', resolved: false }, notes)).toBe(false);
     expect(isWorkStep({ kind: 'system', id: 's', text: 'No sandbox', level: 'warning' }, notes)).toBe(false);
+    expect(isWorkStep({ kind: 'system', id: 'm', text: 'Saved to memory: repo/a.md', memorySaved: true }, notes)).toBe(false);
     expect(isWorkStep(user('s', { steer: true }), notes)).toBe(false);
     expect(isWorkStep(tool('a', 'Agent', { description: 'Look', subagent_type: 'Explore' }), notes)).toBe(false);
   });

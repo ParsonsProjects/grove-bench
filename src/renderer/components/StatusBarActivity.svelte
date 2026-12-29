@@ -227,7 +227,7 @@
         {/if}
         {#if memoryCompacting}
           <button
-            onclick={() => { open = false; memoryStore.panelOpen = true; }}
+            onclick={() => { open = false; memoryStore.openPanelOn(memoryStore.compactingRepo); }}
             class="flex items-center gap-1.5 text-status-working hover:text-foreground transition-colors"
             title="Project memory is being compacted: click to open the memory panel"
           >

@@ -151,7 +151,7 @@ export function isWorkStep(msg: ChatMessage, notes: ReadonlySet<string>, running
     case 'thinking': return true;
     case 'text': return running || notes.has(msg.id);
     case 'permission': return msg.resolved;
-    case 'system': return msg.level !== 'warning';
+    case 'system': return msg.level !== 'warning' && !msg.memorySaved;
     default: return false;
   }
 }

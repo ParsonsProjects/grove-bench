@@ -49,7 +49,7 @@ function sleepSync(ms: number): void {
   }
 }
 
-function withLockRetrySync<T>(op: () => T): T {
+export function withLockRetrySync<T>(op: () => T): T {
   for (let attempt = 0; ; attempt++) {
     try {
       return op();
@@ -124,8 +124,8 @@ function tempPathFor(filePath: string): string {
 /** Write a temp file beside `filePath`, then rename it over the original. */
 export function writeFileAtomicSync(filePath: string, data: string, mode?: number): void {
   const tmp = tempPathFor(filePath);
-  fs.writeFileSync(tmp, data, mode === undefined ? undefined : { mode });
   try {
+    fs.writeFileSync(tmp, data, mode === undefined ? undefined : { mode });
     withLockRetrySync(() => fs.renameSync(tmp, filePath));
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }

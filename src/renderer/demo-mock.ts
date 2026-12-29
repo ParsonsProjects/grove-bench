@@ -291,6 +291,7 @@ function memFile(relativePath: string, title: string, ageMs: number | null, body
     relativePath,
     title,
     updatedAt,
+    touchedAt: updatedAt,
     folder: relativePath.split('/').slice(0, -1).join('/') || '.',
     content: `---\ntitle: "${title}"\nupdatedAt: "${updatedAt}"\n---\n\n${body}\n`,
   };
@@ -311,10 +312,8 @@ let memoryFiles = [
     'Root cause: refresh token rotated twice per request. Patched refresh.ts to reuse rotation result.'),
   memFile('sessions/perf-audit.md', 'Session: perf-audit', 5 * day,
     'Found 3 N+1 query spots; fixed two, third needs a schema change.'),
-  memFile('sessions/update-readme.md', 'Session: update-readme', 45 * day,
-    'Added quick-start section and screenshots to README.'),
-  memFile('sessions/legacy-migration.md', 'Session: legacy-migration', 120 * day,
-    'Migrated settings storage from JSON blobs to per-key files. Obsolete now.'),
+  memFile('sessions/fix-oauth-token-refresh-race-on-startup.md', 'Session: fix-oauth-token-refresh-race-on-startup', 9 * day,
+    'Two windows refreshed the token at once on startup. The second now waits for the first.'),
   memFile('sessions/spike-notes.md', 'Session: spike notes', null,
     'Scratch notes from an early spike. No timestamp recorded.'),
 ];
@@ -326,6 +325,8 @@ const memoryBackups = [
 
 const compactListeners = new Set<(e: unknown) => void>();
 let compactCancelled = false;
+/** What the demo's compaction removed, for its Undo. */
+let compactedAway: typeof memoryFiles = [];
 
 // Update pill and Settings > Updates: start in a state with
 // ?update=available|downloading|downloaded|error|up-to-date, or send more
@@ -379,7 +380,19 @@ let archivedNotes = [
     archivedAt: '2026-04-01T00:00:00.000Z',
     content: '---\ntitle: "Fix IPC timeout"\ndescription: "Preload waited on a handler that never answered"\nupdatedAt: "2026-03-02T10:00:00.000Z"\n---\n\nThe timeout came from the preload waiting on a handler that threw before answering.\n',
   },
+  archivedNote('sessions/update-readme.md', 'Session: update-readme', 45 * day, 'Added quick-start section and screenshots to README.'),
+  archivedNote('sessions/legacy-migration.md', 'Session: legacy-migration', 120 * day, 'Migrated settings storage from JSON blobs to per-key files. Obsolete now.'),
 ];
+
+/** A thread note archived 30 days after it was last changed, as main does. */
+function archivedNote(originalPath: string, title: string, ageMs: number, body: string) {
+  const { content, updatedAt } = memFile(originalPath, title, ageMs, body);
+  const archivedAt = now - ageMs + 30 * day;
+  return {
+    relativePath: `_pruned-sessions/${archivedAt}-${originalPath.replace('/', '__')}`,
+    originalPath, title, description: '', updatedAt, archivedAt: new Date(archivedAt).toISOString(), content,
+  };
+}
 
 const api: Record<string, unknown> = {
   memoryList: async () => memoryFiles.map(({ content: _c, ...entry }) => entry),
@@ -396,11 +409,14 @@ const api: Record<string, unknown> = {
     if (before !== undefined && (existing?.content ?? null) !== before) return false;
     if (existing) existing.content = content;
     else memoryFiles.push({ ...memFile(p, p.split('/').pop()!.replace('.md', ''), 0, ''), content });
+    const entry = memoryFiles.find(f => f.relativePath === p)!;
+    entry.updatedAt = entry.touchedAt = new Date().toISOString();
     return true;
   },
   memoryDelete: async (_repo: string, p: string) => {
+    const before = memoryFiles.length;
     memoryFiles = memoryFiles.filter(f => f.relativePath !== p);
-    return true;
+    return memoryFiles.length < before;
   },
   memoryCompactPreview: async () => {
     const files = memoryFiles.filter(f => !f.folder.startsWith('sessions'));
@@ -462,15 +478,20 @@ const api: Record<string, unknown> = {
     }
 
     // Merge the duplicated tech-stack file into the overview
+    compactedAway = memoryFiles.filter(f => f.relativePath === 'repo/tech-stack.md');
     memoryFiles = memoryFiles.filter(f => f.relativePath !== 'repo/tech-stack.md');
     return finish({
       compacted: true,
-      filesChanged: ['repo/overview.md', 'repo/tech-stack.md', 'conventions/naming.md', 'architecture/ipc-flow.md'],
+      filesChanged: ['repo/overview.md', 'repo/tech-stack.md', 'conventions/naming.md', 'architecture/ipc-flow.md', 'sessions/spike-notes.md'],
       changes: [
         { action: 'update', path: 'repo/overview.md', reason: 'Merged the tech stack details in; dropped the duplicated Electron/Svelte facts' },
         { action: 'delete', path: 'repo/tech-stack.md', reason: 'Fully covered by repo/overview.md after the merge' },
       ],
       descriptionsAdded: 2,
+      describedFiles: ['conventions/naming.md', 'architecture/ipc-flow.md'],
+      archivedNotes: ['sessions/spike-notes.md'],
+      rejectedMerges: 1,
+      tooLarge: ['architecture/event-log.md'],
       remainingGroups: 2,
       backupId: memoryBackups[0].id,
     });
@@ -485,6 +506,11 @@ const api: Record<string, unknown> = {
   },
   memoryListBackups: async () => memoryBackups,
   memoryRestoreBackup: async () => ({ restored: true, filesChanged: ['repo/overview.md', 'repo/tech-stack.md'] }),
+  memoryUndoCompaction: async () => {
+    memoryFiles = [...memoryFiles, ...compactedAway];
+    compactedAway = [];
+    return { restored: true, filesChanged: ['repo/overview.md', 'repo/tech-stack.md', 'conventions/naming.md'], keptNewer: ['architecture/ipc-flow.md'] };
+  },
   memoryStats: async () => {
     const nonSession = memoryFiles.filter(f => !f.folder.startsWith('sessions'));
     const conventions = nonSession.filter(f => f.folder === 'conventions');
@@ -497,7 +523,7 @@ const api: Record<string, unknown> = {
       fileCount: nonSession.length,
       sessionNoteCount: memoryFiles.length - nonSession.length,
       fullFiles: conventions.map(f => f.relativePath),
-      unlistedFiles: [],
+      unlistedFiles: ['sessions/spike-notes.md', 'sessions/perf-audit.md'],
       lastCompactedAt: new Date(now - 7 * 60 * min).toISOString(),
       lastFilesChanged: 2,
     };

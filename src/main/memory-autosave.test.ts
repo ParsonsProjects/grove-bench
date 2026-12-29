@@ -9,20 +9,20 @@ describe('generateSessionFilename', () => {
     generateSessionFilename = mod.generateSessionFilename;
   });
 
-  it('uses branch name slug when branch is provided', () => {
+  it('uses the thread id and a branch name slug', () => {
     const result = generateSessionFilename('abc12345', 'feature/fix-scrollbar');
-    expect(result).toBe('sessions/fix-scrollbar.md');
+    expect(result).toBe('sessions/abc12345-fix-scrollbar.md');
   });
 
   it('strips common branch prefixes (feature/, bug/, fix/, hotfix/)', () => {
-    expect(generateSessionFilename('aaa', 'feature/add-login')).toBe('sessions/add-login.md');
-    expect(generateSessionFilename('bbb', 'bug/crash-on-start')).toBe('sessions/crash-on-start.md');
-    expect(generateSessionFilename('ccc', 'fix/typo-readme')).toBe('sessions/typo-readme.md');
-    expect(generateSessionFilename('ddd', 'hotfix/urgent-patch')).toBe('sessions/urgent-patch.md');
+    expect(generateSessionFilename('aaa', 'feature/add-login')).toBe('sessions/aaa-add-login.md');
+    expect(generateSessionFilename('bbb', 'bug/crash-on-start')).toBe('sessions/bbb-crash-on-start.md');
+    expect(generateSessionFilename('ccc', 'fix/typo-readme')).toBe('sessions/ccc-typo-readme.md');
+    expect(generateSessionFilename('ddd', 'hotfix/urgent-patch')).toBe('sessions/ddd-urgent-patch.md');
   });
 
   it('keeps branch names without a prefix as-is', () => {
-    expect(generateSessionFilename('eee', 'my-cool-branch')).toBe('sessions/my-cool-branch.md');
+    expect(generateSessionFilename('eee', 'my-cool-branch')).toBe('sessions/eee-my-cool-branch.md');
   });
 
   it('falls back to session ID when no branch is provided', () => {
@@ -31,32 +31,42 @@ describe('generateSessionFilename', () => {
   });
 
   it('sanitizes special characters in branch names', () => {
-    expect(generateSessionFilename('fff', 'feature/add @login!')).toBe('sessions/add-login.md');
-    expect(generateSessionFilename('ggg', 'feature/UPPER_Case')).toBe('sessions/upper-case.md');
+    expect(generateSessionFilename('fff', 'feature/add @login!')).toBe('sessions/fff-add-login.md');
+    expect(generateSessionFilename('ggg', 'feature/UPPER_Case')).toBe('sessions/ggg-upper-case.md');
   });
 
   it('truncates long branch names', () => {
     const longBranch = 'feature/' + 'a'.repeat(100);
-    expect(generateSessionFilename('hhh', longBranch)).toBe(`sessions/${'a'.repeat(60)}.md`);
+    expect(generateSessionFilename('hhh', longBranch)).toBe(`sessions/hhh-${'a'.repeat(60)}.md`);
   });
 
   it('handles nested prefixes (e.g. feature/JIRA-123/description)', () => {
     expect(generateSessionFilename('iii', 'feature/JIRA-123/add-button'))
-      .toBe('sessions/jira-123-add-button.md');
+      .toBe('sessions/iii-jira-123-add-button.md');
   });
 
   it('collapses multiple dashes', () => {
     expect(generateSessionFilename('jjj', 'feature/foo--bar---baz'))
-      .toBe('sessions/foo-bar-baz.md');
+      .toBe('sessions/jjj-foo-bar-baz.md');
   });
 
   it('strips leading/trailing dashes after sanitization', () => {
     expect(generateSessionFilename('kkk', 'feature/-leading-'))
-      .toBe('sessions/leading.md');
+      .toBe('sessions/kkk-leading.md');
   });
 
   it('falls back to session ID when branch sanitizes to empty', () => {
     expect(generateSessionFilename('abc12345', 'feature/---'))
       .toBe('sessions/abc12345.md');
+  });
+
+  it('gives threads on one branch, or on branches that look alike, a note each', () => {
+    const names = [['aaaaaaaa', 'main'], ['bbbbbbbb', 'main'], ['cccccccc', 'feature/login'], ['dddddddd', 'fix/login']]
+      .map(([id, branch]) => generateSessionFilename(id, branch));
+    expect(new Set(names).size).toBe(4);
+  });
+
+  it("never gives the agent's own plan file", () => {
+    expect(generateSessionFilename('ab12cd34', 'plan')).not.toBe('sessions/plan-ab12cd34.md');
   });
 });

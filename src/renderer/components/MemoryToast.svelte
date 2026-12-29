@@ -5,7 +5,8 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import XIcon from '@lucide/svelte/icons/x';
 
-  // Auto-dismiss; errors linger longer so they aren't missed
+  // Auto-dismiss; errors linger longer so they aren't missed. What it said
+  // stays in the panel: the summary, or why the run failed.
   $effect(() => {
     if (memoryStore.toast) {
       const timer = setTimeout(
@@ -17,7 +18,7 @@
   });
 
   function openPanel() {
-    memoryStore.panelOpen = true;
+    memoryStore.openPanelOn(memoryStore.toast?.repo ?? null);
     memoryStore.toast = null;
   }
 </script>
@@ -29,9 +30,7 @@
     <div class="bg-popover border border-border shadow-xl">
       <Notice tone={toast.kind === 'error' ? 'danger' : toast.kind === 'success' ? 'success' : 'info'}>
         {#snippet actions()}
-          {#if toast.showView}
-            <Button size="2xs" variant="link" onclick={openPanel}>View</Button>
-          {/if}
+          <Button size="2xs" variant="link" onclick={openPanel}>View</Button>
           <Button size="icon-2xs" variant="quiet" aria-label="Dismiss" onclick={() => (memoryStore.toast = null)}>
             <XIcon />
           </Button>
