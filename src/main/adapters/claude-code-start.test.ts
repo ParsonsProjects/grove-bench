@@ -622,7 +622,7 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
   describe("the empty turn about the last process's background commands", () => {
     const empty = { type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 0, duration_ms: 1, total_cost_usd: 6, modelUsage: {}, origin: { kind: 'task-notification' } };
     const answer = { ...empty, result: 'done', num_turns: 1, total_cost_usd: 7, origin: undefined };
-    const prior = { resumeSessionId: 's1', priorCostUsd: 5 };
+    const prior = { resumeSessionId: 's1', priorCostUsd: 5, priorTokens: { input: 0, output: 0 } };
     const ends = (events: AdapterEvent[]) => events.filter((e) => e.type === 'result' || e.type === 'turn_empty');
 
     it("doesn't end the turn of a prompt sent meanwhile, whose own result carries any cost", async () => {
