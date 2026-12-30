@@ -22,6 +22,7 @@
   import StatusBarPopover from './StatusBarPopover.svelte';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { keepFocus } from '../lib/return-focus.js';
+  import { backgroundAgentRunning } from '../lib/thread-working.js';
   import { Button } from '$lib/components/ui/button/index.js';
 
   let { sessionId, modelOptions = [] }: { sessionId: string; modelOptions?: ModelOption[] } = $props();
@@ -79,6 +80,7 @@
   let switchError = $state('');
   $effect(() => { if (!open) { switchTo = null; switchError = ''; } });
   let running = $derived(messageStore.getIsRunning(sessionId));
+  let agentsRunning = $derived(!!session && backgroundAgentRunning(session));
 
   // The settings and the question take each other's place, and the button
   // that was pressed goes with them.
@@ -156,7 +158,8 @@
           It can look up the messages a long one leaves out.
         {/if}
         That transcript goes to {target.displayName}'s provider.
-        {#if running}The turn that is running now stops.{/if}
+        {#if running}The turn that is running now stops{agentsRunning ? ', and so do its background agents' : ''}.
+        {:else if agentsRunning}The background agents still running stop.{/if}
       </p>
       {#if switchError}<p class="text-destructive" role="alert">{switchError}</p>{/if}
       <div class="flex flex-col items-start gap-1.5">

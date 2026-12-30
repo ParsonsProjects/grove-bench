@@ -3377,6 +3377,9 @@ class AgentSessionManager {
       throw new Error(`${adapter.displayName} isn't signed in. Sign in (Settings > Agents), then switch.`);
     }
 
+    // Its background agents and shells end with it: the thread says so below.
+    const tasks = session.queryHandle && !session.agentEnded ? (session.liveBackgroundTasks ?? []).filter((t) => !t.observerOwned) : [];
+    const asked = session.eventHistory.length;
     // The old agent mustn't keep editing while the new one starts.
     if (this.isMidTurn(id)) await this.interruptQuery(id, { keepUnsent: true });
     memoryAutosave.cancelAutoSave(id);
@@ -3427,6 +3430,11 @@ class AgentSessionManager {
           .catch((e) => logger.warn(`Could not write ${adapter.displayName}'s worktree settings for ${id}:`, e));
       }
 
+      // Not one that ended, and said so, meanwhile.
+      const ended = new Set(session.eventHistory.slice(asked).map((e) => (e.type === 'task_notification' ? e.taskId : null)));
+      for (const t of tasks) {
+        if (!ended.has(t.taskId)) session.emit?.({ type: 'task_notification', taskId: t.taskId, taskStatus: 'stopped', summary: t.description, outputFile: '' });
+      }
       session.emit?.({
         type: 'agent_changed',
         from: previous.id,

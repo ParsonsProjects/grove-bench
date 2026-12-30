@@ -7586,6 +7586,31 @@ describe('AgentSessionManager.switchAgent', () => {
     await sessionManager.destroySession('sw-4');
   });
 
+  it('says which background work stopped with the old agent', async () => {
+    const id = 'sw-tasks';
+    const other = otherAgent();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [
+      { taskId: 't1', taskType: 'local_agent', description: 'Look for callers' },
+      { taskId: 't2', taskType: 'local_bash', description: 'npm start' },
+      { taskId: 't3', taskType: 'local_bash', description: 'watching', observerOwned: true },
+    ] });
+    await vi.waitFor(() => expect(sessionManager.isWorking(id)).toBe(true));
+
+    await sessionManager.switchAgent(id, 'other', { transcript: false });
+    await vi.waitFor(() => expect(other.lastHandle).toBeTruthy());
+
+    const history = sessionManager.getEventHistory(id);
+    const stopped = history.flatMap((e, i) => (e.type === 'task_notification' ? [{ i, status: e.taskStatus, what: e.summary }] : []));
+    expect(stopped).toEqual([
+      { i: expect.any(Number), status: 'stopped', what: 'Look for callers' },
+      { i: expect.any(Number), status: 'stopped', what: 'npm start' },
+    ]);
+    expect(stopped[1].i).toBeLessThan(history.findIndex((e) => e.type === 'agent_changed'));
+    await sessionManager.destroySession(id);
+  });
+
   describe('until the agent has the transcript', () => {
     const NOTE = /^Note from Grove Bench[\s\S]*User: Add a README[\s\S]*\n/;
     const eventCount = (id: string) => sessionManager.getEventHistory(id).length;

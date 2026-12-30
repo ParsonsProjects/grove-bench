@@ -5,6 +5,7 @@ import { render, cleanup, fireEvent, screen, within, waitFor } from '@testing-li
 import SessionControlsPopover from './SessionControlsPopover.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { usageStore } from '../stores/usage.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import type { AgentSummary } from '../../shared/types.js';
@@ -149,6 +150,25 @@ describe('SessionControlsPopover', () => {
 
     await fireEvent.click(within(ask).getByRole('button', { name: 'Switch and send the transcript' }));
     expect(mockGroveBench.switchAgent).toHaveBeenCalledWith(SID, 'codex', true);
+  });
+
+  it('says that background agents stop too, with a turn running or not', async () => {
+    const live = (tasks: { taskId: string; taskType: string; description: string }[]) =>
+      backgroundTaskStore.reconcile(SID, { type: 'background_tasks_changed', tasks });
+    try {
+      live([{ taskId: 't1', taskType: 'local_agent', description: 'Look for callers' }]);
+      await openPopover();
+      await pickCodex();
+      const ask = screen.getByRole('group', { name: 'Switch agent' });
+      expect(ask).toHaveTextContent('The background agents still running stop.');
+      messageStore.setIsRunning(SID, true);
+      await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops, and so do its background agents.'));
+      live([]);
+      await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops.'));
+    } finally {
+      live([]);
+      messageStore.setIsRunning(SID, false);
+    }
   });
 
   it('says that an agent that had the thread before still remembers its part', async () => {
