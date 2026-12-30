@@ -2404,6 +2404,18 @@ describe('Sidebar remove project', () => {
     return screen.findByRole('dialog');
   }
 
+  it("says when a project's folder isn't there, in the list and before removing it", async () => {
+    store.sessions = store.sessions.filter((s) => s.repoPath !== '/repo-a');
+    store.setMissingProject('/repo-a', true);
+    try {
+      const dialog = await openRemoveDialog();
+      expect(screen.getByText(/^This project's folder wasn't found\. Its threads are kept/)).toBeInTheDocument();
+      expect(dialog).toHaveTextContent('Those that run in the project folder are deleted too.');
+    } finally {
+      store.setMissingProject('/repo-a', false);
+    }
+  });
+
   it('refuses to remove a project a thread in another project works in, before deleting anything', async () => {
     store.sessions = [
       ...store.sessions,

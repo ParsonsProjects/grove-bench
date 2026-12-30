@@ -225,7 +225,7 @@ describe('line counts', () => {
   });
 });
 
-describe('reverting a rename', () => {
+describe('reverting a rename or a deleted file', () => {
   beforeEach(() => commit('a.txt', 'original'));
   const onDisk = () => fs.readdirSync(repo).filter((f) => f !== '.git').sort();
 
@@ -250,6 +250,74 @@ describe('reverting a rename', () => {
 
     expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('a new file\n');
     expect(run('status', '--porcelain')).toBe('R  a.txt -> b.txt\n?? a.txt');
+  });
+
+  // revertFile's rule for a rename's old path, for a deleted file's own.
+  describe('a deleted file', () => {
+    const at = (rel: string) => path.join(repo, rel);
+
+    it.each([false, true])('comes back (staged: %s)', async (staged) => {
+      fs.rmSync(at('a.txt'));
+      if (staged) run('add', '-A');
+      await revertFile(repo, 'a.txt', staged, undefined, true);
+      expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('original\n');
+      expect(run('status', '--porcelain')).toBe('');
+    });
+
+    it.each([false, true])('stays deleted while a new folder is at its path (staged: %s)', async (staged) => {
+      fs.rmSync(at('a.txt'));
+      if (staged) run('add', '-A');
+      fs.mkdirSync(at('a.txt'));
+      fs.writeFileSync(at('a.txt/new.ts'), 'new work\n');
+
+      await expect(revertFile(repo, 'a.txt', staged, undefined, true)).rejects.toThrow("Can't bring a.txt back while something is at a.txt");
+
+      expect(fs.readFileSync(at('a.txt/new.ts'), 'utf8')).toBe('new work\n');
+    });
+
+    it('stays deleted while a new file is where its folder was', async () => {
+      fs.mkdirSync(at('config'));
+      fs.writeFileSync(at('config/x.ts'), 'old\n');
+      run('add', '-A');
+      run('commit', '-qm', 'config');
+      fs.rmSync(at('config'), { recursive: true });
+      fs.writeFileSync(at('config'), 'new work\n');
+
+      await expect(revertFile(repo, 'config/x.ts', false, undefined, true)).rejects.toThrow('while something is at config.');
+
+      expect(fs.readFileSync(at('config'), 'utf8')).toBe('new work\n');
+    });
+
+    it('keeps the local copy of one only taken out of git', async () => {
+      run('rm', '-q', '--cached', 'a.txt');
+      fs.writeFileSync(at('.gitignore'), 'a.txt\n');
+      fs.writeFileSync(at('a.txt'), 'local\n');
+
+      await expect(revertFile(repo, 'a.txt', true, undefined, true)).rejects.toThrow("or unstage the deletion to keep what's there");
+
+      expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('local\n');
+    });
+
+    it("isn't reset once it has been written again since the list was read", async () => {
+      fs.writeFileSync(at('a.txt'), 'written again\n');
+
+      await expect(revertFile(repo, 'a.txt', false, undefined, true)).rejects.toThrow('has changed since the list was read');
+
+      expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('written again\n');
+    });
+  });
+
+  it('overwrites nothing at the old path: a file where its folder was', async () => {
+    fs.mkdirSync(path.join(repo, 'dir'));
+    run('mv', 'a.txt', 'dir/a.txt');
+    run('commit', '-qm', 'into dir');
+    run('mv', 'dir/a.txt', 'b.txt');
+    fs.rmSync(path.join(repo, 'dir'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(repo, 'dir'), 'new work\n');
+
+    await expect(revertFile(repo, 'b.txt', true, 'dir/a.txt')).rejects.toThrow('while something is at dir.');
+
+    expect(fs.readFileSync(path.join(repo, 'dir'), 'utf8')).toBe('new work\n');
   });
 
   it('overwrites nothing at the old path: a folder the file was moved into', async () => {

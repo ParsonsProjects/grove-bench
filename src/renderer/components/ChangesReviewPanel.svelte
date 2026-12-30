@@ -306,7 +306,8 @@
   let confirmEntry = $state<GitStatusEntry | null>(null);
   let revertingFiles = $state<Set<string>>(new Set());
   /** Why the last revert failed, by the entry's key: git refuses, or main
-   *  does (a rename whose old path is taken, or a file that changed since). */
+   *  does (a rename or a deleted file whose path is taken, or a file that
+   *  changed since). */
   let revertError = $state<{ key: string; message: string } | null>(null);
 
   function confirmRevert() {
@@ -321,7 +322,7 @@
     revertError = null;
     try {
       // A rename's old path comes back; a copy's source was never removed.
-      await gitStatusStore.revertFile(sessionId, entry.filePath, entry.staged, entry.status === 'renamed' ? entry.origPath : undefined);
+      await gitStatusStore.revertFile(sessionId, entry.filePath, entry.staged, entry.status === 'renamed' ? entry.origPath : undefined, entry.status === 'deleted');
     } catch (e) {
       revertError = { key, message: stripIpcErrorPrefix(e instanceof Error ? e.message : String(e)) };
     } finally {

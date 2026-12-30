@@ -1523,6 +1523,9 @@
     ];
   }
 
+  /** In place of a project's threads while its folder isn't there. */
+  const MISSING_PROJECT = "This project's folder wasn't found. Its threads are kept: connect its drive or put the folder back, then restart Grove Bench.";
+
   let openFollowUps = $derived(followUpsStore.openCountIn(pickedProjectStore.path ? [pickedProjectStore.path] : store.repos));
   let followUpsLabel = $derived(openFollowUps === 0 ? 'Follow-ups' : `Follow-ups: ${openFollowUps} open`);
 
@@ -2085,7 +2088,9 @@
                   {#if session}{@render sessionRow(session, rowOpts(), rowKey(g.key, t.id))}{/if}
                 {/each}
               {/if}
-              {#if g.threads.length === 0}
+              {#if g.threads.length === 0 && g.field === 'project' && store.isMissingProject(g.value)}
+                <p class="text-xs text-muted-foreground pl-4 py-1">{MISSING_PROJECT}</p>
+              {:else if g.threads.length === 0}
                 <p class="text-xs text-muted-foreground pl-4 py-1">
                   {triageFilter === 'all' ? `No threads${g.field === 'project' ? ' in this project' : ''}` : `No threads match "${TRIAGE_FILTER_LABELS[triageFilter]}"`}
                 </p>
@@ -2097,7 +2102,11 @@
 
       <!-- With no chip the draft row is enough; a chip or a filter says why the list is short. -->
       {#if layout.total === 0}
-        {#if triageFilter === 'todo' && counts.todo === 0}
+        {#if pickedProjectStore.path && store.isMissingProject(pickedProjectStore.path)}
+          {#if layout.kind === 'flat' || layout.groups.length === 0}
+            <p class="text-xs text-muted-foreground pl-4 py-1">{MISSING_PROJECT}</p>
+          {/if}
+        {:else if triageFilter === 'todo' && counts.todo === 0}
           <p class="text-xs text-muted-foreground pl-4 py-1">No threads to do. Right-click one and choose Mark as To Do to come back to it later.</p>
         {:else if triageFilter !== 'all'}
           <p class="text-xs text-muted-foreground pl-4 py-1">No threads match "{TRIAGE_FILTER_LABELS[triageFilter]}"</p>
@@ -2607,6 +2616,9 @@
           Remove <span class="text-foreground font-medium">{store.repoDisplayName(confirmRemoveRepo)}</span> from Grove Bench?
           {#if n > 0}
             This also deletes its {n} {n === 1 ? 'thread' : 'threads'}{hasWorktrees ? ' and their copies of the project (worktrees)' : ''}.
+          {/if}
+          {#if store.isMissingProject(confirmRemoveRepo)}
+            Its folder wasn't found when Grove Bench started, so its threads aren't listed. Those that run in the project folder are deleted too. To keep them, connect its drive and restart Grove Bench instead.
           {/if}
           The project folder itself isn't touched.
         </Dialog.Description>

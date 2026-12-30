@@ -83,7 +83,7 @@ GitHub doesn't let you approve or request changes on your own PR, so for a PR yo
 
 Each modified file has a **Revert** button that resets it to its last committed state. Use this if the agent made an unwanted change to a specific file. New (untracked) files show **Discard** instead, which deletes the file. Both ask you to confirm first. Reverting a file that is new to git (staged as new, or added with `git add -N`) deletes it too, and the confirmation says so.
 
-Reverting a renamed file undoes the rename: the old name comes back and the new one is deleted. If something else is at the old name by then, such as a new file or a folder, Revert stops and says so rather than overwrite it. Move it, then try again.
+Reverting a renamed file undoes the rename: the old name comes back and the new one is deleted. If something else is at the old name by then, such as a new file or a folder, Revert stops and says so rather than overwrite it. Move it, then try again. Reverting a deleted file, which brings it back, works the same way.
 
 A file with a merge conflict has no **Revert**: resolve the conflict, or abort what stopped on it (see below).
 

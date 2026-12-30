@@ -428,6 +428,93 @@ describe('checkpoints with real git', () => {
     expect(read('a.ts')).toBe('one\n');
   });
 
+  // Claude Code reports in, which is when resume() runs, only after the
+  // prompt: the first checkpoint of a reopened thread comes before it.
+  it('numbers on from the checkpoints a reopened thread already has', async () => {
+    const before = new CheckpointManager();
+    await before.captureBaseline('s1', wt);
+    for (const n of [1, 2]) {
+      await before.capture('s1', wt, `u${n}`);
+      write('a.ts', `after ${n}\n`);
+    }
+    const refs = () => run(['for-each-ref', '--format=%(refname:lstrip=5) %(objectname)', 'refs/grove/checkpoints/s1/turn'], wt).split('\n');
+    const old = refs();
+
+    const reopened = new CheckpointManager();
+    expect(await reopened.capture('s1', wt, 'u3')).toBe(true);
+    await reopened.resume('s1', wt);
+
+    expect(refs().slice(0, 3)).toEqual(old);
+    expect((await reopened.list('s1', wt)).map((c) => c.uuid)).toEqual(['u3', 'u2', 'u1']);
+    // Rewinding to the newest leaves the earlier ones.
+    await reopened.restore('s1', wt, 'u3');
+    await reopened.pruneAfter('s1', wt, 'u3');
+    expect((await reopened.list('s1', wt)).map((c) => c.uuid)).toEqual(['u3', 'u2', 'u1']);
+  });
+
+  describe('with a merge or rebase under way', () => {
+    /** main and feat both change a.ts, and main adds a file. */
+    const diverge = () => {
+      const repo = path.join(tmp, 'repo');
+      fs.writeFileSync(path.join(repo, 'a.ts'), 'main\n');
+      fs.writeFileSync(path.join(repo, 'main-only.ts'), 'from main\n');
+      run(['add', '.'], repo);
+      run(['commit', '-qm', 'main work'], repo);
+      write('a.ts', 'feat\n');
+      run(['commit', '-qam', 'feat work'], wt);
+    };
+    /** Stops on the conflict, which git reports by failing. */
+    const conflict = (...args: string[]) => expect(() => execFileSync('git', args, { cwd: wt, stdio: 'ignore' })).toThrow();
+
+    it.each(['merge', 'rebase'])('refuses to restore to before a %s, and changes nothing', async (kind) => {
+      diverge();
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      conflict(kind, 'main');
+      const was = { status: run(['status', '--porcelain'], wt), a: read('a.ts') };
+
+      await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow(`A ${kind} started since then isn't finished`);
+
+      expect({ status: run(['status', '--porcelain'], wt), a: read('a.ts') }).toEqual(was);
+      // Aborted, as the error says to, it restores.
+      run([kind, '--abort'], wt);
+      await mgr.restore('s1', wt, 'u1');
+      expect(read('a.ts')).toBe('feat\n');
+      expect(run(['branch', '--show-current'], wt)).toBe('feat');
+    });
+
+    it('refuses to bring back files kept before the merge', async () => {
+      diverge();
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      write('a.ts', 'later\n');
+      const copy = await mgr.restore('s1', wt, 'u1');
+      conflict('merge', 'main');
+
+      await expect(mgr.restoreKept('s1', wt, copy)).rejects.toThrow("A merge started since then isn't finished");
+      expect(exists('main-only.ts')).toBe(true);
+    });
+
+    it('restores to a checkpoint taken during the merge, which can then be finished', async () => {
+      diverge();
+      conflict('merge', 'main');
+      const mergeHead = run(['rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD'], wt);
+      const earlier = new Date(Date.now() - 60_000);
+      fs.utimesSync(mergeHead, earlier, earlier);
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      fs.rmSync(path.join(wt, 'main-only.ts'));
+
+      await mgr.restore('s1', wt, 'u1');
+
+      write('a.ts', 'both\n');
+      run(['add', '-A'], wt);
+      run(['commit', '-qm', 'merged'], wt);
+      expect(run(['ls-tree', '--name-only', 'HEAD'], wt)).toContain('main-only.ts');
+      expect(run(['rev-list', '--count', '--merges', 'HEAD'], wt)).toBe('1');
+    });
+  });
+
   it('captures on a branch with no commits yet', async () => {
     const empty = path.join(tmp, 'empty');
     fs.mkdirSync(empty);

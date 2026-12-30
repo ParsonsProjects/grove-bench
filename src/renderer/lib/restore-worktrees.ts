@@ -31,6 +31,7 @@ export async function restoreWorktrees(): Promise<Set<string>> {
       // A folder project (not a git repository) restores like any other;
       // only a project whose folder is gone is skipped.
       const kind = await window.groveBench.repoKind(repo);
+      store.setMissingProject(repo, kind === 'missing');
       if (kind === 'missing') {
         console.warn(`Project folder not found during restore, skipping: ${repo}`);
         return;

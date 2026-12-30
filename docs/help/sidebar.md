@@ -152,6 +152,10 @@ Closing or deleting the thread you have open takes you back to the landing scree
 
 Grove Bench also starts on the landing screen. The threads you had open are listed there and in **Open**, and none of them starts its agent until you open it.
 
+### When a project's folder isn't there
+
+If a project's folder isn't found when Grove Bench starts, such as one on a drive that isn't connected, the project stays in the list and says so, and its threads aren't listed. They are kept: connect the drive or put the folder back, then restart Grove Bench. Removing the project meanwhile also deletes its threads that run in the project folder.
+
 ## Starting threads and adding projects
 
 - **New thread**: the **New** button over the list (or `Ctrl+N`) starts a draft in the project picked in the tiles, or else the open thread's. The draft has a row at the top of the list until you send its first message or discard it, and **New** goes back to it. Each project heading also has its own **+**, which starts a thread in that project

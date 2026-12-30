@@ -2028,7 +2028,8 @@ export interface GroveBenchAPI {
 
   // File revert (for changes review). `renamedFrom`: a rename's old path,
   // which comes back (not a copy's: its source was never removed).
-  revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string): Promise<void>;
+  // `shownDeleted`: the list showed the file as deleted.
+  revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void>;
   getFileDiff(sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult>;
   getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: { linkedRepo?: string }): Promise<FileLinesResult>;
   getImageDiffContent(sessionId: string, filePath: string, opts?: { linkedRepo?: string }): Promise<ImageDiffContent>;

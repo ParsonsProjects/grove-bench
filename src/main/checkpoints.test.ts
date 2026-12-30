@@ -5,7 +5,7 @@ vi.mock('./git.js', () => {
   const git = vi.fn();
   // Straight through to the mocked git; a test makes it give null (over its limit) itself.
   // No worktree index is found, so snapshots start from read-tree HEAD.
-  return { git, gitEnv: vi.fn(), gitExit: vi.fn(), gitPatch: vi.fn((args: string[], cwd: string) => git(args, cwd)), dotGitDir: vi.fn(() => Promise.resolve(null)) };
+  return { git, gitEnv: vi.fn(), gitExit: vi.fn(), gitPatch: vi.fn((args: string[], cwd: string) => git(args, cwd)), dotGitDir: vi.fn(() => Promise.resolve(null)), gitOperation: vi.fn(async () => null), gitOperationStartedAt: vi.fn(async () => null), inTheWay: vi.fn(async () => null) };
 });
 
 vi.mock('./logger.js', () => ({
@@ -103,6 +103,17 @@ describe('CheckpointManager', () => {
       // Second capture should use turn/2
       const updateRefCalls = mockGit.mock.calls.filter(c => c[0][0] === 'update-ref');
       expect(updateRefCalls[1][0][1]).toContain('turn/2');
+    });
+
+    it('captures nothing when it cannot read which turns the thread already has', async () => {
+      mockGitEnv.mockResolvedValue('');
+      mockGit.mockRejectedValueOnce(new Error('git timed out')).mockResolvedValue('oid');
+      const mgr = new CheckpointManager();
+
+      expect(await mgr.capture('sess1', '/repo', 'uuid-1')).toBe(false);
+      expect(mockGit).not.toHaveBeenCalledWith(expect.arrayContaining(['update-ref']), expect.anything());
+      // Read again for the next one.
+      expect(await mgr.capture('sess1', '/repo', 'uuid-2')).toBe(true);
     });
 
     it('swallows capture failures without throwing', async () => {

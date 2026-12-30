@@ -1,7 +1,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import { git, gitEnv, gitExit, gitPatch, dotGitDir, blobLines, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit } from './git.js';
+import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit } from './git.js';
 import { parseDiffRaw, parseNumstat as parseNumstatRows } from './git-status-parser.js';
 import { logger } from './logger.js';
 import type { CheckpointDiffScope, DiffHistoryEntry, DiffHistoryResult, DiffStats, FileDiffResult, FileLinesResult, GitStatusResult } from '../shared/types.js';
@@ -144,24 +144,6 @@ async function ignoredFiles(cwd: string, files: string[]): Promise<string[]> {
   }
 }
 
-/** What is on disk where git would write `rel`: `rel` itself, or a file or
- *  link that is where one of its folders goes. Null when nothing is. */
-async function inTheWay(cwd: string, rel: string): Promise<{ path: string; folder: boolean } | null> {
-  const parts = rel.split('/');
-  for (let i = 1; i <= parts.length; i++) {
-    const at = parts.slice(0, i).join('/');
-    let stat: fs.Stats;
-    try {
-      stat = await fs.promises.lstat(path.join(cwd, at));
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw err;
-    }
-    if (!stat.isDirectory()) return { path: at, folder: false };
-  }
-  return { path: rel, folder: true };
-}
-
 /** Delete `files` (relative to `cwd`), and the folders that leaves empty. */
 async function deleteFiles(cwd: string, files: string[]): Promise<void> {
   const folders = new Set<string>();
@@ -192,6 +174,9 @@ const NUMSTAT_CACHE_MAX = 500;
 
 interface SessionCheckpoints {
   turnCount: number;
+  /** Whether the refs git already holds have been read (scanRefs). Until
+   *  then turnCount says nothing about them. */
+  scanned: boolean;
   uuidToRef: Map<string, string>;
   captureQueue: Promise<void>;
   /** `git diff --numstat` results keyed by `${fromOid}..${toOid}`. Both sides
@@ -224,7 +209,7 @@ export class CheckpointManager {
     let s = this.sessions.get(sessionId);
     if (!s) {
       s = {
-        turnCount: 0, uuidToRef: new Map(), captureQueue: Promise.resolve(), numstatCache: new Map(),
+        turnCount: 0, scanned: false, uuidToRef: new Map(), captureQueue: Promise.resolve(), numstatCache: new Map(),
         snapshotSeed: null, snapshotQueue: Promise.resolve(),
       };
       this.sessions.set(sessionId, s);
@@ -295,6 +280,12 @@ export class CheckpointManager {
   private async _doCapture(
     s: SessionCheckpoints, sessionId: string, cwd: string, uuid: string, text?: string
   ): Promise<boolean> {
+    // Before the first number is given out: a reopened thread has checkpoints
+    // already, and Claude Code only reports in (which is when resume() runs)
+    // after the prompt this one is for. Numbered from 1, it would overwrite
+    // the oldest. A scan that fails fails the capture.
+    if (!s.scanned) await this.scanRefs(s, sessionId, cwd);
+
     // The baseline must stay the oldest ref: once any turn exists (including
     // after a rewind reset the counter to a kept turn) a second baseline would
     // land in the middle of the history and swallow the previous turn's diff.
@@ -524,6 +515,7 @@ export class CheckpointManager {
    *  ignores, which the copy leaves out. Files the restored one ignores stay
    *  too, or bringing the files back would delete those same files. */
   private async keepThenRestore(sessionId: string, cwd: string, oid: string): Promise<string> {
+    await this.refuseOverOperation(cwd, oid);
     let copy: string;
     try {
       copy = await this.keepFiles(sessionId, cwd, oid);
@@ -542,6 +534,24 @@ export class CheckpointManager {
       );
     }
     return copy;
+  }
+
+  /**
+   * Throw when a merge, rebase, cherry-pick or revert started after `oid` was
+   * taken is still under way. Restoring takes the files back but leaves git in
+   * the middle of it, with the conflicts gone: the next commit or Continue
+   * would record it as done, without the changes it was bringing in. One that
+   * was under way already when `oid` was taken is in its files, so it can go on.
+   */
+  private async refuseOverOperation(cwd: string, oid: string): Promise<void> {
+    const op = await gitOperation(cwd);
+    if (!op) return;
+    const startedAt = await gitOperationStartedAt(cwd, op.kind);
+    // The commit's time is in whole seconds, so one from the second the
+    // operation started in counts as from before it.
+    const takenAt = Number((await git(['log', '-1', '--format=%ct', oid], cwd)).trim()) * 1000;
+    if (startedAt !== null && startedAt < takenAt) return;
+    throw new Error(`A ${op.kind} started since then isn't finished. Restoring the files now would leave it open, and finishing it later would drop the changes it brings in. Finish or abort it in Changes first, then try again.`);
   }
 
   /** Write the working tree, with the ignored files that restoring `oid`
@@ -896,37 +906,44 @@ export class CheckpointManager {
     s: SessionCheckpoints, sessionId: string, cwd: string
   ): Promise<void> {
     try {
-      const output = await git(
-        ['for-each-ref', '--format=%(refname) %(subject)', `refs/grove/checkpoints/${sessionId}/`],
-        cwd
-      );
-      let maxTurn = 0;
-      for (const line of output.split('\n')) {
-        if (!line.trim()) continue;
-        const spaceIdx = line.indexOf(' ');
-        if (spaceIdx === -1) continue;
-        const ref = line.slice(0, spaceIdx);
-        const subject = line.slice(spaceIdx + 1);
-
-        // Extract turn number from ref path
-        const turnMatch = ref.match(/\/turn\/(\d+)$/);
-        const turn = turnMatch ? parseInt(turnMatch[1], 10) : 0;
-        if (turn > maxTurn) maxTurn = turn;
-
-        // Extract uuid from commit message
-        const uuidMatch = subject.match(/uuid=(\S+)/);
-        if (uuidMatch) {
-          s.uuidToRef.set(uuidMatch[1], ref);
-        }
-      }
-      // Only advance turnCount — never reset it below what captures have already used
-      if (maxTurn > s.turnCount) {
-        s.turnCount = maxTurn;
-      }
-      logger.debug(`[checkpoints] resumed session=${sessionId} turns=${s.turnCount} uuids=${s.uuidToRef.size}`);
-    } catch {
-      // No existing refs — fresh session
+      await this.scanRefs(s, sessionId, cwd);
+    } catch (err) {
+      // The next capture reads them again, or fails.
+      logger.warn(`[checkpoints] couldn't read the refs of session=${sessionId}:`, err);
     }
+  }
+
+  /** Read the turn numbers and uuids of the refs git holds for the thread. */
+  private async scanRefs(s: SessionCheckpoints, sessionId: string, cwd: string): Promise<void> {
+    const output = await git(
+      ['for-each-ref', '--format=%(refname) %(subject)', `refs/grove/checkpoints/${sessionId}/`],
+      cwd
+    );
+    let maxTurn = 0;
+    for (const line of output.split('\n')) {
+      if (!line.trim()) continue;
+      const spaceIdx = line.indexOf(' ');
+      if (spaceIdx === -1) continue;
+      const ref = line.slice(0, spaceIdx);
+      const subject = line.slice(spaceIdx + 1);
+
+      // Extract turn number from ref path
+      const turnMatch = ref.match(/\/turn\/(\d+)$/);
+      const turn = turnMatch ? parseInt(turnMatch[1], 10) : 0;
+      if (turn > maxTurn) maxTurn = turn;
+
+      // Extract uuid from commit message
+      const uuidMatch = subject.match(/uuid=(\S+)/);
+      if (uuidMatch) {
+        s.uuidToRef.set(uuidMatch[1], ref);
+      }
+    }
+    // Only advance turnCount: never reset it below what captures have already used
+    if (maxTurn > s.turnCount) {
+      s.turnCount = maxTurn;
+    }
+    s.scanned = true;
+    logger.debug(`[checkpoints] read refs session=${sessionId} turns=${s.turnCount} uuids=${s.uuidToRef.size}`);
   }
 
   /**

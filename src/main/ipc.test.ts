@@ -25,7 +25,7 @@ const m = vi.hoisted(() => {
       'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'getSystemInfo', 'setLinked', 'unlinkStopped',
     ),
     worktreeManager: fns(
-      'validateRepo', 'cleanupOrphans', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
+      'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
       'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'listRepos', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
@@ -294,6 +294,7 @@ describe('repos', () => {
     m.previewManager.forgetProject.mockRejectedValueOnce(new Error('locked'));
     await invoke(IPC.REPO_REMOVE, '/repo');
     expect(m.previewManager.forgetProject).toHaveBeenCalledWith('/repo');
+    expect(m.worktreeManager.forgetDirectThreads).toHaveBeenCalledWith('/repo');
     expect(m.appState.forgetProject).toHaveBeenCalledWith('/repo');
   });
 });
@@ -1736,20 +1737,23 @@ describe('file handlers', () => {
 
   it('FILE_REVERT strips container and host prefixes and passes staged as a boolean', async () => {
     await invoke(IPC.FILE_REVERT, 's1', '/workspace/src/a.ts');
-    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/a.ts', false, undefined);
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/a.ts', false, undefined, false);
 
     await invoke(IPC.FILE_REVERT, 's1', path.join(wt, 'src', 'b.ts'), 'yes');
-    expect(git.revertFile).toHaveBeenLastCalledWith(wt, path.join('src', 'b.ts'), false, undefined);
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, path.join('src', 'b.ts'), false, undefined, false);
 
     await invoke(IPC.FILE_REVERT, 's1', 'src/c.ts', true);
-    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/c.ts', true, undefined);
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/c.ts', true, undefined, false);
+
+    await invoke(IPC.FILE_REVERT, 's1', 'src/d.ts', false, undefined, true);
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/d.ts', false, undefined, true);
 
     await expect(invoke(IPC.FILE_REVERT, 's1', '../../etc/passwd')).rejects.toThrow('Path traversal');
   });
 
   it("FILE_REVERT checks a rename's old path like the new one", async () => {
     await invoke(IPC.FILE_REVERT, 's1', 'src/new.ts', true, '/workspace/src/old.ts');
-    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/new.ts', true, 'src/old.ts');
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/new.ts', true, 'src/old.ts', false);
 
     vi.mocked(git.revertFile).mockClear();
     await expect(invoke(IPC.FILE_REVERT, 's1', 'src/new.ts', true, '../../etc/passwd')).rejects.toThrow('Path traversal');

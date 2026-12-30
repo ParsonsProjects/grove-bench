@@ -1499,6 +1499,17 @@ export class WorktreeManager {
     }
   }
 
+  /** Drop the direct threads of a project being removed. With its folder not
+   *  found they aren't listed, so the user can't delete them one by one, and
+   *  left behind they would bring the project back at the next launch. */
+  async forgetDirectThreads(repoPath: string): Promise<number> {
+    return this.withManifest((m) => {
+      const ids = Object.keys(m).filter((id) => m[id].direct && m[id].repoPath === repoPath);
+      for (const id of ids) delete m[id];
+      return ids.length;
+    }, (count) => count > 0);
+  }
+
   /** Return all unique repo paths recorded in the manifest. */
   async listRepos(): Promise<string[]> {
     const manifest = await this.loadManifest();
@@ -2377,29 +2388,10 @@ export class WorktreeManager {
       logger.warn('Sweep: failed to scan worktree root:', e);
     }
 
-    // Phase 3: clean stale direct entries whose project folder is gone. Only
-    // the folder counts, not whether git opens it: a missing or broken git at
-    // launch must not delete conversations, and a folder project has no
-    // repository to check. Checked first and dropped together, as in
-    // cleanupOrphans.
-    const goneDirect: string[] = [];
-    for (const [id, entry] of Object.entries(await this.loadManifest())) {
-      if (!entry.direct) continue;
-      if (activeIds.has(id)) continue;
-      const valid = await fs.stat(entry.repoPath).then((st) => st.isDirectory(), () => false);
-      if (!valid) goneDirect.push(id);
-    }
-    totalCleaned += await this.withManifest((m) => {
-      let count = 0;
-      for (const id of goneDirect) {
-        const entry = m[id];
-        if (!entry?.direct) continue; // removed meanwhile
-        logger.info(`Sweep: removing stale direct entry ${id} (repo gone: ${entry.repoPath})`);
-        delete m[id];
-        count++;
-      }
-      return count;
-    }, (count) => count > 0);
+    // Direct entries are left alone, even when their project folder isn't
+    // there: it may be on a drive that isn't connected, or is still locked,
+    // and the entry is all that ties the thread to its name and conversation.
+    // They go with the thread, or with the project (forgetDirectThreads).
 
     if (totalCleaned > 0) {
       logger.info(`Sweep: cleaned ${totalCleaned} stale worktree(s)`);

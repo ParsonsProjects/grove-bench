@@ -339,6 +339,7 @@ export function registerHandlers() {
     await previewManager.forgetProject(repoPath).catch((e: unknown) => {
       logger.warn(`[preview] couldn't clear sign-ins for ${repoPath}:`, e);
     });
+    await worktreeManager.forgetDirectThreads(repoPath);
     // Last, so a failed cleanup leaves the project both shown and remembered.
     forgetProject(repoPath);
   });
@@ -1838,12 +1839,12 @@ export function registerHandlers() {
     return link ? { path: link.path } : undefined;
   }
 
-  ipcMain.handle(IPC.FILE_REVERT, async (_event, sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string) => {
+  ipcMain.handle(IPC.FILE_REVERT, async (_event, sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     const { relPath } = sanitizeWorktreeRelPath(worktree.path, filePath);
     const oldPath = typeof renamedFrom === 'string' && renamedFrom ? sanitizeWorktreeRelPath(worktree.path, renamedFrom).relPath : undefined;
-    await revertFile(worktree.path, relPath, staged === true, oldPath);
+    await revertFile(worktree.path, relPath, staged === true, oldPath, shownDeleted === true);
   });
 
   ipcMain.handle(IPC.FILE_DIFF, async (_event, sessionId: string, filePath: string, staged?: boolean, opts?: { base?: string; linkedRepo?: unknown }): Promise<FileDiffResult> => {

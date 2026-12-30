@@ -1797,7 +1797,7 @@ describe('worktree trash', () => {
 });
 
 describe('sweepStaleWorktrees: direct entries', () => {
-  it('keeps a folder conversation while its folder exists, and drops git ones whose repo is gone', async () => {
+  it('keeps every one, its project folder there or not: its drive may not be connected yet', async () => {
     const { isGitRepo } = await import('./git.js');
     vi.mocked(isGitRepo).mockResolvedValue(false);
     mockFs.access.mockResolvedValue(undefined);
@@ -1815,8 +1815,21 @@ describe('sweepStaleWorktrees: direct entries', () => {
 
     await manager.sweepStaleWorktrees();
 
-    expect(Object.keys(savedManifest)).toEqual(['wt-folder']);
+    expect(Object.keys(savedManifest)).toEqual(['wt-folder', 'wt-gone-folder', 'wt-git-gone']);
     vi.mocked(isGitRepo).mockResolvedValue(true);
+  });
+
+  it('forgetDirectThreads drops those of the project removed, and only those', async () => {
+    savedManifest = {
+      'wt-direct': { repoPath: '/usb/a', branch: 'main', createdAt: 1, direct: true },
+      'wt-own-copy': { repoPath: '/usb/a', branch: 'feat', createdAt: 1 },
+      'wt-other': { repoPath: '/b', branch: 'main', createdAt: 1, direct: true },
+    };
+    mockFs.readFile.mockImplementation(async () => JSON.stringify(savedManifest));
+
+    expect(await manager.forgetDirectThreads('/usb/a')).toBe(1);
+
+    expect(Object.keys(savedManifest)).toEqual(['wt-own-copy', 'wt-other']);
   });
 
   it('keeps a git conversation whose folder exists even when git fails at launch', async () => {

@@ -34,6 +34,8 @@ The files can be. Before restoring them, Rewind all and Restore files keep a cop
 
 A commit doesn't stop a rewind: Rewind all still takes the files on disk back, so they then show as changes that undo the commit. The commit itself stays in the branch's history.
 
+A merge, rebase, cherry-pick or revert that started after the checkpoint and isn't finished does stop one: going back would leave it open, and finishing it later would drop the changes it was bringing in. Finish or abort it in Changes first, then rewind. **Thread only** still works.
+
 A checkpoint whose message is no longer in the thread (one from before a `/clear`, or the target of an earlier rewind) can only have its files restored; the thread is left untouched. It shows a single **Restore files** button in place of the two above.
 
 After a rewind, the agent keeps its memory of the thread up to the rewind point and genuinely forgets the turns that were rewound away. An agent that can't forget part of a thread (the ACP agents) starts afresh instead, without the earlier turns either; the question says so. One caveat: project memory files (the Memory panel) are not rolled back — notes the agent saved during rewound turns are kept, so it may still recall facts it wrote to memory.

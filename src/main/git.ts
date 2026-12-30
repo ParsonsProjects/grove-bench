@@ -644,6 +644,25 @@ const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\
  *  one file, never others it would match as a pattern. */
 const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
 
+/** What is on disk where git would write `rel` (with forward slashes): `rel`
+ *  itself, or a file or link that is where one of its folders goes. Null
+ *  when nothing is. */
+export async function inTheWay(cwd: string, rel: string): Promise<{ path: string; folder: boolean } | null> {
+  const parts = rel.split('/');
+  for (let i = 1; i <= parts.length; i++) {
+    const at = parts.slice(0, i).join('/');
+    let stat: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      stat = await fs.lstat(path.join(cwd, at));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+    if (!stat.isDirectory()) return { path: at, folder: false };
+  }
+  return { path: rel, folder: true };
+}
+
 /**
  * Throw away one file's changes, by git status as it is now. Untracked files,
  * files added with `git add -N`, and files staged as new or as a copy are
@@ -658,8 +677,12 @@ const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
  * Nor while anything is at the old path, which the restore would overwrite:
  * a new file there, a folder the file was moved into, or on Windows the file
  * itself, when only the letter case changed.
+ *
+ * A deleted file comes back under the same rule: not while anything is at
+ * its path. `shownDeleted` says the caller showed it as deleted, so one
+ * written again since isn't reset as if it were an edit.
  */
-export async function revertFile(cwd: string, relPath: string, staged: boolean, renamedFrom?: string): Promise<void> {
+export async function revertFile(cwd: string, relPath: string, staged: boolean, renamedFrom?: string, shownDeleted = false): Promise<void> {
   // The whole tree: a rename only reads as one with both its paths in view.
   const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z'], cwd)).find((r) => r.path === gitPath(relPath));
   if (record && isConflictCode(record.xy)) {
@@ -669,14 +692,15 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
   }
   const code = record?.xy[staged ? 0 : 1];
   const renamedNow = code === 'R' ? record?.origPath : undefined;
-  if (renamedNow !== (renamedFrom && gitPath(renamedFrom))) {
+  if (renamedNow !== (renamedFrom && gitPath(renamedFrom)) || (shownDeleted && code !== 'D')) {
     throw new Error(`${relPath} has changed since the list was read. Check it and try again.`);
   }
   if (renamedNow) {
-    if (await fs.lstat(path.join(cwd, renamedNow)).then(() => true, () => false)) {
+    const taken = await inTheWay(cwd, renamedNow);
+    if (taken) {
       throw new Error(renamedNow.toLowerCase() === relPath.toLowerCase()
         ? `Can't undo a rename that only changes letter case here. Use git mv in the terminal.`
-        : `Can't undo the rename while something is at ${renamedNow}. Move it, then try again.`);
+        : `Can't undo the rename while something is at ${taken.path}. Move it, then try again.`);
     }
     await git(staged ? ['checkout', 'HEAD', '--', literal(renamedNow)] : ['checkout', '--', literal(renamedNow)], cwd);
     await git(['rm', '-f', '-q', '--', literal(relPath)], cwd);
@@ -688,6 +712,14 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
     // (" A", or "DA" after `git rm --cached`), which has no content in the
     // index, so `git checkout -- <path>` would empty it.
     await git(['rm', '-f', '-q', '--', literal(relPath)], cwd);
+  } else if (code === 'D') {
+    // checkout makes room for the file: it would delete a folder now at its
+    // path, or a file now where its folder was, untracked files and all.
+    const taken = await inTheWay(cwd, gitPath(relPath));
+    if (taken) {
+      throw new Error(`Can't bring ${relPath} back while something is at ${taken.path}. Move it, then try again${staged ? `, or unstage the deletion to keep what's there` : ''}.`);
+    }
+    await git(['checkout', ...(staged ? ['HEAD'] : []), '--', literal(relPath)], cwd);
   } else if (staged) {
     await git(['checkout', 'HEAD', '--', literal(relPath)], cwd);
   } else {
@@ -803,6 +835,25 @@ export async function gitOperation(cwd: string): Promise<GitOperation | null> {
   const last = await read(path.join(gitDir, 'sequencer', 'abort-safety'));
   if (!last) return { kind };
   return last === (await git(['rev-parse', 'HEAD'], cwd)).trim() ? { kind, passesOver: next } : { kind, byHand: true };
+}
+
+/** When the operation under way in `cwd` started (ms since the epoch), or
+ *  null when git's files for it don't say. Each is written once, as it
+ *  starts, unlike CHERRY_PICK_HEAD, which is written again for each commit
+ *  of several: only a pick of one, which has no sequencer, goes by it. */
+export async function gitOperationStartedAt(cwd: string, kind: GitOperation['kind']): Promise<number | null> {
+  const gitDir = await worktreeGitDir(cwd);
+  const files = {
+    rebase: ['rebase-merge/onto', 'rebase-apply/onto'],
+    merge: ['MERGE_HEAD'],
+    'cherry-pick': ['sequencer/head', 'CHERRY_PICK_HEAD'],
+    revert: ['sequencer/head', 'REVERT_HEAD'],
+  }[kind];
+  for (const file of files) {
+    const stat = await fs.stat(path.join(gitDir, file)).catch(() => null);
+    if (stat) return stat.mtimeMs;
+  }
+  return null;
 }
 
 /** A branch's name for a commit (`main`, `origin/main`), or its short oid. */

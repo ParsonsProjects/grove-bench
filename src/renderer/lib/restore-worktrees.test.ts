@@ -67,6 +67,10 @@ describe('restoreWorktrees', () => {
 
     expect(store.repos).toContain('/repo/a');
     expect(mockGroveBench.listWorktrees).not.toHaveBeenCalled();
+    // Marked, so the sidebar can say why it has no threads.
+    expect(store.isMissingProject('/repo/a')).toBe(true);
+    store.removeRepo('/repo/a');
+    expect(store.isMissingProject('/repo/a')).toBe(false);
   });
 
   it('restores a folder project without git and its conversations', async () => {
