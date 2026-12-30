@@ -846,7 +846,7 @@ class AgentSessionManager {
       // Time spent waiting on the user doesn't count toward a turn's minutes.
       onElicitation: (request, signal) => whileWaiting(session.limits, awaitElicitation(session, request, signal)),
       onPermissionRequest: (request, signal) => whileWaiting(session.limits, requestPermission(session, request, emit, signal)),
-      beforeToolUse: ({ toolUseId }) => beforeToolUse(this.limitGate(session), toolUseId),
+      beforeToolUse: ({ toolUseId }, signal) => beforeToolUse(this.limitGate(session), toolUseId, signal),
     });
 
     } catch (startErr) {

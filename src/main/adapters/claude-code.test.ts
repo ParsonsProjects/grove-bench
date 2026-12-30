@@ -1597,7 +1597,8 @@ describe('limitHook()', () => {
   it('lets the call go ahead with no decision while no limit is reached', async () => {
     const before = vi.fn().mockResolvedValue('continue');
     await expect(limitHook(before)(input, 'tu_1', { signal })).resolves.toEqual({});
-    expect(before).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu_1' });
+    // With the signal that says Claude Code stopped waiting for the call.
+    expect(before).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu_1' }, signal);
   });
 
   it('denies the call when the user stops at a limit', async () => {

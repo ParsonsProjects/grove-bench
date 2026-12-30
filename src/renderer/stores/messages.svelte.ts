@@ -3148,8 +3148,9 @@ class MessageStore {
   private onLimitResolved(sessionId: string, event: Extract<AgentEvent, { type: 'limit_resolved' }>) {
     const changed = this.markLimitResolved(sessionId, event.requestId, event.decision, event.reason === 'timeout');
     // Stopping at a limit is a stop like the Stop button's: hold queued
-    // prompts until the user resumes. Main is stopping the turn already.
-    if (changed && event.decision === 'stop' && this._replayBuffer === null && this.sideEffects) {
+    // prompts until the user resumes. Main is stopping the turn already. Not
+    // one withdrawn with the subagent that hit it: the thread goes on.
+    if (changed && event.decision === 'stop' && event.reason !== 'withdrawn' && this._replayBuffer === null && this.sideEffects) {
       // A question that timed out stopped without the user.
       this.markSessionStopped(sessionId, { byUser: event.reason !== 'timeout' });
     }

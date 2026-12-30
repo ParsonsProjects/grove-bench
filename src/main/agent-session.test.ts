@@ -2033,6 +2033,42 @@ describe('AgentSessionManager limits', () => {
     await sessionManager.destroySession('test-limit-agent');
   });
 
+  it('carries the count on into the turn the agent starts to report on them, past an empty one', async () => {
+    await agentLeftRunning('test-limit-report');
+    const { limits } = sessionManager.getSession('test-limit-report')!;
+    const counted = limits.turn;
+    expect(counted?.toolIds.size).toBe(1);
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [] });
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn('test-limit-report')).toBe(true));
+    expect(limits.turn).toBe(counted);
+    mockAdapter.control!.emitEvent({ type: 'turn_empty' });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn('test-limit-report')).toBe(false));
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn('test-limit-report')).toBe(true));
+    expect(limits.turn).toBe(counted);
+    // The one after that is a new turn.
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn('test-limit-report')).toBe(false));
+    expect(limits.turn).toBeNull();
+
+    await sessionManager.destroySession('test-limit-report');
+  });
+
+  it('takes the question back when the subagent that asked is stopped, and the thread goes on', async () => {
+    const { before } = await agentLeftRunning('test-limit-withdrawn');
+    const stopped = new AbortController();
+    const call = before({ toolName: 'Bash', toolUseId: 'tu_s1' }, stopped.signal);
+    stopped.abort();
+    await expect(call).resolves.toBe('stop');
+    expect(sessionManager.getEventHistory('test-limit-withdrawn').at(-1)).toMatchObject({ type: 'limit_resolved', reason: 'withdrawn' });
+    expect(mockAdapter.lastHandle!.stopTask).not.toHaveBeenCalled();
+    expect(mockAdapter.lastHandle!.interrupt).not.toHaveBeenCalled();
+    expect(sessionManager.getSession('test-limit-withdrawn')!.limits.stopped).toBe(false);
+
+    await sessionManager.destroySession('test-limit-withdrawn');
+  });
+
   it('stops the background subagents with the turn at a limit', async () => {
     const { before } = await agentLeftRunning('test-limit-both');
     await sessionManager.sendMessage('test-limit-both', 'and this');

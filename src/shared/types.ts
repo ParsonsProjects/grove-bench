@@ -499,7 +499,7 @@ export type AgentEvent =
   | { type: 'limit_request'; requestId: string; limit: LimitKind; used: number; reachedAt: number; nextAllowance: number }
   // How it ended. `allowance`: the new point to stop at after Continue, kept
   // in the log so a thread's spend allowance survives a restart.
-  | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' }
+  | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' | 'withdrawn' }
   // Memory auto-save status
   | { type: 'memory_autosave'; status: 'started' | 'completed' | 'skipped'; filesWritten?: string[] }
   // Rewind checkpoint

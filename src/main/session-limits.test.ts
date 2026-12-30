@@ -184,6 +184,30 @@ describe('beforeToolUse', () => {
     await expect(b).resolves.toBe('stop');
   });
 
+  it('takes the question back once the agent waits for none of the calls it held', async () => {
+    const limits = limitsFromHistory([]);
+    promptSent(limits);
+    const { ctx, events, stopTurn } = gate(limits, { turnToolCallLimit: 1 });
+    await beforeToolUse(ctx, 't1');
+    // Two subagents' calls, stopped one after the other.
+    const [first, second] = [new AbortController(), new AbortController()];
+    const a = beforeToolUse(ctx, 't2', first.signal);
+    const b = beforeToolUse(ctx, 't3', second.signal);
+    first.abort();
+    await expect(a).resolves.toBe('stop');
+    expect(events.map((e) => e.type)).toEqual(['limit_request']);
+    second.abort();
+    await expect(b).resolves.toBe('stop');
+    expect(events[1]).toMatchObject({ type: 'limit_resolved', decision: 'stop', reason: 'withdrawn' });
+    // The thread goes on: its next call asks again, whatever stops late.
+    expect(stopTurn).not.toHaveBeenCalled();
+    expect(limits.stopped).toBe(false);
+    const next = beforeToolUse(ctx, 't4');
+    expect(events[2]).toMatchObject({ type: 'limit_request' });
+    respondToLimit(limits, (events[2] as { requestId: string }).requestId, 'continue');
+    await expect(next).resolves.toBe('continue');
+  });
+
   it('stops the turn when the user stops, and refuses its later calls', async () => {
     const limits = limitsFromHistory([]);
     promptSent(limits);

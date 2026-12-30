@@ -43,13 +43,16 @@ export interface TurnLimits {
   msAllowance: number | null;
 }
 
-/** How a limit question ended: the user answered, nobody did in time, or
- *  the turn stopped some other way first. */
-type LimitEnding = 'answered' | 'timeout' | 'cancelled';
+/** How a limit question ended: the user answered, nobody did in time, the
+ *  turn stopped some other way first, or the agent stopped waiting for every
+ *  call it held (it stopped the subagent that made them). */
+type LimitEnding = 'answered' | 'timeout' | 'cancelled' | 'withdrawn';
 
 interface PendingLimit {
   requestId: string;
   reached: ReachedLimit;
+  /** Tool calls waiting for the answer. */
+  calls: number;
   answer: Promise<LimitDecision>;
   resolve: (decision: LimitDecision, ending: LimitEnding) => void;
 }
@@ -284,20 +287,39 @@ export interface LimitGateContext {
 /**
  * Called before a tool call runs. Resolves 'continue' at once while no limit
  * is reached; otherwise asks in the thread and waits. Parallel calls share
- * the one question. 'stop' means refuse the call: the turn is being stopped.
+ * the one question. 'stop' means refuse the call: the turn is being stopped,
+ * or `signal` aborted, as the agent no longer waits for this call. The
+ * question goes once it waits for none of them.
  */
-export function beforeToolUse(ctx: LimitGateContext, toolUseId: string): Promise<LimitDecision> {
+export function beforeToolUse(ctx: LimitGateContext, toolUseId: string, signal?: AbortSignal): Promise<LimitDecision> {
   const { limits } = ctx;
-  if (limits.stopped) return Promise.resolve('stop');
+  if (limits.stopped || signal?.aborted) return Promise.resolve('stop');
   toolCallSeen(limits, toolUseId);
-  if (limits.pending) return limits.pending.answer;
+  if (limits.pending) return hold(limits.pending, signal);
   const now = ctx.now ?? Date.now;
   const reached = reachedLimit(ctx.settings, limitUsage(limits, now()));
   if (!reached) return Promise.resolve('continue');
-  return askToContinue(ctx, reached);
+  return hold(askToContinue(ctx, reached), signal);
 }
 
-function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): Promise<LimitDecision> {
+/** Hold a tool call until `pending` is answered or `signal` aborts. */
+function hold(pending: PendingLimit, signal?: AbortSignal): Promise<LimitDecision> {
+  pending.calls++;
+  if (!signal) return pending.answer;
+  return new Promise((done) => {
+    const onAbort = () => {
+      if (--pending.calls === 0) pending.resolve('stop', 'withdrawn');
+      done('stop');
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void pending.answer.then((decision) => {
+      signal.removeEventListener('abort', onAbort);
+      done(decision);
+    });
+  });
+}
+
+function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLimit {
   const { limits, emit } = ctx;
   const now = ctx.now ?? Date.now;
   const requestId = `limit_${randomUUID()}`;
@@ -309,20 +331,23 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): Promise<Li
       clearTimeout(timer);
       limits.pending = null;
       const allowance = decision === 'continue' ? allow(limits, reached, now()) : undefined;
-      if (decision === 'stop') limits.stopped = true;
+      // Only the calls it held are gone: the thread goes on, and the next
+      // call asks again.
+      if (decision === 'stop' && ending !== 'withdrawn') limits.stopped = true;
       emit({
         type: 'limit_resolved',
         requestId,
         limit: reached.limit,
         decision,
         ...(allowance !== undefined ? { allowance } : {}),
-        ...(ending === 'timeout' ? { reason: 'timeout' as const } : {}),
+        ...(ending === 'timeout' || ending === 'withdrawn' ? { reason: ending } : {}),
       });
       done(decision);
-      if (decision === 'stop' && ending !== 'cancelled') ctx.stopTurn();
+      if (decision === 'stop' && (ending === 'answered' || ending === 'timeout')) ctx.stopTurn();
     };
   });
-  limits.pending = { requestId, reached, answer, resolve };
+  const pending: PendingLimit = { requestId, reached, calls: 0, answer, resolve };
+  limits.pending = pending;
   emit({
     type: 'limit_request',
     requestId,
@@ -331,7 +356,8 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): Promise<Li
     reachedAt: reached.reachedAt,
     nextAllowance: reached.nextAllowance,
   });
-  return whileWaiting(limits, answer, now);
+  void whileWaiting(limits, answer, now);
+  return pending;
 }
 
 /** Let the thread go on to `reached.nextAllowance`. Returns the allowance

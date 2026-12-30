@@ -1188,6 +1188,16 @@ describe('ingestEvent — limits', () => {
     expect(messageStore.isQueuePaused(SID)).toBe(true);
   });
 
+  it('closes one withdrawn with its subagent, and the turn goes on', () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.queuedBySession = { [SID]: [{ id: 'q1', displayText: 'next', outgoing: 'next' }] };
+    messageStore.ingestEvent(SID, request('lim-5'));
+    messageStore.ingestEvent(SID, { type: 'limit_resolved', requestId: 'lim-5', limit: 'turnToolCalls', decision: 'stop', reason: 'withdrawn' });
+    expect(messageStore.needsInput(SID)).toBe(false);
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+    expect(messageStore.isQueuePaused(SID)).toBe(false);
+  });
+
   it('closes the question when main says it already ended', async () => {
     messageStore.ingestEvent(SID, request('lim-4'));
     mockGroveBench.respondToLimit.mockResolvedValueOnce(false);
