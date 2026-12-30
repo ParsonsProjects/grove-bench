@@ -80,8 +80,8 @@
   /** Read the list for a file asked for, and show the tab that has it. */
   async function readForRequest(id: number, path: string) {
     const asked = () => changesFocusStore.requested[sessionId]?.id === id;
-    await gitStatusStore.reload(sessionId);
-    const scope = scopeWith(gitStatusStore.getStatus(sessionId), path, focusFirst);
+    const status = await gitStatusStore.reload(sessionId);
+    const scope = status && scopeWith(status, path, focusFirst);
     if (asked() && scope && scope !== scopeState.scope) await gitStatusStore.showScope(sessionId, scope);
     if (asked()) readFor = id;
   }
@@ -614,7 +614,7 @@
   changesLabel={isBranchScope ? 'Committed' : 'Changes'}
   {loadDiff}
   {loadFileLines}
-  onRefresh={() => gitStatusStore.reload(sessionId)}
+  onRefresh={() => void gitStatusStore.reload(sessionId)}
   onStage={isBranchScope ? undefined : stageEntry}
   onUnstage={isBranchScope ? undefined : unstageEntry}
   onStageAll={isBranchScope ? undefined : stageAll}

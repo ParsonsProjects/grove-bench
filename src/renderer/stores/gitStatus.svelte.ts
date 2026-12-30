@@ -3,6 +3,7 @@ import { store as sessionStore } from './sessions.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { ipcErrorText } from '../lib/mcp-errors.js';
 import { filesIn, openingScope } from '../lib/changes-tabs.js';
+import { parseCheckoutId, threadOf } from '../../shared/checkout-id.js';
 
 export interface ScopeState {
   scope: DiffScope;
@@ -27,6 +28,9 @@ export interface ReadStatus extends GitStatusResult, Partial<Base> {
 const THROTTLE_MS = 500;
 const NONE: ChangedFile[] = [];
 
+/** The Changes tab's status of each checkout, by its id (checkout-id.ts):
+ *  the thread's own project's is kept under the thread's id, and a linked
+ *  project's, read only while it is shown, beside it. */
 class GitStatusStore {
   statusBySession = $state<Record<string, ReadStatus>>({});
   loadingBySession = $state<Record<string, boolean>>({});
@@ -39,9 +43,14 @@ class GitStatusStore {
   private suppressedSessions = new Set<string>();
 
   private lastFetch = new Map<string, number>();
-  /** Latest request per session. A slower, older response (the previous
-   *  scope, or a conversation deleted meanwhile) is dropped. */
-  private requestSeq = new Map<string, number>();
+  /** Reads are numbered as they ask git, over all threads, so an older answer
+   *  never replaces a newer one (show). */
+  private lastRead = 0;
+  /** The number of each checkout's latest read, and of the one shown. */
+  private latest = new Map<string, number>();
+  private shown = new Map<string, number>();
+  /** Reads that haven't asked git yet. Whoever asks for one meanwhile shares it. */
+  private starting = new Map<string, Promise<ReadStatus | null>>();
   private pendingTimeout = new Map<string, ReturnType<typeof setTimeout>>();
   /** Each session's repo default branch, looked up once. */
   private detectedBases = new Map<string, Promise<string>>();
@@ -100,44 +109,46 @@ class GitStatusStore {
 
   /** What to compare with: the open PR's base branch (so Committed is the
    *  PR's diff), else the one in Settings, else the repo's default branch. */
-  private async baseOf(sessionId: string): Promise<Base> {
-    const prBase = this.prBase?.(sessionId);
+  private async baseOf(id: string): Promise<Base> {
+    const prBase = this.prBase?.(id);
     if (prBase) return { base: prBase, asPr: true };
     const chosen = settingsStore.current.defaultBaseBranch?.trim();
     if (chosen) return { base: chosen };
-    const repoPath = sessionStore.sessions.find((s) => s.id === sessionId)?.repoPath;
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    const repoPath = linkedRepo ?? sessionStore.sessions.find((s) => s.id === threadId)?.repoPath;
     // Not listed yet: guess, and look it up properly next time.
     if (!repoPath) return { base: 'main' };
-    let lookup = this.detectedBases.get(sessionId);
+    let lookup = this.detectedBases.get(id);
     if (!lookup) {
       lookup = window.groveBench.getDefaultBranch(repoPath).then((b) => b?.trim() || 'main', () => 'main');
-      this.detectedBases.set(sessionId, lookup);
+      this.detectedBases.set(id, lookup);
     }
     return { base: await lookup };
   }
 
   /** The user picked a tab: it stays theirs from now on. */
-  setScope(sessionId: string, scope: DiffScope): Promise<void> {
+  async setScope(sessionId: string, scope: DiffScope): Promise<void> {
     this.scopeBySession = { ...this.scopeBySession, [sessionId]: { scope } };
-    return this.reload(sessionId);
+    await this.reload(sessionId);
   }
 
   /** Show a tab without the user having picked it. */
-  showScope(sessionId: string, scope: DiffScope): Promise<void> {
+  async showScope(sessionId: string, scope: DiffScope): Promise<void> {
     this.scopeBySession = { ...this.scopeBySession, [sessionId]: { ...this.getScope(sessionId), scope } };
-    return this.reload(sessionId);
+    await this.reload(sessionId);
   }
 
-  /** The Changes tab was opened: show the tab with something in it, unless
-   *  the user has picked one. By what is known now, and once more by the
-   *  read under way (refresh); after that it never moves by itself. */
+  /** The Changes tab was opened: read the status, and show the tab with
+   *  something in it, unless the user has picked one. By what is known now,
+   *  and once more by the read under way; after that it never moves by
+   *  itself. The tab does this however it is opened, so whatever opens it
+   *  doesn't read the status too. */
   opened(sessionId: string): void {
     const { scope, auto } = this.getScope(sessionId);
-    if (!auto) return;
     const status = this.statusBySession[sessionId];
     const known = !!status && status.error === undefined;
-    this.opening.set(sessionId, known);
-    const next = known ? openingScope(status, !!this.prBase?.(sessionId)) : scope;
+    if (auto) this.opening.set(sessionId, known);
+    const next = auto && known ? openingScope(status, !!this.prBase?.(sessionId)) : scope;
     if (next !== scope) void this.showScope(sessionId, next);
     else void this.refresh(sessionId);
     // Read just now, so there is no other read to wait for.
@@ -159,74 +170,108 @@ class GitStatusStore {
       if (!this.pendingTimeout.has(sessionId)) this.scheduleRefresh(sessionId, wait);
       return;
     }
-    const result = await this.read(sessionId);
-    if (result) void this.shareStatus(sessionId, result);
+    await this.readAndShare(sessionId);
   }
 
-  /** Read a thread's status now. Null when it failed, or a newer read has
-   *  started. */
-  private async read(sessionId: string): Promise<ReadStatus | null> {
-    this.lastFetch.set(sessionId, Date.now());
-    const seq = (this.requestSeq.get(sessionId) ?? 0) + 1;
-    this.requestSeq.set(sessionId, seq);
-    this.loadingBySession = { ...this.loadingBySession, [sessionId]: true };
-    // Whatever changed the files may have switched branches too.
-    void sessionStore.syncBranch(sessionId);
+  /** Refresh now, however soon after the last, in place of one scheduled
+   *  (which would start another). For a refresh someone asked for (Try
+   *  again, the refresh button). Settles with what git said after this was
+   *  asked, or null if that failed. */
+  async reload(sessionId: string): Promise<ReadStatus | null> {
+    clearTimeout(this.pendingTimeout.get(sessionId));
+    this.pendingTimeout.delete(sessionId);
+    return this.readAndShare(sessionId);
+  }
 
-    let { scope } = this.getScope(sessionId);
+  private async readAndShare(sessionId: string): Promise<ReadStatus | null> {
+    if (this.suppressedSessions.has(sessionId)) return null;
+    const status = await this.read(sessionId);
+    if (status) void this.shareStatus(sessionId);
+    return status;
+  }
+
+  private read(id: string): Promise<ReadStatus | null> {
+    const starting = this.starting.get(id);
+    if (starting) return starting;
+    this.lastFetch.set(id, Date.now());
+    this.loadingBySession = { ...this.loadingBySession, [id]: true };
+    // Whatever changed the files may have switched branches too.
+    if (!parseCheckoutId(id).linkedRepo) void sessionStore.syncBranch(id);
+    const read: Promise<ReadStatus | null> = this.baseOf(id).then((base) => {
+      if (this.starting.get(id) !== read) return null; // cleared
+      this.starting.delete(id);
+      return this.askGit(id, base);
+    });
+    this.starting.set(id, read);
+    return read;
+  }
+
+  private async askGit(id: string, base: Base): Promise<ReadStatus | null> {
+    const number = ++this.lastRead;
+    this.latest.set(id, number);
+    const { scope } = this.getScope(id);
+    const { threadId, linkedRepo } = parseCheckoutId(id);
     try {
-      const base = await this.baseOf(sessionId);
-      if (this.requestSeq.get(sessionId) !== seq) return null;
-      let result = await window.groveBench.getGitStatus(sessionId, { scope, ...base });
-      if (this.requestSeq.get(sessionId) !== seq) return null;
-      const picked = this.opening.get(sessionId);
+      const result = await window.groveBench.getGitStatus(threadId, { scope, ...base, ...(linkedRepo ? { linkedRepo } : {}) });
+      // Cleared meanwhile, or a later read was faster.
+      if (number < (this.shown.get(id) ?? 0)) return this.statusBySession[id] ?? null;
+      const status: ReadStatus = { ...result, ...base, scope };
+      // For a tab left meanwhile, which has a read of its own coming.
+      if (this.getScope(id).scope !== scope) return status;
+      const picked = this.opening.get(id);
       if (picked !== undefined && result.error === undefined) {
-        this.opening.delete(sessionId);
+        this.opening.delete(id);
         // Opened before anything was read, or on a tab that turns out empty.
-        const next = picked && filesIn(result, scope) ? scope : openingScope(result, !!this.prBase?.(sessionId));
-        if (next !== scope && this.getScope(sessionId).auto) {
-          scope = next;
-          this.scopeBySession = { ...this.scopeBySession, [sessionId]: { scope, auto: true } };
-          result = await window.groveBench.getGitStatus(sessionId, { scope, ...base });
-          if (this.requestSeq.get(sessionId) !== seq) return null;
+        const next = picked && filesIn(result, scope) ? scope : openingScope(result, !!this.prBase?.(id));
+        if (next !== scope && this.getScope(id).auto) {
+          this.scopeBySession = { ...this.scopeBySession, [id]: { scope: next, auto: true } };
+          return await this.read(id);
         }
       }
-      const status: ReadStatus = { ...result, ...base, scope };
-      this.statusBySession = { ...this.statusBySession, [sessionId]: status };
+      this.show(id, status, number);
       return status;
     } catch (e) {
       console.error('Failed to fetch git status:', e);
       // The last status stays (it was right a moment ago), but with none
       // yet the tab would wait on it for good: say why there isn't one.
-      if (this.requestSeq.get(sessionId) === seq && !this.getEntries(sessionId)) {
-        this.statusBySession = { ...this.statusBySession, [sessionId]: { ...this.getStatus(sessionId), entries: [], error: ipcErrorText(e), scope } };
+      if (this.latest.get(id) === number && !this.getEntries(id)) {
+        this.statusBySession = { ...this.statusBySession, [id]: { ...this.getStatus(id), entries: [], error: ipcErrorText(e), scope } };
       }
       return null;
     } finally {
-      if (this.requestSeq.get(sessionId) === seq) {
-        this.loadingBySession = { ...this.loadingBySession, [sessionId]: false };
+      if (this.latest.get(id) === number && !this.starting.has(id)) {
+        this.loadingBySession = { ...this.loadingBySession, [id]: false };
       }
     }
   }
 
-  /** Give a status just read to the threads in the same folder that show
+  private show(id: string, status: ReadStatus, number: number): void {
+    this.shown.set(id, number);
+    this.statusBySession = { ...this.statusBySession, [id]: status };
+  }
+
+  /** Give the status just read to the threads in the same folder that show
    *  one: it has changed for them too. One that compares against something
    *  else reads its own, which goes no further. */
-  private async shareStatus(sessionId: string, result: ReadStatus): Promise<void> {
+  private async shareStatus(sessionId: string): Promise<void> {
     const self = sessionStore.sessions.find((s) => s.id === sessionId);
     // Only a thread without a worktree of its own shares a folder.
     const near = sessionStore.sessions.filter((s) => self && s.id !== sessionId && s.repoPath === self.repoPath
       && (s.direct || self.direct) && this.hasStatus(s.id));
     if (near.length === 0) return;
-    const seq = this.requestSeq.get(sessionId);
     const sharers = await window.groveBench.getCheckoutSharers(sessionId).catch((): string[] => []);
     // A newer read is out, and shares its own.
-    if (this.requestSeq.get(sessionId) !== seq) return;
+    if (this.isLoading(sessionId)) return;
+    const status = this.statusBySession[sessionId];
+    const number = this.shown.get(sessionId);
+    if (!status || number === undefined) return;
     for (const { id } of near) {
       if (!sharers.includes(id) || !this.hasStatus(id) || this.suppressedSessions.has(id)) continue;
+      // It has asked git since, or been given a later answer.
+      if (Math.max(this.latest.get(id) ?? 0, this.shown.get(id) ?? 0) > number) continue;
       const theirs = this.getStatus(id);
-      const same = this.getScope(id).scope === result.scope && theirs.base === result.base && theirs.asPr === result.asPr;
-      if (same && !this.isLoading(id)) this.statusBySession = { ...this.statusBySession, [id]: result };
+      const same = this.getScope(id).scope === status.scope && theirs.base === status.base && theirs.asPr === status.asPr;
+      if (same) this.show(id, status, number);
       else void this.read(id);
     }
   }
@@ -328,33 +373,29 @@ class GitStatusStore {
     }
   }
 
-  /** Refresh now, however soon after the last, in place of one scheduled
-   *  (which would start another, and could overtake this one). For a
-   *  refresh someone asked for (Try again, the refresh button). */
-  reload(sessionId: string): Promise<void> {
-    const pending = this.pendingTimeout.get(sessionId);
-    if (pending) clearTimeout(pending);
-    this.pendingTimeout.delete(sessionId);
-    this.lastFetch.delete(sessionId);
-    return this.refresh(sessionId);
+  /** Forget a thread, its linked projects too. */
+  clear(sessionId: string): void {
+    const linked = [...Object.keys(this.scopeBySession), ...Object.keys(this.loadingBySession)]
+      .filter((id) => parseCheckoutId(id).linkedRepo && threadOf(id) === sessionId);
+    for (const id of new Set([sessionId, ...linked])) this.clearCheckout(id);
   }
 
-  clear(sessionId: string): void {
-    const timeout = this.pendingTimeout.get(sessionId);
-    if (timeout) clearTimeout(timeout);
-    this.pendingTimeout.delete(sessionId);
-    this.lastFetch.delete(sessionId);
-    // Bumped, not deleted: a refresh still in flight then sees its number is
-    // stale, even once a new one has started from 1 again.
-    this.requestSeq.set(sessionId, (this.requestSeq.get(sessionId) ?? 0) + 1);
-    this.detectedBases.delete(sessionId);
-    this.suppressedSessions.delete(sessionId);
-    this.opening.delete(sessionId);
-    const { [sessionId]: _s, ...restStatus } = this.statusBySession;
+  private clearCheckout(id: string): void {
+    clearTimeout(this.pendingTimeout.get(id));
+    this.pendingTimeout.delete(id);
+    this.lastFetch.delete(id);
+    this.starting.delete(id);
+    this.latest.delete(id);
+    // A read still out is older than this, so its answer isn't shown.
+    this.shown.set(id, ++this.lastRead);
+    this.detectedBases.delete(id);
+    this.suppressedSessions.delete(id);
+    this.opening.delete(id);
+    const { [id]: _s, ...restStatus } = this.statusBySession;
     this.statusBySession = restStatus;
-    const { [sessionId]: _l, ...restLoading } = this.loadingBySession;
+    const { [id]: _l, ...restLoading } = this.loadingBySession;
     this.loadingBySession = restLoading;
-    const { [sessionId]: _sc, ...restScope } = this.scopeBySession;
+    const { [id]: _sc, ...restScope } = this.scopeBySession;
     this.scopeBySession = restScope;
   }
 }

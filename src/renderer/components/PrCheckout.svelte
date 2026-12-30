@@ -70,7 +70,6 @@
   let operation = $derived(isLinked ? undefined : gitStatusStore.getStatus(sessionId).operation);
   function openChanges() {
     messageStore.setActiveTab(sessionId, 'changes');
-    void gitStatusStore.refresh(sessionId);
   }
   /** The primary PR: what the tab, alerts, and automation follow. */
   let prInfo = $derived(prStore.getPr(id));

@@ -22,6 +22,7 @@ import { linkedStore } from '../stores/linked.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
+import { openPanel } from '../lib/open-panel.js';
 import type { GitStatusEntry } from '../../shared/types.js';
 
 // Counts syntax-highlight calls; otherwise the real module. The real
@@ -59,6 +60,9 @@ function diffText(container: HTMLElement): string {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Opening the tab reads the status: what a test put in the store stays,
+  // unless it says git has something else.
+  mockGroveBench.getGitStatus.mockImplementation(async (id: string) => gitStatusStore.getStatus(id));
   gitStatusStore.statusBySession = {};
   gitStatusStore.scopeBySession = { [SID]: { scope: 'working' } };
   messageStore.messagesBySession = { [SID]: [] };
@@ -196,7 +200,6 @@ describe('ChangesReviewPanel — review features', () => {
     localStorage.clear();
     gitStatusStore.scopeBySession = { [SID]: { scope: 'working' } };
     mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'text', patch: hunkPatch() });
-    mockGroveBench.getGitStatus.mockResolvedValue({ entries: [] });
     gitStatusStore.statusBySession = { [SID]: { entries: [entry('src/a.ts', { contentHash: 'h1' }), entry('src/b.ts', { contentHash: 'h2' })] } };
   });
 
@@ -332,7 +335,7 @@ describe('ChangesReviewPanel — review features', () => {
     const { container, getByText, getByRole, queryByText } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(getByText('Stage')).toBeInTheDocument());
 
-    await fireEvent.click(getByText('Committed'));
+    await fireEvent.click(getByRole('radio', { name: /^Committed/ }));
     await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'main' }));
     await waitFor(() => expect(container.querySelector('[data-file-key="src/committed.ts:false"]')).not.toBeNull());
     expect(getByRole('radio', { name: 'Committed · 1' })).toBeChecked();
@@ -617,7 +620,8 @@ describe('ChangesReviewPanel — diff cache', () => {
 
     mockGroveBench.getGitStatus.mockResolvedValue({ entries: files, baseRef: 'main' });
     await fireEvent.click(getByText('Committed'));
-    await waitFor(() => expect(diffText(container)).toContain('src/e.ts branch'));
+    // The other tab's list starts at its first file.
+    await waitFor(() => expect(diffText(container)).toContain('src/a.ts branch'));
     finishOld!({ kind: 'text', patch: patch('src/b.ts working') });
     await tick();
 
@@ -757,8 +761,10 @@ describe('ChangesReviewPanel — commit and push errors', () => {
     ['with the box still there', [entry('src/a.ts', { staged: true }), entry('src/b.ts', { staged: true })], 'Commit 2 files'],
     ['when nothing is staged any more', [], null],
   ])('says what changed when main refuses a commit, and shows the list as it is now, %s', async (_name, now, button) => {
-    mockGroveBench.commit.mockRejectedValueOnce(new Error("Error invoking remote method 'git:commit': Error: What is staged has changed."));
-    mockGroveBench.getGitStatus.mockResolvedValue({ entries: now });
+    mockGroveBench.commit.mockImplementationOnce(() => {
+      mockGroveBench.getGitStatus.mockResolvedValue({ entries: now });
+      return Promise.reject(new Error("Error invoking remote method 'git:commit': Error: What is staged has changed."));
+    });
     const { getByPlaceholderText, getByRole, findByText, queryByRole } = renderStaged();
 
     await fireEvent.input(getByPlaceholderText('Commit message…'), { target: { value: 'Fix it' } });
@@ -866,6 +872,40 @@ describe('ChangesReviewPanel: Committed and Uncommitted', () => {
     expect(await view.findByAltText('previous version')).toHaveAttribute('src', 'data:image/png;base64,AAAA');
     expect(view.getByAltText('current version')).toHaveAttribute('src', 'data:image/png;base64,BBBB');
     expect(mockGroveBench.getFileDiff).toHaveBeenCalledWith(SID, 'logo.png', false, { base: 'main' });
+  });
+});
+
+describe('ChangesReviewPanel: a tab as its base and files change', () => {
+  const pr = { number: 7, url: 'u', state: 'OPEN' as const, headRefName: 'feat', baseRefName: 'main' };
+  beforeEach(() => {
+    store.sessions = [{ id: SID, branch: 'feat', repoPath: '/repo', status: 'running' }] as never;
+    gitStatusStore.scopeBySession = { [SID]: { scope: 'branch' } };
+    mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'text', patch: patch('committed line') });
+  });
+  afterEach(() => prStore.clear(SID));
+
+  it('reads the status once when it opens, however it is opened', async () => {
+    vi.useFakeTimers();
+    gitStatusStore.scopeBySession = {};
+    try {
+      messageStore.setActiveTab(SID, 'activity');
+      render(ChangesReviewPanel, { sessionId: SID });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(mockGroveBench.getGitStatus).not.toHaveBeenCalled();
+      openPanel(SID, 'changes');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(1);
+
+      // At a file: that waits for the same read.
+      messageStore.setActiveTab(SID, 'activity');
+      await vi.advanceTimersByTimeAsync(2000);
+      changesFocusStore.open(SID, { path: 'a.ts' });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      changesFocusStore.forget(SID);
+    }
   });
 });
 
@@ -1207,7 +1247,7 @@ describe('ChangesReviewPanel — large diffs', () => {
     await fireEvent.click(await findByRole('button', { name: 'Show diff' }));
     await waitFor(() => expect(diffText(container)).toContain('line 30'));
 
-    gitStatusStore.scopeBySession = { [SID]: { scope: 'branch' } };
+    void gitStatusStore.setScope(SID, 'branch');
     expect(await findByRole('button', { name: 'Show diff' })).toBeInTheDocument();
     expect(diffText(container)).not.toContain('line 30');
   });
@@ -1362,7 +1402,7 @@ describe('ChangesReviewPanel: before and when the status is read', () => {
   it("shows why git couldn't read the status, and Try again reads it again", async () => {
     gitStatusStore.statusBySession = { [SID]: { entries: [], error: 'fatal: not a git repository' } };
     const { getByText, getByRole, queryByText, findByText } = render(ChangesReviewPanel, { sessionId: SID });
-    await tick();
+    await waitFor(() => expect(getByRole('button', { name: 'Try again' })).toBeInTheDocument());
 
     expect(getByText("Couldn't read the changes")).toBeInTheDocument();
     expect(getByText('fatal: not a git repository')).toBeInTheDocument();
@@ -1494,6 +1534,31 @@ describe('ChangesReviewPanel with linked projects', () => {
     linkedStore.forget(SID);
   });
 
+  it("keeps the tab picked for it, until the thread is closed", async () => {
+    mockGroveBench.getGitStatus.mockImplementation(async (_id: string, opts?: { scope?: string; linkedRepo?: string }) => (
+      { entries: [entry(opts?.linkedRepo ? `lib/${opts.scope}.ts` : 'src/own.ts')], baseRef: 'main', committed: 1, uncommitted: 1 }
+    ));
+    const view = render(ChangesReviewPanel, { sessionId: SID });
+    const switcher = await view.findByTestId('changes-project-switch');
+    const lists = (f: string) => waitFor(() => expect(view.container.querySelector(`[data-file-key="${f}:false"]`)).not.toBeNull());
+    await fireEvent.click(within(switcher).getByText('billing'));
+    await lists('lib/working.ts');
+    await fireEvent.click(view.getByRole('radio', { name: 'Committed · 1' }));
+    await lists('lib/branch.ts');
+
+    await fireEvent.click(within(switcher).getByText('app'));
+    await lists('src/own.ts');
+    await fireEvent.click(within(switcher).getByText('billing'));
+    await lists('lib/branch.ts');
+    expect(view.getByRole('radio', { name: 'Committed · 1' })).toBeChecked();
+
+    const linked = checkoutId(SID, LINKED);
+    gitStatusStore.clear(SID);
+    expect(gitStatusStore.getScope(linked)).toEqual({ scope: 'working', auto: true });
+    expect(gitStatusStore.hasStatus(linked)).toBe(false);
+    linkedStore.forget(SID);
+  });
+
   it("shows no switch for a thread with no linked projects", async () => {
     store.sessions = [{ id: SID, branch: 'fix-login', repoPath: '/code/app', status: 'running' }];
     const view = render(ChangesReviewPanel, { sessionId: SID });
@@ -1572,6 +1637,26 @@ describe('ChangesReviewPanel — opened at a file from the thread', () => {
     changesFocusStore.open(SID, { path: 'src/both.ts' });
     await waitFor(() => expect(gitStatusStore.getScope(SID).scope).toBe('branch'));
     await waitFor(() => expect(selected(container, 'src/both.ts:false')).toBe(true));
+  });
+
+  it('finds the file though another read starts while it looks', async () => {
+    mockGroveBench.getDefaultBranch.mockResolvedValue('main');
+    const answers: (() => void)[] = [];
+    const now = inTabs(['src/done.ts'], ['src/a.ts']);
+    gitStatusStore.statusBySession = { [SID]: { entries: [entry('src/a.ts')], scope: 'working', base: 'main' } };
+    mockGroveBench.getGitStatus.mockImplementation((id: string, opts?: { scope?: string }) => new Promise((r) => { answers.push(() => r(now(id, opts))); }));
+    openFromThread({ path: 'src/done.ts' });
+    const { container } = render(ChangesReviewPanel, { sessionId: SID });
+    await waitFor(() => expect(answers).toHaveLength(1));
+    void gitStatusStore.reload(SID); // the agent changed something
+    await waitFor(() => expect(answers).toHaveLength(2));
+    // In the order they were asked, and any read these lead to at once.
+    answers[0]();
+    await waitFor(() => expect(answers).toHaveLength(3));
+    answers[1]();
+    answers[2]();
+    await waitFor(() => expect(selected(container, 'src/done.ts:false')).toBe(true));
+    expect(changesFocusStore.notFound[SID]).toBeUndefined();
   });
 
   it("says when the file isn't changed, and stops looking for it", async () => {
