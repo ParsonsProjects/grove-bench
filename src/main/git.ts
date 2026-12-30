@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus, SyncPr } from '../shared/types.js';
 import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
 import { copyIndex } from './index-copy.js';
+import { withLockRetry } from './fs-utils.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
@@ -852,15 +853,18 @@ function rawRecords(raw: string): Map<string, string> {
   return records;
 }
 
+/** The first few of `files`, and how many more there are. */
+function named(files: string[]): string {
+  return `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`;
+}
+
 /** Why a commit was refused: how `now` differs from what the list showed. */
 function stagedChanged(shown: string, now: string): string {
   const before = rawRecords(shown);
   const after = rawRecords(now);
   const names = (label: string, records: Map<string, string>, include: (file: string, record: string) => boolean) => {
     const files = [...records].filter(([file, record]) => include(file, record)).map(([file, record]) => (record.endsWith(' D') ? `${file} (deleted)` : file));
-    if (files.length === 0) return '';
-    const more = files.length > 3 ? ` and ${files.length - 3} more` : '';
-    return ` ${label}: ${files.slice(0, 3).join(', ')}${more}.`;
+    return files.length > 0 ? ` ${label}: ${named(files)}.` : '';
   };
   return 'What is staged has changed since the list was read, so nothing was committed.'
     + names('Now staged too', after, (file) => !before.has(file))
@@ -875,44 +879,91 @@ function stagedChanged(shown: string, now: string): string {
  * folder, nothing is committed and the error says what changed. Rejects an
  * empty message.
  *
- * Checked and committed from a copy of the index, as anything staged between
- * a check and the commit, or while a pre-commit hook runs, would go in too.
- * That stays staged instead. Hooks get the copy, as git gives them one for
- * `git commit <file>`.
+ * In a main checkout, then a plain `git commit`: a file something else stages
+ * while a commit hook runs goes in too. Git gives hooks a relative path to
+ * the index there, and one to a copy would name an index that isn't there in
+ * any other repository a hook commits in, whose files that commit would drop.
+ *
+ * In a linked worktree, a submodule or one with its git dir elsewhere, git
+ * gives hooks a full path, so a copy is checked and committed from, and what
+ * something else stages meanwhile stays staged instead. What hooks stage in
+ * the copy is staged after, whether or not the commit was made
+ * (keepHookStaging).
+ *
+ * Returns what to tell the user when the commit was made but what is staged
+ * couldn't be brought up to date.
  */
-export async function commit(cwd: string, message: string, shown: string): Promise<void> {
+export async function commit(cwd: string, message: string, shown: string): Promise<string | undefined> {
   if (!message.trim()) throw new Error('Commit message cannot be empty');
-  const index = path.join(await worktreeGitDir(cwd), 'index');
+  const gitDir = await worktreeGitDir(cwd);
+  if (path.basename(gitDir) === '.git') {
+    const now = await readStaged(cwd);
+    if (now !== shown) throw new Error(stagedChanged(shown, now));
+    await git(['commit', '-m', message], cwd);
+    return undefined;
+  }
+  const index = path.join(gitDir, 'index');
   const copy = `${index}.grove-commit-${Date.now()}`;
-  const env = { GIT_INDEX_FILE: copy };
+  const env = { GIT_INDEX_FILE: gitPath(copy) };
   try {
-    await copyIndex(index, copy);
+    await withLockRetry(() => copyIndex(index, copy));
     const now = await gitEnv(STAGED, cwd, env);
     if (now !== shown) throw new Error(stagedChanged(shown, now));
     // Fails with conflicts left, and so does the commit, which says so better.
-    const tree = await gitEnv(['write-tree'], cwd, env).catch(() => null);
-    await gitEnv(['commit', '-m', message], cwd, env);
-    // The commit is made: failing here mustn't say it wasn't.
-    if (tree) await stageHookChanges(cwd, tree.trim()).catch(() => {});
+    const tree = (await gitEnv(['write-tree'], cwd, env).catch(() => '')).trim();
+    try {
+      await gitEnv(['commit', '-m', message], cwd, env);
+    } catch (e) {
+      const left = tree && await keepHookStaging(cwd, env, tree);
+      if (left && e instanceof Error) e.message += `\nAlso, ${left}`;
+      throw e;
+    }
+    // The commit is made: nothing after it may fail as if it wasn't.
+    const left = tree && await keepHookStaging(cwd, env, tree);
+    return left ? `The commit was made, but ${left}` : undefined;
   } finally {
-    await fs.rm(copy, { force: true });
-    await fs.rm(`${copy}.lock`, { force: true });
+    // One held open (a virus scanner, a program the hook left running) stays:
+    // it is out of the way.
+    for (const file of [copy, `${copy}.lock`]) await withLockRetry(() => fs.rm(file, { force: true })).catch(() => {});
   }
 }
 
-/** Files a pre-commit hook changed and staged (a formatter's, say) went into
- *  the commit from the copy. Give the real index the same, or it would have
- *  them staged as they were before (`tree`), undoing the hook's changes. One
- *  staged again meanwhile is left as it is. */
-async function stageHookChanges(cwd: string, tree: string): Promise<void> {
-  const changed = rawRecords(await git(['diff-tree', '-r', '-z', '--no-renames', tree, 'HEAD'], cwd));
-  if (changed.size === 0) return;
-  const stagedSince = rawRecords(await git(['diff-index', '--cached', '-z', '--no-renames', tree], cwd));
-  const entries = [...changed].filter(([file]) => !stagedSince.has(file)).map(([file, record]) => {
-    const [, mode, , id] = record.split(' ');
-    return `${Number(mode) === 0 ? '0' : mode} ${id}\t${file}\0`;
-  });
-  await git(['update-index', '-z', '--index-info'], cwd, { input: entries.join('') });
+/** Waits between tries at the index while another git has it locked. */
+const INDEX_BUSY_DELAYS_MS = [100, 200, 400, 800, 1500];
+
+/** Stage in the real index what hooks staged or unstaged in the copy a commit
+ *  was made from (`env`), as they would have without one. Without it, a
+ *  formatter's fix would be staged as undone after the commit, or lost when
+ *  the hook stops the commit for another try. `tree`: what was staged before.
+ *  A file staged again meanwhile is left as it is. Returns what to say when
+ *  it can't be done. */
+async function keepHookStaging(cwd: string, env: Record<string, string>, tree: string): Promise<string | undefined> {
+  let files: string[] = [];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const changed = [...rawRecords(await gitEnv([...STAGED, tree], cwd, env))];
+      if (changed.length === 0) return undefined;
+      const stagedSince = rawRecords(await git([...STAGED, tree], cwd));
+      // A conflict the hook ran into has no one version to stage.
+      const entries = changed.filter(([file, record]) => !stagedSince.has(file) && !record.endsWith(' U'));
+      files = entries.map(([file]) => file);
+      await git(['update-index', '-z', '--index-info'], cwd, {
+        input: entries.map(([file, record]) => {
+          const [, mode, , id] = record.split(' ');
+          return `${Number(mode) === 0 ? '0' : mode} ${id}\t${file}\0`;
+        }).join(''),
+      });
+      return undefined;
+    } catch {
+      if (attempt < INDEX_BUSY_DELAYS_MS.length) {
+        await new Promise((r) => setTimeout(r, INDEX_BUSY_DELAYS_MS[attempt]));
+        continue;
+      }
+      if (files.length === 0) return "git couldn't update what is staged. If a commit hook changed files, stage them again before the next commit.";
+      const [are, them] = files.length === 1 ? ['is', 'it'] : ['are', 'them'];
+      return `git couldn't update what is staged: ${named(files)} ${are} still staged as before the commit hook changed ${them}. Stage ${them} again before the next commit.`;
+    }
+  }
 }
 
 /** Push the branch to the one of the same name on origin, and make that its

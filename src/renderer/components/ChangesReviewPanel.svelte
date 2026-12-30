@@ -238,6 +238,8 @@
   let pushing = $state(false);
   let generatingMsg = $state(false);
   let commitError = $state('');
+  /** Said after a commit that was made: what is still staged, and why. */
+  let commitNote = $state('');
   let commitBoxEl = $state<HTMLElement | null>(null);
 
   async function generateMessage() {
@@ -260,9 +262,10 @@
     if (!commitMessage.trim() || !canCommit || mergeConflicts || committing) return;
     committing = true;
     commitError = '';
+    commitNote = '';
     let committed = false;
     try {
-      await gitStatusStore.commit(sessionId, commitMessage);
+      commitNote = await gitStatusStore.commit(sessionId, commitMessage) ?? '';
       committed = true;
       commitMessage = '';
       // Commit can't be pressed with no message, and would drop the keyboard.
@@ -289,6 +292,7 @@
   $effect(() => {
     void canCommit;
     commitError = '';
+    commitNote = '';
   });
 
   // ── Revert / discard (destructive, confirmed first) ──
@@ -380,6 +384,9 @@
       {/if}
       {#if commitError}
         <div class="text-micro text-destructive">{commitError}</div>
+      {/if}
+      {#if commitNote}
+        <div class="text-micro text-amber-300" role="status">{commitNote}</div>
       {/if}
       <div class="flex gap-1.5">
         <Button

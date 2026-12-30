@@ -2054,7 +2054,7 @@ export function registerHandlers() {
   ipcMain.handle(IPC.GIT_COMMIT, async (_event, sessionId: string, message: string, shown: string) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
-    await commit(worktree.path, message, shown);
+    return commit(worktree.path, message, shown);
   });
 
   /** Throw while another thread in `sessionId`'s folder is working: its

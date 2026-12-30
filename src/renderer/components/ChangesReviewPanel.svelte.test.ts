@@ -782,6 +782,18 @@ describe('ChangesReviewPanel — commit and push errors', () => {
     expect(queryByText(/rejected/)).toBeNull();
   });
 
+  it('says what is still staged after a commit that was made, and pushes it all the same', async () => {
+    mockGroveBench.push.mockClear();
+    mockGroveBench.commit.mockResolvedValueOnce('The commit was made, but src/a.ts is still staged.');
+    const { getByPlaceholderText, getByRole, findByText } = renderStaged();
+
+    await fireEvent.input(getByPlaceholderText('Commit message…'), { target: { value: 'Fix it' } });
+    await fireEvent.click(getByRole('button', { name: '& Push' }));
+    expect(await findByText('The commit was made, but src/a.ts is still staged.')).toBeInTheDocument();
+    expect(getByPlaceholderText('Commit message…')).toHaveValue('');
+    await waitFor(() => expect(mockGroveBench.push).toHaveBeenCalledWith(SID));
+  });
+
   it('drops a commit error once nothing is staged, so it cannot come back with the next file', async () => {
     mockGroveBench.commit.mockRejectedValueOnce(new Error('pre-commit hook failed'));
     const { getByPlaceholderText, getByRole, findByText, queryByText } = renderStaged();

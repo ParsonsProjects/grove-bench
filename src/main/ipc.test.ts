@@ -1982,7 +1982,8 @@ describe('git handlers', () => {
     expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [], changed: [], uncommitted: 0, stagedAs: ':staged a.ts' });
     expect(order).toEqual(['staged', 'status']);
 
-    await invoke(IPC.GIT_COMMIT, 's1', 'Fix it', ':staged a.ts');
+    vi.mocked(git.commit).mockResolvedValueOnce('The commit was made, but');
+    expect(await invoke(IPC.GIT_COMMIT, 's1', 'Fix it', ':staged a.ts')).toBe('The commit was made, but');
     expect(git.commit).toHaveBeenCalledWith(wt, 'Fix it', ':staged a.ts');
 
     // What is staged is read once, for the commit and the rows' hashes both.
