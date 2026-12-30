@@ -191,7 +191,7 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [x] Context length indicator (token usage / remaining)
 - [x] Drag and drop (files, images into prompt)
 - [x] Image attachments in messages (paste/drop, up to 8 per turn, pass as base64)
-- [ ] Prompt history: ArrowUp in an empty prompt brings back earlier prompts (`PromptEditor.svelte` uses ArrowUp only inside its pickers)
+- [x] Prompt history: `Up` in an empty prompt brings back what you sent earlier in the thread, and `Down` comes forward (`lib/prompt-history.ts`, `PromptEditor.svelte`)
 - [ ] Large pastes (32 KB or more) become a text file attachment instead of filling the prompt (`handlePaste` in `PromptEditor.svelte` only handles images)
 - [ ] Prompt stash: put a draft aside and bring it back later (`Ctrl+S` already saves a skill, so it needs another key)
 - [ ] Thread and PR references in the prompt: `@thread` or `#PR` adds that thread's summary or the PR's details as context, and dropping a sidebar thread on the prompt does the same. Today `@` picks files only (`lib/file-picker.ts`)
