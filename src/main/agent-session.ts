@@ -1160,6 +1160,11 @@ class AgentSessionManager {
       return;
     }
 
+    // Nobody waits for these answers any more.
+    denyPendingPermissions(session, 'The agent ended', emit);
+    cancelElicitations(session);
+    cancelLimit(session.limits);
+
     // Query finished
     session.agentEnded = true;
     session.status = 'stopped';
@@ -1237,6 +1242,7 @@ class AgentSessionManager {
       worktreeManager.updateLastActive(id).catch((e) => {
         logger.warn(`Failed to persist last activity for ${id}:`, e);
       });
+      this.denyEndedTurnPermissions(session, emit);
       // The files the turn made go just ahead of its result.
       await this.endTurnFiles(session, emit);
       void this.countUsage(session, event);
@@ -1282,6 +1288,17 @@ class AgentSessionManager {
     }
     this.runHeldMcpReconnects(session);
     this.runHeldRestart(session);
+  }
+
+  /** An agent can end its turn without waiting for the answer to a
+   *  permission request: nothing is left to approve. Only the turn's own
+   *  calls, which are in the history by now. A background subagent's
+   *  request still waits, and so does one from a turn that has already
+   *  begun behind this one. */
+  private denyEndedTurnPermissions(session: ManagedSession, emit: Emit): void {
+    if (session.pendingPermissions.size === 0) return;
+    const calls = session.eventHistory.flatMap((e) => (e.type === 'assistant_tool_use' && !subagentParent(e) ? [e.toolUseId] : []));
+    denyPendingPermissions(session, 'The turn ended before this was answered', emit, new Set(calls));
   }
 
   /** Add what `event` cost to the thread's and today's spend and its tokens

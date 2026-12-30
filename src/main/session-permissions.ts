@@ -141,9 +141,12 @@ export function respondToPermission(session: ManagedSession, decision: Permissio
 }
 
 /** Deny every permission request still waiting on the user, e.g. when the
- *  turn stops, and tell the renderer each one is settled. */
-export function denyPendingPermissions(session: ManagedSession, message: string, emit: Emit | null): void {
-  for (const [, pending] of session.pendingPermissions) {
+ *  turn stops, and tell the renderer each one is settled. `only`: just the
+ *  ones for these tool calls. */
+export function denyPendingPermissions(session: ManagedSession, message: string, emit: Emit | null, only?: ReadonlySet<string>): void {
+  for (const [requestId, pending] of session.pendingPermissions) {
+    if (only && !only.has(pending.toolUseId)) continue;
+    session.pendingPermissions.delete(requestId);
     pending.resolve({ behavior: 'deny', message });
     emit?.({
       type: 'permission_resolved',
@@ -152,7 +155,6 @@ export function denyPendingPermissions(session: ManagedSession, message: string,
       decision: 'deny',
     });
   }
-  session.pendingPermissions.clear();
 }
 
 /** Keep only what an MCP elicitation result may carry: a known action and,

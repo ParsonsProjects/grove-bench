@@ -2624,6 +2624,48 @@ describe('AgentSessionManager.setMode()', () => {
 });
 
 describe('AgentSessionManager.stopQuery()', () => {
+  describe('a permission still waiting when the agent moves on', () => {
+    const id = 'test-perm-left';
+    const ask = (toolUseId: string) => mockAdapter.control!.permissionHandler!({
+      requestId: '', toolName: 'Bash', toolUseId, toolInput: { command: 'npm test' }, toolCategory: 'execute',
+    });
+    const call = (toolUseId: string, parentToolUseId?: string): AdapterEvent => ({
+      type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId, uuid: `u-${toolUseId}`, ...(parentToolUseId ? { parentToolUseId } : {}),
+    });
+    const waiting = () => [...sessionManager.getSession(id)!.pendingPermissions.values()].map((p) => p.toolUseId);
+    const resolved = () => sessionManager.getSession(id)!.eventHistory
+      .flatMap((e) => (e.type === 'permission_resolved' ? [`${e.toolUseId} ${e.decision}`] : []));
+
+    beforeEach(async () => {
+      await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+      await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    });
+    afterEach(() => sessionManager.destroySession(id));
+
+    it('is denied with its turn, but not one of a background subagent or of the next turn', async () => {
+      mockAdapter.control!.emitEvent(call('own'));
+      mockAdapter.control!.emitEvent(call('sub', 'task1'));
+      const own = ask('own');
+      void ask('sub');
+      void ask('next'); // its call hasn't been read yet
+      mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+      expect(await own).toMatchObject({ behavior: 'deny', message: 'The turn ended before this was answered' });
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.eventHistory.at(-1)?.type).toBe('result'));
+      expect(waiting()).toEqual(['sub', 'next']);
+      expect(resolved()).toEqual(['own deny']);
+    });
+
+    it('is denied when the agent is gone', async () => {
+      mockAdapter.control!.emitEvent(call('own'));
+      const own = ask('own');
+      mockAdapter.control!.finish();
+      expect(await own).toMatchObject({ behavior: 'deny' });
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.eventHistory.at(-1)?.type).toBe('process_exit'));
+      expect(waiting()).toEqual([]);
+      expect(resolved()).toEqual(['own deny']);
+    });
+  });
+
   it('resolves all pending permissions as denied on stop', async () => {
     const win = makeMockWindow();
     await sessionManager.createSession({
