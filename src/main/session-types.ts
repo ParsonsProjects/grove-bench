@@ -196,8 +196,13 @@ export interface ManagedSession {
   unsentPrompts?: Set<string>;
   /** Steers sent into the running turn that the agent hasn't read yet, by
    *  uuid (steerMessage). One joins the history as a user_message only once
-   *  it is read, where it was read. */
-  pendingSteers?: Map<string, { text: string; sentAt: number; handle: AgentQueryHandle }>;
+   *  it is read, where it was read. `own`: Grove's own note to the agent
+   *  (steerNote), which goes back to nobody when it is left unread. */
+  pendingSteers?: Map<string, { text: string; sentAt: number; handle: AgentQueryHandle; own?: true }>;
+  /** The run a prompt was sent to while it was in a turn already: until that
+   *  turn's result it may be waiting in the agent's queue, where only ending
+   *  the agent stops it (interruptQuery). */
+  promptBehindTurn?: AgentQueryHandle | null;
   /** Steers given back to the renderer unread (a stop, or the agent let
    *  them go). A late read of one is still recorded, so the renderer can
    *  take it off the queue. */

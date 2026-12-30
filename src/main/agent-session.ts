@@ -1069,7 +1069,7 @@ class AgentSessionManager {
           const ownPlanFiles = planFiles.filter(f => touched?.has(memory.memoryPathKey(f.relativePath)));
           if (ownPlanFiles.length > 0) {
             const fileList = ownPlanFiles.map(f => f.relativePath).join(', ');
-            void this.sendMessage(session.id,
+            this.steerNote(session, handle,
               `[System] Context was just compacted. You have active plan/todo files in memory: ${fileList}. Use memory_read to restore your progress before continuing.`
             );
           }
@@ -1223,6 +1223,7 @@ class AgentSessionManager {
     session.resultLogging = logging;
     // A prompt sent from here on starts the next turn.
     if (session.turnHandle === handle) session.turnHandle = null;
+    session.promptBehindTurn = null;
     try {
       // A finished turn is activity too, as much as a prompt sent.
       worktreeManager.updateLastActive(id).catch((e) => {
@@ -1501,6 +1502,20 @@ class AgentSessionManager {
     return 'steered';
   }
 
+  /** Send the agent a note of Grove's own in the turn that is running.
+   *  Tracked like a steer: one sent as a prompt would wait in the agent's
+   *  queue, and run as a turn of its own after a Stop. */
+  private steerNote(session: ManagedSession, handle: AgentQueryHandle, text: string): void {
+    if (session.queryHandle !== handle || typeof handle.steer !== 'function') return;
+    const uuid = crypto.randomUUID();
+    try {
+      handle.steer({ text }, uuid);
+      (session.pendingSteers ??= new Map()).set(uuid, { text, sentAt: Date.now(), handle, own: true });
+    } catch (e) {
+      logger.warn(`[steerNote] session=${session.id} steer failed:`, e);
+    }
+  }
+
   /** The agent read a steer, or let it go unread. */
   private settleSteer(session: ManagedSession, event: { type: 'steer_read' | 'steer_dropped'; uuid: string }) {
     if (event.type === 'steer_dropped') {
@@ -1508,6 +1523,7 @@ class AgentSessionManager {
       if (!steer) return;
       session.pendingSteers!.delete(event.uuid);
       (session.returnedSteers ??= new Map()).set(event.uuid, { text: steer.text, sentAt: steer.sentAt });
+      if (steer.own) return;
       session.emit?.({ type: 'steer_returned', steers: [{ uuid: event.uuid, text: steer.text }] });
       return;
     }
@@ -1531,7 +1547,7 @@ class AgentSessionManager {
       if (handle && steer.handle !== handle) continue;
       pending.delete(uuid);
       (session.returnedSteers ??= new Map()).set(uuid, { text: steer.text, sentAt: steer.sentAt });
-      back.push({ uuid, text: steer.text });
+      if (!steer.own) back.push({ uuid, text: steer.text });
     }
     if (back.length === 0) return;
     logger.debug(`[steers] session=${session.id} ${back.length} unread steer(s) back to the queue${stopped ? ' (stopped)' : ''}`);
@@ -1733,6 +1749,7 @@ class AgentSessionManager {
         };
         if (withNote) session.handoffSentTo = queryHandle;
         queryHandle.sendMessage(message);
+        if (turnRunning) session.promptBehindTurn = queryHandle;
         session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
         if (linkNote) session.linkNote = null;
         if (session.promptsBeforeInit?.handle === queryHandle) session.promptsBeforeInit.prompts.push(message);
@@ -2309,9 +2326,11 @@ class AgentSessionManager {
     // leaves queued messages to run as the next turn (the SDK's interrupt
     // receipt lists them as still_queued). The SDK offers no way to cancel
     // one, so Stop ends the agent process instead; the steer goes back to
-    // the paused queue in the window.
-    if (session.pendingSteers?.size) {
-      logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers.size} unread steer(s): stopping the process instead`);
+    // the paused queue in the window. A prompt that went out behind a turn
+    // (one Claude had just started itself, say) waits there too.
+    const promptQueued = session.adapter.capabilities.steering && session.promptBehindTurn === handle;
+    if (session.pendingSteers?.size || promptQueued) {
+      logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers?.size ?? 0} unread steer(s)${promptQueued ? ' and a prompt behind the turn' : ''}: stopping the process instead`);
       this.returnUnreadSteers(session, true);
       return this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
     }

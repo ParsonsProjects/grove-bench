@@ -1238,8 +1238,10 @@ describe('AgentSessionManager event processing', () => {
     it("lists only the plan files this thread read or wrote, not other threads'", async () => {
       // Spelled differently from the listing: the match ignores case.
       const session = await compactWith('test-plan-own', ['sessions/My-Plan.md']);
-      expect(session.queryHandle!.sendMessage).toHaveBeenCalledTimes(1);
-      const { text } = vi.mocked(session.queryHandle!.sendMessage).mock.calls[0][0] as { text: string };
+      // Into the turn that is running, not as a prompt behind it.
+      expect(session.queryHandle!.sendMessage).not.toHaveBeenCalled();
+      expect(session.queryHandle!.steer).toHaveBeenCalledTimes(1);
+      const { text } = vi.mocked(session.queryHandle!.steer!).mock.calls[0][0];
       expect(text).toContain('sessions/my-plan.md');
       expect(text).not.toContain('other-thread-todo');
       expect(text).not.toContain('architecture/plan.md');
@@ -1249,7 +1251,33 @@ describe('AgentSessionManager event processing', () => {
     it('sends no reminder when this thread used none of the plan files', async () => {
       const session = await compactWith('test-plan-none', ['conventions/style.md']);
       expect(session.queryHandle!.sendMessage).not.toHaveBeenCalled();
+      expect(session.queryHandle!.steer).not.toHaveBeenCalled();
       await sessionManager.destroySession('test-plan-none');
+    });
+
+    it('shows in the thread where the agent reads it', async () => {
+      const session = await compactWith('test-plan-read', ['sessions/my-plan.md']);
+      const [, uuid] = vi.mocked(session.queryHandle!.steer!).mock.calls[0];
+      mockAdapter.control!.emitEvent({ type: 'steer_read', uuid });
+      await vi.waitFor(() => expect(session.eventHistory).toContainEqual(expect.objectContaining({ type: 'user_message', uuid, steer: true })));
+      await sessionManager.destroySession('test-plan-read');
+    });
+
+    it("doesn't outlive a Stop, nor come back to the queue as a message of the user's", async () => {
+      const session = await compactWith('test-plan-stop', ['sessions/my-plan.md']);
+      const handle = mockAdapter.lastHandle!;
+      const { _send } = session.window as unknown as ReturnType<typeof makeMockWindow>;
+
+      await sessionManager.interruptQuery('test-plan-stop');
+
+      // A plain interrupt would leave it to run as the next turn.
+      expect(handle.interrupt).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+      expect(session.pendingSteers?.size).toBe(0);
+      const sent = _send.mock.calls.map(([, e]: [string, AgentEvent]) => e.type);
+      expect(sent).toContain('compact_boundary');
+      expect(sent).not.toContain('steer_returned');
+      await sessionManager.destroySession('test-plan-stop');
     });
   });
 
@@ -5053,6 +5081,31 @@ describe('AgentSessionManager.steerMessage()', () => {
 
     expect(sessionManager.getEventHistory('test-steer-retired').some((e) => e.type === 'user_message' && e.steer)).toBe(false);
     await sessionManager.destroySession('test-steer-retired');
+  });
+
+  it('Stop ends the agent process when a prompt went out behind the running turn, until that turn ends', async () => {
+    steerOn();
+    await running('test-steer-behind');
+    // A turn the agent started itself, which the window doesn't show yet.
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-steer-behind').midTurn).toBe(true));
+    await sessionManager.sendMessage('test-steer-behind', 'go');
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-steer-behind').midTurn).toBe(false));
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-steer-behind').midTurn).toBe(true));
+    const handle = mockAdapter.lastHandle!;
+    await sessionManager.interruptQuery('test-steer-behind');
+    expect(handle.interrupt).toHaveBeenCalledOnce();
+
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-steer-behind').midTurn).toBe(true));
+    await sessionManager.sendMessage('test-steer-behind', 'and this');
+    await sessionManager.interruptQuery('test-steer-behind');
+    // An interrupt would leave it to run as the next turn.
+    expect(handle.interrupt).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    await sessionManager.destroySession('test-steer-behind');
   });
 
   it('Stop with an unread steer ends the agent process instead of interrupting, and gives the steer back', async () => {
