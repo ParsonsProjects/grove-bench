@@ -74,15 +74,15 @@ describe('TerminalPanel: starting the shell', () => {
   it("says when the shell picked in Settings isn't there, until dismissed or started again", async () => {
     mockGroveBench.ptySpawn.mockResolvedValue({ ok: true, missingShell: 'git-bash' });
     const { findByText, getByRole, queryByText } = render(TerminalPanel, { sessionId: SID });
-    expect(await findByText(/Git Bash wasn't found, so this is Command Prompt/)).toBeInTheDocument();
+    expect(await findByText(/Git Bash isn't available on this PC, so this is Command Prompt/)).toBeInTheDocument();
     await fireEvent.click(getByRole('button', { name: 'Dismiss' }));
-    expect(queryByText(/wasn't found/)).toBeNull();
+    expect(queryByText(/isn't available/)).toBeNull();
 
     await fireEvent.click(getByRole('button', { name: 'Restart' }));
-    expect(await findByText(/Git Bash wasn't found/)).toBeInTheDocument();
+    expect(await findByText(/Git Bash isn't available/)).toBeInTheDocument();
     mockGroveBench.ptySpawn.mockResolvedValue({ ok: true });
     await fireEvent.click(getByRole('button', { name: 'Restart' }));
-    await waitFor(() => expect(queryByText(/wasn't found/)).toBeNull());
+    await waitFor(() => expect(queryByText(/isn't available/)).toBeNull());
   });
 });
 

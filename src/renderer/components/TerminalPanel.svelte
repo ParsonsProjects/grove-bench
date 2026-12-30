@@ -265,7 +265,7 @@
       {#snippet actions()}
         <Button size="2xs" variant="subtle" onclick={() => { terminalStore.dismissMissingShell(sessionId); terminal?.focus(); }}>Dismiss</Button>
       {/snippet}
-      <p>{TERMINAL_SHELL_LABELS[missingShell]} wasn't found, so this is Command Prompt. Pick another in Settings, under Terminal shell.</p>
+      <p>{TERMINAL_SHELL_LABELS[missingShell]} isn't available on this PC, so this is Command Prompt. Pick another in Settings, under Terminal shell.</p>
     </Notice>
   {/if}
 

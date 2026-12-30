@@ -17,7 +17,7 @@ Closing a thread or deleting it closes its terminal and ends everything started 
 
 ## Shells
 
-The terminal runs Command Prompt unless you pick another under **Terminal shell** in [Settings](settings.md): Windows PowerShell, PowerShell 7, Git Bash or WSL. New terminals use it, and **Restart** switches one that's already open. If the shell you picked is no longer on your PC, the terminal runs Command Prompt and says so.
+The terminal runs Command Prompt unless you pick another under **Terminal shell** in [Settings](settings.md): Windows PowerShell, PowerShell 7, Git Bash or WSL. New terminals use it, and **Restart** switches one that's already open. WSL is listed once a Linux distribution is installed. If the shell you picked is no longer on your PC, the terminal runs Command Prompt and says so.
 
 **WSL** starts your default Linux distribution in the worktree's folder. Two things work differently there:
 
