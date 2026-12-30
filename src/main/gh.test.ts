@@ -1049,6 +1049,28 @@ describe('latestChecks()', () => {
     expect(latestChecks([{ ...failed, conclusion: 'SUCCESS' }, passed])).toEqual([passed]);
   });
 
+  it('drops a cancelled check for any later run, even one that skipped it or that GitHub calls unstable', () => {
+    // Opened with a label: the first run is cancelled for the second, whose job has nothing to do.
+    const cancelled = ran('1', 'CANCELLED', '2026-11-01T10:00:15Z', '2026-11-01T10:00:20Z');
+    for (const conclusion of ['SKIPPED', 'SUCCESS']) {
+      for (const start of ['2026-11-01T10:00:15Z', '2026-11-01T10:00:18Z']) {
+        const later = ran('2', conclusion, start, '2026-11-01T10:01:00Z');
+        for (const rollup of [[cancelled, later], [later, cancelled]]) {
+          expect(latestChecks(rollup)).toEqual([later]);
+          expect(latestChecks(rollup, true)).toEqual([later]);
+          expect(summarizeChecks(rollup)?.failed).toBe(0);
+          expect(failingCheckNames(rollup)).toEqual([]);
+          expect(failingActionsRuns(rollup, 'https://github.com/o/r/pull/1')).toEqual([]);
+        }
+      }
+    }
+    // One that ran before both still says more than the skipped one.
+    const passed = ran('0', 'SUCCESS', '2026-11-01T09:00:00Z', '2026-11-01T09:01:00Z');
+    expect(latestChecks([passed, cancelled, ran('2', 'SKIPPED', '2026-11-01T10:00:15Z', '2026-11-01T10:00:15Z')])).toEqual([passed]);
+    // Nothing came after it: it stands.
+    expect(failingCheckNames([passed, cancelled])).toEqual(['test']);
+  });
+
   it('drops a failed check for a run started once it was over, unless GitHub still counts it', () => {
     const failed = ran('1', 'FAILURE', '2026-11-01T10:00:00Z', '2026-11-01T10:01:00Z');
     const passed = ran('2', 'SUCCESS', '2026-11-01T10:03:00Z', '2026-11-01T10:04:00Z');
