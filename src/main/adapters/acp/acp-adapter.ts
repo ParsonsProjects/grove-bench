@@ -113,6 +113,9 @@ export interface AcpAgentDefinition {
    *  them to run or schedule. Without it, the shared `.agents/skills`. The
    *  agent runs its skills itself; Grove only reads the list. */
   skillDirs?: SkillDirs;
+  /** It takes what follows `file://` in a link as the path itself, so a link
+   *  has to carry the path as Windows writes it, not as a URL does. */
+  plainFileLinks?: true;
 }
 
 /** How long the agent gets to answer `initialize` and set up a session. */
@@ -1358,7 +1361,7 @@ class AcpQuery {
     // and audio go inline only when it says it takes them.
     const caps = this.init?.agentCapabilities?.promptCapabilities;
     const link = (filePath: string, name: string, mimeType: string, size: number) =>
-      ({ type: 'resource_link', uri: pathToFileURL(filePath).href, name, ...(mimeType ? { mimeType } : {}), size });
+      ({ type: 'resource_link', uri: this.def.plainFileLinks ? `file://${filePath}` : pathToFileURL(filePath).href, name, ...(mimeType ? { mimeType } : {}), size });
     let leftOut = 0;
     for (const img of message.images ?? []) {
       if (caps?.image === true && isImageMediaType(img.mediaType)) blocks.push({ type: 'image', data: img.data, mimeType: img.mediaType });

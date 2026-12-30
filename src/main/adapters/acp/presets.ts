@@ -58,6 +58,10 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     // Gemini CLI 0.74.1 gives the HTTP status as the error's code
     // (acpSession.ts); Google answers 400 for a key that isn't valid.
     keyMayBeRefused: (e) => [400, 401, 403].includes(e.code),
+    // Both from packages/cli/src/acp/acpSession.ts in Gemini CLI 0.74.1:
+    // #resolvePrompt cuts `file://` off a link and opens the rest, without
+    // decoding it, and handleApprovalModeChanged sends the mode as text.
+    plainFileLinks: true,
     installCommand: 'npm install -g @google/gemini-cli',
     // https://geminicli.com/docs/cli/skills/. Google's docs don't say which
     // of the two wins on a name clash; guides say the .agents alias does

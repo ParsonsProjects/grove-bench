@@ -686,6 +686,19 @@ describe('AcpAdapter', () => {
       expect(blocks).toEqual([{ type: 'audio', data: 'SUQz', mimeType: 'audio/wav' }, link(wma), link(noData)]);
     });
 
+    it('links a file by its plain path for an agent that takes one as it stands', async () => {
+      const paths = [
+        'C:\\Users\\Ann Lee\\q3 report.pdf', '\\\\server\\share\\q3.pdf', 'C:\\100%\\a%20b.pdf', 'C:\\notes #1.pdf', 'C:\\Users\\Zoë\\報告.pdf',
+      ];
+      const handle = await new AcpAdapter({ ...def(), plainFileLinks: true }).start(config());
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'blocks', files: paths.map((p) => ({ ...pdf, path: p })) });
+      const turn = await until(handle, 'result');
+      handle.close();
+      const blocks = JSON.parse((turn.find((e) => e.type === 'assistant_text') as { text: string }).text) as { uri: string }[];
+      expect(blocks.map((b) => b.uri.slice('file://'.length))).toEqual(paths);
+    });
+
     it('links an image by its saved copy for an agent that can\'t take images', async () => {
       const shot = { data: 'iVBORw==', mediaType: 'image/png' as const, name: 'shot.png', path: path.join(dir, 'd.png') };
       const [blocks] = await sentBlocks('noimage', { text: 'blocks', images: [shot] });
