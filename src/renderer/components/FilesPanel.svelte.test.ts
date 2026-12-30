@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, within, waitFor } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
@@ -18,6 +18,10 @@ const FILES: ThreadFile[] = [
   { kind: 'image', from: 'user', image: { file: 'a.png', name: 'mock.png' }, eventIndex: 2 },
   { kind: 'text', name: 'notes.ts', size: 3, eventIndex: 2 },
 ];
+
+// The lightbox loads its code the first time an image or its menu opens. Load
+// it before the tests, so none waits for it to compile.
+beforeAll(async () => { await import('./ImageLightbox.svelte'); }, 30_000);
 
 afterEach(() => {
   cleanup();
