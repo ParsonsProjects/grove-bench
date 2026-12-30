@@ -127,6 +127,11 @@ describe('PermissionBlock plan approval', () => {
 
 describe('PermissionBlock timeout', () => {
   it('says nobody answered instead of a plain "denied"', () => {
+    render(PermissionBlock, { ...props, resolved: true, decision: 'deny', unanswered: true });
+    expect(screen.getByText('not answered')).toBeInTheDocument();
+    expect(screen.queryByText('denied')).toBeNull();
+    cleanup();
+
     render(PermissionBlock, { ...props, resolved: true, decision: 'deny', timedOut: true });
     expect(screen.getByText('no answer after 30 minutes, so it was denied')).toBeInTheDocument();
   });

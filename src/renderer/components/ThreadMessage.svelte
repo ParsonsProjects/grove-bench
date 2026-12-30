@@ -75,6 +75,7 @@
     resolved={msg.resolved}
     decision={msg.decision}
     timedOut={msg.timedOut}
+    unanswered={msg.unanswered}
     decisionReason={msg.decisionReason}
     isPlanExecution={msg.isPlanExecution}
     toolCategory={msg.toolCategory}

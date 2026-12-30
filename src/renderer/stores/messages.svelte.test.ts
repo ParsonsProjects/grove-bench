@@ -1974,6 +1974,35 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
     messageStore.markSessionStopped(SID);
     expect(pendingById()['bg-child']).toBe(false);
   });
+
+  describe('a tool result for a permission with no answer logged', () => {
+    const events = (isError: boolean) => [
+      ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: { command: 'npm test' }, toolUseId: 'tu', uuid: 'u' }),
+      ev({ type: 'permission_request', requestId: 'r', toolUseId: 'tu', toolName: 'Bash', toolInput: { command: 'npm test' } }),
+      ev({ type: 'tool_result', toolUseId: 'tu', content: 'x', isError }),
+    ];
+    const permission = () => messageStore.getMessages(SID).find((m) => m.kind === 'permission');
+
+    it.each(['live', 'replayed'])('is no consent when the call failed (%s)', (how) => {
+      if (how === 'live') for (const e of events(true)) messageStore.ingestEvent(SID, e);
+      else messageStore.replayEvents(SID, events(true));
+      expect(permission()).toMatchObject({ resolved: true, decision: 'deny', unanswered: true });
+    });
+
+    it.each(['live', 'replayed'])('still reads as allowed when the call worked (%s)', (how) => {
+      if (how === 'live') for (const e of events(false)) messageStore.ingestEvent(SID, e);
+      else messageStore.replayEvents(SID, events(false));
+      expect(permission()).toMatchObject({ resolved: true, decision: 'allow' });
+      expect(permission()).not.toHaveProperty('unanswered');
+    });
+
+    it('keeps an answer given, whatever the call came to', () => {
+      const [call, request, failed] = events(true);
+      for (const e of [call, request, ev({ type: 'permission_resolved', requestId: 'r', toolUseId: 'tu', decision: 'allow' }), failed]) messageStore.ingestEvent(SID, e);
+      expect(permission()).toMatchObject({ resolved: true, decision: 'allow' });
+      expect(permission()).not.toHaveProperty('unanswered');
+    });
+  });
 });
 
 describe('background task cleanup (delegates to backgroundTaskStore)', () => {

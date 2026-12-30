@@ -147,6 +147,8 @@ export interface ChatPermissionMessage {
   decision?: 'allow' | 'deny';
   /** Denied because nobody answered in time, not by the user. */
   timedOut?: boolean;
+  /** Its call failed with no answer logged, so there is none to show. */
+  unanswered?: boolean;
   decisionReason?: string;
   suggestions?: unknown[];
   /** Set by the adapter when this permission is for executing a plan. */
@@ -2904,12 +2906,16 @@ class MessageStore {
           ...(event.images?.length ? { images: event.images } : {}),
         };
       }
-      // Fallback: if a tool_result exists, the tool ran, so the permission
+      // Fallback: if the call worked, the tool ran, so the permission
       // was allowed. permission_resolved is the primary path but this catches
-      // cases where that event is lost or from pre-refactor history.
+      // cases where that event is lost or from pre-refactor history. One that
+      // failed may never have run (the turn was stopped, say), so it says
+      // only that nobody answered.
       if (m.kind === 'permission' && m.toolUseId === event.toolUseId && !m.resolved) {
         changed = true;
-        return { ...m, resolved: true as const, decision: 'allow' as const };
+        return event.isError
+          ? { ...m, resolved: true as const, decision: 'deny' as const, unanswered: true }
+          : { ...m, resolved: true as const, decision: 'allow' as const };
       }
       if (m.kind === 'question' && m.toolUseId === event.toolUseId && !m.resolved) {
         changed = true;
