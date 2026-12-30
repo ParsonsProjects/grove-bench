@@ -74,11 +74,12 @@
   let next = $derived(track.next);
   /** Origin's copy of the branch has commits this one lacks, so a push
    *  would be refused (pushRefused in lib/ship-track.ts). */
-  let pushRefused = $derived(next?.action === 'catch-up');
+  let pushRefused = $derived(next?.action === 'catch-up' && sync.ahead > 0);
+  let tone = $derived<'danger' | 'warning' | 'plain'>(next?.action === 'retry-push' ? 'danger' : pushRefused ? 'warning' : 'plain');
   let fetchFailed = $derived(prStore.fetchFailedBySession[id] ?? false);
   let humanAlert = $derived(prStore.getAlerts(id).find((a) => a.kind === 'needs_human'));
 
-  let uncommitted = $derived(prStore.uncommittedIn(id));
+  let uncommitted = $derived(prStore.uncommittedIn(id) ?? 0);
   let createState = $derived(prStore.askState(id, 'create-pr'));
 
   function openPr() {
@@ -123,7 +124,7 @@
     <AgentAsk {id} next label="Resolve with agent" title="Ask the agent to merge the base branch in, resolve the conflicts and push" asked={prInfo ? prStore.askState(id, `conflicts:${prInfo.number}`) : null} onclick={() => onask('resolve-conflicts')} />
     <Button size="xs" variant="external" onclick={openPr}>Open on GitHub<ExternalLink class="size-3" /></Button>
   {:else if action === 'catch-up'}
-    <AgentAsk {id} next label="Sort it out with agent" title="Ask the agent to pull those commits in and push. It asks you before any force push" asked={prStore.askState(id, 'catch-up')} onclick={() => onask('catch-up')} />
+    <AgentAsk {id} next label={sync.ahead > 0 ? 'Sort it out with agent' : 'Pull with agent'} title={sync.ahead > 0 ? 'Ask the agent to pull those commits in and push. It asks you before any force push' : 'Ask the agent to pull those commits in and say what they change'} asked={prStore.askState(id, 'catch-up')} onclick={() => onask('catch-up')} />
   {:else if action === 'open-pr'}
     <Button size="xs" variant="external" onclick={openPr} data-region-focus>Open on GitHub<ExternalLink class="size-3" /></Button>
   {/if}
@@ -156,13 +157,14 @@
   {/if}
   {#if notice}<p class="text-amber-500" role="status">{notice}</p>{/if}
 
-  <!-- A PR action the app takes itself has its own (PrNext). -->
-  {#if next && prInfo && next.action && PR_ACTIONS.has(next.action)}
-    <PrNext {id} {next} {prInfo} {onlost} />
+  <!-- A PR action the app takes itself has its own (PrNext), as does a
+       merge offered beside another step. -->
+  {#if next && prInfo && (next.canMerge || (next.action && PR_ACTIONS.has(next.action)))}
+    <PrNext {id} {next} {prInfo} {tone} {onlost} step={next.canMerge ? nextActions : undefined} />
   {:else if next}
     <NextStep
       title={next.headline}
-      tone={next.action === 'retry-push' ? 'danger' : pushRefused ? 'warning' : 'plain'}
+      {tone}
       actions={next.action ? nextActions : undefined}
     >
       {#if next.detail}<p>{next.detail}</p>{/if}

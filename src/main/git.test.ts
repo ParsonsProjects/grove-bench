@@ -24,6 +24,7 @@ import {
   branchHasRemote,
   renameBranch,
   fileDiff,
+  fileDiffArgs,
   blobLines,
   gitPatch,
   MAX_TEXT_FILE_BYTES,
@@ -69,11 +70,16 @@ type GitResult = Parameters<typeof mockExeca.mockResolvedValue>[0];
 const printed = (stdout: string | Buffer) => ({ stdout }) as GitResult;
 
 /** Answer git by command (args joined with spaces, matched by prefix)
- *  rather than by call order. Unmatched commands print nothing. */
+ *  rather than by call order. Unmatched commands print nothing. A ref whose
+ *  merge base is an error is one the repository doesn't have. */
 function scriptGit(answers: Record<string, string | Error>) {
   mockExeca.mockImplementation((async (_cmd: string, args: string[]) => {
     const line = args.join(' ');
     const key = Object.keys(answers).find((k) => line.startsWith(k));
+    if (key === undefined && line.startsWith('rev-parse --verify --quiet')) {
+      const missing = [`merge-base ${args[3].replace('^{commit}', '')} HEAD`, 'merge-base'].some((k) => answers[k] instanceof Error);
+      return { stdout: '', stderr: '', exitCode: missing ? 1 : 0 };
+    }
     const answer = key === undefined ? '' : answers[key];
     if (answer instanceof Error) throw answer;
     return { stdout: answer };
@@ -462,26 +468,25 @@ describe('unstageFile()', () => {
 });
 
 describe('commit()', () => {
-  it('calls git commit with the message', async () => {
-    mockExeca.mockResolvedValue(printed(''));
-    await commit('/repo', 'my message');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['commit', '-m', 'my message'], { cwd: '/repo' });
-  });
-
   it('rejects an empty or whitespace-only message without calling git', async () => {
-    await expect(commit('/repo', '   ')).rejects.toThrow();
+    await expect(commit('/repo', '   ', '')).rejects.toThrow();
     expect(mockExeca).not.toHaveBeenCalled();
   });
 });
 
 describe('isTracked()', () => {
   it('asks git whether the path is in the index', async () => {
-    mockExeca.mockResolvedValue(printed('src/a.ts'));
+    const exits = (exitCode: number, stderr = '') => mockExeca.mockResolvedValue({ exitCode, stdout: '', stderr } as GitResult);
+    exits(0);
     expect(await isTracked('/repo', 'src/a.ts')).toBe(true);
-    expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '--error-unmatch', '--', 'src/a.ts'], { cwd: '/repo' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '--error-unmatch', '--', ':(literal)src/a.ts'], expect.objectContaining({ cwd: '/repo' }));
 
-    mockExeca.mockRejectedValue(new Error("error: pathspec 'new.ts' did not match any file(s) known to git"));
+    exits(1, "error: pathspec 'new.ts' did not match any file(s) known to git");
     expect(await isTracked('/repo', 'new.ts')).toBe(false);
+
+    // Git failing doesn't make it a new file.
+    exits(128, 'fatal: index file corrupt');
+    await expect(isTracked('/repo', 'src/a.ts')).rejects.toThrow('index file corrupt');
   });
 });
 
@@ -489,21 +494,21 @@ describe('fileDiff()', () => {
   it('diffs the working tree against the index for unstaged changes', async () => {
     mockExeca.mockResolvedValue(printed('unstaged patch'));
     const out = await fileDiff('/repo', 'src/a.ts', { staged: false });
-    expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--', 'src/a.ts'], { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
     expect(out).toBe('unstaged patch');
   });
 
   it('diffs the index against HEAD for staged changes (--cached)', async () => {
     mockExeca.mockResolvedValue(printed('staged patch'));
     const out = await fileDiff('/repo', 'src/a.ts', { staged: true });
-    expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--cached', '--', 'src/a.ts'], { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs(['--cached'], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
     expect(out).toBe('staged patch');
   });
 
   it('defaults to the unstaged (working-tree) diff', async () => {
     mockExeca.mockResolvedValue(printed(''));
     await fileDiff('/repo', 'src/a.ts');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--', 'src/a.ts'], { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
   });
 
   it('stops git at a limit the caller gives', async () => {
@@ -570,6 +575,7 @@ describe('detectBinaryDiff()', () => {
   it('returns false for a normal text patch', () => {
     const out = '@@ -1,2 +1,2 @@\n-old\n+new\n context\n';
     expect(detectBinaryDiff(out)).toBe(false);
+    expect(detectBinaryDiff('@@ -1 +1,2 @@\n+GIT binary patch\n+Binary files a and b differ\n')).toBe(false);
   });
 
   it('returns false for empty input', () => {
@@ -674,12 +680,13 @@ describe('syncStatus()', () => {
     expect(mockExeca).toHaveBeenNthCalledWith(2, 'git', ['rev-list', '--left-right', '--count', '@{u}...HEAD'], { cwd: '/repo' });
   });
 
-  it('falls back to zero counts when rev-list fails', async () => {
+  it('throws when the commits cannot be counted, rather than say there are none', async () => {
     mockExeca
       .mockResolvedValueOnce(printed('origin/feat/x'))
       .mockRejectedValueOnce(new Error('bad revision'));
-    expect(await syncStatus('/repo')).toEqual({ upstream: 'origin/feat/x', ahead: 0, behind: 0 });
+    await expect(syncStatus('/repo')).rejects.toThrow('bad revision');
   });
+
   it('passes on a background command skipped with its host down, rather than read it as no upstream or no counts', async () => {
     const skipped = () => Object.assign(new Error('git rev-parse was skipped rather than run in the main process'), { skipped: true });
     mockExeca.mockRejectedValueOnce(skipped());
@@ -742,7 +749,7 @@ describe('branchCommits()', () => {
       throw new Error('not a git repository');
     }) as never);
     const err = await branchCommits('/repo', 'main').catch((e: unknown) => e);
-    expect(err).toEqual(new Error('No merge base with main'));
+    expect(err).toEqual(new Error('not a git repository'));
     expect(err).not.toBeInstanceOf(MissingBaseError);
   });
 
@@ -784,9 +791,33 @@ describe('resolveMergeBase()', () => {
     scriptGit({
       'merge-base refs/heads/main HEAD': 'local',
       'merge-base origin/main HEAD': 'remote',
-      'merge-base --is-ancestor local remote': new Error('not an ancestor'),
+      'merge-base --is-ancestor local remote': Object.assign(new Error('not an ancestor'), { exitCode: 1 }),
     });
     expect(await resolveMergeBase('/repo', 'main')).toEqual({ ref: 'refs/heads/main', mergeBase: 'local' });
+  });
+
+  it("takes origin's copy of a pull request's base, else the local one", async () => {
+    scriptGit({
+      'merge-base refs/heads/main HEAD': 'local',
+      'merge-base origin/main HEAD': 'remote',
+      'merge-base --is-ancestor local remote': Object.assign(new Error('not an ancestor'), { exitCode: 1 }),
+    });
+    expect(await resolveMergeBase('/repo', 'main', { asPr: true })).toEqual({ ref: 'origin/main', mergeBase: 'remote' });
+
+    scriptGit({ 'merge-base refs/heads/main HEAD': 'local', 'merge-base origin/main HEAD': new Error('unknown revision') });
+    expect(await resolveMergeBase('/repo', 'main', { asPr: true })).toEqual({ ref: 'refs/heads/main', mergeBase: 'local' });
+  });
+
+  it("doesn't take git failing for a missing base", async () => {
+    // Skipped, as background git is while its process restarts.
+    scriptGit({ 'merge-base': Object.assign(new Error('Skipped'), { skipped: true }) });
+    await expect(resolveMergeBase('/repo', 'main')).rejects.toThrow('Skipped');
+
+    mockExeca.mockImplementation((async (_cmd: string, args: string[]) => {
+      if (args[0] === 'merge-base') throw Object.assign(new Error('timed out'), { timedOut: true });
+      return { exitCode: 0, stdout: '', stderr: '' };
+    }) as never);
+    await expect(resolveMergeBase('/repo', 'main')).rejects.toThrow('timed out');
   });
 
   it('never passes a base that git would read as an option', async () => {

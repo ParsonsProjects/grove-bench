@@ -92,9 +92,7 @@
   });
 
   let changedPaths = $derived(
-    gitStatusStore.getStatus(sessionId).entries
-      .filter((e) => e.status !== 'deleted')
-      .map((e) => e.filePath),
+    gitStatusStore.getChanged(sessionId).filter((f) => !f.gone).map((f) => f.filePath),
   );
 
   let results = $derived.by((): PickerResults => {

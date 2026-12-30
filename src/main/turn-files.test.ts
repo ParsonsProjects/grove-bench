@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 vi.mock('./logger.js', () => ({
   logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
@@ -367,6 +368,63 @@ describe('TurnFiles on a real folder', () => {
 
     const { files } = await t.finish();
     expect(files.map((f) => f.path)).toEqual(['shots/home.png']);
+  });
+});
+
+describe('TurnFiles in a git repository', () => {
+  let dir: string;
+  const run = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const save = (rel: string, content = rel) => fs.writeFileSync(path.join(dir, rel), content);
+  const commit = (rel: string) => {
+    save(rel);
+    run('add', rel);
+    run('commit', '-qm', rel);
+  };
+
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'grove-turn-git-')));
+    run('init', '-q', '-b', 'main');
+    run('config', 'user.name', 't');
+    run('config', 'user.email', 't@t');
+    commit('base.png');
+    run('checkout', '-q', '-b', 'side');
+    commit('[merged].png');
+    run('checkout', '-q', '-b', 'other', 'main');
+    commit('switched.png');
+    run('checkout', '-q', 'main');
+    commit('mine.png');
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+  /** The files listed for a turn that begins now, does `work`, and touches `paths`. */
+  async function made(work: () => void, ...paths: string[]) {
+    // Git keeps its times to the second, and the setup's commits aren't the turn's.
+    await new Promise((r) => setTimeout(r, 1000 - (Date.now() % 1000)));
+    const w = fakeWatch();
+    const t = new TurnFiles(dir, Date.now(), { watch: w.watch });
+    work();
+    paths.forEach((p) => w.change(p));
+    return (await t.finish()).files.map((f) => f.path);
+  }
+
+  it("leaves out what a merge or a branch switch brought in, and keeps the agent's own", async () => {
+    expect(await made(() => {
+      run('merge', '-q', '--no-edit', 'side');
+      save('new.png');
+      save('base.png', 'drawn again');
+      commit('committed.png');
+    }, '[merged].png', 'new.png', 'base.png', 'committed.png')).toEqual(['base.png', 'committed.png', 'new.png']);
+    run('checkout', '-q', '--', '.');
+    expect(await made(() => run('checkout', '-q', 'other'), 'switched.png')).toEqual([]);
+  });
+
+  it('keeps one the agent added to an earlier commit, and leaves out those a rebase wrote again', async () => {
+    expect(await made(() => {
+      save('added.png');
+      run('add', 'added.png');
+      run('commit', '-q', '--amend', '--no-edit');
+      run('rebase', '-q', 'side');
+    }, 'added.png', 'mine.png', '[merged].png')).toEqual(['added.png']);
   });
 });
 

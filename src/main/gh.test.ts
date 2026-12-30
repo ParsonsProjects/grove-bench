@@ -157,14 +157,14 @@ describe('summarizeChecks()', () => {
     expect(summarizeChecks([])).toBeNull();
   });
 
-  it('counts CheckRun conclusions', () => {
+  it('counts CheckRun conclusions, and a skipped check as skipped', () => {
     const rollup = [
       { conclusion: 'SUCCESS', status: 'COMPLETED' },
       { conclusion: 'FAILURE', status: 'COMPLETED' },
       { conclusion: 'SKIPPED', status: 'COMPLETED' },
       { conclusion: '', status: 'IN_PROGRESS' },
     ];
-    expect(summarizeChecks(rollup)).toEqual({ total: 4, passed: 2, failed: 1, pending: 1 });
+    expect(summarizeChecks(rollup)).toEqual({ total: 4, passed: 1, failed: 1, pending: 1, skipped: 1 });
   });
 
   it('counts StatusContext states', () => {
@@ -192,7 +192,7 @@ describe('prStatus()', () => {
     const result = await prStatus('/repo', 'feat/x');
     expect(mockRun).toHaveBeenCalledWith(
       'gh',
-      ['pr', 'view', 'feat/x', '--json', 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests'],
+      ['pr', 'view', 'feat/x', '--json', 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner'],
       { cwd: '/repo', ...READS },
     );
     expect(result).toEqual({
@@ -255,6 +255,24 @@ describe('prStatus()', () => {
     const result = await prStatus('/repo', 'feat/x');
     expect(result?.failingRuns).toEqual([{ repo: 'o/r', runId: '123', jobs: [{ id: '456', name: 'test' }] }]);
     expect(result?.otherFailingChecks).toEqual(['codecov/patch']);
+  });
+
+  it("takes a reviewer's standing request for changes, whatever GitHub decides by the branch's rules", async () => {
+    const decision = async (reviewDecision: string | null, ...reviews: [string, string][]) => {
+      mockRun.mockResolvedValue(printed(JSON.stringify({
+        number: 7, url: 'https://github.com/o/r/pull/7', author: { login: 'me' }, reviewDecision,
+        reviews: reviews.map(([login, state], i) => ({ id: `R${i}`, author: { login }, state })),
+      })));
+      return (await prStatus('/repo', 'feat'))?.reviewDecision;
+    };
+    // No review is required: GitHub decides nothing.
+    expect(await decision('', ['alice', 'CHANGES_REQUESTED'])).toBe('CHANGES_REQUESTED');
+    expect(await decision(null, ['alice', 'CHANGES_REQUESTED'], ['alice', 'COMMENTED'], ['bob', 'APPROVED'])).toBe('CHANGES_REQUESTED');
+    // Approved by one who may, and not by another.
+    expect(await decision('APPROVED', ['alice', 'CHANGES_REQUESTED'], ['bob', 'APPROVED'])).toBe('CHANGES_REQUESTED');
+    // Taken back, by an approval or a dismissal.
+    expect(await decision('', ['alice', 'CHANGES_REQUESTED'], ['alice', 'APPROVED'])).toBe('');
+    expect(await decision('', ['alice', 'DISMISSED'])).toBe('');
   });
 
   it('carries GitHub\'s merge verdict, auto-merge, reviewers, requested reviewers and running checks', async () => {
@@ -347,7 +365,7 @@ describe('prStatus()', () => {
 });
 
 describe('prList()', () => {
-  const FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests';
+  const FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner';
 
   it('lists every PR for the head branch, in any state, with head and base names', async () => {
     mockRun.mockResolvedValue(printed(JSON.stringify([
@@ -577,6 +595,17 @@ describe('prsForBranches()', () => {
 });
 
 describe('commentSignature()', () => {
+  it('changes for an edit by someone in the repository, not for a bot rewriting its comment', () => {
+    const sig = (body: string, authorAssociation: string) => commentSignature([{ id: 'C1', author: { login: 'a' }, authorAssociation, body }], [{ id: 'R1', author: { login: 'a' }, authorAssociation, state: 'COMMENTED', body }]);
+    expect(sig('Fix this', 'MEMBER')).toEqual(sig('Fix this', 'MEMBER'));
+    const [comment, review] = sig('Fix that', 'MEMBER');
+    expect(sig('Fix this', 'MEMBER')).not.toContain(comment);
+    expect(sig('Fix this', 'MEMBER')).not.toContain(review);
+    expect(sig('Coverage 80%', 'NONE')).toEqual(['c:C1', 'r:R1']);
+    // What it is of comes first, so an edit can be told from a new one (pr-watch.ts).
+    expect([comment, review].map((entry) => entry.split('#')[0])).toEqual(['c:C1', 'r:R1']);
+  });
+
   it('excludes the ignored user\'s own comments and reviews', () => {
     const comments = [
       { id: 'C1', author: { login: 'alan' } },
@@ -701,7 +730,8 @@ describe('prReviewComments()', () => {
           { id: 22, body: '  ' },
         ]))); // issues/N/comments
 
-    const result = await prReviewComments('/repo', 42);
+    const { list: result, more } = await prReviewComments('/repo', 42);
+    expect(more).toBe(false);
     expect(mockRun).toHaveBeenCalledWith('gh', ['api', 'repos/{owner}/{repo}/pulls/42/comments?per_page=100'], { cwd: '/repo', ...READS });
     expect(mockRun).toHaveBeenCalledWith('gh', ['api', 'repos/{owner}/{repo}/issues/42/comments?per_page=100'], { cwd: '/repo', ...READS });
     expect(result).toEqual([
@@ -709,6 +739,16 @@ describe('prReviewComments()', () => {
       { id: 'comment-9', author: 'bob', authorAssociation: 'COLLABORATOR', path: 'src/a.ts', line: 12, body: 'Rename this variable' },
       { id: 'discussion-21', author: 'dave', authorAssociation: 'OWNER', body: 'Please also update the changelog' },
     ]);
+  });
+
+  it("says there are more by GitHub's page, not by what is left of it", async () => {
+    // A review with no words of its own isn't in the list, but took a place.
+    const reviews = (n: number) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: i, body: i === 0 ? 'Nit' : '', state: 'COMMENTED' })));
+    let n = 100;
+    mockRun.mockImplementation(async (_cmd, args) => printed(args[1]?.includes('/reviews') ? reviews(n) : '[]'));
+    expect(await prReviewComments('/repo', 42)).toMatchObject({ list: [{ id: 'review-0' }], more: true });
+    n = 99;
+    expect((await prReviewComments('/repo', 42)).more).toBe(false);
   });
 
   it('returns conversation comments even when a review never happened', async () => {
@@ -719,7 +759,7 @@ describe('prReviewComments()', () => {
           { id: 30, body: 'Can you split this PR?', user: { login: 'erin' }, author_association: 'MEMBER' },
         ]))); // issues/N/comments
 
-    expect(await prReviewComments('/repo', 42)).toEqual([
+    expect((await prReviewComments('/repo', 42)).list).toEqual([
       { id: 'discussion-30', author: 'erin', authorAssociation: 'MEMBER', body: 'Can you split this PR?' },
     ]);
   });
@@ -728,7 +768,7 @@ describe('prReviewComments()', () => {
     const hunk = ['@@ -1,20 +1,20 @@ function a()', ...Array.from({ length: 20 }, (_, i) => ` line ${i}`), '+changed'].join('\n');
     mockRun.mockImplementation(async (_cmd, args) => printed(args[1]?.includes('pulls/42/comments')
       ? JSON.stringify([{ id: 1, body: 'a', path: 'a.ts', diff_hunk: hunk }, { id: 2, body: 'b', path: 'a.ts', diff_hunk: hunk, in_reply_to_id: 1 }]) : '[]'));
-    const [first, reply] = await prReviewComments('/repo', 42);
+    const { list: [first, reply] } = await prReviewComments('/repo', 42);
     const lines = first.hunk!.split('\n');
     expect(lines.at(-1)).toBe('+changed');
     expect(lines.length).toBeLessThanOrEqual(12);
@@ -752,7 +792,7 @@ describe('prReviewComments()', () => {
         : '[]',
     ));
     const base = { authorAssociation: 'MEMBER', path: 'a.ts', createdAt: '2026-01-01T00:00:00Z' };
-    expect(await prReviewComments('/repo', 42, 'me')).toEqual([
+    expect((await prReviewComments('/repo', 42, 'me')).list).toEqual([
       { ...base, id: 'comment-1', author: 'bob', line: 3, body: 'c1', url: 'https://github.com/o/r/pull/42#r1', resolved: true },
       { ...base, id: 'comment-2', author: 'me', mine: true, line: 3, body: 'c2', url: 'https://github.com/o/r/pull/42#r2', replyTo: 'comment-1', resolved: true },
       { ...base, id: 'comment-3', author: 'bob', line: 9, body: 'c3', url: 'https://github.com/o/r/pull/42#r3', outdated: true },
@@ -773,7 +813,7 @@ describe('prReviewComments()', () => {
       }
       return printed(args[1].includes('pulls/42/comments') ? JSON.stringify([1, 2, 3].map((id) => ({ id, body: `c${id}`, path: 'a.ts', line: 3 }))) : '[]');
     });
-    expect((await prReviewComments('/repo', 42)).map((c) => !!c.resolved)).toEqual([true, true, false]);
+    expect((await prReviewComments('/repo', 42)).list.map((c) => !!c.resolved)).toEqual([true, true, false]);
   });
 });
 
@@ -989,6 +1029,60 @@ describe('latestChecks()', () => {
     ];
     expect(summarizeChecks(rollup)).toEqual({ total: 2, passed: 2, failed: 0, pending: 0 });
     expect(failingCheckNames(rollup)).toEqual([]);
+  });
+
+  /** A job of a run, from its start to its end. */
+  const ran = (run: string, conclusion: string, startedAt: string, completedAt: string) =>
+    ({ ...job('test', run, `${run}0`, conclusion, startedAt), completedAt });
+
+  it('keeps a failed check that another run of the same workflow passed beside', () => {
+    // On push and on pull_request, for one commit.
+    const failed = ran('1', 'FAILURE', '2026-11-01T10:00:00Z', '2026-11-01T10:05:00Z');
+    const passed = ran('2', 'SUCCESS', '2026-11-01T10:00:20Z', '2026-11-01T10:04:00Z');
+    for (const rollup of [[failed, passed], [passed, failed]]) {
+      expect(latestChecks(rollup)).toEqual(rollup);
+      expect(failingCheckNames(rollup)).toEqual(['test']);
+    }
+    // Still queued, or skipped, in the other run: it says nothing of the failure.
+    const queued = job('test', '2', '20', '', '0001-01-01T00:00:00Z', 'QUEUED');
+    expect(failingCheckNames([failed, queued])).toEqual(['test']);
+    expect(failingCheckNames([failed, ran('2', 'SKIPPED', '2026-11-01T10:06:00Z', '2026-11-01T10:06:00Z')])).toEqual(['test']);
+    // Two that passed beside each other are one check.
+    expect(latestChecks([{ ...failed, conclusion: 'SUCCESS' }, passed])).toEqual([passed]);
+  });
+
+  it('drops a cancelled check for any later run, even one that skipped it or that GitHub calls unstable', () => {
+    // Opened with a label: the first run is cancelled for the second, whose job has nothing to do.
+    const cancelled = ran('1', 'CANCELLED', '2026-11-01T10:00:15Z', '2026-11-01T10:00:20Z');
+    for (const conclusion of ['SKIPPED', 'SUCCESS']) {
+      for (const start of ['2026-11-01T10:00:15Z', '2026-11-01T10:00:18Z']) {
+        const later = ran('2', conclusion, start, '2026-11-01T10:01:00Z');
+        for (const rollup of [[cancelled, later], [later, cancelled]]) {
+          expect(latestChecks(rollup)).toEqual([later]);
+          expect(latestChecks(rollup, true)).toEqual([later]);
+          expect(summarizeChecks(rollup)?.failed).toBe(0);
+          expect(failingCheckNames(rollup)).toEqual([]);
+          expect(failingActionsRuns(rollup, 'https://github.com/o/r/pull/1')).toEqual([]);
+        }
+      }
+    }
+    // One that ran before both still says more than the skipped one.
+    const passed = ran('0', 'SUCCESS', '2026-11-01T09:00:00Z', '2026-11-01T09:01:00Z');
+    expect(latestChecks([passed, cancelled, ran('2', 'SKIPPED', '2026-11-01T10:00:15Z', '2026-11-01T10:00:15Z')])).toEqual([passed]);
+    // Nothing came after it: it stands.
+    expect(failingCheckNames([passed, cancelled])).toEqual(['test']);
+  });
+
+  it('drops a failed check for a run started once it was over, unless GitHub still counts it', () => {
+    const failed = ran('1', 'FAILURE', '2026-11-01T10:00:00Z', '2026-11-01T10:01:00Z');
+    const passed = ran('2', 'SUCCESS', '2026-11-01T10:03:00Z', '2026-11-01T10:04:00Z');
+    expect(latestChecks([failed, passed])).toEqual([passed]);
+    expect(latestChecks([failed, passed], true)).toEqual([failed, passed]);
+    // Something else says why.
+    const lint = { ...ran('2', 'FAILURE', '2026-11-01T10:03:00Z', '2026-11-01T10:04:00Z'), name: 'lint' };
+    expect(latestChecks([failed, passed, lint], true)).toEqual([passed, lint]);
+    // An attempt of the same run is never the reason.
+    expect(latestChecks([failed, { ...passed, detailsUrl: failed.detailsUrl }], true)).toHaveLength(1);
   });
 
   it('keeps other apps\' checks by name, and a newer completed attempt over a stale one', () => {

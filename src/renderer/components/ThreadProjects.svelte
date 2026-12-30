@@ -11,7 +11,6 @@
   import { store } from '../stores/sessions.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
-  import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
   import { prStateWord, projectFacts } from '../lib/linked-summary.js';
   import { checkoutId } from '../../shared/checkout-id.js';
@@ -70,7 +69,6 @@
     const row = (repo: string, status?: LinkedProjectStatus, isLinked = false): Row => {
       const id = checkoutId(sessionId, isLinked ? repo : null);
       const pr = prStore.getPr(id);
-      const uncommitted = isLinked ? status?.uncommitted : gitStatusStore.getStatus(sessionId).entries.length;
       const sync = isLinked ? status?.sync : prStore.getSync(id);
       const known = !isLinked || !!status;
       return {
@@ -78,7 +76,7 @@
         linked: isLinked ? { status } : null,
         branch: prStore.branchOf(id),
         missing: status?.missing === true,
-        facts: known ? [...projectFacts(uncommitted, sync), pr ? `PR #${pr.number} ${prStateWord(pr)}` : 'no PR yet'].join(' · ') : 'Reading…',
+        facts: known ? [...projectFacts(prStore.uncommittedIn(id), sync), pr ? `PR #${pr.number} ${prStateWord(pr)}` : 'no PR yet'].join(' · ') : 'Reading…',
       };
     };
     return [row(session.repoPath), ...linked.map((repo) => row(repo, statuses.find((l) => l.repoPath === repo), true))];

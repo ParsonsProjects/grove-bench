@@ -15,7 +15,7 @@ describe('changesFocusStore', () => {
   it('opens the Changes tab at the file, with a way back', () => {
     changesFocusStore.open(SID, { path: 'src/app.ts' });
     expect(messageStore.getActiveTab(SID)).toBe('changes');
-    expect(changesFocusStore.requested[SID]).toMatchObject({ repo: null, path: 'src/app.ts', triedBranch: false });
+    expect(changesFocusStore.requested[SID]).toMatchObject({ repo: null, path: 'src/app.ts' });
     expect(changesFocusStore.from[SID]).toBe('activity');
   });
 
@@ -43,13 +43,6 @@ describe('changesFocusStore', () => {
     changesFocusStore.found(SID);
     expect(SID in changesFocusStore.requested).toBe(false);
     expect(changesFocusStore.from[SID]).toBe('activity');
-  });
-
-  it('notes trying Branch on the same request', () => {
-    changesFocusStore.open(SID, { path: 'src/app.ts' });
-    const { id } = changesFocusStore.requested[SID];
-    changesFocusStore.tryBranch(SID);
-    expect(changesFocusStore.requested[SID]).toMatchObject({ id, triedBranch: true });
   });
 
   it('stops looking for a missing file, and says which, until the next request', () => {

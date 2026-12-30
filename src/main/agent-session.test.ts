@@ -5641,6 +5641,12 @@ describe('AgentSessionManager.listCheckpoints()', () => {
       { uuid, turn: 2, ref: 'r2', text: 'Add polling' },
       { uuid: 'rewound-away', turn: 1, ref: 'r1', text: 'Initial change', inThread: false },
     ]);
+
+    // The messages a checkpoint was due for, to tell which have none. A
+    // steer joins the turn already running.
+    session.eventHistory.push({ type: 'user_message', text: 'Faster', uuid: 'steer', at: 5, steer: true });
+    await sessionManager.listCheckpoints('test-list-cp');
+    expect(session.checkpoints.list).toHaveBeenLastCalledWith('test-list-cp', '/repo', [{ uuid, text: 'Add polling', at: expect.any(Number) }]);
     await sessionManager.destroySession('test-list-cp');
   });
 });

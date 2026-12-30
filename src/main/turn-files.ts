@@ -20,6 +20,7 @@ import { Worker } from 'node:worker_threads';
 import type { MadeFileKind } from '../shared/types.js';
 import { madeFileKind } from '../shared/attachments.js';
 import { freezeLog } from './freeze-log.js';
+import { git } from './git.js';
 import { logger } from './logger.js';
 import {
   MAX_CANDIDATES, createWatchService, isListable, isWatchMessage, type WatchMessage, type WatchRequest,
@@ -290,13 +291,14 @@ export class TurnFiles {
    * Stop watching, and return the files the turn made: still there, not
    * empty, and written since it began (watchers also report files only
    * read). A web page counts only when it is new this turn and wasn't
-   * edited in place, so editing a site's pages doesn't list them. Images
-   * come first, then by path; past MAX_LISTED they're counted in `more`.
+   * edited in place, so editing a site's pages doesn't list them. Nor do
+   * files git wrote, not the agent (see broughtIn). Images come first, then
+   * by path; past MAX_LISTED they're counted in `more`.
    */
   async finish(): Promise<{ files: FoundFile[]; more: number }> {
     await this.close();
     const since = this.startedAt - CLOCK_SLACK_MS;
-    const found: FoundFile[] = [];
+    let found: FoundFile[] = [];
     await Promise.all([...this.candidates].map(async (rel) => {
       const absPath = path.join(this.root, rel);
       const kind = madeFileKind(rel);
@@ -307,7 +309,48 @@ export class TurnFiles {
         found.push({ path: rel.split(path.sep).join('/'), absPath, kind, size: st.size });
       } catch { /* gone again: a temp file */ }
     }));
+    // Nothing to ask git about in most turns.
+    const fromGit = found.length > 0 ? await this.broughtIn(found.map((f) => f.path)) : null;
+    if (fromGit) found = found.filter((f) => !fromGit.has(f.path));
     found.sort((a, b) => Number(b.kind === 'image') - Number(a.kind === 'image') || a.path.localeCompare(b.path));
     return { files: found.slice(0, MAX_LISTED), more: Math.max(0, found.length - MAX_LISTED) };
+  }
+
+  /**
+   * Those of `paths` that a merge, a pull, a rebase or a branch switch wrote
+   * this turn: as they are in the commit checked out, and not in one the
+   * agent made this turn, which the reflog tells from the commits those
+   * bring. None in a folder without git, or when git fails: the list is
+   * better with a file too many than without the agent's.
+   */
+  private async broughtIn(paths: string[]): Promise<Set<string>> {
+    const list = async (args: string[]) => (await git(args, this.root, { optionalLocks: false })).split('\0').filter(Boolean);
+    try {
+      const changed = new Set(await list(['diff', '--name-only', '--no-renames', '-z', '--relative', 'HEAD']));
+      const tracked: string[] = [];
+      // A few at a time: Windows limits how long a command line can be.
+      for (let i = 0; i < paths.length; i += 50) {
+        tracked.push(...await list(['--literal-pathspecs', 'ls-files', '-z', '--', ...paths.slice(i, i + 50)]));
+      }
+      const committed = new Set(tracked.filter((p) => !changed.has(p)));
+      if (committed.size === 0) return committed;
+
+      // Newest first: a commit's own changes are against the entry after it,
+      // where HEAD was before, so an amend counts only what it added.
+      const log = (await git(['reflog', 'show', '--date=unix', '--format=%H%x09%gd%x09%gs', 'HEAD'], this.root)).split('\n');
+      const since = Math.floor(this.startedAt / 1000);
+      for (let i = 0; i < log.length; i++) {
+        const entry = /^(\w+)\t.*@\{(\d+)\}\t(.*)$/.exec(log[i]);
+        if (!entry || Number(entry[2]) < since) break;
+        if (!/^commit( \((amend|initial)\))?:/.test(entry[3])) continue;
+        const before = /^\w+/.exec(log[i + 1] ?? '')?.[0];
+        const range = before ? [before, entry[1]] : ['--root', '--no-commit-id', entry[1]];
+        for (const p of await list(['diff-tree', '-r', '--name-only', '--no-renames', '-z', '--relative', ...range])) committed.delete(p);
+      }
+      return committed;
+    } catch (err) {
+      logger.debug(`[turn-files] could not ask git what it wrote in ${this.root}:`, err);
+      return new Set();
+    }
   }
 }

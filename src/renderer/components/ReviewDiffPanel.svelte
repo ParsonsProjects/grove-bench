@@ -2,15 +2,19 @@
   import { tick, untrack, type Snippet } from 'svelte';
   import { messageStore, type ChatToolCallMessage } from '../stores/messages.svelte.js';
   import DiffView from './DiffView.svelte';
+  import ReviewCommentCard from './ReviewCommentCard.svelte';
   import { parseDiffLines } from '../lib/diff-parse.js';
   import { findChangedFile } from '../lib/changed-file.js';
   import { fullEditDiff, quickEditDiff, type EditDiff } from '../lib/edit-diff.js';
   import OldThenNewNotice from './OldThenNewNotice.svelte';
   import { toolViewOf } from '../../shared/tool-view.js';
-  import type { DiffLine, CommentAnchor, ContextGap } from '../lib/diff-types.js';
+  import type { CommentActions, CommentAnchor, CommentPlace, ContextGap, DiffLine, Placed, ReviewComment, ReviewDraft } from '../lib/diff-types.js';
   import { diffSize, editSize, hunkLineIndices, isLargeDiff } from '../lib/diff-highlight.js';
   import { withExpandableContext, reveal, expansionFor, type RevealedRanges } from '../lib/diff-context.js';
   import { buildReviewPrompt } from '../lib/review-prompt.js';
+  import { diffNotes } from '../lib/diff-notes.js';
+  import { visibleCode } from '../lib/visible-text.js';
+  import { commentLines, placer } from '../lib/comment-lines.js';
   import { reviewStore } from '../stores/review.svelte.js';
   import type { GitStatusEntry, FileDiffResult, FileLinesResult, GitOperation } from '../../shared/types.js';
   import CopyButton from './CopyButton.svelte';
@@ -34,7 +38,7 @@
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { menuPanel, menuItem, menuItemActive } from '$lib/components/ui/menu/index.js';
   import { matchesKey } from '../lib/keyboard-shortcuts.js';
-  import { focusMessageBox, keepFocus, moveFocus } from '../lib/return-focus.js';
+  import { focusLost, focusMessageBox, keepFocus, moveFocus } from '../lib/return-focus.js';
   import { ipcErrorText } from '$lib/mcp-errors.js';
 
   /**
@@ -48,6 +52,7 @@
   let {
     sessionId,
     sourceKey,
+    viewedIn = sourceKey,
     entries,
     active = true,
     loading = false,
@@ -82,8 +87,12 @@
   }: {
     sessionId: string;
     /** Identity of what is being compared. When it changes every per-file
-     *  cache (diffs, expansions, composer) resets. */
+     *  cache (diffs, expansions) resets. */
     sourceKey: string;
+    /** What viewed marks are for, when they outlast a comparison: the tab,
+     *  which goes on when its base changes. The content hash tells whether
+     *  that changed a file. */
+    viewedIn?: string;
     entries: GitStatusEntry[];
     /** Whether this panel is on screen. Hidden, it doesn't fetch diffs on
      *  each status refresh (one runs after every file edit); it fetches
@@ -163,21 +172,27 @@
 
   // ── Viewed tracking ──
   let reviewState = $derived(reviewStore.bySession[reviewKey]);
+  /** A mark is for what it was made in (viewedIn): having read what is
+   *  uncommitted in a file says nothing about what is committed, or about
+   *  its staged part. */
+  function viewedKey(entry: GitStatusEntry): string {
+    return `${viewedIn}${entry.staged ? ':staged' : ''}\n${entry.filePath}`;
+  }
   function isViewed(entry: GitStatusEntry): boolean {
     reviewState;
-    return reviewStore.isViewed(reviewKey, entry.filePath, entry.contentHash);
+    return reviewStore.isViewed(reviewKey, viewedKey(entry), entry.contentHash);
   }
   function changedSinceViewed(entry: GitStatusEntry): boolean {
     reviewState;
-    return reviewStore.changedSinceViewed(reviewKey, entry.filePath, entry.contentHash);
+    return reviewStore.changedSinceViewed(reviewKey, viewedKey(entry), entry.contentHash);
   }
-  let viewedCount = $derived.by(() => { reviewState; return reviewStore.viewedCount(reviewKey, entries); });
+  let viewedCount = $derived(entries.filter(isViewed).length);
 
   /** Toggle viewed; marking a file viewed moves on to the next unviewed file
    *  (like GitHub collapsing the file you just ticked). */
   function toggleViewed(entry: GitStatusEntry) {
     const next = !isViewed(entry);
-    reviewStore.setViewed(reviewKey, entry.filePath, entry.contentHash, next);
+    reviewStore.setViewed(reviewKey, viewedKey(entry), entry.contentHash, next);
     if (next) {
       const ordered = visibleEntries;
       const idx = ordered.findIndex(e => fileKey(e) === fileKey(entry));
@@ -194,11 +209,14 @@
 
   // ── Review comments (line-anchored, batched into one prompt) ──
   let comments = $derived.by(() => { reviewState; return reviewStore.getComments(reviewKey); });
-  /** Comments written against this comparison (line numbers only make sense here). */
-  let sourceComments = $derived(comments.filter(c => (c.context ?? '') === (commentContext ?? '')));
-  let composer = $state<CommentAnchor | null>(null);
-  function commentCountFor(filePath: string): number {
-    return sourceComments.filter(c => c.filePath === filePath).length;
+  /** Open comment boxes, for any comparison. */
+  let drafts = $derived(reviewStore.drafts(reviewKey));
+  /** Whether a comment or an open box is on this entry of the list. One on
+   *  a file's staged part isn't on the rest of it, nor the other way round,
+   *  unless the part it was on has gone (staged, unstaged or committed). */
+  function isOn(c: ReviewComment | ReviewDraft, entry: GitStatusEntry): boolean {
+    return c.filePath === entry.filePath && (c.context ?? '') === (commentContext ?? '')
+      && (c.staged === entry.staged || !entries.some((e) => e.filePath === c.filePath && e.staged === c.staged));
   }
 
   // Edit history from tool calls (for the expandable sub-section)
@@ -249,8 +267,7 @@
 
   function selectDropdownEntry(entry: GitStatusEntry) {
     const key = fileKey(entry);
-    selectedFileKey = key;
-    void loadDiff(entry);
+    selectFile(entry);
     searchQuery = '';
     searchFocused = false;
     searchInputEl?.blur();
@@ -349,11 +366,12 @@
         const byKey = new Map(list.map(e => [fileKey(e), e]));
         for (const [key, diff] of Object.entries(fileDiffs)) {
           const e = byKey.get(key);
-          // Keep a diff while its file is as it was when fetched. Only the
-          // selected file and its neighbours reload below, so a changed file
-          // kept here would show its old patch when selected. The selected
-          // one stays on screen until its reload lands.
-          if (e && (diffSigByKey.get(key) === entrySig(e) || key === selectedFileKey)) kept[key] = diff;
+          // Keep a diff while its file is as it was when fetched, which only
+          // its content hash can tell (a long list of files comes without).
+          // Only the selected file and its neighbours reload below, so a
+          // changed file kept here would show its old patch when selected.
+          // The selected one stays on screen until its reload lands.
+          if (e && ((e.contentHash && diffSigByKey.get(key) === entrySig(e)) || key === selectedFileKey)) kept[key] = diff;
         }
       } else {
         // Replies still on their way are for the old comparison.
@@ -362,7 +380,7 @@
       }
       fileDiffs = kept;
       diffErrors = Object.fromEntries(Object.entries(diffErrors).filter(([k]) => k in kept));
-      if (scopeChanged) { revealedByKey = {}; fileLinesByKey = {}; composer = null; largeDiffShown = {}; largeEditShown = {}; }
+      if (scopeChanged) { revealedByKey = {}; fileLinesByKey = {}; largeDiffShown = {}; largeEditShown = {}; }
 
       // Auto-select first file if no selection or selection no longer exists:
       // a conflict, if there is one, as it waits on you.
@@ -373,7 +391,7 @@
         selectedFileKey = null;
       }
       listedBefore = railEntries.map(fileKey);
-      if (hadKeyboard) void keepFocus(selectedRow, () => fileListEl);
+      if (hadKeyboard && !typingIn) void keepFocus(selectedRow, () => fileListEl);
 
       refreshDiffs(true);
     });
@@ -387,9 +405,7 @@
     selectedFileKey;
     untrack(() => {
       hunkIdx = 0;
-      // The open comment box holds only a side and line: left open, it would
-      // save its draft against the same line of the next file.
-      composer = null;
+      reviewStore.closeUntouchedDrafts(reviewKey, commentContext);
       refreshDiffs(false);
     });
   });
@@ -441,8 +457,10 @@
   async function loadDiff(entry: GitStatusEntry, forceReload = false) {
     const key = fileKey(entry);
     // A diff that failed is read again when asked for (selected, or a
-    // neighbour of the one selected), not kept as the answer.
-    if (!forceReload && (diffInFlight.has(key) || (fileDiffs[key] !== undefined && !(key in diffErrors)))) return;
+    // neighbour of the one selected), not kept as the answer. So is the
+    // selected file's without a content hash to say it's still as it was.
+    const known = fileDiffs[key] !== undefined && !(key in diffErrors) && (!!entry.contentHash || key !== selectedFileKey);
+    if (!forceReload && (diffInFlight.has(key) || known)) return;
     const seq = (diffRequestSeq.get(key) ?? 0) + 1;
     const gen = diffGen;
     diffRequestSeq.set(key, seq);
@@ -467,6 +485,7 @@
   }
 
   function selectFile(entry: GitStatusEntry) {
+    boxWanted = null;
     selectedFileKey = fileKey(entry);
     void loadDiff(entry);
   }
@@ -511,7 +530,7 @@
   /** "3 edits" in the diff's header, which shows the Edit History. */
   let editsButton = $state<HTMLElement | null>(null);
 
-  let diffView = $state<{ tabStop(): HTMLElement | null; goToHunk(hunk: Element, focus: boolean): void }>();
+  let diffView = $state<{ tabStop(): HTMLElement | null; lineButton(side: string, line: number): HTMLElement | null; goToHunk(hunk: Element, focus: boolean): void }>();
 
   /** Scrolls to a hunk and moves the diff's Tab stop there, with the
    *  keyboard if it is in the diff. */
@@ -571,16 +590,21 @@
   // (and re-render every row of the diff) even when the patch is the same.
   let selectedKey = $derived(selectedEntry ? fileKey(selectedEntry) : null);
   let parsedDiff: { key: string; patch: string; lines: DiffLine[] } | null = null;
+  let selectedPatch = $derived.by((): string => {
+    const result = selectedKey === null ? undefined : fileDiffs[selectedKey];
+    return result?.kind === 'text' ? result.patch : '';
+  });
   let selectedDiffLines = $derived.by((): DiffLine[] => {
     const key = selectedKey;
-    if (key === null) return [];
-    const result = fileDiffs[key];
-    if (!result || result.kind !== 'text' || !result.patch) return [];
-    if (parsedDiff && parsedDiff.key === key && parsedDiff.patch === result.patch) return parsedDiff.lines;
-    const lines = parseDiffLines(result.patch);
-    parsedDiff = { key, patch: result.patch, lines };
+    const patch = selectedPatch;
+    if (key === null || !patch) return [];
+    if (parsedDiff && parsedDiff.key === key && parsedDiff.patch === patch) return parsedDiff.lines;
+    const lines = parseDiffLines(patch);
+    parsedDiff = { key, patch, lines };
     return lines;
   });
+  /** What changed in the selected file that its lines don't show. */
+  let selectedNotes = $derived(diffNotes(selectedPatch, selectedDiffLines));
   let selectedHunkCount = $derived(hunkLineIndices(selectedDiffLines).length);
   /** A conflicted file can't be marked resolved (staged) while its diff
    *  against HEAD shows conflict markers, or until that diff is in: one
@@ -660,12 +684,13 @@
     if (!entry) return;
     const key = fileKey(entry);
     if (fileLinesByKey[key] === undefined) {
-      try {
-        const res = await fetchFileLines(entry);
-        fileLinesByKey = { ...fileLinesByKey, [key]: res?.lines ?? null };
-      } catch {
-        fileLinesByKey = { ...fileLinesByKey, [key]: null };
-      }
+      const gen = diffGen;
+      const patch = selectedPatch;
+      const lines = await fetchFileLines(entry).then((res) => res?.lines ?? null, () => null);
+      // Now for another comparison's diff, or for the file as it was.
+      const diff = fileDiffs[key];
+      if (gen !== diffGen || diff?.kind !== 'text' || diff.patch !== patch) return;
+      fileLinesByKey = { ...fileLinesByKey, [key]: lines };
     }
     const lines = fileLinesByKey[key];
     if (!lines) return;
@@ -676,49 +701,179 @@
     revealedByKey = { ...revealedByKey, [key]: reveal(revealedByKey[key] ?? [], from, to) };
   }
 
-  // ── Review comment handlers ──
-  function lineTextFor(side: 'old' | 'new', from: number, to: number): string {
-    const out: string[] = [];
-    for (const l of displayLines) {
-      const n = side === 'old' ? l.oldLineNum : l.newLineNum;
-      if (n === undefined || n < from || n > to) continue;
-      if (side === 'old' && l.type === 'add') continue;
-      if (side === 'new' && l.type === 'del') continue;
-      out.push(l.text);
-    }
-    return out.join('\n');
-  }
-
-  function onAddComment(anchor: { side: 'old' | 'new'; lineNum: number; text: string; shiftKey: boolean; range?: CommentAnchor }) {
-    if (anchor.range) {
-      composer = { side: anchor.range.side, startLine: anchor.range.startLine, endLine: anchor.range.endLine };
-      return;
-    }
-    if (composer && anchor.shiftKey && composer.side === anchor.side) {
-      composer = {
-        side: composer.side,
-        startLine: Math.min(composer.startLine, anchor.lineNum),
-        endLine: Math.max(composer.endLine, anchor.lineNum),
-      };
-      return;
-    }
-    composer = { side: anchor.side, startLine: anchor.lineNum, endLine: anchor.lineNum };
-  }
-
-  function saveComment(body: string) {
+  // ── Review comments in the selected file ──
+  /** Whether the file's lines are drawn, for comments to go under. */
+  let linesDrawn = $derived(selectedDiffLines.length > 0 && !diffHeldBack);
+  let placeOf = $derived(placer(displayLines));
+  const placeHere = (c: ReviewComment | ReviewDraft): CommentPlace =>
+    (linesDrawn && selectedEntry && isOn(c, selectedEntry) ? placeOf(c) : { at: 'hidden' });
+  function placed<T extends ReviewComment | ReviewDraft>(items: T[]): Placed<T>[] {
     const entry = selectedEntry;
-    const c = composer;
-    if (!entry || !c) return;
-    reviewStore.addComment(reviewKey, {
-      filePath: entry.filePath,
-      side: c.side,
-      startLine: c.startLine,
-      endLine: c.endLine,
-      snippet: lineTextFor(c.side, c.startLine, c.endLine),
-      body,
-      context: commentContext,
-    });
-    composer = null;
+    if (!entry || !fileDiffs[fileKey(entry)]) return [];
+    return items.filter((c) => isOn(c, entry)).map((item) => ({ item, place: placeHere(item) }));
+  }
+  let placedComments = $derived(placed(comments));
+  let placedDrafts = $derived(placed(drafts));
+  /** Those whose lines aren't drawn, or not as they were: shown over the diff. */
+  let looseNotes = $derived.by(() => {
+    const changing = new Map(drafts.map((d) => [d.commentId, d]));
+    const loose = <T,>(notes: Placed<T>[]) => notes.filter((n) => n.place.at !== 'here');
+    return [
+      ...loose(placedComments).map(({ item, place }) => ({ comment: item, draft: changing.get(item.id), place })),
+      ...loose(placedDrafts).filter(({ item }) => !item.commentId).map(({ item, place }) => ({ comment: undefined, draft: item, place })),
+    ];
+  });
+
+  /** Open boxes with something typed in them that aren't in the file shown. */
+  let awayDrafts = $derived(drafts.filter((d) => !(selectedEntry && isOn(d, selectedEntry)) && !reviewStore.isUntouched(reviewKey, d)));
+  /** With no file here to go to: it left the list, or this is from another
+   *  comparison. */
+  const isStray = (c: ReviewComment | ReviewDraft) => !entries.some((e) => isOn(c, e));
+  let strayDrafts = $derived(awayDrafts.filter(isStray));
+  let strayComments = $derived(comments.filter(isStray));
+  /** The strays opened over the comment bar, by the comment's id, or a new
+   *  one's box's: that stays while it's being emptied. */
+  const noteId = (d: ReviewDraft) => d.commentId ?? d.id;
+  let straysOpen = $state<string[]>([]);
+  let openStrays = $derived([
+    ...strayComments.map((comment) => ({ id: comment.id, comment, draft: drafts.find((d) => d.commentId === comment.id) })),
+    ...drafts.filter((d) => !d.commentId && isStray(d)).map((draft) => ({ id: draft.id, comment: undefined, draft })),
+  ].filter(({ id }) => straysOpen.includes(id)));
+  let strayCommentsOpen = $derived(strayComments.some((c) => straysOpen.includes(c.id)));
+  function toggleStrayComments() {
+    const ids = strayComments.map((c) => c.id);
+    straysOpen = [...straysOpen.filter((id) => !ids.includes(id)), ...(strayCommentsOpen ? [] : ids)];
+  }
+
+  /** Put the keyboard in a box once it's drawn: its diff may have to load. */
+  let boxWanted = $state<string | null>(null);
+  $effect(() => {
+    void placedDrafts;
+    const box = boxWanted === null ? null : commentBox(boxWanted);
+    if (!box) return;
+    boxWanted = null;
+    box.focus({ preventScroll: true });
+    box.scrollIntoView?.({ block: 'center' });
+  });
+
+  /** The comment box being typed in, which is drawn anew when its line moves
+   *  or its file goes. It keeps the keyboard: a letter typed on would be a
+   *  shortcut anywhere else in the panel. */
+  let typingIn: { id: string; from: number; to: number } | null = null;
+  $effect.pre(() => {
+    void entries;
+    void placedDrafts;
+    const at = document.activeElement;
+    typingIn = at instanceof HTMLTextAreaElement && at.dataset.draft && panelEl?.contains(at)
+      ? { id: at.dataset.draft, from: at.selectionStart, to: at.selectionEnd } : null;
+  });
+  function commentBox(id: string): HTMLTextAreaElement | null {
+    return panelEl?.querySelector<HTMLTextAreaElement>(`textarea[data-draft="${id}"]`) ?? null;
+  }
+  async function keepTyping({ id, from, to }: { id: string; from: number; to: number }) {
+    // Its file has gone from the list: over the comment bar, then.
+    const stray = strayDrafts.find((d) => d.id === id);
+    if (stray && !straysOpen.includes(noteId(stray))) straysOpen = [...straysOpen, noteId(stray)];
+    await tick();
+    const box = commentBox(id);
+    if (box && focusLost()) {
+      box.focus({ preventScroll: true });
+      box.setSelectionRange(from, to);
+    } else if (!box && drafts.some((d) => d.id === id)) {
+      boxWanted = id; // its file was staged or unstaged, and that diff is loading
+    } else {
+      void keepFocus(selectedRow, () => fileListEl);
+    }
+  }
+  $effect(() => {
+    void placedDrafts;
+    untrack(() => { if (typingIn) void keepTyping(typingIn); });
+  });
+
+  /** Back to a comment that wasn't finished: in its file, or here if it has none. */
+  function goToUnfinished() {
+    const draft = awayDrafts.find((d) => !strayDrafts.includes(d)) ?? strayDrafts[0];
+    const entry = entries.find((e) => isOn(draft, e));
+    if (entry) {
+      selectFile(entry);
+      scrollSidebarItemIntoView(fileKey(entry));
+    } else {
+      straysOpen = [...straysOpen, ...strayDrafts.map(noteId)];
+    }
+    boxWanted = draft.id;
+  }
+
+  function onAddComment({ side, lineNum, shiftKey, range }: { side: 'old' | 'new'; lineNum: number; shiftKey: boolean; range?: CommentAnchor }) {
+    const entry = selectedEntry;
+    if (!entry) return;
+    const open = placedDrafts.flatMap(({ item, place }) => (!item.commentId && item.side === side && place.at === 'here' ? [{ draft: item, place }] : []));
+    const last = open.at(-1);
+    let id: string;
+    if (shiftKey && !range && last) {
+      id = last.draft.id;
+      reviewStore.updateDraft(reviewKey, id, commentLines(displayLines, {
+        side,
+        startLine: Math.min(last.place.startLine, lineNum),
+        endLine: Math.max(last.place.endLine, lineNum),
+      }));
+    } else {
+      const { startLine, endLine } = range ?? { startLine: lineNum, endLine: lineNum };
+      const same = open.find(({ draft, place }) => place.startLine === startLine && place.endLine === endLine && !reviewStore.isUntouched(reviewKey, draft));
+      reviewStore.closeUntouchedDrafts(reviewKey, commentContext);
+      id = same?.draft.id ?? reviewStore.openDraft(reviewKey, {
+        ...commentLines(displayLines, { side, startLine, endLine }),
+        filePath: entry.filePath,
+        context: commentContext,
+        staged: entry.staged,
+        body: '',
+      });
+    }
+    // Not `autofocus`: Svelte skips it while anything has the keyboard, here
+    // the line's "+".
+    void moveFocus(() => commentBox(id));
+  }
+
+  /** Once a card or box has gone: back to the line it was under. */
+  function backToLine(c: ReviewComment | ReviewDraft) {
+    const place = placeHere(c);
+    keepInPanel(() => (place.at === 'here' ? diffView?.lineButton(c.side, place.endLine) : null));
+  }
+  const commentActions: CommentActions = {
+    type: (draft, body) => reviewStore.updateDraft(reviewKey, draft.id, { body }),
+    save: (draft) => {
+      const place = placeHere(draft);
+      // Where its lines are now, for the prompt or the pull request to name.
+      if (place.at === 'here') reviewStore.updateDraft(reviewKey, draft.id, { startLine: place.startLine, endLine: place.endLine });
+      reviewStore.saveDraft(reviewKey, draft.id);
+      backToLine(draft);
+    },
+    cancel: (draft) => {
+      reviewStore.closeDraft(reviewKey, draft.id);
+      backToLine(draft);
+    },
+    edit: ({ createdAt: _made, ...comment }) => {
+      boxWanted = reviewStore.openDraft(reviewKey, { ...comment, commentId: comment.id });
+    },
+    remove: (comment) => {
+      for (const d of drafts.filter((d) => d.commentId === comment.id)) reviewStore.closeDraft(reviewKey, d.id);
+      reviewStore.removeComment(reviewKey, comment.id);
+      backToLine(comment);
+    },
+  };
+
+  /** The prompt for the comments, each with its lines as they're numbered
+   *  now. A file whose diff hasn't been read since is as it was, as far as
+   *  the comment knows. */
+  function reviewPrompt(): string {
+    return buildReviewPrompt(comments.map((c) => {
+      const entry = entries.find((e) => isOn(c, e));
+      const key = entry && fileKey(entry);
+      const diff = key === undefined ? undefined : fileDiffs[key];
+      if (diff?.kind !== 'text' || !diff.patch) return c;
+      const place = key === selectedKey ? placeOf(c) : placer(parseDiffLines(diff.patch))(c);
+      if (place.at === 'here') return { ...c, startLine: place.startLine, endLine: place.endLine };
+      return place.at === 'changed' ? { ...c, outdated: true } : c;
+    }));
   }
 
   let sendingReview = $state(false);
@@ -726,10 +881,9 @@
     if (comments.length === 0 || sendingReview) return;
     sendingReview = true;
     try {
-      const prompt = buildReviewPrompt(comments);
+      const prompt = reviewPrompt();
       messageStore.submitMessage(sessionId, { displayText: prompt, outgoing: prompt });
       reviewStore.clearComments(reviewKey);
-      composer = null;
       messageStore.showThread(sessionId);
       keepInPanel();
     } finally {
@@ -738,15 +892,14 @@
   }
   function reviewToPrompt() {
     if (comments.length === 0) return;
-    messageStore.appendToPrompt(sessionId, buildReviewPrompt(comments));
+    messageStore.appendToPrompt(sessionId, reviewPrompt());
     reviewStore.clearComments(reviewKey);
-    composer = null;
     focusMessageBox(sessionId);
   }
   function discardReview() {
     if (!confirm('Discard all review comments?')) return;
+    for (const d of drafts.filter((d) => d.commentId)) reviewStore.closeDraft(reviewKey, d.id);
     reviewStore.clearComments(reviewKey);
-    composer = null;
     keepInPanel();
   }
 
@@ -767,13 +920,13 @@
 
   function fileName(filePath: string): string {
     const parts = filePath.replace(/\\/g, '/').split('/');
-    return parts[parts.length - 1];
+    return visibleCode(parts[parts.length - 1]);
   }
 
   function dirPath(filePath: string): string {
     const parts = filePath.replace(/\\/g, '/').split('/');
     if (parts.length <= 1) return '';
-    return parts.slice(0, -1).join('/') + '/';
+    return visibleCode(parts.slice(0, -1).join('/') + '/');
   }
 
   /** `name` is the status in words, for a screen reader. */
@@ -846,7 +999,7 @@
   {@const isSelected = key === selectedFileKey}
   {@const viewed = isViewed(entry)}
   {@const changed = changedSinceViewed(entry)}
-  {@const nComments = commentCountFor(entry.filePath)}
+  {@const nComments = comments.filter((c) => isOn(c, entry)).length}
   <button
     onclick={() => selectFile(entry)}
     data-file-key={key}
@@ -1223,7 +1376,10 @@
               </div>
             {/if}
             <label class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer select-none" title="Mark this file as viewed (X). Clears automatically if the file changes again.">
-              <input type="checkbox" checked={isViewed(selectedEntry)} onchange={() => toggleViewed(selectedEntry)} aria-keyshortcuts="x" class="accent-green-500" />
+              <!-- Bound, not `checked` alone: ticking it goes on to the next
+                   file, whose answer is the same as this one's was, and Svelte
+                   would then leave the tick there. -->
+              <input type="checkbox" bind:checked={() => isViewed(selectedEntry), () => toggleViewed(selectedEntry)} aria-keyshortcuts="x" class="accent-green-500" />
               Viewed
               {#if changedSinceViewed(selectedEntry)}
                 <span class="text-micro text-amber-500">· changed since</span>
@@ -1277,8 +1433,14 @@
 
       <!-- Diff content -->
       <div class="flex-1 overflow-y-auto px-4 py-2" bind:this={diffContainer}>
+        {#each selectedNotes as { tone, text } (text)}
+          <Notice {tone} class="mb-2"><p>{text}</p></Notice>
+        {/each}
+        {#each looseNotes as { comment, draft, place } (comment?.id ?? draft?.id)}
+          <ReviewCommentCard {comment} {draft} {place} actions={commentActions} />
+        {/each}
         {#if diffResult?.kind === 'image'}
-          <ImageDiffView {sessionId} filePath={selectedEntry.filePath} {linkedRepo} />
+          <ImageDiffView before={diffResult.before} after={diffResult.after} />
         {:else if diffResult?.kind === 'binary'}
           <Notice tone="neutral"><p>Binary file — no text diff to display.</p></Notice>
         {:else if diffResult?.kind === 'tooLarge'}
@@ -1294,13 +1456,11 @@
             maxHeight="none"
             filePath={selectedEntry.filePath}
             onExpand={expandContext}
-            comments={sourceComments.filter(c => c.filePath === selectedEntry.filePath)}
-            {composer}
+            comments={placedComments}
+            drafts={placedDrafts}
+            {commentActions}
             {onAddComment}
-            onSaveComment={saveComment}
-            onCancelComment={() => composer = null}
-            onUpdateComment={(id, body) => reviewStore.updateComment(reviewKey, id, body)}
-            onRemoveComment={(id) => reviewStore.removeComment(reviewKey, id)}
+            onEscape={() => reviewStore.closeUntouchedDrafts(reviewKey, commentContext)}
             conflict={selectedEntry.status === 'conflicted' ? { operation } : null}
           />
         {:else if key in diffErrors}
@@ -1313,7 +1473,7 @@
         {:else if diffResult === undefined}
           <!-- Its first read: a reload keeps the last diff on screen instead. -->
           <div class="text-xs text-muted-foreground py-2">Loading diff…</div>
-        {:else}
+        {:else if selectedNotes.length === 0}
           <div class="text-xs text-muted-foreground py-2">No diff available</div>
         {/if}
 
@@ -1344,11 +1504,37 @@
           </div>
         {/if}
       </div>
-      {#if comments.length > 0}
-        <div data-review-bar class="border-t border-primary/30 bg-card/60 px-4 py-1.5 shrink-0 flex items-center gap-2 text-xs">
+    {:else if entries.length === 0}
+      {@render emptyPane(emptyTitle, emptyHint, emptyError)}
+    {:else}
+      {@render emptyPane('Select a file to view changes', undefined, undefined)}
+    {/if}
+    {#if openStrays.length > 0}
+      <div class="border-t border-primary/30 bg-card/60 px-2 py-1 shrink-0 max-h-1/2 overflow-y-auto">
+        {#each openStrays as { id, comment, draft } (id)}
+          <ReviewCommentCard {comment} {draft} place={{ at: 'hidden' }} file={(comment ?? draft)?.filePath} actions={commentActions} />
+        {/each}
+      </div>
+    {/if}
+    {#if comments.length > 0 || awayDrafts.length > 0}
+      <div data-review-bar class="border-t border-primary/30 bg-card/60 px-4 py-1.5 shrink-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        {#if comments.length > 0}
+          {@const files = new Set(comments.map(c => c.filePath)).size}
           <span class="text-foreground/80">{comments.length} review comment{comments.length === 1 ? '' : 's'}</span>
-          <span class="text-muted-foreground">across {new Set(comments.map(c => c.filePath)).size} file{new Set(comments.map(c => c.filePath)).size === 1 ? '' : 's'}</span>
-          <div class="ml-auto flex items-center gap-1.5">
+          <span class="text-muted-foreground">across {files} file{files === 1 ? '' : 's'}</span>
+        {/if}
+        {#if strayComments.length > 0}
+          <Button size="2xs" variant="subtle" onclick={toggleStrayComments} aria-expanded={strayCommentsOpen} title="Show the comments on files that aren't in this list, to read, edit or delete them">
+            {strayComments.length} not in this list
+          </Button>
+        {/if}
+        {#if awayDrafts.length > 0}
+          <Button size="2xs" variant="subtle" onclick={goToUnfinished} title="Go to a comment you started and haven't added">
+            {awayDrafts.length} unfinished comment{awayDrafts.length === 1 ? '' : 's'}
+          </Button>
+        {/if}
+        {#if comments.length > 0}
+          <div class="ml-auto flex flex-wrap items-center gap-1.5">
             {#if reviewBarActions}{@render reviewBarActions()}{/if}
             <Button size="2xs" variant="outline-destructive" onclick={discardReview}>Discard</Button>
             <Button size="2xs" variant="subtle" onclick={reviewToPrompt} title="Put the batched comments into the prompt so you can edit before sending">To prompt</Button>
@@ -1356,12 +1542,8 @@
               Send to agent
             </Button>
           </div>
-        </div>
-      {/if}
-    {:else if entries.length === 0}
-      {@render emptyPane(emptyTitle, emptyHint, emptyError)}
-    {:else}
-      {@render emptyPane('Select a file to view changes', undefined, undefined)}
+        {/if}
+      </div>
     {/if}
   </div>
 </div>

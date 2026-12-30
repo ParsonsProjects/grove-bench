@@ -12,6 +12,12 @@ The left panel shows a numbered list of checkpoints. Each entry includes a brief
 
 At the top of the list, **All turns** shows the cumulative diff of everything that changed since the thread started — the full thread diff across every turn.
 
+While it is open, the tab keeps up as the agent works, when a turn ends, and when you come back to the window or the thread. The turn you picked stays picked.
+
+If git couldn't take the snapshot for a message, its row says **No snapshot** and can't be picked. What its turn changed is shown with the checkpoint before it, which says so. A git repository inside your project that has no commits yet (a new `git init`) is left out of checkpoints, as git can't take it in: the tab names it, and a rewind leaves it as it is.
+
+If the list or its counts can't be read, the tab says why and offers **Try again**.
+
 Click the panel button next to the checkpoint count to fold the list down to a thin rail of turn numbers. Click a number to preview that turn (hover it to see the message), or the icon at the top for **All turns**. The file list next to the diff folds the same way (see the Changes tab help). Both remember whether they were collapsed.
 
 ## Diff Preview
@@ -23,7 +29,7 @@ When you select a checkpoint, the right panel shows a diff with two modes:
 
 ## Rewind Options
 
-When you're ready to rewind, you have two choices. Each asks first, says what it will discard, and switches the diff to **Since here** when files would change:
+When you're ready to rewind, you have two choices. Each asks first, says what it will discard, and switches the diff to **Since here** when files would change. That list is read as you ask, so it is what the rewind would undo now; if it can't be read, the tab says so and the files can't be put back until it can:
 
 - **Rewind all** — Restores both the files and the thread to the checkpoint state. Every change made since is replaced, your own edits included, and files created since are deleted; a copy of them is kept (see below). Ignored files are left alone, except one that was not yet ignored at the checkpoint: it goes back to what it was, and the copy keeps the newer content.
 - **Thread only** — Resets only the thread to the checkpoint. Files on disk are left as-is.

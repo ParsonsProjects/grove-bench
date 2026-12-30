@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectPrEvents, newPrWatchState, isTrustedAssociation } from './pr-watch.js';
+import { detectPrEvents, newPrWatchState } from './pr-watch.js';
 import type { PrInfo } from '../../shared/types.js';
 
 function pr(overrides: Partial<PrInfo> = {}): PrInfo {
@@ -84,8 +84,15 @@ describe('detectPrEvents()', () => {
     const state = newPrWatchState();
     detectPrEvents(state, pr({ commentSignature: ['c:1'] })); // seed
     const events = detectPrEvents(state, pr({ commentSignature: ['c:1', 'c:2', 'r:3'] }));
-    expect(events).toEqual([{ kind: 'new_comments', count: 2 }]);
+    expect(events).toEqual([{ kind: 'new_comments', count: 2, edited: 0 }]);
     expect(detectPrEvents(state, pr({ commentSignature: ['c:1', 'c:2', 'r:3'] }))).toEqual([]);
+  });
+
+  it('says how many of them are edits of ones seen before', () => {
+    const state = newPrWatchState();
+    detectPrEvents(state, pr({ commentSignature: ['c:1#aa', 'c:2'] })); // seed
+    expect(detectPrEvents(state, pr({ commentSignature: ['c:1#bb', 'c:2'] }))).toEqual([{ kind: 'new_comments', count: 1, edited: 1 }]);
+    expect(detectPrEvents(state, pr({ commentSignature: ['c:1#cc', 'c:2', 'c:3#aa'] }))).toEqual([{ kind: 'new_comments', count: 2, edited: 1 }]);
   });
 
   it('reseeds when a different PR number appears on the branch', () => {
@@ -102,7 +109,7 @@ describe('detectPrEvents()', () => {
     expect(events).toEqual([]);
     // ...but feedback arriving after that baseline is
     expect(detectPrEvents(state, pr({ number: 12, commentSignature: ['c:5', 'r:6', 'c:7'] })))
-      .toEqual([{ kind: 'new_comments', count: 1 }]);
+      .toEqual([{ kind: 'new_comments', count: 1, edited: 0 }]);
   });
 
   it('is silent for null, merged, or closed PRs', () => {
@@ -110,19 +117,5 @@ describe('detectPrEvents()', () => {
     expect(detectPrEvents(state, null)).toEqual([]);
     expect(detectPrEvents(state, pr({ state: 'MERGED' }))).toEqual([]);
     expect(state.seeded).toBe(false);
-  });
-});
-
-describe('isTrustedAssociation()', () => {
-  it('trusts owner, member, and collaborator', () => {
-    expect(isTrustedAssociation('OWNER')).toBe(true);
-    expect(isTrustedAssociation('member')).toBe(true);
-    expect(isTrustedAssociation('COLLABORATOR')).toBe(true);
-  });
-
-  it('does not trust contributors or outsiders', () => {
-    expect(isTrustedAssociation('CONTRIBUTOR')).toBe(false);
-    expect(isTrustedAssociation('NONE')).toBe(false);
-    expect(isTrustedAssociation('')).toBe(false);
   });
 });

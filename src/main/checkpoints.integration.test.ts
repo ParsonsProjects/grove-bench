@@ -161,6 +161,96 @@ describe('checkpoints with real git', () => {
     ]);
   });
 
+  it("shows a renamed file's diff against the file it was, and one with a bracketed name", async () => {
+    write('old name.ts', 'one\ntwo\nthree\nfour\nfive\n');
+    write('[id].ts', 'was\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.renameSync(path.join(wt, 'old name.ts'), path.join(wt, 'new name.ts'));
+    write('new name.ts', 'one\ntwo\nthree\nfour\nsix\n');
+    write('[id].ts', 'is\n');
+    write('i.ts', 'another file the brackets match\n');
+
+    const { entries } = await mgr.files('s1', wt, 'u1', 'turn');
+    const renamed = entries.find((e) => e.filePath === 'new name.ts')!;
+    expect(renamed).toMatchObject({ status: 'renamed', origPath: 'old name.ts' });
+    const changed = async (file: string, renamedFrom?: string) => {
+      const diff = await mgr.fileDiff('s1', wt, 'u1', 'turn', file, renamedFrom);
+      return diff.kind === 'text' ? diff.patch.split('\n').filter((l) => /^(rename|[-+](?!--|\+\+))/.test(l)) : diff.kind;
+    };
+    expect(await changed('new name.ts', renamed.origPath)).toEqual(['rename from old name.ts', 'rename to new name.ts', '-five', '+six']);
+    expect(await changed('[id].ts')).toEqual(['-was', '+is']);
+  });
+
+  it('lists the files as they are each time it is asked, however soon after the last', async () => {
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    expect((await mgr.files('s1', wt, 'u1', 'since')).entries).toEqual([]);
+    write('late.ts', 'late\n');
+    expect((await mgr.files('s1', wt, 'u1', 'since')).entries.map((e) => e.filePath)).toEqual(['late.ts']);
+  });
+
+  it("says when git can't be read, rather than that there are no checkpoints", async () => {
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    const git = path.join(wt, '.git');
+    // Moved, not written over: git hides it on Windows, which refuses that.
+    fs.renameSync(git, `${git}-real`);
+    fs.writeFileSync(git, 'gitdir: /nowhere\n');
+    // Newer git: "gitfile does not point to a valid repository".
+    const unreadable = /fatal: .*repository/;
+    await expect(mgr.list('s1', wt)).rejects.toThrow(unreadable);
+    await expect(mgr.history('s1', wt)).rejects.toThrow(unreadable);
+    await expect(mgr.files('s1', wt, 'u1', 'turn')).rejects.toThrow(unreadable);
+    await expect(new CheckpointManager().diff('s1', wt, 'u1')).rejects.toThrow(unreadable);
+    fs.renameSync(`${git}-real`, git);
+    expect((await mgr.list('s1', wt)).map((c) => c.uuid)).toEqual(['u1']);
+  });
+
+  it('lists the messages with no checkpoint where they were sent', async () => {
+    const mgr = new CheckpointManager();
+    await mgr.captureBaseline('s1', wt);
+    await mgr.capture('s1', wt, 'u2', 'second');
+    await mgr.capture('s1', wt, 'u4', 'fourth');
+    const at = Date.now() + 1000;
+    const sent = [
+      // Before the thread had checkpoints: a copy of another thread, say.
+      { uuid: 'u0', text: 'copied', at: at - 86_400_000 },
+      ...['u1', 'u2', 'u3', 'u4', 'u5'].map((uuid) => ({ uuid, text: `text ${uuid}`, at })),
+    ];
+    const list = await mgr.list('s1', wt, sent);
+    expect(list.map((c) => [c.uuid, c.missing ?? false])).toEqual([['u5', true], ['u4', false], ['u3', true], ['u2', false], ['u1', true]]);
+    expect(list[0]).toEqual({ uuid: 'u5', turn: 3, ref: '', text: 'text u5', missing: true });
+    // Those from before a /clear have left the thread, which keeps no list of them.
+    await mgr.markCleared('s1', wt);
+    await mgr.capture('s1', wt, 'u7');
+    expect((await mgr.list('s1', wt, [{ uuid: 'u6', text: '', at }, { uuid: 'u7', text: '', at }])).map((c) => c.uuid)).toEqual(['u7', 'u6', 'u4', 'u2']);
+  });
+
+  it('leaves out a repository with no commits yet, says so, and goes on', async () => {
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    for (const dir of ['demo [1]', 'sub/other']) {
+      write(`${dir}/in.txt`, 'nested\n');
+      run(['init', '-q'], path.join(wt, dir));
+    }
+    write('sub/b.ts', 'mine\n');
+
+    // From a folder of the project too, which git names the same way.
+    expect(await mgr.capture('s1', wt, 'u2')).toBe(true);
+    expect(await new CheckpointManager().capture('s2', path.join(wt, 'sub'), 'u1')).toBe(true);
+    expect((await mgr.files('s1', wt, 'u1', 'turn')).entries.map((e) => e.filePath)).toEqual(['sub/b.ts']);
+    expect((await mgr.history('s1', wt)).leftOut).toEqual(['demo [1]', 'sub/other']);
+
+    await mgr.restore('s1', wt, 'u1');
+    expect(exists('sub/b.ts')).toBe(false);
+    expect(read('demo [1]/in.txt')).toBe('nested\n');
+
+    fs.rmSync(path.join(wt, 'demo [1]'), { recursive: true });
+    fs.rmSync(path.join(wt, 'sub/other'), { recursive: true });
+    expect(await mgr.history('s1', wt)).not.toHaveProperty('leftOut');
+  });
+
   it('previews a rewind too long to show as the files it changes', async () => {
     // Colour on even outside a terminal: the preview must still be plain text.
     run(['config', 'color.ui', 'always'], wt);
@@ -176,6 +266,24 @@ describe('checkpoints with real git', () => {
     expect(preview).toMatch(/src\/small\.ts \| +1 \+/);
     expect(preview).not.toContain('row 1 of');
     expect(preview).not.toContain('\x1b[');
+  });
+
+  it('shows an image as it was before and after the turn, not as it is now', async () => {
+    const image = (text: string) => `data:image/png;base64,${Buffer.from(text).toString('base64')}`;
+    const mgr = new CheckpointManager();
+    write('a.png', 'before');
+    await mgr.capture('s1', wt, 'u1');
+    write('a.png', 'after');
+    write('new.png', 'new');
+    await mgr.capture('s1', wt, 'u2');
+    write('a.png', 'edited since');
+
+    expect(await mgr.fileDiff('s1', wt, 'u1', 'turn', 'a.png')).toEqual({ kind: 'image', before: image('before'), after: image('after') });
+    expect(await mgr.fileDiff('s1', wt, 'u1', 'turn', 'new.png')).toEqual({ kind: 'image', before: null, after: image('new') });
+    // A renamed one's "before" is under its old name.
+    write('moved.png', 'after');
+    await mgr.capture('s1', wt, 'u3');
+    expect(await mgr.fileDiff('s1', wt, 'u1', 'turn', 'moved.png', 'a.png')).toMatchObject({ before: image('before') });
   });
 
   it('does not send a turn\'s diff over the size limit to the window', async () => {

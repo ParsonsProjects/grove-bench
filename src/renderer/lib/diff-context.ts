@@ -32,6 +32,31 @@ export function expansionFor(gap: ContextGap, dir: 'up' | 'down' | 'all'): [numb
   return [gap.fromNew, Math.min(gap.toNew, gap.fromNew + EXPAND_STEP - 1)];
 }
 
+/** git's usual number of context lines (diff.context). */
+const USUAL_CONTEXT = 3;
+
+/** Whether the last hunk reaches the end of the file: it has no newline
+ *  after its last line, or fewer lines after its change than git gives. How
+ *  many that is shows in the other hunks, as git may be set to give more. */
+function reachesFileEnd(lines: DiffLine[], hunkIdx: number[]): boolean {
+  let given = 0;
+  let after = 0;
+  let atStart = 0;
+  hunkIdx.forEach((start, h) => {
+    const isLast = h === hunkIdx.length - 1;
+    const body = lines.slice(start + 1, hunkIdx[h + 1]);
+    const isContext = (l: DiffLine) => l.type === 'context';
+    const first = body.findIndex((l) => !isContext(l));
+    if (first < 0) return;
+    if (lines[start].hunk!.newStart > 1) given = Math.max(given, first);
+    else atStart = first;
+    after = body.length - 1 - body.findLastIndex((l) => !isContext(l));
+    if (!isLast) given = Math.max(given, after);
+  });
+  const last = lines.at(-1)!;
+  return (!!last.noNewline && last.type !== 'del') || after < (given || Math.max(USUAL_CONTEXT, atStart));
+}
+
 /**
  * Rebuild a parsed unified diff with expandable context. Between hunks (and
  * before the first / after the last), hidden lines that the user revealed are
@@ -92,14 +117,13 @@ export function withExpandableContext(
   }
 
   // Tail: after the last hunk to end of file (only knowable with file content).
-  // A single hunk whose old side is empty (`@@ -0,0 +1,n @@`) is a brand-new
-  // file shown in full, so there is nothing below it to reveal.
+  // A single hunk with an empty side (`@@ -0,0 +1,n @@`, `@@ -1,n +0,0 @@`)
+  // is a new or deleted file shown in full, so there is nothing below it.
   const last = lines[hunkIdx[hunkIdx.length - 1]].hunk!;
-  const wholeNewFile = hunkIdx.length === 1 && last.oldStart === 0 && last.oldCount === 0;
+  const wholeFile = hunkIdx.length === 1 && ((last.oldStart === 0 && last.oldCount === 0) || (last.newStart === 0 && last.newCount === 0));
   const tailFrom = last.newStart + last.newCount;
-  const tailTo = totalNew ?? tailFrom + EXPAND_STEP - 1;
-  if (!wholeNewFile && (totalNew === null || tailTo >= tailFrom)) {
-    emitGap(tailFrom, tailTo, last.oldStart + last.oldCount - (last.newStart + last.newCount), 'tail');
+  if (!wholeFile && (totalNew !== null || !reachesFileEnd(lines, hunkIdx))) {
+    emitGap(tailFrom, totalNew ?? Infinity, last.oldStart + last.oldCount - (last.newStart + last.newCount), 'tail');
   }
   return out;
 }

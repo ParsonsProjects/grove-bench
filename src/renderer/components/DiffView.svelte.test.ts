@@ -11,7 +11,7 @@ vi.mock('dompurify', async () => {
 
 import DiffView from './DiffView.svelte';
 import { parseDiffLines } from '../lib/diff-parse.js';
-import type { DiffLine, ReviewComment } from '../lib/diff-types.js';
+import type { DiffLine, Placed, ReviewComment } from '../lib/diff-types.js';
 
 afterEach(() => {
   cleanup();
@@ -20,8 +20,9 @@ afterEach(() => {
 
 const lines = parseDiffLines(['@@ -5,2 +5,2 @@', ' keep();', '-oldCall();', '+newCall();', ''].join('\n'));
 
-function comment(side: 'old' | 'new', line: number, body: string): ReviewComment {
-  return { id: body, filePath: 'f.ts', side, startLine: line, endLine: line, snippet: '', body, createdAt: 0 };
+function comment(side: 'old' | 'new', line: number, body: string): Placed<ReviewComment> {
+  const at = { startLine: line, endLine: line };
+  return { item: { id: body, filePath: 'f.ts', side, ...at, snippet: '', body, createdAt: 0 }, place: { at: 'here', ...at } };
 }
 
 /** A diff of one changed line. Each test gets its own text, since coloured
@@ -97,6 +98,18 @@ describe('DiffView highlighting', () => {
     const { container } = render(DiffView, { lines: codeDiff('const d = 1;', 'const d = 2;'), filePath: 'notes', deferHighlight: true });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(container.querySelector('[class^="hljs-"]')).toBeNull();
+  });
+
+  it('shows characters that hide or reorder text as codes, in both views, and marks what changed right', async () => {
+    const hidden = codeDiff('allow("ann");', 'allow("ann\u202e");');
+    const { container, rerender } = render(DiffView, { lines: hidden, filePath: 'src/h.ts' });
+    expect(container).toHaveTextContent('allow("ann<U+202E>");');
+    expect(container.textContent).not.toContain('\u202e');
+    expect([...container.querySelectorAll('mark')].map((m) => m.textContent).join('')).toBe('<U+202E>');
+    await rerender({ sideBySide: true });
+    expect(container).toHaveTextContent('allow("ann<U+202E>");');
+    await rerender({ lines: codeDiff('ok("👩‍💻");', 'ok("می\u200cخواهم");') });
+    expect(container.textContent).toContain('می\u200cخواهم');
   });
 
   it('keeps markup in a line as text', async () => {

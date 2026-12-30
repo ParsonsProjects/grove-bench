@@ -6,15 +6,17 @@
    * is offered only where GitHub says this account may (PrActionOptions).
    * Where it may not, or GitHub didn't answer, Next opens the PR on GitHub.
    *
-   * A merge asks first, in its place: what happens to the commits, and
-   * whether the branch goes too. Where the PR waits on the base branch's rules and the account
+   * A merge asks first, in its place: what happens to the commits, what it
+   * leaves out, and whether the branch goes too. Beside a step that comes
+   * before it (`step`: a push, changes requested) it is offered in grey. Where the PR waits on the base branch's rules and the account
    * may bypass them, Merge anyway asks in red, listing what it skips. Both
    * merge only the commit the confirm showed (GitHub refuses if the branch
    * moved since), and the confirm closes if new commits arrive while it's
-   * open. On a base branch with a merge queue, the merge adds the PR to the
-   * queue, which merges it later its own way.
+   * open. What is here and not in the PR is read again as it opens, and it
+   * can't be pressed until then. On a base branch with a merge queue, the
+   * merge adds the PR to the queue, which merges it later its own way.
    */
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
   import CheckIcon from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ShieldIcon from '@lucide/svelte/icons/shield';
@@ -28,15 +30,19 @@
   import { keepFocus } from '../lib/return-focus.js';
   import { threadWorking } from '../lib/thread-working.js';
   import { MERGE_METHODS, type MergeMethod, type PrInfo } from '../../shared/types.js';
-  import type { ShipNext } from '../lib/ship-track.js';
+  import { isBranchPr, plural, type ShipNext } from '../lib/ship-track.js';
   import NextStep from './NextStep.svelte';
   import DropdownMenu, { type DropdownItem } from './DropdownMenu.svelte';
 
-  let { id, next, prInfo, onlost }: {
+  let { id, next, prInfo, tone, step, onlost }: {
     /** The checkout (shared/checkout-id.ts). */
     id: string;
     next: ShipNext;
     prInfo: PrInfo;
+    tone: 'plain' | 'warning' | 'danger';
+    /** The buttons of a step that isn't a PR action, with the merge beside
+     *  them (next.canMerge). */
+    step?: Snippet;
     /** A button here went as it was pressed: find the keyboard a place. */
     onlost: () => void;
   } = $props();
@@ -59,6 +65,10 @@
   /** Asking before a merge: a plain one, or one that bypasses the rules,
    *  of the head commit shown when it opened. */
   let confirm = $state<null | { admin: boolean; headSha: string }>(null);
+  /** What of what is here could be read for the confirm (prStore.readHere). */
+  const ALL_READ = { commits: true, files: true };
+  let here = $state<'reading' | typeof ALL_READ>(ALL_READ);
+  let reads = 0;
   /** The action under way and what the last one came to, kept in prStore:
    *  the tab can close and open again while GitHub works. */
   let action = $derived(prStore.prActionBySession[id]);
@@ -167,6 +177,17 @@
       return;
     }
     confirm = { admin, headSha: prInfo.headSha };
+    void readHere();
+  }
+
+  /** Something may have been committed since the last read, in a terminal say. */
+  async function readHere() {
+    const mine = ++reads;
+    here = ALL_READ;
+    if (!isBranchPr(prInfo, prStore.branchOf(id))) return;
+    here = 'reading';
+    const read = await prStore.readHere(id).catch(() => ({ commits: false, files: false }));
+    if (mine === reads) here = read;
   }
 
   // The confirm is for what it showed. New commits close it (the merge
@@ -177,14 +198,14 @@
     if (prInfo.headSha !== c.headSha) {
       confirm = null;
       note = 'New commits were pushed while this was open. Look at them, then merge again.';
-    } else if (c.admin ? !bypassable : next.action !== 'merge') {
+    } else if (c.admin ? !bypassable : next.action !== 'merge' && !next.canMerge) {
       confirm = null;
     }
   });
 
   function merge() {
     const c = confirm;
-    if (!c) return;
+    if (!c || here === 'reading') return;
     void act('Merge', queued ? 'Adding to the queue…' : 'Merging…', async () => {
       const result = await prStore.mergePr(id, { method, headSha: c.headSha, admin: c.admin, deleteBranch: canDelete && deleteBranch });
       return result.note;
@@ -208,6 +229,28 @@
   );
   let bypassable = $derived(!!next.skips?.length && options?.canMergeAsAdmin === true);
   let shortSha = $derived((confirm?.headSha ?? prInfo.headSha)?.slice(0, 7) ?? '');
+
+  /** What the confirm says besides: the step it passes over, what is here
+   *  that the merge leaves out, and what it has that isn't here. The last two
+   *  only of a PR from the branch checked out. */
+  let differs = $derived.by((): string[] => {
+    const open = step && next.step !== 'push' ? [`Still open: ${next.headline.toLowerCase()}.`] : [];
+    if (!isBranchPr(prInfo, prStore.branchOf(id))) return open;
+    if (here === 'reading') return [...open, "Reading what is here that isn't in it…"];
+    const sync = prStore.getSync(id);
+    const files = here.files ? prStore.uncommittedIn(id) : null;
+    const out = [
+      files ? `${plural(files, 'file')} not committed` : '',
+      here.commits && sync.ahead > 0 ? `${plural(sync.ahead, 'commit')} not pushed` : '',
+    ].filter(Boolean).join(' and ');
+    return [
+      ...open,
+      out ? `Not in it: ${out}.` : '',
+      !here.commits ? "Couldn't read whether commits here are not pushed." : '',
+      files === null ? "Couldn't read whether files here are not committed." : '',
+      sync.unfetched ? "It has commits this thread doesn't." : sync.behind > 0 ? `It has ${plural(sync.behind, 'commit')} this thread doesn't.` : '',
+    ].filter(Boolean);
+  });
 </script>
 
 {#snippet deleteBox()}
@@ -219,31 +262,39 @@
   {/if}
 {/snippet}
 
+{#snippet mergeButtons(label: string, variant: 'default' | 'subtle')}
+  <div class="flex items-center">
+    <Button bind:ref={mergeButton} size="xs" {variant} {busy} data-region-focus={variant === 'default' ? '' : undefined} onclick={() => ask(false)}>{doing('Merge') ?? label}</Button>
+    {#if !queued}
+      <DropdownMenu
+        label="Choose how to merge"
+        items={methodItems((m) => (chosenMethod = m), method)}
+        disabled={busy}
+        variant={variant === 'default' ? 'default' : 'quiet'}
+        size="icon-xs"
+        class={variant === 'default' ? 'border-l border-primary-foreground/30' : 'border-l-0'}
+      ><ChevronDown /></DropdownMenu>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet actions()}
   {#if confirm}
     <Button
       size="xs"
       variant={confirm.admin ? 'outline-destructive' : 'default'}
       {busy}
+      disabled={here === 'reading'}
       onclick={merge}
     >{doing('Merge') ?? (confirm.admin ? 'Bypass and merge' : mergeLabel)}</Button>
     <Button bind:ref={cancelButton} size="xs" variant="subtle" disabled={busy} onclick={cancel}>Cancel</Button>
+  {:else if step}
+    {@render step()}
+    {@render mergeButtons(queue ? 'Add to merge queue as it is…' : 'Merge as it is…', 'subtle')}
   {:else if !offered}
     <Button size="xs" variant="external" data-region-focus onclick={() => window.groveBench.openExternal(prInfo.url)}>Open on GitHub<ExternalLink class="size-3" /></Button>
   {:else if next.action === 'merge'}
-    <div class="flex items-center">
-      <Button bind:ref={mergeButton} size="xs" {busy} data-region-focus onclick={() => ask(false)}>{doing('Merge') ?? mergeLabel}</Button>
-      {#if !queued}
-        <DropdownMenu
-          label="Choose how to merge"
-          items={methodItems((m) => (chosenMethod = m), method)}
-          disabled={busy}
-          variant="default"
-          size="icon-xs"
-          class="border-l border-primary-foreground/30"
-        ><ChevronDown /></DropdownMenu>
-      {/if}
-    </div>
+    {@render mergeButtons(mergeLabel, 'default')}
   {:else if next.action === 'mark-ready'}
     <Button size="xs" {busy} data-region-focus onclick={() => act('Mark ready', 'Marking ready…', () => prStore.setDraft(id, false))}>{doing('Mark ready') ?? 'Mark ready for review'}</Button>
   {:else if next.action === 'auto-merge'}
@@ -301,18 +352,21 @@
   {/if}
 {/snippet}
 
-<NextStep {title} {actions} tone={confirm?.admin ? 'danger' : 'plain'}>
+<NextStep {title} {actions} tone={confirm ? (confirm.admin ? 'danger' : 'plain') : tone}>
   {#if confirm?.admin}
     <p>This skips what {base} requires:</p>
     <ul class="list-disc pl-4">
       {#each next.skips ?? [] as skip (skip)}<li>{skip}</li>{/each}
     </ul>
     <p>GitHub records that you bypassed them. It {method === 'squash' ? 'squashes and merges' : method === 'rebase' ? 'rebases and merges' : 'merges'} only the commit you've seen{shortSha ? ` (${shortSha})` : ''}: if anyone pushes meanwhile, GitHub refuses.</p>
+    {#if differs.length > 0}<p>{differs.join(' ')}</p>{/if}
     {@render deleteBox()}
   {:else if confirm && queued}
     <p>GitHub merges it when its turn comes, the way the queue is set up, as long as the branch is still at {shortSha}.</p>
+    {#if differs.length > 0}<p>{differs.join(' ')}</p>{/if}
   {:else if confirm}
     <p>{mergeWords[method]} This can't be undone from here.</p>
+    <p>It merges the branch as it is on GitHub, at {shortSha}. {differs.join(' ')}</p>
     {@render deleteBox()}
   {:else}
     {#if next.detail}<p>{next.detail}</p>{/if}

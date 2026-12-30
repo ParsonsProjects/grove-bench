@@ -6,6 +6,7 @@ import PrButton from './PrButton.svelte';
 import PrPanel from './PrPanel.svelte';
 import ThreadProjects from './ThreadProjects.svelte';
 import { store } from '../stores/sessions.svelte.js';
+import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { linkedStore } from '../stores/linked.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
@@ -83,6 +84,18 @@ describe('The projects in a thread', () => {
     expect(screen.queryByTestId('linked-branch')).toBeNull();
     // The header's PR button speaks for all of them.
     expect(screen.getByTestId('pr-button').title).toContain('billing: 1 of 1 check failed');
+  });
+
+  it("counts the thread's own files not committed, not all its branch changed, and says when they can't be read", async () => {
+    withLinkedPr();
+    groveBench().getLinkedStatus.mockResolvedValue([status()]);
+    const file = (filePath: string) => ({ status: 'modified' as const, staged: false, filePath });
+    gitStatusStore.statusBySession = { [SID]: { entries: [file('a.ts'), file('b.ts')], baseRef: 'main', uncommitted: 1 } };
+    await openProjects();
+    await waitFor(() => expect(row('app').textContent).toContain('1 file not committed · 1 to push'));
+    gitStatusStore.statusBySession = { [SID]: { entries: [], error: 'git timed out' } };
+    await waitFor(() => expect(row('app').textContent).toContain("couldn't read its changes · 1 to push"));
+    gitStatusStore.clear(SID);
   });
 
   it('names the branch when the linked worktree has another one checked out', async () => {

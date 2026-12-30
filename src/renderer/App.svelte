@@ -568,12 +568,16 @@
     }
   });
 
+  // A thread's changes are read again as it comes on screen, and its
   // PR status polls at the full rate for the conversation on screen and ones
   // seen recently; the rest slow down (see prStore.setViewing). Untracked: the
-  // refresh it may start reads store state that must not re-run this effect.
+  // refreshes they start read store state that must not re-run this effect.
   $effect(() => {
     const activeId = store.activeSessionId;
-    untrack(() => prStore.setViewing(activeId));
+    untrack(() => {
+      prStore.setViewing(activeId);
+      gitStatusStore.refreshShown(activeId);
+    });
   });
 
   onMount(() => {

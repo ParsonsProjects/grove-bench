@@ -151,14 +151,31 @@ describe('refresh()', () => {
     expect(checkpointStore.isLoading(SID)).toBe(false);
   });
 
-  it('still stores checkpoints when only the history fetch fails', async () => {
+  it('still stores checkpoints when only the history fetch fails, keeps the counts read last, and says so', async () => {
+    mockGroveBench.listCheckpoints.mockResolvedValueOnce(MOCK_CHECKPOINTS.slice(1));
+    mockGroveBench.getDiffHistory.mockResolvedValueOnce(MOCK_HISTORY);
+    await checkpointStore.refresh(SID);
     mockGroveBench.listCheckpoints.mockResolvedValueOnce(MOCK_CHECKPOINTS);
     mockGroveBench.getDiffHistory.mockRejectedValueOnce(new Error('fail'));
-
-    await checkpointStore.refresh(SID);
+    await checkpointStore.reload(SID);
 
     expect(checkpointStore.getCheckpoints(SID)).toEqual(MOCK_CHECKPOINTS);
-    expect(checkpointStore.getHistory(SID)).toEqual(EMPTY_HISTORY);
+    expect(checkpointStore.getHistory(SID)).toEqual(MOCK_HISTORY);
+    expect(checkpointStore.getError(SID)).toBe('fail');
+  });
+});
+
+describe('a refresh soon after another', () => {
+  it('runs once the throttle ends, with the files of the turn picked', async () => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue(files('a.ts'));
+    await checkpointStore.selectCheckpoint(SID, 'uuid-1');
+    await checkpointStore.refresh(SID);
+    await checkpointStore.refresh(SID);
+    expect(mockGroveBench.listCheckpoints).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.getCheckpointFiles).toHaveBeenCalledTimes(2);
+
+    await vi.waitFor(() => expect(mockGroveBench.listCheckpoints).toHaveBeenCalledTimes(2));
+    expect(mockGroveBench.getCheckpointFiles).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -225,7 +242,7 @@ describe('selectCheckpoint()', () => {
 
     let resolve: ((v: GitStatusResult) => void) | undefined;
     mockGroveBench.getCheckpointFiles.mockReturnValueOnce(new Promise<GitStatusResult>((r) => { resolve = r; }));
-    const reloading = checkpointStore.reloadFiles(SID);
+    const reloading = checkpointStore.reload(SID);
     expect(checkpointStore.getFiles(SID)).toEqual(files('first.ts'));
     resolve!(files('first.ts', 'more.ts'));
     await reloading;
@@ -242,6 +259,17 @@ describe('selectCheckpoint()', () => {
     expect(checkpointStore.getFiles(SID)).toBeNull();
     resolve!(files('since.ts'));
     await switching;
+  });
+
+  it("drops an older, slower read of the same comparison", async () => {
+    let resolveOld: ((v: GitStatusResult) => void) | undefined;
+    mockGroveBench.getCheckpointFiles.mockReturnValueOnce(new Promise<GitStatusResult>((r) => { resolveOld = r; }));
+    const older = checkpointStore.selectCheckpoint(SID, 'uuid-1');
+    mockGroveBench.getCheckpointFiles.mockResolvedValueOnce(files('now.ts'));
+    await checkpointStore.reload(SID);
+    resolveOld!(files('before.ts'));
+    await older;
+    expect(checkpointStore.getFiles(SID)).toEqual(files('now.ts'));
   });
 
   it('discards a stale response after the selection changed', async () => {
@@ -269,7 +297,7 @@ describe('selectCheckpoint()', () => {
     await checkpointStore.loadFileDiff(SID, entry);
     await checkpointStore.loadFileLines(SID, entry);
 
-    expect(mockGroveBench.getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'uuid-2', 'turn', 'a.ts');
+    expect(mockGroveBench.getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'uuid-2', 'turn', 'a.ts', undefined);
     expect(mockGroveBench.getCheckpointFileLines).toHaveBeenCalledWith(SID, 'uuid-2', 'turn', 'a.ts');
   });
 });

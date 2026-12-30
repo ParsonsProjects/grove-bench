@@ -73,10 +73,9 @@
   let waitingToSend = $derived(queueSummary(sessionId, clock.now));
   $effect(() => { messageStore.setBeside(sessionId, beside || (dockShowing !== null && dockShowing !== 'work')); });
 
-  let gitStatus = $derived(gitStatusStore.getStatus(sessionId));
-  let hasChanges = $derived(gitStatus.entries.length > 0);
+  let changedCount = $derived(gitStatusStore.getChanged(sessionId).length);
   let terminalRunning = $derived(terminalStore.isAlive(sessionId));
-  let checkpointCount = $derived(checkpointStore.getCheckpoints(sessionId).length);
+  let checkpointCount = $derived(checkpointStore.getCheckpoints(sessionId).filter((c) => !c.missing).length);
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
   let previewVisible = $derived(activeTab === 'preview' && dockShowing === 'work' && store.activeSessionId === sessionId);
@@ -191,9 +190,6 @@
     if (tab === activeTab) return;
     messageStore.setActiveTab(sessionId, tab);
     if (noGit) return;
-    if (tab === 'changes') {
-      void gitStatusStore.refresh(sessionId);
-    }
     if (tab === 'checkpoints') {
       void checkpointStore.refresh(sessionId);
     }
@@ -443,7 +439,7 @@
         title="Changes (Alt+2)"
       >
         Changes
-        {#if hasChanges}<Badge tone="muted" count>{gitStatus.entries.length}</Badge>{/if}
+        {#if changedCount > 0}<Badge tone="muted" count>{changedCount}</Badge>{/if}
       </button>
       <button
         onclick={() => switchTab('pr')}

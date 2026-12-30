@@ -4,20 +4,21 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
-  import { resolveBaseBranch } from '../lib/base-branch.js';
+  import { otherTabHint, scopeWith } from '../lib/changes-tabs.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
   import { reviewStore } from '../stores/review.svelte.js';
   import { backgroundAgentStore } from '../stores/background-agent.svelte.js';
   import { changesFocusStore } from '../stores/changesFocus.svelte.js';
   import { gitRequestStore } from '../stores/gitRequests.svelte.js';
-  import type { GitStatusEntry, DiffScope, PrReviewEvent, PrReviewSubmitResult } from '../../shared/types.js';
+  import type { DiffScope, GitStatusEntry, PrReviewEvent, PrReviewSubmitResult } from '../../shared/types.js';
   import ReviewDiffPanel from './ReviewDiffPanel.svelte';
   import LinkedChangesPanel from './LinkedChangesPanel.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
-  import * as Segmented from '$lib/components/ui/segmented/index.js';
   import ProjectSwitch from './ProjectSwitch.svelte';
+  import ChangesTabs from './ChangesTabs.svelte';
+  import UnpushedNote from './UnpushedNote.svelte';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -26,9 +27,8 @@
   import { keepFocus, moveFocus } from '../lib/return-focus.js';
 
   /**
-   * The Changes tab: git status (the whole branch since its base, by
-   * default, or the uncommitted working tree) fed into the shared review
-   * panel, plus the git client actions that only make sense here:
+   * The Changes tab: git status (what the branch's commits changed since its
+   * base, or the uncommitted working tree) fed into the shared review panel, plus the git client actions that only make sense here:
    * stage/unstage, revert, commit, branch operations, and reviewing the
    * thread's PR on GitHub.
    */
@@ -42,6 +42,9 @@
    *  PR tab. */
   let shownLinked = $derived(linkedStore.shown(sessionId));
   let tabActive = $derived(sessionStore.activeSessionId === sessionId && messageStore.getActiveTab(sessionId) === 'changes');
+  $effect(() => {
+    if (messageStore.getActiveTab(sessionId) === 'changes') untrack(() => gitStatusStore.opened(sessionId));
+  });
   // Open in Changes (from an edit in the thread): the file it named, a way
   // back while the tab stays open, and a note when the file isn't there.
   let request = $derived(changesFocusStore.requested[sessionId] ?? null);
@@ -68,19 +71,23 @@
   /** The request whose file the thread's own list has been read for since
    *  it was made, so an older list (from before the edit) never decides. */
   let readFor = $state<number | null>(null);
-  /** Only the id: trying Branch changes the request, not which one it is. */
-  let ownRequestId = $derived(request?.repo === null ? request.id : null);
   $effect(() => {
-    const id = ownRequestId;
-    if (id === null || untrack(() => readFor) === id) return;
-    // Untracked: the read looks at the scope, and a scope change mustn't
-    // start another read (trying Branch reads for itself).
-    untrack(() => {
-      void gitStatusStore.reload(sessionId).finally(() => {
-        if (changesFocusStore.requested[sessionId]?.id === id) readFor = id;
-      });
-    });
+    const r = request;
+    if (r?.repo !== null || untrack(() => readFor) === r.id) return;
+    // Untracked: a change of tab mustn't start another read.
+    untrack(() => void readForRequest(r.id, r.path));
   });
+  /** Read the list for a file asked for, and show the tab that has it. */
+  async function readForRequest(id: number, path: string) {
+    const asked = () => changesFocusStore.requested[sessionId]?.id === id;
+    const status = await gitStatusStore.reload(sessionId);
+    const scope = status && scopeWith(status, path, focusFirst);
+    if (asked() && scope && scope !== scopeState.scope) await gitStatusStore.showScope(sessionId, scope);
+    if (asked()) readFor = id;
+  }
+  /** Of a file in both tabs, an edit's newest changes are in Uncommitted; a
+   *  comment on the pull request is about its commits. */
+  let focusFirst = $derived<DiffScope>(changesFocusStore.from[sessionId] === 'pr' ? 'branch' : 'working');
   let ownFocus = $derived(request?.repo === null && readFor === request.id ? request.path : null);
 
   /** Rebase / squash / cherry-pick dialog (branch operations between agent branches). */
@@ -90,16 +97,18 @@
   const loadGitOpsDialog = lazyComponent(() => import('./GitOpsDialog.svelte'));
 
   let gitStatus = $derived(gitStatusStore.getStatus(sessionId));
+  /** The files of the tab shown, or null until they have been read. */
+  let entries = $derived(gitStatusStore.getEntries(sessionId));
   let isLoading = $derived(gitStatusStore.isLoading(sessionId));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
-  let stagedEntries = $derived(gitStatus.entries.filter(e => e.staged));
-  // Scope: uncommitted working tree (git-client view) or everything on the
-  // branch since it left the base (pull-request view).
+  let stagedEntries = $derived((entries ?? []).filter(e => e.staged));
+  // Scope: Uncommitted (git-client view) or Committed, the branch's commits
+  // since it left the base (pull-request view).
   let scopeState = $derived(gitStatusStore.getScope(sessionId));
   let isBranchScope = $derived(scopeState.scope === 'branch');
   /** A merge, rebase, cherry-pick or revert stopped part way (GitOperationNotice). */
   let operation = $derived(gitStatus.operation);
-  let conflictCount = $derived(gitStatus.entries.filter(e => e.status === 'conflicted').length);
+  let conflictCount = $derived(gitStatus.conflicts ?? 0);
   /** A rebase, cherry-pick or revert finishes with Continue, keeping each
    *  commit's own message, not with a commit: no commit box meanwhile. */
   let continuesOp = $derived(!!operation && operation.kind !== 'merge');
@@ -108,9 +117,9 @@
   /** Its conflicts resolved, a merge commits even with nothing staged: each
    *  file may have been resolved to the branch's own version. Only in
    *  Uncommitted, whose list is what the commit takes. */
-  let mergeReady = $derived(operation?.kind === 'merge' && !isBranchScope && conflictCount === 0);
+  let mergeReady = $derived(operation?.kind === 'merge' && !!entries && !isBranchScope && conflictCount === 0);
   /** What a merge commit leaves out: a resolution unstaged again, say. */
-  let mergeLeavesOut = $derived(operation?.kind === 'merge' ? gitStatus.entries.filter((e) => !e.staged && e.status !== 'conflicted').length : 0);
+  let mergeLeavesOut = $derived(operation?.kind === 'merge' ? (entries ?? []).filter((e) => !e.staged && e.status !== 'conflicted').length : 0);
   let canCommit = $derived((stagedEntries.length > 0 || mergeReady) && !continuesOp);
   // git's own message for a merge commit, filled in once per merge, and
   // taken out again, if still as filled in, when the merge ends some other
@@ -131,48 +140,14 @@
     });
   });
 
-  let switchingScope = $state(false);
-  let sourceKey = $derived(isBranchScope ? `branch:${scopeState.base ?? ''}` : 'working');
-
-  /** The file asked for isn't in the list just read. In Uncommitted the
-   *  agent may have committed it: Branch has every change, committed or not,
-   *  so look there once. Not when the tab fell back to Uncommitted by itself
-   *  (auto), because Branch can't be shown here. Otherwise it isn't changed
-   *  (undone, or ignored by git): say so. */
-  async function focusMissing() {
-    const r = request;
-    if (!r) return;
-    if (isBranchScope || r.triedBranch || scopeState.auto) {
-      changesFocusStore.missing(sessionId);
-      return;
-    }
-    changesFocusStore.tryBranch(sessionId);
-    readFor = null;
-    await setScope('branch');
-    if (changesFocusStore.requested[sessionId]?.id === r.id) readFor = r.id;
-  }
-
-  async function setScope(scope: DiffScope) {
-    if (scope === scopeState.scope || switchingScope) return;
-    switchingScope = true;
-    try {
-      let base = scopeState.base;
-      if (scope === 'branch' && !base) {
-        const session = sessionStore.sessions.find(s => s.id === sessionId);
-        base = await resolveBaseBranch(session?.repoPath ?? '');
-      }
-      await gitStatusStore.setScope(sessionId, scope, base);
-    } finally {
-      switchingScope = false;
-    }
-  }
+  let sourceKey = $derived(isBranchScope ? `branch:${gitStatus.asPr ? 'pr:' : ''}${gitStatus.base ?? ''}` : 'working');
 
   /** Where line comments were written, so each shows only on its comparison.
    *  Named by the chosen base, not the resolved ref, which can move between
    *  `main` and `origin/main` and would hide comments already written. */
-  let commentContext = $derived(isBranchScope ? `branch vs ${scopeState.base ?? gitStatus.baseRef ?? 'base'}` : undefined);
+  let commentContext = $derived(isBranchScope ? `branch vs ${gitStatus.base ?? 'base'}` : undefined);
 
-  // ── PR review (Branch view only, for the PR of the branch it shows) ──
+  // ── PR review (Committed only, for the PR of the branch it shows) ──
   let reviewablePr = $derived(isBranchScope ? prStore.reviewablePr(sessionId) : null);
   let reviewState = $derived(reviewStore.bySession[sessionId]);
   let branchComments = $derived.by(() => {
@@ -196,29 +171,37 @@
     posted = { prNumber, event: p.event, result: p.result };
   }
 
-  /** A status has been read: before that, no files means not read yet. */
-  let statusRead = $derived(gitStatusStore.hasStatus(sessionId));
   let emptyTitle = $derived(
-    !statusRead
+    !entries
       ? 'Loading changes…'
       : gitStatus.error !== undefined
         ? "Couldn't read the changes"
         : isBranchScope
-          ? (gitStatus.scopeError ?? `No changes on this branch vs ${gitStatus.baseRef ?? scopeState.base ?? 'base'}`)
+          ? (gitStatus.scopeError ?? `Nothing committed on this branch vs ${gitStatus.baseRef ?? 'base'}`)
           : 'Working tree clean',
   );
+  let emptyHint = $derived.by(() => {
+    if (!entries || gitStatus.error !== undefined) return undefined;
+    if (isRunning && !isBranchScope) return 'Edits show up here as the agent makes them';
+    return otherTabHint(gitStatus, scopeState.scope);
+  });
+  let unpushed = $derived(isBranchScope ? prStore.unpushedCount(sessionId) : 0);
 
   // Pass `staged` so the index-vs-HEAD and working-tree-vs-index diffs differ
-  // for a path that appears in both the Staged and Changes sections. In branch
-  // scope every file is diffed against the merge base instead.
+  // for a path that appears in both the Staged and Changes sections. In
+  // Committed every file is diffed from the merge base to HEAD instead.
   function loadDiff(entry: GitStatusEntry) {
-    return window.groveBench.getFileDiff(
-      sessionId, entry.filePath, entry.staged,
-      isBranchScope && scopeState.base ? { base: scopeState.base } : undefined,
-    );
+    return window.groveBench.getFileDiff(sessionId, entry.filePath, entry.staged, {
+      ...committedVs(),
+      ...(entry.status === 'renamed' ? { renamedFrom: entry.origPath } : {}),
+    });
   }
   function loadFileLines(entry: GitStatusEntry) {
-    return window.groveBench.getFileLines(sessionId, entry.filePath, entry.staged);
+    return window.groveBench.getFileLines(sessionId, entry.filePath, entry.staged, committedVs());
+  }
+  /** Committed's diffs: the commits since this base, never the working files. */
+  function committedVs() {
+    return isBranchScope && gitStatus.base ? { base: gitStatus.base, asPr: gitStatus.asPr } : {};
   }
 
   // ── Staging ──
@@ -255,6 +238,8 @@
   let pushing = $state(false);
   let generatingMsg = $state(false);
   let commitError = $state('');
+  /** Said after a commit that was made: what is still staged, and why. */
+  let commitNote = $state('');
   let commitBoxEl = $state<HTMLElement | null>(null);
 
   async function generateMessage() {
@@ -277,11 +262,13 @@
     if (!commitMessage.trim() || !canCommit || mergeConflicts || committing) return;
     committing = true;
     commitError = '';
+    commitNote = '';
     let committed = false;
     try {
-      await gitStatusStore.commit(sessionId, commitMessage);
+      commitNote = await gitStatusStore.commit(sessionId, commitMessage) ?? '';
       committed = true;
       commitMessage = '';
+      void prStore.readPosition(sessionId);
       // Commit can't be pressed with no message, and would drop the keyboard.
       if (commitBoxEl?.contains(document.activeElement)) void moveFocus(() => commitBoxEl?.querySelector('textarea'));
       if (andPush) {
@@ -299,10 +286,14 @@
     }
   }
 
-  // With nothing to commit the commit box is hidden. Drop any error then, so
-  // it can't come back, out of date, with the next staged file.
+  // The commit box shows and hides with something to commit. Drop an error
+  // from before then, so it can't come back, out of date, with the next
+  // staged file. (A commit refused because nothing is staged any more sets
+  // its own after this, and it shows in place of the box.)
   $effect(() => {
-    if (!canCommit) commitError = '';
+    void canCommit;
+    commitError = '';
+    commitNote = '';
   });
 
   // ── Revert / discard (destructive, confirmed first) ──
@@ -337,25 +328,7 @@
 </script>
 
 {#snippet sidebarTop()}
-  <!-- Reads the scope from the store, so a switch that fails leaves the
-       toggle where it was. Not disabled while it switches, which would drop
-       the keyboard: setScope ignores a second pick meanwhile. Spans the sidebar, each option taking half. -->
-  <Segmented.Root
-    bind:value={() => (isBranchScope ? 'branch' : 'working'), (v) => setScope(v as DiffScope)}
-    aria-label="Diff scope"
-    class="flex-1 min-w-0"
-  >
-    <Segmented.Item
-      value="branch"
-      class="flex-1 justify-center"
-      title="Everything changed on this branch since it left the base branch, committed or not (like a pull request)"
-    >All changes</Segmented.Item>
-    <Segmented.Item
-      value="working"
-      class="flex-1 justify-center"
-      title="Uncommitted changes in the working tree (staged, unstaged, untracked)"
-    >Uncommitted</Segmented.Item>
-  </Segmented.Root>
+  <ChangesTabs scope={scopeState.scope} status={gitStatus} onpick={(scope: DiffScope) => void gitStatusStore.setScope(sessionId, scope)} />
 {/snippet}
 
 {#snippet sidebarSummaryNote()}
@@ -413,6 +386,9 @@
       {#if commitError}
         <div class="text-micro text-destructive">{commitError}</div>
       {/if}
+      {#if commitNote}
+        <div class="text-micro text-amber-300" role="status">{commitNote}</div>
+      {/if}
       <div class="flex gap-1.5">
         <Button
           size="xs"
@@ -437,6 +413,8 @@
         </Button>
       </div>
     </div>
+  {:else if commitError}
+    <Notice tone="danger" class="shrink-0"><p>{commitError}</p></Notice>
   {/if}
 {/snippet}
 
@@ -491,6 +469,7 @@
 {/snippet}
 
 {#snippet sidebarFooter()}
+  {#if unpushed > 0}<UnpushedNote count={unpushed} />{/if}
   {@render commitBox()}
   {@render prReviewBox()}
 {/snippet}
@@ -549,7 +528,7 @@
         {@const entryPath = confirmEntry.filePath}
         {@const isNewStaged = confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
         {@const isIntentToAdd = !confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
-        {@const alsoUnstaged = confirmEntry.staged && gitStatus.entries.some((e) => !e.staged && e.filePath === entryPath)}
+        {@const alsoUnstaged = confirmEntry.staged && !!entries?.some((e) => !e.staged && e.filePath === entryPath)}
         <Dialog.Header>
           <Dialog.Title>{isUntracked || isNewStaged || isIntentToAdd ? 'Discard file?' : 'Revert file?'}</Dialog.Title>
           <Dialog.Description>
@@ -590,7 +569,7 @@
         pr={reviewPr}
         comments={branchComments}
         onclose={() => reviewOpen = false}
-        onposted={(p) => onReviewPosted(reviewPr.number, p)}
+        onposted={(p: Parameters<typeof onReviewPosted>[1]) => onReviewPosted(reviewPr.number, p)}
       />
     {/await}
   {/if}
@@ -625,7 +604,7 @@
       active={tabActive}
       focus={request?.repo === shownLinked ? request : null}
       onFocusFound={() => changesFocusStore.found(sessionId)}
-      onFocusTryBranch={() => changesFocusStore.tryBranch(sessionId)}
+      {focusFirst}
       onFocusMissing={() => changesFocusStore.missing(sessionId)}
     />
   {/key}
@@ -636,22 +615,23 @@
 <ReviewDiffPanel
   {sessionId}
   {sourceKey}
-  entries={gitStatus.entries}
+  viewedIn={scopeState.scope}
+  entries={entries ?? []}
   {operation}
   active={tabActive}
   loading={isLoading}
-  changesLabel={isBranchScope ? 'Changed on branch' : 'Changes'}
+  changesLabel={isBranchScope ? 'Committed' : 'Changes'}
   {loadDiff}
   {loadFileLines}
-  onRefresh={() => gitStatusStore.reload(sessionId)}
+  onRefresh={() => void gitStatusStore.reload(sessionId)}
   onStage={isBranchScope ? undefined : stageEntry}
   onUnstage={isBranchScope ? undefined : unstageEntry}
   onStageAll={isBranchScope ? undefined : stageAll}
   onUnstageAll={isBranchScope ? undefined : unstageAll}
   {commentContext}
   {emptyTitle}
-  emptyHint={isRunning && statusRead && gitStatus.error === undefined ? 'Edits show up here as the agent makes them' : undefined}
-  emptyError={gitStatus.error}
+  {emptyHint}
+  emptyError={entries ? gitStatus.error : undefined}
   emptyScene="changes"
   panel="changesFiles"
   {sidebarTop}
@@ -663,6 +643,6 @@
   {dialogs}
   focusFile={ownFocus}
   onFocusFound={() => changesFocusStore.found(sessionId)}
-  onFocusMissing={focusMissing}
+  onFocusMissing={() => changesFocusStore.missing(sessionId)}
 />
 {/if}

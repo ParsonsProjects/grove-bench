@@ -57,6 +57,45 @@ describe('withExpandableContext', () => {
     expect(out.filter(l => l.type === 'expander').length).toBe(3);
   });
 
+  it('claims no number of lines after the last hunk until the file is loaded', () => {
+    const tail = withExpandableContext(lines, null, []).at(-1)!;
+    expect(tail.gap).toMatchObject({ fromNew: 43, toNew: Infinity });
+    expect(expansionFor(tail.gap!, 'down')).toEqual([43, 43 + EXPAND_STEP - 1]);
+  });
+
+  /** A hunk that starts at line 10, with this context before and after its change. */
+  const withContext = (before: number, after: number): DiffLine[] => [
+    hunk(10, before + 1 + after, 10, before + 1 + after),
+    ...Array.from({ length: before }, (_, i): DiffLine => ({ type: 'context', text: 'x', oldLineNum: 10 + i, newLineNum: 10 + i })),
+    { type: 'del', text: 'old', oldLineNum: 10 + before },
+    { type: 'add', text: 'new', newLineNum: 10 + before },
+    ...Array.from({ length: after }, (_, i): DiffLine => ({ type: 'context', text: 'y', oldLineNum: 11 + before + i, newLineNum: 11 + before + i })),
+  ];
+  const hasTail = (diff: DiffLine[]) => withExpandableContext(diff, null, []).at(-1)!.type === 'expander';
+
+  it('offers nothing below the end of the file: a hunk cut short after its change', () => {
+    expect(hasTail(withContext(3, 3))).toBe(true);
+    expect(hasTail(withContext(3, 1))).toBe(false);
+    expect(hasTail(withContext(3, 0))).toBe(false);
+    // git set to give more context, or less (diff.context).
+    expect(hasTail(withContext(5, 4))).toBe(false);
+    expect(hasTail(withContext(1, 1))).toBe(true);
+    // Nothing before the change to tell by: git's usual three.
+    expect(hasTail(withContext(0, 2))).toBe(false);
+    expect(hasTail(withContext(0, 3))).toBe(true);
+  });
+
+  it('offers nothing below a last line without a newline', () => {
+    const diff = withContext(3, 3);
+    diff[diff.length - 1] = { ...diff[diff.length - 1], noNewline: true };
+    expect(hasTail(diff)).toBe(false);
+  });
+
+  it('offers nothing for a deleted file', () => {
+    const gone: DiffLine[] = [hunk(1, 2, 0, 0), { type: 'del', text: 'a', oldLineNum: 1 }, { type: 'del', text: 'b', oldLineNum: 2 }];
+    expect(withExpandableContext(gone, null, [])).toEqual(gone);
+  });
+
   it('offers no expanders for a brand-new file shown in full', () => {
     const added: DiffLine[] = [hunk(0, 0, 1, 2), { type: 'add', text: 'a', newLineNum: 1 }, { type: 'add', text: 'b', newLineNum: 2 }];
     expect(withExpandableContext(added, null, []).some(l => l.type === 'expander')).toBe(false);

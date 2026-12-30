@@ -27,7 +27,8 @@ describe('git operation wording', () => {
     expect(operationNext({ kind: 'revert' }, 0)).toBe('All conflicts resolved: continue the revert.');
   });
 
-  it('points to Uncommitted to commit a merge from the Branch view', () => {
+  it('points to Uncommitted from Committed, to resolve and to commit', () => {
+    expect(operationNext({ kind: 'rebase' }, 2, true)).toBe('Resolve 2 conflicts in Uncommitted, then continue.');
     expect(operationNext({ kind: 'merge' }, 0, true)).toBe('All conflicts resolved: commit in Uncommitted to finish the merge.');
     expect(operationNext({ kind: 'rebase' }, 0, true)).toBe('All conflicts resolved: continue the rebase.');
   });

@@ -46,7 +46,7 @@
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   let title = $derived(session ? threadLabel(session) : '');
   let project = $derived(session ? store.repoDisplayName(session.repoPath) : '');
-  let changed = $derived(gitStatusStore.getStatus(sessionId).entries.length);
+  let changed = $derived(gitStatusStore.getChanged(sessionId).length);
   let terminalRunning = $derived(terminalStore.isAlive(sessionId));
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));

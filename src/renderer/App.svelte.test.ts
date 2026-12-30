@@ -745,6 +745,29 @@ describe('App: back in the window', () => {
   });
 });
 
+describe('App: a thread that comes on screen', () => {
+  it('reads its git status again, if it has been read before', async () => {
+    const { gitStatusStore } = await import('./stores/gitStatus.svelte.js');
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    render(App);
+    await screen.findByText('Add a project to get started.');
+    const refresh = vi.spyOn(gitStatusStore, 'refresh').mockResolvedValue(undefined);
+    try {
+      store.sessions = ['back', 'first', 'folder'].map((id) => ({ id, branch: 'feat', repoPath: '/repo', status: 'running', noGit: id === 'folder' })) as never;
+      gitStatusStore.statusBySession = { back: { entries: [] }, folder: { entries: [] } };
+      for (const id of ['first', 'folder', 'back']) {
+        refresh.mockClear();
+        store.activeSessionId = id;
+        flushSync();
+        expect(refresh.mock.calls.some(([asked]) => asked === id)).toBe(id === 'back');
+      }
+    } finally {
+      refresh.mockRestore();
+      gitStatusStore.statusBySession = {};
+    }
+  });
+});
+
 describe('App: a thread whose history is loading', () => {
   async function openLoadingThread(groveCharacters: boolean) {
     mockGroveBench.getSettings.mockResolvedValue({ ...JSON.parse(JSON.stringify(settingsStore.current)), groveCharacters });

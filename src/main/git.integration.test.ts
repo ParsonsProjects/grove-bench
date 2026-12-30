@@ -7,8 +7,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
+import * as fsPromises from 'node:fs/promises';
+import * as processHost from './process-host.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push, readStaged, commit as commitStaged, hashWorkingFiles, syncStatus } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
+
+// The real one, unless a test makes a file one that can't be deleted.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const mocked = { ...actual, rm: vi.fn(actual.rm) };
+  return { ...mocked, default: mocked };
+});
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -54,6 +63,35 @@ function staleLocalBase() {
   commit('m2.txt', 'mine 2');
   return originMain;
 }
+
+describe('fileDiffArgs', () => {
+  const changed = async (...args: Parameters<typeof fileDiffArgs>) =>
+    (await gitPatch(fileDiffArgs(...args), repo))!.split('\n').filter((l) => /^(rename|[-+](?!--|\+\+))/.test(l));
+
+  it('shows what changed in a renamed file', async () => {
+    fs.writeFileSync(path.join(repo, 'old.ts'), Array.from({ length: 30 }, (_, i) => `line ${i}\n`).join(''));
+    run('add', '.');
+    run('commit', '-qm', 'old');
+    run('mv', 'old.ts', 'new.ts');
+    fs.writeFileSync(path.join(repo, 'new.ts'), fs.readFileSync(path.join(repo, 'new.ts'), 'utf8').replace('line 5\n', 'five\n'));
+    expect(await changed(['HEAD'], 'new.ts', 'old.ts')).toEqual(['rename from old.ts', 'rename to new.ts', '-line 5', '+five']);
+  });
+
+  it('takes brackets in a name as they are', async () => {
+    commit('i.tsx', 'i');
+    commit('[id].tsx', 'id');
+    fs.writeFileSync(path.join(repo, 'i.tsx'), 'other file\n');
+    fs.writeFileSync(path.join(repo, '[id].tsx'), 'this file\n');
+    expect(await changed([], '[id].tsx')).toEqual(['-id', '+this file']);
+  });
+
+  it("isn't changed by the user's git config", async () => {
+    run('config', 'color.ui', 'always');
+    run('config', 'diff.external', 'true');
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'edited\n');
+    expect(await changed([], 'base.txt')).toEqual(['-base', '+edited']);
+  });
+});
 
 describe('a local base behind origin', () => {
   it('resolveMergeBase uses origin/<base>', async () => {
@@ -616,6 +654,16 @@ describe('a local base ahead of origin', () => {
   });
 });
 
+describe('hashWorkingFiles', () => {
+  it('hashes the rest when git stops at a file it cannot read', async () => {
+    commit('a.txt', 'a');
+    commit('z.txt', 'z');
+    expect(await hashWorkingFiles(repo, ['a.txt', 'gone.txt', 'line\nbreak.txt', 'base.txt', 'gone too.txt', 'z.txt'])).toEqual(
+      new Map(['a.txt', 'base.txt', 'z.txt'].map((file) => [file, run('rev-parse', `HEAD:${file}`)])),
+    );
+  });
+});
+
 // Git reads a plain name as the tag's, or refuses it as ambiguous.
 describe('a tag with the same name as a branch', () => {
   let remote: string;
@@ -678,6 +726,182 @@ describe('a tag with the same name as a branch', () => {
     run('checkout', '-q', 'feat', '--');
     expect(await rebaseOnto(repo, 'main')).toEqual({ success: true });
     expect(run('rev-parse', 'HEAD~1')).toBe(moved);
+  });
+});
+
+describe('syncStatus: where the branch stands against GitHub', () => {
+  let remote: string;
+  /** Another clone, for what reaches GitHub from elsewhere. */
+  let other: string;
+  const inOther = (...args: string[]) => execFileSync('git', args, { cwd: other, encoding: 'utf8' }).trim();
+  const pushFromOther = (file: string) => {
+    if (!fs.existsSync(path.join(other, '.git'))) {
+      inOther('clone', '-q', remote, '.');
+      inOther('config', 'user.name', 'o');
+      inOther('config', 'user.email', 'o@o');
+      inOther('checkout', '-q', 'feat');
+    }
+    fs.writeFileSync(path.join(other, file), file);
+    inOther('add', '-A');
+    inOther('commit', '-qm', file);
+    inOther('push', '-q', 'origin', 'feat');
+    return inOther('rev-parse', 'HEAD');
+  };
+  const pr = (headSha: string, over = {}) => ({ pr: { headSha, headRefName: 'feat', ...over } });
+
+  beforeEach(() => {
+    remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-git-remote-'));
+    other = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-git-other-'));
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+    run('remote', 'add', 'origin', remote);
+    run('push', '-q', '-u', 'origin', 'main');
+    run('checkout', '-q', '-b', 'feat');
+    commit('a.txt', 'a');
+  });
+  afterEach(() => {
+    for (const dir of [remote, other]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  it("counts against origin's copy when the branch was pushed without following it", async () => {
+    run('push', '-q', 'origin', 'feat');
+    expect(await syncStatus(repo)).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+    commit('b.txt', 'b');
+    expect(await syncStatus(repo)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+    // Following the branch it was made from says nothing about its own copy.
+    run('branch', '-q', '--set-upstream-to', 'origin/main');
+    expect(await syncStatus(repo)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+  });
+
+  it('still counts what is not pushed once its copy was pruned, by the head of its PR', async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    commit('b.txt', 'b');
+    run('update-ref', '-d', 'refs/remotes/origin/feat');
+    expect(await syncStatus(repo)).toEqual({ upstream: null, ahead: 0, behind: 0 });
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: null, ahead: 1, behind: 0 });
+  });
+
+  it("says GitHub has commits that weren't fetched, and counts them once they are", async () => {
+    await push(repo, 'feat');
+    const head = pushFromOther('theirs.txt');
+    commit('b.txt', 'b');
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0, unfetched: true });
+    run('fetch', '-q', 'origin');
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 1 });
+    // With no copy to count against, only that much is known.
+    run('update-ref', '-d', 'refs/remotes/origin/feat');
+    expect(await syncStatus(repo, pr('a'.repeat(40)))).toEqual({ upstream: null, ahead: 0, behind: 0, unfetched: true });
+  });
+
+  it('has nothing to pull for a PR that is over, whether or not its last commits were fetched', async () => {
+    await push(repo, 'feat');
+    // As Update branch on GitHub does, just before the merge.
+    const head = pushFromOther('theirs.txt');
+    const over = pr(head, { over: true, mergedInto: 'main' });
+    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+    commit('b.txt', 'b');
+    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+    expect(await syncStatus(repo, pr(head, { over: true }))).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+    run('update-ref', '-d', 'refs/remotes/origin/feat');
+    expect(await syncStatus(repo, over)).toEqual({ upstream: null, ahead: 0, behind: 0 });
+  });
+
+  it('counts new work started from the base after a merge, with the old commits left behind', async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    run('reset', '-q', '--hard', 'origin/main');
+    commit('new.txt', 'new');
+    const over = pr(head, { over: true, mergedInto: 'main' });
+    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+    // Pushed to since the merge: that is there to pull.
+    pushFromOther('later.txt');
+    run('fetch', '-q', 'origin');
+    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 1 });
+    run('update-ref', '-d', 'refs/remotes/origin/feat');
+    expect(await syncStatus(repo, over)).toEqual({ upstream: null, ahead: 1, behind: 0 });
+    expect(await syncStatus(repo, pr(head, { over: true }))).toEqual({ upstream: null, ahead: 1, behind: 0 });
+  });
+
+  it("counts the PR's branch, not HEAD, while a rebase is stopped or an older commit is checked out", async () => {
+    commit('b.txt', 'b');
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    const level = { upstream: 'origin/feat', ahead: 0, behind: 0 };
+    run('checkout', '-q', '--detach', 'HEAD~1');
+    expect(await syncStatus(repo, pr(head))).toEqual(level);
+    expect(await syncStatus(repo)).toEqual({ upstream: null, ahead: 0, behind: 0 });
+
+    run('checkout', '-q', 'main');
+    commit('b.txt', 'in the way');
+    run('checkout', '-q', 'feat');
+    expect(() => execFileSync('git', ['rebase', 'main'], { cwd: repo, stdio: 'ignore' })).toThrow();
+    expect(await currentBranch(repo)).toBeNull();
+    expect(await syncStatus(repo, pr(head))).toEqual(level);
+    // One not pushed when it began still isn't.
+    run('rebase', '--abort');
+    commit('c.txt', 'c');
+    run('checkout', '-q', '--detach', 'HEAD~2');
+    expect(await syncStatus(repo, pr(head))).toEqual({ ...level, ahead: 1 });
+  });
+
+  it('takes nothing from the PR of another branch than the one checked out', async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    run('checkout', '-q', '-b', 'other', 'main');
+    commit('o.txt', 'o');
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: null, ahead: 0, behind: 0 });
+  });
+
+  it("throws when git can't read the repository, rather than say there is nothing to push or pull", async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    fs.renameSync(path.join(repo, '.git', 'objects'), path.join(repo, '.git', 'gone'));
+    await expect(syncStatus(repo, pr(head))).rejects.toThrow();
+  });
+
+  it('counts against the PR when it has been fetched past the copy kept here', async () => {
+    await push(repo, 'feat');
+    const head = pushFromOther('theirs.txt');
+    run('fetch', '-q', '--refmap=', 'origin', 'feat');
+    expect(await syncStatus(repo)).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 1 });
+  });
+
+  it('trusts a push just made over a PR GitHub has not moved yet, a forced one too', async () => {
+    await push(repo, 'feat');
+    const old = run('rev-parse', 'HEAD');
+    commit('b.txt', 'b');
+    await push(repo, 'feat');
+    expect(await syncStatus(repo, pr(old))).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+    run('commit', '-q', '--amend', '-m', 'rewritten');
+    run('push', '-q', '--force', 'origin', 'feat');
+    expect(await syncStatus(repo, pr(old))).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+  });
+
+  it("counts only new work after a merge, not the base's commits brought in since", async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    run('checkout', '-q', 'main');
+    commit('squashed.txt', 'feat, squashed');
+    run('push', '-q', 'origin', 'main');
+    run('checkout', '-q', 'feat');
+    run('merge', '-q', '--no-edit', 'main');
+    const merged = pr(head, { mergedInto: 'main' });
+    for (const prune of [() => {}, () => run('update-ref', '-d', 'refs/remotes/origin/feat')]) {
+      prune();
+      expect((await syncStatus(repo, merged)).ahead).toBe(0);
+    }
+    commit('more.txt', 'more');
+    expect((await syncStatus(repo, merged)).ahead).toBe(1);
+  });
+
+  it("counts a fork's PR by its own head, not by a branch of that name on origin", async () => {
+    run('push', '-q', 'origin', 'feat');
+    commit('b.txt', 'b');
+    const head = run('rev-parse', 'HEAD');
+    expect(await syncStatus(repo, pr(head, { fork: true }))).toEqual({ upstream: null, ahead: 0, behind: 0 });
+    commit('c.txt', 'c');
+    expect(await syncStatus(repo, pr(head, { fork: true }))).toEqual({ upstream: null, ahead: 1, behind: 0 });
   });
 });
 
@@ -1006,5 +1230,239 @@ describe('a merge, rebase, cherry-pick or revert stopped part way', () => {
   it('says so when there is nothing of that kind to continue or abort', async () => {
     await expect(continueGitOperation(repo, 'rebase')).rejects.toThrow('There is no rebase to continue: it may have finished already.');
     await expect(abortGitOperation(repo, 'merge')).rejects.toThrow('There is no merge to abort: it may have finished already.');
+  });
+});
+
+describe('commit', () => {
+  // Where the commit is made: the main checkout, or a linked worktree in it,
+  // where git hands hooks other variables.
+  let cwd: string;
+  beforeEach(() => { cwd = repo; });
+  const useWorktree = () => {
+    cwd = path.join(repo, 'wt');
+    run('worktree', 'add', '-q', '-b', 'feat', cwd);
+  };
+  const inCwd = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const gitDir = () => path.resolve(cwd, inCwd('rev-parse', '--git-dir'));
+  const write = (file: string, content: string) => fs.writeFileSync(path.join(cwd, file), content);
+  const commitFile = (file: string, message: string) => {
+    write(file, `${message}\n`);
+    inCwd('add', file);
+    inCwd('commit', '-qm', message);
+  };
+  const committed = () => inCwd('show', '--name-status', '--format=', '-M', 'HEAD');
+  const hook = (body: string, name = 'pre-commit') => {
+    fs.mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.git', 'hooks', name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  };
+  const leftOvers = () => fs.readdirSync(gitDir()).filter((f) => f.startsWith('index.'));
+
+  describe.each(['the main checkout', 'a linked worktree'])('in %s', (kind) => {
+    beforeEach(() => { if (kind === 'a linked worktree') useWorktree(); });
+
+    it('commits what was shown as staged, and keeps edits since', async () => {
+      write('base.txt', 'staged\n');
+      inCwd('add', '.');
+      const shown = await readStaged(cwd);
+      write('base.txt', 'staged\nand more\n');
+      await commitStaged(cwd, 'Part of it', shown);
+      expect(inCwd('show', 'HEAD:base.txt')).toBe('staged');
+      expect(inCwd('status', '--porcelain')).toBe('M base.txt');
+      expect(leftOvers()).toEqual([]);
+    });
+
+    it('commits nothing when something else is staged by now, and says what', async () => {
+      commitFile('kept.txt', 'kept');
+      write('base.txt', 'mine\n');
+      write('kept.txt', 'mine\n');
+      inCwd('add', '.');
+      const shown = await readStaged(cwd);
+      const head = inCwd('rev-parse', 'HEAD');
+      write('secret.env', 'KEY=1\n');
+      write('kept.txt', 'other\n');
+      inCwd('add', 'secret.env', 'kept.txt');
+      inCwd('restore', '--staged', 'base.txt');
+      const before = inCwd('status', '--porcelain');
+
+      await expect(commitStaged(cwd, 'Mine', shown)).rejects.toThrow('What is staged has changed since the list was read, so nothing was committed. Now staged too: secret.env. No longer staged: base.txt. Staged with other changes: kept.txt. Check the list, then commit again.');
+      expect(inCwd('rev-parse', 'HEAD')).toBe(head);
+      expect(inCwd('status', '--porcelain')).toBe(before);
+      expect(leftOvers()).toEqual([]);
+    });
+
+    it('commits what a pre-commit hook stages, and leaves nothing staged after', async () => {
+      write('base.txt', 'unformatted\n');
+      inCwd('add', '.');
+      hook('echo formatted > base.txt && echo made > made.txt && git add base.txt made.txt');
+      await commitStaged(cwd, 'Formatted', await readStaged(cwd));
+      expect(inCwd('show', 'HEAD:base.txt')).toBe('formatted');
+      expect(inCwd('status', '--porcelain')).toBe('');
+    });
+
+    it('commits nothing when a pre-commit hook refuses, with the same still staged', async () => {
+      write('base.txt', 'mine\n');
+      inCwd('add', '.');
+      const shown = await readStaged(cwd);
+      hook('echo not today >&2; exit 1');
+      await expect(commitStaged(cwd, 'Mine', shown)).rejects.toThrow(/not today/);
+      expect(await readStaged(cwd)).toBe(shown);
+      expect(leftOvers()).toEqual([]);
+    });
+
+    it('commits a rename whole', async () => {
+      inCwd('mv', 'base.txt', 'moved.txt');
+      await commitStaged(cwd, 'Move', await readStaged(cwd));
+      expect(committed()).toBe('R100\tbase.txt\tmoved.txt');
+      expect(inCwd('status', '--porcelain')).toBe('');
+    });
+
+    it('finishes a merge, with nothing staged too', async () => {
+      inCwd('checkout', '-q', '-b', 'side');
+      commitFile('base.txt', 'side');
+      inCwd('checkout', '-q', '-');
+      commitFile('base.txt', 'main');
+      try { inCwd('merge', 'side'); } catch { /* conflict */ }
+      await expect(commitStaged(cwd, 'Merge', await readStaged(cwd))).rejects.toThrow(/unmerged|conflict/i);
+      inCwd('checkout', '--ours', 'base.txt');
+      inCwd('add', 'base.txt');
+      expect(await readStaged(cwd)).toBe('');
+      await commitStaged(cwd, 'Merge side', '');
+      expect(inCwd('rev-list', '--parents', '-1', 'HEAD').split(' ')).toHaveLength(3);
+      expect(await gitOperation(cwd)).toBeNull();
+    });
+
+    it('keeps what a pre-commit hook fixed and staged when it stops the commit, for the next try', async () => {
+      write('base.txt', 'unformatted\n');
+      inCwd('add', '.');
+      hook('grep -q unformatted base.txt || exit 0\necho formatted > base.txt; git add base.txt; echo fixed >&2; exit 1');
+      await expect(commitStaged(cwd, 'Mine', await readStaged(cwd))).rejects.toThrow(/fixed/);
+      expect(inCwd('status', '--porcelain')).toBe('M  base.txt');
+      await commitStaged(cwd, 'Mine', await readStaged(cwd));
+      expect(inCwd('show', 'HEAD:base.txt')).toBe('formatted');
+      expect(inCwd('status', '--porcelain')).toBe('');
+    });
+
+    it.each(['commit-msg', 'post-commit'])('leaves staged what a %s hook stages, as git does', async (name) => {
+      write('base.txt', 'unformatted\n');
+      inCwd('add', '.');
+      hook('echo log > log.txt; git add log.txt', name);
+      await commitStaged(cwd, 'Mine', await readStaged(cwd));
+      expect(committed()).toBe('M\tbase.txt');
+      expect(inCwd('status', '--porcelain')).toBe('A  log.txt');
+    });
+
+    it('lets a hook commit in another repository, which keeps its files', async () => {
+      write('base.txt', 'unformatted\n');
+      inCwd('add', '.');
+      const other = `${repo} other`;
+      fs.mkdirSync(other);
+      try {
+        const inOther = (...args: string[]) => execFileSync('git', args, { cwd: other, encoding: 'utf8' }).trim();
+        inOther('init', '-q');
+        inOther('config', 'user.name', 'o');
+        inOther('config', 'user.email', 'o@o');
+        for (const file of ['one', 'two']) fs.writeFileSync(path.join(other, file), `${file}\n`);
+        inOther('add', '.');
+        inOther('commit', '-qm', 'theirs');
+        // In a worktree git tells hooks which repository they are in, and
+        // that would name this one in the other's folder too.
+        const clear = kind === 'a linked worktree' ? 'unset $(git rev-parse --local-env-vars) && ' : '';
+        hook(`${clear}cd "${other.replaceAll('\\', '/')}" && echo new > three && git add three && git commit -qm hook`);
+        await commitStaged(cwd, 'Mine', await readStaged(cwd));
+        expect(inOther('ls-tree', '--name-only', 'HEAD').split('\n')).toEqual(['one', 'three', 'two']);
+        expect(inOther('status', '--porcelain')).toBe('');
+        expect(committed()).toBe('M\tbase.txt');
+        expect(inCwd('status', '--porcelain')).toBe('');
+      } finally {
+        fs.rmSync(other, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    });
+
+    it('makes the first commit', async () => {
+      inCwd('checkout', '-q', '--orphan', 'fresh');
+      await commitStaged(cwd, 'First', await readStaged(cwd));
+      expect(inCwd('rev-list', '--count', 'HEAD')).toBe('1');
+    });
+  });
+
+  describe('from a copy of the index, in a linked worktree', () => {
+    beforeEach(() => useWorktree());
+
+    it('leaves out what another program stages while a pre-commit hook runs', async () => {
+      write('base.txt', 'mine\n');
+      inCwd('add', '.');
+      const shown = await readStaged(cwd);
+      write('late.txt', 'late\n');
+      hook('env -u GIT_INDEX_FILE git add late.txt');
+      await commitStaged(cwd, 'Mine', shown);
+      expect(committed()).toBe('M\tbase.txt');
+      expect(inCwd('status', '--porcelain')).toBe('A  late.txt');
+    });
+
+    it('keeps what a hook unstaged too, but nothing of a file staged again while it ran', async () => {
+      commitFile('both.txt', 'both');
+      for (const file of ['base.txt', 'both.txt', 'extra.txt']) write(file, 'mine\n');
+      inCwd('add', '.');
+      hook([
+        'echo hook > both.txt; git add both.txt; git reset -q -- base.txt extra.txt',
+        'echo later > both.txt; env -u GIT_INDEX_FILE git add both.txt; exit 1',
+      ].join('\n'));
+      await expect(commitStaged(cwd, 'Mine', await readStaged(cwd))).rejects.toThrow();
+      expect(inCwd('show', ':both.txt')).toBe('later');
+      expect(inCwd('diff', '--cached', '--name-only')).toBe('both.txt');
+    });
+
+    it('says the commit was made when its copy of the index is held open', async () => {
+      const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+      vi.mocked(fsPromises.rm).mockImplementation((file, options) => (String(file).includes('grove-commit')
+        ? Promise.reject(Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })) : actual.rm(file, options)));
+      try {
+        write('base.txt', 'mine\n');
+        inCwd('add', '.');
+        await commitStaged(cwd, 'Mine', await readStaged(cwd));
+        expect(inCwd('log', '-1', '--format=%s')).toBe('Mine');
+
+        // One that fails says why, not that a file couldn't be deleted.
+        write('base.txt', 'more\n');
+        inCwd('add', '.');
+        hook('echo not today >&2; exit 1');
+        await expect(commitStaged(cwd, 'More', await readStaged(cwd))).rejects.toThrow(/not today/);
+      } finally {
+        vi.mocked(fsPromises.rm).mockImplementation(actual.rm);
+      }
+    });
+
+    describe('while another git has the index locked', () => {
+      const lock = () => path.join(gitDir(), 'index.lock');
+      beforeEach(() => {
+        write('base.txt', 'unformatted\n');
+        inCwd('add', '.');
+        hook('echo formatted > base.txt; git add base.txt; : > "$GIT_DIR/index.lock"');
+      });
+
+      it('waits for it', async () => {
+        const shown = await readStaged(cwd);
+        const real = processHost.runProcess;
+        const spy = vi.spyOn(processHost, 'runProcess').mockImplementation(((file: string, args: string[], options: object) => {
+          const result = real(file, args, options);
+          return args[0] === 'update-index' ? result.catch((e: unknown) => { fs.rmSync(lock()); throw e; }) : result;
+        }) as never);
+        try {
+          expect(await commitStaged(cwd, 'Mine', shown)).toBeUndefined();
+        } finally {
+          spy.mockRestore();
+        }
+        expect(inCwd('status', '--porcelain')).toBe('');
+      });
+
+      it('says what is still staged when it stays locked, and that the commit was made', async () => {
+        const left = "git couldn't update what is staged: base.txt is still staged as before the commit hook changed it. Stage it again before the next commit.";
+        expect(await commitStaged(cwd, 'Mine', await readStaged(cwd))).toBe(`The commit was made, but ${left}`);
+        expect(inCwd('show', 'HEAD:base.txt')).toBe('formatted');
+
+        hook('echo again > base.txt; git add base.txt; echo not today >&2; exit 1');
+        await expect(commitStaged(cwd, 'Mine', await readStaged(cwd))).rejects.toThrow(new RegExp(`not today[^]*Also, ${left}`));
+      });
+    });
   });
 });

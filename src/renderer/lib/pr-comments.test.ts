@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PrReviewComment } from '../../shared/types.js';
-import { commentMarkdown, commentThreads, moreOnGitHub, threadMarked, threadsToSend } from './pr-comments.js';
+import { commentThreads, shownComments, threadMarked, threadsToSend } from './pr-comments.js';
 
 const comment = (id: string, over: Partial<PrReviewComment> = {}): PrReviewComment => ({ id, author: 'alice', authorAssociation: 'MEMBER', body: id, ...over });
 
@@ -46,20 +46,7 @@ describe('what has been sent', () => {
   });
 });
 
-it('says GitHub has more once one kind fills its page', () => {
-  const many = (kind: string, n: number) => Array.from({ length: n }, (_, i) => comment(`${kind}-${i}`));
-  expect(moreOnGitHub([...many('comment', 99), ...many('review', 99)])).toBe(false);
-  expect(moreOnGitHub(many('discussion', 100))).toBe(true);
-});
-
-describe('commentMarkdown', () => {
-  it('makes pictures links and drops what bots hide', () => {
-    expect(commentMarkdown('<!-- bot -->Look: ![a shot](https://x.example/a.png "title")')).toBe('Look: [a shot](https://x.example/a.png)');
-    expect(commentMarkdown('![](https://x.example/a.png)')).toBe('[image](https://x.example/a.png)');
-    expect(commentMarkdown('<img width="3" src="https://x.example/b.png" alt="b">')).toBe('<a href="https://x.example/b.png">image</a>');
-  });
-
-  it('drops a hidden note that only shows once another is taken out', () => {
-    expect(commentMarkdown('a<!-<!-- x -->- hidden -->b')).toBe('ab');
-  });
+it('leaves out comments that show nothing', () => {
+  const said = comment('discussion-1', { body: 'Done<!-- bot -->' });
+  expect(shownComments([said, comment('discussion-2', { body: '<!-- bot -->' })])).toEqual([said]);
 });

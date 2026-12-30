@@ -3634,11 +3634,16 @@ class AgentSessionManager {
   }
 
   /** List all checkpoints for a session, flagging those whose message has
-   *  left the thread, so the Checkpoints tab offers what rewindFiles does. */
+   *  left the thread, so By turn offers what rewindFiles does, and listing
+   *  the messages whose snapshot failed. */
   async listCheckpoints(id: string): Promise<import('../shared/types.js').CheckpointListItem[]> {
     const session = this.sessions.get(id);
     if (!session) return [];
-    const list = await session.checkpoints.list(id, session.worktreePath);
+    // Read before the list: a message sent meanwhile isn't one whose snapshot
+    // failed. A steer joins a turn already running, and gets none.
+    const sent = session.eventHistory.flatMap((e) =>
+      (e.type === 'user_message' && e.uuid && !e.steer ? [{ uuid: e.uuid, text: userEventText(e), at: e.at }] : []));
+    const list = await session.checkpoints.list(id, session.worktreePath, sent);
     return list.map((c) => (messageInThread(session, c.uuid) ? c : { ...c, inThread: false }));
   }
 
@@ -3656,10 +3661,10 @@ class AgentSessionManager {
     return session.checkpoints.files(id, session.worktreePath, uuid, scope);
   }
 
-  async getCheckpointFileDiff(id: string, uuid: string, scope: import('../shared/types.js').CheckpointDiffScope, relPath: string): Promise<import('../shared/types.js').FileDiffResult> {
+  async getCheckpointFileDiff(id: string, uuid: string, scope: import('../shared/types.js').CheckpointDiffScope, relPath: string, renamedFrom?: string): Promise<import('../shared/types.js').FileDiffResult> {
     const session = this.sessions.get(id);
     if (!session) throw new Error(`Thread ${id} not found`);
-    return session.checkpoints.fileDiff(id, session.worktreePath, uuid, scope, relPath);
+    return session.checkpoints.fileDiff(id, session.worktreePath, uuid, scope, relPath, renamedFrom);
   }
 
   async getCheckpointFileLines(id: string, uuid: string, scope: import('../shared/types.js').CheckpointDiffScope, relPath: string): Promise<import('../shared/types.js').FileLinesResult> {

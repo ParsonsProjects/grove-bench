@@ -19,7 +19,7 @@
   import { threadWorking } from '../lib/thread-working.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { keepFocus } from '../lib/return-focus.js';
   import { keepPanelFocus } from '../lib/panel-focus.svelte.js';
   import { prStore, updateBranchNote } from '../stores/pr.svelte.js';
@@ -70,7 +70,6 @@
   let operation = $derived(isLinked ? undefined : gitStatusStore.getStatus(sessionId).operation);
   function openChanges() {
     messageStore.setActiveTab(sessionId, 'changes');
-    void gitStatusStore.refresh(sessionId);
   }
   /** The primary PR: what the tab, alerts, and automation follow. */
   let prInfo = $derived(prStore.getPr(id));
@@ -80,7 +79,7 @@
   let otherHead = $derived(prInfo?.headRefName && prInfo.headRefName !== branch ? prInfo.headRefName : null);
   /** A PR can be made. After a merge, only once there is something to put in
    *  a new one. */
-  let showCreatePr = $derived(prStore.canCreatePr(id) && (prInfo?.state !== 'MERGED' || gitSync.ahead > 0 || prStore.uncommittedIn(id) > 0));
+  let showCreatePr = $derived(prStore.canCreatePr(id) && (prInfo?.state !== 'MERGED' || gitSync.ahead > 0 || (prStore.uncommittedIn(id) ?? 0) > 0));
   let track = $derived(prStore.branchShip(id).track);
   /** gh isn't there, so no PR can be found or made: said rather than left out. */
   let noGh = $derived(!prInfo && store.prerequisites?.gh?.available === false);
@@ -154,9 +153,10 @@
    *  doesn't say it. */
   let syncText = $derived.by((): string | null => {
     if (pushError || retrying) return null;
-    const { ahead, behind, upstream } = gitSync;
-    if (ahead > 0 && behind === 0 && track.next?.action === 'push') return null;
-    if (ahead > 0 || behind > 0) return [ahead > 0 && `${ahead} to push`, behind > 0 && `${behind} to pull`].filter(Boolean).join(' · ');
+    const { ahead, behind, upstream, unfetched } = gitSync;
+    const both = ahead > 0 && (behind > 0 || unfetched);
+    if (!both && (track.next?.action === 'push' || track.next?.action === 'catch-up')) return null;
+    if (ahead > 0 || behind > 0 || unfetched) return [ahead > 0 && `${ahead} to push`, unfetched ? 'more on GitHub to pull' : behind > 0 && `${behind} to pull`].filter(Boolean).join(' · ');
     return track.next ? null : upstream ? 'Up to date with origin' : 'Not pushed yet';
   });
 
@@ -247,6 +247,9 @@
     if (prInfo) void prStore.loadActionOptions(id);
   });
   let prOptions = $derived(prStore.getActionOptions(id));
+
+  // Commits made since the last poll, in Changes or a terminal, show at once.
+  onMount(() => void prStore.readPosition(id));
 
   /** The ⋯ menu's action under way, and what the last one came to, kept in
    *  prStore: the tab can close and open again meanwhile. Shown under the

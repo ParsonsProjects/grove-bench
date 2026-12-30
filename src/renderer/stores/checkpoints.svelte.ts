@@ -18,7 +18,7 @@ const EMPTY_HISTORY: DiffHistoryResult = {
 class CheckpointStore {
   checkpointsBySession = $state<Record<string, CheckpointListItem[]>>({});
   loadingBySession = $state<Record<string, boolean>>({});
-  /** Why the list couldn't be read, until it is. */
+  /** Why the list, or the counts beside it, couldn't be read, until they are. */
   errorBySession = $state<Record<string, string>>({});
   selectedBySession = $state<Record<string, string | null>>({});
   /** Files changed across the selected comparison (for the review panel). */
@@ -31,6 +31,8 @@ class CheckpointStore {
   private pendingTimeout = new Map<string, ReturnType<typeof setTimeout>>();
   /** Latest list request per session: an older, slower reply is dropped. */
   private requestSeq = new Map<string, number>();
+  /** The same for the selected comparison's files. */
+  private filesSeq = new Map<string, number>();
 
   getCheckpoints(sessionId: string): CheckpointListItem[] {
     return this.checkpointsBySession[sessionId] ?? [];
@@ -72,7 +74,7 @@ class CheckpointStore {
   loadFileDiff(sessionId: string, entry: GitStatusEntry): Promise<FileDiffResult> {
     const selected = this.getSelected(sessionId);
     if (!selected) return Promise.resolve({ kind: 'text', patch: '' });
-    return window.groveBench.getCheckpointFileDiff(sessionId, selected, this.getScope(sessionId), entry.filePath);
+    return window.groveBench.getCheckpointFileDiff(sessionId, selected, this.getScope(sessionId), entry.filePath, entry.status === 'renamed' ? entry.origPath : undefined);
   }
 
   loadFileLines(sessionId: string, entry: GitStatusEntry): Promise<FileLinesResult> {
@@ -97,12 +99,22 @@ class CheckpointStore {
     return this.diffModeBySession[sessionId] ?? 'turn';
   }
 
+  /** Read it all again: the list, its counts and the selected comparison's
+   *  files. What's on screen stays until the new is in. Soon after the last
+   *  read, it waits for the end of the throttle. */
   async refresh(sessionId: string): Promise<void> {
     const now = Date.now();
-    const last = this.lastFetch.get(sessionId) ?? 0;
-    if (now - last < THROTTLE_MS) return;
+    const wait = (this.lastFetch.get(sessionId) ?? 0) + THROTTLE_MS - now;
+    if (wait > 0) {
+      if (!this.pendingTimeout.has(sessionId)) this.scheduleRefresh(sessionId, wait);
+      return;
+    }
 
     this.lastFetch.set(sessionId, now);
+    await Promise.all([this.readList(sessionId), this.loadFiles(sessionId)]);
+  }
+
+  private async readList(sessionId: string): Promise<void> {
     const seq = (this.requestSeq.get(sessionId) ?? 0) + 1;
     this.requestSeq.set(sessionId, seq);
     this.loadingBySession = { ...this.loadingBySession, [sessionId]: true };
@@ -110,13 +122,12 @@ class CheckpointStore {
     try {
       const [result, history] = await Promise.all([
         window.groveBench.listCheckpoints(sessionId),
-        window.groveBench.getDiffHistory(sessionId).catch((e): DiffHistoryResult => {
-          console.error('Failed to fetch diff history:', e);
-          return EMPTY_HISTORY;
-        }),
+        window.groveBench.getDiffHistory(sessionId).catch((e: unknown) => ({ failed: e })),
       ]);
       if (this.requestSeq.get(sessionId) !== seq) return;
       this.checkpointsBySession = { ...this.checkpointsBySession, [sessionId]: result };
+      // The list still stands, with the counts read last.
+      if ('failed' in history) throw history.failed;
       this.historyBySession = { ...this.historyBySession, [sessionId]: history };
       if (sessionId in this.errorBySession) {
         const { [sessionId]: _fixed, ...rest } = this.errorBySession;
@@ -135,8 +146,12 @@ class CheckpointStore {
     }
   }
 
-  /** Read the list now, however soon after the last (Try again). */
+  /** Refresh now, however soon after the last, in place of one scheduled
+   *  (Try again, the refresh button). */
   reload(sessionId: string): Promise<void> {
+    const pending = this.pendingTimeout.get(sessionId);
+    if (pending) clearTimeout(pending);
+    this.pendingTimeout.delete(sessionId);
     this.lastFetch.delete(sessionId);
     return this.refresh(sessionId);
   }
@@ -148,9 +163,7 @@ class CheckpointStore {
     this.pendingTimeout.set(
       sessionId,
       setTimeout(() => {
-        this.pendingTimeout.delete(sessionId);
-        this.lastFetch.delete(sessionId);
-        void this.refresh(sessionId);
+        void this.reload(sessionId);
       }, delayMs),
     );
   }
@@ -179,35 +192,40 @@ class CheckpointStore {
     }
   }
 
-  private dropFiles(sessionId: string): void {
-    if (this.filesBySession[sessionId]) this.filesBySession = { ...this.filesBySession, [sessionId]: null };
+  /** Show what a rewind to the selected checkpoint would undo, read now: the
+   *  files on screen may be from before the latest changes. */
+  async showSinceNow(sessionId: string): Promise<void> {
+    this.diffModeBySession = { ...this.diffModeBySession, [sessionId]: 'since' };
+    this.dropFiles(sessionId);
+    return this.loadFiles(sessionId);
   }
 
-  /** Reload the current comparison's file list (e.g. after the agent edits).
-   *  The list on screen stays until the new one is in. */
-  async reloadFiles(sessionId: string): Promise<void> {
-    return this.loadFiles(sessionId);
+  private dropFiles(sessionId: string): void {
+    if (this.filesBySession[sessionId]) this.filesBySession = { ...this.filesBySession, [sessionId]: null };
   }
 
   private async loadFiles(sessionId: string): Promise<void> {
     const selected = this.getSelected(sessionId);
     if (!selected) return;
     const scope = this.getScope(sessionId);
+    const seq = (this.filesSeq.get(sessionId) ?? 0) + 1;
+    this.filesSeq.set(sessionId, seq);
+    // Stale once the selection or mode has changed, or a newer read is out.
+    const current = () => this.filesSeq.get(sessionId) === seq && this.getSelected(sessionId) === selected && this.getScope(sessionId) === scope;
 
     this.diffLoadingBySession = { ...this.diffLoadingBySession, [sessionId]: true };
 
     try {
       const files = await window.groveBench.getCheckpointFiles(sessionId, selected, scope);
-      // Ignore stale responses if the selection or mode changed while loading
-      if (this.getSelected(sessionId) !== selected || this.getScope(sessionId) !== scope) return;
+      if (!current()) return;
       this.filesBySession = { ...this.filesBySession, [sessionId]: files };
     } catch (e) {
       console.error('Failed to load checkpoint files:', e);
-      if (this.getSelected(sessionId) === selected && this.getScope(sessionId) === scope) {
+      if (current()) {
         this.filesBySession = { ...this.filesBySession, [sessionId]: { entries: [], error: ipcErrorText(e) } };
       }
     } finally {
-      if (this.getSelected(sessionId) === selected && this.getScope(sessionId) === scope) {
+      if (current()) {
         this.diffLoadingBySession = { ...this.diffLoadingBySession, [sessionId]: false };
       }
     }

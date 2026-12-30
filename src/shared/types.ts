@@ -665,20 +665,26 @@ export interface GitStatusEntry {
   /** Line counts from `git diff --numstat` (combined vs HEAD); absent for untracked files. */
   additions?: number;
   deletions?: number;
-  /** Blob hash of the working-tree content (`git hash-object`), or 'deleted'.
-   *  Lets the UI tell when a file changed since the user last viewed it. */
+  /** What the row's diff goes from and to: the ids git has for both. Lets the
+   *  UI tell when the diff changed since the user last viewed it. Only for
+   *  comparing. */
   contentHash?: string;
 }
 
-/** What the Changes tab compares against: the uncommitted working tree
- *  (staged / unstaged / untracked, like a git client) or everything on the
- *  branch since it diverged from the base (like a pull request). */
+/** What the Changes tab shows. `working`: Uncommitted, the working tree
+ *  (staged / unstaged / untracked, like a git client). `branch`: Committed,
+ *  the branch's commits since it diverged from the base (like a pull
+ *  request), from HEAD and never the working files. */
 export type DiffScope = 'working' | 'branch';
 
 export interface GitStatusOptions {
   scope?: DiffScope;
-  /** Base branch for `scope: 'branch'` (merge-base with HEAD is the comparison point). */
+  /** Base branch (merge-base with HEAD is the comparison point). The
+   *  `working` scope takes it to count what is committed. */
   base?: string;
+  /** `base` is an open pull request's: compare with origin's copy of it, as
+   *  GitHub does. */
+  asPr?: boolean;
   /** Kill each git command after this many ms, answering with `error`: for
    *  a check the user waits on (the delete and remove-project dialogs). */
   timeout?: number;
@@ -718,17 +724,39 @@ export interface GitOperation {
   byHand?: true;
 }
 
+/** A file changed on the branch, committed or not. */
+export interface ChangedFile {
+  filePath: string;
+  /** The name it was renamed from. */
+  origPath?: string;
+  /** Committed lists it, Uncommitted lists it, or both. */
+  committed?: true;
+  uncommitted?: true;
+  /** Not in the working tree any more. */
+  gone?: true;
+}
+
 export interface GitStatusResult {
+  /** The rows of the scope asked for. */
   entries: GitStatusEntry[];
+  /** Every file changed on the branch, each once, whichever scope was asked
+   *  for. */
+  changed?: ChangedFile[];
+  /** How many files each scope lists, each file once. `committed` is absent
+   *  when there is no base to compare with, or it couldn't be read. */
+  committed?: number;
+  uncommitted?: number;
+  /** Uncommitted files in conflict. */
+  conflicts?: number;
   /** A merge, rebase, cherry-pick or revert in progress. */
   operation?: GitOperation;
-  /** The ref the branch scope resolved (`main` or `origin/main`). */
+  /** The ref `base` resolved to (`main` or `origin/main`). */
   baseRef?: string;
   /** Set when the branch scope could not find a merge base with `base`. */
   scopeError?: string;
-  /** Branch scope: how many entries the uncommitted view would list, so
-   *  places that mean "changed in the worktree" can still say so. */
-  uncommitted?: number;
+  /** Uncommitted scope: what is staged, as git names its content. Given back
+   *  on commit, which goes ahead only if it is still that. */
+  stagedAs?: string;
   /** Commits made with HEAD detached that no branch, tag or remote has, when
    *  asked for: they go with the worktree, even if its branch is kept. */
   loose?: number;
@@ -741,15 +769,20 @@ export interface GitStatusResult {
 }
 
 export interface FileDiffOptions {
-  /** Diff against the merge-base with this branch instead of HEAD/index. */
+  /** Diff the commits, from the merge-base with this branch to HEAD, instead
+   *  of the uncommitted files. */
   base?: string;
+  /** As in GitStatusOptions. */
+  asPr?: boolean;
+  /** A renamed file's old name, else its diff shows all of it as new. */
+  renamedFrom?: string;
   /** Read the thread's worktree of this linked project instead of its own
    *  (read only: docs/linked-projects-plan.md). */
   linkedRepo?: string;
 }
 
-/** Lines of the "new side" of a file (working tree, or the index for a staged
- *  diff), used to expand context around hunks. Null when unreadable / binary. */
+/** Lines of the "new side" of a file (working tree, the index for a staged
+ *  diff, HEAD for a committed one), used to expand context around hunks. Null when unreadable / binary. */
 export type FileLinesResult = { lines: string[] } | null;
 
 /** Which checkpoint comparison to show: what one turn changed, everything
@@ -761,16 +794,11 @@ export type CheckpointDiffScope = 'turn' | 'since' | 'full';
 export type FileDiffResult =
   | { kind: 'text'; patch: string }
   | { kind: 'binary' }
-  | { kind: 'image'; ext: string }
+  /** Data URLs of the image before and after, null where it isn't there. */
+  | { kind: 'image'; before: string | null; after: string | null }
   /** A diff too big to show: a new file over the size limit, or a patch over
    *  it. `atLeast`: git was stopped at the limit, so `bytes` is only that. */
   | { kind: 'tooLarge'; bytes: number; atLeast?: boolean };
-
-/** Base64 data URLs for an image file's working-tree and HEAD versions (either may be null). */
-export interface ImageDiffContent {
-  working: string | null;
-  head: string | null;
-}
 
 /** How far a rewind reaches. Default (neither flag) restores files AND
  *  truncates the conversation. `conversationOnly` keeps the files on disk;
@@ -793,6 +821,10 @@ export interface CheckpointListItem {
   /** False when its message has left the thread (before a /clear, or the
    *  target of an earlier rewind): only its files can be restored. */
   inThread?: false;
+  /** The snapshot for this message failed, so there is nothing to compare
+   *  with or go back to, and what its turn changed counts as part of the
+   *  checkpoint before it, whose number `turn` is. `ref` is empty. */
+  missing?: true;
 }
 
 /** Aggregate diff statistics (git diff --numstat totals). */
@@ -813,6 +845,9 @@ export interface DiffHistoryEntry extends DiffStats {
 export interface DiffHistoryResult {
   entries: DiffHistoryEntry[];
   total: DiffStats;
+  /** Folders snapshots leave out: git repositories with no commit yet, which
+   *  git can't take in. Absent when there are none. */
+  leftOut?: string[];
 }
 
 // ─── PR Info ───
@@ -823,6 +858,9 @@ export interface PrChecksSummary {
   passed: number;
   failed: number;
   pending: number;
+  /** Didn't run (their conditions weren't met): neither passed nor in the
+   *  way. Absent when none. */
+  skipped?: number;
 }
 
 /** An open pull request, as listed for picking one to review. */
@@ -894,7 +932,8 @@ export interface PrInfo {
   state?: 'OPEN' | 'MERGED' | 'CLOSED';
   isDraft?: boolean;
   title?: string;
-  /** APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | '' (no reviews requested). */
+  /** APPROVED | CHANGES_REQUESTED (by GitHub's decision, or by a reviewer
+   *  while GitHub has none or another) | REVIEW_REQUIRED | '' (none). */
   reviewDecision?: string;
   checks?: PrChecksSummary | null;
   /** Head commit the checks ran against. */
@@ -915,6 +954,9 @@ export interface PrInfo {
   /** Branch the PR merges from. Not always the session's recorded branch: the
    *  agent may open a PR from another branch it checked out in the session. */
   headRefName?: string;
+  /** The repository that branch is in (OWNER/NAME), when it isn't origin,
+   *  where Grove pushes: a fork's PR worked on here. */
+  headRepo?: string;
   /** Branch the PR merges into. Two open PRs from one head differ only here. */
   baseRefName?: string;
   /** Whether the gh account opened this PR. GitHub doesn't let an author
@@ -943,7 +985,7 @@ export interface PrPassedCheck {
   name: string;
   /** How long it ran, when GitHub says. */
   seconds?: number;
-  /** It didn't run (its conditions weren't met), which counts as passing. */
+  /** It didn't run (its conditions weren't met), which doesn't hold it up. */
   skipped?: true;
 }
 
@@ -1034,7 +1076,7 @@ export interface PrUpdateResult {
 export type PrReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
 
 /** A line comment from the Changes tab, to post with a PR review. Lines are
- *  numbered as in the Branch view's diff: `old` is the base side. */
+ *  numbered as in Committed's diff: `old` is the base side. */
 export interface PrReviewLineComment {
   filePath: string;
   side: 'old' | 'new';
@@ -1090,6 +1132,13 @@ export interface PrReviewComment {
   outdated?: true;
 }
 
+/** A PR's comments, as far as they are read. */
+export interface PrReviewComments {
+  list: PrReviewComment[];
+  /** GitHub may have more: it filled a page with one kind of them. */
+  more: boolean;
+}
+
 export interface PrCreateOpts {
   title: string;
   body: string;
@@ -1097,11 +1146,29 @@ export interface PrCreateOpts {
   draft?: boolean;
 }
 
-/** Local branch position vs its upstream. Upstream null = branch never pushed. */
+/** Where the local branch stands against its copy on GitHub. */
 export interface GitSyncStatus {
+  /** That copy, as git names it (`origin/feat`). Null: never pushed, or no
+   *  longer there (deleted after a merge). */
   upstream: string | null;
   ahead: number;
   behind: number;
+  /** GitHub has commits of the branch that were never fetched, which
+   *  `behind` doesn't count. */
+  unfetched?: true;
+}
+
+/** The PR of the branch checked out, which says where GitHub has it
+ *  (syncStatus in git.ts). */
+export interface SyncPr {
+  headSha: string;
+  headRefName: string;
+  /** Merged or closed: its head no longer says where GitHub has the branch. */
+  over?: true;
+  /** Its base, once merged. */
+  mergedInto?: string;
+  /** Its branch is in another repository than origin. */
+  fork?: true;
 }
 
 /** A thread's linked project as git sees it now (git:linkedStatus): for its
@@ -2121,11 +2188,14 @@ export interface GroveBenchAPI {
   // `shownDeleted`: the list showed the file as deleted.
   revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void>;
   getFileDiff(sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult>;
-  getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: { linkedRepo?: string }): Promise<FileLinesResult>;
-  getImageDiffContent(sessionId: string, filePath: string, opts?: { linkedRepo?: string }): Promise<ImageDiffContent>;
+  getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'linkedRepo'>): Promise<FileLinesResult>;
   stageFile(sessionId: string, filePath: string): Promise<void>;
   unstageFile(sessionId: string, filePath: string): Promise<void>;
-  commit(sessionId: string, message: string): Promise<void>;
+  /** Commit what the list showed as staged (`shown`, its `stagedAs`), or
+   *  nothing when something else is staged by now: the error says what.
+   *  Answers with what to tell the user when the commit was made but what is
+   *  staged couldn't be brought up to date. */
+  commit(sessionId: string, message: string, shown: string): Promise<string | undefined>;
   /** Continue a rebase, cherry-pick or revert whose conflicts are resolved (GitStatusResult.operation). */
   continueGitOperation(sessionId: string, kind: GitOperation['kind']): Promise<void>;
   /** Abort a merge, rebase, cherry-pick or revert, back to how the branch was before it. */
@@ -2135,7 +2205,7 @@ export interface GroveBenchAPI {
    *  is gone (backgroundAgentStore asks). */
   generateCommitMessage(sessionId: string, substituteAgent?: string): Promise<string>;
   push(sessionId: string): Promise<void>;
-  getGitSyncStatus(sessionId: string): Promise<GitSyncStatus>;
+  getGitSyncStatus(sessionId: string, pr?: SyncPr): Promise<GitSyncStatus>;
   /** The thread's linked projects as git sees them now, in the order they
    *  were linked. `timeout`: kill each git command after this many ms (a
    *  check the user waits on). */
@@ -2143,7 +2213,7 @@ export interface GroveBenchAPI {
   /** Commits on the thread's branch that `base` doesn't have. Check `error`
    *  before reading an empty list as none. `timeout`: kill each git command
    *  after this many ms. */
-  getBranchCommits(sessionId: string, base: string, opts?: { timeout?: number; merged?: string[] }): Promise<BranchCommitsResult>;
+  getBranchCommits(sessionId: string, base: string, opts?: { timeout?: number; merged?: string[]; asPr?: boolean }): Promise<BranchCommitsResult>;
   /** Commits on `ref` (a branch name or commit) that aren't on `base`, newest first, with ids. */
   gitLogCommits(sessionId: string, ref: string, base: string): Promise<CommitEntry[]>;
   /** Rebase the session branch onto another branch. Conflicts are aborted and reported. */
@@ -2163,7 +2233,7 @@ export interface GroveBenchAPI {
   // Diff history tracking
   getDiffHistory(sessionId: string): Promise<DiffHistoryResult>;
   getCheckpointFiles(sessionId: string, uuid: string, scope: CheckpointDiffScope): Promise<GitStatusResult>;
-  getCheckpointFileDiff(sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string): Promise<FileDiffResult>;
+  getCheckpointFileDiff(sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string, renamedFrom?: string): Promise<FileDiffResult>;
   getCheckpointFileLines(sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string): Promise<FileLinesResult>;
 
   // Git status
@@ -2198,7 +2268,7 @@ export interface GroveBenchAPI {
    *  copy too, unless one of `busySessionIds` (or a turn main knows of) is
    *  working in the checkout. */
   updatePrBranch(sessionId: string, pr: PrRef, rebase: boolean, head: string, busySessionIds: string[]): Promise<PrUpdateResult>;
-  getPrReviewComments(sessionId: string, prNumber: number): Promise<PrReviewComment[]>;
+  getPrReviewComments(sessionId: string, prNumber: number): Promise<PrReviewComments>;
   /** Post a review (approve, request changes or comment) on one of the
    *  session's PRs, with line comments placed inline where GitHub can take them. */
   submitPrReview(sessionId: string, review: PrReviewSubmit): Promise<PrReviewSubmitResult>;
@@ -3152,7 +3222,6 @@ export const IPC = {
   FILE_REVERT: 'file:revert',
   FILE_DIFF: 'file:diff',
   FILE_LINES: 'file:lines',
-  FILE_CONTENT_DATA_URL: 'file:contentDataUrl',
   FILE_STAGE: 'file:stage',
   FILE_UNSTAGE: 'file:unstage',
   GIT_STATUS: 'git:status',

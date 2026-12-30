@@ -2,8 +2,10 @@ import { isSkipped, runProcess } from './process-host.js';
 import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus } from '../shared/types.js';
-import { porcelainRecords } from './git-status-parser.js';
+import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus, SyncPr } from '../shared/types.js';
+import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
+import { copyIndex } from './index-copy.js';
+import { withLockRetry } from './fs-utils.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
@@ -367,7 +369,12 @@ export async function squashSince(cwd: string, base: string, message: string): P
   if (!message.trim()) return { success: false, error: 'A commit message is required.' };
   const notReady = await requireReadyTree(cwd);
   if (notReady) return notReady;
-  const resolved = await resolveMergeBase(cwd, base);
+  let resolved: Awaited<ReturnType<typeof resolveMergeBase>>;
+  try {
+    resolved = await resolveMergeBase(cwd, base);
+  } catch (e) {
+    return { success: false, error: e instanceof Error ? e.message : String(e) };
+  }
   if (!resolved) return { success: false, error: `Cannot find a merge base with ${base}.` };
   const { mergeBase } = resolved;
   const count = parseInt((await git(['rev-list', '--count', `${mergeBase}..HEAD`], cwd)).trim(), 10);
@@ -494,6 +501,20 @@ export async function checkoutBranch(
  *  side deleted it. */
 const UNMERGED_DIFF = /^(diff --cc |\* Unmerged path )/;
 
+/** Options for every diff the app draws or lists, so the user's git config
+ *  can't change what comes out: colour codes, another diff program or a text
+ *  conversion would leave nothing to draw, and an ignored submodule would be
+ *  left out. */
+export const DRAWN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--find-renames', '--submodule=short', '--ignore-submodules=untracked'];
+
+/** The arguments to diff one file, with `refs` saying what against what
+ *  (`--cached` included). The names are taken as they are: git would read
+ *  the brackets in `[id].tsx` as a pattern. `renamedFrom`: its old path,
+ *  without which git shows a renamed file as entirely new. */
+export function fileDiffArgs(refs: string[], relPath: string, renamedFrom?: string): string[] {
+  return ['diff', ...DRAWN_DIFF, ...refs, '--', ...(renamedFrom ? [literal(renamedFrom)] : []), literal(relPath)];
+}
+
 /**
  * Diff a single file. `staged` selects the index-vs-HEAD diff (`--cached`);
  * otherwise the working-tree-vs-index diff is returned. Returns the raw unified
@@ -503,33 +524,28 @@ const UNMERGED_DIFF = /^(diff --cc |\* Unmerged path )/;
 export async function fileDiff(
   cwd: string,
   relPath: string,
-  opts: { staged?: boolean } = {},
+  opts: { staged?: boolean; renamedFrom?: string } = {},
 ): Promise<string | null> {
-  const args = opts.staged
-    ? ['diff', '--cached', '--', relPath]
-    : ['diff', '--', relPath];
-  const patch = await gitPatch(args, cwd);
+  const patch = await gitPatch(fileDiffArgs(opts.staged ? ['--cached'] : [], relPath, opts.renamedFrom), cwd);
   // A file in conflict has a copy per side in the index rather than one to
   // diff against: show it as it is now, conflict markers and all, against
   // HEAD.
-  if (!opts.staged && patch && UNMERGED_DIFF.test(patch)) return gitPatch(['diff', 'HEAD', '--', relPath], cwd);
+  if (!opts.staged && patch && UNMERGED_DIFF.test(patch)) return gitPatch(fileDiffArgs(['HEAD'], relPath), cwd);
   return patch;
 }
 
-/** Whether git tracks a path (it is in the index), unlike a new or ignored file. */
+/** Whether git tracks a path (it is in the index), unlike a new or ignored
+ *  file. Throws when git can't say. */
 export async function isTracked(cwd: string, relPath: string): Promise<boolean> {
-  try {
-    await git(['ls-files', '--error-unmatch', '--', relPath], cwd);
-    return true;
-  } catch {
-    return false;
-  }
+  const { exitCode, stderr } = await gitExit(['ls-files', '--error-unmatch', '--', literal(relPath)], cwd);
+  if (exitCode === 0 || exitCode === 1) return exitCode === 0;
+  throw new Error(stderr.trim() || 'git ls-files failed');
 }
 
-/** Diff a single file against an arbitrary ref (working tree vs `ref`), or
- *  null when it's too large to show (gitPatch). */
-export async function fileDiffAgainst(cwd: string, relPath: string, ref: string): Promise<string | null> {
-  return gitPatch(['diff', ref, '--', relPath], cwd);
+/** Diff a single file from one commit or tree to another, or null when it's
+ *  too large to show (gitPatch). */
+export async function fileDiffBetween(cwd: string, from: string, to: string, relPath: string, renamedFrom?: string): Promise<string | null> {
+  return gitPatch(fileDiffArgs([from, to], relPath, renamedFrom), cwd);
 }
 
 /**
@@ -540,32 +556,52 @@ export async function fileDiffAgainst(cwd: string, relPath: string, ref: string)
  * started from as its own: in the branch diff, and in what a squash folds in.
  * When they have diverged, the local branch wins. A base that is neither (a
  * tag, a commit) is looked up as it is.
+ *
+ * `asPr`: as GitHub compares a pull request into `base`, with origin's copy
+ * when there is one. A commit that is only on the local base is in the pull
+ * request too.
+ *
+ * Null when there is no such base, or nothing in common with it. Any other
+ * failure throws: it says nothing about the base.
  */
-export async function resolveMergeBase(cwd: string, base: string, opts?: Pick<GitOptions, 'timeout'>, tip = 'HEAD'): Promise<{ ref: string; mergeBase: string } | null> {
+export async function resolveMergeBase(cwd: string, base: string, { asPr, ...opts }: Pick<GitOptions, 'timeout'> & { asPr?: boolean } = {}, tip = 'HEAD'): Promise<{ ref: string; mergeBase: string } | null> {
   if (!isRefArg(base)) return null;
+  const local = localRef(base);
+  const remote = `origin/${base}`;
   let best: { ref: string; mergeBase: string } | null = null;
-  for (const ref of [localRef(base), `origin/${base}`, base]) {
-    if (ref === base && best) break;
-    let mergeBase: string;
-    try {
-      mergeBase = (await git(['merge-base', ref, tip], cwd, opts)).trim();
-    } catch { continue; /* ref missing */ }
+  for (const ref of asPr ? [remote, local, base] : [local, remote, base]) {
+    if (best && (asPr || ref === base)) break;
+    const mergeBase = await mergeBaseOf(cwd, ref, tip, opts);
     if (!mergeBase) continue;
-    if (!best) {
-      best = { ref, mergeBase };
-    } else if (mergeBase !== best.mergeBase && (await isAncestor(cwd, best.mergeBase, mergeBase, opts))) {
-      best = { ref, mergeBase };
-    }
+    if (!best || (mergeBase !== best.mergeBase && (await isAncestor(cwd, best.mergeBase, mergeBase, opts)))) best = { ref, mergeBase };
   }
   return best;
+}
+
+/** The merge base of two refs, or null when one of them doesn't exist or
+ *  they have none. */
+async function mergeBaseOf(cwd: string, ref: string, tip: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string | null> {
+  try {
+    return (await git(['merge-base', ref, tip], cwd, opts)).trim() || null;
+  } catch (e) {
+    // 1 is git's answer for none in common. A ref it doesn't have is a fatal
+    // error like any other, so ask about the ref.
+    if ((e as { exitCode?: number }).exitCode === 1) return null;
+    if (isSkipped(e)) throw e;
+    for (const name of [ref, tip]) {
+      if ((await gitExit(['rev-parse', '--verify', '--quiet', `${name}^{commit}`], cwd, opts)).exitCode === 1) return null;
+    }
+    throw e;
+  }
 }
 
 async function isAncestor(cwd: string, ancestor: string, descendant: string, opts?: Pick<GitOptions, 'timeout'>): Promise<boolean> {
   try {
     await git(['merge-base', '--is-ancestor', ancestor, descendant], cwd, opts);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    if ((e as { exitCode?: number }).exitCode === 1) return false;
+    throw e;
   }
 }
 
@@ -589,14 +625,27 @@ export async function blobLines(cwd: string, rev: string, relPath: string): Prom
   return textLines(Buffer.from(stdout));
 }
 
-/** Blob hashes of the working-tree content of `relPaths`, in one git call,
- *  one line per path in input order. Git fails the whole call on a path it
- *  cannot open, so callers pass only files that exist and treat a failure as
- *  "hashes unavailable this round". */
-export async function hashWorkingFiles(cwd: string, relPaths: string[], opts?: Pick<GitOptions, 'timeout'>): Promise<string> {
-  if (relPaths.length === 0) return '';
-  const result = await runProcess('git', ['hash-object', '--stdin-paths'], { cwd, input: relPaths.join('\n') + '\n', ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
-  return result.stdout;
+/** How many files git may refuse to read before hashWorkingFiles gives up:
+ *  each one costs another git call. */
+const MAX_UNREADABLE = 5;
+
+/** Blob hashes of the working-tree content of `relPaths`, by path. Git stops
+ *  at a file it can't read (deleted since, or locked): that one goes without
+ *  a hash, and the rest are read on from there. Names git can't take a line
+ *  each go without one too. */
+export async function hashWorkingFiles(cwd: string, relPaths: string[], opts?: Pick<GitOptions, 'timeout'>): Promise<Map<string, string>> {
+  const hashes = new Map<string, string>();
+  let left = relPaths.filter((p) => !/^"|[\r\n]/.test(p));
+  for (let failures = 0; left.length > 0 && failures < MAX_UNREADABLE; failures++) {
+    const { stdout, failed, timedOut } = await runProcess('git', ['hash-object', '--stdin-paths'], {
+      cwd, input: left.join('\n') + '\n', reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+    });
+    const read = parseHashObjectOutput(stdout, left);
+    for (const [file, hash] of read) hashes.set(file, hash);
+    if (!failed || timedOut) break;
+    left = left.slice(read.size + 1);
+  }
+  return hashes;
 }
 
 /** Larger files aren't read whole to show in a diff or expand its context,
@@ -634,7 +683,8 @@ export function patchOverLimit(): FileDiffResult {
 
 /** True when a git diff describes a binary change rather than a text patch. */
 export function detectBinaryDiff(diffOutput: string): boolean {
-  return /^Binary files .* differ$/m.test(diffOutput) || diffOutput.includes('GIT binary patch');
+  // At the start of a line: a text file's own lines come after a space, + or -.
+  return /^(Binary files .* differ|GIT binary patch)$/m.test(diffOutput);
 }
 
 /** Image extensions previewed as before/after thumbnails. SVG is excluded — it diffs as XML text. */
@@ -670,7 +720,7 @@ const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\
 
 /** A path for a pathspec, read as it is: `[id].tsx` or `*.ts` names that
  *  one file, never others it would match as a pattern. */
-const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
+export const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
 
 /** What is on disk where git would write `rel` (with forward slashes): `rel`
  *  itself, or a file or link that is where one of its folders goes. Null
@@ -786,10 +836,134 @@ export async function unstageFile(cwd: string, relPath: string): Promise<void> {
   await git(['reset', '-q', 'HEAD', '--', literal(relPath), ...(renamedFrom ? [literal(renamedFrom)] : [])], cwd);
 }
 
-/** Commit the staged changes with the given message. Rejects an empty message. */
-export async function commit(cwd: string, message: string): Promise<void> {
+/** What is staged: a record per file with its old and new content's ids, to
+ *  tell later whether anything else has been staged. Takes no lock, and reads
+ *  the same whatever the user's git config. */
+const STAGED = ['-c', 'diff.relative=false', 'diff', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--ignore-submodules=none'];
+
+export function readStaged(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string> {
+  return git(STAGED, cwd, { ...opts, optionalLocks: false });
+}
+
+/** A record's path to the rest of it (`:oldmode newmode oldid newid status`). */
+function rawRecords(raw: string): Map<string, string> {
+  const parts = raw.split('\0');
+  const records = new Map<string, string>();
+  for (let i = 0; i + 1 < parts.length; i += 2) records.set(parts[i + 1], parts[i]);
+  return records;
+}
+
+/** The first few of `files`, and how many more there are. */
+function named(files: string[]): string {
+  return `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`;
+}
+
+/** Why a commit was refused: how `now` differs from what the list showed. */
+function stagedChanged(shown: string, now: string): string {
+  const before = rawRecords(shown);
+  const after = rawRecords(now);
+  const names = (label: string, records: Map<string, string>, include: (file: string, record: string) => boolean) => {
+    const files = [...records].filter(([file, record]) => include(file, record)).map(([file, record]) => (record.endsWith(' D') ? `${file} (deleted)` : file));
+    return files.length > 0 ? ` ${label}: ${named(files)}.` : '';
+  };
+  return 'What is staged has changed since the list was read, so nothing was committed.'
+    + names('Now staged too', after, (file) => !before.has(file))
+    + names('No longer staged', before, (file) => !after.has(file))
+    + names('Staged with other changes', after, (file, record) => before.has(file) && before.get(file) !== record)
+    + ' Check the list, then commit again.';
+}
+
+/**
+ * Commit exactly what the list showed as staged (`shown`, from readStaged).
+ * When something else is staged by now, by the agent or another thread in the
+ * folder, nothing is committed and the error says what changed. Rejects an
+ * empty message.
+ *
+ * In a main checkout, then a plain `git commit`: a file something else stages
+ * while a commit hook runs goes in too. Git gives hooks a relative path to
+ * the index there, and one to a copy would name an index that isn't there in
+ * any other repository a hook commits in, whose files that commit would drop.
+ *
+ * In a linked worktree, a submodule or one with its git dir elsewhere, git
+ * gives hooks a full path, so a copy is checked and committed from, and what
+ * something else stages meanwhile stays staged instead. What hooks stage in
+ * the copy is staged after, whether or not the commit was made
+ * (keepHookStaging).
+ *
+ * Returns what to tell the user when the commit was made but what is staged
+ * couldn't be brought up to date.
+ */
+export async function commit(cwd: string, message: string, shown: string): Promise<string | undefined> {
   if (!message.trim()) throw new Error('Commit message cannot be empty');
-  await git(['commit', '-m', message], cwd);
+  const gitDir = await worktreeGitDir(cwd);
+  if (path.basename(gitDir) === '.git') {
+    const now = await readStaged(cwd);
+    if (now !== shown) throw new Error(stagedChanged(shown, now));
+    await git(['commit', '-m', message], cwd);
+    return undefined;
+  }
+  const index = path.join(gitDir, 'index');
+  const copy = `${index}.grove-commit-${Date.now()}`;
+  const env = { GIT_INDEX_FILE: gitPath(copy) };
+  try {
+    await withLockRetry(() => copyIndex(index, copy));
+    const now = await gitEnv(STAGED, cwd, env);
+    if (now !== shown) throw new Error(stagedChanged(shown, now));
+    // Fails with conflicts left, and so does the commit, which says so better.
+    const tree = (await gitEnv(['write-tree'], cwd, env).catch(() => '')).trim();
+    try {
+      await gitEnv(['commit', '-m', message], cwd, env);
+    } catch (e) {
+      const left = tree && await keepHookStaging(cwd, env, tree);
+      if (left && e instanceof Error) e.message += `\nAlso, ${left}`;
+      throw e;
+    }
+    // The commit is made: nothing after it may fail as if it wasn't.
+    const left = tree && await keepHookStaging(cwd, env, tree);
+    return left ? `The commit was made, but ${left}` : undefined;
+  } finally {
+    // One held open (a virus scanner, a program the hook left running) stays:
+    // it is out of the way.
+    for (const file of [copy, `${copy}.lock`]) await withLockRetry(() => fs.rm(file, { force: true })).catch(() => {});
+  }
+}
+
+/** Waits between tries at the index while another git has it locked. */
+const INDEX_BUSY_DELAYS_MS = [100, 200, 400, 800, 1500];
+
+/** Stage in the real index what hooks staged or unstaged in the copy a commit
+ *  was made from (`env`), as they would have without one. Without it, a
+ *  formatter's fix would be staged as undone after the commit, or lost when
+ *  the hook stops the commit for another try. `tree`: what was staged before.
+ *  A file staged again meanwhile is left as it is. Returns what to say when
+ *  it can't be done. */
+async function keepHookStaging(cwd: string, env: Record<string, string>, tree: string): Promise<string | undefined> {
+  let files: string[] = [];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const changed = [...rawRecords(await gitEnv([...STAGED, tree], cwd, env))];
+      if (changed.length === 0) return undefined;
+      const stagedSince = rawRecords(await git([...STAGED, tree], cwd));
+      // A conflict the hook ran into has no one version to stage.
+      const entries = changed.filter(([file, record]) => !stagedSince.has(file) && !record.endsWith(' U'));
+      files = entries.map(([file]) => file);
+      await git(['update-index', '-z', '--index-info'], cwd, {
+        input: entries.map(([file, record]) => {
+          const [, mode, , id] = record.split(' ');
+          return `${Number(mode) === 0 ? '0' : mode} ${id}\t${file}\0`;
+        }).join(''),
+      });
+      return undefined;
+    } catch {
+      if (attempt < INDEX_BUSY_DELAYS_MS.length) {
+        await new Promise((r) => setTimeout(r, INDEX_BUSY_DELAYS_MS[attempt]));
+        continue;
+      }
+      if (files.length === 0) return "git couldn't update what is staged. If a commit hook changed files, stage them again before the next commit.";
+      const [are, them] = files.length === 1 ? ['is', 'it'] : ['are', 'them'];
+      return `git couldn't update what is staged: ${named(files)} ${are} still staged as before the commit hook changed ${them}. Stage ${them} again before the next commit.`;
+    }
+  }
 }
 
 /** Push the branch to the one of the same name on origin, and make that its
@@ -1017,25 +1191,85 @@ export function parseCheckoutBranches(raw: string, sinceMs: number): string[] {
   return out;
 }
 
-/** Local branch position vs its upstream — no network access, so `behind`
- *  reflects the last fetch. No upstream → the branch was never pushed. */
-export async function syncStatus(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<GitSyncStatus> {
+/**
+ * Where the branch stands against its copy on GitHub, without asking the
+ * network: `behind` counts what the last fetch brought.
+ *
+ * The copy is the one the branch follows, or origin's branch of its name,
+ * where Grove pushes: a branch pushed without -u follows nothing, or still
+ * the one it was made from. `pr`, the PR of the branch, says where GitHub has
+ * it now. That tells what is not pushed once the copy here was pruned (its
+ * branch deleted after a merge), and that GitHub has commits never fetched.
+ * One that is over says no more than where the branch was when it ended.
+ *
+ * Throws when git can't count: no answer isn't nothing to push.
+ */
+export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 'timeout'> & { pr?: SyncPr } = {}): Promise<GitSyncStatus> {
+  const current = pr ? await currentBranch(cwd, opts) : null;
+  // Another branch is checked out: the PR says nothing of that one.
+  if (current && current !== pr?.headRefName) pr = undefined;
+  // With no branch checked out (an older commit is, or a rebase stopped part
+  // way), HEAD isn't where the PR's branch is.
+  const tip = pr ? localRef(pr.headRefName) : 'HEAD';
+  const count = async (ref: string) => {
+    const counts = await git(['rev-list', '--left-right', '--count', `${ref}...${tip}`], cwd, opts);
+    const [behind, ahead] = counts.trim().split(/\s+/).map((n) => parseInt(n, 10));
+    return { ahead: ahead || 0, behind: behind || 0 };
+  };
+  let copy = pr ? `${pr.headRefName}@{u}` : '@{u}';
   let upstream: string | null = null;
   try {
-    upstream = (await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], cwd, opts)).trim() || null;
+    upstream = (await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', copy], cwd, opts)).trim() || null;
   } catch (e) {
     // Skipped isn't "no upstream": the caller keeps the last answer.
     if (isSkipped(e)) throw e;
   }
-  if (!upstream) return { upstream: null, ahead: 0, behind: 0 };
-  try {
-    const counts = await git(['rev-list', '--left-right', '--count', '@{u}...HEAD'], cwd, opts);
-    const [behind, ahead] = counts.trim().split(/\s+/).map((n) => parseInt(n, 10));
-    return { upstream, ahead: ahead || 0, behind: behind || 0 };
-  } catch (e) {
-    if (isSkipped(e)) throw e;
-    return { upstream, ahead: 0, behind: 0 };
+  const onOrigin = upstream?.startsWith('origin/') === true;
+  // A fork's PR has its branch there, whatever origin has of that name.
+  if (pr?.fork && onOrigin) upstream = null;
+  let position = upstream ? await count(copy) : { ahead: 0, behind: 0 };
+  if (!pr?.fork && (!upstream || (onOrigin && position.ahead > 0))) {
+    const branch = pr?.headRefName ?? await currentBranch(cwd, opts);
+    const ref = `refs/remotes/origin/${branch}`;
+    if (branch && upstream !== `origin/${branch}` && (await gitExit(['rev-parse', '--verify', '--quiet', ref], cwd, opts)).exitCode === 0) {
+      copy = ref;
+      upstream = `origin/${branch}`;
+      position = await count(copy);
+    }
   }
+  if (!pr) return { upstream, ...position };
+
+  const { headSha } = pr;
+  const fetched = async () => {
+    const { exitCode, stderr } = await gitExit(['cat-file', '-e', headSha], cwd, opts);
+    if (exitCode !== 0 && exitCode !== 1) throw new Error(stderr.trim() || 'git cat-file failed');
+    return exitCode === 0;
+  };
+  /** The copy has commits from after the PR's head. */
+  let newer = false;
+  // One it follows by another name is the branch it was made from.
+  if (!upstream?.endsWith(`/${pr.headRefName}`)) {
+    if (!(await fetched())) return { upstream: null, ahead: 0, behind: 0, ...(pr.over ? {} : { unfetched: true }) };
+    copy = headSha;
+    upstream = null;
+    position = await count(copy);
+  } else {
+    // 0: the PR's head has all the copy has, so it is where GitHub is. 1: the
+    // copy is newer, as after a push GitHub hasn't put on the PR yet.
+    const { exitCode, stderr } = await gitExit(['merge-base', '--is-ancestor', copy, headSha], cwd, opts);
+    if (exitCode === 0) position = await count(headSha);
+    else if (exitCode === 1) newer = true;
+    else if (await fetched()) throw new Error(stderr.trim() || 'git merge-base failed');
+    else if (!pr.over) return { upstream, ...position, unfetched: true };
+  }
+  const beyond = async (from: string, ...has: string[]) =>
+    Number((await git(['rev-list', '--count', '--no-merges', '--ignore-missing', from, '--not', headSha, ...has], cwd, opts)).trim());
+  // The base's own commits, brought in since the merge, are no new work.
+  if (pr.mergedInto && position.ahead > 0) position.ahead = await beyond(tip, copy, `refs/remotes/origin/${pr.mergedInto}`);
+  // What was merged is in the base, and a branch that is gone has nothing to
+  // give: only what was pushed since is there to pull.
+  if (position.behind > 0 && (pr.mergedInto || (pr.over && !upstream))) position.behind = newer ? await beyond(copy, tip) : 0;
+  return { upstream, ...position };
 }
 
 /** branchCommits found neither <base> nor origin/<base> in a repository git
@@ -1057,8 +1291,10 @@ export class MissingBaseError extends Error {
  *
  *  `branch` is the one the checkout belongs to: with HEAD detached (an older
  *  commit checked out, a bisect), its commits are listed and not HEAD's,
- *  which could hold none of them. */
-export async function branchCommits(cwd: string, base: string, { merged = [], branch, ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[]; branch?: string } = {}): Promise<BranchCommit[]> {
+ *  which could hold none of them.
+ *
+ *  `asPr`: the commits a pull request into `base` holds (resolveMergeBase). */
+export async function branchCommits(cwd: string, base: string, { merged = [], branch, asPr, ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[]; branch?: string; asPr?: boolean } = {}): Promise<BranchCommit[]> {
   if (!isRefArg(base)) throw new Error('Not a branch name');
   // The local base or origin/<base>, whichever is further ahead (see resolveMergeBase).
   let tip = 'HEAD';
@@ -1066,7 +1302,7 @@ export async function branchCommits(cwd: string, base: string, { merged = [], br
     const { exitCode } = await gitExit(['rev-parse', '--verify', '--quiet', `${localRef(branch)}^{commit}`], cwd, opts);
     if (exitCode === 0) tip = localRef(branch);
   }
-  const resolved = await resolveMergeBase(cwd, base, opts, tip);
+  const resolved = await resolveMergeBase(cwd, base, { ...opts, asPr }, tip);
   if (!resolved) {
     // rev-parse exits 1 for a ref the repository doesn't have; 128 (or no
     // exit code) means git couldn't read the repository at all.
@@ -1095,7 +1331,7 @@ export async function looseCommits(cwd: string, opts?: Pick<GitOptions, 'timeout
 }
 
 /** A full commit id, SHA-1 or SHA-256. */
-const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+export const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export function parseBranchCommits(raw: string): BranchCommit[] {
   return raw
@@ -1121,6 +1357,41 @@ export function mimeForImageExt(ext: string): string {
     case 'ico': return 'image/x-icon';
     case 'avif': return 'image/avif';
     default: return 'application/octet-stream';
+  }
+}
+
+/** Larger images aren't sent to the window. */
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+/** An image's content as `rev` (a tree or commit, or '' for the index) holds
+ *  it, or null when it has no such file. Through git's filters, so one kept
+ *  in Git LFS is the image and not its pointer. */
+export async function imageAt(cwd: string, rev: string, relPath: string): Promise<Buffer | null> {
+  const object = `${rev}:${gitPath(relPath)}`;
+  try {
+    const { stdout } = await runProcess('git', ['cat-file', '--filters', object], { cwd, encoding: 'buffer', stripFinalNewline: false, maxBuffer: MAX_IMAGE_BYTES });
+    return Buffer.from(stdout);
+  } catch (e) {
+    if (isSkipped(e) || (e as { isMaxBuffer?: unknown }).isMaxBuffer === true) throw e;
+    if ((await gitExit(['rev-parse', '--verify', '--quiet', object], cwd)).exitCode === 1) return null;
+    throw e;
+  }
+}
+
+/** An image before and after a change, to show side by side: null on the
+ *  side that doesn't have it. */
+export async function imageDiff(relPath: string, before: Promise<Buffer | null>, after: Promise<Buffer | null>): Promise<FileDiffResult> {
+  const mime = mimeForImageExt(imageExtFor(relPath) ?? '');
+  try {
+    const sides = await Promise.all([before, after]);
+    const bytes = Math.max(...sides.map((side) => side?.length ?? 0));
+    if (bytes > MAX_IMAGE_BYTES) return { kind: 'tooLarge', bytes };
+    const [from, to] = sides.map((side) => side && `data:${mime};base64,${side.toString('base64')}`);
+    // Empty before: a new file added with `git add -N`, which has no content in the index.
+    return { kind: 'image', before: sides[0]?.length ? from : null, after: to };
+  } catch (e) {
+    if ((e as { isMaxBuffer?: unknown } | null)?.isMaxBuffer === true) return { kind: 'tooLarge', bytes: MAX_IMAGE_BYTES, atLeast: true };
+    throw e;
   }
 }
 

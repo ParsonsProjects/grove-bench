@@ -293,11 +293,9 @@ describe('This thread', () => {
   });
 
   it('opens a panel, marks it as open, and goes back to the thread', () => {
-    const refresh = vi.spyOn(gitStatusStore, 'refresh').mockResolvedValue(undefined);
     expect(ids()).not.toContain('thread:back');
     command('thread:panel:changes').run();
     expect(messageStore.getActiveTab(ID)).toBe('changes');
-    expect(refresh).toHaveBeenCalledWith(ID);
     expect(allCommands().filter((c) => c.current && c.id.startsWith('thread:panel')).map((c) => c.id)).toEqual(['thread:panel:changes']);
     command('thread:back').run();
     expect(messageStore.getActiveTab(ID)).toBe('activity');

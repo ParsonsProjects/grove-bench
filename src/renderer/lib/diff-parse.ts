@@ -42,12 +42,17 @@ export function parseDiffLines(patch: string): DiffLine[] {
       result.push({ type: 'del', text: line.slice(1), lineNum: oldLine, oldLineNum: oldLine });
       oldLine++;
       oldLeft = Math.max(0, oldLeft - 1);
-    } else if (line.startsWith(' ')) {
+    } else if (line.startsWith(' ') || (line === '' && oldLeft > 0 && newLeft > 0)) {
+      // A blank line has no space before it with diff.suppressBlankEmpty.
       result.push({ type: 'context', text: line.slice(1), lineNum: newLine, oldLineNum: oldLine, newLineNum: newLine });
       oldLine++;
       newLine++;
       oldLeft = Math.max(0, oldLeft - 1);
       newLeft = Math.max(0, newLeft - 1);
+    } else if (line.startsWith('\\')) {
+      // "\ No newline at end of file", about the line before it.
+      const last = result.at(-1);
+      if (last && last.type !== 'hunk') last.noNewline = true;
     }
   }
   return result;

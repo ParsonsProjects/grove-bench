@@ -21,7 +21,7 @@
     <div class="changes">
       <aside class="files">
         <div class="filter t-faint">Filter files...</div>
-        <div class="scope"><span class="on">Uncommitted</span><span>Branch</span></div>
+        <div class="scope"><span>Committed</span><span class="on">Uncommitted · {c.files.length}</span></div>
         <div class="grp t-amber">⌄ Changes <span class="t-faint">{c.files.length}</span></div>
         {#each c.files as fl, i}
           <button type="button" class="file" class:on={i === file} data-target="file-{i}" onclick={() => onfile?.(i)}>

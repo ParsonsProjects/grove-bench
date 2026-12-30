@@ -1,6 +1,6 @@
 <script lang="ts" module>
   import { untrack } from 'svelte';
-  import type { CommentAnchor, DiffLine, SideBySideRow, ContextGap, ReviewComment } from '../lib/diff-types.js';
+  import type { CommentActions, CommentAnchor, CommentPlace, DiffLine, SideBySideRow, ContextGap, Placed, ReviewComment, ReviewDraft } from '../lib/diff-types.js';
   import { intralineRanges } from '../lib/diff-highlight.js';
 
   export function buildSideBySideRows(diffLines: DiffLine[]): SideBySideRow[] {
@@ -79,25 +79,24 @@
   import { languageForPath, highlightLine, highlightLineUncached, linesToColour, markRanges } from '../lib/diff-highlight.js';
   import { whenOnScreen } from '../lib/code-highlight.js';
   import { EXPAND_STEP } from '../lib/diff-context.js';
-  import { keepFocus, moveFocus } from '../lib/return-focus.js';
-  import { Button } from '$lib/components/ui/button/index.js';
+  import { keepFocus } from '../lib/return-focus.js';
+  import { visibleCode } from '../lib/visible-text.js';
+  import ReviewCommentCard from './ReviewCommentCard.svelte';
   import { conflictMarkers, conflictSideLabel, type ConflictMarker } from '../lib/conflict-markers.js';
   import type { GitOperation } from '../../shared/types.js';
 
   let {
-    lines,
+    lines: givenLines,
     sideBySide = false,
     maxHeight = '400px',
     filePath = '',
     deferHighlight = false,
     onExpand,
     comments = [],
-    composer = null,
+    drafts = [],
+    commentActions,
     onAddComment,
-    onSaveComment,
-    onCancelComment,
-    onUpdateComment,
-    onRemoveComment,
+    onEscape,
     conflict = null,
   }: {
     lines: DiffLine[];
@@ -110,22 +109,27 @@
     deferHighlight?: boolean;
     /** Reveal hidden context for a gap; when absent, expander rows are not rendered. */
     onExpand?: (gap: ContextGap, dir: 'up' | 'down' | 'all') => void;
-    /** Review comments for this file, rendered under their anchored line. */
-    comments?: ReviewComment[];
-    /** Open comment composer (rendered under `composer.endLine`). */
-    composer?: CommentAnchor | null;
-    /** Called from the line gutter "+" button; `shiftKey` asks to extend the open composer's range,
+    /** Review comments for this file, each drawn under the last of its lines. */
+    comments?: Placed<ReviewComment>[];
+    /** Open comment boxes, drawn the same way: a new comment's, or in place
+     *  of the text of the one it changes. */
+    drafts?: Placed<ReviewDraft>[];
+    commentActions?: CommentActions;
+    /** Called from the line gutter "+" button; `shiftKey` asks to extend the open box's range,
      *  `range` gives the lines picked with Shift and the arrow keys. */
-    onAddComment?: (anchor: { side: 'old' | 'new'; lineNum: number; text: string; shiftKey: boolean; range?: CommentAnchor }) => void;
-    onSaveComment?: (body: string) => void;
-    onCancelComment?: () => void;
-    onUpdateComment?: (id: string, body: string) => void;
-    onRemoveComment?: (id: string) => void;
+    onAddComment?: (anchor: { side: 'old' | 'new'; lineNum: number; shiftKey: boolean; range?: CommentAnchor }) => void;
+    /** Escape on a line, with nothing picked. */
+    onEscape?: () => void;
     /** Set for a file git stopped on: its conflict markers show in amber,
      *  each side named for what is under way. */
     conflict?: { operation?: GitOperation } | null;
   } = $props();
 
+  /** As drawn: characters that hide or reorder text are codes. */
+  let lines = $derived(givenLines.map((l) => {
+    const text = visibleCode(l.text);
+    return text === l.text ? l : { ...l, text };
+  }));
   let rows = $derived(sideBySide ? buildSideBySideRows(lines) : []);
   let intraline = $derived(sideBySide ? new Map<number, [number, number][]>() : unifiedIntralineRanges(lines));
   let lang = $derived(filePath ? languageForPath(filePath) : null);
@@ -179,17 +183,29 @@
 
   const canComment = $derived(!!onAddComment);
 
-  function commentsAt(side: 'old' | 'new', lineNum: number | undefined): ReviewComment[] {
-    if (lineNum === undefined || comments.length === 0) return [];
-    return comments.filter(c => c.side === side && c.endLine === lineNum);
-  }
-  function composerAt(side: 'old' | 'new', lineNum: number | undefined): boolean {
-    return !!composer && lineNum !== undefined && composer.side === side && composer.endLine === lineNum;
-  }
-  function inComposerRange(side: 'old' | 'new', lineNum: number | undefined): boolean {
-    const range = picked ?? composer;
-    return !!range && lineNum !== undefined && range.side === side && lineNum >= range.startLine && lineNum <= range.endLine;
-  }
+  interface Note { comment?: ReviewComment; draft?: ReviewDraft; place: CommentPlace }
+  /** The comments and open boxes under each line, by side and line number. */
+  let notes = $derived.by(() => {
+    const at = new Map<string, Note[]>();
+    const add = (side: 'old' | 'new', note: Note) => {
+      if (note.place.at !== 'here') return;
+      const line = `${side} ${note.place.endLine}`;
+      at.set(line, [...(at.get(line) ?? []), note]);
+    };
+    const changing = new Map(drafts.map(({ item }) => [item.commentId, item]));
+    for (const { item, place } of comments) add(item.side, { comment: item, draft: changing.get(item.id), place });
+    for (const { item, place } of drafts) if (!item.commentId) add(item.side, { draft: item, place });
+    return at;
+  });
+  const notesAt = (side: 'old' | 'new', lineNum: number | undefined) =>
+    lineNum === undefined ? [] : notes.get(`${side} ${lineNum}`) ?? [];
+  /** Lines to outline: the ones picked, else those an open box is about. */
+  let outlined = $derived.by((): CommentAnchor[] => {
+    if (picked) return [picked];
+    return drafts.flatMap(({ item, place }) => (place.at === 'here' ? [{ side: item.side, startLine: place.startLine, endLine: place.endLine }] : []));
+  });
+  const isOutlined = (side: 'old' | 'new', lineNum: number | undefined) =>
+    lineNum !== undefined && outlined.some((r) => r.side === side && lineNum >= r.startLine && lineNum <= r.endLine);
 
   // ── The keyboard in the diff ──
   // One Tab stop for the whole diff, as it can have 2,000 "+" buttons: the
@@ -202,10 +218,8 @@
   /** The line the stop is on, to find it again once the diff is redrawn. */
   let stopLine: { side: string; line: string } | null = null;
   let stopFile = '';
-  /** The keyboard was in the diff before it was redrawn, or in its open
-   *  comment box, which is drawn again when its line moves. */
+  /** The keyboard was in the diff before it was redrawn. */
   let hadKeyboard = false;
-  let hadBox: (() => Element | null | undefined) | null = null;
   /** Lines picked with Shift and the arrow keys, from the one it started on. */
   let picked = $state.raw<(CommentAnchor & { from: number }) | null>(null);
   /** The text of the lines picked, to tell when an edit put others there. */
@@ -221,7 +235,8 @@
       .join('\n');
   }
 
-  function lineButton(side: string, line: number | string | undefined): HTMLElement | null {
+  /** The "+" of a line, which has the keyboard when the line does. */
+  export function lineButton(side: string, line: number | string | undefined): HTMLElement | null {
     return root?.querySelector<HTMLElement>(`${LINE}[data-side="${side}"][data-line="${line}"]`) ?? null;
   }
   function asStop(el: EventTarget | null): HTMLElement | null {
@@ -237,8 +252,8 @@
   $effect.pre(() => {
     void lines;
     void sideBySide;
-    hadKeyboard = !!root?.contains(document.activeElement);
-    hadBox = !hadKeyboard ? null : [openComposer, openEditBox].find((box) => box() === document.activeElement) ?? null;
+    // Not in a comment box: whoever has the box goes back to that.
+    hadKeyboard = !!root?.contains(document.activeElement) && !document.activeElement?.matches('textarea');
   });
   $effect(() => {
     void lines;
@@ -255,7 +270,7 @@
     if (range && textOf(range) !== pickedText) picked = null;
     setStop((stopLine && (asStop(document.activeElement) ?? lineButton(stopLine.side, stopLine.line)))
       ?? root.querySelector<HTMLElement>(LINE) ?? root.querySelector<HTMLElement>(STOPS));
-    if (hadKeyboard) void keepFocus(() => hadBox?.(), () => stop);
+    if (hadKeyboard) void keepFocus(() => stop);
   });
 
   /** The diff's Tab stop, for a panel to put the keyboard in the diff. */
@@ -292,10 +307,10 @@
     const from = asStop(e.target);
     if (!from || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Escape') {
-      if (!picked && !composer) return;
+      if (!picked && drafts.length === 0) return;
       e.preventDefault();
       if (picked) picked = null;
-      else onCancelComment?.();
+      else onEscape?.();
       return;
     }
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
@@ -345,73 +360,9 @@
     onExpand?.(gap, dir);
   }
 
-  const openComposer = () => root?.querySelector('[data-review-composer] textarea');
-  const openEditBox = () => root?.querySelector('[data-review-comment] textarea');
-  /** Back to the line a comment box or card was on, once it has gone. */
-  function backToLine(at: { side: 'old' | 'new'; endLine: number } | null) {
-    void keepFocus(() => at && lineButton(at.side, at.endLine), () => stop);
-  }
-
-  // Composer draft lives here so the textarea keeps its text across re-renders
-  // of the surrounding diff (which happens on every live status refresh).
-  let draft = $state('');
-  let editingId = $state<string | null>(null);
-  let editDraft = $state('');
-  // The anchor the draft was typed against (not state: only compared).
-  let draftAnchor: CommentAnchor | null = null;
-  $effect(() => {
-    // Reset the draft when the composer moves to a different anchor, but not
-    // when Shift+click widens the range the draft is already about.
-    const next = composer ? { side: composer.side, startLine: composer.startLine, endLine: composer.endLine } : null;
-    const prev = draftAnchor;
-    const widened = !!prev && !!next && prev.side === next.side
-      && next.startLine <= prev.startLine && next.endLine >= prev.endLine;
-    if (!widened) draft = '';
-    draftAnchor = next;
-  });
-
-  function submitDraft() {
-    const body = draft.trim();
-    if (!body) return;
-    const at = composer;
-    onSaveComment?.(body);
-    draft = '';
-    backToLine(at);
-  }
-  function cancelDraft() {
-    const at = composer;
-    onCancelComment?.();
-    backToLine(at);
-  }
-  function draftKeydown(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); submitDraft(); }
-    else if (e.key === 'Escape') { e.preventDefault(); cancelDraft(); }
-  }
-  function startEdit(c: ReviewComment) {
-    editingId = c.id;
-    editDraft = c.body;
-    void moveFocus(openEditBox);
-  }
-  function commitEdit() {
-    if (editingId && editDraft.trim()) onUpdateComment?.(editingId, editDraft.trim());
-    endEdit();
-  }
-  function endEdit() {
-    const at = comments.find((c) => c.id === editingId) ?? null;
-    editingId = null;
-    backToLine(at);
-  }
-  function removeComment(c: ReviewComment) {
-    onRemoveComment?.(c.id);
-    backToLine(c);
-  }
-  function editKeydown(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); commitEdit(); }
-    else if (e.key === 'Escape') { e.preventDefault(); endEdit(); }
-  }
-
   function gapLabel(gap: ContextGap): string {
     const n = gap.toNew - gap.fromNew + 1;
+    if (n === Infinity) return 'More lines below';
     return `${n} hidden line${n === 1 ? '' : 's'}`;
   }
 </script>
@@ -435,24 +386,23 @@
       <button tabindex="-1" onclick={() => expand(gap, 'down')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines below the previous hunk" aria-label="Expand down">
         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
       </button>
-      <button tabindex="-1" onclick={() => expand(gap, 'up')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines above the next hunk" aria-label="Expand up">
-        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
-      </button>
+      {#if n !== Infinity}
+        <button tabindex="-1" onclick={() => expand(gap, 'up')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines above the next hunk" aria-label="Expand up">
+          <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
+        </button>
+      {/if}
       <span class="ml-1">{gapLabel(gap)}</span>
       <button tabindex="-1" onclick={() => expand(gap, 'all')} class="hover:text-cyan-200 px-1 ml-1" title="Show all hidden lines">all</button>
     {/if}
   </div>
 {/snippet}
 
-{#snippet addButton(side: 'old' | 'new', lineNum: number | undefined, text: string)}
+{#snippet addButton(side: 'old' | 'new', lineNum: number | undefined)}
   {#if canComment && lineNum !== undefined}
     <button
       onclick={(e) => {
-        onAddComment?.({ side, lineNum, text, shiftKey: e.shiftKey, range: picked ?? undefined });
+        onAddComment?.({ side, lineNum, shiftKey: e.shiftKey, range: picked ?? undefined });
         picked = null;
-        // Not `autofocus`: Svelte skips it while anything has the
-        // keyboard, here this button.
-        void moveFocus(openComposer);
       }}
       tabindex="-1"
       data-side={side}
@@ -464,53 +414,10 @@
   {/if}
 {/snippet}
 
-{#snippet commentCards(side: 'old' | 'new', lineNum: number | undefined)}
-  {#each commentsAt(side, lineNum) as c (c.id)}
-    <div data-review-comment class="my-1 mx-2 border border-primary/30 bg-card/80 text-xs font-sans">
-      <div class="flex items-center gap-2 px-2 py-1 border-b border-border/40 text-micro text-muted-foreground">
-        <span>Line {c.startLine === c.endLine ? c.startLine : `${c.startLine}–${c.endLine}`}{c.side === 'old' ? ' (removed)' : ''}</span>
-        <span class="ml-auto flex items-center gap-2">
-          <Button size="inline" variant="quiet" onclick={() => startEdit(c)}>edit</Button>
-          <Button size="inline" variant="quiet-destructive" onclick={() => removeComment(c)}>delete</Button>
-        </span>
-      </div>
-      {#if editingId === c.id}
-        <div class="p-2 space-y-1">
-          <textarea bind:value={editDraft} aria-label="Edit comment" onkeydown={editKeydown} rows="2" class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 focus:outline-none focus:border-primary resize-y"></textarea>
-          <div class="flex gap-1 justify-end">
-            <Button size="2xs" variant="subtle" onclick={endEdit}>Cancel</Button>
-            <Button size="2xs" onclick={commitEdit}>Save</Button>
-          </div>
-        </div>
-      {:else}
-        <div class="px-2 py-1.5 whitespace-pre-wrap text-foreground/90">{c.body}</div>
-      {/if}
-    </div>
+{#snippet notesUnder(side: 'old' | 'new', lineNum: number | undefined)}
+  {#each notesAt(side, lineNum) as { comment, draft, place } (comment?.id ?? draft?.id)}
+    <ReviewCommentCard {comment} {draft} {place} actions={commentActions} />
   {/each}
-{/snippet}
-
-{#snippet composerBox(side: 'old' | 'new', lineNum: number | undefined)}
-  {#if composerAt(side, lineNum) && composer}
-    <div data-review-composer class="my-1 mx-2 border border-primary/50 bg-card text-xs font-sans p-2 space-y-1">
-      <div class="text-micro text-muted-foreground">
-        Comment on line {composer.startLine === composer.endLine ? composer.startLine : `${composer.startLine}–${composer.endLine}`}
-        <span>· shift-click another line's + to extend</span>
-      </div>
-      <textarea
-        bind:value={draft}
-        onkeydown={draftKeydown}
-        rows="2"
-        aria-label="Review comment"
-        placeholder="What should the agent change here?"
-        class="w-full text-xs bg-background/60 border border-border/50 px-2 py-1 placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-y"
-      ></textarea>
-      <div class="flex items-center gap-1 justify-end">
-        <span class="text-micro text-muted-foreground mr-auto">Ctrl+Enter to add</span>
-        <Button size="2xs" variant="subtle" onclick={cancelDraft}>Cancel</Button>
-        <Button size="2xs" onclick={submitDraft} disabled={!draft.trim()}>Add comment</Button>
-      </div>
-    </div>
-  {/if}
 {/snippet}
 
 {#if lines.length > 0}
@@ -538,15 +445,14 @@
             {:else}
               {@const side: 'old' | 'new' = row.right ? 'new' : 'old'}
               {@const anchorNum = row.right ? row.right.lineNum : row.left?.lineNum}
-              {@const anchorText = row.right ? row.right.text : row.left?.text ?? ''}
-              {@const inRange = inComposerRange(side, anchorNum)}
+              {@const inRange = isOutlined(side, anchorNum)}
               <!-- A removed line paired with an added one: the row anchors on
                    the added line, but comments made on the removed one in
                    the unified view belong here too. -->
               {@const pairedOld = row.type !== 'context' && row.right ? row.left?.lineNum : undefined}
               {#if row.type === 'context'}
                 <tr class="group/line {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-                  <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top relative">{@render addButton(side, anchorNum, anchorText)}{row.left?.lineNum ?? ''}</td>
+                  <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top relative">{@render addButton(side, anchorNum)}{row.left?.lineNum ?? ''}</td>
                   <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
                   <td class="text-muted-foreground px-2 border-r border-border/30 whitespace-pre-wrap break-all align-top">{#if row.left}{@html hl(row.left.text)}{/if}</td>
                   <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top">{row.right?.lineNum ?? ''}</td>
@@ -556,7 +462,7 @@
               {:else}
                 {@const marker = markerAt(row.right?.lineNum)}
                 <tr class="group/line {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-                  <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top relative {row.left ? 'bg-red-950/30' : ''}">{@render addButton(side, anchorNum, anchorText)}{row.left?.lineNum ?? ''}</td>
+                  <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top relative {row.left ? 'bg-red-950/30' : ''}">{@render addButton(side, anchorNum)}{row.left?.lineNum ?? ''}</td>
                   <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
                   <td class="diff-del px-2 border-r border-border/30 whitespace-pre-wrap break-all align-top {row.left ? 'bg-red-950/30 text-red-300' : ''}">{#if row.left}{@html hl(row.left.text, row.leftRanges)}{/if}</td>
                   {#if marker && row.right}
@@ -569,8 +475,8 @@
                   {/if}
                 </tr>
               {/if}
-              {#if commentsAt(side, anchorNum).length > 0 || composerAt(side, anchorNum) || commentsAt('old', pairedOld).length > 0 || composerAt('old', pairedOld)}
-                <tr><td colspan="4" class="p-0">{@render commentCards('old', pairedOld)}{@render composerBox('old', pairedOld)}{@render commentCards(side, anchorNum)}{@render composerBox(side, anchorNum)}</td></tr>
+              {#if notesAt(side, anchorNum).length > 0 || notesAt('old', pairedOld).length > 0}
+                <tr><td colspan="4" class="p-0">{@render notesUnder('old', pairedOld)}{@render notesUnder(side, anchorNum)}</td></tr>
               {/if}
             {/if}
           {/each}
@@ -589,18 +495,18 @@
         {:else if line.type === 'add' || line.type === 'del' || line.type === 'context'}
           {@const side: 'old' | 'new' = line.type === 'del' ? 'old' : 'new'}
           {@const num = line.type === 'del' ? (line.oldLineNum ?? line.lineNum) : (line.newLineNum ?? line.lineNum)}
-          {@const inRange = inComposerRange(side, num)}
+          {@const inRange = isOutlined(side, num)}
           {@const marker = line.type === 'add' ? markerAt(num) : undefined}
           {#if marker}
             <div data-conflict-marker={marker} class="group/line relative flex bg-amber-500/10 text-amber-300 px-2 {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-              {@render addButton(side, num, line.text)}
+              {@render addButton(side, num)}
               <span class="shrink-0 w-8 text-right text-muted-foreground mr-2 select-none">{num ?? ''}</span>
               <span class="shrink-0 select-none mr-1">+</span>
               <span class="flex-1 min-w-0 whitespace-pre-wrap break-all">{@render markerText(marker, line.text)}</span>
             </div>
           {:else if line.type === 'add'}
             <div class="group/line relative flex bg-green-950/30 text-green-300 px-2 diff-add {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-              {@render addButton(side, num, line.text)}
+              {@render addButton(side, num)}
               <span class="shrink-0 w-8 text-right text-muted-foreground mr-2 select-none">{num ?? ''}</span>
               <span class="shrink-0 text-green-500 select-none mr-1">+</span>
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
@@ -608,7 +514,7 @@
             </div>
           {:else if line.type === 'del'}
             <div class="group/line relative flex bg-red-950/30 text-red-300 px-2 diff-del {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-              {@render addButton(side, num, line.text)}
+              {@render addButton(side, num)}
               <span class="shrink-0 w-8 text-right text-muted-foreground mr-2 select-none">{num ?? ''}</span>
               <span class="shrink-0 text-red-500 select-none mr-1">-</span>
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
@@ -616,15 +522,14 @@
             </div>
           {:else}
             <div class="group/line relative flex text-muted-foreground px-2 {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-              {@render addButton(side, num, line.text)}
+              {@render addButton(side, num)}
               <span class="shrink-0 w-8 text-right text-muted-foreground mr-2 select-none">{num ?? ''}</span>
               <span class="shrink-0 select-none mr-1">&nbsp;</span>
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
               <span class="flex-1 min-w-0 whitespace-pre-wrap break-all">{@html hl(line.text)}</span>
             </div>
           {/if}
-          {@render commentCards(side, num)}
-          {@render composerBox(side, num)}
+          {@render notesUnder(side, num)}
         {/if}
       {/each}
     </div>

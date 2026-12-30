@@ -1,6 +1,7 @@
 import type { FailingRun, GitSyncStatus, OpenPrSummary, PrInfo, PrReviewComment } from '../../shared/types.js';
 import { ghRepoArg, parsePrUrl } from '../../shared/github-links.js';
-import { isTrustedAssociation } from './pr-watch.js';
+import { commentText } from './comment-text.js';
+import { isTrustedAssociation } from '../../shared/author-association.js';
 
 /** The turn sent to the session's agent when the user clicks Create PR. */
 export function buildCreatePrPrompt(branch: string, baseBranch: string): string {
@@ -36,9 +37,21 @@ export function buildConflictsPrompt(pr: Pick<PrInfo, 'number' | 'baseRefName'>,
 /** The turn sent when origin's copy of the branch has commits this one
  *  lacks. Which way round it goes depends on how it got there, and one of the
  *  answers throws commits away, so that one is asked first. */
-export function buildCatchUpPrompt(branch: string, sync: Pick<GitSyncStatus, 'ahead' | 'behind'>): string {
+export function buildCatchUpPrompt(branch: string, sync: Pick<GitSyncStatus, 'ahead' | 'behind' | 'unfetched'>, headRepo?: string): string {
+  const where = headRepo ? [`- The branch is in ${headRepo}, not on origin: fetch it from there, and push it nowhere else.`] : [];
+  const theirs = sync.unfetched ? 'commits' : `${sync.behind} commit${sync.behind === 1 ? '' : 's'}`;
+  if (sync.ahead === 0) {
+    return [
+      `GitHub has ${theirs} of this branch (${branch}) that this worktree doesn't. Bring them in.`,
+      ...where,
+      "- Fetch the branch and fast-forward to it. Keep any uncommitted changes as they are, and don't commit them for this.",
+      "- If it can't fast-forward, change nothing and tell me why.",
+      '- Then say in a few lines what those commits change.',
+    ].join('\n');
+  }
   return [
-    `Git would refuse to push this branch (${branch}): origin's copy has ${sync.behind} commit${sync.behind === 1 ? '' : 's'} it doesn't, and it has ${sync.ahead} of its own.`,
+    `Git would refuse to push this branch (${branch}): origin's copy has ${theirs} it doesn't, and it has ${sync.ahead} of its own.`,
+    ...where,
     '- Fetch origin and compare the two sides.',
     "- If origin has new work, merge it in, resolve any conflicts, run the relevant tests and push.",
     "- If origin only has older copies of commits that were rewritten here (a rebase or an amend), a force push would replace them. Don't do it yet: tell me which commits would go, and wait for my answer.",
@@ -113,9 +126,18 @@ const MAX_COMMENT_CHARS = 500;
 const FEW_COMMENTS = 5;
 const MAX_CHARS_OF_FEW = 4000;
 
-/** The turn sent to address review feedback on the branch's PR. */
+/** Every line of a comment under its bullet, so that none reads as another
+ *  comment or as what is asked for. */
+function underBullet(who: string, body: string): string {
+  const lines = body.split(/\r\n?|[\n\v\f\u0085\u2028\u2029]/);
+  return lines.length === 1 ? `- ${who}: ${body}` : [`- ${who}:`, ...lines.map((line) => line && `  ${line}`)].join('\n');
+}
+
+/** The turn sent to address review feedback on the branch's PR: the words the
+ *  PR tab shows of each comment (commentText), never what it hides. */
 export function buildAddressReviewsPrompt(prNumber: number, branch: string, comments: PrReviewComment[]): string {
-  const shown = comments.slice(0, MAX_COMMENTS_IN_PROMPT);
+  const said = comments.map((c) => ({ ...c, body: commentText(c.body) })).filter((c) => c.body !== '');
+  const shown = said.slice(0, MAX_COMMENTS_IN_PROMPT);
   const maxChars = shown.length <= FEW_COMMENTS ? MAX_CHARS_OF_FEW : MAX_COMMENT_CHARS;
   let hasUntrusted = false;
   const bullets = shown.map((c) => {
@@ -123,9 +145,9 @@ export function buildAddressReviewsPrompt(prNumber: number, branch: string, comm
     const body = c.body.length > maxChars ? `${c.body.slice(0, maxChars)}…` : c.body;
     const trusted = isTrustedAssociation(c.authorAssociation);
     if (!trusted) hasUntrusted = true;
-    return `- ${where}${c.author}${trusted ? '' : ' [external]'}: ${body.replace(/\s*\n\s*/g, ' ')}`;
+    return underBullet(`${where}${c.author}${trusted ? '' : ' [external]'}`, body);
   });
-  const omitted = comments.length - shown.length;
+  const omitted = said.length - shown.length;
   return [
     `Address the review feedback on PR #${prNumber} for this branch (${branch}):`,
     ...bullets,

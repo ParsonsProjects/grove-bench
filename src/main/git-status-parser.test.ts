@@ -187,23 +187,7 @@ describe('parseNumstat', () => {
   });
 });
 
-import { parseNameStatus, parseHashObjectOutput, parseDiffRaw } from './git-status-parser.js';
-
-describe('parseNameStatus', () => {
-  it('parses modified, added, deleted, and renamed records', () => {
-    const raw = ['M', 'src/a.ts', 'A', 'src/new.ts', 'D', 'gone.ts', 'R100', 'old.ts', 'renamed.ts', ''].join('\0');
-    expect(parseNameStatus(raw)).toEqual([
-      { filePath: 'src/a.ts', status: 'modified', staged: false },
-      { filePath: 'src/new.ts', status: 'added', staged: false },
-      { filePath: 'gone.ts', status: 'deleted', staged: false },
-      { filePath: 'renamed.ts', status: 'renamed', staged: false, origPath: 'old.ts' },
-    ]);
-  });
-
-  it('returns nothing for empty output', () => {
-    expect(parseNameStatus('')).toEqual([]);
-  });
-});
+import { parseHashObjectOutput, parseDiffRaw } from './git-status-parser.js';
 
 describe('parseHashObjectOutput', () => {
   it('maps hashes to paths in order', () => {
@@ -216,19 +200,19 @@ describe('parseDiffRaw', () => {
   const B = 'b'.repeat(40);
   const Z = '0'.repeat(40);
 
-  it('parses status and attaches the new-side blob id as content hash', () => {
+  it('parses status and attaches the mode and blob id of both sides as content hash', () => {
     const raw = [`:100644 100644 ${A} ${B} M`, 'src/a.ts', `:000000 100644 ${Z} ${B} A`, 'new.ts', `:100644 000000 ${A} ${Z} D`, 'gone.ts', ''].join('\0');
     expect(parseDiffRaw(raw)).toEqual([
-      { filePath: 'src/a.ts', status: 'modified', staged: false, contentHash: B },
-      { filePath: 'new.ts', status: 'added', staged: false, contentHash: B },
-      { filePath: 'gone.ts', status: 'deleted', staged: false, contentHash: 'deleted' },
+      { filePath: 'src/a.ts', status: 'modified', staged: false, contentHash: `100644 ${A}-100644 ${B}` },
+      { filePath: 'new.ts', status: 'added', staged: false, contentHash: `000000 ${Z}-100644 ${B}` },
+      { filePath: 'gone.ts', status: 'deleted', staged: false, contentHash: `100644 ${A}-000000 ${Z}` },
     ]);
   });
 
   it('parses renames with their two paths', () => {
     const raw = [`:100644 100644 ${A} ${B} R100`, 'old.ts', 'renamed.ts', ''].join('\0');
     expect(parseDiffRaw(raw)).toEqual([
-      { filePath: 'renamed.ts', status: 'renamed', staged: false, origPath: 'old.ts', contentHash: B },
+      { filePath: 'renamed.ts', status: 'renamed', staged: false, origPath: 'old.ts', contentHash: `100644 ${A}-100644 ${B}` },
     ]);
   });
 

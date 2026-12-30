@@ -140,7 +140,7 @@
 
       {#if sent.length > 0}
         <p class="text-caption text-muted-foreground">
-          {sent.length} line comment{sent.length === 1 ? '' : 's'} from the Branch view go{sent.length === 1 ? 'es' : ''} with it.
+          {sent.length} line comment{sent.length === 1 ? '' : 's'} from Committed go{sent.length === 1 ? 'es' : ''} with it.
           If one can't go on its line (the line isn't in the PR's diff, or it reads differently there now), it's quoted in the summary instead.
         </p>
       {/if}
