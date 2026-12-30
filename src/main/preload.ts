@@ -313,7 +313,7 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.AGENT_CHECKPOINT_FILE_LINES, sessionId, uuid, scope, filePath),
 
   // Git status
-  getGitStatus: (sessionId: string, opts?: { scope?: 'working' | 'branch'; base?: string; timeout?: number; linkedRepo?: string }) =>
+  getGitStatus: (sessionId: string, opts?: { scope?: 'working' | 'branch'; base?: string; timeout?: number; linkedRepo?: string; loose?: boolean }) =>
     ipcRenderer.invoke(IPC.GIT_STATUS, sessionId, opts),
 
   // PR info

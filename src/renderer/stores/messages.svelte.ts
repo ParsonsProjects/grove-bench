@@ -568,6 +568,11 @@ class MessageStore {
   private steerTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Steers handed to main and not answered yet, by session. */
   private steersInFlight = new Map<string, number>();
+  /** Threads being rewound, with how many rewinds each has under way. Main
+   *  stops the running turn first, and its result comes before the rewind
+   *  does: a prompt sent on that result would go to an agent about to be
+   *  restarted, and be cut from the thread with the turns rewound. */
+  private rewinding = new Map<string, number>();
   /** Live context figures (usage, result) and resets seen, by session: a
    *  count loadContextUsage compares, so main's answer doesn't replace
    *  figures that came while it was asked. */
@@ -1293,7 +1298,7 @@ class MessageStore {
    *  an unpaused, non-empty queue (transient, e.g. after a process exit before
    *  the restart connects): queue behind to keep order. */
   canSendNow(sessionId: string): boolean {
-    if (this.getIsRunning(sessionId)) return false;
+    if (this.getIsRunning(sessionId) || this.rewinding.has(sessionId)) return false;
     return this.getQueue(sessionId).length === 0 || this.isQueuePaused(sessionId);
   }
 
@@ -1494,7 +1499,7 @@ class MessageStore {
    *  it starts the next turn; a paused queue stays paused for the rest.
    *  Returns false when it can't go now (the agent is working). */
   sendQueuedNow(sessionId: string, id: string): boolean {
-    if (this.getIsRunning(sessionId)) return false;
+    if (this.getIsRunning(sessionId) || this.rewinding.has(sessionId)) return false;
     const queue = this.getQueue(sessionId);
     const item = queue.find((m) => m.id === id);
     if (!item) return false;
@@ -1778,6 +1783,8 @@ class MessageStore {
     if (this.getIsRunning(sessionId) || this.isQueuePaused(sessionId)) return;
     // A steer on its way to main may come back to go first (handOverSteer).
     if (this.steersInFlight.has(sessionId)) return;
+    // Held until the rewind is done (executeRewind).
+    if (this.rewinding.has(sessionId)) return;
     const queue = this.getQueue(sessionId);
     if (queue.length === 0) return;
     if (!opts?.resumed && this.isRateLimited(sessionId)) {
@@ -3482,8 +3489,21 @@ class MessageStore {
   /** Execute a rewind to a specific user message checkpoint.
    *  When conversationOnly is true, only truncate messages without restoring files. */
   async executeRewind(sessionId: string, userMessageId: string, options?: import('../../shared/types.js').RewindOptions): Promise<void> {
-    await window.groveBench.rewindSession(sessionId, userMessageId, options);
-    // The rewind event from main will handle message truncation
+    const wasRunning = this.getIsRunning(sessionId);
+    this.rewinding.set(sessionId, (this.rewinding.get(sessionId) ?? 0) + 1);
+    try {
+      await window.groveBench.rewindSession(sessionId, userMessageId, options);
+      // The rewind event from main will handle message truncation
+    } finally {
+      const left = (this.rewinding.get(sessionId) ?? 1) - 1;
+      if (left > 0) this.rewinding.set(sessionId, left);
+      else this.rewinding.delete(sessionId);
+      // It stopped the turn, whether or not it then worked: as after Stop,
+      // the queue waits for Resume. Else what was sent meanwhile goes now,
+      // unless the rewind paused the queue (onRewind).
+      if (wasRunning) this.pauseQueue(sessionId);
+      this.flushQueue(sessionId);
+    }
   }
 
   /** Open the rewind dialog for a session, optionally preselecting the
@@ -3588,7 +3608,7 @@ class MessageStore {
   }
 
   private perSessionMaps(): Map<string, unknown>[] {
-    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.steersInFlight, this.contextChanges];
+    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.steersInFlight, this.rewinding, this.contextChanges];
   }
 
   /** Live events that arrived while a pane was loading the history page,

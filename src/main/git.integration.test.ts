@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
@@ -96,6 +96,49 @@ describe('branchCommits after a squash merge', () => {
     expect(await subjects([head])).toEqual(['mine 3']);
     // A commit this copy never fetched, and something that isn't one, change nothing.
     expect(await subjects(['0'.repeat(39) + '1', '--all'])).toEqual(['mine 3', 'mine 2', 'mine 1']);
+  });
+});
+
+describe('with HEAD detached', () => {
+  it("branchCommits lists the branch's commits, not HEAD's", async () => {
+    run('checkout', '-q', '-b', 'grove/feat');
+    commit('m1.txt', 'mine 1');
+    // The agent looks at main, or bisects.
+    run('checkout', '-q', '--detach', 'main');
+    const subjects = async (branch?: string) => (await branchCommits(repo, 'main', { branch })).map((c) => c.subject);
+
+    expect(await subjects('grove/feat')).toEqual(['mine 1']);
+    // Nothing names the branch, or it is gone: HEAD is all there is to read.
+    expect(await subjects()).toEqual([]);
+    expect(await subjects('grove/gone')).toEqual([]);
+  });
+
+  it("branchCommits lists HEAD's while a branch is checked out, whatever branch is recorded", async () => {
+    run('checkout', '-q', '-b', 'grove/feat');
+    run('checkout', '-q', '-b', 'other');
+    commit('m1.txt', 'mine 1');
+    expect((await branchCommits(repo, 'main', { branch: 'grove/feat' })).map((c) => c.subject)).toEqual(['mine 1']);
+  });
+
+  it('looseCommits counts only commits no branch, tag or remote has', async () => {
+    run('checkout', '-q', '-b', 'grove/feat');
+    commit('m1.txt', 'mine 1');
+    expect(await looseCommits(repo)).toBe(0);
+    run('checkout', '-q', '--detach');
+    expect(await looseCommits(repo)).toBe(0);
+    commit('l1.txt', 'loose 1');
+    commit('l2.txt', 'loose 2');
+    expect(await looseCommits(repo)).toBe(2);
+    run('update-ref', 'refs/remotes/origin/pushed', 'HEAD~1');
+    expect(await looseCommits(repo)).toBe(1);
+    run('branch', 'kept');
+    expect(await looseCommits(repo)).toBe(0);
+  });
+
+  it('looseCommits is 0 before the first commit, and throws when git fails', async () => {
+    run('checkout', '-q', '--orphan', 'empty');
+    expect(await looseCommits(repo)).toBe(0);
+    await expect(looseCommits(path.join(repo, 'no-such-folder'))).rejects.toThrow();
   });
 });
 

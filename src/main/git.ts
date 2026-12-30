@@ -505,7 +505,7 @@ export async function fileDiffAgainst(cwd: string, relPath: string, ref: string)
 }
 
 /**
- * Resolve the merge base between HEAD and `base`, from whichever of the local
+ * Resolve the merge base between `tip` (HEAD) and `base`, from whichever of the local
  * branch and `origin/<base>` gives the newer one. A local base that is behind
  * origin (a new worktree starts from origin when the local branch can't be
  * fast-forwarded) would otherwise count the upstream commits the branch
@@ -513,14 +513,14 @@ export async function fileDiffAgainst(cwd: string, relPath: string, ref: string)
  * When they have diverged, the local branch wins. A base that is neither (a
  * tag, a commit) is looked up as it is.
  */
-export async function resolveMergeBase(cwd: string, base: string, opts?: Pick<GitOptions, 'timeout'>): Promise<{ ref: string; mergeBase: string } | null> {
+export async function resolveMergeBase(cwd: string, base: string, opts?: Pick<GitOptions, 'timeout'>, tip = 'HEAD'): Promise<{ ref: string; mergeBase: string } | null> {
   if (!isRefArg(base)) return null;
   let best: { ref: string; mergeBase: string } | null = null;
   for (const ref of [localRef(base), `origin/${base}`, base]) {
     if (ref === base && best) break;
     let mergeBase: string;
     try {
-      mergeBase = (await git(['merge-base', ref, 'HEAD'], cwd, opts)).trim();
+      mergeBase = (await git(['merge-base', ref, tip], cwd, opts)).trim();
     } catch { continue; /* ref missing */ }
     if (!mergeBase) continue;
     if (!best) {
@@ -1015,11 +1015,20 @@ export class MissingBaseError extends Error {
  *  throws MissingBaseError, so the caller can say why.
  *
  *  `merged` are the head commits of the branch's merged PRs: what they hold
- *  is left out, as a squash merge puts it on the base as another commit. */
-export async function branchCommits(cwd: string, base: string, { merged = [], ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[] } = {}): Promise<BranchCommit[]> {
+ *  is left out, as a squash merge puts it on the base as another commit.
+ *
+ *  `branch` is the one the checkout belongs to: with HEAD detached (an older
+ *  commit checked out, a bisect), its commits are listed and not HEAD's,
+ *  which could hold none of them. */
+export async function branchCommits(cwd: string, base: string, { merged = [], branch, ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[]; branch?: string } = {}): Promise<BranchCommit[]> {
   if (!isRefArg(base)) throw new Error('Not a branch name');
   // The local base or origin/<base>, whichever is further ahead (see resolveMergeBase).
-  const resolved = await resolveMergeBase(cwd, base, opts);
+  let tip = 'HEAD';
+  if (branch && (await currentBranch(cwd, opts)) === null) {
+    const { exitCode } = await gitExit(['rev-parse', '--verify', '--quiet', `${localRef(branch)}^{commit}`], cwd, opts);
+    if (exitCode === 0) tip = localRef(branch);
+  }
+  const resolved = await resolveMergeBase(cwd, base, opts, tip);
   if (!resolved) {
     // rev-parse exits 1 for a ref the repository doesn't have; 128 (or no
     // exit code) means git couldn't read the repository at all.
@@ -1031,7 +1040,20 @@ export async function branchCommits(cwd: string, base: string, { merged = [], ..
   // would fail the log. Without it more is listed, never less.
   const held = await Promise.all(merged.filter((sha) => COMMIT_ID.test(sha)).map(async (sha) =>
     (await gitExit(['cat-file', '-e', `${sha}^{commit}`], cwd, opts)).exitCode === 0 ? [`^${sha}`] : []));
-  return parseBranchCommits(await git(['log', '--format=%s%x1f%b%x1e', `${resolved.ref}..HEAD`, ...held.flat()], cwd, opts));
+  return parseBranchCommits(await git(['log', '--format=%s%x1f%b%x1e', `${resolved.ref}..${tip}`, ...held.flat()], cwd, opts));
+}
+
+/** How many commits HEAD has that no branch or tag does, pushed ones
+ *  included: made with HEAD detached, they go when the worktree does, even
+ *  with its branch kept. 0 on a branch, or before the first commit. Throws
+ *  when they can't be counted. */
+export async function looseCommits(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<number> {
+  try {
+    return Number((await git(['rev-list', '--count', 'HEAD', '--not', '--branches', '--tags', '--remotes'], cwd, opts)).trim());
+  } catch (e) {
+    if ((await gitExit(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd, opts)).exitCode === 1) return 0;
+    throw e;
+  }
 }
 
 /** A full commit id, SHA-1 or SHA-256. */

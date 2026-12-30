@@ -101,7 +101,7 @@ vi.mock('./git.js', async (importOriginal) => {
   const runsGit = [
     'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'fileDiff',
     'fileDiffAgainst', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
-    'stageFile', 'unstageFile', 'commit', 'push', 'syncStatus', 'branchCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
+    'stageFile', 'unstageFile', 'commit', 'push', 'syncStatus', 'branchCommits', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
     'squashSince', 'currentBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
     'gitOperation', 'continueGitOperation', 'abortGitOperation',
   ];
@@ -1926,17 +1926,29 @@ describe('git handlers', () => {
   it('GIT_BRANCH_COMMITS answers, rather than throws, when it can\'t list them', async () => {
     vi.mocked(git.branchCommits).mockResolvedValueOnce([{ subject: 's', body: '' }]);
     expect(await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'main', { timeout: 15_000 })).toEqual({ commits: [{ subject: 's', body: '' }] });
-    expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000 });
+    expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000, branch: wtInfo().branch });
 
     vi.mocked(git.branchCommits).mockResolvedValueOnce([]);
     await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'main', { merged: ['abc', 7] });
-    expect(git.branchCommits).toHaveBeenLastCalledWith(wt, 'main', { timeout: undefined, merged: ['abc'] });
+    expect(git.branchCommits).toHaveBeenLastCalledWith(wt, 'main', { timeout: undefined, branch: wtInfo().branch, merged: ['abc'] });
 
     vi.mocked(git.branchCommits).mockRejectedValueOnce(new git.MissingBaseError('develop'));
     expect(await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'develop')).toEqual({ commits: [], error: 'No branch named develop', missingBase: true });
 
     vi.mocked(git.branchCommits).mockRejectedValueOnce(new Error('fatal: bad object'));
     expect(await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'main')).toEqual({ commits: [], error: 'fatal: bad object' });
+  });
+
+  it("GIT_STATUS counts commits on no branch only when asked, and says so when it can't", async () => {
+    vi.mocked(git.git).mockResolvedValue('');
+    vi.mocked(git.looseCommits).mockResolvedValueOnce(2);
+    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [] });
+    expect(git.looseCommits).not.toHaveBeenCalled();
+    expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true, timeout: 15_000 })).toEqual({ entries: [], loose: 2 });
+    expect(git.looseCommits).toHaveBeenCalledWith(wt, { timeout: 15_000 });
+
+    vi.mocked(git.looseCommits).mockRejectedValueOnce(new Error('timed out'));
+    expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true })).toEqual({ entries: [], error: 'timed out' });
   });
 
   it('GIT_STATUS reads as no operation when checking for one fails', async () => {
@@ -1982,12 +1994,13 @@ describe('git handlers', () => {
       vi.mocked(git.syncStatus).mockResolvedValue({ upstream: 'origin/feat', ahead: 1, behind: 0 });
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockResolvedValue([{ sha: 'a', subject: 'x' }, { sha: 'b', subject: 'y' }] as never);
+      vi.mocked(git.looseCommits).mockResolvedValue(1);
 
       const [b, c] = await invoke(IPC.GIT_LINKED_STATUS, 's1');
 
       expect(b).toEqual({
         repoPath: '/b', path: wt, branch: 'feat', uncommitted: 2, sync: { upstream: 'origin/feat', ahead: 1, behind: 0 },
-        base: 'main', unmerged: 2,
+        base: 'main', unmerged: 2, loose: 1,
       });
       // Their PRs are the PR tab's to read (PR_LIST).
       expect(gh.prsForBranches).not.toHaveBeenCalled();
@@ -2002,12 +2015,14 @@ describe('git handlers', () => {
       vi.mocked(git.syncStatus).mockResolvedValue({ upstream: null, ahead: 0, behind: 0 });
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockResolvedValue([]);
+      vi.mocked(git.looseCommits).mockResolvedValue(0);
 
       await invoke(IPC.GIT_LINKED_STATUS, 's1', { timeout: 15_000 });
 
       expect(git.currentBranch).toHaveBeenCalledWith(wt, { timeout: 15_000 });
       expect(git.syncStatus).toHaveBeenCalledWith(wt, { timeout: 15_000 });
-      expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000 });
+      expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000, branch: 'feat' });
+      expect(git.looseCommits).toHaveBeenCalledWith(wt, { timeout: 15_000 });
       expect(vi.mocked(git.git).mock.calls.some(([args, cwd, o]) => args[0] === 'status' && cwd === wt && (o as { timeout?: number })?.timeout === 15_000)).toBe(true);
     });
 
@@ -2018,10 +2033,11 @@ describe('git handlers', () => {
       vi.mocked(git.syncStatus).mockRejectedValue(new Error('boom'));
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockRejectedValue(new Error('boom'));
+      vi.mocked(git.looseCommits).mockRejectedValue(new Error('boom'));
 
       const [b] = await invoke(IPC.GIT_LINKED_STATUS, 's1');
 
-      expect(b).toMatchObject({ branch: 'feat', uncommitted: null, sync: null, unmerged: null });
+      expect(b).toMatchObject({ branch: 'feat', uncommitted: null, sync: null, unmerged: null, loose: null });
       expect(await invoke(IPC.GIT_LINKED_STATUS, 'unknown')).toEqual([]);
     });
   });

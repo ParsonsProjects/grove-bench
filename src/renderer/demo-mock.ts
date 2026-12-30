@@ -844,7 +844,7 @@ const api: Record<string, unknown> = {
   ],
   getLinkedStatus: async (id: string) => id !== 's-oauth' ? [] : [{
     repoPath: REPO_A, path: 'C:/Users/demo/.grove-bench/wt/a3/s-oauth', branch: 'claude/fix-oauth-refresh', uncommitted: 1,
-    sync: { ahead: 0, behind: 0, upstream: 'origin/claude/fix-oauth-refresh' }, base: 'main', unmerged: 2,
+    sync: { ahead: 0, behind: 0, upstream: 'origin/claude/fix-oauth-refresh' }, base: 'main', unmerged: 2, loose: 0,
   }],
   linkProject: async (_sessionId: string, repoPath: string) => ({ link: { repoPath, path: repoPath, branch: 'main' } }),
   unlinkProject: async () => {},

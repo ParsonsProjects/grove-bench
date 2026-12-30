@@ -58,13 +58,18 @@
       </Dialog.Description>
     </Dialog.Header>
     {#if !checking}
-      {#if !s.missing && s.uncommitted === null}
+      {#if !s.missing && (s.uncommitted === null || s.loose === null)}
         <p class="text-xs text-amber-500 mt-1" role="alert">
           Couldn't check the worktree for uncommitted changes. Any it has will be lost.
         </p>
       {:else if s.uncommitted}
         <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-uncommitted">
           {s.uncommitted} {s.uncommitted === 1 ? 'file has' : 'files have'} uncommitted changes there that will be lost.
+        </p>
+      {/if}
+      {#if s.loose}
+        <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-loose">
+          {s.loose} {s.loose === 1 ? "commit there isn't" : "commits there aren't"} on any branch, so removing the worktree can lose {s.loose === 1 ? 'it' : 'them'}.
         </p>
       {/if}
     {/if}

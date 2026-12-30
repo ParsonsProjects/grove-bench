@@ -648,6 +648,9 @@ export interface GitStatusOptions {
    *  A git operation stopped part way there isn't reported: the Changes tab
    *  only finishes or aborts the thread's own. */
   linkedRepo?: string;
+  /** Count the commits no branch has too (`loose` in the answer): for the
+   *  checks before a thread's worktree is deleted. Uncommitted scope only. */
+  loose?: boolean;
 }
 
 /** A git operation stopped part way, waiting on the user: a merge, rebase,
@@ -686,6 +689,9 @@ export interface GitStatusResult {
   /** Branch scope: how many entries the uncommitted view would list, so
    *  places that mean "changed in the worktree" can still say so. */
   uncommitted?: number;
+  /** Commits made with HEAD detached that no branch, tag or remote has, when
+   *  asked for: they go with the worktree, even if its branch is kept. */
+  loose?: number;
   /** Set when git could not read the status: `entries` being empty then
    *  does not mean the tree is clean. */
   error?: string;
@@ -1072,6 +1078,9 @@ export interface LinkedProjectStatus {
   base: string | null;
   /** Commits on the branch that `base` doesn't have. */
   unmerged: number | null;
+  /** Commits made there with HEAD detached that no branch, tag or remote
+   *  has: they go with the worktree, even if its branch is kept. */
+  loose: number | null;
 }
 
 /** One commit on the session branch that isn't on the base branch. */

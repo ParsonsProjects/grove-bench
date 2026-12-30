@@ -23,7 +23,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, commit, push, syncStatus, branchCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
+import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
 import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
@@ -2030,17 +2030,18 @@ export function registerHandlers() {
     const timeout = requestedTimeout(opts?.timeout);
     const timed = timeout ? { timeout } : undefined;
     return Promise.all(links.map(async (link): Promise<LinkedProjectStatus> => {
-      const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null };
+      const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null };
       if (!(await pathExists(link.path))) return { ...empty, missing: true };
-      const [branch, porcelain, sync, base] = await Promise.all([
+      const [branch, porcelain, sync, base, loose] = await Promise.all([
         currentBranch(link.path, timed).catch(() => null),
         // As the Changes tab reads it: every untracked file, and no lock
         // taken that would get in the agent's way.
         statusGit(link.path, timeout).catch(() => null),
         syncStatus(link.path, timed).catch(() => null),
         getDefaultBranch(link.repoPath).catch(() => null),
+        looseCommits(link.path, timed).catch(() => null),
       ]);
-      const unmerged = base ? await branchCommits(link.path, base, timed).then((c) => c.length, () => null) : null;
+      const unmerged = base ? await branchCommits(link.path, base, { ...timed, branch: link.branch }).then((c) => c.length, () => null) : null;
       return {
         ...empty,
         branch,
@@ -2048,6 +2049,7 @@ export function registerHandlers() {
         sync,
         base,
         unmerged,
+        loose,
       };
     }));
   }));
@@ -2097,7 +2099,7 @@ export function registerHandlers() {
     if (!worktree) return { commits: [] };
     try {
       const merged = Array.isArray(opts?.merged) ? opts.merged.filter((sha) => typeof sha === 'string') : [];
-      return { commits: await branchCommits(worktree.path, base, { timeout: requestedTimeout(opts?.timeout), ...(merged.length > 0 ? { merged } : {}) }) };
+      return { commits: await branchCommits(worktree.path, base, { timeout: requestedTimeout(opts?.timeout), branch: worktree.branch, ...(merged.length > 0 ? { merged } : {}) }) };
     } catch (e) {
       // Answered, not thrown: the delete dialogs say they couldn't check.
       if (e instanceof MissingBaseError) return { commits: [], error: e.message, missingBase: true };
@@ -2191,6 +2193,7 @@ export function registerHandlers() {
       } else {
         const raw = await statusGit(cwd, timeout);
         result = parseGitStatusPorcelain(raw);
+        if (opts?.loose) result.loose = await looseCommits(cwd, { timeout });
       }
       if (result.entries.length === 0) return withOperation(result);
       await attachNumstat(cwd, result.entries, numstatBase, timeout);

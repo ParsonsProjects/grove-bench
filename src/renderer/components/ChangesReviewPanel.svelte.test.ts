@@ -1407,7 +1407,7 @@ describe('ChangesReviewPanel with linked projects', () => {
 
     // The branch's PR into develop arrives after the first read.
     mockGroveBench.getLinkedStatus.mockResolvedValue([{
-      repoPath: LINKED, path: '/wt/billing', branch: 'fix-login', uncommitted: 0, sync: null, base: 'main', unmerged: 0,
+      repoPath: LINKED, path: '/wt/billing', branch: 'fix-login', uncommitted: 0, sync: null, base: 'main', unmerged: 0, loose: 0,
     }]);
     await linkedStore.refresh(SID);
     prStore.prsBySession = { [checkoutId(SID, LINKED)]: [{ number: 9, url: 'u', state: 'OPEN', headRefName: 'fix-login', baseRefName: 'develop' }] };

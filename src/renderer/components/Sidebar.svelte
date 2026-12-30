@@ -321,6 +321,9 @@
   let cleanupDirty = $state<Record<string, boolean>>({});
   /** sessionId → true when git couldn't read its status. */
   let cleanupStatusUnknown = $state<Record<string, boolean>>({});
+  /** sessionId → commits on no branch, in its worktree and its linked
+   *  projects': they go with it, so it is kept back as a dirty one is. */
+  let cleanupLoose = $state<Record<string, number>>({});
   /** sessionId → the session's primary PR (list head: open before merged or
    *  closed, newest first), null when it has none, 'unknown' when gh couldn't
    *  answer (offline, not logged in). Absent = still checking, or gh isn't
@@ -375,16 +378,20 @@
   const cleanupSelectedDirtyCount = $derived(cleanupSelectedIds.filter((id) => cleanupDirty[id]).length);
   const cleanupSelectedTodoCount = $derived(cleanupSelectedIds.filter((id) => todoStore.has(id)).length);
   /** Listed candidates known to have uncommitted changes: "Select all" leaves these out. */
+  const cleanupSelectedLooseCount = $derived(cleanupSelectedIds.filter((id) => cleanupLoose[id]).length);
   const cleanupDirtyCount = $derived(cleanupCandidates.filter((s) => cleanupDirty[s.id]).length);
+  /** Kept back for their commits alone. */
+  const cleanupLooseCount = $derived(cleanupCandidates.filter((s) => cleanupLoose[s.id] && !cleanupDirty[s.id]).length);
   /** Listed candidates marked To do, not counted above: left out too. */
-  const cleanupTodoCount = $derived(cleanupCandidates.filter((s) => todoStore.has(s.id) && !cleanupDirty[s.id]).length);
+  const cleanupTodoCount = $derived(cleanupCandidates.filter((s) => todoStore.has(s.id) && !cleanupDirty[s.id] && !cleanupLoose[s.id]).length);
   /** Says what it leaves out, so "all" never means less than all. */
   const cleanupSelectAllLabel = $derived.by(() => {
     const left = [
       cleanupDirtyCount > 0 ? `${cleanupDirtyCount} with changes` : '',
+      cleanupLooseCount > 0 ? `${cleanupLooseCount} with commits on no branch` : '',
       cleanupTodoCount > 0 ? `${cleanupTodoCount} to do` : '',
     ].filter(Boolean);
-    return left.length ? `Select all except ${left.join(' and ')}` : 'Select all';
+    return left.length ? `Select all except ${[left.slice(0, -1).join(', '), left.at(-1)].filter(Boolean).join(' and ')}` : 'Select all';
   });
   /** Selected threads whose branch goes if branches are deleted (a direct
    *  thread keeps its branch). */
@@ -398,10 +405,11 @@
   const cleanupGhAvailable = $derived(store.prerequisites?.gh?.available === true);
 
   /** Whether a candidate is left unticked unless the user ticks it: one
-   *  with uncommitted changes (removing it loses work), or one marked To do
-   *  (put aside to come back to). Undefined while its check still runs. */
+   *  with uncommitted changes or commits on no branch (removing it loses
+   *  work), or one marked To do (put aside to come back to). Undefined while
+   *  its check still runs. */
   function cleanupKeptBack(id: string): boolean | undefined {
-    return todoStore.has(id) || cleanupDirty[id];
+    return todoStore.has(id) || !!cleanupLoose[id] || cleanupDirty[id];
   }
 
   function cleanupPrOf(id: string): PrInfo | null {
@@ -420,6 +428,7 @@
     cleanupCommitsCheckedIds.clear();
     cleanupDirty = {};
     cleanupStatusUnknown = {};
+    cleanupLoose = {};
     cleanupPr = {};
     cleanupUnmerged = {};
     cleanupSelection = {};
@@ -449,8 +458,9 @@
 
     // Each row is settled as its own check comes back, so one slow worktree
     // doesn't hold up the rest.
-    function settle(id: string, dirty: boolean, unknown: boolean) {
+    function settle(id: string, dirty: boolean, unknown: boolean, loose = 0) {
       if (generation !== cleanupGeneration) return;
+      if (loose > 0) cleanupLoose = { ...cleanupLoose, [id]: loose };
       cleanupDirty = { ...cleanupDirty, [id]: dirty };
       if (unknown) cleanupStatusUnknown = { ...cleanupStatusUnknown, [id]: true };
       // Tick it unless it is kept back, or the user already decided about it.
@@ -462,19 +472,21 @@
         cleanupStatusQueue.add(async () => {
           let dirty: boolean;
           let unknown: boolean;
+          let loose = 0;
           try {
-            const status = await window.groveBench.getGitStatus(s.id);
+            const status = await window.groveBench.getGitStatus(s.id, { loose: true });
             // A status git couldn't read may hide changes: treat it as dirty.
             unknown = !!status.error;
             dirty = unsavedFileCount(status.entries, agentsStore.generatedFiles()) > 0 || unknown;
             // Its linked projects' worktrees go with it.
-            const links = await linkedDirty(s);
+            const links = await linkedAtRisk(s);
             if (links === null) unknown = true;
-            dirty = dirty || links !== false;
+            dirty = dirty || links === null || links.dirty;
+            loose = (status.loose ?? 0) + (links?.loose ?? 0);
           } catch {
             dirty = unknown = true;
           }
-          settle(s.id, dirty, unknown);
+          settle(s.id, dirty, unknown, loose);
         });
       }
 
@@ -746,6 +758,9 @@
    *  with uncommitted changes in its worktree, and commits on its branch
    *  that its base branch doesn't have. Null while unknown. */
   let destroyUncommitted = $state<number | null>(null);
+  /** Commits in its worktree that no branch has: they go with it, whether
+   *  or not the branch does. */
+  let destroyLoose = $state(0);
   let destroyUnmerged = $state<(UnmergedCommits & { base: string }) | null>(null);
   /** Delete waits for both checks, so a quick click can't skip a warning. */
   let destroyChecking = $state(false);
@@ -789,6 +804,7 @@
     confirmDestroyId = id;
     deleteBranchOnDestroy = false;
     destroyUncommitted = null;
+    destroyLoose = 0;
     destroyUnmerged = null;
     destroyCheckFailed = { uncommitted: false, unmerged: false, linked: false, linkedUnmerged: false };
     destroyLinked = null;
@@ -803,11 +819,13 @@
       if (current()) destroyCheckFailed = { ...destroyCheckFailed, [check]: true };
     };
     const timeout = { timeout: DELETE_CHECK_TIMEOUT_MS };
-    const uncommitted = withTimeout(window.groveBench.getGitStatus(id, timeout), DELETE_CHECK_GIVE_UP_MS)
+    const uncommitted = withTimeout(window.groveBench.getGitStatus(id, { ...timeout, loose: true }), DELETE_CHECK_GIVE_UP_MS)
       .then((status) => {
         // A status git couldn't read may hide changes.
         if (status.error) throw new Error(status.error);
-        if (current()) destroyUncommitted = unsavedFileCount(status.entries, agentsStore.generatedFiles());
+        if (!current()) return;
+        destroyUncommitted = unsavedFileCount(status.entries, agentsStore.generatedFiles());
+        destroyLoose = status.loose ?? 0;
       })
       .catch(failed('uncommitted'));
     const unmerged = withTimeout(resolveBaseBranch(session.repoPath).then(async (base) => {
@@ -825,7 +843,7 @@
     const linked = session.linkedRepos?.length
       ? withTimeout(window.groveBench.getLinkedStatus(id, timeout), DELETE_CHECK_GIVE_UP_MS)
         .then((statuses) => {
-          if (statuses.some((l) => !l.missing && l.uncommitted === null)) throw new Error("couldn't read a linked worktree");
+          if (statuses.some((l) => !l.missing && (l.uncommitted === null || l.loose === null))) throw new Error("couldn't read a linked worktree");
           if (!current()) return;
           destroyLinked = statuses;
           // Matters only when the branches go too, as for the thread's own.
@@ -836,15 +854,15 @@
     void Promise.all([uncommitted, unmerged, linked]).then(() => { if (current()) destroyChecking = false; });
   }
 
-  /** Whether a thread's linked projects' worktrees, which go with it, have
-   *  uncommitted changes. Null when one couldn't be read (it may); false for
-   *  a thread with none. */
-  async function linkedDirty(s: { id: string; linkedRepos?: string[] }): Promise<boolean | null> {
-    if (!s.linkedRepos?.length) return false;
+  /** What a thread's linked projects' worktrees, which go with it, would
+   *  lose: whether any has uncommitted changes, and their commits on no
+   *  branch. Null when one couldn't be read (it may). */
+  async function linkedAtRisk(s: { id: string; linkedRepos?: string[] }): Promise<{ dirty: boolean; loose: number } | null> {
+    if (!s.linkedRepos?.length) return { dirty: false, loose: 0 };
     try {
       const statuses = await withTimeout(window.groveBench.getLinkedStatus(s.id, { timeout: DELETE_CHECK_TIMEOUT_MS }), DELETE_CHECK_GIVE_UP_MS);
-      if (statuses.some((l) => !l.missing && l.uncommitted === null)) return null;
-      return statuses.some((l) => (l.uncommitted ?? 0) > 0);
+      if (statuses.some((l) => !l.missing && (l.uncommitted === null || l.loose === null))) return null;
+      return { dirty: statuses.some((l) => (l.uncommitted ?? 0) > 0), loose: statuses.reduce((n, l) => n + (l.loose ?? 0), 0) };
     } catch {
       return null;
     }
@@ -916,6 +934,8 @@
    *  its conversations: how many have uncommitted changes, and how many of
    *  their branches have commits the base branch doesn't. Null while unknown. */
   let removeRepoDirty = $state<number | null>(null);
+  /** How many of its threads have commits on no branch. */
+  let removeRepoLoose = $state(0);
   let removeRepoUnmerged = $state<{ count: number; base: string } | null>(null);
   /** How many of its threads have commits on a linked project's branch that
    *  its default branch doesn't, which go with the thread's branches. */
@@ -955,6 +975,7 @@
     removeRepoDeleteBranches = false;
     removeRepoRechecked = false;
     removeRepoDirty = null;
+    removeRepoLoose = 0;
     removeRepoUnmerged = null;
     removeRepoLinkedUnmerged = 0;
     removeRepoCheckFailed = { uncommitted: 0, unmerged: 0 };
@@ -973,20 +994,24 @@
     // ends in .catch, so nothing it throws leaves the dialog on Checking….
     const timeout = { timeout: DELETE_CHECK_TIMEOUT_MS };
     void (async () => {
-      const dirty = await mapLimit(worktreeSessions, REMOVE_CHECK_CONCURRENCY, (s) =>
-        withTimeout(window.groveBench.getGitStatus(s.id, timeout), DELETE_CHECK_GIVE_UP_MS)
+      const atRisk = await mapLimit(worktreeSessions, REMOVE_CHECK_CONCURRENCY, (s) =>
+        withTimeout(window.groveBench.getGitStatus(s.id, { ...timeout, loose: true }), DELETE_CHECK_GIVE_UP_MS)
           // A status git couldn't read may hide changes, and so may a linked
           // worktree, which goes with the thread.
           .then(async (status) => {
             if (status.error) return null;
-            if (unsavedFileCount(status.entries, agentsStore.generatedFiles()) > 0) return true;
-            return linkedDirty(s);
+            const links = await linkedAtRisk(s);
+            return links && {
+              dirty: links.dirty || unsavedFileCount(status.entries, agentsStore.generatedFiles()) > 0,
+              loose: links.loose + (status.loose ?? 0),
+            };
           })
           .catch(() => null),
       );
       if (!current()) return;
-      removeRepoDirty = dirty.filter(Boolean).length;
-      removeRepoCheckFailed = { ...removeRepoCheckFailed, uncommitted: dirty.filter((d) => d === null).length };
+      removeRepoDirty = atRisk.filter((r) => r?.dirty).length;
+      removeRepoLoose = atRisk.filter((r) => r?.loose).length;
+      removeRepoCheckFailed = { ...removeRepoCheckFailed, uncommitted: atRisk.filter((r) => r === null).length };
       const base = await withTimeout(resolveBaseBranch(repo), DELETE_CHECK_GIVE_UP_MS).catch(() => null);
       const oneSessionPerBranch = [...new Map(worktreeSessions.map((s) => [s.branch, s])).values()];
       const unknown = { count: null, missingBase: false };
@@ -2336,7 +2361,7 @@
               size="inline"
               onclick={cleanupSelectAllClean}
               class="hover:underline"
-              title="Tick every listed thread without uncommitted changes that isn't marked To do"
+              title="Tick every listed thread without uncommitted changes or commits on no branch that isn't marked To do"
             >
               {cleanupSelectAllLabel}
             </Button>
@@ -2349,7 +2374,7 @@
                 onclick={cleanupSelectMerged}
                 disabled={cleanupMergedCount === 0}
                 class="text-purple-400 hover:text-purple-300 disabled:no-underline"
-                title="Tick only threads whose pull request has been merged (and that have no uncommitted changes and aren't marked To do)"
+                title="Tick only threads whose pull request has been merged (and that have no uncommitted changes or commits on no branch and aren't marked To do)"
               >
                 Select merged ({cleanupMergedCount})
               </Button>
@@ -2386,6 +2411,9 @@
                     <span class="text-amber-500 font-medium" title="Git couldn't read this worktree's status, so it may have uncommitted changes">· changes unknown</span>
                   {:else if cleanupDirty[session.id]}
                     <span class="text-amber-500 font-medium">· uncommitted changes</span>
+                  {/if}
+                  {#if cleanupLoose[session.id]}
+                    <span class="text-amber-500 font-medium" title="Made while no branch was checked out. Removing the thread can lose them, even with its branch kept" data-testid="cleanup-loose-{session.id}">· {cleanupLoose[session.id]} {cleanupLoose[session.id] === 1 ? 'commit' : 'commits'} on no branch</span>
                   {/if}
                   {#if cleanupDeleteBranches && !session.direct}
                     {@const unmerged = cleanupUnmerged[session.id]}
@@ -2441,6 +2469,11 @@
           {#if cleanupSelectedDirtyCount > 0}
             <span class="text-amber-500 font-medium">
               {cleanupSelectedDirtyCount} of them {cleanupSelectedDirtyCount === 1 ? 'has' : 'have'} uncommitted changes that will be lost.
+            </span>
+          {/if}
+          {#if cleanupSelectedLooseCount > 0}
+            <span class="text-amber-500 font-medium">
+              {cleanupSelectedLooseCount} of them {cleanupSelectedLooseCount === 1 ? 'has' : 'have'} commits on no branch, which can be lost even when branches are kept.
             </span>
           {/if}
           {#if cleanupSelectedTodoCount > 0}
@@ -2529,6 +2562,12 @@
             {destroyUncommitted} {destroyUncommitted === 1 ? 'file has' : 'files have'} uncommitted changes that will be lost.
           </p>
         {/if}
+        {#if destroyLoose}
+          <p class="text-xs text-amber-500 mt-2" role="alert" data-testid="destroy-loose">
+            {destroyLoose} {destroyLoose === 1 ? "commit in the worktree isn't" : "commits in the worktree aren't"} on any branch, so deleting the
+            thread can lose {destroyLoose === 1 ? 'it' : 'them'} even if you keep {branch}. To keep {destroyLoose === 1 ? 'it' : 'them'}, make a branch there first.
+          </p>
+        {/if}
         <label class="flex items-center gap-2 text-sm text-muted-foreground mt-3 cursor-pointer">
           <Checkbox bind:checked={deleteBranchOnDestroy} />
           Also delete the branch
@@ -2570,6 +2609,11 @@
             {#if link.uncommitted}
               <p class="text-xs text-amber-500 mt-2" role="alert" data-testid="destroy-linked-uncommitted">
                 Its worktree of {name} goes too, and {link.uncommitted} {link.uncommitted === 1 ? 'file has' : 'files have'} uncommitted changes there that will be lost.
+              </p>
+            {/if}
+            {#if link.loose}
+              <p class="text-xs text-amber-500 mt-2" role="alert" data-testid="destroy-linked-loose">
+                {link.loose} {link.loose === 1 ? 'commit' : 'commits'} in its worktree of {name} {link.loose === 1 ? "isn't" : "aren't"} on any branch, so deleting the thread can lose {link.loose === 1 ? 'it' : 'them'}.
               </p>
             {/if}
             {#if deleteBranchOnDestroy && link.unmerged && link.base}
@@ -2641,6 +2685,11 @@
       {#if removeRepoDirty}
         <p class="text-xs text-amber-500 mt-3" role="alert">
           {removeRepoDirty} {removeRepoDirty === 1 ? 'thread has' : 'threads have'} uncommitted changes that will be lost.
+        </p>
+      {/if}
+      {#if removeRepoLoose}
+        <p class="text-xs text-amber-500 mt-3" role="alert" data-testid="remove-repo-loose">
+          {removeRepoLoose} {removeRepoLoose === 1 ? 'thread has' : 'threads have'} commits on no branch, which can be lost even if you keep their branches.
         </p>
       {/if}
       {#if removeRepoCheckFailed.uncommitted}

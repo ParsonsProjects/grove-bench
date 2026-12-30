@@ -28,7 +28,7 @@ const status = (extra: Partial<LinkedProjectStatus> = {}): LinkedProjectStatus =
   uncommitted: 3,
   sync: { upstream: 'origin/fix-login', ahead: 2, behind: 0 },
   base: 'main',
-  unmerged: 4,
+  unmerged: 4, loose: 0,
   ...extra,
 });
 
@@ -155,6 +155,13 @@ describe('Removing a project from a thread', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'More for billing' }));
     await fireEvent.click(screen.getByRole('menuitem', { name: /Remove from this thread/ }));
   }
+
+  it('warns about commits there on no branch, with the branch kept', async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status({ loose: 2 })]);
+    await openProjects();
+    await askRemove();
+    expect(await screen.findByTestId('remove-loose')).toHaveTextContent("2 commits there aren't on any branch, so removing the worktree can lose them.");
+  });
 
   it('checks again, warns about uncommitted files and unmerged commits, then removes it', async () => {
     groveBench().getLinkedStatus.mockResolvedValue([status()]);
