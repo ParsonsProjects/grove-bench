@@ -1012,7 +1012,7 @@ const api: Record<string, unknown> = {
   ptySpawn: async () => ({ ok: true }),
   winIsMaximized: async () => false,
   // The MCP settings tab reads `.length` of this list.
-  mcpConfigList: async () => [],
+  mcpConfigList: async () => ({ servers: [] }),
   testNotification: async () => 'sent',
 };
 

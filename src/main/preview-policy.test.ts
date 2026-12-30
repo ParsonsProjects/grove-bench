@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkFileRequest, checkNavigation } from './preview-policy.js';
@@ -61,39 +63,106 @@ describe('checkNavigation', () => {
 });
 
 describe('checkFileRequest', () => {
-  const file = (...parts: string[]) => pathToFileURL(path.join(worktree, ...parts)).href;
-  const secret = pathToFileURL(path.resolve('/home/me/.aws/credentials')).href;
+  let base: string;
+  let root: string;
+  const file = (...parts: string[]) => pathToFileURL(path.join(root, ...parts)).href;
+  const write = (at: string) => { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, 'x'); };
+  const both = ['user', 'agent'] as const;
+  /** What a page asks for itself, by Electron's resourceType. */
+  const own = ['subFrame', 'xhr', 'object', 'script', 'stylesheet', 'image', 'font', 'media', 'other'];
 
-  it('lets both pages load web files from the worktree', () => {
-    for (const who of ['user', 'agent'] as const) {
-      for (const f of [file('index.html'), file('app.js'), file('style.css'), file('img', 'logo.PNG'), file('fonts', 'a.woff2')]) {
-        expect(checkFileRequest(f, who, worktree).ok).toBe(true);
+  beforeAll(() => {
+    base = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-policy-'));
+    root = path.join(base, 'wt');
+    for (const f of ['index.html', 'app.js', 'style.css', 'img/logo.PNG', 'fonts/a.woff2', 'lib.wasm', 'app.js.map', '.env', 'config/keys.json', 'notes.txt', 'data.csv', 'report.pdf', 'id_rsa']) write(path.join(root, f));
+    for (const f of ['page.html', 'lib.js', 'lib.css', 'logo.png', 'a.woff2']) write(path.join(base, 'elsewhere', f));
+    // Junctions on Windows, which need no rights; symlinks elsewhere.
+    fs.symlinkSync(path.join(base, 'elsewhere'), path.join(root, 'node_modules'), 'junction');
+    fs.symlinkSync(path.join(root, 'config'), path.join(root, 'link.html'), 'junction');
+    fs.symlinkSync(root, path.join(base, 'wt-link'), 'junction');
+  });
+  afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+
+  it('lets both pages load web files from the worktree', async () => {
+    for (const who of both) {
+      for (const type of ['mainFrame', ...own]) {
+        for (const f of [file('index.html'), file('app.js'), file('style.css'), file('img', 'logo.PNG'), file('fonts', 'a.woff2'), file('lib.wasm'), file('app.js.map')]) {
+          expect(await checkFileRequest(f, who, root, type), `${who} ${type} ${f}`).toEqual({ ok: true });
+        }
       }
     }
   });
 
-  it('blocks files outside the worktree for both pages, e.g. an iframe to ../../.aws/credentials', () => {
-    for (const who of ['user', 'agent'] as const) {
-      expect(checkFileRequest(secret, who, worktree)).toMatchObject({ ok: false, reason: expect.stringContaining('outside') });
-      expect(checkFileRequest(pathToFileURL(path.resolve('/tmp/grove/wt-abc-evil/x.js')).href, who, worktree).ok).toBe(false);
+  it('lets both pages load the media and captions a browser plays', async () => {
+    for (const ext of ['mp4', 'm4v', 'mov', 'webm', 'ogv', 'ogg', 'opus', 'mp3', 'm4a', 'aac', 'flac', 'wav', 'vtt', 'apng', 'jfif']) {
+      for (const who of both) expect(await checkFileRequest(file(`clip.${ext}`), who, root, 'media'), `${who} .${ext}`).toEqual({ ok: true });
     }
   });
 
-  it("keeps non-web files in the worktree away from the agent's page only", () => {
-    for (const f of [file('.env'), file('config', 'service-account.json'), file('notes.txt'), file('id_rsa')]) {
-      expect(checkFileRequest(f, 'agent', worktree)).toMatchObject({ ok: false, reason: expect.stringContaining('non-web') });
-      expect(checkFileRequest(f, 'user', worktree).ok).toBe(true);
+  it('blocks files outside the worktree for both pages, e.g. an iframe to ../../.aws/credentials', async () => {
+    const secret = pathToFileURL(path.resolve('/home/me/.aws/credentials')).href;
+    for (const who of both) {
+      for (const type of ['mainFrame', ...own]) {
+        expect(await checkFileRequest(secret, who, root, type)).toMatchObject({ ok: false, reason: expect.stringContaining('outside') });
+        expect((await checkFileRequest(pathToFileURL(path.join(base, 'wt-evil', 'x.js')).href, who, root, type)).ok).toBe(false);
+      }
     }
   });
 
-  it('blocks UNC paths (file://server/share)', () => {
-    for (const who of ['user', 'agent'] as const) {
-      expect(checkFileRequest('file://evil-server/share/x.html', who, worktree).ok).toBe(false);
+  it('keeps other files in the worktree from what a page loads itself, in both pages', async () => {
+    for (const f of [file('.env'), file('config', 'keys.json'), file('notes.txt'), file('data.csv'), file('report.pdf'), file('id_rsa')]) {
+      for (const who of both) {
+        for (const type of own) {
+          expect(await checkFileRequest(f, who, root, type), `${who} ${type} ${f}`).toMatchObject({ ok: false, reason: expect.stringContaining('needs a dev server') });
+        }
+      }
+      // You can still open one yourself. The agent can't.
+      expect((await checkFileRequest(f, 'user', root, 'mainFrame')).ok).toBe(true);
+      expect((await checkFileRequest(f, 'agent', root, 'mainFrame')).ok).toBe(false);
     }
   });
 
-  it('ignores non-file URLs', () => {
-    expect(checkFileRequest('http://localhost:5173/app.js', 'agent', worktree).ok).toBe(true);
-    expect(checkFileRequest('https://cdn.example.com/x.js', 'agent', worktree).ok).toBe(true);
+  it('goes by the real file for pages, frames and fetches, not the name of a link to it', async () => {
+    for (const who of both) {
+      for (const type of ['mainFrame', 'subFrame', 'xhr', 'object', 'other']) {
+        const outside = await checkFileRequest(file('node_modules', 'page.html'), who, root, type);
+        expect(outside, `${who} ${type}`).toMatchObject({ ok: false, reason: expect.stringContaining('link to a file outside') });
+        // A page's console may show the reason: it doesn't say where the link leads.
+        expect(outside).not.toMatchObject({ reason: expect.stringContaining('elsewhere') });
+        // A web name on something that isn't a web file.
+        expect((await checkFileRequest(file('link.html'), who, root, type)).ok, `${who} ${type}`).toBe(who === 'user' && type === 'mainFrame');
+      }
+    }
+  });
+
+  it("still loads scripts, styles, images and fonts from a linked node_modules", async () => {
+    for (const who of both) {
+      for (const [name, type] of [['lib.js', 'script'], ['lib.css', 'stylesheet'], ['logo.png', 'image'], ['a.woff2', 'font']]) {
+        expect(await checkFileRequest(file('node_modules', name), who, root, type)).toEqual({ ok: true });
+      }
+    }
+  });
+
+  it('works when the path to the worktree itself goes through a link', async () => {
+    const through = path.join(base, 'wt-link');
+    expect(await checkFileRequest(pathToFileURL(path.join(through, 'index.html')).href, 'agent', through, 'mainFrame')).toEqual({ ok: true });
+  });
+
+  it("blocks a file whose real path can't be read", async () => {
+    for (const who of both) {
+      expect(await checkFileRequest(file('gone.html'), who, root, 'mainFrame')).toMatchObject({ ok: false, reason: expect.stringContaining("doesn't exist") });
+      expect((await checkFileRequest(file('gone.html'), who, path.join(base, 'no-worktree'), 'mainFrame')).ok).toBe(false);
+    }
+  });
+
+  it('blocks UNC paths (file://server/share)', async () => {
+    for (const who of both) {
+      expect((await checkFileRequest('file://evil-server/share/x.html', who, root, 'image')).ok).toBe(false);
+    }
+  });
+
+  it('ignores non-file URLs', async () => {
+    expect((await checkFileRequest('http://localhost:5173/app.js', 'agent', root, 'script')).ok).toBe(true);
+    expect((await checkFileRequest('https://cdn.example.com/x.js', 'agent', root, 'script')).ok).toBe(true);
   });
 });

@@ -20,7 +20,9 @@ export function loadErrorHint(error: { code: number; description: string }): str
       return "That file doesn't exist.";
     case 'ERR_UNSAFE_PORT':
       return 'Browsers block that port. Use a different one.';
+    // Only files are blocked this way (checkFileRequest in preview-policy.ts).
     case 'ERR_BLOCKED_BY_CLIENT':
+      return "That file doesn't exist, or it's a link to a file outside this thread's worktree.";
     case 'ERR_FAILED':
       return 'The page was blocked or failed to load.';
     default:

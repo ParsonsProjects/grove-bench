@@ -12,7 +12,7 @@
  * whatever the host started.
  *
  * Starting a process holds whichever process asks for it until the OS has
- * created it. On Windows that is execa's PATH search (cross-spawn stats every
+ * created it. On Windows that is the PATH search (findOnPath stats every
  * PATH folder for every PATHEXT extension) plus CreateProcess, which the
  * freeze log measured at tens of ms per git call, and now and then seconds.
  * While the main process waits, the window can't respond. The host waits
@@ -80,6 +80,7 @@ import {
   HOST_READY, isHostReply, isHostStarted, isSpawnEvent, reviveError, serializeError,
   type HostedOptions, type HostReply, type HostRequest, type ProcessResult, type SpawnEvent, type SpawnRequest,
 } from './process-host-protocol.js';
+import { findOnPathOnly } from './process-host-launch.js';
 import { createSpawnRunner, HostedProcess, type KillTree, type SpawnRunner } from './process-host-spawn.js';
 import { killTreeWith, type RunCommand } from './process-tree-kill.js';
 
@@ -905,6 +906,9 @@ function noteInLogs(line: string): void {
 function hostScriptPath(): string {
   return path.join(path.dirname(fileURLToPath(import.meta.url)), HOST_BUNDLE_NAME);
 }
+
+// What runs here finds its command as it would in the host.
+findOnPathOnly();
 
 /** Run a command in the main process. The whole call is timed for the freeze
  *  log: execa's PATH search runs before the launch it already times. */

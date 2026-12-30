@@ -2,11 +2,14 @@
  * What two of the agent's browser tools send over the DevTools protocol:
  * preview_eval (run a script in the page and bring its value back) and
  * preview_emulate (colour scheme, reduced motion, network and CPU speed;
- * the settings themselves are in shared/preview-emulation.ts). Separate
- * from PreviewManager so they can be tested without Electron.
+ * the settings themselves are in shared/preview-emulation.ts). Also what
+ * your page asks about a pop-up from an embedded frame (frameWasUsed).
+ * Separate from PreviewManager so they can be tested without Electron.
  */
+import type { Debugger } from 'electron';
 import { plainValueFunction } from './preview-scripts.js';
 import { NETWORK_CONDITIONS, type PreviewEmulation } from '../shared/preview-emulation.js';
+import { within } from './within.js';
 
 /** Sends one DevTools protocol command (webContents.debugger.sendCommand). */
 export type DevToolsSend = (method: string, params?: object) => Promise<unknown>;
@@ -158,4 +161,66 @@ async function plainText(call: <T>(method: string, params: object) => Promise<T>
 function clip(text: string): string {
   if (text.length <= MAX_RESULT_CHARS) return text;
   return `${text.slice(0, MAX_RESULT_CHARS)}\n[Result cut at ${MAX_RESULT_CHARS} characters. Return less, for example one property or .slice(0, 20).]`;
+}
+
+// ─── Pop-ups from an embedded frame ───
+
+const FRAME_CHECK_MS = 2_000;
+
+interface FrameTree {
+  frame: { id: string; url: string };
+  childFrames?: FrameTree[];
+}
+
+const framesIn = (tree: FrameTree): FrameTree['frame'][] => [tree.frame, ...(tree.childFrames ?? []).flatMap(framesIn)];
+
+/**
+ * Whether someone clicked or typed in the frame at `url` since it loaded: the
+ * record Chromium itself goes by when a frame wants to move the tab. A page
+ * can fake what `navigator` tells its own scripts, so this reads it in a
+ * JavaScript world the page can't reach, over a connection made for the
+ * question. `every`: when several frames have the address, all of them must
+ * have been used, as there's no telling which one asked.
+ */
+export async function frameWasUsed(dbg: Debugger, url: string, every: boolean): Promise<boolean> {
+  // Another pop-up's question.
+  if (dbg.isAttached()) return false;
+  const address = url.replace(/#.*$/, '');
+  // Frames in a process of their own have a session of their own.
+  const sessions: (string | undefined)[] = [undefined];
+  const attaching: Promise<unknown>[] = [];
+  const attachFrames = (session?: string) =>
+    dbg.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] }, session);
+  const onMessage = (_event: unknown, method: string, params: unknown) => {
+    if (method !== 'Target.attachedToTarget') return;
+    const { sessionId } = params as { sessionId: string };
+    sessions.push(sessionId);
+    attaching.push(attachFrames(sessionId));
+  };
+  const used: boolean[] = [];
+  const ask = async () => {
+    await attachFrames();
+    // Grows as frames inside frames attach.
+    for (const attached of attaching) await attached;
+    for (const session of sessions) {
+      const { frameTree } = await dbg.sendCommand('Page.getFrameTree', {}, session) as { frameTree: FrameTree };
+      for (const frame of framesIn(frameTree)) {
+        if (frame.url !== address) continue;
+        const { executionContextId } = await dbg.sendCommand('Page.createIsolatedWorld', { frameId: frame.id }, session) as { executionContextId: number };
+        const { result } = await dbg.sendCommand('Runtime.evaluate', { expression: 'navigator.userActivation.hasBeenActive', contextId: executionContextId }, session) as { result: RemoteObject };
+        used.push(result.value === true);
+      }
+    }
+  };
+  dbg.on('message', onMessage);
+  try {
+    dbg.attach('1.3');
+    if (!await within(ask(), FRAME_CHECK_MS)) return false;
+  } catch {
+    return false; // The page or a frame has gone.
+  } finally {
+    dbg.off('message', onMessage);
+    try { dbg.detach(); } catch { /* already gone */ }
+  }
+  return used.length > 0 && (every ? used.every(Boolean) : used.some(Boolean));
 }

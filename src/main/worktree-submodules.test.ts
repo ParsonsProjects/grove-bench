@@ -125,6 +125,13 @@ describe('GitOutput', () => {
     ].join('\n'));
   });
 
+  it("takes the sign-in out of a remote's address, however the output is split", () => {
+    const out = new GitOutput();
+    out.add("fatal: clone of 'https://me:ghp_fa");
+    out.add("ke@example.com/org/lib.git' into submodule path '/wt/lib' failed\nFailed to clone 'lib'. Retry scheduled");
+    expect(out.text()).toBe("fatal: clone of 'https://example.com/org/lib.git' into submodule path '/wt/lib' failed\nFailed to clone 'lib'. Retry scheduled");
+  });
+
   it('keeps the last lines only', () => {
     const out = new GitOutput();
     for (let i = 1; i <= 100; i++) out.add(`error: ${i}\n`);

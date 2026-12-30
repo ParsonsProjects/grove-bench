@@ -17,7 +17,7 @@
  *   page only opens local URLs (see preview-policy.ts).
  *
  * Both pages run sandboxed with no preload and no Node, deny permission
- * requests (except writing to the clipboard) and are closed with the
+ * requests (except writing to the clipboard in your page) and are closed with the
  * conversation. The project's storage stays until Clear sign-ins or Remove
  * project.
  */
@@ -25,16 +25,16 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserWindow, Menu, WebContentsView, app, clipboard, session as electronSession, shell } from 'electron';
-import type { MenuItemConstructorOptions, NativeImage, Session, WebContents } from 'electron';
+import type { MenuItemConstructorOptions, NativeImage, Session, WebContents, WebFrameMain } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { PreviewBounds, PreviewCommand, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../shared/types.js';
 import { isLocalHostname, isLocalHttpUrl, normalizeTypedUrl } from '../shared/preview-url.js';
 import { checkFileRequest, checkNavigation } from './preview-policy.js';
 import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
 import { keyPressEvents, parseKeyPress, previewKeyAction } from './preview-keys.js';
-import { focusedScript, locateScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
+import { KEPT_SHUT, focusedScript, keepShutScript, locateScript, openInTabScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
 import { PreviewNetwork, contentLength, decodeBody, formatRequest, formatRequestList, isTextMime, type BodyResult, type NetworkRequest } from './preview-network.js';
-import { emulationCommands, evaluateInPage, type DevToolsSend } from './preview-devtools.js';
+import { emulationCommands, evaluateInPage, frameWasUsed, type DevToolsSend } from './preview-devtools.js';
 import {
   CPU_SLOWDOWN_MAX, DEFAULT_EMULATION, describeEmulation, emulationAction, isDefaultEmulation, type PreviewEmulation,
 } from '../shared/preview-emulation.js';
@@ -61,6 +61,11 @@ const MAX_PNG_BYTES = 1_500_000;
  *  preview_network's bodies. Set so a page with big downloads doesn't hold
  *  them all in memory. */
 const NETWORK_BUFFER = { maxTotalBufferSize: 20_000_000, maxResourceBufferSize: 5_000_000 };
+
+/** How long a click or key counts for a pop-up, as in Chrome's own blocker. */
+const INPUT_COUNTS_MS = 5000;
+/** How long an embedded frame gets to start opening its pop-up's address. */
+const FRAME_OPENS_MS = 300;
 
 /** Errors that just mean a load was replaced by another one. */
 const ERR_ABORTED = -3;
@@ -113,6 +118,34 @@ export function withoutHeader<T>(headers: Record<string, T>, name: string): Reco
   return Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== name));
 }
 
+function originOf(url: string): string {
+  try { return new URL(url).origin; } catch { return ''; }
+}
+
+/**
+ * The frame that asked for a pop-up. Electron only gives its referrer, which
+ * names the frame's site. With none (a noreferrer link, a file), it's taken
+ * to be the frame with the focus, where a click just landed. Null when that
+ * would be a guess: the page holds another site's frame, and nobody clicked
+ * or typed just now.
+ *
+ * That is still a guess: for a few seconds after you click or type in the
+ * page, a frame that hides its referrer (some sandboxed ones always do) can
+ * move the page, though you never clicked in that frame.
+ */
+function popupOpener(wc: Pick<WebContents, 'mainFrame' | 'focusedFrame'>, referrer: string, justUsed: boolean): WebFrameMain | null {
+  const main = wc.mainFrame;
+  const from = originOf(referrer);
+  if (from) return originOf(main.url) === from ? main : main.framesInSubtree.find((f) => originOf(f.url) === from) ?? null;
+  if (!justUsed && main.framesInSubtree.some((f) => f.origin !== main.origin)) return null;
+  return wc.focusedFrame ?? main;
+}
+
+/** Say something in your page's console, for Developer tools: it has no log. */
+function noteInConsole(wc: WebContents, text: string): void {
+  if (!wc.isDestroyed()) wc.mainFrame.executeJavaScript(`console.warn(${JSON.stringify(text)})`).catch(() => {});
+}
+
 interface UserPage {
   view: WebContentsView;
   state: PreviewPageState;
@@ -135,7 +168,8 @@ interface AgentPage {
   /** Attach the DevTools protocol client if it isn't (it can drop when the
    *  page's process restarts). */
   ensureDebugger: () => void;
-  /** Settles once the protocol's Page and Network domains are on. */
+  /** Settles once the protocol's Page and Network domains are on, and file
+   *  pickers, printing and copying are shut. */
   devtoolsReady: Promise<void>;
   /** The blank first load of a new page (warmUpAgentPage), shared by every
    *  way of opening it. */
@@ -318,14 +352,20 @@ export class PreviewManager {
     const ses: Session = electronSession.fromPartition(partition);
 
     // Camera, microphone, notifications, geolocation, USB and the rest stay
-    // off. Copy buttons in the page still work.
-    ses.setPermissionRequestHandler((_wc, permission, callback) => callback(permission === 'clipboard-sanitized-write'));
-    ses.setPermissionCheckHandler((_wc, permission) => permission === 'clipboard-sanitized-write');
+    // off. Copy buttons still work in your page, but not in the agent's: it's
+    // your clipboard, and the agent clicks.
+    ses.setPermissionRequestHandler((wc, permission, callback) => {
+      const copies = permission === 'clipboard-sanitized-write';
+      const agent = this.agentPageFor(wc?.id);
+      if (copies) agent?.log.add({ kind: 'page', level: 'warning', text: KEPT_SHUT.copy });
+      callback(copies && !agent);
+    });
+    ses.setPermissionCheckHandler((wc, permission) => permission === 'clipboard-sanitized-write' && !this.agentPageFor(wc?.id));
     ses.setDevicePermissionHandler(() => false);
 
-    // Files load only from inside the page's own worktree, and the agent's page
-    // only loads web file types: an iframe or script tag could otherwise show
-    // it any file. A request no open page made (no worktree) loads no file.
+    // Files load only from inside the page's own worktree, and a page only
+    // loads web file types itself: an iframe or a fetch could otherwise read
+    // any file. A request no open page made (no worktree) loads no file.
     // No URL filter: 'file:///*' would miss UNC paths (file://server/share).
     ses.webRequest.onBeforeRequest((details, callback) => {
       if (!details.url.startsWith('file:')) {
@@ -334,12 +374,15 @@ export class PreviewManager {
       }
       const owner = this.ownerOf(details.webContentsId);
       const agent = owner?.kind === 'agent' ? owner.entry.agent : null;
-      const check = checkFileRequest(details.url, owner?.kind ?? 'agent', owner?.entry.worktreePath ?? '');
-      if (!check.ok) {
-        agent?.log.add({ kind: 'page', level: 'warning', text: check.reason });
-        logger.info(`[preview] ${owner?.entry.sessionId ?? 'no page'}: ${check.reason}`);
-      }
-      callback({ cancel: !check.ok });
+      const user = owner?.kind === 'user' ? owner.entry.user : null;
+      void checkFileRequest(details.url, owner?.kind ?? 'agent', owner?.entry.worktreePath ?? '', details.resourceType).then((check) => {
+        if (!check.ok) {
+          agent?.log.add({ kind: 'page', level: 'warning', text: check.reason });
+          if (user && details.resourceType !== 'mainFrame') noteInConsole(user.view.webContents, check.reason);
+          logger.info(`[preview] ${owner?.entry.sessionId ?? 'no page'}: ${check.reason}`);
+        }
+        callback({ cancel: !check.ok });
+      });
     });
 
     // Cookies to and from other sites, for requests the agent may have
@@ -442,6 +485,10 @@ export class PreviewManager {
     wc.on('paint', () => { page.frameVersion++; });
     wc.on('console-message', (_event, level, message, line, sourceId) => {
       if (isElectronNoise(message)) return;
+      if (message === KEPT_SHUT.print || message === KEPT_SHUT.copy) {
+        page.log.add({ kind: 'page', level: 'warning', text: message });
+        return;
+      }
       page.log.add({ kind: 'console', level: consoleLevel(level), text: message, source: sourceId ? `${sourceId}:${line}` : undefined });
     });
     win.on('closed', () => {
@@ -459,10 +506,33 @@ export class PreviewManager {
    * opened it and every later one would hang. What the dialog said and the
    * answer go in the log, so the action's result reports them. (Electron
    * doesn't support prompt().) It also records the page's requests for
-   * preview_network, and keeps preview_emulate's settings applied.
+   * preview_network, and keeps preview_emulate's settings applied. And it
+   * keeps file pickers, print windows and copying shut (keepShut): those
+   * would open on your screen or change your clipboard.
    */
   private wireDevTools(page: AgentPage, wc: WebContents): void {
+    const send = async (method: string, params?: object, session?: string) => {
+      try { await wc.debugger.sendCommand(method, params, session); } catch { /* the page or frame has gone */ }
+    };
+    // A frame from another site runs in a process of its own, with a DevTools
+    // session of its own. It waits to be set up, so its scripts can't run first.
+    const keepShut = (session?: string) => Promise.all([
+      send('Page.enable', undefined, session),
+      send('Page.setInterceptFileChooserDialog', { enabled: true }, session),
+      send('Page.addScriptToEvaluateOnNewDocument', { source: keepShutScript(), runImmediately: true }, session),
+      send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'iframe' }] }, session),
+    ]);
     wc.debugger.on('message', (_event, method: string, params: unknown) => {
+      if (method === 'Target.attachedToTarget') {
+        const frame = (params as { sessionId: string }).sessionId;
+        // Only once the rest is done: sent together, the frame never loads.
+        void within(keepShut(frame), 2000).then(() => send('Runtime.runIfWaitingForDebugger', undefined, frame));
+        return;
+      }
+      if (method === 'Page.fileChooserOpened') {
+        page.log.add({ kind: 'page', level: 'warning', text: KEPT_SHUT.files });
+        return;
+      }
       if (method.startsWith('Network.')) {
         page.network.handle(method, params);
         return;
@@ -486,8 +556,8 @@ export class PreviewManager {
       // These resolve only once the page has a renderer, after its first
       // load, so aren't awaited here (agentOpen waits for them).
       page.devtoolsReady = Promise.all([
-        wc.debugger.sendCommand('Page.enable').catch(() => {}),
-        wc.debugger.sendCommand('Network.enable', NETWORK_BUFFER).catch(() => {}),
+        keepShut(),
+        send('Network.enable', NETWORK_BUFFER),
       ]).then(() => {});
       // A new connection starts with the page's real settings.
       if (!isDefaultEmulation(page.emulation)) {
@@ -530,13 +600,24 @@ export class PreviewManager {
     // Links and redirects the page starts itself. loadURL is checked by the caller.
     wc.on('will-navigate', (event, url) => guard(event, url));
     wc.on('will-redirect', (event, url, _isInPlace, isMainFrame) => { if (isMainFrame) guard(event, url); });
+    let lastInput = -Infinity;
+    const noteInput = (type: string) => { if (/Down$/.test(type)) lastInput = Date.now(); };
+    wc.on('input-event', (_e, input) => noteInput(input.type));
+    // The first click in another site's frame only shows here.
+    wc.on('before-mouse-event', (_e, mouse) => noteInput(mouse.type));
+    // The click that opened this page wasn't in it.
+    wc.on('did-navigate', () => { lastInput = -Infinity; });
     // Pop-ups and target=_blank open in the same page.
-    wc.setWindowOpenHandler(({ url }) => {
-      if (checkNavigation(url, kind, entry.worktreePath).ok) {
-        setImmediate(() => { if (!wc.isDestroyed()) wc.loadURL(url).catch(() => {}); });
-      } else {
+    wc.setWindowOpenHandler(({ url, referrer }) => {
+      const blocked = () => {
         log('warning', `Blocked pop-up to ${url}`);
-      }
+        if (kind === 'user') noteInConsole(wc, `Blocked pop-up to ${url}`);
+      };
+      const opener = checkNavigation(url, kind, entry.worktreePath).ok
+        ? popupOpener(wc, referrer.url, Date.now() - lastInput < INPUT_COUNTS_MS)
+        : null;
+      if (opener) void this.openPopup(kind, wc, opener, url, !!referrer.url).then((opened) => { if (!opened) blocked(); });
+      else blocked();
       return { action: 'deny' };
     });
     // Local dev servers often use self-signed certificates.
@@ -550,6 +631,41 @@ export class PreviewManager {
     });
     // A beforeunload prompt would otherwise block navigation and close silently.
     wc.on('will-prevent-unload', (event) => event.preventDefault());
+  }
+
+  /**
+   * Open a pop-up's address in the page. The frame that asked goes there
+   * itself, as with a link: loadURL would count as you typing the address,
+   * which sends even SameSite=Strict cookies, and would let an embedded frame
+   * move the whole page. Chromium stops a frame nobody clicked in from doing
+   * that. It also stops one whose sandbox allows pop-ups but not moving the
+   * page (an email preview), so in your page the page itself goes there for a
+   * frame you did click in. False when neither goes.
+   */
+  private async openPopup(kind: PreviewPageKind, wc: WebContents, opener: WebFrameMain, url: string, referrer: boolean): Promise<boolean> {
+    const main = wc.mainFrame;
+    if (opener === main) {
+      main.executeJavaScript(openInTabScript(url, referrer)).catch(() => {});
+      return true;
+    }
+    const frameUrl = opener.url;
+    let moved = false;
+    const onStart = (details: { isMainFrame: boolean; isSameDocument: boolean }) => { if (details.isMainFrame && !details.isSameDocument) moved = true; };
+    wc.on('did-start-navigation', onStart);
+    let scripts = true;
+    // What Electron says of a frame whose sandbox has no scripts.
+    opener.executeJavaScript(openInTabScript(url, referrer)).catch((e: unknown) => { scripts = errorText(e) !== 'Script not run'; });
+    await sleep(FRAME_OPENS_MS);
+    if (wc.isDestroyed()) return true;
+    wc.off('did-start-navigation', onStart);
+    if (moved) return true;
+    // The agent can't click in such a frame, and its page's DevTools
+    // connection is taken.
+    if (kind === 'agent') return false;
+    // One without scripts can't have asked by itself, so any click will do.
+    if (!await frameWasUsed(wc.debugger, frameUrl, scripts) || wc.isDestroyed()) return false;
+    wc.mainFrame.executeJavaScript(openInTabScript(url, false)).catch(() => {});
+    return true;
   }
 
   /** Context menu and keyboard shortcuts for your page. */

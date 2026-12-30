@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   git,
+  gitExit,
   gitVersion,
   isGitRepo,
   branchExists,
@@ -83,6 +84,16 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+describe('gitExit', () => {
+  it("answers -1 when git isn't installed, and still throws what isn't git's exit", async () => {
+    // As on Windows, where looking for it throws before `reject: false` counts.
+    vi.mocked(execa).mockImplementationOnce((() => { throw Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }); }));
+    expect((await gitExit(['ls-files'], '/repo')).exitCode).toBe(-1);
+    vi.mocked(execa).mockImplementationOnce((() => { throw new Error('the host stopped'); }));
+    await expect(gitExit(['ls-files'], '/repo')).rejects.toThrow('the host stopped');
+  });
+});
+
 describe('git()', () => {
   it('calls execa with correct args and cwd', async () => {
     mockExeca.mockResolvedValue(printed('output'));
@@ -94,6 +105,16 @@ describe('git()', () => {
   it('propagates errors', async () => {
     mockExeca.mockRejectedValue(new Error('fatal'));
     await expect(git(['bad'], '/repo')).rejects.toThrow('fatal');
+  });
+
+  it("takes a remote's sign-in out of an error, wherever it is", async () => {
+    const said = "fatal: could not read Password for 'https://ghp_fake@example.com': terminal prompts disabled";
+    const message = `Command failed with exit code 128: git fetch origin\n\n${said}`;
+    mockExeca.mockRejectedValue(Object.assign(new Error(message), { stderr: said, shortMessage: said, exitCode: 128 }));
+    const error = await git(['fetch', 'origin'], '/repo').catch((e: unknown) => e as Error & { stderr: string; shortMessage: string });
+    expect(error).toMatchObject({ exitCode: 128, stderr: "fatal: could not read Password for 'https://example.com': terminal prompts disabled" });
+    const { message: shown, stack, stderr, shortMessage } = error as Error & { stderr: string; shortMessage: string };
+    expect([shown, stack, stderr, shortMessage].join('\n')).not.toContain('ghp_fake');
   });
 });
 

@@ -13,7 +13,7 @@ import { execa } from 'execa';
 import {
   HOST_READY, isHostRequest, isSpawnRequest, isStdioRequest, runRequest, serializeError, type HostStarted,
 } from './process-host-protocol.js';
-import { timeFinds } from './process-host-launch.js';
+import { findOnPathOnly, timeFinds } from './process-host-launch.js';
 import { createSpawnRunner } from './process-host-spawn.js';
 import { killTreeWith } from './process-tree-kill.js';
 
@@ -26,6 +26,8 @@ const parentPort = (process as unknown as { parentPort?: ParentPort }).parentPor
 
 if (parentPort) {
   const port = parentPort;
+  // Commands are found on PATH only, never in the folder they start in.
+  findOnPathOnly();
   // How much of each command's launch was execa's PATH search.
   const takeFindMs = timeFinds();
   // A process's tree is killed from here, while this process holds it:

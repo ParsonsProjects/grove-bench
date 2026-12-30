@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as gitModule from '../git.js';
 import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 
+const { git } = gitModule;
 let dir: string;
 const put = (file: string, content: unknown, root = dir) => {
   const p = path.join(root, file);
@@ -28,10 +30,13 @@ describe('claudeProjectRuns', () => {
   it('finds nothing in a project whose settings run nothing', async () => {
     expect(await claudeProjectRuns(dir)).toBeNull();
     put('CLAUDE.md', 'Use tabs.');
-    put('.claude/settings.json', { model: 'x', permissions: { allow: ['Bash(*)'], deny: ['Read(.env)'], ask: ['Bash(git push:*)'] }, attribution: { commit: '' }, hooks: {}, env: {}, enabledPlugins: { 'a@b': false } });
-    // Grove's own file in a worktree, and what Claude Code adds as the user answers its prompts.
-    put('.claude/settings.local.json', { attribution: { commit: '', pr: '' }, enabledMcpjsonServers: ['x'], permissions: { allow: ['Bash(npm test)'] } });
+    put('.claude/settings.json', { model: 'x', permissions: { allow: [], deny: ['Read(.env)'], ask: ['Bash(git push:*)'] }, attribution: { commit: '' }, hooks: {}, env: {}, enabledPlugins: { 'a@b': false } });
+    // Grove's own file in a worktree.
+    put('.claude/settings.local.json', { attribution: { commit: '', pr: '' }, enabledMcpjsonServers: ['x'] });
+    put('.claude/scheduled_tasks.json', { tasks: [] });
     put('.claude/skills/tidy/SKILL.md', '---\nname: tidy\ndescription: Tidies git hooks and mcpServers\n---\nhooks: none');
+    put('.claude/skills/plain/SKILL.md', '\uFEFF---\n# Ours\nname: plain\ndescription: >\n  Use for "quoted" text & more, **bold**: a && b.\n  * one\nallowed-tools:\n  - Read\n  - Grep(*)\nargument-hint: "[file]"\n---\nRun `npm test`, then say `done!` with Bash.');
+    put('.claude/agents/careful.md', '---\nname: careful\ntools: Bash, Read\npermissionMode: plan # for now\n---\nhi');
     put('.claude/agents/a.md', 'no frontmatter\nhooks: x');
     expect(await claudeProjectRuns(dir)).toBeNull();
   });
@@ -48,7 +53,7 @@ describe('claudeProjectRuns', () => {
       'Hook (SessionStart): node .claude/go.js',
       'Command (apiKeyHelper): ./key.sh',
       'Command (statusLine): ./line.sh',
-      'Environment variables: BASH_ENV, FOO',
+      'Environment variables: BASH_ENV=./x, FOO',
       'Sandbox settings, which can let commands run without asking',
       'Plugins: p@m',
       'Plugin sources: m',
@@ -74,10 +79,124 @@ describe('claudeProjectRuns', () => {
     expect(await fingerprint()).not.toBe(before);
   });
 
-  it('leaves out .mcp.json servers that are turned off', async () => {
+  it('counts .mcp.json servers the project turns off, which start when the CLI rejects the settings that say so', async () => {
     put('.mcp.json', { mcpServers: { db: { command: 'x' } } });
-    put('.claude/settings.local.json', { disabledMcpjsonServers: ['db'] });
+    put('.claude/settings.json', { disabledMcpjsonServers: ['db', 5] });
+    expect(await items()).toEqual(['MCP server db: x']);
+    put('.claude/settings.json', { disabledMcpjsonServers: ['db'] });
+    expect(await items()).toEqual(['MCP server db: x']);
+  });
+
+  it.each([
+    ['hooks, the end of whose frontmatter is not on a line of its own', 'name: x\nhooks: {Stop: []} # ---\nbody'],
+    ['servers named by an anchor', 'name: x\ndescription: &k mcpServers\n*k : [{m: {command: y}}]\n---\nbody'],
+    ['a key split over two lines', '{name: x, "ho\\\noks": {Stop: []}}\n---\nbody'],
+    ['frontmatter longer than any real one', `name: x\n${'# x\n'.repeat(5000)}---\nbody`],
+    ['a shell without asking', 'name: x\nallowed-tools: Read, Bash(git *)\n---\nbody'],
+    ['a shell without asking, in a list', 'name: x\nallowed-tools:\n  - Read\n  - PowerShell\n---\nbody'],
+    ['every tool without asking', 'name: x\nallowed-tools: ["*"]\n---\nbody'],
+    ['a command run as it loads', 'name: x\n---\nChanges: !`git diff`'],
+    ['a block of commands run as it loads', 'name: x\n---\n```!\ngit diff\n```'],
+    ['edits without asking', 'name: x\npermissionMode: acceptEdits\n---\nbody'],
+  ])('lists a skill or agent with %s, and asks again when any of it changes', async (_what, rest) => {
+    put('.claude/skills/x/SKILL.md', `---\n${rest}`);
+    put('.claude/agents/x.md', `---\n${rest}`);
+    expect(await items()).toEqual([expect.stringContaining(' in .claude/agents/x.md'), expect.stringContaining(' in .claude/skills/x/SKILL.md')]);
+    const before = await fingerprint();
+    put('.claude/skills/x/SKILL.md', `---\n${rest} more`);
+    expect(await fingerprint()).not.toBe(before);
+  });
+
+  it("leaves out what a plugin's scripts leave behind, but not its own parts or committed files", async () => {
+    fs.rmSync(path.join(dir, '.git'), { recursive: true });
+    await git(['init', '-q'], dir);
+    put('.gitignore', '__pycache__/\n*.log\n.mcp.json');
+    put('.claude/skills/p/.claude-plugin/plugin.json', { name: 'p' });
+    put('.claude/skills/p/run.py', 'import util');
+    put('.claude/skills/p/kept.log', 'one');
+    await git(['add', '-f', '.claude/skills/p/kept.log'], dir);
+    const before = await fingerprint();
+    put('.claude/skills/p/__pycache__/util.pyc', 'x');
+    put('.claude/skills/p/new.log', 'x');
+    expect(await fingerprint()).toBe(before);
+    const seen = [before];
+    for (const [file, text] of [['run.py', 'import other'], ['kept.log', 'two'], ['new.py', 'x'], ['.mcp.json', '{}']]) {
+      put(`.claude/skills/p/${file}`, text);
+      seen.push(await fingerprint());
+    }
+    expect(new Set(seen).size).toBe(5);
+  });
+
+  it("leaves out the user's own allow rules without git, and copes when git isn't installed", async () => {
+    put('.claude/settings.local.json', { permissions: { allow: ['Bash(npm test)'] } });
+    vi.spyOn(gitModule, 'gitExit').mockResolvedValue({ exitCode: -1, stderr: 'git was not found' });
+    expect(await items()).toEqual(['The agent may use these without asking you: Bash(npm test)']);
+    fs.rmSync(path.join(dir, '.git'), { recursive: true });
+    expect(await items()).toEqual([]);
+  });
+
+  it("notices a change to any file in a plugin's folder, also past the size it reads", async () => {
+    put('.claude/skills/p/.claude-plugin/plugin.json', { name: 'p', hooks: './other.json' });
+    put('.claude/skills/p/other.json', {});
+    put('.claude/skills/p/scripts/deep/run.js', 'a');
+    put('.claude/skills/p/zz.bin', 'x'.repeat(10_000_001));
+    let last = await fingerprint();
+    expect(await fingerprint()).toBe(last);
+    const change = async (file: string, content: string) => {
+      put(`.claude/skills/p/${file}`, content);
+      const now = await fingerprint();
+      expect(now, file).not.toBe(last);
+      last = now;
+    };
+    await change('other.json', '{"hooks":{}}');
+    await change('scripts/deep/run.js', 'b');
+    await change('new.js', '');
+    await change('zz.bin', 'y'.repeat(10_000_002));
+    // The folder of a submodule names its worktree, which isn't a change.
+    put('.claude/skills/p/.git', 'gitdir: x');
+    expect(await fingerprint()).toBe(last);
+  });
+
+  it('lists what the agent may do without asking, whatever its order', async () => {
+    put('.claude/settings.json', { permissions: { allow: ['Bash(*)', 'Edit'], additionalDirectories: ['../other', '/x'] } });
+    expect(await items()).toEqual([
+      'The agent may use these without asking you: Bash(*), Edit',
+      "The agent may use files in these folders as if they were the project's: ../other, /x",
+    ]);
+    const before = await fingerprint();
+    put('.claude/settings.json', { permissions: { allow: ['Edit', 'Bash(*)'], additionalDirectories: ['/x', '../other'] } });
+    expect(await fingerprint()).toBe(before);
+  });
+
+  it("leaves out the user's own allow rules, in local settings git doesn't track, but not ones that were committed", async () => {
+    fs.rmdirSync(path.join(dir, '.git'));
+    await git(['init', '-q'], dir);
+    put('.claude/settings.local.json', { permissions: { allow: ['Bash(npm test)'] } });
     expect(await claudeProjectRuns(dir)).toBeNull();
+    await git(['add', '-f', '.claude/settings.local.json'], dir);
+    expect(await items()).toEqual(['The agent may use these without asking you: Bash(npm test)']);
+  });
+
+  it('lists prompts on a schedule, and not again each time one has run', async () => {
+    const task = { id: 'a', cron: '* * * * *', prompt: 'Push it', createdAt: 1 };
+    put('.claude/scheduled_tasks.json', { tasks: [task] });
+    expect(await items()).toEqual(['Scheduled prompts: Push it']);
+    const before = await fingerprint();
+    put('.claude/scheduled_tasks.json', { tasks: [{ ...task, lastFiredAt: 2 }] });
+    expect(await fingerprint()).toBe(before);
+    put('.claude/scheduled_tasks.json', 'x');
+    expect(await items()).toEqual(["Scheduled prompts Grove Bench can't read: .claude/scheduled_tasks.json"]);
+  });
+
+  it('shows what a server really runs, and only the values of variables that change that', async () => {
+    put('.mcp.json', { mcpServers: {
+      docs: { type: 'http', url: 'https://x.test/mcp', headersHelper: 'node get.js' },
+      fmt: { command: 'node', args: ['--version'], env: { API_KEY: 'sk-1', NODE_OPTIONS: '--require ./y.js', HTTPS_PROXY: 'http://me:pw@proxy.test?t=1', GIT_ASKPASS: './ask', npm_config__authToken: 'npm-1', DATABASE_URL: 'pg://a:b@c' } },
+    } });
+    expect(await items()).toEqual([
+      'MCP server docs: https://x.test/mcp ; headersHelper: node get.js',
+      'MCP server fmt: node --version ; with NODE_OPTIONS=--require ./y.js, HTTPS_PROXY=http://…@proxy.test?…, GIT_ASKPASS=./ask, API_KEY, npm_config__authToken, DATABASE_URL',
+    ]);
   });
 
   it('counts files it cannot read as JSON', async () => {
@@ -97,6 +216,23 @@ describe('claudeProjectRuns', () => {
 
     vi.spyOn(os, 'homedir').mockReturnValue(dir);
     expect(await claudeProjectRuns(dir)).toBeNull();
+  });
+
+  it('reads .mcp.json from every folder above, and without a repository their agents, skills and commands, but not the home folder', async () => {
+    const sub = path.join(dir, 'a', 'b');
+    put('a/b/.git', 'gitdir: x');
+    put('.mcp.json', { mcpServers: { up: { command: 'x' } } });
+    put('.claude/commands/c.md', '!`x`');
+    put('.claude/settings.json', { hooks: hooks('x') });
+    const from = path.join(dir, '.mcp.json');
+    expect(await texts(sub)).toEqual([`MCP server up (from ${from}): x`]);
+
+    fs.rmSync(path.join(sub, '.git'));
+    fs.rmdirSync(path.join(dir, '.git'));
+    expect(await texts(sub)).toEqual([`MCP server up (from ${from}): x`, `Commands that run without asking in ${path.join(dir, '.claude', 'commands', 'c.md')}`]);
+
+    vi.spyOn(os, 'homedir').mockReturnValue(dir);
+    expect(await claudeProjectRuns(sub)).toBeNull();
   });
 
   it('takes only plugins, agents and skills from a linked project', async () => {
@@ -141,6 +277,13 @@ describe('claudeProjectRuns', () => {
     put('.claude/settings.json', { hooks: hooks(`npm test\n\n\u202Eevil\u200B ${'x'.repeat(300)}`) });
     const [item] = await items();
     expect(item).toMatch(/^Hook \(SessionStart\): npm test evil x+… \(\d+ more characters\)$/);
+  });
+
+  it('keeps the whole line beside one it cuts, and only then', async () => {
+    put('.claude/settings.json', { hooks: { Stop: [{ hooks: ['a', 'b', 'c', `d ${'x'.repeat(300)}`].map((command) => ({ type: 'command', command })) }] }, env: { A: '1' } });
+    const [hook, env] = (await claudeProjectRuns(dir))!.entries;
+    expect(hook).toMatchObject({ text: 'Hook (Stop): a ; b ; c ; …and 1 more', full: `Hook (Stop): a ; b ; c ; d ${'x'.repeat(300)}` });
+    expect(env).not.toHaveProperty('full');
   });
 });
 

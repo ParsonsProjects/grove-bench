@@ -6,7 +6,7 @@ The Preview tab (`Alt+5`, or the globe at the top of the thread) is a browser in
 
 Each thread has two pages. Switch between them with **Yours** and **Agent's** at the top left of the tab.
 
-- **Yours** is a normal browser page you click around in. It opens any web address, and files inside the thread's worktree, such as a built HTML page.
+- **Yours** is a normal browser page you click around in. It opens any web address, and files inside the thread's worktree, such as a built HTML page. A file you open can load web files (HTML, CSS, scripts, images, fonts, media) from the worktree, but not others, such as `.json`, `.csv` or `.env`, so a page can't read your keys and send them off. A page that fetches a local `.json` needs a dev server. **Developer tools** shows what was blocked in its console
 - **Agent's** is the page the agent drives with its browser tools. You see it update as the agent opens pages, clicks and types. It's view only. **Open in yours** (the person button beside the address) loads the same address in your page.
 
 ## Sign-ins
@@ -23,6 +23,8 @@ Every page in a project shares one set of cookies and site storage: both pages o
 - Type in the address bar (`Ctrl+L`). `3000` opens `http://localhost:3000/`, `localhost:5173/login` works without `http://`, and a Windows path like `C:\repo\index.html` opens the file
 - Click a localhost link in the thread (in agent output, markdown or the Terminal tab). `Ctrl+click` opens it in your system browser instead
 - When a dev server prints its address in the Terminal tab or in the agent's output, the address shows up in the empty Preview tab. Click it to open it
+
+Pop-ups, and links that ask for a new tab, open in the same page. One from an embedded frame is blocked when Grove Bench can tell you didn't click in that frame, as is an address the page can't open. The console in **Developer tools** says so.
 
 The toolbar has back, forward, reload, **Go to page**, **Open in system browser**, **Developer tools** and **Clear sign-ins**. Right-click the page for copy, paste, back, reload and **Inspect Element**.
 
@@ -62,7 +64,9 @@ Ask for it in plain words, for example "start the dev server and check the signu
 - Opening, screenshots, reading, logs, network requests, hovering and the dark mode and speed settings run without asking. Clicking, typing, pressing keys and running JavaScript ask for permission like other actions, since they can change your app's data. **Always allow** stops asking for that action (for example every click) for the rest of the thread
 - In network requests, sign-in headers, headers that look like they carry a key or token (such as `X-API-Key`) and cookie values are hidden from the agent. Request and response bodies are shown as they are, so a sign-in form's body includes what was typed into it
 - If the page shows an alert or a confirm box, it's answered OK unless the agent asked for Cancel, and the agent is told what it said
-- Files load only from the thread's worktree, and the agent's page only loads web files (HTML, CSS, scripts, images, fonts, media)
+- A page can't choose files, print or copy to your clipboard there, as that would open windows on your screen or replace what you copied. The agent is told when a page tries. In your page they work as usual
+- Keys the agent presses there do use your clipboard: `Ctrl+C` and `Ctrl+X` replace what you copied, and `Ctrl+V` pastes it into the page, where the agent can read it. Pressing a key asks first, unless you picked **Always allow** for it
+- Files load only from the thread's worktree, and only web files (HTML, CSS, scripts, images, fonts, media). A link to a page outside the worktree doesn't open in either page
 - A dot on the Preview tab means the agent used its browser since you last looked
 - The page is 1280×800 unless the agent picks another size, for example a phone size
 - The agent's page closes when the thread goes to sleep, so it isn't left running. The agent opens it again next time it uses the browser. Your page and the project's sign-ins stay

@@ -41,6 +41,17 @@ describe('QuestionBlock grove character', () => {
   });
 });
 
+describe('QuestionBlock with a question cut short', () => {
+  it('shows all of it on request, and offers that only then', async () => {
+    render(QuestionBlock, { ...props, questions: [{ ...questions[0], full: 'All of the question' }, questions[1]], resolved: false });
+    expect(screen.queryByText('All of the question')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show all of it' }));
+    expect(screen.getByText('All of the question')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+    expect(screen.getByText('Which database should the tests use?')).toBeInTheDocument();
+  });
+});
+
 describe('QuestionBlock timeout', () => {
   it('says nobody answered instead of showing it as answered', () => {
     render(QuestionBlock, { ...props, resolved: true, timedOut: true });

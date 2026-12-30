@@ -95,6 +95,15 @@ describe('decideToolCall', () => {
     expect(decideToolCall(call('mcp__grove-memory__memory_read', { kind: 'other' }), ctx())).toEqual({ behavior: 'ask' });
   });
 
+  it("asks each time about a command a deny rule might be hidden in, whatever is always allowed", () => {
+    const decide = (command: string, deny: string[]) => decideToolCall(claude('Bash', { command }), ctx({
+      toolDenyRules: deny.map((pattern) => ({ pattern })), alwaysAllowedTools: new Set(['Bash']), guard: () => ({ behavior: 'allow' }),
+    })).behavior;
+    expect(decide('echo "$(git push)"', ['shell(git push*)'])).toBe('ask');
+    expect(decide('echo "$(git push)"', ['edit(*.lock)'])).toBe('allow');
+    expect(decide('echo hi | cat', ['shell(git push*)'])).toBe('allow');
+  });
+
   it("runs the agent's own checks before always-allow, so it can't get past them", () => {
     const guard = () => ({ behavior: 'deny' as const, reason: 'guard' as const, message: 'outside the sandbox' });
     const decision = decideToolCall(claude('Write', { file_path: '/etc/x', content: '' }), ctx({ alwaysAllowedTools: new Set(['Write']), guard }));
@@ -108,6 +117,80 @@ describe('decideToolCall', () => {
     expect(decideToolCall(edit('src/a.ts'), ctx())).toEqual({ behavior: 'ask' });
     expect(decideToolCall(edit('src/a.ts'), ctx({ approveEditsInWorktree: true }))).toEqual({ behavior: 'allow' });
     expect(decideToolCall(edit('src/a.ts', ['../other/b.ts']), ctx({ approveEditsInWorktree: true }))).toEqual({ behavior: 'ask' });
+  });
+});
+
+describe('rules that name files', () => {
+  const file = (...parts: string[]) => path.join(cwd, ...parts);
+  const read = (p: string, extra: Partial<PolicyContext>) => decideToolCall(claude('Read', { file_path: p }), ctx(extra)).behavior;
+
+  it("match a file written in full by its path in the worktree, or in full with '/'", () => {
+    expect(read(file('src', 'a.ts'), { toolDenyRules: [{ pattern: 'read(src/**)' }] })).toBe('deny');
+    expect(read(file('app', '.env'), { toolDenyRules: [{ pattern: 'read(**/.env*)' }] })).toBe('deny');
+    expect(read(file('src', 'a.ts'), { toolAllowRules: [{ pattern: 'read(src/**)' }] })).toBe('allow');
+    expect(read(file('docs', 'a.md'), { toolDenyRules: [{ pattern: 'read(src/**)' }], toolAllowRules: [{ pattern: 'read(src/**)' }] })).toBe('ask');
+    // Climbing out of the folder the rule names isn't in it.
+    expect(read('src/../../other/a.ts', { toolAllowRules: [{ pattern: 'read(src/**)' }] })).toBe('ask');
+  });
+
+  it('hold every file of a call that names several', () => {
+    const edit = call('edit', { kind: 'edit', path: 'docs/a.md', morePaths: ['src/a.ts'] });
+    expect(decideToolCall(edit, ctx({ toolDenyRules: [{ pattern: 'edit(src/**)' }] })).behavior).toBe('deny');
+    expect(decideToolCall(edit, ctx({ toolAllowRules: [{ pattern: 'edit(docs/**)' }] })).behavior).toBe('ask');
+    expect(decideToolCall(edit, ctx({ toolAllowRules: [{ pattern: 'edit(docs/**)' }, { pattern: 'edit(src/**)' }] })).behavior).toBe('allow');
+  });
+
+  it('deny through a link in the worktree, and hold a linked project reached by one', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-rules-'));
+    try {
+      for (const dir of ['wt/secrets', 'proj']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+      const wt = path.join(root, 'wt');
+      fs.symlinkSync(path.join(wt, 'secrets'), path.join(wt, 'notes'), 'junction');
+      fs.symlinkSync(path.join(root, 'proj'), path.join(wt, 'other'), 'junction');
+      const inWt = (extra: Partial<PolicyContext>) => ctx({ cwd: wt, ...extra });
+      const readNotes = claude('Read', { file_path: path.join(wt, 'notes', 'key.txt') });
+      expect(decideToolCall(readNotes, inWt({ toolDenyRules: [{ pattern: 'read(secrets/**)' }] })).behavior).toBe('deny');
+      expect(decideToolCall(readNotes, inWt({ toolAllowRules: [{ pattern: 'read(secrets/**)' }] })).behavior).toBe('ask');
+      const write = claude('Write', { file_path: path.join(wt, 'other', 'a.ts'), content: '' });
+      expect(decideToolCall(write, inWt({ protectedEditRoots: [path.join(root, 'proj')], toolAllowRules: [{ pattern: 'edit' }] })).behavior).toBe('deny');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('allow through a link only when a rule names where it leads too', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-rules-'));
+    try {
+      for (const dir of ['real/src', 'out', 'store']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+      // The worktree, and the user's notes, are themselves reached by a link.
+      const [wt, notes] = [path.join(root, 'wt'), path.join(root, 'notes')];
+      fs.symlinkSync(path.join(root, 'real'), wt, 'junction');
+      fs.symlinkSync(path.join(root, 'store'), notes, 'junction');
+      fs.symlinkSync(path.join(root, 'out'), path.join(wt, 'src', 'link'), 'junction');
+      fs.symlinkSync(path.join(root, 'out'), path.join(root, 'store', 'link'), 'junction');
+      const edit = (file: string, ...rules: string[]) =>
+        decideToolCall(claude('Write', { file_path: file, content: '' }), ctx({ cwd: wt, toolAllowRules: rules.map((pattern) => ({ pattern })) })).behavior;
+      const slashed = (...parts: string[]) => path.join(root, ...parts).split(path.sep).join('/');
+      expect(edit(path.join(wt, 'src', 'new', 'a.ts'), 'edit(src/**)')).toBe('allow');
+      expect(edit(path.join(wt, 'src', 'link', 'a.ts'), 'edit(src/**)')).toBe('ask');
+      expect(edit(path.join(wt, 'src', 'link', 'a.ts'), 'edit(src/**)', `edit(${slashed('out')}/**)`)).toBe('allow');
+      expect(edit(path.join(wt, 'src', 'link', 'a.ts'), 'edit')).toBe('allow');
+      const read = claude('Read', { file_path: path.join(wt, 'src', 'link', 'a.ts') });
+      expect(decideToolCall(read, ctx({ cwd: wt, toolAllowRules: [{ pattern: 'read(src/**)' }] })).behavior).toBe('allow');
+      // A full path outside the worktree, named on purpose.
+      expect(edit(path.join(notes, 'a.md'), `edit(${slashed('notes')}/*.md)`)).toBe('allow');
+      expect(edit(path.join(notes, 'link', 'a.md'), `edit(${slashed('notes')}/**)`)).toBe('ask');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("deny in a subagent's own worktree as in the thread's", () => {
+    const file = path.resolve('/main/.claude/worktrees/agent-1/src/a.ts');
+    const rules = [{ pattern: 'edit(src/**)' }];
+    const edit = claude('Write', { file_path: file, content: '' });
+    expect(decideToolCall(edit, ctx({ toolDenyRules: rules })).behavior).toBe('deny');
+    expect(decideToolCall(edit, ctx({ toolAllowRules: rules })).behavior).toBe('ask');
   });
 });
 
@@ -143,6 +226,64 @@ describe("git's own files", () => {
     expect(isGitInternal(root, path.join(root, 'notes', 'config'))).toBe(true);
     expect(isGitInternal(root, path.join(root, 'notes', 'hooks', 'pre-commit'))).toBe(true);
     expect(isGitInternal(root, path.join(root, 'new', 'a.ts'))).toBe(false);
+  });
+});
+
+describe('edits Edit and Read-safe ask about', () => {
+  let root: string;
+  beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-edits-')); });
+  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+  const decide = (file: string, linked: string[] = []) =>
+    decideToolCall(call('edit', { kind: 'edit', path: file }), ctx({ cwd: path.join(root, 'wt'), approveEditsInWorktree: true, linkedWorktrees: linked })).behavior;
+
+  it('are ones a link takes out of the worktree, with or without the file there', () => {
+    const wt = path.join(root, 'wt');
+    for (const dir of ['wt/src', 'elsewhere']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+    fs.writeFileSync(path.join(root, 'elsewhere', 'a.txt'), '');
+    fs.symlinkSync(path.join(root, 'elsewhere'), path.join(wt, 'notes'), 'junction');
+    fs.symlinkSync(path.join(wt, 'src'), path.join(wt, 'code'), 'junction');
+    expect(decide('notes/a.txt')).toBe('ask');
+    expect(decide('notes/new/b.txt')).toBe('ask');
+    expect(decide('code/a.ts')).toBe('allow');
+    // The worktree itself may be reached by one.
+    fs.symlinkSync(wt, path.join(root, 'linked'), 'junction');
+    expect(decide(path.join(root, 'linked', 'a.ts'), [path.join(root, 'linked')])).toBe('allow');
+  });
+
+  it.each([
+    '.claude/settings.json', '.mcp.json', '.gemini/settings.json', 'opencode.json', 'packages/a/opencode.jsonc', '.opencode/plugins/a.ts',
+    '.github/copilot/settings.json', '.github/hooks/a.json', '.github/mcp.json', '.vscode/mcp.json', '.GEMINI/settings.json', '.mcp.json.',
+  ])("are the agents' own settings: %s", (file) => {
+    expect(decide(file)).toBe('ask');
+  });
+
+  it.each(['.github/workflows/ci.yml', '.github/copilot-instructions.md', 'docs/opencode.json.md', 'src/claude/a.ts', 'CLAUDE.md', 'mcp.json'])('are not %s', (file) => {
+    expect(decide(file)).toBe('allow');
+  });
+
+  it("are judged from the root of an agent's own worktree, in .claude", () => {
+    for (const file of ['.claude/worktrees/a1/src/a.ts', '.claude/worktrees/a1/README.md']) expect(decide(file), file).toBe('allow');
+    for (const file of [
+      '.claude/worktrees/a1/.claude/settings.json', '.claude/worktrees/a1/opencode.json', '.claude/worktrees/a1/.git', '.claude/worktrees/a1/.git/hooks/x',
+      '.claude/worktrees/a1', '.claude/worktrees/../settings.json', '.claude/skills/.claude/worktrees/a1/run.sh',
+    ]) expect(decide(file), file).toBe('ask');
+  });
+
+  it('are the same in folders only the agent knows of, once it has checked them', () => {
+    const inside = (file: string, checked = true) => editsInsideWorktree({ kind: 'edit', path: file }, path.join(root, 'wt'), [], checked);
+    expect(inside(path.join(root, 'notes', 'n.txt'))).toBe(true);
+    expect(inside(path.join(root, 'notes', 'n.txt'), false)).toBe(false);
+    expect(inside(path.join(root, 'main', '.claude', 'worktrees', 'a1', 'a.ts'))).toBe(true);
+    for (const file of ['notes/.git/config', 'notes/.gemini/settings.json', 'main/.claude/worktrees/a1/.vscode/tasks.json']) {
+      expect(inside(path.join(root, file)), file).toBe(false);
+    }
+  });
+
+  it('are ones through a link into the settings', () => {
+    fs.mkdirSync(path.join(root, 'wt', '.gemini'), { recursive: true });
+    fs.symlinkSync(path.join(root, 'wt', '.gemini'), path.join(root, 'wt', 'g'), 'junction');
+    expect(decide('g/settings.json')).toBe('ask');
   });
 });
 

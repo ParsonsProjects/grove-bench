@@ -41,6 +41,9 @@ export const INHERITED_SIGN_IN_ENV: readonly string[] = [
   // account's requests and its sign-in. An account that needs one sets it in
   // its own folder's settings.json.
   'ANTHROPIC_BASE_URL',
+  // The gateway's own key goes in these, and an Authorization header here is
+  // sent instead of the account's.
+  'ANTHROPIC_CUSTOM_HEADERS',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_ANTHROPIC_AWS',
   'CLAUDE_CODE_USE_VERTEX',

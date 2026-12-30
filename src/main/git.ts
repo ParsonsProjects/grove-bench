@@ -1,9 +1,11 @@
 import { isSkipped, runProcess } from './process-host.js';
+import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus } from '../shared/types.js';
 import { porcelainRecords } from './git-status-parser.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
+import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
 /** What a failed git command throws (runProcess) carries: its stderr, and the
  *  error's message. */
@@ -27,6 +29,24 @@ export interface GitOptions {
   input?: string;
 }
 
+/** The parts of a failed command's error that hold what it wrote. The log
+ *  prints the stack, which starts with the message. */
+const ERROR_TEXTS = ['message', 'shortMessage', 'originalMessage', 'stack', 'stderr', 'stdout'] as const;
+
+/** Rethrow a failed git command's error without the sign-ins in the
+ *  addresses it names (a remote can hold a token): it is shown in the
+ *  thread, saved with it, and logged. */
+function throwWithoutSignIns(e: unknown): never {
+  if (e instanceof Error) {
+    const error = e as unknown as Record<string, unknown>;
+    for (const field of ERROR_TEXTS) {
+      const text = error[field];
+      if (typeof text === 'string') error[field] = withoutUrlSignIns(text);
+    }
+  }
+  throw e;
+}
+
 export async function git(args: string[], cwd: string, opts?: GitOptions): Promise<string> {
   const result = await runProcess('git', args, {
     cwd,
@@ -34,21 +54,28 @@ export async function git(args: string[], cwd: string, opts?: GitOptions): Promi
     ...(opts?.maxBuffer ? { maxBuffer: opts.maxBuffer } : {}),
     ...(opts?.optionalLocks === false ? { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } } : {}),
     ...(opts?.input !== undefined ? { input: opts.input } : {}),
-  });
+  }).catch(throwWithoutSignIns);
   return result.stdout;
 }
 
 /** `git <args>`'s exit code and error output, without throwing on a non-zero
  *  exit: for commands whose exit code is the answer (merge-base --is-ancestor). */
 export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<{ exitCode: number; stderr: string }> {
-  const result = await runProcess('git', args, { cwd, reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
-  return { exitCode: result.exitCode ?? -1, stderr: String(result.stderr ?? '') };
+  let result: ProcessResult;
+  try {
+    result = await runProcess('git', args, { cwd, reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
+  } catch (e) {
+    // On Windows a missing git throws all the same (findOnPathOnly). Threads
+    // run without one.
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    return { exitCode: -1, stderr: 'git was not found' };
+  }
+  return { exitCode: result.exitCode ?? -1, stderr: withoutUrlSignIns(String(result.stderr ?? '')) };
 }
 
 /** Whether `git <args>` exits 0. For yes/no commands such as check-ignore. */
 async function gitSucceeds(args: string[], cwd: string): Promise<boolean> {
-  const result = await runProcess('git', args, { cwd, reject: false });
-  return result.exitCode === 0;
+  return (await gitExit(args, cwd)).exitCode === 0;
 }
 
 /**
@@ -84,7 +111,8 @@ export async function excludeFromGit(cwd: string, relPaths: readonly string[]): 
 export async function gitEnv(
   args: string[], cwd: string, env: Record<string, string>, input?: string,
 ): Promise<string> {
-  const result = await runProcess('git', args, { cwd, env: { ...process.env, ...env }, ...(input !== undefined ? { input } : {}) });
+  const result = await runProcess('git', args, { cwd, env: { ...process.env, ...env }, ...(input !== undefined ? { input } : {}) })
+    .catch(throwWithoutSignIns);
   return result.stdout;
 }
 

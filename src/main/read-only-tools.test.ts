@@ -146,7 +146,7 @@ describe('isReadOnlyBashCommand — git', () => {
 
 describe('isReadOnlyBashCommand — general commands', () => {
   it('allows plain read commands', () => {
-    for (const cmd of ['ls -la', 'cat package.json', 'pwd', 'grep -rn foo src', 'rg "TODO" src', 'wc -l file.txt', 'findstr /s foo *.ts', 'find src -name "*.ts"']) {
+    for (const cmd of ['ls -la', 'cat package.json', 'pwd', 'grep -rn foo src', 'rg "TODO" src', 'wc -l file.txt', 'printf "%s\\n" a', "jq '.scripts.environment' package.json", 'find src -name "*.ts"']) {
       expect(isReadOnlyBashCommand(cmd, CWD), cmd).toBe(true);
     }
   });
@@ -207,8 +207,10 @@ describe('isReadOnlyBashCommand — general commands', () => {
     expect(isReadOnlyBashCommand('gh pr create -t x', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('gh pr merge 12', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('gh api repos/x/y -X DELETE', CWD)).toBe(false);
-    expect(isReadOnlyBashCommand('npm ls', CWD)).toBe(true);
-    // The registry, which the project's .npmrc can name.
+    expect(isReadOnlyBashCommand('npm --version', CWD)).toBe(true);
+    // The registry, which the project's .npmrc can name. npm looks for its
+    // own updates there whatever it runs.
+    for (const cmd of ['npm ls', 'npm list', 'npm root', 'npm prefix']) expect(isReadOnlyBashCommand(cmd, CWD), cmd).toBe(false);
     expect(isReadOnlyBashCommand('npm view zod version', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('npm help x --viewer=browser --browser=./x.sh', CWD)).toBe(false);
     expect(isReadOnlyBashCommand('npm run build', CWD)).toBe(false);
@@ -250,6 +252,12 @@ describe('isReadOnlyBashCommand reads words as the shell does', () => {
     allowed(['ls *.ts', 'cat src/*.ts', 'find src -name "*.ts"', 'git diff "*.ts"']);
   });
 
+  it('ends a word only where bash does', () => {
+    // Bash runs `ls\u00a0docs/x` as one name: a program in a folder "ls\u00a0docs".
+    refused(['ls\u00a0docs/readme', 'ls\rdocs/readme', 'ls\u2003docs/readme', 'ls\u000bdocs', 'git\u00a0status', 'ls\ufeffx/y']);
+    allowed(['ls\tdocs', 'ls  docs', "grep 'a\u00a0b' src/a.ts"]);
+  });
+
   it('refuses quotes and words it can\'t place', () => {
     refused(['cat "a', "cat 'a", 'cat "a\\" b"', 'cat a\\ b', 'git branch foo # --list', 'cat a\\']);
   });
@@ -259,7 +267,9 @@ describe('isReadOnlyBashCommand reads words as the shell does', () => {
       'cat ""/etc/passwd', "cat '/etc/passwd'", 'cat \\/etc/passwd', 'cat .\\./secret', 'cat "..//x"', 'cat ~root/x', "cat '~/x'",
       'grep -f/etc/passwd x', 'findstr /G:C:\\Users\\x a', 'cat C:secret', 'ls /', 'grep -r key /', 'ls /home', 'cat //host/share/x',
     ]);
-    allowed([`cat "${path.join(CWD, 'package.json')}"`, 'cat src/a.ts', 'findstr /s /i foo a.txt', 'dir /b', 'cat "a file.txt"']);
+    allowed([`cat "${path.join(CWD, 'package.json')}"`, 'cat src/a.ts', 'cat "a file.txt"']);
+    // In bash these are folders at the root of the disk.
+    refused(['dir /etc', 'dir /b', 'findstr /s foo a.txt']);
   });
 });
 
@@ -276,6 +286,7 @@ describe('isReadOnlyBashCommand: flags that run or write', () => {
       'rg --pre ./x.sh a', 'rg --pre=./x.sh a', 'rg --hostname-bin=./x a', 'rg -iz a',
       'uniq a.txt package.json', 'less -o out a', 'file -C -m magic', 'date -s 2020-01-01', 'date 01010000', 'hostname evil',
       'cd', 'cd -', 'cd src', 'printenv',
+      'printf -v PATH ./tools; ls', "printf '-v' HOME x", 'printf * x',
     ]);
     allowed(['rg --pretty foo src', 'uniq -c a.txt', 'cat a.txt | uniq', 'file a.bin', 'date +%s', 'hostname']);
   });
@@ -289,6 +300,12 @@ describe('isReadOnlyBashCommand: flags that run or write', () => {
       'git fetch origin main:main', 'git fetch origin +main', 'git fetch ./x.git', 'git fetch --depth=1', 'git config --unset a --get b',
     ]);
     allowed(['git branch -avv', 'git branch --contains HEAD', 'git tag -n3', 'git tag --sort=-v:refname', 'git fetch --all --prune', 'git config --global --get user.name']);
+  });
+
+  it('in filters that can print the environment', () => {
+    refused(['jq -n env', "jq -n '$ENV.KEY'", "jq '.a, env.KEY' a.json", 'jq -f x.jq a.json', 'jq -nf x.jq', 'jq --from-file x.jq a.json', "jq 'include \"x\"; .' a.json",
+      "gh pr list --json title --jq 'env.KEY'", "gh pr list --json title -q '$ENV'"]);
+    allowed(["jq '.environment' a.json", 'jq -r .name package.json', "gh pr list --json title --jq '.[].title'", 'gh search issues env']);
   });
 
   it('in gh', () => {
@@ -317,6 +334,38 @@ describe('another repository inside the worktree', () => {
       expect(isReadOnlyBashCommand(`cd "${inRoot(dir)}" && git status`, root), `cd ${dir}`).toBe(ok);
       expect(isReadOnlyBashCommand(`git -C "${inRoot(dir)}" status`, root), `-C ${dir}`).toBe(ok);
     }
+  });
+});
+
+describe('links and folders git could take for a repository', () => {
+  let root: string;
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-readsafe-'));
+    for (const dir of ['store/refs', 'src', 'evil', 'other.git', 'pkg/nested']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+    fs.symlinkSync(path.join(root, 'store', 'refs'), path.join(root, 'linked'), 'junction');
+    // Leads nowhere, which git takes for a branch with no commits.
+    fs.symlinkSync(path.join(root, 'refs', 'heads', 'none'), path.join(root, 'evil', 'HEAD'), 'junction');
+  });
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+  const ok = (command: string) => isReadOnlyBashCommand(command, root);
+
+  it("don't let git into one through a link, or by a HEAD that is one", () => {
+    expect(ok(`cd "${slashed(root)}/linked" && git status`)).toBe(false);
+    expect(ok(`git -C "${slashed(root)}/evil" status`)).toBe(false);
+    expect(ok(`git -C "${slashed(root)}/src" status`)).toBe(true);
+  });
+
+  it("don't let a remote's name be a folder's", () => {
+    expect(ok('git fetch origin')).toBe(true);
+    for (const cmd of ['git fetch evil', 'git ls-remote evil', 'git remote show evil', 'git fetch other']) expect(ok(cmd), cmd).toBe(false);
+    // Where the command goes first counts too.
+    expect(ok('git fetch nested')).toBe(true);
+    expect(ok(`cd "${slashed(root)}/pkg" && git fetch nested`)).toBe(false);
+    expect(ok(`git -C "${slashed(root)}/pkg" fetch nested`)).toBe(false);
+    // Without a name git may fall back on origin.
+    fs.mkdirSync(path.join(root, 'src', 'origin'));
+    expect(ok('git fetch')).toBe(true);
+    expect(ok(`cd "${slashed(root)}/src" && git fetch`)).toBe(false);
   });
 });
 
@@ -354,6 +403,14 @@ describe('isReadOnlyToolCall with an adapter view', () => {
     // PowerShell takes curly quotes and long dashes for plain ones.
     expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'rg \u201c--pre=x\u201d a' })).toBe(false);
     expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'type src\\a.ts' })).toBe(true);
+  });
+
+  it('reads a path as PowerShell and cmd would too', () => {
+    const run = (command: string) => isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command });
+    for (const cmd of ['cat a.txt,../secret', 'cat a.txt,C:/x', 'type a.txt,..\\secret', 'cat FileSystem::C:/x', 'cat env:KEY', 'ls HKCU:', 'cat -Path:env:KEY', 'dir /etc', 'jq -n env', 'npm ls']) {
+      expect(run(cmd), cmd).toBe(false);
+    }
+    for (const cmd of ['findstr /s /i foo a.txt', 'dir /b', 'git show HEAD:src/a.ts', 'grep "foo: bar" a.txt']) expect(run(cmd), cmd).toBe(true);
   });
 
   it('prompts for edits and everything else', () => {

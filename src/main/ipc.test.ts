@@ -26,7 +26,7 @@ const m = vi.hoisted(() => {
     ),
     worktreeManager: fns(
       'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
-      'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getAdapterType', 'getThreadLimits', 'remove',
+      'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'listRepos', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote',
@@ -42,7 +42,7 @@ const m = vi.hoisted(() => {
       'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
       'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
       'loadSidebarWidth', 'saveSidebarWidth', 'loadCollapsedPanels', 'saveUnreadSessionIds',
-      'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache',
+      'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache',
     ),
     prerequisites: fns('apiKeyState', 'checkCorePrerequisites', 'checkGh'),
     credentials: fns('canStoreApiKey', 'clearApiKey', 'parseApiKey', 'saveApiKey'),
@@ -423,6 +423,15 @@ describe('AGENT_LIST_ADAPTERS', () => {
     expect(list.map((a: { id: string; account?: { removed?: boolean } }) => [a.id, !!a.account?.removed]))
       .toEqual([['claude-code', false], ['claude-account-work', false], ['claude-account-client', false], ['claude-account-old', true], ['gemini-cli', false]]);
     expect(list[1].account).toEqual({ name: 'work', configDir: '/h/.claude-work' });
+  });
+
+  it("says which agents Grove asks for before they load a project's settings", async () => {
+    const claude = { id: 'claude-code', displayName: 'Claude Agent', capabilities: {}, projectRuns: vi.fn() };
+    const gemini = { id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {} };
+    m.adapterRegistry.list.mockReturnValue([claude, gemini]);
+    m.adapterRegistry.getBuiltInDefault.mockReturnValue(claude);
+    const list = await invoke(IPC.AGENT_LIST_ADAPTERS);
+    expect(list.map((a: { capabilities: Record<string, boolean> }) => a.capabilities.asksProjectSettings)).toEqual([true, false]);
   });
 
   it('marks an alpha agent, and only that one', async () => {
@@ -953,10 +962,11 @@ describe('conversation lifecycle', () => {
     }
   });
 
-  it('SESSION_RESUME restarts on the saved provider session, model and agent', async () => {
+  it('SESSION_RESUME restarts on the saved provider session, model, mode and agent', async () => {
     m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
     m.worktreeManager.getProviderSessionId.mockResolvedValue('prov-1');
     m.worktreeManager.getModel.mockResolvedValue('opus');
+    m.worktreeManager.getPermissionMode.mockResolvedValue('plan');
     m.worktreeManager.getAdapterType.mockResolvedValue('codex');
     m.worktreeManager.getThreadLimits.mockResolvedValue({ spendUsd: 2.5, allowanceUsd: 5 });
 
@@ -966,7 +976,7 @@ describe('conversation lifecycle', () => {
     await result;
 
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({
-      id: 's1', cwd: wt, resumeSessionId: 'prov-1', model: 'opus', adapterType: 'codex', savedLimits: { spendUsd: 2.5, allowanceUsd: 5 },
+      id: 's1', cwd: wt, resumeSessionId: 'prov-1', model: 'opus', savedMode: 'plan', adapterType: 'codex', savedLimits: { spendUsd: 2.5, allowanceUsd: 5 },
     }));
   });
 
@@ -2836,6 +2846,27 @@ describe('adapters, skills and MCP config', () => {
     expect(skillFiles.readSkillFile).not.toHaveBeenCalled();
     expect(skillFiles.saveSkillFile).not.toHaveBeenCalled();
     expect(sharing.setSkillReach).not.toHaveBeenCalled();
+  });
+
+  it("lists a project's MCP servers, which starts them, only once the user said to use its settings", async () => {
+    const listConfiguredMcpServers = vi.fn(() => Promise.resolve([]));
+    const projectRuns = vi.fn().mockResolvedValue(null);
+    m.appState.loadProjectTrust.mockReturnValue({});
+    m.adapterRegistry.getDefault.mockReturnValue({ id: 'claude-code', listConfiguredMcpServers, projectRuns });
+    expect(await invoke(IPC.MCP_CONFIG_LIST, '/repo')).toEqual({ servers: [] });
+    expect(listConfiguredMcpServers.mock.calls).toEqual([['/repo']]);
+    listConfiguredMcpServers.mockClear();
+    projectRuns.mockResolvedValue({ entries: [{ text: 'MCP server x: y', id: 'never-asked', folder: '/repo' }], fingerprint: 'f' });
+    expect(await invoke(IPC.MCP_CONFIG_LIST, '/repo')).toEqual({ servers: [], projectLeftOut: true });
+    expect(listConfiguredMcpServers.mock.calls).toEqual([[]]);
+  });
+
+  it('takes a project MCP server the user adds in Settings as said yes to', async () => {
+    const entry = (id: string) => ({ text: `MCP server ${id}`, id, folder: '/repo' });
+    const projectRuns = vi.fn().mockResolvedValueOnce({ entries: [entry('old')], fingerprint: 'f' }).mockResolvedValueOnce({ entries: [entry('old'), entry('mine')], fingerprint: 'g' });
+    m.adapterRegistry.getDefault.mockReturnValue({ id: 'claude-code', addConfiguredMcpServer: vi.fn().mockResolvedValue(undefined), projectRuns });
+    await invoke(IPC.MCP_CONFIG_ADD, { name: 'mine', scope: 'project', cwd: '/repo' });
+    expect(m.appState.saveProjectTrust.mock.calls).toEqual([[expect.any(String), { mine: 'use' }]]);
   });
 
   it("refuses MCP and plugin calls for an agent that isn't registered, rather than change the default's", async () => {

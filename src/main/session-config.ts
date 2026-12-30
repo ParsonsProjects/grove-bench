@@ -78,6 +78,13 @@ export function startingPermissionMode(
     : mode) as PermissionMode;
 }
 
+/** The saved mode a thread comes back in, on a restart or with another
+ *  agent. Auto asks about almost nothing, so it only comes back when it is
+ *  also what the agent's new threads start in (else: that default). */
+export function restoredPermissionMode(saved: PermissionMode | undefined, savedDefault: string | undefined): PermissionMode | undefined {
+  return saved === 'auto' && savedDefault !== 'auto' ? undefined : saved;
+}
+
 /**
  * Initial control values for a new session: each of the adapter's declared
  * controls (except permissionMode, which has its own session field) starts

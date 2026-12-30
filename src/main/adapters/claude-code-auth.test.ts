@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import os from 'node:os';
+import path from 'node:path';
 
 // The CLI lookup runs in the process host (runProcess) and the claude CLI
 // in the agent host (runInAgentHost), never here.
@@ -189,7 +191,7 @@ describe('ClaudeCodeAdapter.checkPrerequisites()', () => {
     const lookup = process.platform === 'win32' ? 'where.exe' : 'which';
     // The lookup needs no shell; `auth status` runs as the CLI always has,
     // its command line in a shell.
-    expect(runMock.mock.calls).toEqual([[lookup, ['claude'], { timeout: 10_000, idempotent: true }]]);
+    expect(runMock.mock.calls).toEqual([[lookup, ['claude'], { cwd: path.dirname(process.execPath), timeout: 10_000, idempotent: true }]]);
     expect(agentRunMock.mock.calls).toEqual([
       ['/usr/bin/claude', ['auth', 'status', '--json'], { timeout: 15_000, idempotent: true, shell: true }],
     ]);
@@ -217,6 +219,15 @@ describe('ClaudeCodeAdapter MCP and plugin commands', () => {
     agentRunMock.mockResolvedValueOnce({ stdout: 'figma: https://mcp.figma.com/mcp (HTTP) - ✔ Connected\n', stderr: '', exitCode: 0, failed: false, timedOut: false });
     expect(await adapter.listConfiguredMcpServers('/repo')).toEqual([expect.objectContaining({ name: 'figma' })]);
     expect(ran()).toEqual([['claude', ['mcp', 'list'], { shell: true, cwd: '/repo', timeout: 60_000, idempotent: true }]]);
+    // The user's own, not from Grove's working folder: a project's servers would start.
+    agentRunMock.mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0, failed: false, timedOut: false });
+    await adapter.listConfiguredMcpServers();
+    expect(ran()[1][2]).toMatchObject({ cwd: os.homedir() });
+  });
+
+  it("says so when the CLI isn't there", async () => {
+    agentRunMock.mockRejectedValueOnce(Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' }));
+    await expect(adapter.listConfiguredMcpServers('/repo')).rejects.toThrow("The claude command wasn't found");
   });
 
   it('adds and removes MCP servers through the CLI in the agent host, args quoted for the shell', async () => {

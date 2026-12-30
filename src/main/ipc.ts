@@ -64,6 +64,7 @@ import { isThreadId } from './session-event-store.js';
 import { perfSteps, logWindowTiming } from './perf-steps.js';
 import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
+import { mayUseProjectSettings, trustOwnChange } from './project-trust.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
 import { applyAttentionBadge } from './attention-badge.js';
@@ -785,6 +786,8 @@ export function registerHandlers() {
       const providerSessionId = await worktreeManager.getProviderSessionId(id);
       // Restore the model the session last ran with (falls back to default if unset)
       const savedModel = await worktreeManager.getModel(id);
+      // ...in the permission mode it was in
+      const savedMode = await worktreeManager.getPermissionMode(id);
       // ...on the agent it ran with. A Codex conversation must not come back on Claude.
       const adapterType = await worktreeManager.getAdapterType(id);
       // ...and what it has spent, which its history may no longer add up to.
@@ -801,6 +804,7 @@ export function registerHandlers() {
         window: win,
         resumeSessionId: providerSessionId,
         model: savedModel,
+        savedMode,
         adapterType,
         noGit: !!worktree.noGit,
         savedLimits,
@@ -1401,7 +1405,7 @@ export function registerHandlers() {
   });
 
   ipcMain.handle(IPC.AGENT_SET_MODE, (_event, sessionId: string, mode: string) => {
-    sessionManager.setMode(sessionId, mode);
+    return sessionManager.setMode(sessionId, mode);
   });
 
   ipcMain.handle(IPC.AGENT_SET_MODEL, (_event, sessionId: string, model?: string) => {
@@ -2485,11 +2489,13 @@ export function registerHandlers() {
 
   // ─── MCP server configuration ───
 
-  ipcMain.handle(IPC.MCP_CONFIG_LIST, async (_event, cwd?: string, adapterType?: string) => {
+  ipcMain.handle(IPC.MCP_CONFIG_LIST, async (_event, cwd?: string, adapterType?: string): Promise<import('../shared/types.js').McpConfigList> => {
     const adapter = resolveAdapter(adapterType);
-    if (!adapter.listConfiguredMcpServers) return [];
+    if (!adapter.listConfiguredMcpServers) return { servers: [] };
     try {
-      return await adapter.listConfiguredMcpServers(cwd);
+      // Listing them starts them, to see whether they work.
+      if (cwd && !(await mayUseProjectSettings(adapter, cwd))) return { servers: await adapter.listConfiguredMcpServers(), projectLeftOut: true };
+      return { servers: await adapter.listConfiguredMcpServers(cwd) };
     } catch (e) {
       logger.warn('Failed to list configured MCP servers:', e instanceof Error ? e.message : String(e));
       throw e;
@@ -2499,7 +2505,8 @@ export function registerHandlers() {
   ipcMain.handle(IPC.MCP_CONFIG_ADD, async (_event, opts: import('../shared/types.js').McpAddServerOpts, adapterType?: string) => {
     const adapter = resolveAdapter(adapterType);
     if (!adapter.addConfiguredMcpServer) throw new Error(`Adapter "${adapter.id}" does not support MCP configuration`);
-    await adapter.addConfiguredMcpServer(opts);
+    const add = () => adapter.addConfiguredMcpServer!(opts);
+    await (opts.cwd ? trustOwnChange(adapter, opts.cwd, add) : add());
   });
 
   ipcMain.handle(IPC.MCP_CONFIG_REMOVE, async (_event, name: string, scope?: import('../shared/types.js').McpConfigScope, cwd?: string, adapterType?: string) => {
@@ -2688,9 +2695,10 @@ export function registerHandlers() {
         id: a.id,
         displayName: a.displayName,
         // mcpConfig: the adapter can list and edit configured MCP servers (the
-        // Settings MCP tab). Derived from the optional methods, which have no
-        // capability flag of their own.
-        capabilities: { ...a.capabilities, mcpConfig: !!a.listConfiguredMcpServers },
+        // Settings MCP tab). asksProjectSettings: Grove asks before it loads
+        // what a project's own settings run. Derived from the optional
+        // methods, which have no capability flag of their own.
+        capabilities: { ...a.capabilities, mcpConfig: !!a.listConfiguredMcpServers, asksProjectSettings: !!a.projectRuns },
         isDefault: a.id === defaultId,
         ...(a.stage ? { stage: a.stage } : {}),
         ...(backgroundModel ? { backgroundModel } : {}),

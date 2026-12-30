@@ -28,7 +28,7 @@ import { loadModelCatalog, saveModelCatalog } from '../app-state.js';
 import { catalogs } from '../catalogs.js';
 import { z } from 'zod';
 import { asarUnpackedPath, cleanEnv, isPathInside, toolCallSpecifier, readableStreamToAsyncIterable } from '../agent-utils.js';
-import { decideToolCall, groveServersOf, type PolicyDecision } from '../tool-policy.js';
+import { decideToolCall, groveServersOf, hidesFromDenyRules, refusedToolCall, type PolicyCall, type PolicyDecision } from '../tool-policy.js';
 import { mayUseProjectSettings } from '../project-trust.js';
 import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
@@ -51,6 +51,7 @@ import { runInAgentHost, type AgentHostRunOptions } from '../process-host-run.js
 import { windowsExeName } from '../process-memory.js';
 import { extractJsonObject } from '../extract-json.js';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import * as path from 'node:path';
 
 /**
@@ -62,8 +63,14 @@ import * as path from 'node:path';
  * which is restarted when a command goes unanswered. A timeout kills the
  * whole tree, not just cmd.exe.
  */
-function runClaudeCli(file: string, args: string[], options: AgentHostRunOptions = {}): Promise<ProcessResult> {
-  return runInAgentHost(file, args, { ...options, shell: true });
+async function runClaudeCli(file: string, args: string[], options: AgentHostRunOptions = {}): Promise<ProcessResult> {
+  try {
+    return await runInAgentHost(file, args, { ...options, shell: true });
+  } catch (e) {
+    // Settings show this one as it is.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new Error("The claude command wasn't found. Install Claude Code, or add its folder to PATH.", { cause: e });
+    throw e;
+  }
 }
 
 /** Shown when Claude can't sign in: a bad or revoked API key, or an expired
@@ -173,41 +180,16 @@ export function setSdkForTests(sdk: typeof import('@anthropic-ai/claude-agent-sd
 
 // ─── Tool calls ───
 
-/** File-writing tools mapped to the input field that holds the target path. */
-const WRITE_TOOL_PATH_FIELD: Record<string, string> = {
-  Edit: 'file_path',
-  Write: 'file_path',
-  MultiEdit: 'file_path',
-  NotebookEdit: 'notebook_path',
-};
-
 /**
  * Claude's own checks in the shared policy (its `guard`): with a sandbox,
  * Bash runs without a prompt when the sandbox config opts in (matching SDK
- * semantics), and a file write outside the sandbox's allowWrite folders is
- * refused even if the tool is always allowed. Read-safe mode's sandbox
- * deliberately does NOT opt in to the first: there the sandbox is an
- * enforcement backstop and Bash approval stays with the read-only
- * classifier in the session's permission handler.
+ * semantics). Read-safe mode's sandbox deliberately does NOT: there the
+ * sandbox is an enforcement backstop and Bash approval stays with the
+ * read-only classifier in the session's permission handler. The sandbox
+ * confines commands only: an edit outside Claude's folders is asked about.
  */
-export function sandboxDecision(
-  toolName: string,
-  input: Record<string, unknown>,
-  config: Pick<AdapterConfig, 'cwd' | 'sandbox'>,
-): PolicyDecision | null {
-  const sandbox = config.sandbox as { autoAllowBashIfSandboxed?: boolean; filesystem?: { allowWrite?: string[] } } | null | undefined;
-  if (!sandbox) return null;
-  if (sandbox.autoAllowBashIfSandboxed && toolName === 'Bash') return { behavior: 'allow' };
-  const pathField = WRITE_TOOL_PATH_FIELD[toolName];
-  const filePath = pathField ? input[pathField] : undefined;
-  const allowWrite = sandbox.filesystem?.allowWrite;
-  if (typeof filePath === 'string' && filePath && allowWrite && allowWrite.length > 0) {
-    const resolved = path.resolve(config.cwd, filePath);
-    if (!allowWrite.some((dir) => isPathInside(path.resolve(config.cwd, dir), resolved))) {
-      return { behavior: 'deny', reason: 'guard', message: `Path "${filePath}" is outside the allowed write directories` };
-    }
-  }
-  return null;
+export function sandboxDecision(toolName: string, config: Pick<AdapterConfig, 'sandbox'>): PolicyDecision | null {
+  return config.sandbox?.autoAllowBashIfSandboxed && toolName === 'Bash' ? { behavior: 'allow' } : null;
 }
 
 // Re-exported so existing importers (tests) keep working after the move to
@@ -225,10 +207,13 @@ export { asarUnpackedPath };
 interface MessageContext {
   /** Maps toolUseId → toolName for matching tool_results back to their tool. */
   toolUseMap: Map<string, string>;
-  /** Grove Bench-level permission mode. 'readSafe' is not an SDK mode — the
-   *  SDK runs in 'acceptEdits' while Grove is in 'readSafe', so SDK-reported
-   *  'acceptEdits' mode_syncs are translated back to 'readSafe'. */
+  /** Grove Bench-level permission mode. The SDK runs in 'default' for Edit
+   *  and Read-safe (toSdkPermissionMode), so a 'default' it reports is
+   *  translated back to the one Grove is in. */
   groveMode?: PermissionMode;
+  /** Claude is in Plan mode: picked, or one it entered by itself, which
+   *  groveMode doesn't follow. */
+  planning?: boolean;
   /** Turns the query's running cost total into each turn's cost. Without
    *  one, each result is read as the first of a new conversation. */
   cost?: RunningCost;
@@ -296,23 +281,53 @@ export function limitHook(beforeToolUse: NonNullable<AdapterConfig['beforeToolUs
   };
 }
 
-/** Map Grove Bench permission modes to what the SDK understands. 'readSafe'
- *  is implemented app-side (read-only auto-approval in the permission
- *  handler); at the SDK level it behaves like acceptEdits so worktree edits
- *  don't prompt. 'auto' is the SDK's own classifier mode and passes through. */
-export function toSdkPermissionMode(mode: PermissionMode): 'default' | 'plan' | 'acceptEdits' | 'auto' {
-  return mode === 'readSafe' ? 'acceptEdits' : mode;
+/**
+ * A PreToolUse hook for what Grove refuses whatever the mode: canUseTool
+ * isn't asked about the calls Claude Code runs by itself (reads, read-only
+ * commands, what the user's Claude settings allow), so a deny rule checked
+ * only there wouldn't stop them. It hears subagents' calls too. Claude Code
+ * goes ahead when a hook fails, so a check that throws refuses the call.
+ * One it can't settle is asked about, through canUseTool, in every mode.
+ */
+export function refusalHook(check: (toolName: string, input: Record<string, unknown>) => HookVerdict | null): HookCallback {
+  return (input) => {
+    if (input.hook_event_name !== 'PreToolUse') return Promise.resolve({});
+    let verdict: HookVerdict | null;
+    try {
+      verdict = check(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>);
+    } catch (e) {
+      logger.warn(`[ClaudeCodeAdapter] could not check ${input.tool_name} against the tool rules:`, e);
+      verdict = { behavior: 'deny', reason: 'Grove Bench could not check this call against its tool rules, so it did not run.' };
+    }
+    return Promise.resolve(verdict === null ? {} : {
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: verdict.behavior, permissionDecisionReason: verdict.reason },
+    });
+  };
+}
+type HookVerdict = { behavior: 'deny' | 'ask'; reason: string };
+
+/** Whether Grove applies the mode itself: Edit and Read-safe approve edits
+ *  inside the worktree. The SDK's acceptEdits would also run rm, cp, mkdir
+ *  and the like there without asking, so the SDK stays in 'default'. */
+const approvesEdits = (mode: PermissionMode | undefined): mode is 'acceptEdits' | 'readSafe' => mode === 'acceptEdits' || mode === 'readSafe';
+
+/** Map Grove Bench permission modes to what the SDK understands. Edit and
+ *  Read-safe are Grove's own (approvesEdits, and read-only calls in the
+ *  permission handler). 'auto' is the SDK's own classifier mode and passes
+ *  through. */
+export function toSdkPermissionMode(mode: PermissionMode): 'default' | 'plan' | 'auto' {
+  return approvesEdits(mode) ? 'default' : mode;
 }
 
 /** Translate an SDK-reported mode back to the Grove-level mode for mode_sync
- *  events: while Grove is in 'readSafe', the SDK legitimately reports
- *  'acceptEdits' — surface that as 'readSafe' so the UI doesn't flip to Edit.
- *  Null for a mode Grove doesn't have (the SDK's bypassPermissions and
- *  dontAsk), which the UI has nothing to show for. */
+ *  events: while Grove is in Edit or Read-safe, the SDK reports 'default',
+ *  and the UI mustn't flip to Ask. Null for a mode Grove doesn't have (the
+ *  SDK's bypassPermissions and dontAsk), which the UI has nothing to show
+ *  for. */
 export function fromSdkSyncMode(mode: PermissionMode, ctx: MessageContext): PermissionMode;
 export function fromSdkSyncMode(mode: string, ctx: MessageContext): PermissionMode | null;
 export function fromSdkSyncMode(mode: string, ctx: MessageContext): PermissionMode | null {
-  if (mode === 'acceptEdits' && ctx.groveMode === 'readSafe') return 'readSafe';
+  if ((mode === 'default' || mode === 'acceptEdits') && approvesEdits(ctx.groveMode)) return ctx.groveMode;
   return isPermissionMode(mode) ? mode : null;
 }
 
@@ -406,6 +421,7 @@ export function transformMessage(
         }
         // Older SDKs sent the mode as permission_mode.
         const modeValue = m.permissionMode ?? (m as { permission_mode?: typeof m.permissionMode }).permission_mode;
+        if (modeValue) ctx.planning = modeValue === 'plan';
         const mode = modeValue && fromSdkSyncMode(modeValue, ctx);
         if (mode) events.push({ type: 'mode_sync', mode, source: 'sdk' });
       } else if (message.subtype === 'informational') {
@@ -1480,13 +1496,15 @@ export function validateConfigScope(scope: unknown): McpConfigScope {
 /**
  * Quote a single argument for a command run with `shell: true` (runClaudeCli:
  * cmd.exe on Windows gets the args joined with spaces, NOT quoted). Values that could
- * defeat double-quoting (`"`, `%`, control chars) are rejected outright.
+ * defeat double-quoting (`"`, `%`, control chars) are rejected outright. The
+ * message calls the argument `what`, as its text may hold a key.
  */
-export function quoteArg(arg: string): string {
+export function quoteArg(arg: string, what = 'An argument'): string {
   if (/["%\r\n\0]/.test(arg)) {
-    throw new Error(`Unsupported characters in argument: ${arg}`);
+    throw new Error(`${what} can't have a double quote, a percent sign or a line break in it.`);
   }
-  return /^[A-Za-z0-9._/:@=+,-]+$/.test(arg) ? arg : `"${arg}"`;
+  // Backslashes just before the closing quote would escape it, unless doubled.
+  return /^[A-Za-z0-9._/:@=+,-]+$/.test(arg) ? arg : `"${arg.replace(/\\+$/, '$&$&')}"`;
 }
 
 /**
@@ -1544,24 +1562,51 @@ interface McpAuthenticateResponse {
   callbackPort?: number;
 }
 
+/** Values shorter than this are left in the CLI's words: hiding every "1" or
+ *  "on" would garble them, and none is a key. */
+const MIN_SECRET_CHARS = 6;
+
+/**
+ * Why `claude mcp add` failed: what the CLI said, or how it ended. Without
+ * the command line, which runInAgentHost's message starts with and which
+ * holds the environment variables and headers, and with their values hidden
+ * where the CLI repeats one.
+ */
+export function mcpAddFailure(e: unknown, opts: McpAddServerOpts): string {
+  const err = e as Partial<ProcessResult> & { message?: string; shortMessage?: string };
+  const how = (err?.shortMessage ?? err?.message ?? String(e)).replace(`: ${err?.command}`, '');
+  const said = String(err?.stderr || err?.stdout || '').trim();
+  const secrets = [
+    ...Object.values(opts.env ?? {}),
+    ...(opts.headers ?? []).flatMap((header) => {
+      const value = header.slice(header.indexOf(':') + 1).trim();
+      // "Bearer <key>": the key by itself too.
+      return [value, value.split(/\s+/).at(-1)!];
+    }),
+  ].filter((s) => s.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length);
+  return secrets.reduce((text, secret) => text.replaceAll(secret, '***'), said && !err.timedOut ? said : how);
+}
+
 /** Build the `claude mcp add ...` argument list for the given options. */
 export function buildMcpAddArgs(opts: McpAddServerOpts): string[] {
   validateMcpName(opts.name);
   if (!MCP_TRANSPORTS.has(opts.transport)) throw new Error(`Invalid transport: ${String(opts.transport).slice(0, 40)}`);
-  const args = ['mcp', 'add', '-s', validateConfigScope(opts.scope), '-t', opts.transport];
+  const args = ['mcp', 'add'];
+  // -e and -H take every word up to the next option, so they come first: just
+  // before the name, they would take that too.
   for (const [key, value] of Object.entries(opts.env ?? {})) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
       throw new Error(`Invalid environment variable name: ${key}`);
     }
-    args.push('-e', quoteArg(`${key}=${value}`));
+    args.push('-e', quoteArg(`${key}=${value}`, `The value of ${key}`));
   }
   for (const header of opts.headers ?? []) {
-    args.push('-H', quoteArg(header));
+    args.push('-H', quoteArg(header, header.includes(':') ? `The header ${header.split(':', 1)[0].trim()}` : 'A header'));
   }
-  args.push(opts.name);
+  args.push('-s', validateConfigScope(opts.scope), '-t', opts.transport, opts.name);
   if (opts.transport === 'stdio') {
     // `--` stops the CLI from parsing the command's own flags
-    args.push('--', quoteArg(opts.commandOrUrl), ...(opts.args ?? []).map(quoteArg));
+    args.push('--', quoteArg(opts.commandOrUrl), ...(opts.args ?? []).map((arg) => quoteArg(arg)));
   } else {
     args.push(quoteArg(opts.commandOrUrl));
   }
@@ -1922,10 +1967,12 @@ function oneMessage(text: string): AsyncIterable<SDKUserMessage> {
 
 /** A ConfigChange hook that keeps a running agent from taking on project
  *  settings Grove hasn't cleared: the CLI applies a changed file at once,
- *  hooks included (https://code.claude.com/docs/en/hooks#configchange). */
+ *  hooks included (https://code.claude.com/docs/en/hooks#configchange). A
+ *  change to the user's own settings waits too while the project's do: the
+ *  CLI reads every file again for it. */
 export function projectSettingsHook(mayApply: () => Promise<boolean>): HookCallback {
   return async (input) => {
-    if (input.hook_event_name !== 'ConfigChange' || input.source === 'user_settings' || input.source === 'policy_settings') return {};
+    if (input.hook_event_name !== 'ConfigChange' || input.source === 'policy_settings') return {};
     const ok = await mayApply().catch(() => false);
     return ok ? {} : { decision: 'block', reason: "Grove Bench asks the user before using this project's changed settings." };
   };
@@ -2250,7 +2297,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     let claudePath: string | undefined;
     try {
       const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
-      const { stdout } = await runProcess(cmd, ['claude'], { timeout: CLI_LOOKUP_TIMEOUT_MS, idempotent: true });
+      // From Grove's own folder: `where` looks in its working folder first,
+      // which is a project's when Grove was started from one.
+      const { stdout } = await runProcess(cmd, ['claude'], { cwd: path.dirname(process.execPath), timeout: CLI_LOOKUP_TIMEOUT_MS, idempotent: true });
       claudePath = pickCliPath(stdout);
     } catch {
       // `where`/`which` failed — try known Windows install locations
@@ -2388,19 +2437,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
     // Build the canUseTool callback from the adapter config.
     const groveServers = groveServersOf(config);
-    const canUseTool = async (
-      toolName: string,
-      input: Record<string, unknown>,
-      options: { toolUseID: string; decisionReason?: string; suggestions?: unknown[] },
-    ) => {
-      // Grove's shared policy (tool-policy.ts): allowed tools, the user's
-      // rules (neutral shell(...), edit(...), ... or Claude's tool names; a
-      // PowerShell command is split by PowerShell's own syntax), attached
-      // files, Grove's own tools and always-allow. The sandbox checks below
-      // come before always-allow.
+    const policyCall = (toolName: string, input: Record<string, unknown>): PolicyCall => {
       const view = claudeToolView(toolName, input);
       const category = categoryForView(view);
-      const decision = decideToolCall({
+      return {
         toolName,
         category,
         view,
@@ -2408,7 +2448,31 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // Monitor doesn't say which shell runs its command, so rules read
         // it as both: a deny in either denies, an allow needs both.
         shells: toolName === 'Monitor' ? ['bash', 'powershell'] : [toolName === 'PowerShell' ? 'powershell' : 'bash'],
-      }, {
+      };
+    };
+    const checkRules = (toolName: string, input: Record<string, unknown>): HookVerdict | null => {
+      const call = policyCall(toolName, input);
+      const refused = refusedToolCall(call, config);
+      if (refused) return { behavior: 'deny', reason: refused.message };
+      return hidesFromDenyRules(call, config)
+        ? { behavior: 'ask', reason: "You have a deny rule for shell commands, and Grove Bench can't tell whether it applies to a part of this one." }
+        : null;
+    };
+    const canUseTool = async (
+      toolName: string,
+      input: Record<string, unknown>,
+      options: { toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] },
+    ) => {
+      // Grove's shared policy (tool-policy.ts): allowed tools, the user's
+      // rules (neutral shell(...), edit(...), ... or Claude's tool names; a
+      // PowerShell command is split by PowerShell's own syntax), attached
+      // files, Grove's own tools and always-allow. The sandbox checks below
+      // come before always-allow.
+      const call = policyCall(toolName, input);
+      const { category } = call;
+      // An ask rule or a hook of the user's or the project's.
+      const mustAsk = options.matchedAskRule !== undefined || options.decisionReasonType === 'rule' || options.decisionReasonType === 'hook';
+      const decision = decideToolCall(call, {
         cwd: config.cwd,
         attachmentsDir: config.attachmentsDir,
         allowedTools: config.allowedTools,
@@ -2416,10 +2480,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         toolDenyRules: config.toolDenyRules,
         alwaysAllowedTools: config.alwaysAllowedTools,
         groveServers,
-        // The deny rules hold its own tools in every mode; this covers the
-        // calls that are asked about, such as an MCP server's edits.
         protectedEditRoots: config.protectedEditRoots,
-        guard: () => sandboxDecision(toolName, input, config),
+        // Edit and Read-safe. An edit with a reason to ask isn't one of the
+        // plain ones: a file Claude Code guards (.claude, .bashrc, ...), an
+        // `ask` rule, Plan mode, a path outside its folders ('workingDir').
+        // So one without is inside them.
+        approveEditsInWorktree: approvesEdits(ctx.groveMode) && !options.decisionReasonType && !options.matchedAskRule,
+        agentCheckedFolders: true,
+        editMustAsk: mustAsk || options.decisionReasonType === 'mode' || ctx.planning,
+        linkedWorktrees: config.additionalDirectories,
+        guard: () => sandboxDecision(toolName, config),
       });
       if (decision.behavior === 'deny') return { behavior: 'deny' as const, message: decision.message };
       if (decision.behavior === 'allow') return { behavior: 'allow' as const, updatedInput: input };
@@ -2437,6 +2507,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         isPlanExecution: toolName === 'ExitPlanMode',
         toolCategory: category,
         planText: toolName === 'ExitPlanMode' && typeof input.plan === 'string' ? input.plan : undefined,
+        mustAsk,
       });
       // updatedPermissions are the SDK's own suggestions above, handed back
       // when the user picks Always allow.
@@ -2541,19 +2612,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           ? { resumeSessionAt: config.resumeAtUuid, forkSession: true }
           : {}),
         canUseTool,
-        ...(config.beforeToolUse || config.onProjectSettingsChange ? {
-          hooks: {
-            ...(config.beforeToolUse ? {
-              PreToolUse: [{
-                hooks: [limitHook(config.beforeToolUse)],
-                // Seconds. Longer than Grove waits for an answer to a limit
-                // (PERMISSION_TIMEOUT_MINUTES), so Grove settles it first.
-                timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
-              }],
-            } : {}),
-            ...(config.onProjectSettingsChange ? { ConfigChange: [{ hooks: [projectSettingsHook(config.onProjectSettingsChange)] }] } : {}),
-          },
-        } : {}),
+        hooks: {
+          PreToolUse: [{
+            hooks: [...(config.beforeToolUse ? [limitHook(config.beforeToolUse)] : []), refusalHook(checkRules)],
+            // Seconds. Longer than Grove waits for an answer to a limit
+            // (PERMISSION_TIMEOUT_MINUTES), so Grove settles it first. Claude
+            // Code goes ahead with a call whose hook ran out of time.
+            timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
+          }],
+          ...(config.onProjectSettingsChange ? { ConfigChange: [{ hooks: [projectSettingsHook(config.onProjectSettingsChange)] }] } : {}),
+        },
         // Without a handler the SDK declines every elicitation.
         ...(config.onElicitation ? {
           onElicitation: async (request: SdkElicitationRequest, { signal }: { signal: AbortSignal }) => {
@@ -2603,6 +2671,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const ctx: MessageContext = {
       toolUseMap: new Map(),
       groveMode: config.permissionMode,
+      planning: config.permissionMode === 'plan',
       cost: new RunningCost(config.resumeSessionId ? (config.priorCostUsd ?? null) : null),
       tokens: new RunningTokens(config.resumeSessionId ? (config.priorTokens ?? null) : null),
       models: new RunningModels(config.resumeSessionId ? (config.priorModels ?? null) : null),
@@ -2688,6 +2757,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // lifts it for a model with no Thinking control to do so.
     let thinkingLimited = thinking?.type === 'disabled' || thinking?.type === 'enabled';
     const learnedFor = (model: string) => this.learnedFor(model);
+    // The CLI reads the project's settings again with these, changed ones
+    // Grove holds back included. Then the run is about to restart, which
+    // takes the new value too.
+    const applySettings = async (flags: Parameters<Query['applyFlagSettings']>[0]) => {
+      const mayApply = await (config.onProjectSettingsChange?.() ?? Promise.resolve(true)).catch(() => false);
+      if (mayApply) await q.applyFlagSettings(flags);
+    };
 
     const handle: AgentQueryHandle = {
       events: eventGenerator(),
@@ -2796,9 +2872,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         }
       },
 
-      setPermissionMode(mode) {
+      async setPermissionMode(mode) {
+        const before = ctx.groveMode;
         ctx.groveMode = mode;
-        void q.setPermissionMode(toSdkPermissionMode(mode));
+        try {
+          await q.setPermissionMode(toSdkPermissionMode(mode));
+          ctx.planning = mode === 'plan';
+        } catch (e) {
+          if (ctx.groveMode === mode) ctx.groveMode = before;
+          throw e;
+        }
       },
 
       async setControl(controlId: string, value: string) {
@@ -2820,10 +2903,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // to Claude Code's own settings files. null goes back to the
             // model's own default effort, as a thread starting on Default
             // gets (start).
-            await q.applyFlagSettings({ effortLevel: value === DEFAULT_EFFORT ? null : value as EffortLevel });
+            await applySettings({ effortLevel: value === DEFAULT_EFFORT ? null : value as EffortLevel });
             return;
           case CONTROL_IDS.speed:
-            await q.applyFlagSettings({ fastMode: value === 'fast' });
+            await applySettings({ fastMode: value === 'fast' });
             return;
           default:
             throw new Error(`Unknown control "${controlId}" for Claude Code`);
@@ -2939,8 +3022,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   async listConfiguredMcpServers(cwd?: string): Promise<McpConfiguredServer[]> {
     // `claude mcp list` health-checks each server, so this can take seconds.
+    // It starts those of the folder it runs in, so without a project it runs
+    // in the user's own, not Grove's, which may be some project's.
     const { stdout } = await runClaudeCli('claude', ['mcp', 'list'], {
-      ...(cwd ? { cwd } : {}),
+      cwd: cwd ?? homedir(),
       timeout: 60_000,
       idempotent: true,
       ...this.cliEnv(),
@@ -2954,7 +3039,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       timeout: 30_000,
       ...this.cliEnv(),
-    });
+    }).catch((e: unknown) => { throw new Error(mcpAddFailure(e, opts)); });
   }
 
   async removeConfiguredMcpServer(name: string, scope?: McpConfigScope, cwd?: string): Promise<void> {

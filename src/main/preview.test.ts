@@ -5,7 +5,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { app, session } from 'electron';
+import { frameWasUsed } from './preview-devtools.js';
 import { PreviewManager, blocksCookies, isOffMachineRequest, previewPartition, withoutHeader } from './preview.js';
+import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
+import { KEPT_SHUT, keepShutScript, openInTabScript } from './preview-scripts.js';
+
+vi.mock('./preview-devtools.js', async (original) => ({ ...await original<object>(), frameWasUsed: vi.fn() }));
 
 afterEach(() => {
   vi.useRealTimers();
@@ -136,6 +141,203 @@ describe('PreviewManager: the keyboard and your page', () => {
     for (const key of ['Tab', 'a', 'Escape']) expect(press(key).preventDefault).not.toHaveBeenCalled();
     expect(grove.focus).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('PreviewManager: pop-ups', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(frameWasUsed).mockReset().mockResolvedValue(false);
+  });
+
+  type FakeFrame = { url: string; origin: string; executeJavaScript: ReturnType<typeof vi.fn> };
+  const frame = (url: string): FakeFrame => ({ url, origin: new URL(url).origin, executeJavaScript: vi.fn(() => Promise.resolve()) });
+
+  function setUp(kind: 'user' | 'agent' = 'user') {
+    const m = new PreviewManager();
+    const main = Object.assign(frame('https://app.test/page'), { framesInSubtree: [] as FakeFrame[] });
+    main.framesInSubtree.push(main);
+    const embed = frame('https://ads.test/ad');
+    let handler!: (details: { url: string; referrer: { url: string } }) => unknown;
+    const wc = Object.assign(new EventEmitter(), {
+      mainFrame: main,
+      focusedFrame: null as FakeFrame | null,
+      isDestroyed: () => false,
+      getURL: () => '',
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+      debugger: {},
+      loadURL: vi.fn(() => Promise.resolve()),
+      setWindowOpenHandler: (fn: typeof handler) => { handler = fn; },
+    });
+    const add = vi.fn();
+    const entry = { sessionId: 's1', worktreePath: path.resolve('/wt'), user: null, agent: { log: { add } } };
+    (m as unknown as { wirePage: (entry: unknown, kind: string, wc: unknown) => void }).wirePage(entry, kind, wc);
+    const open = (url: string, referrer = '') => { expect(handler({ url, referrer: { url: referrer } })).toEqual({ action: 'deny' }); };
+    const embedAd = () => { main.framesInSubtree.push(embed); };
+    const click = () => { wc.emit('before-mouse-event', {}, { type: 'mouseDown' }); wc.emit('before-mouse-event', {}, { type: 'mouseUp' }); };
+    /** Long enough for a frame to have started opening the address. */
+    const settle = () => vi.advanceTimersByTimeAsync(300);
+    return { wc, main, embed, embedAd, open, click, settle, add };
+  }
+
+  it('opens one in the same page as a link in it would, not as an address you typed', async () => {
+    const { wc, main, open } = setUp();
+    open('https://bank.test/send', 'https://app.test/');
+    expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith(openInTabScript('https://bank.test/send', true));
+    open('https://bank.test/help');
+    expect(main.executeJavaScript).toHaveBeenLastCalledWith(openInTabScript('https://bank.test/help', false));
+    // loadURL would send SameSite=Strict cookies.
+    await vi.runAllTimersAsync();
+    expect(wc.loadURL).not.toHaveBeenCalled();
+  });
+
+  it("opens an embedded frame's from that frame, so Chromium's rule for frames applies", () => {
+    const { main, embed, embedAd, open } = setUp();
+    embedAd();
+    open('https://bank.test/send', 'https://ads.test/');
+    expect(embed.executeJavaScript).toHaveBeenCalledOnce();
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+  });
+
+  it("takes one with no referrer to come from the frame just clicked in, and blocks it when nobody clicked", () => {
+    const { wc, main, embed, embedAd, open, click } = setUp('agent');
+    embedAd();
+    wc.focusedFrame = main;
+    open('http://localhost:3000/a');
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+    click();
+    open('http://localhost:3000/b');
+    expect(main.executeJavaScript).toHaveBeenCalledOnce();
+    wc.focusedFrame = embed;
+    open('http://localhost:3000/c');
+    expect(embed.executeJavaScript).toHaveBeenCalledOnce();
+  });
+
+  it("takes a key pressed in the page for use of it too, but not the click that opened the page", () => {
+    const { wc, main, embedAd, open, click } = setUp('agent');
+    embedAd();
+    click();
+    wc.emit('input-event', {}, { type: 'mouseDown' });
+    wc.emit('did-navigate', {}, 'https://app.test/page');
+    wc.emit('input-event', {}, { type: 'mouseUp' });
+    open('http://localhost:3000/a');
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+    wc.emit('input-event', {}, { type: 'rawKeyDown' });
+    open('http://localhost:3000/b');
+    expect(main.executeJavaScript).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(5_000);
+    open('http://localhost:3000/c');
+    expect(main.executeJavaScript).toHaveBeenCalledOnce();
+  });
+
+  it("opens one for a frame you clicked in whose sandbox can't move the page, once the frame has tried", async () => {
+    const { wc, main, embed, embedAd, open, settle } = setUp();
+    embedAd();
+    vi.mocked(frameWasUsed).mockResolvedValue(true);
+    open('https://docs.test/a', 'https://ads.test/');
+    expect(embed.executeJavaScript).toHaveBeenCalledOnce();
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+    await settle();
+    expect(frameWasUsed).toHaveBeenCalledExactlyOnceWith(wc.debugger, 'https://ads.test/ad', true);
+    expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith(openInTabScript('https://docs.test/a', false));
+
+    // Without scripts it can't have asked by itself.
+    embed.executeJavaScript.mockRejectedValue('Script not run');
+    open('https://docs.test/b', 'https://ads.test/');
+    await settle();
+    expect(frameWasUsed).toHaveBeenLastCalledWith(wc.debugger, 'https://ads.test/ad', false);
+  });
+
+  it('leaves it to the frame when that worked', async () => {
+    const { wc, main, embedAd, open, settle } = setUp();
+    embedAd();
+    open('https://docs.test/a', 'https://ads.test/');
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    await settle();
+    expect(frameWasUsed).not.toHaveBeenCalled();
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+
+    // Another frame's load, or a new #part of the page, isn't it.
+    open('https://docs.test/b', 'https://ads.test/');
+    wc.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+    await settle();
+    expect(frameWasUsed).toHaveBeenCalledOnce();
+  });
+
+  it("drops one from a frame you didn't click in, and says so in your page's console", async () => {
+    const { main, embedAd, open, settle } = setUp();
+    embedAd();
+    open('https://docs.test/a', 'https://ads.test/');
+    await settle();
+    expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith('console.warn("Blocked pop-up to https://docs.test/a")');
+    // With no telling whose it is, and for an address that isn't allowed.
+    open('https://docs.test/b');
+    open('vscode://file/x', 'https://app.test/');
+    expect(main.executeJavaScript.mock.calls.slice(1)).toEqual([['console.warn("Blocked pop-up to https://docs.test/b")'], ['console.warn("Blocked pop-up to vscode://file/x")']]);
+  });
+
+  it("logs one the agent's page drops, and leaves its DevTools connection alone", async () => {
+    const { embedAd, open, settle, add } = setUp('agent');
+    embedAd();
+    open('http://localhost:3000/a', 'https://ads.test/');
+    await settle();
+    expect(add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Blocked pop-up to http://localhost:3000/a' }));
+    expect(frameWasUsed).not.toHaveBeenCalled();
+  });
+
+  it("still blocks one the page's rules don't allow, and logs it", () => {
+    const { main, open, add } = setUp('agent');
+    for (const url of ['https://example.com/', 'vscode://file/x', pathToFileURL(path.resolve('/elsewhere/x.html')).href]) {
+      open(url, 'https://app.test/');
+      expect(add).toHaveBeenLastCalledWith(expect.objectContaining({ text: `Blocked pop-up to ${url}` }));
+    }
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+  });
+});
+
+describe('PreviewManager: what the agent\'s page can\'t open', () => {
+  function setUp() {
+    const sent: { method: string; params?: Record<string, unknown>; session?: string }[] = [];
+    const dbg = Object.assign(new EventEmitter(), {
+      isAttached: () => sent.length > 0,
+      attach: vi.fn(),
+      sendCommand: vi.fn((method: string, params?: Record<string, unknown>, session?: string) => {
+        sent.push({ method, params, session });
+        return Promise.resolve({});
+      }),
+    });
+    const wc = { isDestroyed: () => false, debugger: dbg };
+    const add = vi.fn();
+    const page = { log: { add }, network: { handle: vi.fn() }, emulation: { ...DEFAULT_EMULATION }, ensureDebugger: () => {}, devtoolsReady: Promise.resolve() };
+    (new PreviewManager() as unknown as { wireDevTools: (page: unknown, wc: unknown) => void }).wireDevTools(page, wc);
+    return { sent, dbg, add, page };
+  }
+  const shut = (session?: string) => [
+    expect.objectContaining({ method: 'Page.setInterceptFileChooserDialog', params: { enabled: true }, session }),
+    expect.objectContaining({ method: 'Page.addScriptToEvaluateOnNewDocument', params: { source: keepShutScript(), runImmediately: true }, session }),
+    expect.objectContaining({ method: 'Target.setAutoAttach', session }),
+  ];
+
+  it('is set up before the page\'s first load', async () => {
+    const { sent, page } = setUp();
+    expect(sent).toEqual(expect.arrayContaining(shut()));
+    await page.devtoolsReady;
+  });
+
+  it('is set up in a frame from another site before the frame may run', async () => {
+    const { sent, dbg } = setUp();
+    sent.length = 0;
+    dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'frame-1', targetInfo: { type: 'iframe' } });
+    expect(sent.map((s) => s.method)).not.toContain('Runtime.runIfWaitingForDebugger');
+    await vi.waitFor(() => { expect(sent.at(-1)).toMatchObject({ method: 'Runtime.runIfWaitingForDebugger', session: 'frame-1' }); });
+    expect(sent).toEqual(expect.arrayContaining(shut('frame-1')));
+  });
+
+  it('logs a file picker it closed', () => {
+    const { dbg, add } = setUp();
+    dbg.emit('message', {}, 'Page.fileChooserOpened', { mode: 'selectSingle' });
+    expect(add).toHaveBeenCalledExactlyOnceWith({ kind: 'page', level: 'warning', text: KEPT_SHUT.files });
   });
 });
 
@@ -350,17 +552,44 @@ describe('PreviewManager: one store per project', () => {
     expect(internals.ensureEntry('s3', '/elsewhere/wt', '/elsewhere').partition).not.toBe(a.partition);
   });
 
-  it('loads a file only for the page whose worktree holds it', () => {
-    internals.ensureEntry('s1', wt1, repo).user = userPage(1);
-    internals.ensureEntry('s2', wt2, repo).user = userPage(2);
-    const file = pathToFileURL(path.join(wt2, 'index.html')).href;
+  describe('files', () => {
+    let base: string;
+    let file: string;
+    const ask = (details: Record<string, unknown>) =>
+      new Promise((resolve) => ses.handlers.beforeRequest({ resourceType: 'mainFrame', ...details }, resolve));
 
-    expect(request('beforeRequest', { url: file, webContentsId: 2 })).toEqual({ cancel: false });
-    expect(request('beforeRequest', { url: file, webContentsId: 1 })).toEqual({ cancel: true });
-    // A request no open page made has no worktree, so no file loads.
-    expect(request('beforeRequest', { url: file, webContentsId: 99 })).toEqual({ cancel: true });
-    expect(request('beforeRequest', { url: file })).toEqual({ cancel: true });
-    expect(request('beforeRequest', { url: 'https://example.com/', webContentsId: 1 })).toEqual({});
+    beforeEach(() => {
+      base = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-preview-files-'));
+      fs.mkdirSync(path.join(base, 'wt1'));
+      fs.mkdirSync(path.join(base, 'wt2'));
+      fs.writeFileSync(path.join(base, 'wt2', 'index.html'), '');
+      fs.writeFileSync(path.join(base, 'wt2', '.env'), '');
+      file = pathToFileURL(path.join(base, 'wt2', 'index.html')).href;
+    });
+    afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    it('loads a file only for the page whose worktree holds it', async () => {
+      internals.ensureEntry('s1', path.join(base, 'wt1'), repo).user = userPage(1);
+      internals.ensureEntry('s2', path.join(base, 'wt2'), repo).user = userPage(2);
+
+      expect(await ask({ url: file, webContentsId: 2 })).toEqual({ cancel: false });
+      expect(await ask({ url: file, webContentsId: 1 })).toEqual({ cancel: true });
+      // A request no open page made has no worktree, so no file loads.
+      expect(await ask({ url: file, webContentsId: 99 })).toEqual({ cancel: true });
+      expect(await ask({ url: file })).toEqual({ cancel: true });
+      expect(await ask({ url: 'https://example.com/', webContentsId: 1 })).toEqual({});
+    });
+
+    it("says in your page's console why a file it fetched was blocked", async () => {
+      const page = userPage(2);
+      const run = vi.fn((_code: string) => Promise.resolve());
+      Object.assign(page.view.webContents, { mainFrame: { executeJavaScript: run } });
+      internals.ensureEntry('s2', path.join(base, 'wt2'), repo).user = page;
+
+      expect(await ask({ url: file.replace('index.html', '.env'), webContentsId: 2, resourceType: 'xhr' })).toEqual({ cancel: true });
+      expect(run).toHaveBeenCalledOnce();
+      expect(run.mock.calls[0][0]).toMatch(/^console\.warn\("Blocked a file that isn't a web file.*\.env\..*dev server\."\)$/);
+    });
   });
 
   it('sends no cookies from the agent\'s page or a local worker to other sites, and takes none back', () => {
@@ -385,6 +614,26 @@ describe('PreviewManager: one store per project', () => {
     expect(send('https://github.com/api', 1)).toEqual({});
     expect(reply('https://github.com/login', 1)).toEqual({});
     expect(send('https://github.com/api', undefined, 'https://github.com/sw.js')).toEqual({});
+  });
+
+  it('lets your page copy to the clipboard, but not the agent\'s, which logs it', () => {
+    const add = vi.fn();
+    const entry = internals.ensureEntry('s1', wt1, repo);
+    entry.user = userPage(1);
+    entry.agent = { ...agentPage(2), log: { add } };
+    const ask = ses.setPermissionRequestHandler.mock.calls[0][0] as (wc: unknown, permission: string, callback: (ok: boolean) => void) => void;
+    const check = ses.setPermissionCheckHandler.mock.calls[0][0] as (wc: unknown, permission: string) => boolean;
+    const allowed = (id: number, permission: string) => {
+      let ok: boolean | undefined;
+      ask(contents(id), permission, (r) => { ok = r; });
+      expect(check(contents(id), permission)).toBe(ok);
+      return ok;
+    };
+    expect(allowed(1, 'clipboard-sanitized-write')).toBe(true);
+    expect(add).not.toHaveBeenCalled();
+    expect(allowed(2, 'clipboard-sanitized-write')).toBe(false);
+    expect(add).toHaveBeenCalledExactlyOnceWith({ kind: 'page', level: 'warning', text: KEPT_SHUT.copy });
+    for (const id of [1, 2]) expect(allowed(id, 'clipboard-read')).toBe(false);
   });
 
   it('closing a thread keeps the project\'s sign-ins', () => {

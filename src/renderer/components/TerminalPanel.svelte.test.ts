@@ -1,17 +1,22 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
+import { tick } from 'svelte';
 import { render, cleanup, waitFor, fireEvent } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { terminalStore } from '../stores/terminal.svelte.js';
 import type { PtySpawnResult } from '../../shared/types.js';
+import type { ITerminalOptions } from '@xterm/xterm';
 
 // xterm draws on a canvas jsdom doesn't have; the panel's states and its key
 // handler are what's tested.
-const xterm = vi.hoisted(() => ({ selection: '', keys: null as ((e: KeyboardEvent) => boolean) | null }));
+const xterm = vi.hoisted((): { selection: string; keys: ((e: KeyboardEvent) => boolean) | null; options: ITerminalOptions; focus: () => void } =>
+  ({ selection: '', keys: null, options: {}, focus: vi.fn() }));
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 80; rows = 24; options = {};
     textarea: HTMLTextAreaElement | undefined;
+    constructor(options: ITerminalOptions) { xterm.options = options; }
+    focus() { xterm.focus(); }
     loadAddon() {} onData() {} write() {} clear() {} dispose() {}
     open(parent: HTMLElement) { this.textarea = parent.appendChild(document.createElement('textarea')); }
     attachCustomKeyEventHandler(handler: (e: KeyboardEvent) => boolean) { xterm.keys = handler; }
@@ -64,6 +69,42 @@ describe('TerminalPanel: starting the shell', () => {
     await waitFor(() => expect(getByText('Running')).toBeInTheDocument());
     expect(queryByRole('button', { name: 'Try again' })).toBeNull();
     expect(mockGroveBench.ptySpawn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('TerminalPanel: links under text of their own', () => {
+  const range = { start: { x: 1, y: 1 }, end: { x: 5, y: 1 } };
+  const clickLink = async (uri: string, over: MouseEventInit = {}) => {
+    xterm.options.linkHandler!.activate(new MouseEvent('mouseup', over), uri, range);
+    await tick();
+  };
+
+  it('shows where one goes, and opens it only when you say so', async () => {
+    mockGroveBench.openExternal.mockClear();
+    vi.mocked(xterm.focus).mockClear();
+    const { getByRole, queryByRole } = render(TerminalPanel, { sessionId: SID });
+
+    await clickLink('https://exаmple.com/a');
+    expect(getByRole('alert')).toHaveTextContent('This link goes to https://xn--exmple-4nf.com/a');
+    expect(mockGroveBench.openExternal).not.toHaveBeenCalled();
+    await fireEvent.click(getByRole('button', { name: 'Cancel' }));
+    expect(queryByRole('alert')).toBeNull();
+    expect(mockGroveBench.openExternal).not.toHaveBeenCalled();
+    expect(xterm.focus).toHaveBeenCalledOnce();
+
+    await clickLink('https://example.com/b');
+    await fireEvent.click(getByRole('button', { name: 'Open' }));
+    expect(mockGroveBench.openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/b');
+    expect(queryByRole('alert')).toBeNull();
+  });
+
+  it('offers web links only', async () => {
+    const { queryByRole } = render(TerminalPanel, { sessionId: SID });
+    for (const uri of ['file:///C:/Windows/System32/calc.exe', 'vscode://file/x', 'javascript:alert(1)', 'not a link']) {
+      await clickLink(uri);
+      expect(queryByRole('alert')).toBeNull();
+    }
+    expect(xterm.options.linkHandler!.allowNonHttpProtocols).toBeFalsy();
   });
 });
 

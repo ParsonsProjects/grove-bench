@@ -20,6 +20,7 @@ const { createPatch: realCreatePatch } = await vi.importActual<typeof import('di
 import PermissionBlock from './PermissionBlock.svelte';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import type { ToolView } from '../../shared/tool-view.js';
 
 /** A number as the notice shows it, spaced as Testing Library reads text. */
 const count = (n: number) => n.toLocaleString().replace(/\s/g, ' ');
@@ -294,6 +295,76 @@ describe('PermissionBlock shows what is being approved', () => {
   it('says nothing about a command that fits', () => {
     render(PermissionBlock, { ...props, resolved: false });
     expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
+  });
+});
+
+describe('PermissionBlock names every file and change', () => {
+  const ask = (toolName: string, toolInput: unknown, toolView?: ToolView) =>
+    render(PermissionBlock, { sessionId: 's1', requestId: 'r1', toolName, toolInput, toolView, toolCategory: 'edit', resolved: false }).container;
+
+  it("shows a notebook cell's new code", () => {
+    const box = ask('NotebookEdit', { notebook_path: '/wt/a.ipynb', cell_id: 'c1', new_source: 'import os\nprint("\\n")' });
+    expect(box.querySelector('pre')).toHaveTextContent('"cell_id": "c1"');
+    // Its line break as one, the one it prints as it is written.
+    expect(box.querySelector('pre')!.textContent).toContain('import os\nprint(\\"\\\\n\\")');
+    expect(screen.getByRole('button', { name: 'hide details' })).toBeInTheDocument();
+  });
+
+  it('shows every file an edit names, with its diff', () => {
+    const box = ask('edit', {}, {
+      kind: 'edit', path: 'a.ts', edits: [{ oldText: 'one', newText: 'two' }],
+      morePaths: ['/home/me/.bashrc', 'new.ts'],
+      moreEdits: [{ path: '/home/me/.bashrc', edits: [{ oldText: 'x=1', newText: 'x=2' }] }, { path: 'new.ts', write: 'fresh' }],
+    });
+    for (const text of ['a.ts', 'two', '/home/me/.bashrc', 'x=2', 'new.ts', 'fresh']) expect(box).toHaveTextContent(text);
+    expect(screen.queryByRole('button', { name: /details/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('group')).toHaveAccessibleName(/a\.ts, and 2 more$/);
+  });
+
+  it('shows the raw input when a file comes without its change', () => {
+    const box = ask('edit', { patch: 'rm everything' }, {
+      kind: 'edit', path: 'a.ts', edits: [{ oldText: 'one', newText: 'two' }], morePaths: ['b.ts'], summary: 'Tidy a and b',
+    });
+    for (const text of ['b.ts', 'rm everything', 'Tidy a and b']) expect(box).toHaveTextContent(text);
+  });
+
+  it('shows where a move goes, and a file left empty', () => {
+    expect(ask('move', { from: 'a', to: '/home/me/b' }, { kind: 'other', path: 'a' })).toHaveTextContent('/home/me/b');
+    cleanup();
+    expect(ask('Write', { file_path: '/wt/a.ts', content: '' })).toHaveTextContent('"content": ""');
+  });
+
+  it('says when an edit replaces every match', () => {
+    const input = { file_path: '/wt/a.ts', old_string: 'one', new_string: 'two' };
+    expect(ask('Edit', input)).not.toHaveTextContent('every match');
+    cleanup();
+    expect(ask('Edit', { ...input, replace_all: true })).toHaveTextContent('Replaces every match in the file');
+  });
+});
+
+describe('PermissionBlock hidden characters', () => {
+  const warning = /characters that don't show/;
+
+  it('shows them as codes in a command, and says so', () => {
+    const { container } = render(PermissionBlock, { ...props, toolInput: { command: 'git log \u202egpj.x' }, resolved: false });
+    expect(container.querySelector('pre')).toHaveTextContent('git log <U+202E>gpj.x');
+    expect(container.textContent).not.toContain('\u202e');
+    expect(screen.getByText(warning)).toBeInTheDocument();
+  });
+
+  it('shows them in a path and a diff', () => {
+    const { container } = render(PermissionBlock, {
+      sessionId: 's1', requestId: 'r1', toolName: 'Write', toolCategory: 'edit', resolved: false,
+      toolInput: { file_path: '/wt/\u202egpj.sh', content: 'a\u200bb' },
+    });
+    expect(container).toHaveTextContent('/wt/<U+202E>gpj.sh');
+    expect(container).toHaveTextContent('a<U+200B>b');
+    expect(screen.getByText(warning)).toBeInTheDocument();
+  });
+
+  it('says nothing about ordinary text', () => {
+    render(PermissionBlock, { ...props, resolved: false });
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
   });
 });
 

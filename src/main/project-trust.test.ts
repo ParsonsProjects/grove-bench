@@ -11,7 +11,7 @@ vi.mock('./app-state.js', () => ({
 vi.mock('./logger.js', () => ({ logger: { warn: vi.fn() } }));
 
 import type { ProjectRun } from './adapters/types.js';
-import { START_WITHOUT, USE_THEM, checkProjectSettings, mayUseProjectSettings, projectKey, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
+import { START_WITHOUT, USE_THEM, checkProjectSettings, mayUseProjectSettings, projectKey, projectSettingsQuestion, saveProjectAnswer, trustOwnChange } from './project-trust.js';
 
 /** An agent whose projects run these, by folder. */
 const agent = (byFolder: Record<string, string[]>, trusted: string[] = []) => ({
@@ -118,8 +118,30 @@ describe('project trust', () => {
     expect(toolView?.questions?.[0].options.map((o) => o.label)).toEqual([USE_THEM, START_WITHOUT]);
 
     const many = projectSettingsQuestion({ ask: entriesOf(repo, Array.from({ length: 15 }, (_, i) => `h${i}`)), added: true }, 'Claude Agent').toolView?.questions?.[0].question;
-    expect(many).toContain('something new or changed');
+    expect(many).toContain('It is new or changed, or Grove Bench didn\'t look for it before');
     expect(many).toContain('• Hook h11\n• …and 3 more\n');
+  });
+
+  it('keeps all of it for "Show all of it", when some is left out or cut short', () => {
+    const ask = (added: ProjectRun[]) => projectSettingsQuestion({ ask: added, added: false }, 'Claude Agent').toolView!.questions![0];
+    expect(ask(entriesOf(repo, ['x'])).full).toBeUndefined();
+    expect(ask(entriesOf(repo, Array.from({ length: 15 }, (_, i) => `h${i}`))).full).toContain('• Hook h11\n• Hook h12\n• Hook h13\n• Hook h14\nOnly use them');
+    const [cut] = entriesOf(repo, ['x']);
+    const { question, full } = ask([{ ...cut, text: 'Hook x…', full: 'Hook x and all' }]);
+    expect(question).toContain('• Hook x…\n');
+    expect(full).toContain('• Hook x and all\n');
+    // Far more than anyone reads would only fill the thread's history.
+    const endless = ask(Array.from({ length: 50 }, (_, i) => ({ ...cut, id: `e${i}`, full: 'y'.repeat(20_000) }))).full!;
+    expect(endless.length).toBeLessThan(110_000);
+    expect(endless).toContain('• …and 45 more\n');
+  });
+
+  it('takes what the user adds in Settings as said yes to, and nothing that was there before', async () => {
+    const runs: Record<string, string[]> = { [repo]: ['a'] };
+    await trustOwnChange(agent(runs), repo, () => { runs[repo] = ['a', 'mine']; return Promise.resolve(); });
+    expect(await asked(agent(runs), repo)).toEqual(['a']);
+    await expect(trustOwnChange(agent(runs), repo, () => { runs[repo].push('failed'); return Promise.reject(new Error('no')); })).rejects.toThrow('no');
+    expect(await asked(agent(runs), repo)).toEqual(['a', 'failed']);
   });
 
   it('lets a background request load them only when they run nothing or the user said so', async () => {

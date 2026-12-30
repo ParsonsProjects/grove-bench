@@ -126,7 +126,7 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
     const started = () => {
       clearTimeout(waitTimer);
       timer = setTimeout(() => {
-        stopTree(proc, command);
+        stopTree(proc);
         reject(failure(`Command timed out after ${timeout} milliseconds`, command, output, { timedOut: true }));
       }, timeout);
     };
@@ -139,7 +139,7 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
           proc.off('spawn', started);
           // Still waiting for the host, it never starts; started there, it
           // is killed with its tree.
-          stopTree(proc, command);
+          stopTree(proc);
           reject(failure(`Command didn't start within ${START_WAIT_MS / 1000} s`, command, output, {}));
         }, START_WAIT_MS);
       }
@@ -161,9 +161,10 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
  *  everything it started: with a shell, the command itself is cmd.exe's
  *  child. Where it runs, so before the host has said it started too. Not
  *  once it has exited: its PID may be another process's by now, so whatever
- *  it left holding the pipes stays. */
-function stopTree(proc: HostedProcess, command: string): void {
-  proc.killTree().catch((e: unknown) => logger.warn(`[process-host] couldn't stop ${command}:`, e));
+ *  it left holding the pipes stays. The log gets its label (launchLabel),
+ *  not its arguments, which can hold a key (`claude mcp add`). */
+function stopTree(proc: HostedProcess): void {
+  proc.killTree().catch((e: unknown) => logger.warn(`[process-host] couldn't stop ${proc.label}:`, e));
 }
 
 /** An error shaped like execa's: what went wrong, then stderr and stdout. */

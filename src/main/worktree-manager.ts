@@ -6,8 +6,8 @@ import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRe
 import { logger } from './logger.js';
 import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
-import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, ThreadContextUsage, TrashedThread, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
-import { TRASH_RETENTION_MS } from '../shared/types.js';
+import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, PermissionMode, ThreadContextUsage, TrashedThread, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
+import { isPermissionMode, TRASH_RETENTION_MS } from '../shared/types.js';
 import { loadTrashedThreads, saveTrashedThreads } from './app-state.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
 import { adapterRegistry } from './adapters/index.js';
@@ -94,6 +94,8 @@ interface ManifestEntry {
   claudeSessionId?: string;
   /** Last model the session ran with, so it can be restored after app restart. */
   model?: string;
+  /** The permission mode the session is in, restored with its model. */
+  permissionMode?: PermissionMode;
   /** Adapter id of the agent the session runs. Absent on entries written
    *  before this was recorded, which were all Claude Code. */
   adapterType?: string;
@@ -919,6 +921,22 @@ export class WorktreeManager {
   async getModel(worktreeId: string): Promise<string | undefined> {
     const manifest = await this.loadManifest();
     return manifest[worktreeId]?.model;
+  }
+
+  /** Persist the permission mode a session is in so it survives app restart. */
+  async savePermissionMode(worktreeId: string, mode: PermissionMode): Promise<void> {
+    await this.withManifest((manifest) => {
+      const entry = manifest[worktreeId];
+      if (!entry || entry.permissionMode === mode) return false;
+      entry.permissionMode = mode;
+      return true;
+    }, (written) => written);
+  }
+
+  /** The permission mode last recorded for a worktree. */
+  async getPermissionMode(worktreeId: string): Promise<PermissionMode | undefined> {
+    const mode = (await this.loadManifest())[worktreeId]?.permissionMode;
+    return mode && isPermissionMode(mode) ? mode : undefined;
   }
 
   /** Record which agent a session runs, so a restart resumes it on the same

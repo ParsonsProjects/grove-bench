@@ -16,6 +16,7 @@
   import { Kbd } from '$lib/components/ui/kbd/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
 
   let { sessionId }: { sessionId: string } = $props();
 
@@ -65,6 +66,23 @@
     return true;
   }
 
+  /** A link a program printed under text of its own (OSC 8), waiting for you
+   *  to see where it goes. */
+  let askedLink = $state.raw<{ url: string; ctrlKey: boolean; metaKey: boolean } | null>(null);
+
+  function askLink(event: MouseEvent, uri: string) {
+    const url = URL.parse(uri);
+    if (url?.protocol !== 'http:' && url?.protocol !== 'https:') return;
+    // href: lookalike letters in a host name show as xn--.
+    askedLink = { url: url.href, ctrlKey: event.ctrlKey, metaKey: event.metaKey };
+  }
+
+  function answerLink(open: boolean) {
+    if (open && askedLink) openLink(askedLink.url, askedLink);
+    askedLink = null;
+    terminal?.focus();
+  }
+
   function createTerminal() {
     if (!containerEl) return;
 
@@ -78,6 +96,8 @@
       ...colors,
       allowProposedApi: true,
       scrollback: 10000,
+      // xterm's own handler opens a window, which Grove Bench blocks.
+      linkHandler: { activate: askLink },
     });
 
     fitAddon = new FitAddon();
@@ -236,6 +256,18 @@
       {/snippet}
       <p>Couldn't start the terminal: {startError}</p>
     </Notice>
+  {/if}
+
+  {#if askedLink}
+    <Confirm
+      class="max-h-1/2 shrink-0 overflow-y-auto border-b border-border px-3 py-2 wrap-anywhere"
+      message={`This link goes to ${askedLink.url}`}
+      confirm="Open"
+      variant="subtle-primary"
+      onkeydown={(e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); answerLink(false); } }}
+      oncancel={() => answerLink(false)}
+      onconfirm={() => answerLink(true)}
+    />
   {/if}
 
   <!-- xterm.js container -->

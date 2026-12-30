@@ -38,11 +38,22 @@ export type ToolKind =
 export interface ToolTextEdit {
   oldText: string;
   newText: string;
+  /** Every match of `oldText` in the file is replaced, not just one. */
+  everyMatch?: boolean;
+}
+
+/** What an edit call changes in one file: replacements, or its new content. */
+export interface ToolFileEdit {
+  path: string;
+  edits?: ToolTextEdit[];
+  write?: string;
 }
 
 /** A question an agent puts to the user, with the answers it offers. */
 export interface ToolQuestion {
   question: string;
+  /** The question with nothing left out, when `question` is cut short. */
+  full?: string;
   /** A short label for the question, e.g. "Database". */
   header?: string;
   options: Array<{ label: string; description?: string }>;
@@ -60,6 +71,8 @@ export interface ToolView {
   edits?: ToolTextEdit[];
   /** The whole new content of `path`: a new file, or one replaced outright. */
   write?: string;
+  /** What changes in the files of `morePaths`, as far as the agent said. */
+  moreEdits?: ToolFileEdit[];
   command?: string;
   pattern?: string;
   url?: string;
@@ -88,13 +101,20 @@ function str(input: Record<string, unknown>, ...keys: string[]): string | undefi
   return undefined;
 }
 
+function textEdit(raw: Record<string, unknown>): ToolTextEdit {
+  return {
+    oldText: String(raw.old_string ?? ''),
+    newText: String(raw.new_string ?? ''),
+    ...(raw.replace_all === true ? { everyMatch: true } : {}),
+  };
+}
+
 function textEdits(raw: unknown): ToolTextEdit[] {
   if (!Array.isArray(raw)) return [];
   const out: ToolTextEdit[] = [];
   for (const e of raw) {
     if (e && typeof e === 'object') {
-      const rec = e as Record<string, unknown>;
-      out.push({ oldText: String(rec.old_string ?? ''), newText: String(rec.new_string ?? '') });
+      out.push(textEdit(e as Record<string, unknown>));
     }
   }
   return out;
@@ -150,7 +170,7 @@ export function claudeToolView(toolName: string, toolInput: unknown): ToolView {
       return {
         kind: 'edit',
         path,
-        edits: [{ oldText: String(input.old_string ?? ''), newText: String(input.new_string ?? '') }],
+        edits: [textEdit(input)],
       };
     case 'MultiEdit':
       return { kind: 'edit', path, edits: textEdits(input.edits) };

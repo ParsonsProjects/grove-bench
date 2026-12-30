@@ -97,6 +97,27 @@ describe('MarkdownBlock links', () => {
     }
   });
 
+  it("drops an image map's links and a label's target, which reach the app outside the reply", () => {
+    const content = [
+      '<img src="data:image/png;base64,AA" usemap="#m"><map name="m"><area href="?x" shape="default"></map>',
+      '<label for="send">Read more</label>', '<svg><a href="?x"><text>x</text></a></svg>',
+      '<button form="f" commandfor="p" command="show-popover">b</button>',
+    ].join('\n\n');
+    for (const streaming of [false, true]) {
+      const { container } = render(MarkdownBlock, { content, streaming });
+      expect(container.querySelector('map, area, [for], [form], [commandfor], [command]')).toBeNull();
+      expect(container.querySelector('label')?.textContent).toBe('Read more');
+      cleanup();
+    }
+  });
+
+  it('still shows task lists, and a label round its own checkbox', () => {
+    const { container } = render(MarkdownBlock, { content: '- [x] done\n- [ ] to do\n\n<label><input type="checkbox"> mine</label>' });
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('li input[type="checkbox"]')];
+    expect(boxes.map((b) => [b.checked, b.disabled])).toEqual([[true, true], [false, true]]);
+    expect(container.querySelector('label input')).not.toBeNull();
+  });
+
   it("opens a link to a file in the thread's worktree from there", async () => {
     const open = vi.mocked(window.groveBench.openWorktreeFile);
     open.mockClear();

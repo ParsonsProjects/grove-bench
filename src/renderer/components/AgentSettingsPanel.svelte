@@ -21,7 +21,7 @@
   let { agentId, agentName, agents, onagent, started = false, models, model, onmodel, controls, valueOf, oncontrol, initial = 'model' }: {
     agentId: string;
     agentName: string;
-    agents: { id: string; displayName: string; stage?: string }[];
+    agents: { id: string; displayName: string; stage?: string; capabilities?: Record<string, boolean> }[];
     onagent: (id: string) => void;
     /** The thread has begun, so another agent is a switch, which asks first. */
     started?: boolean;
@@ -40,7 +40,7 @@
   let openRow = $state<string | null>(initial);
   const toggle = (row: string) => { openRow = openRow === row ? null : row; };
 
-  const agentChoices = $derived(agents.length > 0 ? agents : [{ id: agentId, displayName: agentName, stage: undefined }]);
+  const agentChoices = $derived(agents.length > 0 ? agents : [{ id: agentId, displayName: agentName, stage: undefined, capabilities: undefined }]);
   const modelLabel = $derived(models.find((m) => m.value === model)?.label ?? (model || 'Provider default'));
 
   /** Few and short enough to stand on the line itself. Never the mode: what
@@ -124,5 +124,8 @@
       {#if started && !current}<span class="ml-auto text-caption text-muted-foreground">switch…</span>{/if}
     </button>
   {/each}
+  {#if agentChoices.find((a) => a.id === agentId)?.capabilities?.asksProjectSettings === false}
+    <p class="px-3 py-1 text-caption text-muted-foreground">{agentName} loads a project's own settings without asking you first. They can run programs.</p>
+  {/if}
 </PopupRow>
 <UsageSection providerId={agentId} {agentName} open={openRow === 'usage'} ontoggle={() => toggle('usage')} />

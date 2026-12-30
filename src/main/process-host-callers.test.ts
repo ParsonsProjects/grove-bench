@@ -10,6 +10,7 @@
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import { utilityProcess } from 'electron';
 import { HOST_READY, type HostRequest, type ProcessResult, type SerializedError, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
 
@@ -186,9 +187,12 @@ describe('commands the main process runs start in the process host', () => {
     expect(commands()).toEqual([{ file: 'ps', args: ['-A', '-o', 'pid=,ppid='], options: { timeout: 10_000, reject: false } }]);
   });
 
+  // In Grove's own folder, with NO_CWD_LOOKUP left out.
+  const editorOptions = { cwd: path.dirname(process.execPath), env: { NoDefaultCurrentDirectoryInExePath: undefined } };
+
   it('the editor CLI, to open a file (launchEditor)', async () => {
     expect(await launchEditor('code', '/repo/src/a.ts', 7)).toBe(true);
-    expect(commands()).toEqual([{ file: 'code', args: ['-g', '/repo/src/a.ts:7'], options: undefined }]);
+    expect(commands()).toEqual([{ file: 'code', args: ['-g', '/repo/src/a.ts:7'], options: editorOptions }]);
   });
 
   it('a command asked for while the process host restarts waits for it, but taskkill runs here at once', async () => {
@@ -218,7 +222,7 @@ describe('commands the main process runs start in the process host', () => {
     }
     await killed;
     expect(await opened).toBe(true);
-    expect(commands()).toEqual([{ file: 'code', args: ['-g', '/repo/src/a.ts:7'], options: undefined }]);
+    expect(commands()).toEqual([{ file: 'code', args: ['-g', '/repo/src/a.ts:7'], options: editorOptions }]);
     // The one launch here this file expects (afterEach checks there are none).
     mockExeca.mockReset();
   });
@@ -246,7 +250,7 @@ describe('the claude CLI starts in the agent host, its lookup in the process hos
     respondSpawn = () => ({ stdout: '{"loggedIn":true,"authMethod":"claude.ai"}\r\n' });
     expect(await new ClaudeCodeAdapter().checkPrerequisites()).toMatchObject({ available: true, path: 'C:\\bin\\claude.exe', authenticated: true, authMethod: 'claude.ai' });
     // A short lookup with no shell, which its timeout really ends.
-    expect(commands()).toEqual([{ file: 'where.exe', args: ['claude'], options: { timeout: 10_000 } }]);
+    expect(commands()).toEqual([{ file: 'where.exe', args: ['claude'], options: { cwd: path.dirname(process.execPath), timeout: 10_000 } }]);
     // Its command line in a shell, with the environment it would inherit, and
     // the CLI's path quoted, as cmd.exe would cut one with a space short.
     expect(spawns()).toEqual([{ type: 'spawn', id: expect.any(Number), file: '"C:\\bin\\claude.exe"', args: ['auth', 'status', '--json'], shell: true }]);

@@ -4,11 +4,9 @@
   import { Confirm } from '$lib/components/ui/confirm/index.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import ClippedPreview from './ClippedPreview.svelte';
-  import DiffView from './DiffView.svelte';
-  import { fullEditDiff, quickEditDiff } from '../lib/edit-diff.js';
-  import LargeDiffNotice from './LargeDiffNotice.svelte';
-  import OldThenNewNotice from './OldThenNewNotice.svelte';
-  import { editSize } from '../lib/diff-highlight.js';
+  import EditPreview from './EditPreview.svelte';
+  import { Notice } from '$lib/components/ui/notice/index.js';
+  import { visibleText } from '../lib/visible-text.js';
   import { approvalRequest, toolLabel } from '$lib/tool-names.js';
   import { focusAfterAnswer, keyboardIn } from '$lib/waiting-request.js';
   import { keepFocus } from '$lib/return-focus.js';
@@ -19,7 +17,7 @@
   import { sessionRepoColor } from '../lib/session-repo-color.js';
   import { alwaysAllowLabel } from '../lib/always-allow.js';
   import { PERMISSION_TIMEOUT_MINUTES, PLAN_RESTART_MESSAGE } from '../../shared/types.js';
-  import { toolViewOf, toolViewSummary, type ToolView } from '../../shared/tool-view.js';
+  import { toolViewOf, toolViewSummary, type ToolFileEdit, type ToolView } from '../../shared/tool-view.js';
 
   let {
     sessionId,
@@ -56,18 +54,14 @@
   let pendingDecision = $state<'allow' | 'deny' | null>(null);
   // Resolved once the authoritative event arrives, or optimistically while waiting
   let isResolved = $derived(resolved || pendingDecision !== null);
-  /** The plan or details, opened or closed by hand. */
+  /** The plan or details, opened or closed by hand (expanded). */
   let toggled = $state<boolean | null>(null);
-  /** A plan shows until it's answered: Approve sits right under it. */
-  let expanded = $derived(toggled ?? (isPlanExecution && !isResolved));
   let sideBySide = $state(false);
   let replyText = $state('');
   let submitting = $state(false);
 
   let input = $derived(toolInput as Record<string, unknown>);
   let view = $derived(toolViewOf({ toolName, toolInput, toolView }));
-  /** File edits Grove can show as a diff (other edits, such as a notebook
-   *  cell, show their raw input). */
   let isEditTool = $derived(toolCategory === 'edit' || (view.kind === 'edit' && (!!view.edits?.length || view.write !== undefined)));
   let isBashTool = $derived(toolCategory === 'bash' || view.kind === 'shell');
   let isExitPlanMode = $derived(isPlanExecution);
@@ -81,18 +75,17 @@
    *  shown even when the call describes itself some other way. */
   let otherCommand = $derived(!isBashTool && !isEditTool && typeof input?.command === 'string' ? input.command : '');
   let fetchUrl = $derived(isWebFetch ? (view.url ?? String(input?.url ?? '')) : '');
-  /** A large edit waits for "Show edit", as in the thread (quickEditDiff);
-   *  the decision buttons work either way. */
-  let quickDiff = $derived(isEditTool ? quickEditDiff(view, filePath) : null);
-  let editShown = $state(false);
-  let editHeldBack = $derived(!!quickDiff?.large && !editShown);
-  /** "Compare line by line" was clicked: work it out in full. */
-  let editCompared = $state(false);
-  let diffEl = $state<HTMLElement>();
-  /** "Show edit" and "Compare line by line" go once pressed: on to the edit. */
-  const toDiff = () => void keepFocus(() => diffEl);
-  let shownDiff = $derived(!quickDiff || editHeldBack ? null : fullEditDiff(view, filePath, editCompared ? null : quickDiff.diff));
-  let diffLines = $derived(shownDiff?.lines ?? []);
+  /** The files the call names after the first, each with its change when the
+   *  agent sent it. */
+  let moreFiles = $derived((view.morePaths ?? []).map((path): ToolFileEdit => view.moreEdits?.find((e) => e.path === path) ?? { path }));
+  const hasDiff = (file: Omit<ToolFileEdit, 'path'>) => !!file.write || !!file.edits?.some((e) => e.oldText !== e.newText);
+  /** The diffs show all an edit does. Not a notebook cell, a move or a
+   *  patch, or a file left empty: those show their raw input. */
+  let diffsShowAll = $derived(isEditTool && hasDiff(view) && moreFiles.every(hasDiff));
+  let diffShown = $state(false);
+  /** A plan, or an edit no diff shows whole, shows until it's answered:
+   *  Approve sits right under it. */
+  let expanded = $derived(toggled ?? ((isPlanExecution || (isEditTool && !diffsShowAll)) && !isResolved));
   let alwaysAllow = $derived(alwaysAllowLabel(toolName, toolCategory));
   /** "Allow all edits" switches to Edit mode. A thread whose mode accepts
    *  edits already only asks about ones that mode doesn't cover (outside the
@@ -101,13 +94,16 @@
   /** What a call other than an edit or command is about, from the view, so
    *  any agent's reads, searches and fetches name their target. */
   let viewTarget = $derived(toolViewSummary(view));
+  /** It holds characters visibleText shows as codes. In the JSON control
+   *  characters are escaped already, so the command is looked at too. */
+  let hasHidden = $derived(!isExitPlanMode && [formatInput(toolInput), formatInput(view), bashCommand, otherCommand].some((t) => visibleText(t) !== t));
   /** "Approve and start fresh…" clears the conversation, so it asks first. */
   let confirmFresh = $state(false);
   let freshButton = $state<HTMLElement | null>(null);
 
   let root = $state<HTMLElement>();
   /** What a screen reader says on reaching a button: Deny alone doesn't say what. */
-  let about = $derived(`Agent ${approvalRequest(toolName, isPlanExecution ? { ...view, kind: 'plan' } : view)}${viewTarget ? `: ${viewTarget}` : ''}`);
+  let about = $derived(`Agent ${approvalRequest(toolName, isPlanExecution ? { ...view, kind: 'plan' } : view)}${viewTarget ? `: ${visibleText(viewTarget)}` : ''}${moreFiles.length > 0 ? `, and ${moreFiles.length} more` : ''}`);
 
   /** Before the buttons go: answered with the keyboard, it goes on to the
    *  next request, or the message box. */
@@ -205,6 +201,10 @@
     catch { return String(inp); }
   }
 
+  /** The raw input, its strings' line breaks as breaks (a backslash and an
+   *  n in the text itself still show as an escape). */
+  let details = $derived(visibleText(formatInput(toolInput).replace(/\\(\\|n)/g, (m, c) => (c === 'n' ? '\n' : m))));
+
   function summarizeInput(inp: unknown): string {
     if (typeof inp !== 'object' || inp === null) return '';
     const obj = inp as Record<string, unknown>;
@@ -258,15 +258,20 @@
   );
 </script>
 
-<!-- A path whose folders give way before the file's name does. -->
+<!-- A path: whole while it waits for an answer, then on one line, where its
+     folders give way before the file's name does. -->
 {#snippet fileName(path: string)}
   {@const nameAt = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1}
-  <span class="truncate min-w-0 shrink-[9999]">{path.slice(0, nameAt)}</span><span class="truncate min-w-0">{path.slice(nameAt)}</span>
+  {#if isResolved}
+    <span class="truncate min-w-0 shrink-[9999]">{path.slice(0, nameAt)}</span><span class="truncate min-w-0">{path.slice(nameAt)}</span>
+  {:else}
+    <span class="min-w-0 break-all">{path.slice(0, nameAt)}<span>{path.slice(nameAt)}</span></span>
+  {/if}
 {/snippet}
 
 {#snippet commandText(text: string)}
   {#snippet box(maxHeight: string)}
-    <pre class="text-xs text-foreground bg-card/80 border border-border px-3 py-2 mt-1 overflow-x-auto overflow-y-auto font-mono whitespace-pre-wrap break-all" style:max-height={maxHeight}>{text}</pre>
+    <pre class="text-xs text-foreground bg-card/80 border border-border px-3 py-2 mt-1 overflow-x-auto overflow-y-auto font-mono whitespace-pre-wrap break-all" style:max-height={maxHeight}>{visibleText(text)}</pre>
   {/snippet}
   {#if isResolved}
     {@render box('8rem')}
@@ -288,7 +293,7 @@
       <AgentSprite state={spriteState} seed={sessionId} projectColor={sessionRepoColor(sessionId)} scale={isResolved ? 2 : 3} />
     {/if}
     <span class="{labelColor} font-bold">{isExitPlanMode ? 'plan ready' : 'permission'}</span>
-    <span class="text-foreground">{isExitPlanMode ? 'Agent wants to execute the plan' : toolLabel(toolName)}</span>
+    <span class="text-foreground">{isExitPlanMode ? 'Agent wants to execute the plan' : visibleText(toolLabel(toolName))}</span>
     {#if isExitPlanMode && planText}
       <Button
         variant="subtle"
@@ -304,18 +309,18 @@
       <button
         onclick={openInEditor}
         class="text-muted-foreground hover:text-primary hover:underline cursor-pointer min-w-0 flex-1 flex text-left"
-        title={`${filePath}\nOpen in editor`}
-      >{@render fileName(filePath)}</button>
+        title={`${visibleText(filePath)}\nOpen in editor`}
+      >{@render fileName(visibleText(filePath))}</button>
     {:else if !isBashTool}
       {@const named = viewTarget || summarizeInput(toolInput)}
       {@const target = otherCommand && otherCommand.startsWith(named) ? '' : named}
       {#if target && target === view.path}
-        <span class="text-muted-foreground min-w-0 flex-1 flex" title={target}>{@render fileName(target)}</span>
+        <span class="text-muted-foreground min-w-0 flex-1 flex" title={visibleText(target)}>{@render fileName(visibleText(target))}</span>
       {:else}
-        <span class="text-muted-foreground truncate flex-1" title={target}>{target}</span>
+        <span class="text-muted-foreground truncate flex-1" title={visibleText(target)}>{visibleText(target)}</span>
       {/if}
     {/if}
-    {#if !isResolved && isEditTool && diffLines.length > 0 && !!view.edits?.length}
+    {#if !isResolved && isEditTool && diffShown && !!view.edits?.length}
       <Button
         variant="quiet"
         size="inline"
@@ -328,7 +333,13 @@
   </div>
 
   {#if decisionReason}
-    <div class="text-xs text-muted-foreground mt-1">{decisionReason}</div>
+    <div class="text-xs text-muted-foreground mt-1">{visibleText(decisionReason)}</div>
+  {/if}
+
+  {#if !isResolved && hasHidden}
+    <Notice tone="warning" class="mt-1">
+      <p>This has characters that don't show, or that change the order text shows in. They are written here as codes, such as <span class="font-mono">{'<U+202E>'}</span>. Check it does what it says before you allow it.</p>
+    </Notice>
   {/if}
 
   <!-- Command preview for Bash -->
@@ -343,24 +354,18 @@
 
   <!-- URL preview for WebFetch -->
   {#if isWebFetch && fetchUrl}
-    <div class="text-xs text-blue-400 font-mono mt-1 {isResolved ? 'truncate' : 'break-all'}" title={fetchUrl}>{fetchUrl}</div>
+    <div class="text-xs text-blue-400 font-mono mt-1 {isResolved ? 'truncate' : 'break-all'}" title={visibleText(fetchUrl)}>{visibleText(fetchUrl)}</div>
   {/if}
 
   <!-- Inline diff preview for Edit/Write (only while awaiting approval) -->
-  {#if !isResolved && editHeldBack}
-    <div class="mt-1">
-      <LargeDiffNotice kind="edit" size={editSize(view)} label={filePath ? `Show edit to ${filePath}` : 'Show edit'} onShow={() => { editShown = true; toDiff(); }} />
-    </div>
-  {:else if !isResolved && isEditTool && diffLines.length > 0}
-    <div class="mt-1" bind:this={diffEl} tabindex="-1">
-      {#if shownDiff && !shownDiff.linedUp}<OldThenNewNotice diff={shownDiff} label={filePath ? `Compare edit to ${filePath} line by line` : undefined} onCompare={() => { editCompared = true; toDiff(); }} />{/if}
-      <ClippedPreview what="edit">
-        {#snippet children(maxHeight)}
-          <DiffView lines={diffLines} {sideBySide} {maxHeight} {filePath} deferHighlight />
-        {/snippet}
-      </ClippedPreview>
-    </div>
+  {#if !isResolved && isEditTool}
+    <EditPreview file={{ path: filePath, edits: view.edits, write: view.write }} {sideBySide} bind:shown={diffShown} />
   {/if}
+  <!-- Every other file it names, with its change. -->
+  {#each moreFiles as file, i (i)}
+    <div class="text-xs text-muted-foreground mt-1 break-all">also {visibleText(file.path)}</div>
+    {#if !isResolved && isEditTool}<EditPreview {file} {sideBySide} />{/if}
+  {/each}
 
   {#if isExitPlanMode && planText}
     <Button
@@ -382,7 +387,10 @@
         {/snippet}
       </ClippedPreview>
     {/if}
-  {:else if !isEditTool && !isBashTool && !isExitPlanMode}
+  {:else if (isEditTool ? !diffsShowAll : !isBashTool) && !isExitPlanMode}
+    {#if isEditTool && view.summary}
+      <div class="text-xs text-foreground mt-1 break-all">{visibleText(view.summary)} <span class="text-muted-foreground">(as the agent describes it)</span></div>
+    {/if}
     <Button
       variant="quiet"
       size="inline"
@@ -394,7 +402,15 @@
     </Button>
 
     {#if expanded}
-      <pre class="text-xs text-muted-foreground bg-card p-2 overflow-x-auto max-h-40 overflow-y-auto mt-1">{formatInput(toolInput)}</pre>
+      {#if isEditTool && !isResolved}
+        <ClippedPreview what="edit">
+          {#snippet children(maxHeight)}
+            <pre class="text-xs text-foreground bg-card p-2 overflow-y-auto whitespace-pre-wrap break-all mt-1" style:max-height={maxHeight}>{details}</pre>
+          {/snippet}
+        </ClippedPreview>
+      {:else}
+        <pre class="text-xs text-muted-foreground bg-card p-2 overflow-x-auto max-h-40 overflow-y-auto mt-1">{details}</pre>
+      {/if}
     {/if}
   {/if}
 

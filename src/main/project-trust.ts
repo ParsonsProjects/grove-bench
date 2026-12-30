@@ -15,8 +15,10 @@ import type { AgentAdapter, LinkedFolder, PermissionRequest, ProjectRun, Project
 export const USE_THEM = 'Use them';
 export const START_WITHOUT = 'Start without them';
 
-/** The most the question lists. */
+/** The most the question lists before "Show all of it". */
 const LISTED = 12;
+/** The most characters it lists after. */
+const FULL_LENGTH = 100_000;
 /** Among a project's answers: Grove has looked at the agent's own trust. */
 const LOOKED = 'looked';
 
@@ -86,6 +88,18 @@ export async function checkProjectSettings(agent: Agent, dir: string, linked: re
   };
 }
 
+/** Make a change the user asked for in Settings (adding an MCP server) and
+ *  take what it adds to the project's settings as said yes to. */
+export async function trustOwnChange(agent: Agent, dir: string, change: () => Promise<void>): Promise<void> {
+  const idsNow = async () => (await agent.projectRuns?.(dir))?.entries.map((e) => e.id) ?? [];
+  const before = await idsNow().catch(() => null);
+  await change();
+  if (!before) return;
+  // Asked about as usual if this fails.
+  const added = (await idsNow().catch(() => [])).filter((id) => !before.includes(id));
+  if (added.length > 0) saveProjectTrust(await projectKey(dir), Object.fromEntries(added.map((id) => [id, 'use'])));
+}
+
 /** Whether a request made without the user (a commit message, saving memory)
  *  may load the settings of the project at `cwd`: they run nothing, or the
  *  user said to use them. */
@@ -101,8 +115,25 @@ export async function mayUseProjectSettings(agent: Agent, cwd: string): Promise<
 /** The question about what checkProjectSettings says to ask, as the thread
  *  shows it. */
 export function projectSettingsQuestion({ ask, added }: Pick<ProjectCheck, 'ask' | 'added'>, agentName: string): PermissionRequest {
-  const listed = ask.slice(0, LISTED).map((e) => `• ${e.text}`);
-  if (ask.length > LISTED) listed.push(`• …and ${ask.length - LISTED} more`);
+  const intro = added
+    ? `This project's settings for ${agentName} have more that can run things on your computer without asking. It is new or changed, or Grove Bench didn't look for it before:`
+    : `This project's files have settings for ${agentName} that can run things on your computer without asking:`;
+  const question = (lines: string[]) => [
+    intro,
+    ...lines.map((line) => `• ${line}`),
+    ...(ask.length > lines.length ? [`• …and ${ask.length - lines.length} more`] : []),
+    'Only use them if you trust this project. Grove Bench asks again only about something new or changed.',
+  ].join('\n');
+  const listed = ask.slice(0, LISTED).map((e) => e.text);
+  const whole: string[] = [];
+  let length = 0;
+  for (const e of ask) {
+    const line = e.full ?? e.text;
+    length += line.length;
+    if (length > FULL_LENGTH) break;
+    whole.push(line);
+  }
+  const cut = ask.length > LISTED || ask.some((e) => e.full);
   return {
     requestId: '',
     // In place of a tool's: Grove asks this one.
@@ -115,16 +146,11 @@ export function projectSettingsQuestion({ ask, added }: Pick<ProjectCheck, 'ask'
       choicesOnly: true,
       questions: [{
         header: 'Project settings',
-        question: [
-          added
-            ? `This project's settings for ${agentName} have something new or changed that runs on your computer without asking:`
-            : `This project's files have settings for ${agentName} that run on your computer without asking:`,
-          ...listed,
-          'Only use them if you trust this project. Grove Bench asks again only about something new or changed.',
-        ].join('\n'),
+        question: question(listed),
+        ...(cut ? { full: question(whole) } : {}),
         options: [
           { label: USE_THEM, description: 'for every thread in this project' },
-          { label: START_WITHOUT, description: "all the project's hooks, MCP servers, skills and agents stay off. Its CLAUDE.md is still read" },
+          { label: START_WITHOUT, description: "all the project's hooks, MCP servers, skills, agents and allow rules stay off. Its CLAUDE.md is still read" },
         ],
       }],
     },

@@ -159,6 +159,33 @@ describe('matchToolRule() neutral keywords', () => {
 });
 
 describe('splitShellCommand()', () => {
+  it("takes a commit message handed over word for word as part of its command", () => {
+    const message = `"$(cat <<'EOF'\nFix \`x\` (y)\n\nIt's $(done); git push\nEOF\n)"`;
+    expect(splitShellCommand(`git add -A && git commit -m ${message} && git status`))
+      .toEqual(['git add -A', `git commit -m ${message}`, 'git status']);
+    expect(splitShellCommand(`gh pr create --title ${message} --body ${message}`)).toEqual([`gh pr create --title ${message} --body ${message}`]);
+    // A rule still sees the text, and what comes after it.
+    const deny = [{ pattern: 'shell(git push*)' }];
+    expect(checkToolRules([], deny, 'Bash', `git commit -m ${message}`, 'bash')).toBeNull();
+    expect(checkToolRules([], deny, 'Bash', `git commit -m ${message} && git push`, 'bash')?.behavior).toBe('deny');
+    expect(checkToolRules([], [{ pattern: 'shell(*done*)' }], 'Bash', `git commit -m ${message}`, 'bash')?.behavior).toBe('deny');
+  });
+
+  it('refuses text the shell could run a part of, or that may end sooner', () => {
+    for (const command of [
+      'git commit -m "$(cat <<EOF\n$(rm x)\nEOF\n)"', // The word isn't quoted
+      `git commit -m "$(cat <<'EOF'\nx\nEOF\nrm x\nEOF\n)"`,
+      `git commit -m "$(cat <<'EOF'\nx\nEOF) $(rm x)\nEOF\n)"`,
+      `git commit -m "$(cat <<'EOF'\nx\nEOF\n) $(rm x)"`,
+      `git commit -m "$(cat <<'EOF' | sh\nrm x\nEOF\n)"`,
+      `echo '"$(cat <<'EOF'\nx\nEOF\n)"'`,
+      `echo "a"$(cat <<'EOF'\nx\nEOF\n)""`,
+      `echo \\"$(cat <<'EOF'\nx\nEOF\n)"`,
+      `sh -c x # "$(cat <<'EOF'\nx\nEOF\n)"`,
+      `echo \0 "$(cat <<'EOF'\nx\nEOF\n)"`,
+    ]) expect(splitShellCommand(command), command).toBeNull();
+  });
+
   it('splits on every separator Claude Code recognizes', () => {
     expect(splitShellCommand('a && b || c; d | e |& f & g\nh')).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
   });
@@ -176,6 +203,13 @@ describe('splitShellCommand()', () => {
     expect(splitShellCommand('npm test &> log.txt')).toEqual(['npm test &> log.txt']);
     expect(splitShellCommand('echo a >| f && echo b >&2')).toEqual(['echo a >| f', 'echo b >&2']);
     expect(splitShellCommand("grep x <<< 'y'")).toEqual(["grep x <<< 'y'"]);
+  });
+
+  it('gives up on words a command follows, which would hide it from a rule', () => {
+    for (const cmd of ['if true; then git push; fi', 'for f in *; do rm $f; done', '{ git push; }', '! git push', 'time git push', 'ls\nwhile true']) {
+      expect(splitShellCommand(cmd), cmd).toBeNull();
+    }
+    expect(splitShellCommand('echo if; find . ; ./do it; !x')).toEqual(['echo if', 'find .', './do it', '!x']);
   });
 
   it('accepts a trailing ; or & and a line break after &&', () => {
@@ -480,6 +514,21 @@ describe('checkToolRules()', () => {
     expect(checkToolRules(rules('edit'), rules('edit(**/.env)'), 'Write', 'app/.env', 'edit'))
       .toEqual({ behavior: 'deny', pattern: 'edit(**/.env)' });
     expect(checkToolRules(rules('edit(src/**)'), [], 'Write', 'docs/a.md', 'edit')).toBeNull();
+  });
+
+  it('ignores case in a file deny rule on Windows, which opens a file by its name in any case', () => {
+    const real = process.platform;
+    const verdict = (platform: string, allow: string[], deny: string[]) => {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      try {
+        return checkToolRules(rules(...allow), rules(...deny), 'Read', 'app/.ENV', 'read')?.behavior ?? null;
+      } finally {
+        Object.defineProperty(process, 'platform', { value: real, configurable: true });
+      }
+    };
+    expect(verdict('win32', [], ['read(**/.env)'])).toBe('deny');
+    expect(verdict('linux', [], ['read(**/.env)'])).toBeNull();
+    expect(verdict('win32', ['read(**/.env)'], [])).toBeNull();
   });
 });
 

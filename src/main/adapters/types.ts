@@ -96,6 +96,9 @@ export interface PermissionRequest {
   toolView?: ToolView;
   /** Plan text extracted by the adapter for plan execution permissions. */
   planText?: string;
+  /** The user's or the project's own settings ask for a prompt here (an
+   *  `ask` rule or a hook), so Read-safe mode doesn't answer for the user. */
+  mustAsk?: boolean;
 }
 
 /** The user's answer. For a question (toolCategory 'question', its choices
@@ -393,7 +396,9 @@ export interface AgentQueryHandle {
   // ─── Optional runtime controls — check adapter capabilities first ───
 
   setModel?(model: string): Promise<void>;
-  setPermissionMode?(mode: PermissionMode): void;
+  /** Rejects when the agent didn't take the mode, which leaves it in the
+   *  one it was in. */
+  setPermissionMode?(mode: PermissionMode): void | Promise<void>;
   /** Apply a declared control (anything but permissionMode) mid-session.
    *  Adapters map the value to their provider's mechanism (token budgets,
    *  effort params, flag settings, ...). Values are pre-validated against
@@ -584,6 +589,8 @@ export interface ProjectRuns {
 export interface ProjectRun {
   /** A line for the user to judge by. */
   text: string;
+  /** The same line with nothing cut, when `text` is cut short. */
+  full?: string;
   /** Names it and what it runs: a change makes it another one. The same in
    *  a project and its worktrees. */
   id: string;

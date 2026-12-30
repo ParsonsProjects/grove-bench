@@ -532,12 +532,12 @@ describe('ingestEvent — permission_request', () => {
       toolUseId: 'tu-q2',
       requestId: 'req-q2',
       toolCategory: 'question',
-      toolView: { kind: 'question', questions: [{ question: 'Ship it?', options: [{ label: 'Yes' }, { label: 'No', description: 'Not yet' }] }] },
+      toolView: { kind: 'question', questions: [{ question: 'Ship it?', full: 'Ship it, all of it?', options: [{ label: 'Yes' }, { label: 'No', description: 'Not yet' }] }] },
     });
 
     const q = messageStore.getMessages(SID).find((m) => m.kind === 'question') as any;
     expect(q.questions).toEqual([{
-      question: 'Ship it?', header: '', multiSelect: false,
+      question: 'Ship it?', full: 'Ship it, all of it?', header: '', multiSelect: false,
       options: [{ label: 'Yes', description: '' }, { label: 'No', description: 'Not yet' }],
     }]);
   });
@@ -1502,6 +1502,51 @@ describe('cycleMode', () => {
     expect(messageStore.getMode(SID)).toBe('default');
   });
 
+  describe('past a mode the agent refuses', () => {
+    const cycle = async () => { messageStore.cycleMode(SID); await flushPromises(); return messageStore.getMode(SID); };
+    const flushPromises = () => new Promise((r) => setTimeout(r, 0));
+    const warnings = () => messageStore.getMessages(SID).filter((m) => m.kind === 'system' && m.level === 'warning').length;
+
+    beforeEach(() => {
+      messageStore.ingestEvent(SID, {
+        type: 'controls_sync', values: {},
+        descriptors: [{ id: 'permissionMode', label: 'Mode', default: 'default', options: ['default', 'auto', 'readSafe'].map((value) => ({ value, label: value })) }],
+      });
+      messageStore.modeBySession[SID] = 'default';
+      messageStore.setModelOverride(SID, 'model-a');
+      mockGroveBench.setMode.mockImplementation((_id: string, mode: string) =>
+        mode === 'auto' ? Promise.reject(new Error('auto mode unavailable for this model')) : Promise.resolve());
+    });
+    afterEach(() => { mockGroveBench.setMode.mockReset(); mockGroveBench.setMode.mockResolvedValue(undefined); });
+
+    it('goes on to the next one, with one warning', async () => {
+      expect(await cycle()).toBe('default');
+      expect(await cycle()).toBe('readSafe');
+      expect(await cycle()).toBe('default');
+      expect(await cycle()).toBe('readSafe');
+      expect(warnings()).toBe(1);
+    });
+
+    it('tries it again when picked by hand, on another model, or once the agent starts again', async () => {
+      await cycle();
+      mockGroveBench.setMode.mockClear();
+      await messageStore.setMode(SID, 'auto');
+      expect(mockGroveBench.setMode).toHaveBeenCalledWith(SID, 'auto');
+      messageStore.setModelOverride(SID, 'model-b');
+      await cycle();
+      expect(mockGroveBench.setMode).toHaveBeenLastCalledWith(SID, 'auto');
+      messageStore.ingestEvent(SID, { type: 'mode_sync', mode: 'default', source: 'session' });
+      mockGroveBench.setMode.mockResolvedValue(undefined);
+      expect(await cycle()).toBe('auto');
+    });
+
+    it('stays put when every other one was refused', async () => {
+      mockGroveBench.setMode.mockRejectedValue(new Error('no agent'));
+      for (let i = 0; i < 3; i++) await cycle();
+      expect(messageStore.getMode(SID)).toBe('default');
+      expect(warnings()).toBe(2);
+    });
+  });
 });
 
 describe('sendCommand', () => {
@@ -1519,22 +1564,55 @@ describe('sendCommand', () => {
     };
   }
 
-  it('syncs mode on /plan command', () => {
+  it('/plan and /code switch the mode, also while the agent works, and are not sent', () => {
     modes('default', 'plan', 'acceptEdits');
-    messageStore.sendCommand(SID, '/plan');
+    messageStore.setIsRunning(SID, true);
+    expect(messageStore.submitCommand(SID, '/plan')).toBe('sent');
     expect(messageStore.getMode(SID)).toBe('plan');
-  });
-
-  it('syncs mode on /code command', () => {
-    modes('default', 'plan', 'acceptEdits');
-    messageStore.modeBySession[SID] = 'plan';
+    expect(mockGroveBench.setMode).toHaveBeenLastCalledWith(SID, 'plan');
     messageStore.sendCommand(SID, '/code');
     expect(messageStore.getMode(SID)).toBe('default');
+    expect(mockGroveBench.setMode).toHaveBeenLastCalledWith(SID, 'default');
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+    expect(messageStore.getQueue(SID)).toEqual([]);
+    expect(messageStore.getMessages(SID)).toEqual([]);
   });
 
-  it('syncs mode on /plan before the controls have loaded', () => {
+  it('switches the mode on /plan before the controls have loaded', () => {
     messageStore.sendCommand(SID, '/plan');
     expect(messageStore.getMode(SID)).toBe('plan');
+    expect(mockGroveBench.setMode).toHaveBeenCalledWith(SID, 'plan');
+  });
+
+  it('shows the old mode again, and says so, when the switch fails', async () => {
+    messageStore.modeBySession[SID] = 'acceptEdits';
+    mockGroveBench.setMode.mockRejectedValueOnce(new Error('no such mode'));
+    messageStore.sendCommand(SID, '/plan');
+    await vi.waitFor(() => expect(messageStore.getMode(SID)).toBe('acceptEdits'));
+    expect(messageStore.getMessages(SID)).toEqual([expect.objectContaining({ kind: 'system', level: 'warning' })]);
+  });
+
+  it('keeps a mode picked after the one that failed', async () => {
+    let fail!: (e: Error) => void;
+    mockGroveBench.setMode.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+    const first = messageStore.setMode(SID, 'plan');
+    await messageStore.setMode(SID, 'readSafe');
+    fail(new Error('no such mode'));
+    await first;
+    expect(messageStore.getMode(SID)).toBe('readSafe');
+  });
+
+  it('sends the message queued behind a /plan that waited in the queue', () => {
+    modes('default', 'acceptEdits');
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitCommand(SID, '/plan');
+    messageStore.submitMessage(SID, { displayText: 'next', outgoing: 'next' });
+    // The thread was handed to an agent with Plan mode meanwhile.
+    modes('default', 'plan');
+    messageStore.setIsRunning(SID, false);
+    messageStore.flushQueue(SID);
+    expect(mockGroveBench.setMode).toHaveBeenCalledWith(SID, 'plan');
+    expect(mockGroveBench.sendMessage.mock.calls.map((c) => c[1])).toEqual(['next']);
   });
 
   it("leaves the mode alone for an agent without Plan mode, which takes /plan as text", () => {
@@ -3171,6 +3249,20 @@ describe('outgoing message queue', () => {
     expect(messageStore.getQueue(SID).map((m) => [m.id, m.outgoing])).toEqual([[a.id, 'a2'], [expect.any(String), 'b']]);
     expect(messageStore.getQueuedEdit(SID)).toBeNull();
     expect(messageStore.getDraft(SID)).toBe('half typed');
+  });
+
+  it('/plan typed over a queued message switches the mode and leaves the message as it was', () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitMessage(SID, { displayText: 'a', outgoing: 'a' });
+    messageStore.setDraft(SID, 'mine');
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+
+    expect(messageStore.submitCommand(SID, '/plan')).toBe('sent');
+
+    expect(messageStore.getMode(SID)).toBe('plan');
+    expect(messageStore.getQueuedEdit(SID)).toBeNull();
+    expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['a']);
+    expect(messageStore.getDraft(SID)).toBe('mine');
   });
 
   it('cancelling an edit leaves the message as it was and puts the draft back', () => {

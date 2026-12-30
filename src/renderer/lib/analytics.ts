@@ -1,4 +1,5 @@
 import type { AppErrorReport } from '../../shared/types.js';
+import { filterEvent } from './analytics-filter.js';
 
 type PostHog = typeof import('posthog-js').default;
 
@@ -25,6 +26,8 @@ function ensureInitialized(): Promise<PostHog | null> {
           capture_pageview: false,
           capture_pageleave: false,
           persistence: 'localStorage',
+          // No page address, path or user's text goes out with any event.
+          before_send: filterEvent,
           // Opting out deletes the anonymous IDs PostHog stored, not just
           // the sending.
           opt_out_persistence_by_default: true,
@@ -88,9 +91,9 @@ export function trackEvent(event: string, properties?: Record<string, unknown>):
 }
 
 /**
- * Send an uncaught error as a PostHog exception event. Only the message,
- * stack, source process and kind are sent — no session ids, repo paths, or
- * prompt content.
+ * Send an uncaught error as a PostHog exception event: the message, stack,
+ * source process and kind, and no session id. filterEvent cuts the message
+ * and stack down on the way out (crashText).
  */
 export function reportCrash(report: AppErrorReport): void {
   if (!crashReportingActive() || !posthog) return;

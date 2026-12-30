@@ -24,7 +24,7 @@ beforeEach(() => {
 
 describe('refresh', () => {
   it('loads servers from the bridge', async () => {
-    (mockGroveBench.mcpConfigList as ReturnType<typeof vi.fn>).mockResolvedValue([SERVER]);
+    (mockGroveBench.mcpConfigList as ReturnType<typeof vi.fn>).mockResolvedValue({ servers: [SERVER] });
     await mcpConfigStore.refresh();
     expect(mcpConfigStore.servers).toEqual([SERVER]);
     expect(mcpConfigStore.loaded).toBe(true);
@@ -43,7 +43,7 @@ describe('project', () => {
   const list = () => mockGroveBench.mcpConfigList as ReturnType<typeof vi.fn>;
 
   it('switches back to user servers only', async () => {
-    list().mockResolvedValue([]);
+    list().mockResolvedValue({ servers: [] });
     await mcpConfigStore.showProject('C:/dev/app');
     await mcpConfigStore.showProject(undefined);
     expect(mcpConfigStore.cwd).toBeUndefined();
@@ -51,7 +51,7 @@ describe('project', () => {
   });
 
   it('shows the project a project-scope server was added to', async () => {
-    list().mockResolvedValue([]);
+    list().mockResolvedValue({ servers: [] });
     await mcpConfigStore.showProject('C:/dev/a');
     await mcpConfigStore.add({ name: 'x', transport: 'stdio', commandOrUrl: 'y', scope: 'project', cwd: 'C:/dev/b' });
     expect(mcpConfigStore.cwd).toBe('C:/dev/b');
@@ -59,16 +59,28 @@ describe('project', () => {
   });
 
   it('keeps the listed project after adding a user server', async () => {
-    list().mockResolvedValue([]);
+    list().mockResolvedValue({ servers: [] });
     await mcpConfigStore.showProject('C:/dev/a');
     await mcpConfigStore.add({ name: 'x', transport: 'stdio', commandOrUrl: 'y', scope: 'user' });
     expect(list()).toHaveBeenLastCalledWith('C:/dev/a', undefined);
   });
 });
 
+describe("a project whose settings the user hasn't said to use", () => {
+  it('has its servers left out, and the store says so until they are listed', async () => {
+    const list = mockGroveBench.mcpConfigList as ReturnType<typeof vi.fn>;
+    list.mockResolvedValueOnce({ servers: [SERVER], projectLeftOut: true }).mockResolvedValueOnce({ servers: [SERVER] });
+    await mcpConfigStore.showProject('C:/dev/a');
+    expect(mcpConfigStore.servers).toEqual([SERVER]);
+    expect(mcpConfigStore.projectLeftOut).toBe(true);
+    await mcpConfigStore.refresh();
+    expect(mcpConfigStore.projectLeftOut).toBe(false);
+  });
+});
+
 describe('agent', () => {
   it("sends every call to the chosen agent's configuration", async () => {
-    (mockGroveBench.mcpConfigList as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (mockGroveBench.mcpConfigList as ReturnType<typeof vi.fn>).mockResolvedValue({ servers: [] });
     await mcpConfigStore.showProject('C:/dev/a');
     await mcpConfigStore.showAgent('codex');
     expect(mockGroveBench.mcpConfigList).toHaveBeenLastCalledWith('C:/dev/a', 'codex');

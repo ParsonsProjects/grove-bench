@@ -35,6 +35,7 @@ class FakeGitHost extends EventEmitter {
   kill(): boolean { return true; }
 }
 
+const realPlatform = process.platform;
 let stopHosts = () => {};
 const agents: HostedProcess[] = [];
 /** Real processes standing in for an agent the agent host started. */
@@ -42,6 +43,7 @@ const standIns: ReturnType<typeof spawn>[] = [];
 
 afterEach(() => {
   vi.useRealTimers();
+  Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true });
   stopHosts();
   // On Windows the stand-in git host's "taskkill" kills nothing.
   for (const proc of agents.splice(0)) if (proc.pid && proc.exitCode === null && proc.signalCode === null) process.kill(proc.pid);
@@ -75,7 +77,7 @@ async function agentHostGaveUp() {
     agents.push(proc);
     return proc;
   };
-  return { gitHost, spawnAgent };
+  return { hosts, gitHost, spawnAgent };
 }
 
 /** The command that kills `pid`'s tree: taskkill on Windows, else the ps
@@ -132,6 +134,18 @@ describe('process host: an agent started in the main process, the agent host giv
 
     await expect(killed).resolves.toBe(true);
     expect(mockExeca.mock.calls).toEqual([[file, args, { timeout: 10_000, reject: false }]]);
+  });
+});
+
+describe('process host: a command started in the main process', () => {
+  it('is found on PATH only, on Windows, as in the host', async () => {
+    const PATH = process.platform === 'win32' ? '' : process.env.PATH;
+    const { hosts } = await agentHostGaveUp();
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const proc = hosts.spawnProcess('node', ['--version'], { env: { PATH } });
+    agents.push(proc);
+    const failed = new Promise((resolve) => { proc.on('error', resolve); proc.on('spawn', () => resolve('started')); });
+    await expect(failed).resolves.toMatchObject({ code: 'ENOENT', path: 'node' });
   });
 });
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import http from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import posthog from 'posthog-js';
@@ -8,25 +8,31 @@ import posthog from 'posthog-js';
 let requests: string[] = [];
 /** The names of the events that reached the server. */
 let events: string[] = [];
+/** Those events, whole. */
+let sent: SentEvent[] = [];
 const server = http.createServer((req, res) => {
   requests.push(`${req.method} ${req.url?.split('?')[0]}`);
   const chunks: Buffer[] = [];
   req.on('data', (chunk: Buffer) => chunks.push(chunk));
   req.on('end', () => {
-    events.push(...eventNames(Buffer.concat(chunks)));
+    const arrived = eventsIn(Buffer.concat(chunks));
+    sent.push(...arrived);
+    events.push(...arrived.map((e) => e.event));
     res.setHeader('access-control-allow-origin', '*');
     res.end('{}');
   });
 });
 
+interface SentEvent { event: string; properties: Record<string, unknown> }
+
 /** The events in a request: one or a batch, gzipped (sent at once) or not
  *  (sent from PostHog's queue). */
-function eventNames(body: Buffer): string[] {
+function eventsIn(body: Buffer): SentEvent[] {
   try {
     const gzipped = body[0] === 0x1f && body[1] === 0x8b;
     const json = JSON.parse((gzipped ? gunzipSync(body) : body).toString('utf8')) as unknown;
-    const list = (Array.isArray(json) ? json : (json as { batch?: unknown[] }).batch ?? [json]) as { event?: unknown }[];
-    return list.map((e) => e.event).filter((name): name is string => typeof name === 'string');
+    const list = (Array.isArray(json) ? json : (json as { batch?: unknown[] }).batch ?? [json]) as Partial<SentEvent>[];
+    return list.filter((e): e is SentEvent => typeof e.event === 'string');
   } catch {
     return [];
   }
@@ -53,7 +59,11 @@ afterAll(() => {
 beforeEach(() => {
   requests = [];
   events = [];
+  sent = [];
 });
+
+// Off again for the next test: opting in sends something only when it was off.
+afterEach(() => analytics.setAnalyticsEnabled(false));
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -109,5 +119,45 @@ describe('analytics opt-out', () => {
     expect(posthog.get_distinct_id()).not.toBe(before.id);
     expect(posthog.get_property('$device_id')).not.toBe(before.device);
     expect(localStorage.getItem(STORED)).toContain(posthog.get_distinct_id());
+  });
+});
+
+/** Long enough for the queue on a slow runner. */
+const ARRIVES = { timeout: QUEUE_WAIT_MS * 2.5 };
+
+describe('what an event says', () => {
+  it("leaves the page's address out of every event PostHog sends", async () => {
+    await optIn();
+    analytics.trackEvent('session_created', { mode: 'new' });
+    await vi.waitFor(() => expect(events).toContain('session_created'), ARRIVES);
+
+    expect(sent.find((e) => e.event === 'session_created')?.properties).toMatchObject({ mode: 'new', distinct_id: posthog.get_distinct_id() });
+    const all = JSON.stringify(sent);
+    expect(all).not.toContain(window.location.host);
+    for (const name of ['$current_url', '$pathname', '$host', '$referrer', '$session_entry_url']) expect(all).not.toContain(`"${name}"`);
+  });
+
+  it("cuts a crash report down to the error, its files' names and their lines", async () => {
+    await optIn();
+    analytics.reportCrash({
+      source: 'main',
+      kind: 'unhandledRejection',
+      message: "ENOENT: no such file or directory, open 'C:\\clients\\Acme Secret\\notes.md'\nthe plan for Acme",
+      stack: "Error: ENOENT: no such file or directory, open 'C:\\clients\\Acme Secret\\notes.md'\nthe plan for Acme\n"
+        + '    at Object.open (C:\\Users\\Jo Smith\\AppData\\Local\\Programs\\grove-bench\\resources\\app.asar\\dist\\main\\index.js:10:5)\n'
+        + '    at load (file:///C:/Users/Jo%20Smith/AppData/Local/Programs/grove-bench/resources/app.asar/dist/main/memory-D4fG5hJk.js:20:7)',
+      timestamp: 1,
+    });
+    await vi.waitFor(() => expect(events).toContain('$exception'), ARRIVES);
+
+    const { properties } = sent.find((e) => e.event === '$exception')!;
+    const [error] = properties.$exception_list as { type: string; value: string; stacktrace: { frames: Record<string, unknown>[] } }[];
+    expect(error).toMatchObject({ type: 'unhandledRejection', value: "ENOENT: no such file or directory, open 'notes.md'" });
+    // PostHog lists the innermost call last.
+    expect(error.stacktrace.frames).toEqual([
+      expect.objectContaining({ function: 'load', filename: 'memory-D4fG5hJk.js', lineno: 20, colno: 7 }),
+      expect.objectContaining({ function: 'Object.open', filename: 'index.js', lineno: 10, colno: 5 }),
+    ]);
+    expect(JSON.stringify(sent)).not.toMatch(/Acme|Smith|AppData|grove-bench/);
   });
 });

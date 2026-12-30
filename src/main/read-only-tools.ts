@@ -13,27 +13,31 @@
  *   flag it is, and anything the shell would replace or run (`$HOME`, `<(cmd)`,
  *   `{a,b}`) prompts.
  * - No network-fetch tools are auto-approved (WebFetch/WebSearch prompt):
- *   read-anything + fetch-any-URL is an exfiltration channel. npm's registry
- *   commands prompt for the same reason: a project's .npmrc names the registry.
+ *   read-anything + fetch-any-URL is an exfiltration channel. npm's commands
+ *   prompt for the same reason, `npm ls` too: a project's .npmrc names the
+ *   registry, which npm calls to look for its own updates.
  * - Reads are scoped to the worktree: absolute paths, `~`, and `..` traversal
  *   outside it prompt — both in tool inputs (Read/Grep/Glob) and in Bash
  *   command arguments. Links inside the worktree are not followed.
  * - Commands that can execute or write through flags are excluded (`env`,
  *   `awk`, `sort -o`, `less -o`) or flag-gated (`find -exec`, `rg --pre`,
- *   `uniq in out`).
+ *   `uniq in out`, `printf -v`).
+ * - Commands that can print the environment, where keys are, prompt: jq's and
+ *   gh's filters have `env`.
  * - git takes only a few options before its subcommand, and its flags that
  *   execute or write are rejected, shortened forms included. fetch/ls-remote
  *   only accept configured remote names, never ad-hoc URLs (another
- *   exfiltration channel).
+ *   exfiltration channel) or a folder, whose own config git may act on.
  * - git runs commands named in the config of the repository it finds itself in,
  *   and a branch can hold a whole one in an ordinary folder. So `cd` and
- *   `git -C` only pass for a full path that isn't in another repository.
+ *   `git -C` only pass for a full path that isn't in another repository, and
+ *   has no link in it.
  *
  * This remains a UX layer, not a security boundary — OS-level sandboxing is
  * the enforcement mechanism for untrusted workloads.
  */
 
-import { existsSync } from 'node:fs';
+import { lstatSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import { isPathInside } from './agent-utils.js';
 import type { ToolView } from '../shared/tool-view.js';
@@ -65,15 +69,22 @@ const TOOL_PATH_FIELDS: Record<string, string[]> = {
 const READ_ONLY_COMMANDS = new Set([
   'ls', 'dir', 'pwd', 'cat', 'type', 'head', 'tail', 'more',
   'wc', 'grep', 'egrep', 'fgrep', 'findstr', 'which', 'where',
-  'whoami', 'echo', 'printf', 'stat',
+  'whoami', 'echo', 'stat',
   'du', 'df', 'dirname', 'basename', 'realpath', 'readlink',
-  'cut', 'jq', 'diff', 'cmp', 'uname',
+  'cut', 'diff', 'cmp', 'uname',
   'md5sum', 'sha1sum', 'sha256sum', 'true',
 ]);
 
 /** Commands whose switches start with "/" (`findstr /s`), so a word such as
  *  "/s" is one rather than a path at the root of the disk. */
 const SLASH_SWITCH_COMMANDS = new Set(['findstr', 'dir', 'where']);
+
+/** Commands that are PowerShell's own there, where a path can start with any
+ *  drive or provider (`env:KEY`, `FileSystem::C:\\secret`). */
+const POWERSHELL_READERS = new Set(['ls', 'dir', 'cat', 'type', 'more', 'diff']);
+
+/** What reads the environment in a jq filter, or more filter from a file. */
+const JQ_ENV = /\benv\b|\bENV\b|\b(?:import|include)\b/;
 
 /** `find` flags that execute programs or mutate the filesystem. Prefix-matched
  *  so -execdir, -fprintf, -fprint0 etc. are covered. */
@@ -127,9 +138,6 @@ const GH_READ_PAIRS = new Set([
   'status', 'auth status',
 ]);
 
-/** npm subcommands that only read what is installed. */
-const NPM_READ_SUBCOMMANDS = new Set(['ls', 'list', 'root', 'prefix']);
-
 /** A word of a command, as the shell passes it on. */
 interface ShellWord {
   text: string;
@@ -170,8 +178,11 @@ function shellWords(command: string): ShellWord[] | null {
       if (c === '"' && /[$`]|\\$/.test(quoted)) return null;
       add(quoted);
       i = close;
-    } else if (/\s/.test(c)) {
+    } else if (c === ' ' || c === '\t') {
       end();
+    } else if (/\s/.test(c)) {
+      // A no-break space, a carriage return: part of the word in bash.
+      return null;
     } else if (c === '\\') {
       const next = command[i + 1];
       if (next === undefined || /[\s'"]/.test(next)) return null;
@@ -210,18 +221,47 @@ function insideScope(cwd: string, extraRoots: readonly string[], p: string): boo
   return isPathInside(cwd, p) || extraRoots.some((root) => isPathInside(root, p));
 }
 
+/** What has this name, a link itself rather than what it leads to. */
+function entryAt(p: string): Stats | 'unknown' | undefined {
+  try {
+    return lstatSync(p, { throwIfNoEntry: false });
+  } catch {
+    return 'unknown';
+  }
+}
+
+function isLink(p: string): boolean {
+  const entry = entryAt(p);
+  return entry === 'unknown' || !!entry?.isSymbolicLink();
+}
+
 /** Whether `dir` is a full path inside the worktree (or a linked one) where
  *  git would use that worktree's repository, not one below it. A relative
- *  path won't do: the shell may be in another folder by now. */
+ *  path won't do: the shell may be in another folder by now. Nor one through
+ *  a link, which git sees as the folder it leads to. */
 function inWorktreeRepository(dir: string, cwd: string | undefined, extraRoots: readonly string[]): boolean {
   if (!cwd || !path.isAbsolute(dir)) return false;
   const target = path.resolve(dir);
   const root = [cwd, ...extraRoots].find((r) => isPathInside(r, target));
   if (!root) return false;
   for (let d = target; path.relative(root, d) !== ''; d = path.dirname(d)) {
-    if (existsSync(path.join(d, 'HEAD')) || existsSync(path.join(d, '.git'))) return false;
+    if (isLink(d) || entryAt(path.join(d, 'HEAD')) || entryAt(path.join(d, '.git'))) return false;
   }
   return true;
+}
+
+/** What a command's parts share. */
+interface CommandContext {
+  /** The shell is bash; otherwise any of the common Windows ones, or bash. */
+  bash: boolean;
+  /** Folders its git commands may run in, `cd`s so far included. */
+  dirs: string[];
+}
+
+/** Whether git takes this for a remote it has configured. Without one of that
+ *  name it looks for a folder or a bundle: `evil`, or `evil.git`. */
+function isConfiguredRemote(name: string, dirs: readonly string[]): boolean {
+  return isRemoteName(name) && !dirs.some((d) => entryAt(path.join(d, name)) || entryAt(path.join(d, `${name}.git`)));
 }
 
 /**
@@ -230,7 +270,7 @@ function inWorktreeRepository(dir: string, cwd: string | undefined, extraRoots: 
  * (--flag=/path, -f/path, /G:C:\\path). `~` and `..` traversal always reject;
  * absolute paths must resolve inside `cwd` (reject all when cwd is unknown).
  */
-function referencesPathOutsideCwd(raw: string, cwd: string | undefined, extraRoots: readonly string[], slashSwitches: boolean): boolean {
+function referencesPathOutsideCwd(raw: string, cwd: string | undefined, extraRoots: readonly string[], syntax: { slashSwitches: boolean; anyDrive: boolean }): boolean {
   const candidates = [raw];
   const eq = raw.indexOf('=');
   if (eq > 0) candidates.push(raw.slice(eq + 1));
@@ -242,7 +282,8 @@ function referencesPathOutsideCwd(raw: string, cwd: string | undefined, extraRoo
     if (c === '..' || /^\.\.[\\/]/.test(c) || /[\\/]\.\.([\\/]|$)/.test(c)) return true;
     // "C:secret" is a path too, from that drive's current folder.
     const isDrivePath = /^[A-Za-z]:/.test(c);
-    const isSwitch = slashSwitches && /^\/[^/]+$/.test(c);
+    if (syntax.anyDrive && /^[^\\/:]{2,}:/.test(c)) return true;
+    const isSwitch = syntax.slashSwitches && /^\/[A-Za-z](?::[^/]*)?$/.test(c);
     if (isDrivePath || c.startsWith('\\') || (c.startsWith('/') && !isSwitch)) {
       if (!cwd) return true;
       if (!insideScope(cwd, extraRoots, path.resolve(c))) return true;
@@ -252,17 +293,17 @@ function referencesPathOutsideCwd(raw: string, cwd: string | undefined, extraRoo
 }
 
 /** Classify a single simple command (no shell operators). */
-function isReadOnlySimpleCommand(segment: string, cwd: string | undefined, extraRoots: readonly string[]): boolean {
+function isReadOnlySimpleCommand(segment: string, cwd: string | undefined, extraRoots: readonly string[], ctx: CommandContext): boolean {
   const words = shellWords(segment);
   if (!words) return false;
   if (words.length === 0) return true; // empty segment (e.g. trailing ;)
-  if (!isReadOnlyWords(words.map((w) => w.text), words, cwd, extraRoots)) return false;
+  if (!isReadOnlyWords(words.map((w) => w.text), words, cwd, extraRoots, ctx)) return false;
   // Backslashes: safe only if it is however the shell reads them.
   return words.every((w) => w.windowsText === null)
-    || isReadOnlyWords(words.map((w) => w.windowsText ?? w.text), words, cwd, extraRoots);
+    || isReadOnlyWords(words.map((w) => w.windowsText ?? w.text), words, cwd, extraRoots, ctx);
 }
 
-function isReadOnlyWords(tokens: string[], words: readonly ShellWord[], cwd: string | undefined, extraRoots: readonly string[]): boolean {
+function isReadOnlyWords(tokens: string[], words: readonly ShellWord[], cwd: string | undefined, extraRoots: readonly string[], ctx: CommandContext): boolean {
   const cmd = tokens[0].toLowerCase();
   const args = tokens.slice(1);
 
@@ -272,7 +313,10 @@ function isReadOnlyWords(tokens: string[], words: readonly ShellWord[], cwd: str
   const outside = (t: string, i: number) => {
     const { windowsText } = words[i];
     if (windowsText !== null && t !== windowsText && /^[A-Za-z]:\\/.test(windowsText)) return false;
-    return referencesPathOutsideCwd(t, cwd, extraRoots, SLASH_SWITCH_COMMANDS.has(cmd));
+    return referencesPathOutsideCwd(t, cwd, extraRoots, {
+      slashSwitches: !ctx.bash && SLASH_SWITCH_COMMANDS.has(cmd),
+      anyDrive: !ctx.bash && POWERSHELL_READERS.has(cmd),
+    });
   };
   if (tokens.some(outside)) return false;
 
@@ -283,7 +327,15 @@ function isReadOnlyWords(tokens: string[], words: readonly ShellWord[], cwd: str
 
   switch (cmd) {
     case 'cd':
-      return args.length === 1 && inWorktreeRepository(args[0], cwd, extraRoots);
+      if (args.length !== 1 || !inWorktreeRepository(args[0], cwd, extraRoots)) return false;
+      ctx.dirs.push(args[0]);
+      return true;
+    case 'printf':
+      // -v sets a variable, such as PATH.
+      return !isFlag(args[0] ?? '');
+    case 'jq':
+      // -f and -L take the filter, or parts of it, from a file.
+      return !args.some((t) => JQ_ENV.test(t) || t.startsWith('--from-file') || /^-[^-]*[fL]/.test(t));
     case 'find':
       return !args.some((t) => FIND_MUTATING_FLAG_PREFIXES.some((p) => t.startsWith(p)));
     case 'rg':
@@ -299,24 +351,24 @@ function isReadOnlyWords(tokens: string[], words: readonly ShellWord[], cwd: str
     case 'hostname':
       return args.length === 0;
     case 'git':
-      return isReadOnlyGit(args, cwd, extraRoots);
+      return isReadOnlyGit(args, cwd, extraRoots, ctx);
     case 'gh':
       return isReadOnlyGh(args);
-    case 'npm':
-      return NPM_READ_SUBCOMMANDS.has(args[0]?.toLowerCase()) || (args.length === 1 && ['--version', '-v'].includes(args[0]));
     // Version probes for common runtimes are harmless.
-    case 'node': case 'npx': case 'python': case 'python3': case 'deno': case 'bun': case 'tsc':
+    case 'node': case 'npm': case 'npx': case 'python': case 'python3': case 'deno': case 'bun': case 'tsc':
       return args.length === 1 && ['--version', '-v', '-V'].includes(args[0]);
     default:
       return false;
   }
 }
 
-function isReadOnlyGit(args: readonly string[], cwd: string | undefined, extraRoots: readonly string[]): boolean {
+function isReadOnlyGit(args: readonly string[], cwd: string | undefined, extraRoots: readonly string[], ctx: CommandContext): boolean {
+  const dirs = [...ctx.dirs];
   let i = 0;
   while (i < args.length && isFlag(args[i])) {
     if (args[i] === '-C') {
       if (!inWorktreeRepository(args[i + 1] ?? '', cwd, extraRoots)) return false;
+      dirs.push(args[i + 1]);
       i += 2;
     } else if (GIT_SAFE_GLOBAL_FLAGS.has(args[i])) {
       i += 1;
@@ -342,7 +394,8 @@ function isReadOnlyGit(args: readonly string[], cwd: string | undefined, extraRo
       // channel (data in the URL) and, for exotic schemes, an exec vector. A
       // refspec with a target ("main:main") moves a local branch.
       const [remote, ...refs] = rest.filter((t) => !isFlag(t));
-      return (remote === undefined || isRemoteName(remote)) && !refs.some((r) => /[:+]/.test(r));
+      // Without a name it is the branch's remote, or else origin.
+      return isConfiguredRemote(remote ?? 'origin', dirs) && !refs.some((r) => /[:+]/.test(r));
     }
     case 'reflog':
       // expire, delete, drop and write change it.
@@ -359,7 +412,7 @@ function isReadOnlyGit(args: readonly string[], cwd: string | undefined, extraRo
     }
     case 'remote':
       if (rest.length === 0 || (rest.length === 1 && ['-v', '--verbose'].includes(rest[0]))) return true;
-      return (rest[0] === 'show' || rest[0] === 'get-url') && rest.slice(1).every((t) => isFlag(t) || isRemoteName(t));
+      return (rest[0] === 'show' || rest[0] === 'get-url') && rest.slice(1).every((t) => isFlag(t) || isConfiguredRemote(t, dirs));
     case 'stash':
       return rest[0] === 'list' || rest[0] === 'show';
     case 'config':
@@ -373,6 +426,7 @@ function isReadOnlyGit(args: readonly string[], cwd: string | undefined, extraRo
 
 function isReadOnlyGh(args: readonly string[]): boolean {
   if (!GH_READ_PAIRS.has(args.slice(0, 2).join(' ').toLowerCase()) && args[0]?.toLowerCase() !== 'status') return false;
+  if (args.some((t) => /^(?:--jq|-[^-]*q)/.test(t)) && args.some((t) => JQ_ENV.test(t))) return false;
   return !args.some((t) =>
     // Opens the browser, or prints the sign-in token.
     /^(?:--(?:web|show-token)(?:=.*)?|-[^-]*[wt].*)$/.test(t)
@@ -390,13 +444,15 @@ function isReadOnlyGh(args: readonly string[]): boolean {
  * command substitution (`$(`, `<(`, backticks) and variables are rejected,
  * and operators split the command even inside quotes. That over-rejects (e.g. grepping
  * for a literal ">") but never under-rejects; rejected commands simply fall
- * back to the normal permission prompt.
+ * back to the normal permission prompt. `bash` is false for a command that may
+ * run in another shell.
  */
-export function isReadOnlyBashCommand(command: string, cwd?: string, extraRoots: readonly string[] = []): boolean {
+export function isReadOnlyBashCommand(command: string, cwd?: string, extraRoots: readonly string[] = [], bash = true): boolean {
   if (typeof command !== 'string' || command.trim() === '') return false;
   if (/[>`]|[$<]\(/.test(command)) return false;
   const segments = command.split(/&&|\|\||[;|&\n]/);
-  return segments.every((s) => isReadOnlySimpleCommand(s, cwd, extraRoots));
+  const ctx: CommandContext = { bash, dirs: cwd ? [cwd, ...extraRoots] : [] };
+  return segments.every((s) => isReadOnlySimpleCommand(s, cwd, extraRoots, ctx));
 }
 
 /** Characters that let a command run another in some shell even though bash
@@ -404,9 +460,9 @@ export function isReadOnlyBashCommand(command: string, cwd?: string, extraRoots:
  *  method calls, cmd.exe expands `%var%` and escapes with `^`, and control
  *  characters such as a lone carriage return, which PowerShell reads as a
  *  line break the bash split doesn't make. PowerShell also reads curly quotes
- *  and long dashes as plain ones. */
+ *  and long dashes as plain ones, and a comma as the start of another path. */
 // eslint-disable-next-line no-control-regex
-const NON_BASH_EXEC_CHARS = /[(){}@$%^\x00-\x1f\x7f\u2010-\u201f]/;
+const NON_BASH_EXEC_CHARS = /[(){}@$%^,\x00-\x1f\x7f\u2010-\u201f]/;
 
 /**
  * Read-safe classification of a call an adapter described with a ToolView
@@ -426,7 +482,7 @@ function isReadOnlyView(view: ToolView, cwd: string | undefined, extraRoots: rea
   if (view.kind === 'shell') {
     const command = view.command;
     if (typeof command !== 'string' || NON_BASH_EXEC_CHARS.test(command)) return false;
-    return isReadOnlyBashCommand(command, cwd, extraRoots);
+    return isReadOnlyBashCommand(command, cwd, extraRoots, false);
   }
   return false;
 }

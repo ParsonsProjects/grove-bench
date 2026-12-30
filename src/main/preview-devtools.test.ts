@@ -1,5 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
-import { EVAL_TIMEOUT_MS, emulationCommands, evaluateInPage, type DevToolsSend } from './preview-devtools.js';
+import { EventEmitter } from 'node:events';
+import type { Debugger } from 'electron';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { EVAL_TIMEOUT_MS, emulationCommands, evaluateInPage, frameWasUsed, type DevToolsSend } from './preview-devtools.js';
 import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
 
 describe('emulationCommands', () => {
@@ -156,5 +158,75 @@ describe('evaluateInPage', () => {
     const text = await evaluateInPage(send, 'x');
     expect(text.length).toBeLessThan(20_200);
     expect(text).toContain('[Result cut at 20000 characters.');
+  });
+});
+
+describe('frameWasUsed', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  interface FakeFrame { url: string; used: boolean; frames?: FakeFrame[] }
+
+  /** A page whose top-level frames each have a process (session) of their own,
+   *  as other sites' and sandboxed frames do. */
+  function fakePage(frames: FakeFrame[]) {
+    const byId = new Map<string, FakeFrame>();
+    const sessions = new Map<string | undefined, FakeFrame>([[undefined, { url: 'https://app.test/', used: true, frames }]]);
+    let attached = false;
+    const dbg = Object.assign(new EventEmitter(), {
+      isAttached: () => attached,
+      attach: vi.fn(() => { attached = true; }),
+      detach: vi.fn(() => { attached = false; }),
+      sendCommand: vi.fn((method: string, params: { frameId?: string; contextId?: string }, session?: string): Promise<unknown> => {
+        const own = sessions.get(session)!;
+        switch (method) {
+          case 'Target.setAutoAttach':
+            for (const [i, frame] of (own.frames ?? []).entries()) {
+              const sessionId = `${session ?? 'page'}/${i}`;
+              sessions.set(sessionId, frame);
+              dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId });
+            }
+            return Promise.resolve({});
+          case 'Page.getFrameTree':
+            byId.set(`${session}`, own);
+            return Promise.resolve({ frameTree: { frame: { id: `${session}`, url: own.url } } });
+          case 'Page.createIsolatedWorld':
+            return Promise.resolve({ executionContextId: params.frameId });
+          default:
+            return Promise.resolve({ result: { type: 'boolean', value: byId.get(params.contextId!)!.used } });
+        }
+      }),
+    });
+    return { dbg: dbg as unknown as Debugger, sendCommand: dbg.sendCommand, detach: dbg.detach };
+  }
+
+  it('says whether the frame was clicked in, wherever it is in the page', async () => {
+    const { dbg, sendCommand, detach } = fakePage([
+      { url: 'https://ads.test/ad', used: false },
+      { url: 'https://docs.test/', used: true, frames: [{ url: 'about:srcdoc', used: true }] },
+    ]);
+    expect(await frameWasUsed(dbg, 'https://ads.test/ad#top', true)).toBe(false);
+    expect(await frameWasUsed(dbg, 'about:srcdoc', true)).toBe(true);
+    expect(await frameWasUsed(dbg, 'https://gone.test/', true)).toBe(false);
+    expect(detach).toHaveBeenCalledTimes(3);
+    // Read where the page's own scripts can't fake it.
+    const world = expect.objectContaining({ contextId: expect.any(String) });
+    for (const [method, params] of sendCommand.mock.calls) if (method === 'Runtime.evaluate') expect(params).toEqual(world);
+  });
+
+  it('can ask for every frame at the address, when there is no telling which one it was', async () => {
+    const { dbg } = fakePage([{ url: 'about:srcdoc', used: true }, { url: 'about:srcdoc', used: false }]);
+    expect(await frameWasUsed(dbg, 'about:srcdoc', true)).toBe(false);
+    expect(await frameWasUsed(dbg, 'about:srcdoc', false)).toBe(true);
+  });
+
+  it("says no while another question is open, or when the page doesn't answer", async () => {
+    vi.useFakeTimers();
+    const { dbg, sendCommand, detach } = fakePage([{ url: 'https://docs.test/', used: true }]);
+    sendCommand.mockImplementation(() => new Promise(() => {}));
+    const first = frameWasUsed(dbg, 'https://docs.test/', true);
+    expect(await frameWasUsed(dbg, 'https://docs.test/', true)).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await first).toBe(false);
+    expect(detach).toHaveBeenCalledOnce();
   });
 });

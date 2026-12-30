@@ -19,6 +19,7 @@ import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:c
 import crossSpawn from 'cross-spawn';
 import { EventEmitter } from 'node:events';
 import { Readable, Writable } from 'node:stream';
+import { findOnPath, isLookedUp, launchEnv, notFoundError } from './process-host-launch.js';
 import {
   reviveError, serializeError, type SpawnEvent, type SpawnRequest, type StdioRequest,
 } from './process-host-protocol.js';
@@ -306,32 +307,32 @@ export function createSpawnRunner(
   function start({ id, file, args, cwd, env, findCommand, stdout, shell }: SpawnRequest): void {
     const startedAt = now();
     let child: ChildProcess;
-    let notFound = false;
     // The part of the launch that was finding the command (process-host-launch.ts):
     // none when it wasn't searched for.
     let findMs = 0;
     try {
       // stdout 'ignore': the process's output goes nowhere, so none is posted.
       const stdio: SpawnOptions['stdio'] = stdout === 'ignore' ? ['pipe', 'ignore', 'pipe'] : 'pipe';
-      const options: SpawnOptions = { cwd, env, stdio, windowsHide: true, ...(shell ? { shell: true } : {}) };
+      const options: SpawnOptions = { cwd, env: launchEnv(env), stdio, windowsHide: true, ...(shell ? { shell: true } : {}) };
       // A shell gets one command line, joined here as execa joins it (Node
       // would join it too, warning that it does from Node 24). Otherwise
       // cross-spawn's parse finds the command and wraps a .cmd shim in
       // cmd.exe, as execa does before it spawns. It reads the disk, which is
-      // why it runs here and not on the main process.
+      // why it runs here and not on the main process. On Windows a command
+      // given by name is always looked for here: it is found on PATH only
+      // (findOnPathOnly), where a shell, or Windows, would look in `cwd`
+      // first. One that isn't there throws ENOENT.
       const findStart = now();
-      const parsed = !shell && findCommand ? crossSpawn._parse(file, args, options) : undefined;
-      if (parsed) findMs = now() - findStart;
-      const launch = shell ? { command: [file, ...args].join(' '), args: [], options }
-        : parsed ?? { command: file, args, options };
-      // On Windows a command it didn't find (no `file`) still starts, as
-      // cmd.exe, which exits 1: "'npm' is not recognized as an internal or
-      // external command".
-      notFound = parsed !== undefined && process.platform === 'win32' && !parsed.file;
+      const lookUp = isLookedUp(file);
+      let launch: Pick<ReturnType<typeof crossSpawn._parse>, 'command' | 'args' | 'options'> = { command: file, args, options };
+      if (shell) launch = { command: [lookUp ? quotedOnPath(file, env) : file, ...args].join(' '), args: [], options };
+      else if (findCommand || lookUp) launch = crossSpawn._parse(file, args, options);
+      if (findCommand || lookUp) findMs = now() - findStart;
       child = spawn(launch.command, launch.args, launch.options);
     } catch (e) {
       // Node throws some failed starts (EINVAL, EPERM, ENAMETOOLONG, a bad
-      // argument) rather than emitting them. Report them on the next tick,
+      // argument) rather than emitting them, as does looking for a command
+      // that isn't there. Report them on the next tick,
       // as Node reports the rest: run in the main process (the agent host
       // down), they would otherwise reach the HostedProcess before
       // spawnProcess has returned it, with nobody listening yet.
@@ -358,13 +359,7 @@ export function createSpawnRunner(
     // Writing to a process that has exited fails here, not in the caller.
     child.stdin?.on('error', (e) => post({ type: 'stdin-error', id, error: serializeError(e) }));
     child.on('error', (e) => post({ type: 'error', id, error: serializeError(e) }));
-    child.on('exit', (code, signal) => {
-      // That cmd.exe is reported as Node reports a program that isn't there
-      // (and cross-spawn's own spawn does): ENOENT, with no exit. Callers
-      // can tell "not installed" from a failure, on Windows too.
-      if (notFound && code === 1) post({ type: 'error', id, error: serializeError(notFoundError(file)) });
-      else post({ type: 'exit', id, code, signal });
-    });
+    child.on('exit', (code, signal) => post({ type: 'exit', id, code, signal }));
     child.on('close', () => {
       children.delete(id);
       // Close comes last: after the answer to a tree kill still running.
@@ -403,7 +398,9 @@ function stopAlone(child: ChildProcess): boolean {
   }
 }
 
-/** The error Node's spawn gives for a program that isn't there. */
-function notFoundError(file: string): Error {
-  return Object.assign(new Error(`spawn ${file} ENOENT`), { code: 'ENOENT', syscall: `spawn ${file}`, path: file });
+/** A command found on PATH, quoted for a command line. */
+function quotedOnPath(file: string, env: SpawnRequest['env']): string {
+  const found = findOnPath(file, env);
+  if (!found) throw notFoundError(file);
+  return `"${found}"`;
 }

@@ -174,6 +174,8 @@ export interface QuestionOption {
 
 export interface QuestionItem {
   question: string;
+  /** The question with nothing left out (ToolQuestion). */
+  full?: string;
   header: string;
   options: QuestionOption[];
   multiSelect: boolean;
@@ -606,6 +608,9 @@ class MessageStore {
    *  Prevents stale SDK mode_sync events from overwriting the user's choice.
    *  Cleared on system_init (new query) or authoritative session mode_sync. */
   private userExplicitMode: Record<string, boolean> = {};
+  /** Modes a switch to was refused, on `model`, since the agent last started
+   *  (Auto, for a model or account without it): cycleMode skips them. */
+  private refusedModes: Record<string, { model: string; modes: Set<PermissionMode> }> = {};
 
   private cleanups = new Map<string, () => void>();
 
@@ -1347,7 +1352,26 @@ class MessageStore {
       this.openRewindDialog(sessionId);
       return 'sent';
     }
+    if (this.switchModeCommand(sessionId, trimmed)) {
+      // Typed over a queued message open in the box: that one stays as it was.
+      this.cancelQueuedEdit(sessionId);
+      return 'sent';
+    }
     return this.submitOrQueue(sessionId, { displayText: trimmed, outgoing: trimmed, isCommand: true });
+  }
+
+  /** /plan and /code switch the mode, as the message box's own picker does,
+   *  for an agent with Plan mode (Claude Code's, which doesn't take either
+   *  command from Grove). To another agent they are only text. Before its
+   *  controls have loaded the agent is taken to have it; main refuses a mode
+   *  it doesn't offer. */
+  private switchModeCommand(sessionId: string, command: string): boolean {
+    const mode = command === '/plan' ? 'plan' : command === '/code' ? 'default' : null;
+    if (!mode) return false;
+    const modeControl = this.getControlDescriptors(sessionId).find((d) => d.id === CONTROL_IDS.permissionMode);
+    if (modeControl && !modeControl.options.some((o) => o.value === 'plan')) return false;
+    void this.setMode(sessionId, mode);
+    return true;
   }
 
   private submitOrQueue(sessionId: string, item: Omit<QueuedMessage, 'id'>): 'sent' | 'queued' {
@@ -1813,6 +1837,11 @@ class MessageStore {
   }
 
   private dispatch(sessionId: string, item: Omit<QueuedMessage, 'id'>) {
+    if (item.isCommand && this.switchModeCommand(sessionId, item.outgoing)) {
+      // No turn follows whose end would send the next one.
+      this.flushQueue(sessionId);
+      return;
+    }
     this.startedOn(sessionId, item.about ?? []);
     if (item.isCommand) {
       this.sendCommand(sessionId, item.outgoing);
@@ -1937,17 +1966,28 @@ class MessageStore {
 
   async setMode(sessionId: string, mode: PermissionMode) {
     const previousMode = this.modeBySession[sessionId] ?? 'default';
+    const model = this.modelBySession[sessionId] ?? '';
     this.modeBySession[sessionId] = mode;
     // Mark as user-explicit so stale SDK mode_sync events don't overwrite it
     this.userExplicitMode[sessionId] = true;
     try {
       await window.groveBench.setMode(sessionId, mode);
+      this.refusedModes[sessionId]?.modes.delete(mode);
     } catch (e) {
       // Roll back to previous mode if the IPC failed
       console.warn('[setMode] IPC failed, rolling back:', e);
+      this.refusedModes[sessionId] = { model, modes: new Set([...this.refusedOn(sessionId, model), mode]) };
+      // Unless another was picked meanwhile.
+      if (this.modeBySession[sessionId] !== mode) return;
       this.modeBySession[sessionId] = previousMode;
       delete this.userExplicitMode[sessionId];
+      this.pushMessage(sessionId, { kind: 'system', id: nextId(), level: 'warning', text: "Couldn't switch the mode. The thread is still in the one it was in." });
     }
+  }
+
+  private refusedOn(sessionId: string, model: string): ReadonlySet<PermissionMode> {
+    const refused = this.refusedModes[sessionId];
+    return refused?.model === model ? refused.modes : new Set();
   }
 
   cycleMode(sessionId: string) {
@@ -1958,12 +1998,16 @@ class MessageStore {
     const declared = this.getControlDescriptors(sessionId)
       .find((d) => d.id === CONTROL_IDS.permissionMode)
       ?.options.map((o) => o.value as PermissionMode);
-    const modes: readonly PermissionMode[] = declared && declared.length > 0
+    const offered: readonly PermissionMode[] = declared && declared.length > 0
       ? declared
       : ['default', 'acceptEdits', 'readSafe'];
+    // One just refused would be again, and stop the cycle there. Picking it
+    // from the list still tries.
+    const refused = this.refusedOn(sessionId, this.modelBySession[sessionId] ?? '');
+    const modes = offered.filter((m) => m === current || !refused.has(m));
     const idx = modes.indexOf(current);
     const next = modes[(idx + 1) % modes.length];
-    void this.setMode(sessionId, next);
+    if (next && next !== current) void this.setMode(sessionId, next);
   }
 
   private pushMessage(sessionId: string, msg: ChatMessage) {
@@ -2922,6 +2966,7 @@ class MessageStore {
     if (event.toolCategory === 'question') {
       const questions: QuestionItem[] = (toolViewOf(event).questions ?? []).map((q) => ({
         question: q.question,
+        ...(q.full ? { full: q.full } : {}),
         header: q.header ?? '',
         options: q.options.map((o) => ({ label: o.label, description: o.description ?? '' })),
         multiSelect: q.multiSelect === true,
@@ -3188,6 +3233,7 @@ class MessageStore {
     if (event.source === 'session') {
       this.modeBySession[sessionId] = event.mode;
       delete this.userExplicitMode[sessionId];
+      delete this.refusedModes[sessionId];
     } else if (!this.userExplicitMode[sessionId]) {
       this.modeBySession[sessionId] = event.mode;
     }
@@ -3275,22 +3321,12 @@ class MessageStore {
       this.openRewindDialog(sessionId);
       return;
     }
+    if (this.switchModeCommand(sessionId, trimmed)) return;
     if (trimmed === '/clear') {
       this.pendingClear[sessionId] = true;
     }
     // Like a prompt, a command moves the thread on from the suggestion.
     this.clearPromptSuggestion(sessionId);
-    // Sync mode when user issues mode-changing slash commands, for an agent
-    // with Plan mode (Claude Code's). To another agent they are only text.
-    // Before its controls have loaded, the agent is taken to have it, as
-    // before agents could differ.
-    const modeControl = this.getControlDescriptors(sessionId).find((d) => d.id === CONTROL_IDS.permissionMode);
-    const hasPlanMode = !modeControl || modeControl.options.some((o) => o.value === 'plan');
-    if (hasPlanMode && trimmed === '/plan') {
-      this.modeBySession[sessionId] = 'plan';
-    } else if (hasPlanMode && trimmed === '/code') {
-      this.modeBySession[sessionId] = 'default';
-    }
     this.pushMessage(sessionId, {
       kind: 'user',
       id: nextId(),
@@ -3604,7 +3640,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queuePausedBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.pendingMessageAfterClear, this.stoppingSession, this.awaitingResponse, this.userExplicitMode,
+      this.pendingMessageAfterClear, this.stoppingSession, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 

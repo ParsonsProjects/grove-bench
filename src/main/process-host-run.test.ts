@@ -18,6 +18,7 @@ import { HOST_STOPPED_MESSAGE } from './process-host.js';
 import { recordCommandPids, runInAgentHost, START_WAIT_MS } from './process-host-run.js';
 import { inBackground } from './background-work.js';
 import { isNetworkError } from './gh.js';
+import { logger } from './logger.js';
 
 /** The next command spawnProcess starts, driven by the test as the host
  *  would drive it. */
@@ -203,6 +204,17 @@ describe('runInAgentHost', () => {
     // Killed by the agent host, which has it.
     expect(sentOnConnect(cmd.proc)).toEqual([{ type: 'kill-tree' }]);
     expect(await failed).toMatchObject({ message: expect.stringMatching(/^Command timed out after 60000 milliseconds: claude mcp list/), timedOut: true, stdout: 'figma: checking' });
+  });
+
+  it("doesn't log a command's arguments when it can't be stopped", async () => {
+    vi.useFakeTimers();
+    const cmd = nextCommand();
+    vi.spyOn(cmd.proc, 'killTree').mockRejectedValue(new Error('taskkill timed out'));
+    const failed = runInAgentHost('claude', ['mcp', 'add', '-e', 'API_KEY=sk-fake'], { shell: true, timeout: 30_000 }).catch((e: unknown) => e);
+    cmd.started();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failed;
+    expect(logger.warn).toHaveBeenCalledWith("[process-host] couldn't stop claude:", expect.any(Error));
   });
 
   it('counts its time limit from its start, not while it waits for the agent host to start or restart', async () => {

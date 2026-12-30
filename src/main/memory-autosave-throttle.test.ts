@@ -226,7 +226,15 @@ describe('extraction response handling', () => {
     expect(mockMemory.writeMemoryFile).toHaveBeenCalledTimes(1);
     const [, relPath, content] = mockMemory.writeMemoryFile.mock.calls[0];
     expect(relPath).toBe('sessions/s1-feat.md');
-    expect(content).toContain('First message');
+    expect(content).toContain('Session: feat');
+  });
+
+  it("keeps the user's words out of that note, as no model has left keys out of them", async () => {
+    adapter.generateText.mockRejectedValue(new Error('offline'));
+    const events = [{ type: 'user_message', text: 'Deploy with the key sk-fake-1234' } as unknown as AgentEvent, ...makeEvents(3)];
+    await triggerTurnAutoSave(opts(events).o);
+    expect(mockMemory.writeMemoryFile).toHaveBeenCalledTimes(1);
+    expect(mockMemory.writeMemoryFile.mock.calls[0][2]).not.toMatch(/sk-fake|Deploy|msg 0/);
   });
 
   it('does not overwrite an existing session note with the fallback', async () => {

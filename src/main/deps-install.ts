@@ -98,9 +98,7 @@ export async function installDependencies(cwd: string, manager: PackageManager, 
  * otherwise rejects as execa did, with `exitCode` and what it wrote to
  * stderr (which the caller shows), or with the error that kept it from
  * starting: `code` ENOENT when the package manager isn't installed, which the
- * caller skips quietly. On Windows too, where cmd.exe runs the missing one
- * and exits 1 ("is not recognized"): the agent host reports that as ENOENT
- * (createSpawnRunner).
+ * caller skips quietly.
  */
 function finished(proc: HostedProcess, command: string): Promise<void> {
   let stderr = '';
