@@ -180,41 +180,16 @@ export function setSdkForTests(sdk: typeof import('@anthropic-ai/claude-agent-sd
 
 // ─── Tool calls ───
 
-/** File-writing tools mapped to the input field that holds the target path. */
-const WRITE_TOOL_PATH_FIELD: Record<string, string> = {
-  Edit: 'file_path',
-  Write: 'file_path',
-  MultiEdit: 'file_path',
-  NotebookEdit: 'notebook_path',
-};
-
 /**
  * Claude's own checks in the shared policy (its `guard`): with a sandbox,
  * Bash runs without a prompt when the sandbox config opts in (matching SDK
- * semantics), and a file write outside the sandbox's allowWrite folders is
- * refused even if the tool is always allowed. Read-safe mode's sandbox
- * deliberately does NOT opt in to the first: there the sandbox is an
- * enforcement backstop and Bash approval stays with the read-only
- * classifier in the session's permission handler.
+ * semantics). Read-safe mode's sandbox deliberately does NOT: there the
+ * sandbox is an enforcement backstop and Bash approval stays with the
+ * read-only classifier in the session's permission handler. The sandbox
+ * confines commands only: an edit outside Claude's folders is asked about.
  */
-export function sandboxDecision(
-  toolName: string,
-  input: Record<string, unknown>,
-  config: Pick<AdapterConfig, 'cwd' | 'sandbox'>,
-): PolicyDecision | null {
-  const sandbox = config.sandbox as { autoAllowBashIfSandboxed?: boolean; filesystem?: { allowWrite?: string[] } } | null | undefined;
-  if (!sandbox) return null;
-  if (sandbox.autoAllowBashIfSandboxed && toolName === 'Bash') return { behavior: 'allow' };
-  const pathField = WRITE_TOOL_PATH_FIELD[toolName];
-  const filePath = pathField ? input[pathField] : undefined;
-  const allowWrite = sandbox.filesystem?.allowWrite;
-  if (typeof filePath === 'string' && filePath && allowWrite && allowWrite.length > 0) {
-    const resolved = path.resolve(config.cwd, filePath);
-    if (!allowWrite.some((dir) => isPathInside(path.resolve(config.cwd, dir), resolved))) {
-      return { behavior: 'deny', reason: 'guard', message: `Path "${filePath}" is outside the allowed write directories` };
-    }
-  }
-  return null;
+export function sandboxDecision(toolName: string, config: Pick<AdapterConfig, 'sandbox'>): PolicyDecision | null {
+  return config.sandbox?.autoAllowBashIfSandboxed && toolName === 'Bash' ? { behavior: 'allow' } : null;
 }
 
 // Re-exported so existing importers (tests) keep working after the move to
@@ -236,6 +211,9 @@ interface MessageContext {
    *  and Read-safe (toSdkPermissionMode), so a 'default' it reports is
    *  translated back to the one Grove is in. */
   groveMode?: PermissionMode;
+  /** Claude is in Plan mode: picked, or one it entered by itself, which
+   *  groveMode doesn't follow. */
+  planning?: boolean;
   /** Turns the query's running cost total into each turn's cost. Without
    *  one, each result is read as the first of a new conversation. */
   cost?: RunningCost;
@@ -443,6 +421,7 @@ export function transformMessage(
         }
         // Older SDKs sent the mode as permission_mode.
         const modeValue = m.permissionMode ?? (m as { permission_mode?: typeof m.permissionMode }).permission_mode;
+        if (modeValue) ctx.planning = modeValue === 'plan';
         const mode = modeValue && fromSdkSyncMode(modeValue, ctx);
         if (mode) events.push({ type: 'mode_sync', mode, source: 'sdk' });
       } else if (message.subtype === 'informational') {
@@ -2491,6 +2470,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       // come before always-allow.
       const call = policyCall(toolName, input);
       const { category } = call;
+      // An ask rule or a hook of the user's or the project's.
+      const mustAsk = options.matchedAskRule !== undefined || options.decisionReasonType === 'rule' || options.decisionReasonType === 'hook';
       const decision = decideToolCall(call, {
         cwd: config.cwd,
         attachmentsDir: config.attachmentsDir,
@@ -2502,10 +2483,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         protectedEditRoots: config.protectedEditRoots,
         // Edit and Read-safe. An edit with a reason to ask isn't one of the
         // plain ones: a file Claude Code guards (.claude, .bashrc, ...), an
-        // `ask` rule, Plan mode, a path outside its folders.
+        // `ask` rule, Plan mode, a path outside its folders ('workingDir').
+        // So one without is inside them.
         approveEditsInWorktree: approvesEdits(ctx.groveMode) && !options.decisionReasonType && !options.matchedAskRule,
+        agentCheckedFolders: true,
+        editMustAsk: mustAsk || options.decisionReasonType === 'mode' || ctx.planning,
         linkedWorktrees: config.additionalDirectories,
-        guard: () => sandboxDecision(toolName, input, config),
+        guard: () => sandboxDecision(toolName, config),
       });
       if (decision.behavior === 'deny') return { behavior: 'deny' as const, message: decision.message };
       if (decision.behavior === 'allow') return { behavior: 'allow' as const, updatedInput: input };
@@ -2523,8 +2507,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         isPlanExecution: toolName === 'ExitPlanMode',
         toolCategory: category,
         planText: toolName === 'ExitPlanMode' && typeof input.plan === 'string' ? input.plan : undefined,
-        // An ask rule or a hook of the user's or the project's.
-        mustAsk: options.matchedAskRule !== undefined || options.decisionReasonType === 'rule' || options.decisionReasonType === 'hook',
+        mustAsk,
       });
       // updatedPermissions are the SDK's own suggestions above, handed back
       // when the user picks Always allow.
@@ -2688,6 +2671,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const ctx: MessageContext = {
       toolUseMap: new Map(),
       groveMode: config.permissionMode,
+      planning: config.permissionMode === 'plan',
       cost: new RunningCost(config.resumeSessionId ? (config.priorCostUsd ?? null) : null),
       tokens: new RunningTokens(config.resumeSessionId ? (config.priorTokens ?? null) : null),
       models: new RunningModels(config.resumeSessionId ? (config.priorModels ?? null) : null),
@@ -2893,6 +2877,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         ctx.groveMode = mode;
         try {
           await q.setPermissionMode(toSdkPermissionMode(mode));
+          ctx.planning = mode === 'plan';
         } catch (e) {
           if (ctx.groveMode === mode) ctx.groveMode = before;
           throw e;

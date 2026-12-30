@@ -1672,24 +1672,14 @@ describe('userMessageContent()', () => {
 // ─── sandboxDecision (Claude's checks in the shared tool policy) ───
 
 describe('sandboxDecision()', () => {
-  const cwd = path.resolve('/wt/abc');
-
   it('has nothing to say without a sandbox', () => {
-    expect(sandboxDecision('Bash', { command: 'ls' }, { cwd, sandbox: null })).toBeNull();
-    expect(sandboxDecision('Write', { file_path: '/etc/x' }, { cwd, sandbox: null })).toBeNull();
+    expect(sandboxDecision('Bash', { sandbox: null })).toBeNull();
   });
 
   it('runs Bash without a prompt only when the sandbox opts in', () => {
-    expect(sandboxDecision('Bash', { command: 'ls' }, { cwd, sandbox: { autoAllowBashIfSandboxed: true } })).toEqual({ behavior: 'allow' });
-    expect(sandboxDecision('Bash', { command: 'ls' }, { cwd, sandbox: { autoAllowBashIfSandboxed: false } })).toBeNull();
-  });
-
-  it('refuses a file write outside the allowed folders, notebooks included', () => {
-    const sandbox = { filesystem: { allowWrite: ['.'] } };
-    expect(sandboxDecision('Edit', { file_path: 'src/a.ts' }, { cwd, sandbox })).toBeNull();
-    expect(sandboxDecision('Write', { file_path: path.resolve('/elsewhere/a.ts') }, { cwd, sandbox })).toMatchObject({ behavior: 'deny', reason: 'guard' });
-    expect(sandboxDecision('NotebookEdit', { notebook_path: '../out.ipynb' }, { cwd, sandbox })).toMatchObject({ behavior: 'deny' });
-    expect(sandboxDecision('Read', { file_path: path.resolve('/elsewhere/a.ts') }, { cwd, sandbox })).toBeNull();
+    expect(sandboxDecision('Bash', { sandbox: { autoAllowBashIfSandboxed: true } })).toEqual({ behavior: 'allow' });
+    expect(sandboxDecision('Bash', { sandbox: { autoAllowBashIfSandboxed: false } })).toBeNull();
+    expect(sandboxDecision('Write', { sandbox: { autoAllowBashIfSandboxed: true } })).toBeNull();
   });
 });
 

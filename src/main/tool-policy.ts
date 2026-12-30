@@ -53,6 +53,13 @@ export interface PolicyContext {
   /** The thread's linked projects' worktrees (AdapterConfig.linkedWorktrees),
    *  and for Claude Code the other folders it may work in. */
   linkedWorktrees?: readonly string[] | null;
+  /** The agent has checked the edit is inside the folders it may work in,
+   *  links followed: Claude Code, which has some Grove doesn't know of (a
+   *  subagent's worktree, folders from the user's Claude settings). */
+  agentCheckedFolders?: boolean;
+  /** The agent wants this edit asked about whatever Grove's allow rules say:
+   *  Plan mode, an ask rule or a hook. */
+  editMustAsk?: boolean;
   /** Linked projects' own folders (AdapterConfig.protectedEditRoots): an
    *  edit there is refused, whatever the rules say. */
   protectedEditRoots?: readonly string[] | null;
@@ -73,7 +80,8 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
 
   const refused = refusedToolCall(call, ctx);
   if (refused) return refused;
-  if (ruleVerdict(call, ctx)?.behavior === 'allow') return { behavior: 'allow' };
+  const mustAsk = call.category === 'edit' && ctx.editMustAsk;
+  if (!mustAsk && ruleVerdict(call, ctx)?.behavior === 'allow') return { behavior: 'allow' };
 
   // The files the user attached are saved outside the checkout, and the
   // message gives the agent their paths: reading them needs no prompt.
@@ -88,7 +96,7 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
 
   if (ctx.alwaysAllowedTools.has(call.toolName)) return { behavior: 'allow' };
 
-  if (ctx.approveEditsInWorktree && call.category === 'edit' && editsInsideWorktree(call.view, ctx.cwd, ctx.linkedWorktrees ?? [])) {
+  if (ctx.approveEditsInWorktree && call.category === 'edit' && editsInsideWorktree(call.view, ctx.cwd, ctx.linkedWorktrees ?? [], ctx.agentCheckedFolders)) {
     return { behavior: 'allow' };
   }
   return { behavior: 'ask' };
@@ -150,17 +158,39 @@ function ruleVerdict(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'toolAll
     const paths = call.category === 'edit' || call.category === 'read' ? pathsOf(call.view) : [];
     if (paths.length === 0) return check(call.specifier);
     verdicts = paths.map((p) => {
-      const spelled = pathSpellings(ctx.cwd, path.resolve(ctx.cwd, p)).map((s) => check(s));
-      // A link in the worktree: what it leads to is denied, but not allowed,
-      // by a rule that names it.
+      const file = path.resolve(ctx.cwd, p);
+      const spelled = pathSpellings(ctx.cwd, file).map((s) => check(s));
+      // Denied too: what a link in the worktree leads to, and in an agent's
+      // own worktree the file as named from there.
       const linked = linkTarget(ctx.cwd, p);
       const target = linked ? pathSpellings(realTarget(ctx.cwd), linked).map((s) => check(s)) : [];
-      return [...spelled, ...target].find((v) => v?.behavior === 'deny') ?? spelled.find((v) => v?.behavior === 'allow') ?? null;
+      const copy = AGENT_WORKTREE.exec(file.split(path.sep).join('/'));
+      const inCopy = copy ? pathSpellings(file.slice(0, copy[0].length), file).map((s) => check(s)) : [];
+      const denied = [...spelled, ...target, ...inCopy].find((v) => v?.behavior === 'deny');
+      if (denied) return denied;
+      if (!spelled.some((v) => v?.behavior === 'allow')) return null;
+      // An edit also needs a rule for where its links lead.
+      const allows = (s: string) => check(s)?.behavior === 'allow';
+      return call.category !== 'edit' || realNames(file, ctx).some(allows) ? { behavior: 'allow' } : null;
     });
   }
   const denied = verdicts.find((v) => v?.behavior === 'deny');
   if (denied) return denied;
   return verdicts.every((v) => v?.behavior === 'allow') ? { behavior: 'allow' } : null;
+}
+
+/** The names an allow rule may give the file a path really leads to, links
+ *  followed: its own, and those it has under the worktree or a folder a rule
+ *  names, when that folder is itself reached through a link. */
+function realNames(file: string, { cwd, toolAllowRules }: Pick<PolicyContext, 'cwd' | 'toolAllowRules'>): string[] {
+  const target = realTarget(file);
+  // `edit(D:/notes/*.md)`: D:/notes
+  const named = toolAllowRules.map((rule) => /\(([^*?]*)[\\/]/.exec(rule.pattern)?.[1] ?? '').filter((dir) => path.isAbsolute(dir));
+  const under = [cwd, ...named]
+    .map((dir) => [dir, realTarget(dir)])
+    .filter(([, real]) => isPathInside(real, target))
+    .map(([dir, real]) => path.join(dir, path.relative(real, target)));
+  return [target, ...under].flatMap((name) => pathSpellings(cwd, name));
 }
 
 /** The ways a rule may write a file's path: from the worktree (`src/a.ts`)
@@ -211,6 +241,11 @@ const AGENT_SETTINGS = new RegExp('(?:^|/)(?:'
   + '|\\.github/(?:copilot|hooks|extensions|agents)(?:/|$)|\\.github/(?:mcp|lsp)\\.json$'
   + ')');
 
+/** A worktree Claude Code made for a subagent or for itself (EnterWorktree),
+ *  in its project's folder: `.claude/` by name, but a checkout like any. */
+const AGENT_WORKTREE = /^.*?\/\.claude\/worktrees\/[^/]+(?=\/)/;
+const AGENT_WORKTREES = /(^|\/)\.claude\/worktrees\/[^/]+\//g;
+
 /** Where a write to `file` lands, links followed. The file may not exist
  *  yet, nor what a link points at. */
 function realTarget(file: string, links = 0): string {
@@ -236,18 +271,21 @@ export function isGitInternal(root: string, file: string): boolean {
 }
 
 /** Whether every path an edit names is inside the worktree, or one of the
- *  thread's linked worktrees, links followed, and none is git's own or an
- *  agent's settings (none named, or not all of them: no). Claude Code asks about those itself;
- *  for other agents Grove has to. */
-export function editsInsideWorktree(view: ToolView, cwd: string, linkedWorktrees: readonly string[] = []): boolean {
+ *  thread's linked worktrees, links followed (`agentChecked`: the agent has
+ *  made sure of that, for all its folders), and none is git's own or an
+ *  agent's settings (none named, or not all of them: no). Claude Code asks
+ *  about most of those itself; for other agents Grove has to. */
+export function editsInsideWorktree(view: ToolView, cwd: string, linkedWorktrees: readonly string[] = [], agentChecked = false): boolean {
   const paths = pathsOf(view);
   return view.kind === 'edit' && paths.length > 0 && paths.every((p) => {
     const resolved = path.resolve(cwd, p);
-    const root = [cwd, ...linkedWorktrees].find((w) => isPathInside(w, resolved));
+    // Without a folder Grove knows, the whole path is looked at.
+    const root = [cwd, ...linkedWorktrees].find((w) => isPathInside(w, resolved)) ?? (agentChecked ? path.parse(resolved).root : undefined);
     if (root === undefined || isGitInternal(root, resolved)) return false;
     const [realRoot, target] = [realTarget(root), realTarget(resolved)];
-    return isPathInside(realRoot, target)
-      && ![path.relative(root, resolved), path.relative(realRoot, target)].some((rel) => AGENT_SETTINGS.test(plainPath(rel)));
+    return (agentChecked || isPathInside(realRoot, target))
+      && ![path.relative(root, resolved), path.relative(realRoot, target)]
+        .some((rel) => AGENT_SETTINGS.test(plainPath(rel).replace(AGENT_WORKTREES, '$1')));
   });
 }
 

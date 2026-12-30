@@ -729,7 +729,7 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
       expect(await decide(['NotebookEdit', { notebook_path: '/repo/wt/a.ipynb', new_source: 'x' }])).toBe('allow');
       expect(onPermissionRequest).not.toHaveBeenCalled();
       expect(await decide(['Bash', { command: 'rm -rf src' }])).toBe('deny');
-      expect(await decide(write('/elsewhere/a.ts'))).toBe('deny');
+      expect(await decide(write('/elsewhere/a.ts'), { decisionReasonType: 'workingDir' })).toBe('deny');
       // Claude Code's own reasons to ask: a file it guards, the project's
       // ask rule (alone, or with the tool's own reason), Plan mode.
       expect(await decide(write('/repo/wt/.bashrc'), { decisionReasonType: 'safetyCheck' })).toBe('deny');
@@ -737,6 +737,37 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
       expect(await decide(write('/repo/wt/a.ts'), { matchedAskRule: { source: 'projectSettings', toolName: 'Edit' } })).toBe('deny');
       expect(await decide(write('/repo/wt/a.ts'), { decisionReasonType: 'mode' })).toBe('deny');
       expect(onPermissionRequest).toHaveBeenCalledTimes(6);
+    });
+
+    it("applies edits in folders only Claude Code knows of, but the agents' settings there", async () => {
+      const onPermissionRequest = vi.fn(() => Promise.resolve<PermissionResponse>({ behavior: 'deny', message: 'no' }));
+      const { options } = await start({ permissionMode: 'readSafe', sandbox: { filesystem: { allowWrite: ['/repo/wt'] } }, onPermissionRequest });
+      const copy = '/repo/main/.claude/worktrees/agent-1';
+      for (const file of [`${copy}/src/a.ts`, '/notes/n.txt']) {
+        expect(await options.canUseTool(...write(file), plain), file).toMatchObject({ behavior: 'allow' });
+      }
+      expect(onPermissionRequest).not.toHaveBeenCalled();
+      // Asked about, not refused.
+      await options.canUseTool(...write(`${copy}/opencode.json`), plain);
+      await options.canUseTool(...write('/elsewhere/a.ts'), { ...plain, decisionReasonType: 'workingDir' });
+      expect(onPermissionRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it("doesn't let an allow rule answer Plan mode, an ask rule or a hook", async () => {
+      const onPermissionRequest = vi.fn(() => Promise.resolve<PermissionResponse>({ behavior: 'deny', message: 'no' }));
+      const { options, handle, fake } = await start({ permissionMode: 'plan', toolAllowRules: [{ pattern: 'edit(src/**)' }], onPermissionRequest });
+      const decide = async (why = {}) =>
+        ((await options.canUseTool(...write(path.resolve('/repo/wt/src/.claude/a.md')), { ...plain, ...why })) as PermissionResponse).behavior;
+      // Plan mode, where Claude Code gives a file it guards as its reason.
+      expect(await decide({ decisionReasonType: 'safetyCheck' })).toBe('deny');
+      await handle.setPermissionMode!('acceptEdits');
+      for (const type of ['mode', 'rule', 'hook']) expect(await decide({ decisionReasonType: type }), type).toBe('deny');
+      expect(await decide({ matchedAskRule: { source: 'userSettings', toolName: 'Edit' } })).toBe('deny');
+      expect(await decide({ decisionReasonType: 'safetyCheck' })).toBe('allow');
+      // Plan mode the agent went into by itself.
+      fake.send({ type: 'system', subtype: 'status', permissionMode: 'plan', session_id: 's1' });
+      await handle.events[Symbol.asyncIterator]().next();
+      expect(await decide({ decisionReasonType: 'safetyCheck' })).toBe('deny');
     });
 
     it('follows a mode changed while it runs', async () => {
@@ -763,18 +794,6 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
       await options.canUseTool('Bash', { command: 'cat .env' }, { ...call, ...why });
     }
     expect(onPermissionRequest.mock.calls.map(([request]) => request.mustAsk)).toEqual([true, true, true, false, false]);
-  });
-
-  it("refuses a write outside the sandbox's folders, even for a tool the user always allows", async () => {
-    const onPermissionRequest = vi.fn();
-    const { options } = await start({
-      sandbox: { filesystem: { allowWrite: ['/repo/wt'] } }, alwaysAllowedTools: new Set(['Write']), onPermissionRequest,
-    });
-    expect(await options.canUseTool('Write', { file_path: '/etc/hosts', content: 'x' }, call))
-      .toEqual({ behavior: 'deny', message: 'Path "/etc/hosts" is outside the allowed write directories' });
-    expect(await options.canUseTool('Write', { file_path: 'src/a.ts', content: 'x' }, call))
-      .toEqual({ behavior: 'allow', updatedInput: { file_path: 'src/a.ts', content: 'x' } });
-    expect(onPermissionRequest).not.toHaveBeenCalled();
   });
 
   it('allows shell commands without asking in a sandbox that says so', async () => {

@@ -36,6 +36,10 @@ Agents other than Claude Code (Gemini CLI, GitHub Copilot CLI, OpenCode and agen
 
 Some file edits still ask in Edit and Read-safe, as the file could make something run later: anything in a `.git` folder, and agents' own settings (`.claude`, `.mcp.json`, `.gemini`, `opencode.json`, `.opencode`, `.vscode`, and Copilot's in `.github`). So does an edit through a link that leads out of the worktree. Claude Agent also asks about shell startup files and a few others.
 
+With Claude Agent, the worktree here includes the other folders it may work in: ones your Claude settings add (`additionalDirectories`), and the worktree a subagent works in or Claude makes for itself. An edit anywhere else asks, in Read-safe too.
+
+A Claude subagent whose own file sets a permission mode (`permissionMode`) follows that mode while the thread is in Ask, Edit or Read-safe. One with `acceptEdits` edits files and runs `rm`, `cp` and `mkdir` in the worktree without asking.
+
 If your Claude settings or the project's have an `ask` rule or a hook that asks, you are asked in Edit and Read-safe too.
 
 Read-safe and Auto differ in who decides: Read-safe uses a fixed allowlist inside Grove and asks you about everything else. Auto hands the decision to Claude's classifier and rarely prompts, so the agent can run tests, commit and so on without you, at the cost of a model making the call.
