@@ -24,6 +24,7 @@ import {
   branchHasRemote,
   renameBranch,
   fileDiff,
+  fileDiffArgs,
   blobLines,
   gitPatch,
   MAX_TEXT_FILE_BYTES,
@@ -489,21 +490,21 @@ describe('fileDiff()', () => {
   it('diffs the working tree against the index for unstaged changes', async () => {
     mockExeca.mockResolvedValue(printed('unstaged patch'));
     const out = await fileDiff('/repo', 'src/a.ts', { staged: false });
-    expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--', 'src/a.ts'], { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
     expect(out).toBe('unstaged patch');
   });
 
   it('diffs the index against HEAD for staged changes (--cached)', async () => {
     mockExeca.mockResolvedValue(printed('staged patch'));
     const out = await fileDiff('/repo', 'src/a.ts', { staged: true });
-    expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--cached', '--', 'src/a.ts'], { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs(['--cached'], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
     expect(out).toBe('staged patch');
   });
 
   it('defaults to the unstaged (working-tree) diff', async () => {
     mockExeca.mockResolvedValue(printed(''));
     await fileDiff('/repo', 'src/a.ts');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--', 'src/a.ts'], { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
   });
 
   it('stops git at a limit the caller gives', async () => {

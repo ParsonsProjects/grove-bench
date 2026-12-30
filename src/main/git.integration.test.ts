@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
@@ -54,6 +54,35 @@ function staleLocalBase() {
   commit('m2.txt', 'mine 2');
   return originMain;
 }
+
+describe('fileDiffArgs', () => {
+  const changed = async (...args: Parameters<typeof fileDiffArgs>) =>
+    (await gitPatch(fileDiffArgs(...args), repo))!.split('\n').filter((l) => /^(rename|[-+](?!--|\+\+))/.test(l));
+
+  it('shows what changed in a renamed file', async () => {
+    fs.writeFileSync(path.join(repo, 'old.ts'), Array.from({ length: 30 }, (_, i) => `line ${i}\n`).join(''));
+    run('add', '.');
+    run('commit', '-qm', 'old');
+    run('mv', 'old.ts', 'new.ts');
+    fs.writeFileSync(path.join(repo, 'new.ts'), fs.readFileSync(path.join(repo, 'new.ts'), 'utf8').replace('line 5\n', 'five\n'));
+    expect(await changed(['HEAD'], 'new.ts', 'old.ts')).toEqual(['rename from old.ts', 'rename to new.ts', '-line 5', '+five']);
+  });
+
+  it('takes brackets in a name as they are', async () => {
+    commit('i.tsx', 'i');
+    commit('[id].tsx', 'id');
+    fs.writeFileSync(path.join(repo, 'i.tsx'), 'other file\n');
+    fs.writeFileSync(path.join(repo, '[id].tsx'), 'this file\n');
+    expect(await changed([], '[id].tsx')).toEqual(['-id', '+this file']);
+  });
+
+  it("isn't changed by the user's git config", async () => {
+    run('config', 'color.ui', 'always');
+    run('config', 'diff.external', 'true');
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'edited\n');
+    expect(await changed([], 'base.txt')).toEqual(['-base', '+edited']);
+  });
+});
 
 describe('a local base behind origin', () => {
   it('resolveMergeBase uses origin/<base>', async () => {

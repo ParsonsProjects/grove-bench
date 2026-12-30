@@ -494,6 +494,19 @@ export async function checkoutBranch(
  *  side deleted it. */
 const UNMERGED_DIFF = /^(diff --cc |\* Unmerged path )/;
 
+/** Options for every diff the app draws, so the user's git config can't
+ *  change what comes out: colour codes, another diff program or a text
+ *  conversion would leave nothing to draw. */
+const DRAWN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
+
+/** The arguments to diff one file, with `refs` saying what against what
+ *  (`--cached` included). The names are taken as they are: git would read
+ *  the brackets in `[id].tsx` as a pattern. `renamedFrom`: its old path,
+ *  without which git shows a renamed file as entirely new. */
+export function fileDiffArgs(refs: string[], relPath: string, renamedFrom?: string): string[] {
+  return ['diff', ...DRAWN_DIFF, ...refs, '--', ...(renamedFrom ? [literal(renamedFrom)] : []), literal(relPath)];
+}
+
 /**
  * Diff a single file. `staged` selects the index-vs-HEAD diff (`--cached`);
  * otherwise the working-tree-vs-index diff is returned. Returns the raw unified
@@ -506,13 +519,13 @@ export async function fileDiff(
   opts: { staged?: boolean } = {},
 ): Promise<string | null> {
   const args = opts.staged
-    ? ['diff', '--cached', '--', relPath]
-    : ['diff', '--', relPath];
+    ? fileDiffArgs(['--cached'], relPath)
+    : fileDiffArgs([], relPath);
   const patch = await gitPatch(args, cwd);
   // A file in conflict has a copy per side in the index rather than one to
   // diff against: show it as it is now, conflict markers and all, against
   // HEAD.
-  if (!opts.staged && patch && UNMERGED_DIFF.test(patch)) return gitPatch(['diff', 'HEAD', '--', relPath], cwd);
+  if (!opts.staged && patch && UNMERGED_DIFF.test(patch)) return gitPatch(fileDiffArgs(['HEAD'], relPath), cwd);
   return patch;
 }
 
@@ -529,7 +542,7 @@ export async function isTracked(cwd: string, relPath: string): Promise<boolean> 
 /** Diff a single file against an arbitrary ref (working tree vs `ref`), or
  *  null when it's too large to show (gitPatch). */
 export async function fileDiffAgainst(cwd: string, relPath: string, ref: string): Promise<string | null> {
-  return gitPatch(['diff', ref, '--', relPath], cwd);
+  return gitPatch(fileDiffArgs([ref], relPath), cwd);
 }
 
 /**
