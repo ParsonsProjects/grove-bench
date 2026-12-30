@@ -37,7 +37,7 @@ vi.mock('node:fs', () => ({
 }));
 
 /** What the usage ledger was given, kept in memory instead of on disk. */
-const usageLedger = vi.hoisted(() => ({ records: [] as unknown[] }));
+const usageLedger = vi.hoisted(() => ({ records: [] as unknown[], settled: vi.fn(() => Promise.resolve()) }));
 vi.mock('./usage-ledger.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('./usage-ledger.js')>();
   return {
@@ -45,6 +45,7 @@ vi.mock('./usage-ledger.js', async (importOriginal) => {
     UsageLedger: class {
       record(r: unknown) { usageLedger.records.push(r); }
       read() { return Promise.resolve({ records: usageLedger.records, backfilling: false }); }
+      settled() { return usageLedger.settled(); }
     },
   };
 });
@@ -1659,6 +1660,25 @@ describe('AgentSessionManager limits', () => {
     expect((await sessionManager.usageSummary(null)).byThread).toEqual([expect.objectContaining({ thread: 'test-ledger', title: 'feat/usage', removed: true, usd: 0.4 })]);
 
     await sessionManager.destroySession('test-ledger');
+  });
+
+  it('gives the export every turn once older history is in, with threads named as they are now', async () => {
+    const win = makeMockWindow();
+    usageLedger.records.length = 0;
+    await sessionManager.createSession({ id: 'test-export', branch: 'feat/usage', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    sessionManager.renameSession('test-export', 'Renamed');
+    vi.mocked(worktreeManager.threadLabels).mockImplementation(async () => new Map([['test-export', { title: 'In the manifest', repoPath: '/repo', agent: 'mock' }]]));
+    const older = { thread: 'test-export', agent: 'mock', usd: 1, tokens: { input: 1, output: 1 }, ms: 1, backfilled: true };
+    usageLedger.settled.mockImplementationOnce(async () => { usageLedger.records.push(older); });
+
+    const { records, labels } = await sessionManager.usageRecords();
+    expect(records).toEqual([older]);
+    expect(labels.get('test-export')?.title).toBe('Renamed');
+    // As the dialog names it.
+    expect((await sessionManager.usageSummary(null)).byThread[0]).toMatchObject({ title: 'Renamed', removed: false });
+
+    vi.mocked(worktreeManager.threadLabels).mockResolvedValue(new Map());
+    await sessionManager.destroySession('test-export');
   });
 
   it('saves how full the context is at each turn\'s end, for the meter of a thread opened again', async () => {

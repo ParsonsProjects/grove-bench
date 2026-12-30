@@ -22,7 +22,7 @@ const m = vi.hoisted(() => {
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
       'getSessionAdapter', 'getWorktreePath', 'analyzeSkillSuggestionsForRepo', 'respondToPermission',
       'respondToElicitation', 'rewindFiles', 'bringBackFiles', 'getCheckpointDiff', 'listCheckpoints', 'getDiffHistory',
-      'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'getSystemInfo', 'setLinked', 'unlinkStopped',
+      'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'usageRecords', 'getSystemInfo', 'setLinked', 'unlinkStopped',
     ),
     worktreeManager: fns(
       'validateRepo', 'cleanupOrphans', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
@@ -132,6 +132,7 @@ import { execa } from 'execa';
 import { IPC } from '../shared/types.js';
 import { checkoutId } from '../shared/checkout-id.js';
 import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionPreview } from '../shared/types.js';
+import { localDay } from '../shared/limits.js';
 import * as git from './git.js';
 import * as gh from './gh.js';
 import { generateBranchName } from './branch-name.js';
@@ -1368,6 +1369,44 @@ describe('LIMITS_THREAD_USAGE', () => {
     expect(await invoke(IPC.LIMITS_THREAD_USAGE, '../../x')).toEqual(none);
     expect(await invoke(IPC.LIMITS_THREAD_USAGE, 'a/b')).toEqual(none);
     expect(m.sessionManager.threadUsage).not.toHaveBeenCalled();
+  });
+});
+
+describe('USAGE_EXPORT', () => {
+  const turn = (at: number, title: string) => ({ at, thread: 'gone', title, agent: 'claude-code', usd: 0.5, tokens: { input: 10, output: 1 }, ms: 1000 });
+  const options = () => vi.mocked(dialog.showSaveDialog).mock.calls.at(-1)!.at(-1) as Electron.SaveDialogOptions;
+
+  beforeEach(() => {
+    m.sessionManager.usageRecords.mockResolvedValue({ records: [turn(1000, 'Old'), turn(5000, 'New')], labels: new Map() });
+  });
+
+  it('asks where to save, and writes the range\'s turns there', async () => {
+    const file = path.join(tmp, 'usage.csv');
+    vi.mocked(dialog.showSaveDialog).mockResolvedValue({ canceled: false, filePath: file });
+
+    expect(await invoke(IPC.USAGE_EXPORT, 2000)).toBe(file);
+    expect(options()).toMatchObject({ title: 'Export usage', filters: [{ name: 'CSV', extensions: ['csv'] }] });
+    expect(path.basename(options().defaultPath!)).toBe(`grove-usage-${localDay(2000)}-to-${localDay()}.csv`);
+    const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\r\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain(',New,gone,');
+    expect(m.logger.info).toHaveBeenCalledWith('Exported usage as CSV (1 rows)');
+  });
+
+  it('exports all time for anything that isn\'t a time', async () => {
+    const file = path.join(tmp, 'usage-all.csv');
+    vi.mocked(dialog.showSaveDialog).mockResolvedValue({ canceled: false, filePath: file });
+    for (const since of [null, undefined, NaN, '2000']) {
+      await invoke(IPC.USAGE_EXPORT, since);
+      expect(path.basename(options().defaultPath!)).toBe(`grove-usage-all-time-to-${localDay()}.csv`);
+      expect(fs.readFileSync(file, 'utf8').trimEnd().split('\r\n')).toHaveLength(3);
+    }
+  });
+
+  it('reads and writes nothing when the dialog is cancelled', async () => {
+    vi.mocked(dialog.showSaveDialog).mockResolvedValue({ canceled: true, filePath: '' });
+    expect(await invoke(IPC.USAGE_EXPORT, null)).toBeNull();
+    expect(m.sessionManager.usageRecords).not.toHaveBeenCalled();
   });
 });
 

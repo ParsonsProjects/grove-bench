@@ -10,7 +10,8 @@
    * running (a subagent's open its thread), background tasks (with Stop),
    * the rate limit and memory compaction, the agent's tasks (a list of
    * their own, with a way back), how many files the thread has (which opens
-   * the Files tab), and how long the last turn took and what it cost (StatusBarLastTurn).
+   * the Files tab), and how long the last turn took and what it cost, with
+   * links to all threads' usage and the limits (StatusBarLastTurn).
    */
   import { messageStore, type ChatToolCallMessage, type PendingTool } from '../stores/messages.svelte.js';
   import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
@@ -85,9 +86,7 @@
   let files = $derived(items?.files ?? []);
   let progress = $derived(taskProgress(tasks));
 
-  let lastResult = $derived(messageStore.lastResult(sessionId));
   let failed = $derived(lastTurnFailed(messageStore.getMessages(sessionId)));
-  let hasLastTurn = $derived(lastResult?.durationMs !== undefined || lastResult?.totalCostUsd !== undefined);
 
   type Now = {
     word: string;
@@ -380,10 +379,8 @@
       </div>
     {/if}
 
-    {#if hasLastTurn}
-      <div class="mt-3 pt-2 border-t border-border">
-        <StatusBarLastTurn {sessionId} active={open} onclose={() => (open = false)} />
-      </div>
-    {/if}
+    <div class="mt-3 pt-2 border-t border-border">
+      <StatusBarLastTurn {sessionId} active={open} onclose={() => (open = false)} />
+    </div>
   {/if}
 </StatusBarPopover>

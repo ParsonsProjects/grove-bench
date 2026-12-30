@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import type { AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage } from '../shared/types.js';
+import type { AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageRecord, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage } from '../shared/types.js';
 import { CONTROL_IDS, MCP_SIGN_IN_TIMEOUT_MS, isMcpServerDown, isPermissionMode, subagentParent } from '../shared/types.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { openCutOff } from '../shared/cut-off.js';
@@ -40,7 +40,7 @@ import { within } from './within.js';
 import { previewManager } from './preview.js';
 import type { Emit, ManagedSession, SessionCompletionResult } from './session-types.js';
 import { SessionEventStore, TRANSIENT_EVENT_TYPES, eventLogPath, getEventsDir } from './session-event-store.js';
-import { UsageLedger, eventLogSources, recordOf, summarize, usageLedgerPath } from './usage-ledger.js';
+import { UsageLedger, eventLogSources, recordOf, summarize, usageLedgerPath, type ThreadLabel } from './usage-ledger.js';
 import { lastSystemInit, systemInfoOf } from '../shared/live-events.js';
 import { StreamDeltas, isStreamDelta } from './session-stream.js';
 import {
@@ -2935,13 +2935,28 @@ class AgentSessionManager {
   /** Usage across every thread since `since` (epoch ms; null for all
    *  time), removed threads included, for the Usage dialog. */
   async usageSummary(since: number | null): Promise<UsageSummary> {
-    const [{ records, backfilling }, labels] = await Promise.all([this.usage.read(), worktreeManager.threadLabels()]);
+    const [{ records, backfilling }, labels] = await Promise.all([this.usage.read(), this.usageLabels()]);
+    return { ...summarize(records, since, labels), backfilling };
+  }
+
+  /** Every turn in the ledger, with the threads' names, for the Usage
+   *  dialog's export. Waits for older history to be added, so the file has
+   *  all of it; when that fails, it's what there is. */
+  async usageRecords(): Promise<{ records: readonly UsageRecord[]; labels: ReadonlyMap<string, ThreadLabel> }> {
+    await this.usage.settled();
+    const [{ records }, labels] = await Promise.all([this.usage.read(), this.usageLabels()]);
+    return { records, labels };
+  }
+
+  /** What each thread that still exists is called now. */
+  private async usageLabels(): Promise<Map<string, ThreadLabel>> {
+    const labels = await worktreeManager.threadLabels();
     // A loaded thread's name can be newer than the manifest's.
     for (const s of this.sessions.values()) {
       const label = labels.get(s.id);
       if (label && s.displayName) label.title = s.displayName;
     }
-    return { ...summarize(records, since, labels), backfilling };
+    return labels;
   }
 
   /** Save a thread's spend and spend allowance, which its history may not

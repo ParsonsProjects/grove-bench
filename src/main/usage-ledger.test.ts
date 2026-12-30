@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentEvent, UsageRecord } from '../shared/types.js';
+import { localDay } from '../shared/limits.js';
 import { UsageLedger, backfillThread, eventLogSources, recordOf, summarize, type ThreadLabel } from './usage-ledger.js';
 
 type Result = Extract<AgentEvent, { type: 'result' }>;
@@ -97,6 +98,53 @@ describe('summarize', () => {
   it('says when live recording began, not counting backfilled turns', () => {
     expect(summarize([rec({ at: 1, backfilled: true }), rec({ at: 7 }), rec({ at: 5 })], 6, labels).recordingSince).toBe(5);
     expect(summarize([rec({ at: 1, backfilled: true })], null, labels).recordingSince).toBeNull();
+  });
+});
+
+describe('summarize by day', () => {
+  const env = process.env.TZ;
+  // Restored by name: deleting TZ alone leaves the zone as last set.
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  afterEach(() => {
+    process.env.TZ = env ?? zone;
+    if (env === undefined) delete process.env.TZ;
+  });
+
+  it('groups turns by local day, oldest first, with no row for a day without one', () => {
+    process.env.TZ = 'America/New_York';
+    const at = (day: number, ...time: number[]) => new Date(2026, 5, day, ...(time as [number])).getTime();
+    const records = [
+      rec({ at: at(12, 0), usd: 4 }),
+      rec({ at: at(9, 23, 59, 59, 999), usd: 1 }),
+      rec({ at: at(10, 0), usd: 2, ms: 500 }),
+      rec({ at: at(10, 23, 59, 59, 999), usd: 3 }),
+      rec({ usd: 8 }),
+    ];
+    const s = summarize(records, null, new Map());
+    expect(s.byDay).toEqual([
+      { day: '2026-06-09', usd: 1, input: 100, output: 10, ms: 1000, turns: 1 },
+      { day: '2026-06-10', usd: 5, input: 200, output: 20, ms: 1500, turns: 2 },
+      { day: '2026-06-12', usd: 4, input: 100, output: 10, ms: 1000, turns: 1 },
+    ]);
+    // The days are the total without the undated turns.
+    for (const key of ['usd', 'input', 'output', 'ms', 'turns'] as const) {
+      expect(s.byDay.reduce((sum, d) => sum + d[key], 0)).toBe(s.total[key] - s.undated[key]);
+    }
+    expect(summarize(records, at(10, 0), new Map()).byDay.map((d) => d.day)).toEqual(['2026-06-10', '2026-06-12']);
+  });
+
+  it.each([
+    ['America/New_York', 2026, 2, 8], // 23 hours
+    ['America/New_York', 2026, 10, 1], // 25 hours
+    ['America/Sao_Paulo', 2018, 10, 4], // starts at 01:00
+    ['America/Sao_Paulo', 2018, 1, 17], // ends with 23:00 twice
+  ])('agrees with localDay when the clocks change (%s, %i-%i-%i)', (tz, year, month, day) => {
+    process.env.TZ = tz;
+    const from = new Date(year, month, day - 1).getTime();
+    const times = Array.from({ length: 4 * 24 * 4 }, (_, i) => from + i * 15 * 60_000);
+    const expected = new Map<string, number>();
+    for (const at of times) expected.set(localDay(at), (expected.get(localDay(at)) ?? 0) + 1);
+    expect(summarize(times.map((at) => rec({ at })), null, new Map()).byDay.map((d) => [d.day, d.turns])).toEqual([...expected]);
   });
 });
 
@@ -232,8 +280,10 @@ describe('the ledger on disk', () => {
     const file = path.join(dir, 'usage-ledger.jsonl');
     let fail = true;
     const ledger = new UsageLedger(() => file, async () => { if (fail) throw new Error('no manifest'); return []; });
+    ledger.record(rec({ at: 1 }));
     await ledger.settled();
-    expect((await ledger.read()).backfilling).toBe(true);
+    // What was recorded is still there to show and export.
+    expect(await ledger.read()).toEqual({ records: [rec({ at: 1 })], backfilling: true });
     fail = false;
     await ledger.settled();
     expect((await ledger.read()).backfilling).toBe(false);

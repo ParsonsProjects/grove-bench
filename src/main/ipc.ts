@@ -34,6 +34,7 @@ import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, re
 import { locateChangedFile, openWorktreeFile, showWorktreeFileInFolder } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
+import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
 import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ImageDiffContent, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
@@ -1593,8 +1594,30 @@ export function registerHandlers() {
   ipcMain.handle(IPC.LIMITS_THREAD_USAGE, (_event, sessionId: unknown): Promise<ThreadUsage> | ThreadUsage =>
     isThreadId(sessionId) ? sessionManager.threadUsage(sessionId) : { spendUsd: 0, tokens: { input: 0, output: 0 } });
 
-  ipcMain.handle(IPC.USAGE_SUMMARY, (_event, since: unknown) =>
-    sessionManager.usageSummary(typeof since === 'number' && Number.isFinite(since) ? since : null));
+  /** The start of a usage range (epoch ms), or null for all time. */
+  const usageSince = (since: unknown): number | null => (typeof since === 'number' && Number.isFinite(since) ? since : null);
+
+  ipcMain.handle(IPC.USAGE_SUMMARY, (_event, since: unknown) => sessionManager.usageSummary(usageSince(since)));
+
+  /** Save the turns of a range to a CSV file the user picks. Resolves to
+   *  the path written, or null if cancelled. */
+  ipcMain.handle(IPC.USAGE_EXPORT, async (event, sinceArg: unknown): Promise<string | null> => {
+    const since = usageSince(sinceArg);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.SaveDialogOptions = {
+      title: 'Export usage',
+      defaultPath: path.join(app.getPath('documents'), usageFileName(since)),
+      filters: [{ name: 'CSV', extensions: ['csv'] }],
+    };
+    const picked = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+    if (picked.canceled || !picked.filePath) return null;
+
+    const { records, labels } = await sessionManager.usageRecords();
+    const { text, rows } = freezeLog.timeWork(`usage export, ${records.length} turns`, () => usageCsv(records, since, labels));
+    await fs.writeFile(picked.filePath, text);
+    logger.info(`Exported usage as CSV (${rows} rows)`);
+    return picked.filePath;
+  });
 
   ipcMain.handle(IPC.AGENT_HISTORY, (_event, sessionId: string) => {
     const prelaunch = prelaunchEvents.get(sessionId) ?? [];

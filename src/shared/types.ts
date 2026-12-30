@@ -341,6 +341,9 @@ export interface UsageSummary {
   /** By thread, largest cost first, then most tokens. `removed`: the thread
    *  is gone; title and project are from when it last ran. */
   byThread: (UsageTotals & { thread: string; title: string; repoPath: string; agent: string; removed: boolean; lastAt?: number })[];
+  /** By local calendar day (YYYY-MM-DD, as localDay gives it), oldest
+   *  first. Only days with a turn; undated turns are in none of them. */
+  byDay: (UsageTotals & { day: string })[];
   /** Turns whose date isn't known (from before turns were stamped, with no
    *  prompt time either): counted only in all-time figures. */
   undated: UsageTotals;
@@ -1870,6 +1873,9 @@ export interface GroveBenchAPI {
   getContextUsage(sessionId: string): Promise<ThreadContextUsage | null>;
   /** Usage across every thread since `since` (epoch ms; null for all time). */
   getUsageSummary(since: number | null): Promise<UsageSummary>;
+  /** Save the turns since `since` (epoch ms; null for all time) to a CSV
+   *  file the user picks; the path, or null if cancelled. */
+  exportUsage(since: number | null): Promise<string | null>;
   onAgentEvent(sessionId: string, callback: (event: AgentEvent) => void): () => void;
   offAgentEvent(sessionId: string): void;
   getEventHistory(sessionId: string): Promise<AgentEvent[]>;
@@ -3088,6 +3094,7 @@ export const IPC = {
   LIMITS_THREAD_USAGE: 'limits:threadUsage',
   AGENT_CONTEXT_USAGE: 'agent:contextUsage',
   USAGE_SUMMARY: 'usage:summary',
+  USAGE_EXPORT: 'usage:export',
   MCP_CONFIG_LIST: 'mcpConfig:list',
   MCP_CONFIG_ADD: 'mcpConfig:add',
   MCP_CONFIG_REMOVE: 'mcpConfig:remove',

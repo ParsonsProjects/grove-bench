@@ -6,6 +6,7 @@
   import { pluginStore } from '../stores/plugins.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { helpStore } from '../stores/help.svelte.js';
+  import { usageReportStore } from '../stores/usageReport.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
@@ -201,6 +202,7 @@
   <Dialog.Content
     class="sm:max-w-5xl w-[95vw] h-[85vh] max-h-[90vh] p-0 gap-0 flex flex-col overflow-hidden"
     onInteractOutside={(e) => e.preventDefault()}
+    onCloseAutoFocus={usageReportStore.onCloseAutoFocus}
   >
     <Dialog.Header class="px-6 pt-5 pb-4 border-b border-border">
       <Dialog.Title>Settings</Dialog.Title>

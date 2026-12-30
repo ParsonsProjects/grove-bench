@@ -645,6 +645,22 @@ describe('StatusBar last turn', () => {
       usageReportStore.open = false;
     });
 
+    it('links to all usage and the limits before the first turn ends, with no figures', async () => {
+      render(StatusBar, { props: { sessionId: ACTIVE } });
+      await toggle();
+      const dialog = within(screen.getByRole('dialog', { name: 'Activity' }));
+      expect(dialog.getByRole('button', { name: 'All usage' })).toBeInTheDocument();
+      expect(dialog.getByRole('button', { name: 'Limits & alerts' })).toBeInTheDocument();
+      expect(dialog.queryByTestId('last-turn')).toBeNull();
+      expect(dialog.queryByText(/Tokens/)).toBeNull();
+      expect(api().getThreadUsage).not.toHaveBeenCalled();
+
+      // Its first turn ends while it is open
+      finishTurn(0.0423);
+      await waitFor(() => expect(row('This thread')).toHaveTextContent('$1.23'));
+      expect(api().getThreadUsage).toHaveBeenCalledTimes(1);
+    });
+
     it('shows the thread\'s tokens next to its spend', async () => {
       api().getThreadUsage.mockResolvedValue(usage(1.234, 1_240_000, 45_300));
       finishTurn(0.0423);
