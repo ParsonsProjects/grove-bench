@@ -402,6 +402,21 @@ export function focusedScript(): string {
   return `(${focusedInPage.toString()})()`;
 }
 
+/** Runs in a page or one of its frames: opens `url` in the whole tab, as a
+ *  link there would. A link, not location.href, which can't leave out the
+ *  referrer. */
+function openInTab(spec: { url: string; referrer: boolean }): void {
+  const link = document.createElement('a');
+  link.href = spec.url;
+  link.target = '_top';
+  if (!spec.referrer) link.rel = 'noreferrer';
+  link.click();
+}
+
+export function openInTabScript(url: string, referrer: boolean): string {
+  return `(${openInTab.toString()})(${JSON.stringify({ url, referrer })})`;
+}
+
 /** `option` is the text being typed, used to pick an option when the target
  *  turns out to be a <select>. */
 export function locateScript(target: ElementTarget, purpose: 'click' | 'type', clear?: boolean, option?: string): string {
@@ -414,4 +429,4 @@ export function readScript(opts: { selector?: string; maxChars: number }): strin
 }
 
 // Exported for tests, which run them against jsdom.
-export const __test = { locateInPage, readInPage, plainValueInPage, focusedInPage };
+export const __test = { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab };

@@ -25,14 +25,14 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserWindow, Menu, WebContentsView, app, clipboard, session as electronSession, shell } from 'electron';
-import type { MenuItemConstructorOptions, NativeImage, Session, WebContents } from 'electron';
+import type { MenuItemConstructorOptions, NativeImage, Session, WebContents, WebFrameMain } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { PreviewBounds, PreviewCommand, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../shared/types.js';
 import { isLocalHostname, isLocalHttpUrl, normalizeTypedUrl } from '../shared/preview-url.js';
 import { checkFileRequest, checkNavigation } from './preview-policy.js';
 import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
 import { keyPressEvents, parseKeyPress, previewKeyAction } from './preview-keys.js';
-import { focusedScript, locateScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
+import { focusedScript, locateScript, openInTabScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
 import { PreviewNetwork, contentLength, decodeBody, formatRequest, formatRequestList, isTextMime, type BodyResult, type NetworkRequest } from './preview-network.js';
 import { emulationCommands, evaluateInPage, type DevToolsSend } from './preview-devtools.js';
 import {
@@ -61,6 +61,9 @@ const MAX_PNG_BYTES = 1_500_000;
  *  preview_network's bodies. Set so a page with big downloads doesn't hold
  *  them all in memory. */
 const NETWORK_BUFFER = { maxTotalBufferSize: 20_000_000, maxResourceBufferSize: 5_000_000 };
+
+/** How long a click or key counts for a pop-up, as in Chrome's own blocker. */
+const INPUT_COUNTS_MS = 5000;
 
 /** Errors that just mean a load was replaced by another one. */
 const ERR_ABORTED = -3;
@@ -111,6 +114,25 @@ export function blocksCookies(owner: PreviewPageKind | null, url: string, referr
 /** A header list without the named header, in any case. */
 export function withoutHeader<T>(headers: Record<string, T>, name: string): Record<string, T> {
   return Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== name));
+}
+
+function originOf(url: string): string {
+  try { return new URL(url).origin; } catch { return ''; }
+}
+
+/**
+ * The frame that asked for a pop-up. Electron only gives its referrer, which
+ * names the frame's site. With none (a noreferrer link, a file), it's taken
+ * to be the frame with the focus, where a click just landed. Null when that
+ * would be a guess: the page holds another site's frame, and nobody clicked
+ * or typed just now.
+ */
+function popupOpener(wc: Pick<WebContents, 'mainFrame' | 'focusedFrame'>, referrer: string, justUsed: boolean): WebFrameMain | null {
+  const main = wc.mainFrame;
+  const from = originOf(referrer);
+  if (from) return originOf(main.url) === from ? main : main.framesInSubtree.find((f) => originOf(f.url) === from) ?? null;
+  if (!justUsed && main.framesInSubtree.some((f) => f.origin !== main.origin)) return null;
+  return wc.focusedFrame ?? main;
 }
 
 interface UserPage {
@@ -537,13 +559,19 @@ export class PreviewManager {
     // Links and redirects the page starts itself. loadURL is checked by the caller.
     wc.on('will-navigate', (event, url) => guard(event, url));
     wc.on('will-redirect', (event, url, _isInPlace, isMainFrame) => { if (isMainFrame) guard(event, url); });
-    // Pop-ups and target=_blank open in the same page.
-    wc.setWindowOpenHandler(({ url }) => {
-      if (checkNavigation(url, kind, entry.worktreePath).ok) {
-        setImmediate(() => { if (!wc.isDestroyed()) wc.loadURL(url).catch(() => {}); });
-      } else {
-        log('warning', `Blocked pop-up to ${url}`);
-      }
+    let lastInput = -Infinity;
+    wc.on('input-event', (_e, input) => { if (/Down$|Up$/.test(input.type)) lastInput = Date.now(); });
+    // Pop-ups and target=_blank open in the same page. The frame that asked
+    // goes there itself, as with a link: loadURL would count as you typing the
+    // address, which sends even SameSite=Strict cookies, and would let an
+    // embedded frame move the whole page. Chromium stops a frame nobody
+    // clicked in from doing that.
+    wc.setWindowOpenHandler(({ url, referrer }) => {
+      const opener = checkNavigation(url, kind, entry.worktreePath).ok
+        ? popupOpener(wc, referrer.url, Date.now() - lastInput < INPUT_COUNTS_MS)
+        : null;
+      if (opener) opener.executeJavaScript(openInTabScript(url, !!referrer.url)).catch(() => {});
+      else log('warning', `Blocked pop-up to ${url}`);
       return { action: 'deny' };
     });
     // Local dev servers often use self-signed certificates.

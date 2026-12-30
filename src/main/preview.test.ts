@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { app, session } from 'electron';
 import { PreviewManager, blocksCookies, isOffMachineRequest, previewPartition, withoutHeader } from './preview.js';
+import { openInTabScript } from './preview-scripts.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -136,6 +137,75 @@ describe('PreviewManager: the keyboard and your page', () => {
     for (const key of ['Tab', 'a', 'Escape']) expect(press(key).preventDefault).not.toHaveBeenCalled();
     expect(grove.focus).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('PreviewManager: pop-ups', () => {
+  type FakeFrame = { url: string; origin: string; executeJavaScript: ReturnType<typeof vi.fn> };
+  const frame = (url: string): FakeFrame => ({ url, origin: new URL(url).origin, executeJavaScript: vi.fn(() => Promise.resolve()) });
+
+  function setUp(kind: 'user' | 'agent' = 'user') {
+    const m = new PreviewManager();
+    const main = Object.assign(frame('https://app.test/page'), { framesInSubtree: [] as FakeFrame[] });
+    main.framesInSubtree.push(main);
+    const embed = frame('https://ads.test/ad');
+    let handler!: (details: { url: string; referrer: { url: string } }) => unknown;
+    const wc = Object.assign(new EventEmitter(), {
+      mainFrame: main,
+      focusedFrame: null as FakeFrame | null,
+      isDestroyed: () => false,
+      loadURL: vi.fn(() => Promise.resolve()),
+      setWindowOpenHandler: (fn: typeof handler) => { handler = fn; },
+    });
+    const add = vi.fn();
+    const entry = { sessionId: 's1', worktreePath: path.resolve('/wt'), user: null, agent: { log: { add } } };
+    (m as unknown as { wirePage: (entry: unknown, kind: string, wc: unknown) => void }).wirePage(entry, kind, wc);
+    const open = (url: string, referrer = '') => { expect(handler({ url, referrer: { url: referrer } })).toEqual({ action: 'deny' }); };
+    const embedAd = () => { main.framesInSubtree.push(embed); };
+    const click = () => { wc.emit('input-event', {}, { type: 'mouseDown' }); wc.emit('input-event', {}, { type: 'mouseUp' }); };
+    return { wc, main, embed, embedAd, open, click, add };
+  }
+
+  it('opens one in the same page as a link in it would, not as an address you typed', async () => {
+    const { wc, main, open } = setUp();
+    open('https://bank.test/send', 'https://app.test/');
+    expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith(openInTabScript('https://bank.test/send', true));
+    open('https://bank.test/help');
+    expect(main.executeJavaScript).toHaveBeenLastCalledWith(openInTabScript('https://bank.test/help', false));
+    // loadURL would send SameSite=Strict cookies.
+    await new Promise((r) => setImmediate(r));
+    expect(wc.loadURL).not.toHaveBeenCalled();
+  });
+
+  it("opens an embedded frame's from that frame, so Chromium's rule for frames applies", () => {
+    const { main, embed, embedAd, open } = setUp();
+    embedAd();
+    open('https://bank.test/send', 'https://ads.test/');
+    expect(embed.executeJavaScript).toHaveBeenCalledOnce();
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+  });
+
+  it("takes one with no referrer to come from the frame just clicked in, and blocks it when nobody clicked", () => {
+    const { wc, main, embed, embedAd, open, click } = setUp('agent');
+    embedAd();
+    wc.focusedFrame = main;
+    open('http://localhost:3000/a');
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+    click();
+    open('http://localhost:3000/b');
+    expect(main.executeJavaScript).toHaveBeenCalledOnce();
+    wc.focusedFrame = embed;
+    open('http://localhost:3000/c');
+    expect(embed.executeJavaScript).toHaveBeenCalledOnce();
+  });
+
+  it("still blocks one the page's rules don't allow, and logs it", () => {
+    const { main, open, add } = setUp('agent');
+    for (const url of ['https://example.com/', 'vscode://file/x', pathToFileURL(path.resolve('/elsewhere/x.html')).href]) {
+      open(url, 'https://app.test/');
+      expect(add).toHaveBeenLastCalledWith(expect.objectContaining({ text: `Blocked pop-up to ${url}` }));
+    }
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
   });
 });
 

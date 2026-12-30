@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { __test, locateScript, plainValueFunction, readScript } from './preview-scripts.js';
+import { __test, locateScript, openInTabScript, plainValueFunction, readScript } from './preview-scripts.js';
 
-const { locateInPage, readInPage, plainValueInPage, focusedInPage } = __test;
+const { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab } = __test;
 
 /** jsdom has no layout: give every element a box unless it's marked zero-size,
  *  and let tests decide what sits on top at a point. */
@@ -328,5 +328,25 @@ describe('focusedInPage', () => {
     expect(focusedInPage()).toBe('<input type="email"> "Email"');
     document.querySelector('button')!.focus();
     expect(focusedInPage()).toBe('<button> "Go"');
+  });
+});
+
+describe('openInTab', () => {
+  it('follows a link to the address in the whole tab', () => {
+    const followed: { href: string; target: string; rel: string }[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      followed.push({ href: this.href, target: this.target, rel: this.rel });
+    });
+    openInTab({ url: 'https://example.com/a', referrer: true });
+    openInTab({ url: 'https://example.com/b', referrer: false });
+    click.mockRestore();
+    expect(followed).toEqual([
+      { href: 'https://example.com/a', target: '_top', rel: '' },
+      { href: 'https://example.com/b', target: '_top', rel: 'noreferrer' },
+    ]);
+  });
+
+  it('takes the address as data, not code', () => {
+    expect(openInTabScript('https://example.com/"+alert(1)+"', true)).toContain('"https://example.com/\\"+alert(1)+\\""');
   });
 });
