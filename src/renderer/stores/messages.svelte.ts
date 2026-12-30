@@ -1309,8 +1309,8 @@ class MessageStore {
   /** Whether a submission right now would be sent immediately (vs queued).
    *  Idle with nothing queued: send. Idle with a paused queue: the user is
    *  intervening, so their new prompt goes ahead of the held items. Idle with
-   *  an unpaused, non-empty queue (transient, e.g. after a process exit before
-   *  the restart connects): queue behind to keep order. */
+   *  an unpaused, non-empty queue (transient, e.g. the next one is open in the
+   *  box): queue behind to keep order. */
   canSendNow(sessionId: string): boolean {
     if (this.getIsRunning(sessionId) || this.rewinding.has(sessionId)) return false;
     return this.getQueue(sessionId).length === 0 || this.isQueuePaused(sessionId);
@@ -1790,7 +1790,8 @@ class MessageStore {
     this.setMessagesForMutation(sessionId, msgs.map((m) => (m === open ? { ...open, dismissed: true } : m)));
   }
 
-  /** Lift a pause set by Stop/rewind or a usage limit and send the next
+  /** Lift a pause (Stop, a rewind, a usage limit, a failed turn or an agent
+   *  that ended or didn't start) and send the next
    *  queued item if idle. The user's call: it goes out even while limited. */
   resumeQueue(sessionId: string) {
     delete this.queuePausedBySession[sessionId];
@@ -2614,6 +2615,11 @@ class MessageStore {
         break;
 
       case 'process_exit':
+        if (this._replayBuffer === null) {
+          // Nothing sends the queue now, and a new message goes ahead of it:
+          // it starts the agent again.
+          this.pauseQueue(sessionId);
+        }
         this.settleReplayedToolCalls(sessionId, true);
         this.flushStreamingText(sessionId);
         this.streamingThinking[sessionId] = '';
@@ -3212,6 +3218,10 @@ class MessageStore {
     // still in its hold missed the turn, so it goes next. Not for a result
     // replayed from history: the steer belongs to the turn running now.
     if (this._replayBuffer === null) this.queueHeldSteers(sessionId);
+    // A turn that failed (a sign-in that expired, the service down) would
+    // likely fail for each one queued, until none are left. Not one the user
+    // stopped: that paused the queue, and they may have resumed it since.
+    if (event.isError && this._replayBuffer === null && !this.stoppingSession[sessionId]) this.pauseQueue(sessionId);
     this.flushQueue(sessionId);
   }
 

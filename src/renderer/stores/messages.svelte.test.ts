@@ -3906,9 +3906,59 @@ describe('outgoing message queue', () => {
 
     expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
     expect(messageStore.getQueue(SID)).toHaveLength(1);
-    // ...but the item is sent once the resumed query connects idle
+    // ...and it waits for Resume, also once an agent is up again
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
     messageStore.ingestEvent(SID, init);
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+    messageStore.resumeQueue(SID);
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'second', undefined, undefined);
+  });
+
+  it('after a message that never reached the agent, a new one goes ahead of the queue', () => {
+    messageStore.submitMessage(SID, { displayText: 'first', outgoing: 'first' });
+    messageStore.submitMessage(SID, { displayText: 'second', outgoing: 'second' });
+    messageStore.ingestEvent(SID, { type: 'error', message: 'Message not delivered', undelivered: true });
+    messageStore.ingestEvent(SID, { type: 'process_exit' });
+    mockGroveBench.sendMessage.mockClear();
+
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+    expect(messageStore.submitMessage(SID, { displayText: 'again', outgoing: 'again' })).toBe('sent');
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'again', undefined, undefined);
+    expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['second']);
+  });
+
+  describe('a turn that fails', () => {
+    const failed: AgentEvent = { type: 'result', subtype: 'success', isError: true, result: 'Invalid API key' };
+
+    it('holds the rest of the queue until the user resumes it', () => {
+      for (const text of ['one', 'two', 'three']) messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+      mockGroveBench.sendMessage.mockClear();
+
+      messageStore.ingestEvent(SID, failed);
+      expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      expect(messageStore.isQueuePaused(SID)).toBe(true);
+      expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['two', 'three']);
+
+      // Resume tries the next one, and holds again if that fails too.
+      messageStore.resumeQueue(SID);
+      messageStore.ingestEvent(SID, failed);
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledTimes(1);
+      expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['three']);
+    });
+
+    it("leaves the queue as it is for a replayed one, or the end of the user's own Stop", () => {
+      messageStore.setIsRunning(SID, true);
+      messageStore.submitMessage(SID, { displayText: 'next', outgoing: 'next' });
+      messageStore.replayEvents(SID, [failed]);
+      expect(messageStore.isQueuePaused(SID)).toBe(false);
+
+      mockGroveBench.sendMessage.mockClear();
+      messageStore.setIsRunning(SID, true);
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      delete messageStore.queuePausedBySession[SID];
+      messageStore.ingestEvent(SID, failed);
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'next', undefined, undefined);
+    });
   });
 
   it('destroySession drops the queue and pause state', () => {
