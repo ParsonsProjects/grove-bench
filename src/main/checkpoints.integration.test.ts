@@ -178,6 +178,20 @@ describe('checkpoints with real git', () => {
     expect(preview).not.toContain('\x1b[');
   });
 
+  it('shows an image as it was before and after the turn, not as it is now', async () => {
+    const image = (text: string) => `data:image/png;base64,${Buffer.from(text).toString('base64')}`;
+    const mgr = new CheckpointManager();
+    write('a.png', 'before');
+    await mgr.capture('s1', wt, 'u1');
+    write('a.png', 'after');
+    write('new.png', 'new');
+    await mgr.capture('s1', wt, 'u2');
+    write('a.png', 'edited since');
+
+    expect(await mgr.fileDiff('s1', wt, 'u1', 'turn', 'a.png')).toEqual({ kind: 'image', before: image('before'), after: image('after') });
+    expect(await mgr.fileDiff('s1', wt, 'u1', 'turn', 'new.png')).toEqual({ kind: 'image', before: null, after: image('new') });
+  });
+
   it('does not send a turn\'s diff over the size limit to the window', async () => {
     const mgr = new CheckpointManager();
     await mgr.capture('s1', wt, 'u1');

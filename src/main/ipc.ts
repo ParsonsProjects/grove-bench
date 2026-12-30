@@ -24,7 +24,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { DRAWN_DIFF, literal, validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffBetween, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, mimeForImageExt, looksBinary, textLines, stageFile, unstageFile, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
+import { DRAWN_DIFF, literal, imageAt, imageDiff, validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffBetween, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
 import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
@@ -37,7 +37,7 @@ import { generateCommitMessage } from './commit-message.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { ImageDiffContent, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult } from '../shared/types.js';
+import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
@@ -1935,21 +1935,33 @@ export function registerHandlers() {
     const { relPath, resolved } = sanitizeWorktreeRelPath(worktree.path, filePath);
 
     const renamedFrom = typeof opts?.renamedFrom === 'string' && opts.renamedFrom ? sanitizeWorktreeRelPath(worktree.path, opts.renamedFrom).relPath : undefined;
+    const oldPath = renamedFrom ?? relPath;
     // Images get a before/after thumbnail view rather than a text diff.
-    const imgExt = imageExtFor(relPath);
-    if (imgExt) return { kind: 'image', ext: imgExt };
+    const isImage = !!imageExtFor(relPath);
 
     // Committed: the merge base with the base branch vs HEAD, whatever the
     // working files hold.
     if (opts?.base) {
       const mb = await resolveMergeBase(worktree.path, opts.base, { asPr: opts.asPr === true });
       if (!mb) throw new Error(`No merge base with ${opts.base}`);
+      if (isImage) return imageDiff(relPath, imageAt(worktree.path, mb.mergeBase, oldPath), imageAt(worktree.path, 'HEAD', relPath));
       const diff = await fileDiffBetween(worktree.path, mb.mergeBase, 'HEAD', relPath, renamedFrom);
       if (diff === null) return patchOverLimit();
       return detectBinaryDiff(diff) ? { kind: 'binary' } : patchResult(diff);
     }
 
     // Otherwise staged diff = index vs HEAD; unstaged diff = working tree vs index.
+    if (isImage) {
+      if (staged) return imageDiff(relPath, imageAt(worktree.path, 'HEAD', oldPath), imageAt(worktree.path, '', relPath));
+      // The index holds a file in conflict only as its sides: 2 is this branch's.
+      const before = imageAt(worktree.path, '', oldPath).then((image) => image ?? imageAt(worktree.path, ':2', oldPath));
+      const after = fs.readFile(resolved).catch((e) => {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw e;
+      });
+      return imageDiff(relPath, before, after);
+    }
+
     let diff: string | null = '';
     let diffError: Error | undefined;
     try {
@@ -1999,28 +2011,6 @@ export function registerHandlers() {
     } catch {
       return null;
     }
-  });
-
-  ipcMain.handle(IPC.FILE_CONTENT_DATA_URL, async (_event, sessionId: string, filePath: string, opts?: { linkedRepo?: unknown }): Promise<ImageDiffContent> => {
-    const worktree = readCheckout(sessionId, opts?.linkedRepo);
-    if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
-    const { relPath, resolved } = sanitizeWorktreeRelPath(worktree.path, filePath);
-    const mime = mimeForImageExt(imageExtFor(relPath) ?? '');
-
-    let working: string | null = null;
-    try {
-      const buf = await fs.readFile(resolved);
-      working = `data:${mime};base64,${buf.toString('base64')}`;
-    } catch { /* file may have been deleted */ }
-
-    let head: string | null = null;
-    try {
-      const posix = relPath.replace(/\\/g, '/');
-      const { stdout } = await runProcess('git', ['show', `HEAD:${posix}`], { cwd: worktree.path, encoding: 'buffer' });
-      head = `data:${mime};base64,${Buffer.from(stdout).toString('base64')}`;
-    } catch { /* not present in HEAD (newly added) */ }
-
-    return { working, head };
   });
 
   ipcMain.handle(IPC.FILE_STAGE, async (_event, sessionId: string, filePath: string) => {

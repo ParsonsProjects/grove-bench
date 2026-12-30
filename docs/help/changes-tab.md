@@ -38,7 +38,7 @@ Files are organized into these groups:
 
 ## Viewing Diffs
 
-Click any file to see its diff. Two view modes are available:
+Click any file to see its diff. An image shows as it was before and after the change. Two view modes are available:
 
 - **Unified** — Shows changes inline with added lines in green and removed lines in red
 - **Side-by-side** — Shows the old and new versions of the file next to each other

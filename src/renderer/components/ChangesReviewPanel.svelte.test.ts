@@ -839,6 +839,15 @@ describe('ChangesReviewPanel: Committed and Uncommitted', () => {
     expect(await view.findByText('1 commit not pushed yet')).toBeInTheDocument();
     prStore.clear(SID);
   });
+
+  it('shows an image before and after the change of the tab', async () => {
+    mockGroveBench.getGitStatus.mockResolvedValue({ entries: [entry('logo.png')], baseRef: 'main', committed: 1, uncommitted: 0 });
+    mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'image', before: 'data:image/png;base64,AAAA', after: 'data:image/png;base64,BBBB' });
+    const view = render(ChangesReviewPanel, { sessionId: SID });
+    expect(await view.findByAltText('previous version')).toHaveAttribute('src', 'data:image/png;base64,AAAA');
+    expect(view.getByAltText('current version')).toHaveAttribute('src', 'data:image/png;base64,BBBB');
+    expect(mockGroveBench.getFileDiff).toHaveBeenCalledWith(SID, 'logo.png', false, { base: 'main' });
+  });
 });
 
 describe('ChangesReviewPanel — reviewing the PR', () => {

@@ -242,6 +242,53 @@ describe('the files changed on the branch', () => {
   });
 });
 
+describe('an image', () => {
+  const png = (text: string) => Buffer.concat([Buffer.from([0x89, 0x50, 0]), Buffer.from(text)]);
+  const url = (text: string) => `data:image/png;base64,${png(text).toString('base64')}`;
+  const image = (before: string | null, after: string | null) => ({ kind: 'image', before: before && url(before), after: after && url(after) });
+
+  it('is shown before and after what each row changes', async () => {
+    run('checkout', '-q', 'main');
+    commit({ 'a.png': png('base'), 'gone.png': png('gone') });
+    run('checkout', '-q', '-B', 'feat');
+    fs.rmSync(path.join(repo, 'gone.png'));
+    commit({ 'a.png': png('committed') });
+    write('a.png', png('staged'));
+    run('add', 'a.png');
+    write('a.png', png('on disk'));
+    write('new.png', png('new'));
+
+    expect(await diff('a.png', false, { base: 'main' })).toEqual(image('base', 'committed'));
+    expect(await diff('gone.png', false, { base: 'main' })).toEqual(image('gone', null));
+    expect(await diff('a.png', true)).toEqual(image('committed', 'staged'));
+    expect(await diff('a.png')).toEqual(image('staged', 'on disk'));
+    expect(await diff('new.png')).toEqual(image(null, 'new'));
+
+    run('add', 'new.png');
+    run('mv', 'a.png', 'b.png');
+    expect(await diff('b.png', true, { renamedFrom: 'a.png' })).toEqual(image('committed', 'staged'));
+  });
+
+  it("shows this branch's side before one in conflict", async () => {
+    run('checkout', '-q', 'main');
+    commit({ 'a.png': png('base') });
+    run('checkout', '-q', '-B', 'feat');
+    commit({ 'a.png': png('mine') });
+    run('checkout', '-q', 'main');
+    commit({ 'a.png': png('theirs') });
+    run('checkout', '-q', 'feat');
+    expect(() => run('merge', 'main')).toThrow();
+    expect(await diff('a.png')).toEqual(image('mine', 'mine'));
+  });
+
+  it('is not sent to the window when it is too large', async () => {
+    write('big.png', Buffer.alloc(21 * 1024 * 1024));
+    expect(await diff('big.png')).toEqual({ kind: 'tooLarge', bytes: 21 * 1024 * 1024 });
+    commit({});
+    expect(await diff('big.png', false, { base: 'main' })).toMatchObject({ kind: 'tooLarge' });
+  });
+});
+
 it('a text file that mentions a binary patch is still text', async () => {
   write('both.txt', 'both\nGIT binary patch\n');
   expect(await changes('both.txt')).toEqual(['+GIT binary patch']);

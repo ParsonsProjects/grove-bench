@@ -276,8 +276,6 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.FILE_DIFF, sessionId, filePath, staged, opts),
   getFileLines: (sessionId: string, filePath: string, staged?: boolean, opts?: { base?: string; linkedRepo?: string }) =>
     ipcRenderer.invoke(IPC.FILE_LINES, sessionId, filePath, staged, opts),
-  getImageDiffContent: (sessionId: string, filePath: string, opts?: { linkedRepo?: string }) =>
-    ipcRenderer.invoke(IPC.FILE_CONTENT_DATA_URL, sessionId, filePath, opts),
   stageFile: (sessionId: string, filePath: string) =>
     ipcRenderer.invoke(IPC.FILE_STAGE, sessionId, filePath),
   unstageFile: (sessionId: string, filePath: string) =>

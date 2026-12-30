@@ -787,16 +787,11 @@ export type CheckpointDiffScope = 'turn' | 'since' | 'full';
 export type FileDiffResult =
   | { kind: 'text'; patch: string }
   | { kind: 'binary' }
-  | { kind: 'image'; ext: string }
+  /** Data URLs of the image before and after, null where it isn't there. */
+  | { kind: 'image'; before: string | null; after: string | null }
   /** A diff too big to show: a new file over the size limit, or a patch over
    *  it. `atLeast`: git was stopped at the limit, so `bytes` is only that. */
   | { kind: 'tooLarge'; bytes: number; atLeast?: boolean };
-
-/** Base64 data URLs for an image file's working-tree and HEAD versions (either may be null). */
-export interface ImageDiffContent {
-  working: string | null;
-  head: string | null;
-}
 
 /** How far a rewind reaches. Default (neither flag) restores files AND
  *  truncates the conversation. `conversationOnly` keeps the files on disk;
@@ -2140,7 +2135,6 @@ export interface GroveBenchAPI {
   revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void>;
   getFileDiff(sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult>;
   getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'linkedRepo'>): Promise<FileLinesResult>;
-  getImageDiffContent(sessionId: string, filePath: string, opts?: { linkedRepo?: string }): Promise<ImageDiffContent>;
   stageFile(sessionId: string, filePath: string): Promise<void>;
   unstageFile(sessionId: string, filePath: string): Promise<void>;
   commit(sessionId: string, message: string): Promise<void>;
@@ -3150,7 +3144,6 @@ export const IPC = {
   FILE_REVERT: 'file:revert',
   FILE_DIFF: 'file:diff',
   FILE_LINES: 'file:lines',
-  FILE_CONTENT_DATA_URL: 'file:contentDataUrl',
   FILE_STAGE: 'file:stage',
   FILE_UNSTAGE: 'file:unstage',
   GIT_STATUS: 'git:status',

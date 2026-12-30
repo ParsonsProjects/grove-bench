@@ -1755,7 +1755,12 @@ describe('file handlers', () => {
   });
 
   it('FILE_DIFF: images get a thumbnail view, untracked files a synthesized diff', async () => {
-    expect(await invoke(IPC.FILE_DIFF, 's1', 'img/logo.png')).toEqual({ kind: 'image', ext: 'png' });
+    write('img/logo.png', Buffer.from([1, 2, 3]));
+    vi.mocked(git.imageAt).mockResolvedValue(Buffer.from([4, 5]));
+    expect(await invoke(IPC.FILE_DIFF, 's1', 'img/logo.png')).toEqual({
+      kind: 'image', before: 'data:image/png;base64,BAU=', after: 'data:image/png;base64,AQID',
+    });
+    expect(git.imageAt).toHaveBeenCalledWith(wt, '', 'img/logo.png');
 
     write('new.ts', 'hi\n');
     vi.mocked(git.fileDiff).mockResolvedValue('');
@@ -1879,16 +1884,6 @@ describe('file handlers', () => {
     await invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', 'src/a.ts');
     expect(launchEditor).toHaveBeenCalledTimes(1);
     expect(shell.openPath).not.toHaveBeenCalled();
-  });
-
-  it('FILE_CONTENT_DATA_URL returns the working copy and the HEAD version', async () => {
-    write('img/logo.png', Buffer.from([1, 2, 3]));
-    vi.mocked(execa).mockResolvedValue({ stdout: Uint8Array.from([4, 5]) } as never);
-
-    expect(await invoke(IPC.FILE_CONTENT_DATA_URL, 's1', 'img/logo.png')).toEqual({
-      working: 'data:image/png;base64,AQID', head: 'data:image/png;base64,BAU=',
-    });
-    expect(execa).toHaveBeenCalledWith('git', ['show', 'HEAD:img/logo.png'], { cwd: wt, encoding: 'buffer' });
   });
 
   it('refuses file requests for an unknown conversation', async () => {

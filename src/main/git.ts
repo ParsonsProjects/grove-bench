@@ -1174,6 +1174,40 @@ export function mimeForImageExt(ext: string): string {
   }
 }
 
+/** Larger images aren't sent to the window. */
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+/** An image's content as `rev` (a tree or commit, or '' for the index) holds
+ *  it, or null when it has no such file. Through git's filters, so one kept
+ *  in Git LFS is the image and not its pointer. */
+export async function imageAt(cwd: string, rev: string, relPath: string): Promise<Buffer | null> {
+  const object = `${rev}:${gitPath(relPath)}`;
+  try {
+    const { stdout } = await runProcess('git', ['cat-file', '--filters', object], { cwd, encoding: 'buffer', stripFinalNewline: false, maxBuffer: MAX_IMAGE_BYTES });
+    return Buffer.from(stdout);
+  } catch (e) {
+    if (isSkipped(e) || (e as { isMaxBuffer?: unknown }).isMaxBuffer === true) throw e;
+    if ((await gitExit(['rev-parse', '--verify', '--quiet', object], cwd)).exitCode === 1) return null;
+    throw e;
+  }
+}
+
+/** An image before and after a change, to show side by side: null on the
+ *  side that doesn't have it. */
+export async function imageDiff(relPath: string, before: Promise<Buffer | null>, after: Promise<Buffer | null>): Promise<FileDiffResult> {
+  const mime = mimeForImageExt(imageExtFor(relPath) ?? '');
+  try {
+    const sides = await Promise.all([before, after]);
+    const bytes = Math.max(...sides.map((side) => side?.length ?? 0));
+    if (bytes > MAX_IMAGE_BYTES) return { kind: 'tooLarge', bytes };
+    const [from, to] = sides.map((side) => side && `data:${mime};base64,${side.toString('base64')}`);
+    return { kind: 'image', before: from, after: to };
+  } catch (e) {
+    if ((e as { isMaxBuffer?: unknown } | null)?.isMaxBuffer === true) return { kind: 'tooLarge', bytes: MAX_IMAGE_BYTES, atLeast: true };
+    throw e;
+  }
+}
+
 /** Heuristic: a file is binary if a NUL byte appears in its leading bytes. */
 export function looksBinary(buf: Buffer): boolean {
   const limit = Math.min(buf.length, 8000);
