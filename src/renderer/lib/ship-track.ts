@@ -56,6 +56,9 @@ export interface ShipNext {
   detail?: string;
   action?: ShipAction;
   tone: 'act' | 'wait' | 'done';
+  /** GitHub would merge the PR as it stands, though this comes first: the PR
+   *  tab offers the merge beside it. */
+  canMerge?: true;
   /** What merging now would skip, in words, when it waits on the base
    *  branch's rules: the PR tab offers Merge anyway to an account that may
    *  bypass them, and its confirm lists these. */
@@ -85,17 +88,33 @@ export interface ShipTrackInput {
 }
 
 /** Both sides have commits the other lacks, so git refuses a push. Only
- *  against the branch's own copy on origin: a new branch can follow the one
- *  it was made from (origin/main), and its first push makes its own. */
-function pushRefused({ sync, branch }: Pick<ShipTrackInput, 'sync' | 'branch'>): boolean {
-  return sync.ahead > 0 && sync.behind > 0 && !!branch && sync.upstream === `origin/${branch}`;
+ *  against the branch's own copy on GitHub, by origin or its open PR: a new
+ *  branch can follow the one it was made from (origin/main), and its first
+ *  push makes its own. */
+function pushRefused({ sync, branch, pr }: Pick<ShipTrackInput, 'sync' | 'branch' | 'pr'>): boolean {
+  return sync.ahead > 0 && moreThere(sync) && !!branch && (sync.upstream === `origin/${branch}` || (!sync.upstream && pr?.state === 'OPEN'));
 }
+
+/** GitHub has commits of the branch it doesn't have here. */
+const moreThere = (sync: GitSyncStatus) => sync.behind > 0 || !!sync.unfetched;
+
+/** The PR is of the branch checked out, so what that has to push or pull is
+ *  about it. One followed from another branch isn't. */
+export function isBranchPr(pr: PrInfo, branch: string | undefined): boolean {
+  return !pr.headRefName || !branch || pr.headRefName === branch;
+}
+
+/** Steps a merge can be offered beside, if GitHub would take one. */
+const BEFORE_MERGE = new Set<ShipAction | undefined>(['push', 'retry-push', 'catch-up', 'fix-ci', 'address-reviews', 'open-pr']);
+
+/** GitHub's verdict on the PR lets it be merged. */
+const mergeable = (pr: PrInfo) => !pr.isDraft && (pr.mergeState === 'clean' || pr.mergeState === 'has_hooks' || pr.mergeState === 'unstable');
 
 /** "1 commit", "2 commits". */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput): ShipTrack {
-  const refused = pushRefused({ sync, branch });
+  const refused = pushRefused({ sync, branch, pr });
   const open = pr?.state === 'OPEN' || (!!pr && !pr.state);
   const pushed = !!sync.upstream && sync.ahead === 0 && !pushFailed;
 
@@ -105,10 +124,12 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
   const push: ShipStep = pushFailed
     ? { id: 'push', label: 'Push', state: 'failed', detail: 'push failed' }
     : refused
-      ? { id: 'push', label: 'Push', state: 'attention', detail: `${plural(sync.ahead, 'commit')} to push, ${sync.behind} to pull first` }
+      ? { id: 'push', label: 'Push', state: 'attention', detail: `${plural(sync.ahead, 'commit')} to push, ${sync.unfetched ? 'some' : sync.behind} to pull first` }
     : sync.ahead > 0
       ? { id: 'push', label: 'Push', state: 'next', detail: `${plural(sync.ahead, 'commit')} to push` }
-      : !sync.upstream
+      : sync.unfetched
+        ? { id: 'push', label: 'Push', state: 'done', detail: 'GitHub has newer commits' }
+      : !sync.upstream && sync.behind === 0
         ? { id: 'push', label: 'Push', state: pr ? 'done' : 'todo', detail: pr ? '' : 'not pushed yet' }
         : { id: 'push', label: 'Push', state: 'done', detail: sync.behind > 0 ? `up to date, ${sync.behind} behind` : 'up to date' };
 
@@ -145,7 +166,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
       ? { id: 'merge', label: 'Merge', state: 'closed', detail: 'closed without merging' }
       : open && (pr?.mergeState === 'dirty' || pr?.mergeState === 'behind')
         ? { id: 'merge', label: 'Merge', state: 'attention', detail: pr.mergeState === 'dirty' ? 'conflicts' : 'behind its base' }
-        : open && !pr?.isDraft && (pr?.mergeState === 'clean' || pr?.mergeState === 'has_hooks' || pr?.mergeState === 'unstable')
+        : open && pr && mergeable(pr)
           ? { id: 'merge', label: 'Merge', state: 'next', detail: 'ready' }
           : { id: 'merge', label: 'Merge', state: 'todo', detail: '' };
 
@@ -161,7 +182,8 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
       : !pr?.isDraft && [push, prStep, checksStep, review].every((s) => s.state === 'done') ? 'done'
       : 'todo',
   };
-  const next = nextStep({ sync, pr, pushFailed, canCreatePr, branch }, open, pushed);
+  const step = nextStep({ sync, pr, pushFailed, canCreatePr, branch }, open, pushed);
+  const next: ShipNext | null = step && open && pr && BEFORE_MERGE.has(step.action) && mergeable(pr) ? { ...step, canMerge: true } : step;
   // The green mark: something to do now, or a PR GitHub says is ready that
   // you merge (Grove doesn't). Not for one someone else opened, such as a PR
   // you watch to another repository: its author or a maintainer merges it.
@@ -187,11 +209,13 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
   const base = pr?.baseRefName ?? 'the base branch';
   // Which of the two is right depends on how it got here, so the agent looks
   // first, and asks before a force push (buildCatchUpPrompt).
-  if (pushRefused({ sync, branch })) {
+  const here = !pr || isBranchPr(pr, branch);
+  const there = `GitHub has ${sync.unfetched ? 'commits' : plural(sync.behind, 'commit')} this branch doesn't`;
+  if (here && pushRefused({ sync, branch, pr })) {
     return {
       step: 'push',
-      headline: `GitHub has ${plural(sync.behind, 'commit')} this branch doesn't`,
-      detail: `Git refuses a push until ${sync.behind === 1 ? "it's" : "they're"} pulled in. The agent can do that. If the branch was rewritten (a rebase or an amend), it needs a force push instead, and the agent asks you first.`,
+      headline: there,
+      detail: `Git refuses a push until ${sync.behind === 1 && !sync.unfetched ? "it's" : "they're"} pulled in. The agent can do that. If the branch was rewritten (a rebase or an amend), it needs a force push instead, and the agent asks you first.`,
       action: 'catch-up',
       tone: 'act',
     };
@@ -220,11 +244,12 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
   }
 
   const checks = pr!.checks;
-  if (sync.ahead > 0) {
+  if (here && sync.ahead > 0) {
+    const push = checks && checks.failed > 0 ? 'The failed checks ran on the last pushed commit. Push to check this one.' : 'Push to run the checks on them.';
     return {
       step: 'push',
       headline: `${plural(sync.ahead, 'commit')} not pushed`,
-      detail: checks && checks.failed > 0 ? 'The failed checks ran on the last pushed commit. Push to check this one.' : 'Push to run the checks on them.',
+      detail: pr!.autoMerge ? `${push} Auto-merge is on, so GitHub may merge the PR without them.` : push,
       action: 'push',
       tone: 'act',
     };
@@ -254,7 +279,10 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
     const asked = pr!.requestedReviewers ?? [];
     return { step: 'review', headline: 'Waiting for a review', detail: `It needs an approving review to merge into ${base}.${asked.length ? ` Asked of ${asked.join(', ')}.` : ''}`, action: 'auto-merge', tone: 'wait', skips: reviewSkip };
   }
-  if (pr!.mergeState === 'clean' || pr!.mergeState === 'has_hooks' || pr!.mergeState === 'unstable') {
+  if (here && moreThere(sync) && mergeable(pr!)) {
+    return { step: 'push', headline: there, detail: 'A merge takes them too. Pull them in to look at them here first.', action: 'catch-up', tone: 'act' };
+  }
+  if (mergeable(pr!)) {
     return { step: 'merge', headline: 'Ready to merge', action: 'merge', tone: 'done' };
   }
   if (pr!.mergeState === 'blocked') return { step: 'merge', headline: 'Blocked', detail: `A rule on ${base} stops the merge.`, action: 'auto-merge', tone: 'wait', skips: [`A rule on ${base} that blocks it`] };

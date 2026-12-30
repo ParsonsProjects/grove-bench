@@ -1,4 +1,4 @@
-import type { FailingJob, FailingRun, MergeMethod, PrActionOptions, PrActionResult, PrInfo, PrRef, PrUpdateResult, GitSyncStatus, PrCreateOpts, PrReviewComment, PrReviewSubmit, PrReviewSubmitResult } from '../../shared/types.js';
+import type { FailingJob, FailingRun, MergeMethod, PrActionOptions, PrActionResult, PrInfo, PrRef, PrUpdateResult, GitSyncStatus, SyncPr, PrCreateOpts, PrReviewComment, PrReviewSubmit, PrReviewSubmitResult } from '../../shared/types.js';
 import { CI_RERUN_UNANSWERED, type CiLogTail } from '../../shared/ci-log.js';
 import { errorMessage } from '../../shared/error-message.js';
 import { messageStore } from './messages.svelte.js';
@@ -445,6 +445,25 @@ class PrStore {
     return this.syncBySession[sessionId] ?? EMPTY_SYNC;
   }
 
+  /** Commits on the branch checked out there that GitHub doesn't have. 0 when
+   *  there are none, or that isn't known (a branch never pushed). */
+  unpushedCount(id: string): number {
+    return this.getSync(id).ahead;
+  }
+
+  /** Of these PRs, the one from the branch checked out there, which says
+   *  where GitHub has the branch. */
+  private branchPr(id: string, prs: PrInfo[]): SyncPr | undefined {
+    const branch = this.branchOf(id);
+    const own = prs.filter((pr) => pr.headSha && branch && pr.headRefName === branch);
+    const pr = own.find((p) => p.number === this.primaryBySession[id]) ?? own[0];
+    return pr && {
+      headSha: pr.headSha!,
+      headRefName: branch,
+      ...(pr.state === 'MERGED' && pr.baseRefName ? { mergedInto: pr.baseRefName } : {}),
+    };
+  }
+
   /** A PR can be created from here: gh is installed, the thread is on a
    *  branch, and none of its PRs is open (none yet, or the last one was
    *  merged or closed, so more work on the branch needs a new one). */
@@ -579,10 +598,16 @@ class PrStore {
     // succeeded is stored; a failure keeps the previous snapshot and flags
     // it stale rather than showing "no PR" for a branch that has one.
     const fetchNo = ++this.syncFetches;
-    const [pr, sync] = await Promise.allSettled([
+    const against = this.branchPr(sessionId, this.getPrs(sessionId));
+    const [pr, firstSync] = await Promise.allSettled([
       window.groveBench.getPrs(sessionId),
-      window.groveBench.getGitSyncStatus(sessionId),
+      window.groveBench.getGitSyncStatus(sessionId, against),
     ]);
+    // The PR was made, pushed to or merged since the last refresh: counted
+    // against where it is now, before either is shown.
+    const moved = pr.status === 'fulfilled' ? this.branchPr(sessionId, pr.value) : against;
+    const [sync] = JSON.stringify(moved) === JSON.stringify(against) ? [firstSync]
+      : await Promise.allSettled([window.groveBench.getGitSyncStatus(sessionId, moved)]);
     const taken = this.taken.get(sessionId) ?? { prs: 0, sync: 0, outcome: 0 };
     const newPrs = pr.status === 'fulfilled' && fetchNo > taken.prs;
     const newSync = sync.status === 'fulfilled' && fetchNo > taken.sync;

@@ -1093,11 +1093,27 @@ export interface PrCreateOpts {
   draft?: boolean;
 }
 
-/** Local branch position vs its upstream. Upstream null = branch never pushed. */
+/** Where the local branch stands against its copy on GitHub. */
 export interface GitSyncStatus {
+  /** That copy, as git names it (`origin/feat`). Null: never pushed, or no
+   *  longer there (deleted after a merge). */
   upstream: string | null;
   ahead: number;
   behind: number;
+  /** GitHub has commits of the branch that were never fetched, which
+   *  `behind` doesn't count. */
+  unfetched?: true;
+}
+
+/** The PR of the branch checked out, which says where GitHub has it
+ *  (syncStatus in git.ts). */
+export interface SyncPr {
+  headSha: string;
+  headRefName: string;
+  /** Its base, once merged. */
+  mergedInto?: string;
+  /** Its branch is in another repository than origin. */
+  fork?: true;
 }
 
 /** A thread's linked project as git sees it now (git:linkedStatus): for its
@@ -2123,7 +2139,7 @@ export interface GroveBenchAPI {
    *  is gone (backgroundAgentStore asks). */
   generateCommitMessage(sessionId: string, substituteAgent?: string): Promise<string>;
   push(sessionId: string): Promise<void>;
-  getGitSyncStatus(sessionId: string): Promise<GitSyncStatus>;
+  getGitSyncStatus(sessionId: string, pr?: SyncPr): Promise<GitSyncStatus>;
   /** The thread's linked projects as git sees them now, in the order they
    *  were linked. `timeout`: kill each git command after this many ms (a
    *  check the user waits on). */

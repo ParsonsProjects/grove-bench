@@ -32,6 +32,15 @@ describe('the other turns the PR tab asks for', () => {
     expect(prompt).toContain("Don't do it yet");
   });
 
+  it('only brings GitHub\'s commits in when there is nothing to push', () => {
+    const prompt = buildCatchUpPrompt('feat/thing', { ahead: 0, behind: 2 });
+    expect(prompt).toContain('GitHub has 2 commits of this branch (feat/thing) that this worktree doesn\'t');
+    expect(prompt).toContain('fast-forward');
+    expect(prompt).not.toContain('push');
+    expect(buildCatchUpPrompt('feat/thing', { ahead: 0, behind: 0, unfetched: true })).toContain('GitHub has commits of this branch');
+    expect(buildCatchUpPrompt('feat/thing', { ahead: 2, behind: 0, unfetched: true })).toContain("has commits it doesn't, and it has 2 of its own");
+  });
+
   it('says which project it is about before anything else', () => {
     expect(inLinkedProject('Fix it.', 'api', '/wt/api')).toBe('This is about api, the other project you work in here, at /wt/api. Run git and gh there.\n\nFix it.');
     expect(inLinkedProject('Fix it.', 'api', undefined)).toContain('work in here. Run git');

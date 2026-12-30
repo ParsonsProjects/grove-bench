@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push, syncStatus } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
@@ -707,6 +707,116 @@ describe('a tag with the same name as a branch', () => {
     run('checkout', '-q', 'feat', '--');
     expect(await rebaseOnto(repo, 'main')).toEqual({ success: true });
     expect(run('rev-parse', 'HEAD~1')).toBe(moved);
+  });
+});
+
+describe('syncStatus: where the branch stands against GitHub', () => {
+  let remote: string;
+  /** Another clone, for what reaches GitHub from elsewhere. */
+  let other: string;
+  const inOther = (...args: string[]) => execFileSync('git', args, { cwd: other, encoding: 'utf8' }).trim();
+  const pushFromOther = (file: string) => {
+    if (!fs.existsSync(path.join(other, '.git'))) {
+      inOther('clone', '-q', remote, '.');
+      inOther('config', 'user.name', 'o');
+      inOther('config', 'user.email', 'o@o');
+      inOther('checkout', '-q', 'feat');
+    }
+    fs.writeFileSync(path.join(other, file), file);
+    inOther('add', '-A');
+    inOther('commit', '-qm', file);
+    inOther('push', '-q', 'origin', 'feat');
+    return inOther('rev-parse', 'HEAD');
+  };
+  const pr = (headSha: string, over = {}) => ({ pr: { headSha, headRefName: 'feat', ...over } });
+
+  beforeEach(() => {
+    remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-git-remote-'));
+    other = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-git-other-'));
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+    run('remote', 'add', 'origin', remote);
+    run('push', '-q', '-u', 'origin', 'main');
+    run('checkout', '-q', '-b', 'feat');
+    commit('a.txt', 'a');
+  });
+  afterEach(() => {
+    for (const dir of [remote, other]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  it("counts against origin's copy when the branch was pushed without following it", async () => {
+    run('push', '-q', 'origin', 'feat');
+    expect(await syncStatus(repo)).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+    commit('b.txt', 'b');
+    expect(await syncStatus(repo)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+    // Following the branch it was made from says nothing about its own copy.
+    run('branch', '-q', '--set-upstream-to', 'origin/main');
+    expect(await syncStatus(repo)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+  });
+
+  it('still counts what is not pushed once its copy was pruned, by the head of its PR', async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    commit('b.txt', 'b');
+    run('update-ref', '-d', 'refs/remotes/origin/feat');
+    expect(await syncStatus(repo)).toEqual({ upstream: null, ahead: 0, behind: 0 });
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: null, ahead: 1, behind: 0 });
+  });
+
+  it("says GitHub has commits that weren't fetched, and counts them once they are", async () => {
+    await push(repo, 'feat');
+    const head = pushFromOther('theirs.txt');
+    commit('b.txt', 'b');
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0, unfetched: true });
+    run('fetch', '-q', 'origin');
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 1 });
+    // With no copy to count against, only that much is known.
+    run('update-ref', '-d', 'refs/remotes/origin/feat');
+    expect(await syncStatus(repo, pr('a'.repeat(40)))).toEqual({ upstream: null, ahead: 0, behind: 0, unfetched: true });
+  });
+
+  it('counts against the PR when it has been fetched past the copy kept here', async () => {
+    await push(repo, 'feat');
+    const head = pushFromOther('theirs.txt');
+    run('fetch', '-q', '--refmap=', 'origin', 'feat');
+    expect(await syncStatus(repo)).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 1 });
+  });
+
+  it('trusts a push just made over a PR GitHub has not moved yet, a forced one too', async () => {
+    await push(repo, 'feat');
+    const old = run('rev-parse', 'HEAD');
+    commit('b.txt', 'b');
+    await push(repo, 'feat');
+    expect(await syncStatus(repo, pr(old))).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+    run('commit', '-q', '--amend', '-m', 'rewritten');
+    run('push', '-q', '--force', 'origin', 'feat');
+    expect(await syncStatus(repo, pr(old))).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+  });
+
+  it("counts only new work after a merge, not the base's commits brought in since", async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    run('checkout', '-q', 'main');
+    commit('squashed.txt', 'feat, squashed');
+    run('push', '-q', 'origin', 'main');
+    run('checkout', '-q', 'feat');
+    run('merge', '-q', '--no-edit', 'main');
+    const merged = pr(head, { mergedInto: 'main' });
+    for (const prune of [() => {}, () => run('update-ref', '-d', 'refs/remotes/origin/feat')]) {
+      prune();
+      expect((await syncStatus(repo, merged)).ahead).toBe(0);
+    }
+    commit('more.txt', 'more');
+    expect((await syncStatus(repo, merged)).ahead).toBe(1);
+  });
+
+  it("counts a fork's PR by its own head, not by a branch of that name on origin", async () => {
+    run('push', '-q', 'origin', 'feat');
+    commit('b.txt', 'b');
+    const head = run('rev-parse', 'HEAD');
+    expect(await syncStatus(repo, pr(head, { fork: true }))).toEqual({ upstream: null, ahead: 0, behind: 0 });
+    commit('c.txt', 'c');
+    expect(await syncStatus(repo, pr(head, { fork: true }))).toEqual({ upstream: null, ahead: 1, behind: 0 });
   });
 });
 

@@ -16,7 +16,7 @@ const STEP: Partial<Record<ShipAction, string>> = {
   'address-reviews': 'Answer the review…',
   'open-pr': 'Sort out the pull request…',
   'resolve-conflicts': 'Resolve the conflicts…',
-  'catch-up': 'Sort out the push…',
+  'catch-up': 'Catch up with GitHub…',
   'merge': 'Merge…',
   'mark-ready': 'Mark ready for review…',
   'update-branch': 'Update the branch…',

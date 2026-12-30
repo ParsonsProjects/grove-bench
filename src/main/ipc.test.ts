@@ -2089,6 +2089,17 @@ describe('git handlers', () => {
     expect(await invoke(IPC.GIT_SYNC_STATUS, 's1')).toEqual({ upstream: null, ahead: 0, behind: 0 });
   });
 
+  it("GIT_SYNC_STATUS counts against the PR's head it is given, and takes nothing else for one", async () => {
+    vi.mocked(git.syncStatus).mockResolvedValue({ upstream: null, ahead: 1, behind: 0 });
+    const pr = { headSha: 'a'.repeat(40), headRefName: 'feat', mergedInto: 'main' };
+    await invoke(IPC.GIT_SYNC_STATUS, 's1', pr);
+    expect(git.syncStatus).toHaveBeenLastCalledWith(wt, { pr });
+    for (const bad of [{ ...pr, headSha: '--all' }, { ...pr, headRefName: 7 }, { ...pr, mergedInto: '-x' }, null]) {
+      await invoke(IPC.GIT_SYNC_STATUS, 's1', bad);
+      expect(git.syncStatus).toHaveBeenLastCalledWith(wt, undefined);
+    }
+  });
+
   describe('GIT_LINKED_STATUS', () => {
     const linkedInfo = () => ({
       ...wtInfo(),

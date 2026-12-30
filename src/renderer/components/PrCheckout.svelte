@@ -154,9 +154,10 @@
    *  doesn't say it. */
   let syncText = $derived.by((): string | null => {
     if (pushError || retrying) return null;
-    const { ahead, behind, upstream } = gitSync;
-    if (ahead > 0 && behind === 0 && track.next?.action === 'push') return null;
-    if (ahead > 0 || behind > 0) return [ahead > 0 && `${ahead} to push`, behind > 0 && `${behind} to pull`].filter(Boolean).join(' · ');
+    const { ahead, behind, upstream, unfetched } = gitSync;
+    const both = ahead > 0 && (behind > 0 || unfetched);
+    if (!both && (track.next?.action === 'push' || track.next?.action === 'catch-up')) return null;
+    if (ahead > 0 || behind > 0 || unfetched) return [ahead > 0 && `${ahead} to push`, unfetched ? 'more on GitHub to pull' : behind > 0 && `${behind} to pull`].filter(Boolean).join(' · ');
     return track.next ? null : upstream ? 'Up to date with origin' : 'Not pushed yet';
   });
 

@@ -662,6 +662,37 @@ describe('The Branch button and tab', () => {
     await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(ACTIVE, { number: 42, url: PR_URL, method: 'squash', headSha: 'abc1234', deleteBranch: true }, 'feat-a'));
   });
 
+  it('says what a merge leaves out, offers the push first, and merges all the same when asked', async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: null, ahead: 1, behind: 0 });
+    const file = (filePath: string) => ({ status: 'modified' as const, staged: false, filePath });
+    gitStatusStore.statusBySession = { [ACTIVE]: { entries: [file('a.ts'), file('b.ts'), file('c.ts')], baseRef: 'main', uncommitted: 2 } };
+    await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
+    await openBranch();
+    expect(await within(nextNotice()).findByText('1 commit not pushed')).toBeInTheDocument();
+    expect(within(nextNotice()).getByRole('button', { name: 'Push 1 commit' })).toBeInTheDocument();
+
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Merge as it is…' }));
+    expect(nextNotice()).toHaveTextContent('Squash and merge #42 into main?');
+    expect(nextNotice()).toHaveTextContent('It merges the branch as it is on GitHub, at abc1234.');
+    expect(nextNotice()).toHaveTextContent('Not in it: 2 files not committed and 1 commit not pushed.');
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(ACTIVE, expect.objectContaining({ headSha: 'abc1234' }), 'feat-a'));
+    gitStatusStore.clear(ACTIVE);
+  });
+
+  it("offers to pull commits GitHub has and this branch doesn't, and names them in the merge", async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0, unfetched: true });
+    gitStatusStore.statusBySession = { [ACTIVE]: { entries: [], error: 'git timed out' } };
+    await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
+    await openBranch();
+    expect(await within(nextNotice()).findByText("GitHub has commits this branch doesn't")).toBeInTheDocument();
+    expect(within(nextNotice()).getByRole('button', { name: 'Pull with agent' })).toBeInTheDocument();
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Merge as it is…' }));
+    expect(nextNotice()).toHaveTextContent("It has commits this thread doesn't.");
+    expect(nextNotice()).toHaveTextContent("Couldn't read whether files here are not committed.");
+    gitStatusStore.clear(ACTIVE);
+  });
+
   it('closes the confirm when new commits arrive while it is open, rather than merge them unseen', async () => {
     await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean', headSha: 'abc1234' }));
     await openBranch();

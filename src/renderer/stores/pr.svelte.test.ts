@@ -337,6 +337,33 @@ describe('refresh: answers that come back out of order', () => {
   });
 });
 
+describe('where the branch stands against its PR', () => {
+  const head = 'a'.repeat(40);
+  beforeEach(() => setStatus('running'));
+
+  it("asks main to count against the head of the branch's PR, and again when the answer moves it", async () => {
+    await refreshWith(pr({ number: 9, headRefName: 'other', headSha: 'c'.repeat(40) }), pr({ headRefName: 'feat/x', headSha: head }));
+    expect(mockGroveBench.getGitSyncStatus.mock.calls).toEqual([[SID, undefined], [SID, { headSha: head, headRefName: 'feat/x' }]]);
+
+    mockGroveBench.getGitSyncStatus.mockClear();
+    await refreshWith(pr({ headRefName: 'feat/x', headSha: head }));
+    expect(mockGroveBench.getGitSyncStatus.mock.calls).toEqual([[SID, { headSha: head, headRefName: 'feat/x' }]]);
+
+    mockGroveBench.getGitSyncStatus.mockClear();
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: null, ahead: 5, behind: 0 }).mockResolvedValueOnce({ upstream: null, ahead: 1, behind: 0 });
+    await refreshWith(pr({ headRefName: 'feat/x', headSha: head, state: 'MERGED', baseRefName: 'main' }));
+    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', mergedInto: 'main' });
+    expect(prStore.unpushedCount(SID)).toBe(1);
+  });
+
+  it('counts no unpushed commits while that is not known', async () => {
+    expect(prStore.unpushedCount('no-such-thread')).toBe(0);
+    mockGroveBench.getGitSyncStatus.mockRejectedValueOnce(new Error('git timed out'));
+    await refreshWith();
+    expect(prStore.unpushedCount(SID)).toBe(0);
+  });
+});
+
 describe('uncommittedIn', () => {
   const file = (filePath: string) => ({ status: 'modified' as const, staged: false, filePath });
   afterEach(() => gitStatusStore.clear(SID));

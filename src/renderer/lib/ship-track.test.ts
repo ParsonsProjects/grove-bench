@@ -160,6 +160,39 @@ describe('shipTrack next', () => {
     expect(next({ sync: { ...sync, upstream: 'origin/main' }, branch: 'feat', pr: pr() })).toEqual({ next: 'act: 2 commits not pushed [push]', marked: true });
   });
 
+  it('offers a push over a ready PR, whose branch was pruned here too, and a merge beside it', () => {
+    const ready = pr({ checks: green, mergeState: 'clean', headRefName: 'feat', baseRefName: 'main' });
+    const t = track({ sync: { upstream: null, ahead: 2, behind: 0 }, branch: 'feat', pr: ready });
+    expect(t.next).toMatchObject({ headline: '2 commits not pushed', action: 'push', tone: 'act', canMerge: true });
+    expect(t.steps[0]).toMatchObject({ state: 'next', detail: '2 commits to push' });
+    // GitHub wouldn't merge it as it stands, or it is a draft: no merge offered.
+    expect(track({ sync: { ...pushed, ahead: 2 }, branch: 'feat', pr: { ...ready, mergeState: 'blocked' } }).next?.canMerge).toBeUndefined();
+    expect(track({ sync: { ...pushed, ahead: 2 }, branch: 'feat', pr: { ...ready, isDraft: true } }).next?.canMerge).toBeUndefined();
+    expect(track({ sync: { ...pushed, ahead: 2 }, branch: 'feat', pr: { ...ready, autoMerge: true } }).next?.detail).toContain('Auto-merge is on');
+  });
+
+  it("says a ready PR has commits this branch doesn't, before it is merged", () => {
+    const ready = pr({ checks: green, mergeState: 'clean', headRefName: 'feat' });
+    const behind = track({ sync: { ...pushed, behind: 2 }, branch: 'feat', pr: ready });
+    expect(behind.next).toMatchObject({ headline: "GitHub has 2 commits this branch doesn't", action: 'catch-up', tone: 'act', canMerge: true });
+    const unfetched = track({ sync: { ...pushed, unfetched: true }, branch: 'feat', pr: ready });
+    expect(unfetched.next).toMatchObject({ headline: "GitHub has commits this branch doesn't", action: 'catch-up', canMerge: true });
+    expect(unfetched.steps[0].detail).toBe('GitHub has newer commits');
+    // Both ways round, and not fetched: a push would be refused as well.
+    expect(next({ sync: { ...pushed, ahead: 1, unfetched: true }, branch: 'feat', pr: ready })).toEqual({ next: "act: GitHub has commits this branch doesn't [catch-up]", marked: true });
+    // Once merged or closed there is nothing to pull.
+    expect(next({ sync: { upstream: null, ahead: 0, behind: 0, unfetched: true }, branch: 'feat', pr: pr({ state: 'MERGED', baseRefName: 'main' }) }).next).toBe('done: Merged into main [tidy]');
+  });
+
+  it('knows of more work since the merge when the branch is gone from GitHub', () => {
+    expect(next({ canCreatePr: true, sync: { upstream: null, ahead: 1, behind: 0 }, pr: pr({ state: 'MERGED' }) })).toEqual({ next: 'act: More work since #42 merged [create-pr]', marked: true });
+  });
+
+  it("doesn't hold up a PR from another branch for the commits on this one", () => {
+    const other = pr({ checks: green, mergeState: 'clean', headRefName: 'part-2' });
+    expect(next({ sync: { ...pushed, ahead: 2 }, branch: 'feat', pr: other }).next).toBe('done: Ready to merge [merge]');
+  });
+
   it('offers a PR, by the agent, once pushed or with commits waiting; before that only shows the way', () => {
     expect(next({ canCreatePr: true })).toEqual({ next: 'act: No PR yet [create-pr]', marked: true });
     expect(next({ canCreatePr: true, sync: { upstream: null, ahead: 0, behind: 0 } })).toEqual({ next: 'wait: Not pushed yet [create-pr]', marked: false });
