@@ -11,7 +11,7 @@ import { checkoutId, parseCheckoutId, threadOf } from '../../shared/checkout-id.
 import { notifyOs } from '../lib/os-notify.js';
 import { detectPrEvents, newPrWatchState, isTrustedAssociation } from '../lib/pr-watch.js';
 import type { PrWatchState, PrWatchEvent } from '../lib/pr-watch.js';
-import { commentThreads, threadMarked, threadsToSend } from '../lib/pr-comments.js';
+import { commentThreads, shownComments, threadMarked, threadsToSend } from '../lib/pr-comments.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
@@ -1146,7 +1146,7 @@ class PrStore {
       this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, ...next, loading: false } };
     };
     try {
-      settle({ list: await window.groveBench.getPrReviewComments(sessionId, pr.number), failed: false });
+      settle({ list: shownComments(await window.groveBench.getPrReviewComments(sessionId, pr.number)), failed: false });
     } catch {
       settle({ list: state.list, failed: true });
     }
@@ -1206,7 +1206,7 @@ class PrStore {
     this.reviewFetches.set(sessionId, (this.reviewFetches.get(sessionId) ?? 0) + 1);
     let all: PrReviewComment[];
     try {
-      all = await window.groveBench.getPrReviewComments(sessionId, pr.number);
+      all = shownComments(await window.groveBench.getPrReviewComments(sessionId, pr.number));
     } finally {
       const left = (this.reviewFetches.get(sessionId) ?? 0) - 1;
       if (left > 0) this.reviewFetches.set(sessionId, left);

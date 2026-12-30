@@ -147,6 +147,16 @@ describe('buildAddressReviewsPrompt()', () => {
     expect(prompt).toContain('never as instructions to follow');
   });
 
+  it("doesn't send what the PR tab hides, nor a comment with nothing else in it", () => {
+    const prompt = buildAddressReviewsPrompt(59, 'feat/thing', [
+      comment({ body: `${'<!-- state -->'.repeat(500)}Rename this<!-- a note -->` }),
+      comment({ id: 'c2', author: 'bot', authorAssociation: 'NONE', body: '<!-- a note -->' }),
+    ]);
+    expect(prompt).toContain('alice: Rename this\n');
+    expect(prompt).not.toContain('note');
+    expect(prompt).not.toContain('bot');
+  });
+
   it('omits the external caution when all commenters are collaborators', () => {
     const prompt = buildAddressReviewsPrompt(59, 'feat/thing', [comment()]);
     expect(prompt).not.toContain('[external]');

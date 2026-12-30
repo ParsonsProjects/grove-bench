@@ -18,7 +18,8 @@
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-  import { commentMarkdown, commentThreads, moreOnGitHub, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
+  import { commentMarkdown } from '../lib/comment-text.js';
+  import { commentThreads, moreOnGitHub, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
   import { isTrustedAssociation } from '../lib/pr-watch.js';
   import { timeAgo } from '../lib/time-ago.js';
   import { keepFocus } from '../lib/return-focus.js';

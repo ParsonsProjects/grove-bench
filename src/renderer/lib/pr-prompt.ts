@@ -1,5 +1,6 @@
 import type { FailingRun, GitSyncStatus, OpenPrSummary, PrInfo, PrReviewComment } from '../../shared/types.js';
 import { ghRepoArg, parsePrUrl } from '../../shared/github-links.js';
+import { commentText } from './comment-text.js';
 import { isTrustedAssociation } from './pr-watch.js';
 
 /** The turn sent to the session's agent when the user clicks Create PR. */
@@ -125,9 +126,11 @@ const MAX_COMMENT_CHARS = 500;
 const FEW_COMMENTS = 5;
 const MAX_CHARS_OF_FEW = 4000;
 
-/** The turn sent to address review feedback on the branch's PR. */
+/** The turn sent to address review feedback on the branch's PR: the words the
+ *  PR tab shows of each comment (commentText), never what it hides. */
 export function buildAddressReviewsPrompt(prNumber: number, branch: string, comments: PrReviewComment[]): string {
-  const shown = comments.slice(0, MAX_COMMENTS_IN_PROMPT);
+  const said = comments.map((c) => ({ ...c, body: commentText(c.body) })).filter((c) => c.body !== '');
+  const shown = said.slice(0, MAX_COMMENTS_IN_PROMPT);
   const maxChars = shown.length <= FEW_COMMENTS ? MAX_CHARS_OF_FEW : MAX_COMMENT_CHARS;
   let hasUntrusted = false;
   const bullets = shown.map((c) => {
@@ -137,7 +140,7 @@ export function buildAddressReviewsPrompt(prNumber: number, branch: string, comm
     if (!trusted) hasUntrusted = true;
     return `- ${where}${c.author}${trusted ? '' : ' [external]'}: ${body.replace(/\s*\n\s*/g, ' ')}`;
   });
-  const omitted = comments.length - shown.length;
+  const omitted = said.length - shown.length;
   return [
     `Address the review feedback on PR #${prNumber} for this branch (${branch}):`,
     ...bullets,

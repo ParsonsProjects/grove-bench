@@ -1,4 +1,5 @@
 import type { PrReviewComment } from '../../shared/types.js';
+import { commentText } from './comment-text.js';
 
 /** A comment on a PR with its replies: a thread on a line of code, or one
  *  comment by itself (a review's words, or one on the PR as a whole). */
@@ -14,6 +15,11 @@ export interface PrCommentThread {
 
 /** GitHub is asked for this many of each kind (prReviewComments in main). */
 const PAGE = 100;
+
+/** Without the comments that show nothing: a bot's notes to itself. */
+export function shownComments(comments: PrReviewComment[]): PrReviewComment[] {
+  return comments.filter((c) => commentText(c.body) !== '');
+}
 
 /** The comments as threads, the ones last written in first. Threads with no
  *  times keep the order they came in. */
@@ -52,27 +58,4 @@ export function threadsToSend(comments: readonly PrReviewComment[], sent: Readon
 /** One kind filled its page, so GitHub has more than is shown. */
 export function moreOnGitHub(comments: readonly PrReviewComment[]): boolean {
   return ['review-', 'comment-', 'discussion-'].some((kind) => comments.filter((c) => c.id.startsWith(kind)).length >= PAGE);
-}
-
-/** Again until none is left: taking one out can join up another. */
-function withoutHtmlComments(text: string): string {
-  let before: string;
-  do {
-    before = text;
-    text = text.replace(/<!--[\s\S]*?-->/g, '');
-  } while (text !== before);
-  return text;
-}
-
-/**
- * A comment's Markdown as the PR tab shows it. Anyone can comment on a
- * public PR, so its pictures become links rather than load from wherever
- * they point; and the notes bots hide in HTML comments go.
- * MarkdownBlock sanitizes what comes of it.
- */
-export function commentMarkdown(body: string): string {
-  return withoutHtmlComments(body)
-    .replace(/!\[([^\]]*)\]\((\S+?)(?:\s+["'][^)]*)?\)/g, (_all, alt: string, url: string) => `[${alt || 'image'}](${url})`)
-    .replace(/<img\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>/gi, (_all, url: string) => `<a href="${url}">image</a>`)
-    .trim();
 }
