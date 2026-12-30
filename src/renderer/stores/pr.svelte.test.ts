@@ -266,6 +266,77 @@ describe('branchShip: the branch icon and its words, for the status bar and the 
   });
 });
 
+describe('refresh: answers that come back out of order', () => {
+  /** Start a refresh whose two answers are settled by hand. */
+  function slowRefresh() {
+    const settle = {} as { prs: (v: PrInfo[]) => void; noPrs: (e: Error) => void; sync: (ahead: number) => void };
+    mockGroveBench.getPrs.mockImplementationOnce(() => new Promise((resolve, reject) => { settle.prs = resolve; settle.noPrs = reject; }));
+    mockGroveBench.getGitSyncStatus.mockImplementationOnce(() => new Promise((resolve) => { settle.sync = (ahead) => resolve({ upstream: 'origin/feat/x', ahead, behind: 0 }); }));
+    return { done: prStore.refresh(SID, true), settle };
+  }
+  beforeEach(() => setStatus('running'));
+
+  it('keeps the newer PR and sync answers when an older refresh ends last', async () => {
+    const older = slowRefresh();
+    const newer = slowRefresh();
+    newer.settle.prs([pr({ headSha: 'new' })]);
+    newer.settle.sync(0);
+    await newer.done;
+    older.settle.prs([pr({ headSha: 'old' })]);
+    older.settle.sync(2);
+    await older.done;
+    expect(prStore.getPr(SID)?.headSha).toBe('new');
+    expect(prStore.getSync(SID).ahead).toBe(0);
+  });
+
+  it("doesn't call the PR out of date for an older refresh that failed", async () => {
+    const older = slowRefresh();
+    const newer = slowRefresh();
+    newer.settle.prs([pr()]);
+    newer.settle.sync(0);
+    await newer.done;
+    older.settle.noPrs(new Error('timed out'));
+    older.settle.sync(0);
+    await older.done;
+    expect(prStore.fetchFailedBySession[SID] ?? false).toBe(false);
+  });
+
+  it('takes an older answer when the newer refresh failed, and still says it may be out of date', async () => {
+    const older = slowRefresh();
+    const newer = slowRefresh();
+    newer.settle.noPrs(new Error('offline'));
+    newer.settle.sync(0);
+    await newer.done;
+    older.settle.prs([pr({ headSha: 'old' })]);
+    older.settle.sync(2);
+    await older.done;
+    expect(prStore.getPr(SID)?.headSha).toBe('old');
+    expect(prStore.getSync(SID).ahead).toBe(0);
+    expect(prStore.fetchFailedBySession[SID]).toBe(true);
+  });
+
+  it('keeps a PR just made here when a list asked for before it lands', async () => {
+    const older = slowRefresh();
+    mockGroveBench.createPr.mockResolvedValueOnce(pr({ number: 8 }));
+    // Its own refresh is still going.
+    mockGroveBench.getPrs.mockImplementationOnce(() => new Promise(() => {}));
+    await prStore.createPr(SID, { title: 'T', body: '', base: 'main' });
+    older.settle.prs([]);
+    older.settle.sync(0);
+    await older.done;
+    expect(prStore.getPr(SID)?.number).toBe(8);
+  });
+
+  it('leaves out an answer for a thread cleared meanwhile', async () => {
+    const older = slowRefresh();
+    prStore.clear(SID);
+    older.settle.prs([pr()]);
+    older.settle.sync(1);
+    await older.done;
+    expect(prStore.getPr(SID)).toBeNull();
+  });
+});
+
 describe('uncommittedIn', () => {
   const file = (filePath: string) => ({ status: 'modified' as const, staged: false, filePath });
   afterEach(() => gitStatusStore.clear(SID));

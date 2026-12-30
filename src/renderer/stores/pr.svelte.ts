@@ -317,6 +317,10 @@ class PrStore {
   private loadedAuto = new Map<string, PrAutoConfig>();
   /** Sync fetches started so far, across sessions (see PushError.afterFetch). */
   private syncFetches = 0;
+  /** Per checkout, the last fetch whose PRs, whose branch position and whose
+   *  failure or success were taken. A refresh can end after one started
+   *  later: what it read is older. */
+  private taken = new Map<string, { prs: number; sync: number; outcome: number }>();
   private lastFetch = new Map<string, number>();
   /** When the user last had each session on screen (see setViewing). */
   private lastViewed = new Map<string, number>();
@@ -579,7 +583,12 @@ class PrStore {
       window.groveBench.getPrs(sessionId),
       window.groveBench.getGitSyncStatus(sessionId),
     ]);
-    if (sync.status === 'fulfilled') {
+    const taken = this.taken.get(sessionId) ?? { prs: 0, sync: 0, outcome: 0 };
+    const newPrs = pr.status === 'fulfilled' && fetchNo > taken.prs;
+    const newSync = sync.status === 'fulfilled' && fetchNo > taken.sync;
+    const newOutcome = fetchNo > taken.outcome;
+    this.taken.set(sessionId, { prs: newPrs ? fetchNo : taken.prs, sync: newSync ? fetchNo : taken.sync, outcome: Math.max(fetchNo, taken.outcome) });
+    if (newSync) {
       this.syncBySession = { ...this.syncBySession, [sessionId]: sync.value };
       // Nothing left to push (the agent or a terminal pushed it), so an
       // earlier failure no longer applies. Needs an upstream: a branch that
@@ -588,19 +597,19 @@ class PrStore {
       const pushErr = this.pushErrorBySession[sessionId];
       if (pushErr && pushErr.afterFetch < fetchNo && sync.value.upstream && sync.value.ahead === 0) this.dismissPushError(sessionId);
     }
-    if (pr.status === 'fulfilled') {
+    if (newPrs) {
       const baseBefore = this.reviewablePr(sessionId)?.baseRefName;
       this.prsBySession = { ...this.prsBySession, [sessionId]: pr.value };
       this.pruneReruns(sessionId);
       if (this.reviewablePr(sessionId)?.baseRefName !== baseBefore) this.prBaseChanged(sessionId);
     }
     const failed = pr.status === 'rejected';
-    if (failed !== (this.fetchFailedBySession[sessionId] ?? false)) {
+    if (newOutcome && failed !== (this.fetchFailedBySession[sessionId] ?? false)) {
       this.fetchFailedBySession = { ...this.fetchFailedBySession, [sessionId]: failed };
     }
     if (pr.status === 'rejected') console.error('Failed to fetch PR status:', pr.reason);
     if (sync.status === 'rejected') console.error('Failed to fetch branch sync status:', sync.reason);
-    if (pr.status === 'fulfilled') this.handleDetection(sessionId);
+    if (newPrs) this.handleDetection(sessionId);
   }
 
   /** The conversation the user now has on screen (null for none). It is
@@ -921,6 +930,8 @@ class PrStore {
     // user override is dropped in its favour.
     const rest = this.getPrs(sessionId).filter((p) => p.number !== pr.number);
     this.prsBySession = { ...this.prsBySession, [sessionId]: [pr, ...rest] };
+    // A list asked for before this may not have it.
+    this.taken.set(sessionId, { ...(this.taken.get(sessionId) ?? { sync: 0, outcome: 0 }), prs: this.syncFetches });
     const { [sessionId]: _chosen, ...restPrimary } = this.primaryBySession;
     this.primaryBySession = restPrimary;
     this.prBaseChanged(sessionId);
@@ -1458,6 +1469,7 @@ class PrStore {
   clearCheckout(sessionId: string): void {
     if (this.creatingPrFor === sessionId) this.creatingPrFor = null;
     this.lastFetch.delete(sessionId);
+    this.taken.set(sessionId, { prs: this.syncFetches, sync: this.syncFetches, outcome: this.syncFetches });
     this.lastViewed.delete(sessionId);
     this.watchStates.delete(sessionId);
     this.autoFixAttempts.delete(sessionId);
