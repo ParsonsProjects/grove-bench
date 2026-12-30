@@ -252,8 +252,8 @@
   }
 
   async function attach(added: File[], pasted: boolean) {
-    // Clipboard images all arrive named "image.png", and long text gets one
-    // name too, so a repeat is renamed rather than skipped.
+    // Clipboard images all arrive named "image.png", and text is named to the
+    // second, so a repeat is renamed rather than skipped.
     const { files, skipped } = await processFiles(added, draftStore.draft?.attachments ?? [], { allowImages, renameDuplicates: pasted });
     draftStore.addAttachments(files);
     if (skipped.length > 0) showDropMessage(`Skipped: ${skipped.join(', ')}`, true, 3000);
@@ -596,9 +596,7 @@
     {#if settingsStore.current.groveCharacters}
       <ContextGrove seed={draft.repoPath} percent={0} animate={false} class="absolute inset-x-0 top-0" />
     {/if}
-    {#if dropMessage}
-      <p class="px-4 pt-2 text-xs {dropMessage.isError ? 'text-destructive' : 'text-muted-foreground'}" role="status">{dropMessage.text}</p>
-    {/if}
+    {#if dropMessage}{@render dropNote(dropMessage, 'px-4 pt-2')}{/if}
     {#if (nudged && startBlocker) || draftStore.error}
       <div class="flex flex-col gap-2 px-4 pt-2">
         {#if nudged && startBlocker}<p class="text-xs text-amber-500" role="status">{startBlocker}</p>{/if}
@@ -675,6 +673,11 @@
   </div>
 </div>
 
+<!-- In the larger editor too, which covers the box. -->
+{#snippet dropNote(note: { text: string; isError: boolean }, className = '')}
+  <p class="text-xs {note.isError ? 'text-destructive' : 'text-muted-foreground'} {className}" role="status">{note.text}</p>
+{/snippet}
+
 {#if expandedEditorWanted}
   {#await loadTextEditor() then TextEditor}
     <TextEditor
@@ -693,6 +696,7 @@
       returnFocus={backToBox}
     >
       {#snippet above()}
+        {#if dropMessage}{@render dropNote(dropMessage)}{/if}
         {#if draft.attachments.length > 0}
           <AttachmentChips files={draft.attachments} onremove={removeAttachment} />
         {/if}

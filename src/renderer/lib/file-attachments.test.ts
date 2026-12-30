@@ -536,10 +536,22 @@ describe('filesFromPaste', () => {
 
   it('takes text of 32 KB or more as a file, and leaves shorter text to the box', async () => {
     const [file] = filesFromPaste(clipboard('x'.repeat(LONG_PASTE_SIZE)));
-    expect(file.name).toBe('pasted-text.txt');
-    expect((await processFiles([file], [])).files).toEqual([{ name: 'pasted-text.txt', content: 'x'.repeat(LONG_PASTE_SIZE), type: 'text' }]);
+    expect((await processFiles([file], [])).files).toEqual([{ name: file.name, content: 'x'.repeat(LONG_PASTE_SIZE), type: 'text' }]);
     expect(filesFromPaste(clipboard('x'.repeat(LONG_PASTE_SIZE - 1)))).toEqual([]);
     expect(filesFromPaste(null)).toEqual([]);
+  });
+
+  // The Files tab lists a text file by its name, and so may the agent.
+  it('names the text by when it was pasted, so a thread can hold several', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 2, 4, 5, 6, 7) });
+    try {
+      const paste = () => filesFromPaste(clipboard('x'.repeat(LONG_PASTE_SIZE)))[0].name;
+      expect(paste()).toBe('pasted-text-2026-03-04-050607.txt');
+      vi.setSystemTime(new Date(2026, 11, 14, 15, 16, 17));
+      expect(paste()).toBe('pasted-text-2026-12-14-151617.txt');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('counts bytes, not characters', () => {
@@ -562,6 +574,8 @@ describe('isPlainPaste', () => {
     expect(key({ key: 'V', ctrlKey: true, shiftKey: true })).toBe(true);
     // Caps Lock with Shift types a small v.
     expect(key({ key: 'v', ctrlKey: true, shiftKey: true })).toBe(true);
+    // A Russian layout has no v: the key's place counts.
+    expect(key({ key: 'М', code: 'KeyV', ctrlKey: true, shiftKey: true })).toBe(true);
     expect(key({ key: 'v', ctrlKey: true })).toBe(false);
     expect(key({ key: 'V', shiftKey: true })).toBe(false);
   });

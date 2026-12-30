@@ -280,8 +280,8 @@ describe('DraftPane drag and drop', () => {
     const box = screen.getByLabelText('First message');
     const paste = () => fireEvent.paste(box, { clipboardData: { items: [], getData: () => 'x'.repeat(40_000) } });
     expect(await paste()).toBe(false);
-    expect(await screen.findByText('pasted-text.txt')).toBeInTheDocument();
-    expect(screen.getByText(/^Long text attached as pasted-text\.txt\./)).toBeInTheDocument();
+    expect(await screen.findByText(/^pasted-text-/)).toBeInTheDocument();
+    expect(screen.getByText(/^Long text attached as pasted-text-/)).toBeInTheDocument();
 
     await fireEvent.keyDown(box, { key: 'V', ctrlKey: true, shiftKey: true });
     expect(await paste()).toBe(true);
@@ -586,6 +586,13 @@ describe('DraftPane larger editor', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Expand the message box' }));
     return screen.findByRole('dialog', { name: 'First message' });
   }
+
+  it('says in it where long pasted text went', async () => {
+    render(DraftPane);
+    const editor = await openEditor();
+    await fireEvent.paste(within(editor).getByRole('textbox'), { clipboardData: { items: [], getData: () => 'x'.repeat(40_000) } });
+    expect(await within(editor).findByText(/^Long text attached as /)).toBeInTheDocument();
+  });
 
   it('opens with the message so far, and edits the same draft', async () => {
     render(DraftPane);
