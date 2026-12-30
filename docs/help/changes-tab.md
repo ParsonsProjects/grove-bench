@@ -69,7 +69,7 @@ Point at a line and click the **+** beside its number to comment on it. For seve
 - **To prompt**: they go in the message box, to edit before you send
 - **Discard**: they're deleted
 
-The agent can go on editing meanwhile. A comment stays with the code it was written on, also when that code moves up or down. If the code itself changes, the comment is marked **outdated** and shown over the diff with the code as it was, and the agent is told so. The bar stays while there are comments in it, even when no changed files are left.
+The agent can go on editing meanwhile. A comment stays with the code it was written on, also when that code moves up or down. If the code itself changes, or Grove Bench can't tell where it went, the comment is marked **outdated** and shown over the diff with the code as it was, and the agent is told so. The bar stays while there are comments in it, even when no changed files are left.
 
 A comment you started and didn't add isn't lost when you go to another file, tab or thread, or when its file leaves the list: click **1 unfinished comment** in the bar to go back to it. **Cancel** drops it.
 

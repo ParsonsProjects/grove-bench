@@ -66,7 +66,24 @@ export interface CommentLines extends CommentAnchor {
   /** The same text was elsewhere in the diff too, so finding it on another
    *  line later says nothing about where these lines went. */
   repeated?: boolean;
+  /** What was around them. Absent on a comment saved before this was kept. */
+  around?: CommentSurroundings;
 }
+
+/** What tells a comment's lines from others that say the same. */
+export interface CommentSurroundings {
+  /** The nearest line above, and below, that says where it is. */
+  above?: Landmark;
+  below?: Landmark;
+  /** The old number of the first of its own lines that is unchanged. */
+  old?: number;
+  /** Added at the very end of the file. */
+  atEnd?: boolean;
+}
+
+/** A line known again by its text, unless that is only a bracket or blank, or
+ *  by its old number, if it is unchanged. */
+export interface Landmark { text?: string; old?: number }
 
 /** A review comment on lines of a file in the diff. `side` says which line
  *  numbering `startLine`/`endLine` use. */
