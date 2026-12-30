@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, net } from 'electron';
 import { z } from 'zod';
+import type { RegistryLaunch } from '../shared/types.js';
 import { logger } from './logger.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
 
@@ -33,15 +34,18 @@ const MAX_ICON_BYTES = 32 * 1024;
 
 // ─── ACP Registry ───
 
+const envSchema = z.record(z.string(), z.string()).optional().catch(undefined);
 const launchSchema = z.object({
   package: z.string().min(1),
   args: z.array(z.string()).optional(),
+  env: envSchema,
 });
 const binarySchema = z.object({
   // Opened in the browser from Settings, so only https.
   archive: z.string().url().refine((u) => u.startsWith('https://')),
   cmd: z.string().min(1),
   args: z.array(z.string()).optional(),
+  env: envSchema,
 });
 const registryAgentSchema = z.object({
   id: z.string().min(1),
@@ -110,14 +114,41 @@ export function installFor(agent: RegistryAgent, platform = registryPlatform()):
   return build ? { download: build.archive } : null;
 }
 
+/** First words of variables that change how other programs run (Windows,
+ *  Node, Python, git...), so never an agent's own, whatever it is called. */
+const SHARED_VARIABLES = new Set([
+  'all', 'appdata', 'bash', 'bun', 'comspec', 'deno', 'dotnet', 'dyld', 'editor', 'electron', 'env', 'git', 'home', 'http', 'https',
+  'java', 'ld', 'localappdata', 'no', 'node', 'npm', 'npx', 'path', 'pathext', 'pip', 'pnpm', 'programdata', 'programfiles', 'ps', 'psmodulepath',
+  'python', 'shell', 'ssh', 'ssl', 'systemroot', 'temp', 'tmp', 'userprofile', 'uv', 'uvx', 'windir', 'yarn',
+]);
+
+/** Whether a variable the registry sets is the agent's own: it starts with a
+ *  word from the agent's id, name or package, as all of them did in November
+ *  2026 (AUGMENT_ for @augmentcode/auggie, VT_ for vtcode). */
+function isOwnVariable(name: string, agent: RegistryAgent, program: string): boolean {
+  const word = /^([a-z]{2,}[a-z0-9]*)_[a-z0-9_]+$/i.exec(name)?.[1].toLowerCase();
+  return !!word && !SHARED_VARIABLES.has(word) && `${agent.id} ${agent.name} ${program}`.toLowerCase().includes(word);
+}
+
 /** How Grove would start the agent: the registry's npx or uvx line, which
- *  downloads the package the first time it runs. Null for downloads, where
- *  the program's location is up to the user. */
-export function launchFor(agent: RegistryAgent): { command: string; args: string[] } | null {
-  const { npx, uvx } = agent.distribution;
-  if (npx) return { command: 'npx', args: ['-y', npx.package, ...(npx.args ?? [])] };
-  if (uvx) return { command: 'uvx', args: [uvx.package, ...(uvx.args ?? [])] };
-  return null;
+ *  downloads the package the first time it runs. For a download, everything
+ *  but the command, as the user chooses where `program` goes. Null when the
+ *  registry has nothing for this computer. */
+export function launchFor(agent: RegistryAgent, platform = registryPlatform()): RegistryLaunch | null {
+  const { npx, uvx, binary } = agent.distribution;
+  const variables = (env: Record<string, string> | undefined, program: string) => {
+    const [own, other] = [true, false].map((want) => Object.entries(env ?? {}).filter(([name]) => isOwnVariable(name, agent, program) === want));
+    return {
+      ...(own.length > 0 ? { env: Object.fromEntries(own) } : {}),
+      ...(other.length > 0 ? { envLeftOut: other.map(([name]) => name) } : {}),
+    };
+  };
+  if (npx) return { command: 'npx', args: ['-y', npx.package, ...(npx.args ?? [])], ...variables(npx.env, npx.package) };
+  if (uvx) return { command: 'uvx', args: [uvx.package, ...(uvx.args ?? [])], ...variables(uvx.env, uvx.package) };
+  const build = binary?.[platform];
+  if (!build) return null;
+  const program = build.cmd.split(/[\\/]/).at(-1) || build.cmd;
+  return { command: '', program, args: build.args ?? [], ...variables(build.env, program) };
 }
 
 // ─── models.dev ───

@@ -667,6 +667,26 @@ describe('SettingsPanel other agents (ACP)', () => {
     expect(screen.queryByRole('list', { name: 'Variables to add' })).not.toBeInTheDocument();
   });
 
+  it("shows the registry's variables with their values, and saves them encrypted with the agent", async () => {
+    mockGroveBench.sealSecret.mockImplementation((v: string) => Promise.resolve(`enc:${v}`));
+    mockGroveBench.listRegistryAgents.mockResolvedValue([{
+      id: 'muse-code', name: 'Muse Code', version: '1', install: { download: 'https://example.com/m.zip' }, builtIn: false,
+      launch: { command: '', program: 'muse.exe', args: ['acp'], env: { MUSE_EXPERIMENTAL_ACP: 'on', MUSE_EXTRA: '1' } },
+    }]);
+    await openForm();
+    await fireEvent.click(await screen.findByRole('button', { name: /Muse Code/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+    expect(screen.getByRole('list', { name: 'Variables to add' })).toHaveTextContent('MUSE_EXPERIMENTAL_ACP=on');
+    await waitFor(() => expect(screen.getByLabelText('Agent command')).toHaveFocus());
+    expect(screen.getByRole('button', { name: 'Add agent' })).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove variable MUSE_EXTRA' }));
+    await type('Agent command', 'C:\\muse.exe');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    await waitFor(() => expect(lastSaved().acpAgents).toEqual([
+      { id: 'muse-code', name: 'Muse Code', command: 'C:\\muse.exe', args: ['acp'], env: { MUSE_EXPERIMENTAL_ACP: 'enc:on' } },
+    ]));
+  });
+
   it('refuses a name another agent has', async () => {
     mockGroveBench.getSettings.mockResolvedValue({ ...settings(), acpAgents: [{ id: 'kiro', name: 'kiro', command: 'a', args: [] }] });
     await openForm();

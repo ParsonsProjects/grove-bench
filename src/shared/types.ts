@@ -2566,6 +2566,20 @@ export const TOOL_RULE_KEYWORDS: Record<string, ToolCategory> = {
   question: 'question',
 };
 
+/** What the ACP Registry gives to start an agent with. */
+export interface RegistryLaunch {
+  /** npx or uvx. Empty for a download: the user puts its `program` where
+   *  they like. */
+  command: string;
+  program?: string;
+  args: string[];
+  /** The agent's own variables, such as one that turns its ACP mode on. */
+  env?: Record<string, string>;
+  /** Names of variables Grove doesn't fill in, as they aren't the agent's
+   *  own and could change how other programs run. */
+  envLeftOut?: string[];
+}
+
 /** One agent in the ACP Registry, as Settings lists it. */
 export interface RegistryAgentSummary {
   id: string;
@@ -2575,8 +2589,9 @@ export interface RegistryAgentSummary {
   website?: string;
   /** A command to copy (npm or uv), or a download for this computer. */
   install: { command: string } | { download: string } | null;
-  /** How Grove would start it (npx or uvx), or null for downloads. */
-  launch: { command: string; args: string[] } | null;
+  /** How Grove would start it, or null when there is nothing for this
+   *  computer. */
+  launch: RegistryLaunch | null;
   /** Grove has it built in (ACP_PRESETS). */
   builtIn: boolean;
 }

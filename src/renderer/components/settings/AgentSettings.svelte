@@ -9,7 +9,7 @@
   import * as Select from '$lib/components/ui/select/index.js';
   import { Textarea } from '$lib/components/ui/textarea/index.js';
   import { defaultModelChoices, DEFAULT_MODEL_VALUE } from '$lib/model-choices.js';
-  import type { AcpAgentSetting, AgentStage, CavemanMode, ControlDescriptor, ControlOption } from '../../../shared/types.js';
+  import type { AcpAgentSetting, AgentStage, CavemanMode, ControlDescriptor, ControlOption, RegistryLaunch } from '../../../shared/types.js';
   import { CONTROL_IDS, controlShortcut } from '../../../shared/types.js';
   import SettingRow from './SettingRow.svelte';
   import CheckboxSetting from './CheckboxSetting.svelte';
@@ -227,26 +227,31 @@
 
   // The user's own ACP agents (read at launch).
   let acpNameInput = $state<HTMLElement | null>(null);
+  let acpCommandInput = $state<HTMLElement | null>(null);
   let acpName = $state('');
   let acpCommand = $state('');
   let acpArgs = $state('');
   /** Its environment variables, the values encrypted. */
   let acpEnv = $state<Record<string, string>>({});
+  /** Variables from the registry, shown with their values until it is added. */
+  let acpSuggestedEnv = $state<Record<string, string>>({});
   let acpEnvFields = $state<{ commit(): Promise<boolean>; clear(): void } | null>(null);
   let addingAcp = $state(false);
   /** The saved agent the form changes, by its id. Null: it adds one. */
   let editingAcp = $state<string | null>(null);
   let acpError = $state('');
-  /** Put an agent picked from the registry in the form. */
-  function fillAcpAgent(agent: { name: string; command: string; args: string[] }) {
+  /** Put an agent picked from the registry in the form. For a download, the
+   *  command is left to type. */
+  function fillAcpAgent(agent: RegistryLaunch & { name: string }) {
     clearAcpForm();
     acpName = agent.name;
     acpCommand = agent.command;
     acpArgs = joinArgs(agent.args);
-    void moveFocus(() => acpNameInput);
+    acpSuggestedEnv = agent.env ?? {};
+    void moveFocus(() => (agent.command ? acpNameInput : acpCommandInput));
   }
   function editAcpAgent(agent: AcpAgentSetting) {
-    fillAcpAgent(agent);
+    fillAcpAgent({ name: agent.name, command: agent.command, args: agent.args });
     acpEnv = $state.snapshot(agent.env) ?? {};
     editingAcp = agent.id;
   }
@@ -642,7 +647,7 @@
     {/if}
     <div class="flex items-center gap-2 max-w-2xl">
       <Input type="text" bind:ref={acpNameInput} bind:value={acpName} placeholder="Name" aria-label="Agent name" class="w-32" />
-      <Input type="text" bind:value={acpCommand} placeholder="Command" aria-label="Agent command" class="w-40" />
+      <Input type="text" bind:ref={acpCommandInput} bind:value={acpCommand} placeholder="Command" aria-label="Agent command" class="w-40" />
       <Input
         type="text"
         bind:value={acpArgs}
@@ -652,7 +657,7 @@
         class="flex-1"
       />
     </div>
-    <AgentEnvFields bind:this={acpEnvFields} bind:env={acpEnv} />
+    <AgentEnvFields bind:this={acpEnvFields} bind:env={acpEnv} bind:suggested={acpSuggestedEnv} />
     {#if acpError}<p class="text-xs text-destructive" role="alert">{acpError}</p>{/if}
     <div class="flex gap-2 mb-2">
       <Button variant="subtle-primary" onclick={addAcpAgent} busy={addingAcp} disabled={!acpCommand.trim()} title={acpCommand.trim() ? undefined : 'Type its command first'}>{editingAcp ? 'Save agent' : 'Add agent'}</Button>

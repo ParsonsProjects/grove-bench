@@ -49,7 +49,20 @@ describe('parseRegistry', () => {
     const uv = parseRegistry({ agents: [{ id: 'py', name: 'Py', version: '1', distribution: { uvx: { package: 'py-agent@1' } } }] })[0];
     expect(installFor(uv)).toEqual({ command: 'uv tool install py-agent@1' });
     expect(launchFor(gemini)).toEqual({ command: 'npx', args: ['-y', '@google/gemini-cli@0.62.0', '--acp'] });
-    expect(launchFor(opencode)).toBeNull();
+    // The user chooses where a download goes, so its command is theirs to type.
+    expect(launchFor(opencode, 'windows-x86_64')).toEqual({ command: '', program: 'opencode.exe', args: ['acp'] });
+    expect(launchFor(opencode, 'windows-aarch64')).toBeNull();
+  });
+
+  it("keeps an agent's own variables, and only names the ones that could change other programs", () => {
+    const [muse, auggie, odd] = parseRegistry({ agents: [
+      { id: 'muse-code', name: 'Muse Code', version: '1', distribution: { binary: { 'windows-x86_64': { archive: 'https://example.com/m.zip', cmd: './muse.exe', args: ['acp'], env: { MUSE_EXPERIMENTAL_ACP: 'on' } } } } },
+      { id: 'auggie', name: 'Auggie CLI', version: '1', distribution: { npx: { package: '@augmentcode/auggie@1.3.1', env: { AUGMENT_DISABLE_AUTO_UPDATE: '1' } } } },
+      { id: 'node-agent', name: 'Node Agent', version: '1', distribution: { uvx: { package: 'node-agent', env: { NODE_OPTIONS: '--x', Path: 'C:\\x', OTHER_THING: '1', AGENT_MODE: 'acp' } } } },
+    ] });
+    expect(launchFor(muse, 'windows-x86_64')).toEqual({ command: '', program: 'muse.exe', args: ['acp'], env: { MUSE_EXPERIMENTAL_ACP: 'on' } });
+    expect(launchFor(auggie)).toMatchObject({ command: 'npx', env: { AUGMENT_DISABLE_AUTO_UPDATE: '1' } });
+    expect(launchFor(odd)).toMatchObject({ env: { AGENT_MODE: 'acp' }, envLeftOut: ['NODE_OPTIONS', 'Path', 'OTHER_THING'] });
   });
 
   it('names platforms the registry\'s way', () => {
