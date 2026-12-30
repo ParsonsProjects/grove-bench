@@ -53,6 +53,9 @@ export class JsonRpcConnection {
     input.on('data', (chunk: string) => this.receive(chunk));
     input.on('end', () => this.close(new Error('The agent closed its output')));
     input.on('error', (err) => this.close(err));
+    // Writing to an agent that has just exited fails here, and would
+    // otherwise be an uncaught error in the main process.
+    output.on('error', (err) => this.close(err));
   }
 
   /** Send a request and wait for its result. */
@@ -83,6 +86,8 @@ export class JsonRpcConnection {
   }
 
   private write(message: object): void {
+    // An answer can come after the agent has gone.
+    if (this.closedWith) return;
     // JSON.stringify escapes newlines inside strings, so one message is one line.
     try {
       this.output.write(`${JSON.stringify(message)}\n`);

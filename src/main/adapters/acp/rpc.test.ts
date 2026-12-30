@@ -20,7 +20,7 @@ function connect(handlers: Partial<RpcHandlers> = {}) {
   };
   const rpc = new JsonRpcConnection(fromAgent, toAgent, all);
   const send = (message: unknown) => fromAgent.write(`${typeof message === 'string' ? message : JSON.stringify(message)}\n`);
-  return { rpc, send, sent, handlers: all };
+  return { rpc, send, sent, handlers: all, toAgent };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -59,6 +59,25 @@ describe('JsonRpcConnection', () => {
     expect(handlers.onRequest).toHaveBeenCalledWith('fs/read_text_file', { path: 'f' });
     expect(handlers.onNotification).toHaveBeenCalledWith('session/update', { update: 1 });
     expect(sent).toEqual([{ jsonrpc: '2.0', id: 'a', result: 'ok' }]);
+  });
+
+  it('sends no answer once the agent has gone', async () => {
+    let answer!: (value: unknown) => void;
+    const { rpc, send, sent } = connect({ onRequest: () => new Promise((resolve) => { answer = resolve; }) });
+    send({ jsonrpc: '2.0', id: 'a', method: 'session/request_permission' });
+    await settle();
+    rpc.close(new Error('The agent closed its output'));
+    answer('late');
+    await settle();
+    expect(sent).toEqual([]);
+  });
+
+  it('closes when writing to the agent fails, rather than throw it uncaught', async () => {
+    const { rpc, toAgent } = connect();
+    const result = expect(rpc.request('x')).rejects.toThrow('write EPIPE');
+    toAgent.destroy(new Error('write EPIPE'));
+    await result;
+    expect(rpc.closed).toBe(true);
   });
 
   it('reports lines that are not JSON-RPC messages, or have an id that is not a string or number', async () => {
