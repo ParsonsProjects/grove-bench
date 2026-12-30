@@ -39,6 +39,10 @@ Click any file to see its diff. Two view modes are available:
 - **Unified** — Shows changes inline with added lines in green and removed lines in red
 - **Side-by-side** — Shows the old and new versions of the file next to each other
 
+A line over the diff says what its lines can't show: that only line endings changed (CRLF to LF, or the other way round), that the newline at the end of the file came or went, or that the file can now be run as a program.
+
+Characters that don't show, or that change the order text shows in, are written as codes, such as `<U+202E>`, here and in the edits in the thread. They can make code read as something it isn't. The ones a language or an emoji is written with are left alone. A comment on such a line still sends the agent the line as it is.
+
 **open in Changes** on an edit in the [thread](thread-tab.md) opens this tab at that file, in the project it's in: the thread's own, or a linked one. If you chose **Uncommitted** and the file isn't there (the agent committed it), the tab switches to **All changes**, which has it. If the file isn't in the list (the edit was undone, or git ignores the file), the line above the list says so, and the tab stays as it is. **Back to the thread**, at the right of that line, closes the panel and takes you back to the thread; it goes once you leave the tab another way.
 
 ## Reviewing from the keyboard

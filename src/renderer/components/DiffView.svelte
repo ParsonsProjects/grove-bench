@@ -80,12 +80,13 @@
   import { whenOnScreen } from '../lib/code-highlight.js';
   import { EXPAND_STEP } from '../lib/diff-context.js';
   import { keepFocus } from '../lib/return-focus.js';
+  import { visibleCode } from '../lib/visible-text.js';
   import ReviewCommentCard from './ReviewCommentCard.svelte';
   import { conflictMarkers, conflictSideLabel, type ConflictMarker } from '../lib/conflict-markers.js';
   import type { GitOperation } from '../../shared/types.js';
 
   let {
-    lines,
+    lines: givenLines,
     sideBySide = false,
     maxHeight = '400px',
     filePath = '',
@@ -124,6 +125,11 @@
     conflict?: { operation?: GitOperation } | null;
   } = $props();
 
+  /** As drawn: characters that hide or reorder text are codes. */
+  let lines = $derived(givenLines.map((l) => {
+    const text = visibleCode(l.text);
+    return text === l.text ? l : { ...l, text };
+  }));
   let rows = $derived(sideBySide ? buildSideBySideRows(lines) : []);
   let intraline = $derived(sideBySide ? new Map<number, [number, number][]>() : unifiedIntralineRanges(lines));
   let lang = $derived(filePath ? languageForPath(filePath) : null);

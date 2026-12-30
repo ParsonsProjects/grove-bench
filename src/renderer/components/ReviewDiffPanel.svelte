@@ -12,6 +12,8 @@
   import { diffSize, editSize, hunkLineIndices, isLargeDiff } from '../lib/diff-highlight.js';
   import { withExpandableContext, reveal, expansionFor, type RevealedRanges } from '../lib/diff-context.js';
   import { buildReviewPrompt } from '../lib/review-prompt.js';
+  import { diffNotes } from '../lib/diff-notes.js';
+  import { visibleCode } from '../lib/visible-text.js';
   import { commentLines, placer } from '../lib/comment-lines.js';
   import { reviewStore } from '../stores/review.svelte.js';
   import type { GitStatusEntry, FileDiffResult, FileLinesResult, GitOperation } from '../../shared/types.js';
@@ -583,16 +585,21 @@
   // (and re-render every row of the diff) even when the patch is the same.
   let selectedKey = $derived(selectedEntry ? fileKey(selectedEntry) : null);
   let parsedDiff: { key: string; patch: string; lines: DiffLine[] } | null = null;
+  let selectedPatch = $derived.by((): string => {
+    const result = selectedKey === null ? undefined : fileDiffs[selectedKey];
+    return result?.kind === 'text' ? result.patch : '';
+  });
   let selectedDiffLines = $derived.by((): DiffLine[] => {
     const key = selectedKey;
-    if (key === null) return [];
-    const result = fileDiffs[key];
-    if (!result || result.kind !== 'text' || !result.patch) return [];
-    if (parsedDiff && parsedDiff.key === key && parsedDiff.patch === result.patch) return parsedDiff.lines;
-    const lines = parseDiffLines(result.patch);
-    parsedDiff = { key, patch: result.patch, lines };
+    const patch = selectedPatch;
+    if (key === null || !patch) return [];
+    if (parsedDiff && parsedDiff.key === key && parsedDiff.patch === patch) return parsedDiff.lines;
+    const lines = parseDiffLines(patch);
+    parsedDiff = { key, patch, lines };
     return lines;
   });
+  /** What changed in the selected file that its lines don't show. */
+  let selectedNotes = $derived(diffNotes(selectedPatch, selectedDiffLines));
   let selectedHunkCount = $derived(hunkLineIndices(selectedDiffLines).length);
   /** A conflicted file can't be marked resolved (staged) while its diff
    *  against HEAD shows conflict markers, or until that diff is in: one
@@ -894,13 +901,13 @@
 
   function fileName(filePath: string): string {
     const parts = filePath.replace(/\\/g, '/').split('/');
-    return parts[parts.length - 1];
+    return visibleCode(parts[parts.length - 1]);
   }
 
   function dirPath(filePath: string): string {
     const parts = filePath.replace(/\\/g, '/').split('/');
     if (parts.length <= 1) return '';
-    return parts.slice(0, -1).join('/') + '/';
+    return visibleCode(parts.slice(0, -1).join('/') + '/');
   }
 
   /** `name` is the status in words, for a screen reader. */
@@ -1407,6 +1414,9 @@
 
       <!-- Diff content -->
       <div class="flex-1 overflow-y-auto px-4 py-2" bind:this={diffContainer}>
+        {#each selectedNotes as { tone, text } (text)}
+          <Notice {tone} class="mb-2"><p>{text}</p></Notice>
+        {/each}
         {#each looseNotes as { comment, draft, place } (comment?.id ?? draft?.id)}
           <ReviewCommentCard {comment} {draft} {place} actions={commentActions} />
         {/each}
@@ -1444,7 +1454,7 @@
         {:else if diffResult === undefined}
           <!-- Its first read: a reload keeps the last diff on screen instead. -->
           <div class="text-xs text-muted-foreground py-2">Loading diff…</div>
-        {:else}
+        {:else if selectedNotes.length === 0}
           <div class="text-xs text-muted-foreground py-2">No diff available</div>
         {/if}
 

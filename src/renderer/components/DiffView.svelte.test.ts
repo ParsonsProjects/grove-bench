@@ -100,6 +100,18 @@ describe('DiffView highlighting', () => {
     expect(container.querySelector('[class^="hljs-"]')).toBeNull();
   });
 
+  it('shows characters that hide or reorder text as codes, in both views, and marks what changed right', async () => {
+    const hidden = codeDiff('allow("ann");', 'allow("ann\u202e");');
+    const { container, rerender } = render(DiffView, { lines: hidden, filePath: 'src/h.ts' });
+    expect(container).toHaveTextContent('allow("ann<U+202E>");');
+    expect(container.textContent).not.toContain('\u202e');
+    expect([...container.querySelectorAll('mark')].map((m) => m.textContent).join('')).toBe('<U+202E>');
+    await rerender({ sideBySide: true });
+    expect(container).toHaveTextContent('allow("ann<U+202E>");');
+    await rerender({ lines: codeDiff('ok("👩‍💻");', 'ok("می\u200cخواهم");') });
+    expect(container.textContent).toContain('می\u200cخواهم');
+  });
+
   it('keeps markup in a line as text', async () => {
     const text = 'const e = "<img src=x onerror=alert(1)>";';
     const { container } = render(DiffView, { lines: codeDiff('const e = 1;', text), filePath: 'src/e.ts', deferHighlight: true });

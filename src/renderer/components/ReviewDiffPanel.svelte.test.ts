@@ -392,3 +392,28 @@ describe('A comment and the code it was written on', () => {
     });
   });
 });
+
+describe('A change that the lines as drawn hide', () => {
+  it('is said over the diff', async () => {
+    const { shows, container } = open([entry('a.ts')], { 'a.ts:false': patchOf('@@ -1 +1 @@', '-same();\r', '+same();') });
+    await shows('Only the line endings changed, from CRLF to LF.');
+    expect(container).toHaveTextContent('same();');
+  });
+
+  it("is said in place of the diff when only the file's mode changed", async () => {
+    const { shows, container } = open([entry('run.sh')], { 'run.sh:false': { kind: 'text', patch: 'diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n' } });
+    await shows("Only the file's mode changed, from 100644 to 100755");
+    expect(container).not.toHaveTextContent('No diff available');
+  });
+
+  it('shows hidden and reordering characters as codes, and sends the comment with the real ones', async () => {
+    const code = 'if (user === "admin\u200b") {\u202e';
+    const { shows, plus, getByRole } = open([entry('a.ts')], { 'a.ts:false': patchOf('@@ -1 +1 @@', '-ok();', `+${code}`) });
+    await shows('if (user === "admin<U+200B>") {<U+202E>');
+    await shows("This has characters that don't show");
+    await fireEvent.click(plus('new', 1));
+    await fireEvent.input(getByRole('textbox', { name: 'Review comment' }), { target: { value: 'What is this?' } });
+    await fireEvent.click(getByRole('button', { name: 'Add comment' }));
+    expect(reviewStore.getComments(SID)[0].snippet).toBe(code);
+  });
+});

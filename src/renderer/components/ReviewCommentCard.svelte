@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { visibleCode } from '../lib/visible-text.js';
   import type { CommentActions, CommentPlace, ReviewComment, ReviewDraft } from '../lib/diff-types.js';
 
   /** A line comment, or the open box of a new one or of one being changed. */
@@ -42,7 +43,7 @@
     {:else}
       <p class="text-muted-foreground">{place.at === 'changed' ? 'The code it was written on:' : "The code it's on, which isn't shown here:"}</p>
     {/if}
-    <pre class="max-h-32 overflow-y-auto border-l-2 border-border px-2 py-0.5 font-mono whitespace-pre-wrap break-all text-muted-foreground">{lines.snippet}</pre>
+    <pre class="max-h-32 overflow-y-auto border-l-2 border-border px-2 py-0.5 font-mono whitespace-pre-wrap break-all text-muted-foreground">{visibleCode(lines.snippet)}</pre>
   {/if}
 {/snippet}
 
@@ -66,7 +67,7 @@
 {#if comment}
   <div data-review-comment class="my-1 mx-2 border border-primary/30 bg-card/80 text-xs font-sans">
     <div class="flex items-center gap-2 px-2 py-1 border-b border-border/40 text-micro text-muted-foreground">
-      <span class="break-all">{#if file}<span class="text-foreground/80">{file}</span>, line{:else}Line{/if} {range}{comment.side === 'old' ? ' (removed)' : ''}</span>
+      <span class="break-all">{#if file}<span class="text-foreground/80">{visibleCode(file)}</span>, line{:else}Line{/if} {range}{comment.side === 'old' ? ' (removed)' : ''}</span>
       {#if place.at === 'changed'}<Badge tone="warning" title="The code changed since this comment">outdated</Badge>{/if}
       <span class="ml-auto flex items-center gap-2">
         {#if !draft}<Button size="inline" variant="quiet" onclick={() => actions?.edit(comment)}>edit</Button>{/if}
@@ -85,7 +86,7 @@
 {:else if draft}
   <div data-review-composer class="my-1 mx-2 border border-primary/50 bg-card text-xs font-sans p-2 space-y-1">
     <div class="text-micro text-muted-foreground break-all">
-      Comment on {#if file}<span class="text-foreground/80">{file}</span>{', '}{/if}line {range}{draft.side === 'old' ? ' (removed)' : ''}
+      Comment on {#if file}<span class="text-foreground/80">{visibleCode(file)}</span>{', '}{/if}line {range}{draft.side === 'old' ? ' (removed)' : ''}
       {#if place.at === 'here'}<span>· shift-click another line's + to extend</span>{/if}
     </div>
     {@render quote()}
