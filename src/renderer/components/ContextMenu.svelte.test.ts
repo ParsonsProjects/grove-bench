@@ -9,8 +9,11 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** Focus a new element, then open the menu from it. */
-function openFrom(el: HTMLElement, parent: HTMLElement = document.body) {
+/** Focus a new element, then open the menu from it: with the pointer, or
+ *  from the keyboard. Said here, as jsdom's own :focus-visible goes by which
+ *  tests ran before. */
+function openFrom(el: HTMLElement, parent: HTMLElement = document.body, { byKey = false } = {}) {
+  el.matches = (selector) => byKey && selector === ':focus-visible';
   parent.append(el);
   if (!parent.isConnected) document.body.append(parent);
   el.focus();
@@ -70,8 +73,7 @@ describe('ContextMenu with a screen reader', () => {
     const dialog = document.createElement('div');
     dialog.setAttribute('role', 'dialog');
     const button = document.createElement('button');
-    button.matches = (selector) => selector === ':focus-visible';
-    const { rename, onclose } = openFrom(button, dialog);
+    const { rename, onclose } = openFrom(button, dialog, { byKey: true });
     await fireEvent.keyDown(button, { key: 'Enter', repeat: true });
     expect(rename).not.toHaveBeenCalled();
     expect(onclose).not.toHaveBeenCalled();
@@ -81,9 +83,7 @@ describe('ContextMenu with a screen reader', () => {
 
   it('starts on the first item when opened from the keyboard, and Home, End and Space work in it', async () => {
     const row = document.createElement('button');
-    // jsdom goes by the last key pressed, and there was none.
-    row.matches = (selector) => selector === ':focus-visible';
-    const { menu, rename, onclose } = openFrom(row);
+    const { menu, rename, onclose } = openFrom(row, document.body, { byKey: true });
     const on = (name: string) => expect(menu).toHaveAttribute('aria-activedescendant', screen.getByRole('menuitem', { name }).id);
     await tick();
     on('Rename');
