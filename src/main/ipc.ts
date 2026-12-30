@@ -205,6 +205,9 @@ function addLineCounts(entries: GitStatusEntry[], numstat: string): void {
   }
 }
 
+/** How many files these rows are of: one partly staged has two. */
+const filesIn = (entries: GitStatusEntry[]) => new Set(entries.map(e => e.filePath)).size;
+
 /** Attach per-file line counts since HEAD as a sidebar hint.
  *  Scoped to the changed paths so this doesn't walk the whole tree after every
  *  agent edit; falls back to the full diff when the path list would be
@@ -2145,7 +2148,7 @@ export function registerHandlers() {
       return {
         ...empty,
         branch,
-        uncommitted: porcelain === null ? null : parseGitStatusPorcelain(porcelain).entries.length,
+        uncommitted: porcelain === null ? null : filesIn(parseGitStatusPorcelain(porcelain).entries),
         sync,
         base,
         unmerged,
@@ -2282,7 +2285,7 @@ export function registerHandlers() {
       const conflicts = status.entries.filter(e => e.status === 'conflicted').length;
       const result: GitStatusResult = {
         entries: branch ? [] : status.entries,
-        uncommitted: new Set(status.entries.map(e => e.filePath)).size,
+        uncommitted: filesIn(status.entries),
         ...(conflicts > 0 ? { conflicts } : {}),
         ...(stagedAs !== undefined ? { stagedAs } : {}),
       };

@@ -2130,7 +2130,7 @@ describe('git handlers', () => {
     it("reads each linked worktree's branch, changes, sync, and unmerged commits", async () => {
       m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? linkedInfo() : undefined));
       vi.mocked(git.currentBranch).mockResolvedValue('feat');
-      vi.mocked(git.git).mockResolvedValue(' M a.ts\0?? b.ts\0');
+      vi.mocked(git.git).mockResolvedValue('MM a.ts\0?? b.ts\0');
       vi.mocked(git.syncStatus).mockResolvedValue({ upstream: 'origin/feat', ahead: 1, behind: 0 });
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockResolvedValue([{ sha: 'a', subject: 'x' }, { sha: 'b', subject: 'y' }] as never);
