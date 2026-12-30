@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, isTracked } from './git.js';
+import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, isTracked, gitOperation } from './git.js';
 import { logger } from './logger.js';
 import { removeDirectory, removeDirectoryWithRetry, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
@@ -1673,6 +1673,12 @@ export class WorktreeManager {
    * uncommitted changes, or when the branch is checked out in another
    * worktree. A new branch at HEAD skips the dirty check: no file changes,
    * so the uncommitted work just comes along.
+   *
+   * Refused for a new branch too while a merge, rebase, cherry-pick or
+   * revert is unfinished, which a clean tree doesn't rule out. git forgets a
+   * merge or pick on a checkout, so the next commit isn't the merge it looks
+   * like; a rebase goes on, and finishing it would move the branch it began
+   * on to the commits of the one switched to.
    */
   async switchBranch(
     id: string,
@@ -1700,6 +1706,8 @@ export class WorktreeManager {
         // Already there (e.g. the agent switched in its own shell): nothing to
         // check out, just bring the recorded branch in line.
         if ((await currentBranch(cwd)) !== name) {
+          const op = await gitOperation(cwd);
+          if (op) return { success: false, error: `A ${op.kind} is in progress in this checkout. Finish or abort it in the Changes tab first, then switch.` };
           const isLocal = await localBranchExists(cwd, name);
           let track: string | undefined;
           if (create) {

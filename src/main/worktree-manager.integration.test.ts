@@ -67,6 +67,50 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
+describe('switching branch while an operation is unfinished, with real git', () => {
+  const at = (cwd: string, message: string, text: string) => {
+    fs.writeFileSync(path.join(cwd, 'a.txt'), text);
+    git(cwd, 'add', 'a.txt');
+    git(cwd, 'commit', '-qm', message);
+  };
+  const setUp = async () => {
+    git(repo, 'branch', 'other');
+    const manager = new WorktreeManager();
+    const { path: cwd } = await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+    at(cwd, 'mine', 'mine\n');
+    at(repo, 'theirs', 'theirs\n');
+    return { manager, cwd };
+  };
+  const inProgress = (kind: string) => ({ success: false, error: `A ${kind} is in progress in this checkout. Finish or abort it in the Changes tab first, then switch.` });
+
+  it('refuses mid-merge, a new branch too, so the commit is still a merge', async () => {
+    const { manager, cwd } = await setUp();
+    // Resolved to its own side: nothing shows as changed.
+    git(cwd, 'merge', '-q', '-s', 'ours', '--no-commit', 'main');
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
+
+    expect(await manager.switchBranch('b1', 'other')).toEqual(inProgress('merge'));
+    expect(await manager.switchBranch('b1', 'n2', { create: true })).toEqual(inProgress('merge'));
+
+    git(cwd, 'commit', '-qm', 'merged');
+    expect(git(cwd, 'log', '-1', '--format=%p').split(' ')).toHaveLength(2);
+    expect(await manager.switchBranch('b1', 'other')).toMatchObject({ success: true, branch: 'other' });
+  });
+
+  it('refuses mid-rebase, so finishing it leaves the branch its own commits', async () => {
+    const { manager, cwd } = await setUp();
+    // Stopped between two steps, with a clean tree.
+    git(cwd, '-c', 'sequence.editor=sed -i.bak s/^pick/edit/', 'rebase', '-q', '-i', 'HEAD~1');
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
+
+    expect(await manager.switchBranch('b1', 'other')).toEqual(inProgress('rebase'));
+    expect(await manager.switchBranch('b1', 'n2', { create: true })).toEqual(inProgress('rebase'));
+
+    git(cwd, '-c', 'core.editor=true', 'rebase', '--continue');
+    expect(git(cwd, 'log', '-1', '--format=%s', 'n1')).toBe('mine');
+  });
+});
+
 describe("copying the project's config files into a new worktree, with real git", () => {
   const commit = (cwd: string, files: Record<string, string>) => {
     for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), text);

@@ -163,6 +163,23 @@ describe('Removing a project from a thread', () => {
     expect(await screen.findByTestId('remove-loose')).toHaveTextContent("2 commits there aren't on any branch, so removing the worktree can lose them.");
   });
 
+  it('warns about commits only in its submodules', async () => {
+    groveBench().getLinkedStatus.mockImplementation(async (_id, opts) => [status(opts?.loose ? { submoduleCommits: 1 } : {})]);
+    await openProjects();
+    await askRemove();
+    expect(await screen.findByTestId('remove-submodule')).toHaveTextContent("1 commit in its submodules isn't pushed, so removing the worktree can lose it.");
+  });
+
+  it("says so when it can't check again", async () => {
+    groveBench().getLinkedStatus.mockImplementation(async (_id, opts) => {
+      if (opts?.loose) throw new Error('git died');
+      return [status()];
+    });
+    await openProjects();
+    await askRemove();
+    expect(await screen.findByText(/Couldn't check the worktree for uncommitted changes/)).toBeInTheDocument();
+  });
+
   it('checks again, warns about uncommitted files and unmerged commits, then removes it', async () => {
     groveBench().getLinkedStatus.mockResolvedValue([status()]);
     groveBench().unlinkProject.mockClear();

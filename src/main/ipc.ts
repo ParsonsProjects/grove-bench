@@ -64,7 +64,7 @@ import { perfSteps, logWindowTiming } from './perf-steps.js';
 import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
-import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleEnv } from './worktree-submodules.js';
+import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
 import { applyAttentionBadge } from './attention-badge.js';
 import { closeToTray } from './close-to-tray.js';
 import { replaceMisspelling, addWordToDictionary } from './spellcheck.js';
@@ -178,8 +178,9 @@ function sanitizeWorktreeRelPath(worktreePath: string, filePath: string): { relP
  *  after it still can, once, after files change: diff ignores the setting.
  *  --ignore-submodules=untracked: a checked-out submodule still shows as
  *  changed when a file git tracks in it is, but git doesn't walk each
- *  submodule's folders for new files on every refresh. */
-const statusGit = (cwd: string, timeout?: number) => git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=untracked'], cwd, { optionalLocks: false, timeout });
+ *  submodule's folders for new files on every refresh. `submoduleFiles` has
+ *  it do so, for the checks before a worktree is deleted. */
+const statusGit = (cwd: string, timeout?: number, submoduleFiles = false) => git(['status', '--porcelain=v1', '-z', '--untracked-files=all', `--ignore-submodules=${submoduleFiles ? 'none' : 'untracked'}`], cwd, { optionalLocks: false, timeout });
 
 /** A git timeout the window asked for, in ms: a positive number, or none. */
 function requestedTimeout(ms: unknown): number | undefined {
@@ -2023,23 +2024,26 @@ export function registerHandlers() {
 
   // Polled to keep what's shown current: background work (background-work.ts).
   // Answered, not thrown: each thing that can't be read is null.
-  ipcMain.handle(IPC.GIT_LINKED_STATUS, (_event, sessionId: string, opts?: { timeout?: unknown }) => inBackground(async (): Promise<LinkedProjectStatus[]> => {
+  ipcMain.handle(IPC.GIT_LINKED_STATUS, (_event, sessionId: string, opts?: { timeout?: unknown; loose?: unknown }) => inBackground(async (): Promise<LinkedProjectStatus[]> => {
     const links = worktreeManager.getWorktree(sessionId)?.linked ?? [];
     if (links.length === 0) return [];
     // A check the user waits on (the delete dialogs) kills git after this.
     const timeout = requestedTimeout(opts?.timeout);
     const timed = timeout ? { timeout } : undefined;
+    // Submodules are only looked into for those, not on every poll.
+    const deleting = opts?.loose === true;
     return Promise.all(links.map(async (link): Promise<LinkedProjectStatus> => {
       const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null };
       if (!(await pathExists(link.path))) return { ...empty, missing: true };
-      const [branch, porcelain, sync, base, loose] = await Promise.all([
+      const [branch, porcelain, sync, base, loose, inSubmodules] = await Promise.all([
         currentBranch(link.path, timed).catch(() => null),
         // As the Changes tab reads it: every untracked file, and no lock
         // taken that would get in the agent's way.
-        statusGit(link.path, timeout).catch(() => null),
+        statusGit(link.path, timeout, deleting).catch(() => null),
         syncStatus(link.path, timed).catch(() => null),
         getDefaultBranch(link.repoPath).catch(() => null),
         looseCommits(link.path, timed).catch(() => null),
+        deleting ? submoduleCommits(link.path, timed).catch(() => null) : undefined,
       ]);
       const unmerged = base ? await branchCommits(link.path, base, { ...timed, branch: link.branch }).then((c) => c.length, () => null) : null;
       return {
@@ -2050,6 +2054,7 @@ export function registerHandlers() {
         base,
         unmerged,
         loose,
+        ...(inSubmodules === undefined ? {} : { submoduleCommits: inSubmodules }),
       };
     }));
   }));
@@ -2191,9 +2196,12 @@ export function registerHandlers() {
           uncommitted: status.entries.length,
         };
       } else {
-        const raw = await statusGit(cwd, timeout);
+        const raw = await statusGit(cwd, timeout, opts?.loose);
         result = parseGitStatusPorcelain(raw);
-        if (opts?.loose) result.loose = await looseCommits(cwd, { timeout });
+        if (opts?.loose) {
+          result.loose = await looseCommits(cwd, { timeout });
+          result.submoduleCommits = await submoduleCommits(cwd, { timeout });
+        }
       }
       if (result.entries.length === 0) return withOperation(result);
       await attachNumstat(cwd, result.entries, numstatBase, timeout);

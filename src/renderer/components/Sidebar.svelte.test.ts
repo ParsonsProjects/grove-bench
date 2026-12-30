@@ -1836,20 +1836,28 @@ describe('Sidebar clean-up dialog', () => {
       expect(destroySession.mock.calls).toEqual([['a', true], ['b', true]]);
     });
 
+    it('leaves a thread with commits only in submodules unticked', async () => {
+      const status = mockGroveBench.getGitStatus.getMockImplementation()!;
+      mockGroveBench.getGitStatus.mockImplementation(async (id: string) => ({ ...(await status(id)), ...(id === 'a' ? { submoduleCommits: 2 } : {}) }));
+      const dialog = await openDialog();
+      expect(await within(dialog).findByTestId('cleanup-submodule-a')).toHaveTextContent('2 commits in submodules not pushed');
+      await waitFor(() => expect(within(dialog).getByText('1 of 3 selected')).toBeInTheDocument());
+    });
+
     it('leaves a thread with commits on no branch unticked, and warns if it is ticked', async () => {
       const status = mockGroveBench.getGitStatus.getMockImplementation()!;
       mockGroveBench.getGitStatus.mockImplementation(async (id: string) => ({ ...(await status(id)), ...(id === 'a' ? { loose: 1 } : {}) }));
       const dialog = await openDialog();
       expect(await within(dialog).findByTestId('cleanup-loose-a')).toHaveTextContent('1 commit on no branch');
       await waitFor(() => expect(within(dialog).getByText('1 of 3 selected')).toBeInTheDocument());
-      const all = within(dialog).getByRole('button', { name: 'Select all except 1 with changes and 1 with commits on no branch' });
+      const all = within(dialog).getByRole('button', { name: 'Select all except 1 with changes and 1 with unsaved commits' });
       await fireEvent.click(all);
       expect(within(dialog).getByText('1 of 3 selected')).toBeInTheDocument();
 
       await fireEvent.click(within(within(dialog).getByTestId('cleanup-loose-a').closest('label')!).getByRole('checkbox'));
       await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 2 threads' }));
       const confirm = await screen.findByRole('dialog', { name: 'Remove Threads?' });
-      expect(confirm).toHaveTextContent('1 of them has commits on no branch, which can be lost even when branches are kept.');
+      expect(confirm).toHaveTextContent('1 of them has commits on no branch, or not pushed from a submodule, which can be lost even when branches are kept.');
     });
 
     it('warns before removing a ticked thread with uncommitted changes', async () => {
@@ -2108,7 +2116,7 @@ describe('Sidebar delete conversation', () => {
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     expect(await screen.findByTestId('destroy-linked-uncommitted')).toHaveTextContent('Its worktree of repo-b goes too, and 2 files have uncommitted changes there that will be lost.');
     // With the 15 s git timeout the thread's own checks have.
-    expect(mockGroveBench.getLinkedStatus).toHaveBeenCalledWith('s2', { timeout: 15_000 });
+    expect(mockGroveBench.getLinkedStatus).toHaveBeenCalledWith('s2', { timeout: 15_000, loose: true });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled());
     store.repos = [];
   });
@@ -2167,6 +2175,20 @@ describe('Sidebar delete conversation', () => {
     expect(await screen.findByTestId('destroy-loose')).toHaveTextContent("2 commits in the worktree aren't on any branch, so deleting the thread can lose them even if you keep fix-parser.");
     expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('s2', { timeout: 15_000, loose: true });
     expect(screen.getByRole('checkbox', { name: 'Also delete the branch' })).not.toBeChecked();
+  });
+
+  it("warns about commits only in submodules, the thread's own and a linked project's", async () => {
+    mockGroveBench.getGitStatus.mockResolvedValueOnce({ entries: [], loose: 0, submoduleCommits: 2 });
+    mockGroveBench.getLinkedStatus.mockResolvedValueOnce([{
+      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 0, sync: null, base: 'main', unmerged: 0, loose: 0, submoduleCommits: 1,
+    }]);
+    store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
+    store.activeSessionId = null;
+    useView('projects');
+    render(Sidebar);
+    await fireEvent.click(await screen.findByTitle('Delete thread'));
+    expect(await screen.findByTestId('destroy-submodule')).toHaveTextContent("2 commits in its submodules aren't pushed, so deleting the thread can lose them even if you keep fix-parser.");
+    expect(await screen.findByTestId('destroy-linked-submodule')).toHaveTextContent("1 commit in the submodules of its worktree of repo-b isn't pushed, so deleting the thread can lose it.");
   });
 
   it("warns about commits on no branch in a linked project's worktree, and asks when they can't be counted", async () => {
@@ -2502,7 +2524,7 @@ describe('Sidebar remove project', () => {
   it('warns about commits on no branch, with the branches kept', async () => {
     mockGroveBench.getGitStatus.mockImplementation((async (id: string) => ({ entries: [], loose: id === 'w2' ? 1 : 0 })));
     await openRemoveDialog();
-    expect(await screen.findByTestId('remove-repo-loose')).toHaveTextContent('1 thread has commits on no branch, which can be lost even if you keep their branches.');
+    expect(await screen.findByTestId('remove-repo-loose')).toHaveTextContent('1 thread has commits on no branch, or not pushed from a submodule, which can be lost even if you keep their branches.');
     expect(screen.queryByText(/uncommitted changes that will be lost/)).toBeNull();
   });
 

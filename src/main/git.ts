@@ -779,7 +779,7 @@ export async function dotGitDir(cwd: string): Promise<string | null> {
 
 /** Where git keeps the state of a merge or rebase under way. From `.git`
  *  rather than asked of git, as the status asks on every refresh. */
-async function worktreeGitDir(cwd: string): Promise<string> {
+export async function worktreeGitDir(cwd: string): Promise<string> {
   return (await dotGitDir(cwd)) ?? path.resolve(cwd, (await git(['rev-parse', '--git-dir'], cwd)).trim());
 }
 

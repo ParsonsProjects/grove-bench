@@ -89,6 +89,7 @@ vi.mock('./worktree-submodules.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   initSubmodules: vi.fn(),
   readSubmoduleConfig: vi.fn(),
+  submoduleCommits: vi.fn(),
 }));
 vi.mock('./commit-message.js', () => ({ generateCommitMessage: vi.fn() }));
 vi.mock('./notifications.js', () => ({ showOsNotification: vi.fn() }));
@@ -138,7 +139,7 @@ import { generateBranchName } from './branch-name.js';
 import { generateGoal } from './session-goal.js';
 import { launchEditor } from './editor-launch.js';
 import { detectPackageManager, installDependencies } from './deps-install.js';
-import { initSubmodules, readSubmoduleConfig } from './worktree-submodules.js';
+import { initSubmodules, readSubmoduleConfig, submoduleCommits } from './worktree-submodules.js';
 import { logRendererError } from './crash-handling.js';
 import * as prActions from './pr-actions.js';
 import { applyAttentionBadge } from './attention-badge.js';
@@ -1942,9 +1943,14 @@ describe('git handlers', () => {
   it("GIT_STATUS counts commits on no branch only when asked, and says so when it can't", async () => {
     vi.mocked(git.git).mockResolvedValue('');
     vi.mocked(git.looseCommits).mockResolvedValueOnce(2);
+    vi.mocked(submoduleCommits).mockResolvedValueOnce(3);
     expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [] });
     expect(git.looseCommits).not.toHaveBeenCalled();
-    expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true, timeout: 15_000 })).toEqual({ entries: [], loose: 2 });
+    expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true, timeout: 15_000 })).toEqual({ entries: [], loose: 2, submoduleCommits: 3 });
+    expect(submoduleCommits).toHaveBeenCalledWith(wt, { timeout: 15_000 });
+    // New files in a submodule go with it too: they show as a change to it.
+    const statusArgs = vi.mocked(git.git).mock.calls.map(([args]) => args.at(-1));
+    expect(statusArgs).toEqual(['--ignore-submodules=untracked', '--ignore-submodules=none']);
     expect(git.looseCommits).toHaveBeenCalledWith(wt, { timeout: 15_000 });
 
     vi.mocked(git.looseCommits).mockRejectedValueOnce(new Error('timed out'));
@@ -2024,6 +2030,22 @@ describe('git handlers', () => {
       expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000, branch: 'feat' });
       expect(git.looseCommits).toHaveBeenCalledWith(wt, { timeout: 15_000 });
       expect(vi.mocked(git.git).mock.calls.some(([args, cwd, o]) => args[0] === 'status' && cwd === wt && (o as { timeout?: number })?.timeout === 15_000)).toBe(true);
+    });
+
+    it("looks into their submodules only for a delete check, and says when it can't", async () => {
+      m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? linkedInfo() : undefined));
+      vi.mocked(git.git).mockResolvedValue('');
+      vi.mocked(git.syncStatus).mockResolvedValue({ upstream: null, ahead: 0, behind: 0 });
+      vi.mocked(git.currentBranch).mockResolvedValue('feat');
+      vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
+      vi.mocked(git.branchCommits).mockResolvedValue([]);
+      vi.mocked(git.looseCommits).mockResolvedValue(0);
+      vi.mocked(submoduleCommits).mockReset().mockResolvedValueOnce(2).mockRejectedValueOnce(new Error('boom'));
+
+      expect((await invoke(IPC.GIT_LINKED_STATUS, 's1'))[0]).not.toHaveProperty('submoduleCommits');
+      expect(submoduleCommits).not.toHaveBeenCalled();
+      expect((await invoke(IPC.GIT_LINKED_STATUS, 's1', { loose: true }))[0]).toMatchObject({ submoduleCommits: 2 });
+      expect((await invoke(IPC.GIT_LINKED_STATUS, 's1', { loose: true }))[0]).toMatchObject({ submoduleCommits: null });
     });
 
     it("reads what git can't as null", async () => {

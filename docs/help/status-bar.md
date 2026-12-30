@@ -161,6 +161,7 @@ Click the branch at the top of the Branch tab. Type to filter local and remote b
 
 - A branch that only exists on the remote gets a local branch that tracks it.
 - Switching is refused while the checkout has uncommitted changes or untracked files, so commit, stash or remove them first. Creating a new branch is still allowed: no files change, so your uncommitted work comes along.
+- While a merge, rebase, cherry-pick or revert is unfinished you can't switch, or create a branch. Finish or abort it in the Changes tab first.
 - A branch can only be checked out in one place. A branch in use by another worktree (your project folder included) can't be picked.
 - The branch can't be clicked while the agent is working, a background agent included. Switch once it's done.
 - Threads that share a checkout move together. For a direct thread that checkout is your project folder, so your editor sees the switch too.
@@ -175,7 +176,7 @@ The project's name beside the thread's title is where they live. With more than 
 - **Changes** and **Branch** open that project in the tab. Both tabs have a **Project** switch at the top as well, and they stay on the same project.
 - In the Branch tab a linked project works as the thread's own does: push, open a pull request, read its checks and comments, and merge. **Fix with agent** and the others go to this thread's agent, which is told which project it is about. Two things stay with the thread's own project: switching branch, and marking the thread as done after a merge.
 - **Add a project…** has the thread work in another project from now on. It's also in the thread's menu in the sidebar. The thread's branch name is used there too: an existing branch of that name is continued if nothing has it checked out, otherwise it's made from that project's default branch.
-- **⋯** has **Open folder**, and **Remove from this thread…** for a linked project. Removing deletes the thread's copy of that project, and its branch too if you tick that and the thread made it. It warns first about uncommitted changes and commits on no branch there and, with the branch, about commits not on the default branch yet.
+- **⋯** has **Open folder**, and **Remove from this thread…** for a linked project. Removing deletes the thread's copy of that project, and its branch too if you tick that and the thread made it. It warns first about uncommitted changes, commits on no branch and unpushed submodule commits there and, with the branch, about commits not on the default branch yet.
 
 Adding and removing restart the agent on the same thread so it takes the change, so both wait until the agent finishes its turn, and background commands it left running may stop. The agent is told about the change with your next message. The thread has to be open: a closed thread can't be told.
 

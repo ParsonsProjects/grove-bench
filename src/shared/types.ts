@@ -650,8 +650,10 @@ export interface GitStatusOptions {
    *  A git operation stopped part way there isn't reported: the Changes tab
    *  only finishes or aborts the thread's own. */
   linkedRepo?: string;
-  /** Count the commits no branch has too (`loose` in the answer): for the
-   *  checks before a thread's worktree is deleted. Uncommitted scope only. */
+  /** Count what else goes with the thread's worktree, for the checks before
+   *  it is deleted: commits no branch has (`loose` in the answer), and those
+   *  only its submodules have (`submoduleCommits`), whose new files are
+   *  listed too, as a change to the submodule. Uncommitted scope only. */
   loose?: boolean;
 }
 
@@ -694,6 +696,9 @@ export interface GitStatusResult {
   /** Commits made with HEAD detached that no branch, tag or remote has, when
    *  asked for: they go with the worktree, even if its branch is kept. */
   loose?: number;
+  /** Commits its submodules have that their remotes don't, when `loose` is
+   *  asked for: the submodules' clones go with the worktree. */
+  submoduleCommits?: number;
   /** Set when git could not read the status: `entries` being empty then
    *  does not mean the tree is clean. */
   error?: string;
@@ -1083,6 +1088,10 @@ export interface LinkedProjectStatus {
   /** Commits made there with HEAD detached that no branch, tag or remote
    *  has: they go with the worktree, even if its branch is kept. */
   loose: number | null;
+  /** Commits its submodules have that their remotes don't, which go with
+   *  the worktree too. Null when they can't be counted, absent when not
+   *  asked for (`loose`). */
+  submoduleCommits?: number | null;
 }
 
 /** One commit on the session branch that isn't on the base branch. */
@@ -2060,7 +2069,7 @@ export interface GroveBenchAPI {
   /** The thread's linked projects as git sees them now, in the order they
    *  were linked. `timeout`: kill each git command after this many ms (a
    *  check the user waits on). */
-  getLinkedStatus(sessionId: string, opts?: { timeout?: number }): Promise<LinkedProjectStatus[]>;
+  getLinkedStatus(sessionId: string, opts?: { timeout?: number; loose?: boolean }): Promise<LinkedProjectStatus[]>;
   /** Commits on the thread's branch that `base` doesn't have. Check `error`
    *  before reading an empty list as none. `timeout`: kill each git command
    *  after this many ms. */

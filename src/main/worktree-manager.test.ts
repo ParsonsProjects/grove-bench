@@ -37,6 +37,7 @@ vi.mock('./git.js', () => ({
   localBranchExists: vi.fn(),
   remoteTrackingRef: vi.fn(),
   isWorkingTreeClean: vi.fn(),
+  gitOperation: vi.fn().mockResolvedValue(null),
   worktreeBranches: vi.fn(),
   checkoutBranch: vi.fn(),
   localRef: (branch: string) => `refs/heads/${branch}`,
