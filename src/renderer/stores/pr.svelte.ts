@@ -1,4 +1,4 @@
-import type { FailingJob, FailingRun, MergeMethod, PrActionOptions, PrActionResult, PrInfo, PrRef, PrUpdateResult, GitSyncStatus, PrCreateOpts, PrReviewComment, PrReviewSubmit, PrReviewSubmitResult } from '../../shared/types.js';
+import type { FailingJob, FailingRun, MergeMethod, PrActionOptions, PrActionResult, PrInfo, PrRef, PrUpdateResult, GitSyncStatus, SyncPr, PrCreateOpts, PrReviewComment, PrReviewSubmit, PrReviewSubmitResult } from '../../shared/types.js';
 import { CI_RERUN_UNANSWERED, type CiLogTail } from '../../shared/ci-log.js';
 import { errorMessage } from '../../shared/error-message.js';
 import { messageStore } from './messages.svelte.js';
@@ -9,9 +9,10 @@ import { buildAddressReviewsPrompt, buildCatchUpPrompt, buildConflictsPrompt, bu
 import { resolveBaseBranch } from '../lib/base-branch.js';
 import { checkoutId, parseCheckoutId, threadOf } from '../../shared/checkout-id.js';
 import { notifyOs } from '../lib/os-notify.js';
-import { detectPrEvents, newPrWatchState, isTrustedAssociation } from '../lib/pr-watch.js';
+import { detectPrEvents, newPrWatchState } from '../lib/pr-watch.js';
+import { isTrustedAssociation } from '../../shared/author-association.js';
 import type { PrWatchState, PrWatchEvent } from '../lib/pr-watch.js';
-import { commentThreads, threadMarked, threadsToSend } from '../lib/pr-comments.js';
+import { commentThreads, commentVersion, shownComments, threadMarked, threadsToSend } from '../lib/pr-comments.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
@@ -123,8 +124,11 @@ function persistAuto(sessionId: string, auto: PrAutoConfig): void {
 interface CommentMarks {
   sent: readonly string[];
   dismissed: readonly string[];
+  /** What each said then, by id (commentVersion): one edited since is new
+   *  again. Marks from before Grove Bench kept these have none. */
+  versions: Readonly<Record<string, string>>;
 }
-const NO_MARKS: CommentMarks = { sent: [], dismissed: [] };
+const NO_MARKS: CommentMarks = { sent: [], dismissed: [], versions: {} };
 const MARKS_STORAGE_PREFIX = 'grove-bench:pr-comments:';
 /** The newest of each kept. */
 const MAX_MARKS = 1000;
@@ -133,7 +137,8 @@ function loadMarks(id: string): CommentMarks {
   try {
     const saved = JSON.parse(localStorage.getItem(MARKS_STORAGE_PREFIX + id) ?? 'null') as Partial<Record<keyof CommentMarks, unknown>> | null;
     const ids = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
-    return saved ? { sent: ids(saved.sent), dismissed: ids(saved.dismissed) } : NO_MARKS;
+    const versions = Object.entries(saved?.versions ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+    return saved ? { sent: ids(saved.sent), dismissed: ids(saved.dismissed), versions: Object.fromEntries(versions) } : NO_MARKS;
   } catch {
     return NO_MARKS;
   }
@@ -185,6 +190,8 @@ interface PrCommentsState {
   loading: boolean;
   /** Null until they have been read once. */
   list: PrReviewComment[] | null;
+  /** GitHub may have more than it gave. */
+  more: boolean;
   /** The last read failed: list may be old. */
   failed: boolean;
 }
@@ -317,6 +324,10 @@ class PrStore {
   private loadedAuto = new Map<string, PrAutoConfig>();
   /** Sync fetches started so far, across sessions (see PushError.afterFetch). */
   private syncFetches = 0;
+  /** Per checkout, the last fetch whose PRs, whose branch position and whose
+   *  failure or success were taken. A refresh can end after one started
+   *  later: what it read is older. */
+  private taken = new Map<string, { prs: number; sync: number; outcome: number }>();
   private lastFetch = new Map<string, number>();
   /** When the user last had each session on screen (see setViewing). */
   private lastViewed = new Map<string, number>();
@@ -373,16 +384,11 @@ class PrStore {
     return linkedRepo ?? sessionStore.sessions.find((s) => s.id === threadId)?.repoPath ?? '';
   }
 
-  /** Commits there not on GitHub yet, 0 when that isn't known. */
-  unpushedCount(id: string): number {
-    return this.getSync(id).ahead;
-  }
-
-  /** Files changed there and not committed. */
-  uncommittedIn(id: string): number {
-    return parseCheckoutId(id).linkedRepo === null
-      ? gitStatusStore.getStatus(id).entries.length
-      : this.linkedStatus(id)?.uncommitted ?? 0;
+  /** Files changed there and not committed. Null while that isn't known. */
+  uncommittedIn(id: string): number | null {
+    if (parseCheckoutId(id).linkedRepo !== null) return this.linkedStatus(id)?.uncommitted ?? null;
+    const status = gitStatusStore.getStatus(id);
+    return status.error ? null : status.uncommitted ?? null;
   }
 
   private linkedStatus(id: string) {
@@ -441,6 +447,26 @@ class PrStore {
 
   getSync(sessionId: string): GitSyncStatus {
     return this.syncBySession[sessionId] ?? EMPTY_SYNC;
+  }
+
+  /** Commits on the branch checked out there that GitHub doesn't have. 0 when
+   *  there are none, or that isn't known (a branch never pushed). */
+  unpushedCount(id: string): number {
+    return this.getSync(id).ahead;
+  }
+
+  /** Of these PRs, the one from the branch checked out there, which says
+   *  where GitHub has the branch. */
+  private branchPr(id: string, prs: PrInfo[]): SyncPr | undefined {
+    const branch = this.branchOf(id);
+    const own = prs.filter((pr) => pr.headSha && branch && pr.headRefName === branch);
+    const pr = own.find((p) => p.number === this.primaryBySession[id]) ?? own[0];
+    return pr && {
+      headSha: pr.headSha!,
+      headRefName: branch,
+      ...(pr.state === 'MERGED' && pr.baseRefName ? { mergedInto: pr.baseRefName } : {}),
+      ...(pr.headRepo ? { fork: true as const } : {}),
+    };
   }
 
   /** A PR can be created from here: gh is installed, the thread is on a
@@ -577,11 +603,22 @@ class PrStore {
     // succeeded is stored; a failure keeps the previous snapshot and flags
     // it stale rather than showing "no PR" for a branch that has one.
     const fetchNo = ++this.syncFetches;
-    const [pr, sync] = await Promise.allSettled([
+    const against = this.branchPr(sessionId, this.getPrs(sessionId));
+    const [pr, firstSync] = await Promise.allSettled([
       window.groveBench.getPrs(sessionId),
-      window.groveBench.getGitSyncStatus(sessionId),
+      window.groveBench.getGitSyncStatus(sessionId, against),
     ]);
-    if (sync.status === 'fulfilled') {
+    // The PR was made, pushed to or merged since the last refresh: counted
+    // against where it is now, before either is shown.
+    const moved = pr.status === 'fulfilled' ? this.branchPr(sessionId, pr.value) : against;
+    const [sync] = JSON.stringify(moved) === JSON.stringify(against) ? [firstSync]
+      : await Promise.allSettled([window.groveBench.getGitSyncStatus(sessionId, moved)]);
+    const taken = this.taken.get(sessionId) ?? { prs: 0, sync: 0, outcome: 0 };
+    const newPrs = pr.status === 'fulfilled' && fetchNo > taken.prs;
+    const newSync = sync.status === 'fulfilled' && fetchNo > taken.sync;
+    const newOutcome = fetchNo > taken.outcome;
+    this.taken.set(sessionId, { prs: newPrs ? fetchNo : taken.prs, sync: newSync ? fetchNo : taken.sync, outcome: Math.max(fetchNo, taken.outcome) });
+    if (newSync) {
       this.syncBySession = { ...this.syncBySession, [sessionId]: sync.value };
       // Nothing left to push (the agent or a terminal pushed it), so an
       // earlier failure no longer applies. Needs an upstream: a branch that
@@ -590,19 +627,19 @@ class PrStore {
       const pushErr = this.pushErrorBySession[sessionId];
       if (pushErr && pushErr.afterFetch < fetchNo && sync.value.upstream && sync.value.ahead === 0) this.dismissPushError(sessionId);
     }
-    if (pr.status === 'fulfilled') {
+    if (newPrs) {
       const baseBefore = this.reviewablePr(sessionId)?.baseRefName;
       this.prsBySession = { ...this.prsBySession, [sessionId]: pr.value };
       this.pruneReruns(sessionId);
       if (this.reviewablePr(sessionId)?.baseRefName !== baseBefore) this.prBaseChanged(sessionId);
     }
     const failed = pr.status === 'rejected';
-    if (failed !== (this.fetchFailedBySession[sessionId] ?? false)) {
+    if (newOutcome && failed !== (this.fetchFailedBySession[sessionId] ?? false)) {
       this.fetchFailedBySession = { ...this.fetchFailedBySession, [sessionId]: failed };
     }
     if (pr.status === 'rejected') console.error('Failed to fetch PR status:', pr.reason);
     if (sync.status === 'rejected') console.error('Failed to fetch branch sync status:', sync.reason);
-    if (pr.status === 'fulfilled') this.handleDetection(sessionId);
+    if (newPrs) this.handleDetection(sessionId);
   }
 
   /** The conversation the user now has on screen (null for none). It is
@@ -923,6 +960,8 @@ class PrStore {
     // user override is dropped in its favour.
     const rest = this.getPrs(sessionId).filter((p) => p.number !== pr.number);
     this.prsBySession = { ...this.prsBySession, [sessionId]: [pr, ...rest] };
+    // A list asked for before this may not have it.
+    this.taken.set(sessionId, { ...(this.taken.get(sessionId) ?? { sync: 0, outcome: 0 }), prs: this.syncFetches });
     const { [sessionId]: _chosen, ...restPrimary } = this.primaryBySession;
     this.primaryBySession = restPrimary;
     this.prBaseChanged(sessionId);
@@ -1078,7 +1117,7 @@ class PrStore {
   /** Ask the agent to bring in what origin's copy of the branch has and this
    *  one lacks, so it can be pushed. */
   catchUpWithAgent(id: string): 'sent' | 'queued' | false {
-    return this.ask(id, buildCatchUpPrompt(this.branchOf(id), this.getSync(id)), ['catch-up']);
+    return this.ask(id, buildCatchUpPrompt(this.branchOf(id), this.getSync(id), this.getPr(id)?.headRepo), ['catch-up']);
   }
 
   /** Ask the agent to commit, push and open a PR. */
@@ -1102,18 +1141,19 @@ class PrStore {
     const had = this.getComments(sessionId);
     if (!force && had?.key === key && (had.loading || Date.now() - had.readAt < COMMENTS_FRESH_MS)) return;
     const readAt = Date.now();
-    const state = { prNumber: pr.number, key, readAt, list: had?.list ?? null };
+    const state = { prNumber: pr.number, key, readAt, list: had?.list ?? null, more: had?.more ?? false };
     this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, loading: true, failed: false } };
-    const settle = (next: Pick<PrCommentsState, 'list' | 'failed'>) => {
+    const settle = (next: Pick<PrCommentsState, 'list' | 'more' | 'failed'>) => {
       // A newer read, or another PR's, or the thread is gone.
       const now = this.commentsBySession[sessionId];
       if (now?.readAt !== readAt || now.key !== key) return;
       this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, ...next, loading: false } };
     };
     try {
-      settle({ list: await window.groveBench.getPrReviewComments(sessionId, pr.number), failed: false });
+      const { list, more } = await window.groveBench.getPrReviewComments(sessionId, pr.number);
+      settle({ list: this.takeComments(sessionId, list), more, failed: false });
     } catch {
-      settle({ list: state.list, failed: true });
+      settle({ list: state.list, more: state.more, failed: true });
     }
   }
 
@@ -1130,9 +1170,30 @@ class PrStore {
 
   private setMarks(id: string, marks: CommentMarks): void {
     const newest = (ids: readonly string[]) => [...new Set(ids)].slice(-MAX_MARKS);
-    const next = { sent: newest(marks.sent), dismissed: newest(marks.dismissed) };
+    const next = { sent: newest(marks.sent), dismissed: newest(marks.dismissed), versions: Object.fromEntries(Object.entries(marks.versions).slice(-2 * MAX_MARKS)) };
     this.marksBySession = { ...this.marksBySession, [id]: next };
     persistMarks(id, next);
+  }
+
+  /** These comments' versions as they are now, with those there already. */
+  private versionsWith(id: string, comments: readonly PrReviewComment[]): Record<string, string> {
+    return { ...this.marksOf(id).versions, ...Object.fromEntries(comments.map((c) => [c.id, commentVersion(c)])) };
+  }
+
+  /** Comments just read, without those that show nothing. One edited since
+   *  it was sent or dismissed is there to answer again. */
+  private takeComments(id: string, read: PrReviewComment[]): PrReviewComment[] {
+    const list = shownComments(read);
+    const { sent, dismissed, versions } = this.marksOf(id);
+    const marked = new Set([...sent, ...dismissed]);
+    const changed = list.filter((c) => marked.has(c.id) && versions[c.id] !== commentVersion(c));
+    if (changed.length > 0) {
+      // One with no version yet isn't known to be edited: it is kept from now.
+      const edited = new Set(changed.filter((c) => versions[c.id] !== undefined).map((c) => c.id));
+      const left = (ids: readonly string[]) => ids.filter((c) => !edited.has(c));
+      this.setMarks(id, { sent: left(sent), dismissed: left(dismissed), versions: this.versionsWith(id, changed) });
+    }
+    return list;
   }
 
   /** Comments the agent has been sent, by id. */
@@ -1149,12 +1210,15 @@ class PrStore {
   setDismissed(id: string, commentIds: readonly string[], dismissed: boolean): void {
     const marks = this.marksOf(id);
     const others = marks.dismissed.filter((c) => !commentIds.includes(c));
-    this.setMarks(id, { ...marks, dismissed: dismissed ? [...others, ...commentIds] : others });
+    const now = (this.getComments(id)?.list ?? []).filter((c) => commentIds.includes(c.id));
+    this.setMarks(id, { ...marks, dismissed: dismissed ? [...others, ...commentIds] : others, versions: this.versionsWith(id, now) });
   }
 
   /** Ask the agent to address these comments. */
   sendComments(sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId)): 'sent' | 'queued' | false {
     if (!pr || comments.length === 0) return false;
+    // Marked as sent once the agent has them (onAsked), as they are here.
+    this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, comments) });
     return this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments), comments.map((c) => `comment:${c.id}` as const));
   }
 
@@ -1171,7 +1235,7 @@ class PrStore {
     this.reviewFetches.set(sessionId, (this.reviewFetches.get(sessionId) ?? 0) + 1);
     let all: PrReviewComment[];
     try {
-      all = await window.groveBench.getPrReviewComments(sessionId, pr.number);
+      all = this.takeComments(sessionId, (await window.groveBench.getPrReviewComments(sessionId, pr.number)).list);
     } finally {
       const left = (this.reviewFetches.get(sessionId) ?? 0) - 1;
       if (left > 0) this.reviewFetches.set(sessionId, left);
@@ -1460,6 +1524,7 @@ class PrStore {
   clearCheckout(sessionId: string): void {
     if (this.creatingPrFor === sessionId) this.creatingPrFor = null;
     this.lastFetch.delete(sessionId);
+    this.taken.set(sessionId, { prs: this.syncFetches, sync: this.syncFetches, outcome: this.syncFetches });
     this.lastViewed.delete(sessionId);
     this.watchStates.delete(sessionId);
     this.autoFixAttempts.delete(sessionId);

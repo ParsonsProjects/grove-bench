@@ -2,7 +2,7 @@ import { isSkipped, runProcess } from './process-host.js';
 import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus } from '../shared/types.js';
+import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus, SyncPr } from '../shared/types.js';
 import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
 import { copyIndex } from './index-copy.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
@@ -1140,25 +1140,69 @@ export function parseCheckoutBranches(raw: string, sinceMs: number): string[] {
   return out;
 }
 
-/** Local branch position vs its upstream — no network access, so `behind`
- *  reflects the last fetch. No upstream → the branch was never pushed. */
-export async function syncStatus(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<GitSyncStatus> {
+/**
+ * Where the branch stands against its copy on GitHub, without asking the
+ * network: `behind` counts what the last fetch brought.
+ *
+ * The copy is the one the branch follows, or origin's branch of its name,
+ * where Grove pushes: a branch pushed without -u follows nothing, or still
+ * the one it was made from. `pr`, the PR of the branch, says where GitHub has
+ * it now. That tells what is not pushed once the copy here was pruned (its
+ * branch deleted after a merge), and that GitHub has commits never fetched.
+ */
+export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 'timeout'> & { pr?: SyncPr } = {}): Promise<GitSyncStatus> {
+  const count = async (ref: string) => {
+    try {
+      const counts = await git(['rev-list', '--left-right', '--count', `${ref}...HEAD`], cwd, opts);
+      const [behind, ahead] = counts.trim().split(/\s+/).map((n) => parseInt(n, 10));
+      return { ahead: ahead || 0, behind: behind || 0 };
+    } catch (e) {
+      if (isSkipped(e)) throw e;
+      return { ahead: 0, behind: 0 };
+    }
+  };
+  let copy = '@{u}';
   let upstream: string | null = null;
   try {
-    upstream = (await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], cwd, opts)).trim() || null;
+    upstream = (await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', copy], cwd, opts)).trim() || null;
   } catch (e) {
     // Skipped isn't "no upstream": the caller keeps the last answer.
     if (isSkipped(e)) throw e;
   }
-  if (!upstream) return { upstream: null, ahead: 0, behind: 0 };
-  try {
-    const counts = await git(['rev-list', '--left-right', '--count', '@{u}...HEAD'], cwd, opts);
-    const [behind, ahead] = counts.trim().split(/\s+/).map((n) => parseInt(n, 10));
-    return { upstream, ahead: ahead || 0, behind: behind || 0 };
-  } catch (e) {
-    if (isSkipped(e)) throw e;
-    return { upstream, ahead: 0, behind: 0 };
+  const onOrigin = upstream?.startsWith('origin/') === true;
+  // A fork's PR has its branch there, whatever origin has of that name.
+  if (pr?.fork && onOrigin) upstream = null;
+  let position = upstream ? await count(copy) : { ahead: 0, behind: 0 };
+  if (!pr?.fork && (!upstream || (onOrigin && position.ahead > 0))) {
+    const branch = await currentBranch(cwd, opts);
+    const ref = `refs/remotes/origin/${branch}`;
+    if (branch && upstream !== `origin/${branch}` && (await gitExit(['rev-parse', '--verify', '--quiet', ref], cwd, opts)).exitCode === 0) {
+      copy = ref;
+      upstream = `origin/${branch}`;
+      position = await count(copy);
+    }
   }
+  if (!pr) return { upstream, ...position };
+
+  // One it follows by another name is the branch it was made from.
+  if (!upstream?.endsWith(`/${pr.headRefName}`)) {
+    if ((await gitExit(['cat-file', '-e', `${pr.headSha}^{commit}`], cwd, opts)).exitCode !== 0) return { upstream: null, ahead: 0, behind: 0, unfetched: true };
+    copy = pr.headSha;
+    upstream = null;
+    position = await count(copy);
+  } else {
+    // 0: the PR's head has all the copy has, so it is where GitHub is. 1: the
+    // copy is newer, as after a push GitHub hasn't put on the PR yet.
+    const { exitCode } = await gitExit(['merge-base', '--is-ancestor', copy, pr.headSha], cwd, opts);
+    if (exitCode === 0) position = await count(pr.headSha);
+    else if (exitCode !== 1) return { upstream, ...position, unfetched: true };
+  }
+  if (pr.mergedInto && position.ahead > 0) {
+    // The base's own commits, brought in since the merge, are no new work.
+    const since = await git(['rev-list', '--count', '--no-merges', '--ignore-missing', 'HEAD', '--not', pr.headSha, copy, `refs/remotes/origin/${pr.mergedInto}`], cwd, opts);
+    position.ahead = Number(since.trim());
+  }
+  return { upstream, ...position };
 }
 
 /** branchCommits found neither <base> nor origin/<base> in a repository git
@@ -1220,7 +1264,7 @@ export async function looseCommits(cwd: string, opts?: Pick<GitOptions, 'timeout
 }
 
 /** A full commit id, SHA-1 or SHA-256. */
-const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+export const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export function parseBranchCommits(raw: string): BranchCommit[] {
   return raw

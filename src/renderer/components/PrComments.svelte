@@ -18,8 +18,9 @@
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-  import { commentMarkdown, commentThreads, moreOnGitHub, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
-  import { isTrustedAssociation } from '../lib/pr-watch.js';
+  import { commentMarkdown } from '../lib/comment-text.js';
+  import { commentThreads, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
+  import { isTrustedAssociation } from '../../shared/author-association.js';
   import { timeAgo } from '../lib/time-ago.js';
   import { keepFocus } from '../lib/return-focus.js';
   import type { PrInfo } from '../../shared/types.js';
@@ -195,7 +196,7 @@
   {#if open.length > 0}
     <ul class="flex flex-col gap-2" bind:this={openList}>{#each open as thread (thread.id)}{@render card(thread)}{/each}</ul>
   {/if}
-  {#if moreOnGitHub(list)}
+  {#if read?.more}
     <p class="text-muted-foreground">There are more than fit here. The rest are on GitHub.</p>
   {/if}
   {#if settled.length > 0}

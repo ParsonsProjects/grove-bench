@@ -188,6 +188,13 @@ describe('The Branch button and tab', () => {
     await waitFor(() => expect(names()).toEqual(['Show the 8 that passed']));
     await fireEvent.click(within(row('checks')).getByRole('button', { name: 'Show the 8 that passed' }));
     expect(names()).toHaveLength(9);
+
+    // Skipped ones among them are said to be.
+    const mixed = [...Array.from({ length: 6 }, (_, i) => ({ name: `job ${i}` })), { name: 'deploy', skipped: true as const }];
+    vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ checks: { total: 7, passed: 6, failed: 0, pending: 0, skipped: 1 }, passedChecks: mixed })]);
+    await prStore.refresh(ACTIVE, true);
+    expect(await within(row('checks')).findByRole('button', { name: 'Hide the 6 that passed and the 1 skipped' })).toBeInTheDocument();
+    expect(row('checks')).toHaveTextContent('6 passed, 1 skipped');
   });
 
   it('says each check and review once, on its step', async () => {
@@ -390,14 +397,14 @@ describe('The Branch button and tab', () => {
 
     beforeEach(() => {
       vi.mocked(window.groveBench.sendMessage).mockClear();
-      vi.mocked(window.groveBench.getPrReviewComments).mockReset().mockResolvedValue([
+      vi.mocked(window.groveBench.getPrReviewComments).mockReset().mockResolvedValue({ list: [
         comment({ createdAt: '2026-01-01T10:00:00Z' }),
         comment({ id: 'comment-2', author: 'me', mine: true, replyTo: 'comment-1', body: 'Will do' }),
         comment({ id: 'discussion-3', author: 'stranger', authorAssociation: 'NONE', path: undefined, line: undefined, body: 'Add a changelog entry' }),
         comment({ id: 'comment-4', author: 'bob', path: 'src/b.ts', body: 'Typo', resolved: true }),
-      ]);
+      ], more: false });
     });
-    afterEach(() => vi.mocked(window.groveBench.getPrReviewComments).mockReset().mockResolvedValue([]));
+    afterEach(() => vi.mocked(window.groveBench.getPrReviewComments).mockReset().mockResolvedValue({ list: [], more: false }));
 
     it('sends them once when you leave the tab and come back while they are being read', async () => {
       await renderWithPrs(pr({ reviewDecision: 'CHANGES_REQUESTED', reviewers: [{ login: 'alice', state: 'changes_requested' }] }));
@@ -506,14 +513,24 @@ describe('The Branch button and tab', () => {
       // A thread on code: your own reply leaves it away, another's brings it back.
       await fireEvent.click(within(comments()).getByRole('button', { name: /^Dismiss: alice/ }));
       expect(within(comments()).getByText('1 unresolved')).toBeInTheDocument();
-      const list = await window.groveBench.getPrReviewComments(ACTIVE, 42);
-      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue([...list, comment({ id: 'comment-5', replyTo: 'comment-1', body: 'Still there' })]);
+      const { list } = await window.groveBench.getPrReviewComments(ACTIVE, 42);
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [...list, comment({ id: 'comment-5', replyTo: 'comment-1', body: 'Still there' })], more: false });
       await prStore.loadComments(ACTIVE, true);
       await waitFor(() => expect(within(comments()).getByText('2 unresolved')).toBeInTheDocument());
     });
 
+    it('says GitHub has more, however few of them there are to show', async () => {
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment()], more: true });
+      await renderWithPrs(pr());
+      await openBranch();
+      expect(await within(comments()).findByText('There are more than fit here. The rest are on GitHub.')).toBeInTheDocument();
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [], more: false });
+      await prStore.loadComments(ACTIVE, true);
+      await waitFor(() => expect(within(comments()).queryByText(/There are more than fit here/)).toBeNull());
+    });
+
     it('shows the code a comment is on', async () => {
-      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue([comment({ hunk: ' const a = 1;\n+const b = 2;' })]);
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment({ hunk: ' const a = 1;\n+const b = 2;' })], more: false });
       await renderWithPrs(pr());
       await openBranch();
       expect((await screen.findByTestId('comment-code')).textContent).toBe(' const a = 1;+const b = 2;');
@@ -531,9 +548,9 @@ describe('The Branch button and tab', () => {
     });
 
     it('loads nothing a comment points at', async () => {
-      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue([
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [
         comment({ body: '![shot](https://evil.example/a.png)\n<img src="https://evil.example/b.png">\n<video src="https://evil.example/c.mp4"></video><!-- hidden -->' }),
-      ]);
+      ], more: false });
       await renderWithPrs(pr());
       await openBranch();
       await waitFor(() => expect(cards()).toHaveLength(1));
@@ -547,8 +564,8 @@ describe('The Branch button and tab', () => {
     const press = async (el: HTMLElement) => { el.focus(); await fireEvent.click(el); };
 
     it('goes on to the next comment as you dismiss one, then to those put away', async () => {
-      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue(['ann', 'bob', 'cy'].map((author) => (
-        { id: `comment-${author}`, author, authorAssociation: 'MEMBER', createdAt: '2026-01-01T00:00:00Z', url: 'u', body: 'Look here' })));
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: ['ann', 'bob', 'cy'].map((author) => (
+        { id: `comment-${author}`, author, authorAssociation: 'MEMBER', createdAt: '2026-01-01T00:00:00Z', url: 'u', body: 'Look here' })), more: false });
       try {
         await renderWithPrs(pr());
         await openBranch();
@@ -660,6 +677,37 @@ describe('The Branch button and tab', () => {
     expect(window.groveBench.mergePr).not.toHaveBeenCalled();
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
     await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(ACTIVE, { number: 42, url: PR_URL, method: 'squash', headSha: 'abc1234', deleteBranch: true }, 'feat-a'));
+  });
+
+  it('says what a merge leaves out, offers the push first, and merges all the same when asked', async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: null, ahead: 1, behind: 0 });
+    const file = (filePath: string) => ({ status: 'modified' as const, staged: false, filePath });
+    gitStatusStore.statusBySession = { [ACTIVE]: { entries: [file('a.ts'), file('b.ts'), file('c.ts')], baseRef: 'main', uncommitted: 2 } };
+    await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
+    await openBranch();
+    expect(await within(nextNotice()).findByText('1 commit not pushed')).toBeInTheDocument();
+    expect(within(nextNotice()).getByRole('button', { name: 'Push 1 commit' })).toBeInTheDocument();
+
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Merge as it is…' }));
+    expect(nextNotice()).toHaveTextContent('Squash and merge #42 into main?');
+    expect(nextNotice()).toHaveTextContent('It merges the branch as it is on GitHub, at abc1234.');
+    expect(nextNotice()).toHaveTextContent('Not in it: 2 files not committed and 1 commit not pushed.');
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(ACTIVE, expect.objectContaining({ headSha: 'abc1234' }), 'feat-a'));
+    gitStatusStore.clear(ACTIVE);
+  });
+
+  it("offers to pull commits GitHub has and this branch doesn't, and names them in the merge", async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0, unfetched: true });
+    gitStatusStore.statusBySession = { [ACTIVE]: { entries: [], error: 'git timed out' } };
+    await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
+    await openBranch();
+    expect(await within(nextNotice()).findByText("GitHub has commits this branch doesn't")).toBeInTheDocument();
+    expect(within(nextNotice()).getByRole('button', { name: 'Pull with agent' })).toBeInTheDocument();
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Merge as it is…' }));
+    expect(nextNotice()).toHaveTextContent("It has commits this thread doesn't.");
+    expect(nextNotice()).toHaveTextContent("Couldn't read whether files here are not committed.");
+    gitStatusStore.clear(ACTIVE);
   });
 
   it('closes the confirm when new commits arrive while it is open, rather than merge them unseen', async () => {

@@ -289,8 +289,8 @@ const api: GroveBenchAPI = {
   generateCommitMessage: (sessionId: string, substituteAgent?: string) =>
     ipcRenderer.invoke(IPC.GIT_GENERATE_COMMIT_MESSAGE, sessionId, substituteAgent),
   push: (sessionId: string) => ipcRenderer.invoke(IPC.GIT_PUSH, sessionId),
-  getGitSyncStatus: (sessionId: string) =>
-    ipcRenderer.invoke(IPC.GIT_SYNC_STATUS, sessionId),
+  getGitSyncStatus: (sessionId: string, pr?: import('../shared/types.js').SyncPr) =>
+    ipcRenderer.invoke(IPC.GIT_SYNC_STATUS, sessionId, pr),
   getLinkedStatus: (sessionId: string, opts?: { timeout?: number; loose?: boolean }) =>
     ipcRenderer.invoke(IPC.GIT_LINKED_STATUS, sessionId, opts),
   getBranchCommits: (sessionId: string, base: string, opts?: { timeout?: number; merged?: string[]; asPr?: boolean }) =>

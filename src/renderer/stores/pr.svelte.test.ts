@@ -5,7 +5,9 @@ import { prStore, prActionError, updateBranchNote } from './pr.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { messageStore } from './messages.svelte.js';
 import { settingsStore } from './settings.svelte.js';
-import type { PrInfo, SessionStatus } from '../../shared/types.js';
+import { gitStatusStore } from './gitStatus.svelte.js';
+import { checkoutId } from '../../shared/checkout-id.js';
+import type { GitStatusResult, PrInfo, SessionStatus } from '../../shared/types.js';
 import { CI_RERUN_UNANSWERED } from '../../shared/ci-log.js';
 
 const SID = 'pr-test-session';
@@ -264,6 +266,141 @@ describe('branchShip: the branch icon and its words, for the status bar and the 
   });
 });
 
+describe('refresh: answers that come back out of order', () => {
+  /** Start a refresh whose two answers are settled by hand. */
+  function slowRefresh() {
+    const settle = {} as { prs: (v: PrInfo[]) => void; noPrs: (e: Error) => void; sync: (ahead: number) => void };
+    mockGroveBench.getPrs.mockImplementationOnce(() => new Promise((resolve, reject) => { settle.prs = resolve; settle.noPrs = reject; }));
+    mockGroveBench.getGitSyncStatus.mockImplementationOnce(() => new Promise((resolve) => { settle.sync = (ahead) => resolve({ upstream: 'origin/feat/x', ahead, behind: 0 }); }));
+    return { done: prStore.refresh(SID, true), settle };
+  }
+  beforeEach(() => setStatus('running'));
+
+  it('keeps the newer PR and sync answers when an older refresh ends last', async () => {
+    const older = slowRefresh();
+    const newer = slowRefresh();
+    newer.settle.prs([pr({ headSha: 'new' })]);
+    newer.settle.sync(0);
+    await newer.done;
+    older.settle.prs([pr({ headSha: 'old' })]);
+    older.settle.sync(2);
+    await older.done;
+    expect(prStore.getPr(SID)?.headSha).toBe('new');
+    expect(prStore.getSync(SID).ahead).toBe(0);
+  });
+
+  it("doesn't call the PR out of date for an older refresh that failed", async () => {
+    const older = slowRefresh();
+    const newer = slowRefresh();
+    newer.settle.prs([pr()]);
+    newer.settle.sync(0);
+    await newer.done;
+    older.settle.noPrs(new Error('timed out'));
+    older.settle.sync(0);
+    await older.done;
+    expect(prStore.fetchFailedBySession[SID] ?? false).toBe(false);
+  });
+
+  it('takes an older answer when the newer refresh failed, and still says it may be out of date', async () => {
+    const older = slowRefresh();
+    const newer = slowRefresh();
+    newer.settle.noPrs(new Error('offline'));
+    newer.settle.sync(0);
+    await newer.done;
+    older.settle.prs([pr({ headSha: 'old' })]);
+    older.settle.sync(2);
+    await older.done;
+    expect(prStore.getPr(SID)?.headSha).toBe('old');
+    expect(prStore.getSync(SID).ahead).toBe(0);
+    expect(prStore.fetchFailedBySession[SID]).toBe(true);
+  });
+
+  it('keeps a PR just made here when a list asked for before it lands', async () => {
+    const older = slowRefresh();
+    mockGroveBench.createPr.mockResolvedValueOnce(pr({ number: 8 }));
+    // Its own refresh is still going.
+    mockGroveBench.getPrs.mockImplementationOnce(() => new Promise(() => {}));
+    await prStore.createPr(SID, { title: 'T', body: '', base: 'main' });
+    older.settle.prs([]);
+    older.settle.sync(0);
+    await older.done;
+    expect(prStore.getPr(SID)?.number).toBe(8);
+  });
+
+  it('leaves out an answer for a thread cleared meanwhile', async () => {
+    const older = slowRefresh();
+    prStore.clear(SID);
+    older.settle.prs([pr()]);
+    older.settle.sync(1);
+    await older.done;
+    expect(prStore.getPr(SID)).toBeNull();
+  });
+});
+
+describe('where the branch stands against its PR', () => {
+  const head = 'a'.repeat(40);
+  beforeEach(() => setStatus('running'));
+
+  it("asks main to count against the head of the branch's PR, and again when the answer moves it", async () => {
+    await refreshWith(pr({ number: 9, headRefName: 'other', headSha: 'c'.repeat(40) }), pr({ headRefName: 'feat/x', headSha: head }));
+    expect(mockGroveBench.getGitSyncStatus.mock.calls).toEqual([[SID, undefined], [SID, { headSha: head, headRefName: 'feat/x' }]]);
+
+    mockGroveBench.getGitSyncStatus.mockClear();
+    await refreshWith(pr({ headRefName: 'feat/x', headSha: head }));
+    expect(mockGroveBench.getGitSyncStatus.mock.calls).toEqual([[SID, { headSha: head, headRefName: 'feat/x' }]]);
+
+    mockGroveBench.getGitSyncStatus.mockClear();
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: null, ahead: 5, behind: 0 }).mockResolvedValueOnce({ upstream: null, ahead: 1, behind: 0 });
+    await refreshWith(pr({ headRefName: 'feat/x', headSha: head, state: 'MERGED', baseRefName: 'main' }));
+    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', mergedInto: 'main' });
+    expect(prStore.unpushedCount(SID)).toBe(1);
+  });
+
+  it("tells main when the PR's branch is in a fork, and the agent where to push it", async () => {
+    const fork = pr({ headRefName: 'feat/x', headSha: head, headRepo: 'alice/app' });
+    mockGroveBench.getGitSyncStatus.mockResolvedValue({ upstream: null, ahead: 1, behind: 1 });
+    await refreshWith(fork);
+    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', fork: true });
+    const submit = vi.spyOn(messageStore, 'submitAbout').mockReturnValue('sent');
+    prStore.catchUpWithAgent(SID);
+    expect(submit.mock.calls[0][1]).toContain('The branch is in alice/app, not on origin');
+    submit.mockRestore();
+    mockGroveBench.getGitSyncStatus.mockReset();
+    mockGroveBench.getGitSyncStatus.mockResolvedValue({ upstream: null, ahead: 0, behind: 0 });
+  });
+
+  it('counts no unpushed commits while that is not known', async () => {
+    expect(prStore.unpushedCount('no-such-thread')).toBe(0);
+    mockGroveBench.getGitSyncStatus.mockRejectedValueOnce(new Error('git timed out'));
+    await refreshWith();
+    expect(prStore.unpushedCount(SID)).toBe(0);
+  });
+});
+
+describe('uncommittedIn', () => {
+  const file = (filePath: string) => ({ status: 'modified' as const, staged: false, filePath });
+  afterEach(() => gitStatusStore.clear(SID));
+
+  it('counts the files not committed, not all the branch changed', () => {
+    const read = (status: GitStatusResult) => {
+      gitStatusStore.statusBySession = { [SID]: status };
+      return prStore.uncommittedIn(SID);
+    };
+    expect(read({ entries: [file('a.ts'), file('b.ts'), file('c.ts')], baseRef: 'main', uncommitted: 1 })).toBe(1);
+    expect(read({ entries: [file('a.ts'), file('b.ts')] })).toBe(2);
+  });
+
+  it("doesn't take a status that couldn't be read, or wasn't yet, for none", () => {
+    expect(prStore.uncommittedIn(SID)).toBeNull();
+    gitStatusStore.statusBySession = { [SID]: { entries: [], error: 'git timed out' } };
+    expect(prStore.uncommittedIn(SID)).toBeNull();
+    gitStatusStore.statusBySession = { [SID]: { entries: [], scopeError: 'No merge base with dev' } };
+    expect(prStore.uncommittedIn(SID)).toBeNull();
+    // A linked project main couldn't read.
+    expect(prStore.uncommittedIn(checkoutId(SID, '/api'))).toBeNull();
+  });
+});
+
 describe('multiple PRs per session', () => {
   const open = () => pr({ number: 50, state: 'OPEN', headRefName: 'feat/x', baseRefName: 'main', commentSignature: ['c50'] });
   const merged = () => pr({ number: 41, state: 'MERGED', headRefName: 'feat/x', baseRefName: 'main', commentSignature: ['c41'] });
@@ -331,9 +468,9 @@ describe('multiple PRs per session', () => {
   it('addresses the primary PR on its own head branch, not the session branch', async () => {
     setStatus('running');
     await refreshWith(stacked(), open());
-    mockGroveBench.getPrReviewComments.mockResolvedValue([
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
-    ]);
+    ], more: false });
     expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
     expect(mockGroveBench.getPrReviewComments).toHaveBeenCalledWith(SID, 52);
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, expect.stringContaining('PR #52 for this branch (feat/x-part-2)'), undefined, undefined);
@@ -343,7 +480,7 @@ describe('multiple PRs per session', () => {
     messageStore.destroySession(SID); // free, whatever a test before left running
     setStatus('running');
     await refreshWith(open());
-    mockGroveBench.getPrReviewComments.mockResolvedValue([{ id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' }]);
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [{ id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' }], more: false });
     expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
     expect(prStore.getSentComments(SID)).toEqual(['r1']);
     messageStore.ingestEvent(SID, { type: 'process_exit' });
@@ -360,6 +497,65 @@ describe('multiple PRs per session', () => {
     await prStore.createPr(SID, { title: 't', body: 'b', base: 'main' });
     expect(prStore.getPr(SID)?.number).toBe(60);
     expect(prStore.getPrs(SID).map((p) => p.number)).toEqual([60, 50, 41]);
+  });
+});
+
+describe('a comment edited since it was sent or dismissed', () => {
+  const STORED = `grove-bench:pr-comments:${SID}`;
+  const said = (id: string, body: string) => ({ id, author: 'alice', authorAssociation: 'MEMBER', body });
+  const read = async (...list: ReturnType<typeof said>[]) => {
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list, more: false });
+    await prStore.loadComments(SID, true);
+  };
+  beforeEach(async () => {
+    messageStore.destroySession(SID);
+    prStore.clearCheckout(SID);
+    localStorage.removeItem(STORED);
+    setStatus('running');
+    await refreshWith(pr({ headRefName: 'feat/x' }));
+  });
+  afterEach(() => {
+    messageStore.destroySession(SID);
+    prStore.clearCheckout(SID);
+    localStorage.removeItem(STORED);
+  });
+
+  it('comes back as one to answer', async () => {
+    await read(said('c1', 'Fix this'), said('c2', 'Looks good'), said('c3', 'Why?'));
+    prStore.setDismissed(SID, ['c2', 'c3'], true);
+    expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
+    expect(prStore.getSentComments(SID)).toEqual(['c1']);
+
+    // Read again as it was, or with only a bot's hidden note changed: still done with.
+    await read(said('c1', 'Fix this'), said('c2', 'Looks good<!-- 2 -->'), said('c3', 'Why?'));
+    expect(prStore.getSentComments(SID)).toEqual(['c1']);
+    expect(prStore.getDismissedComments(SID)).toEqual(['c2', 'c3']);
+
+    await read(said('c1', 'Fix this, and the test'), said('c2', 'Looks good, but for the name'), said('c3', 'Why?'));
+    expect(prStore.getSentComments(SID)).toEqual([]);
+    expect(prStore.getDismissedComments(SID)).toEqual(['c3']);
+    // After a restart as well.
+    prStore.setDismissed(SID, ['c2'], true);
+    expect(JSON.parse(localStorage.getItem(STORED)!).dismissed).toEqual(['c3', 'c2']);
+  });
+
+  it('is found by the send itself, which reads them anew', async () => {
+    await read(said('c1', 'Fix this'), said('c2', 'Looks good'));
+    prStore.setDismissed(SID, ['c2'], true);
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [said('c1', 'Fix this'), said('c2', 'Rename it too')], more: false });
+    expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
+    expect(mockGroveBench.sendMessage).toHaveBeenLastCalledWith(SID, expect.stringContaining('Rename it too'), undefined, undefined);
+  });
+
+  it('is not every one marked by an earlier version of the app, which kept no text', async () => {
+    localStorage.setItem(STORED, JSON.stringify({ sent: ['c1'], dismissed: ['c2'] }));
+    await read(said('c1', 'Fix this'), said('c2', 'Looks good'));
+    expect(prStore.getSentComments(SID)).toEqual(['c1']);
+    expect(prStore.getDismissedComments(SID)).toEqual(['c2']);
+    // Known from here on.
+    await read(said('c1', 'Fix that'), said('c2', 'Looks good'));
+    expect(prStore.getSentComments(SID)).toEqual([]);
+    expect(prStore.getDismissedComments(SID)).toEqual(['c2']);
   });
 });
 
@@ -927,9 +1123,9 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
   });
 
   it('addresses new comments that came in mid-turn once the thread is free', async () => {
-    mockGroveBench.getPrReviewComments.mockResolvedValue([
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
-    ]);
+    ], more: false });
     prStore.setAuto(SID, { addressReviews: true });
     await refreshWith(pr({ commentSignature: ['c1'] })); // seeds
     busy();
@@ -949,7 +1145,7 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
   function slowComments() {
     let answer!: () => void;
     mockGroveBench.getPrReviewComments.mockImplementationOnce(() => new Promise((resolve) => {
-      answer = () => resolve([{ id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' }]);
+      answer = () => resolve({ list: [{ id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' }], more: false });
     }));
     return () => answer();
   }
@@ -1011,9 +1207,9 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
 
     // Nothing queued: a thread with the same id later sends nothing by
     // itself, though there are comments to address.
-    mockGroveBench.getPrReviewComments.mockResolvedValue([
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
-    ]);
+    ], more: false });
     setStatus('running');
     await refreshWith(pr({ commentSignature: ['c1', 'c2'] }));
     await settle();
@@ -1022,9 +1218,9 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
   });
 
   it('sends the queued fix first, then the comments the next time the thread is free', async () => {
-    mockGroveBench.getPrReviewComments.mockResolvedValue([
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
-    ]);
+    ], more: false });
     prStore.setAuto(SID, { fixCi: true, addressReviews: true });
     await refreshWith(running('sha-2'));
     busy();

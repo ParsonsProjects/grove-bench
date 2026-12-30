@@ -2,6 +2,7 @@
   import { Marked, Renderer, type Tokens } from 'marked';
   import DOMPurify from 'dompurify';
   import hljs from '../lib/hljs.js';
+  import { sanitizeComment } from '$lib/comment-text.js';
   import { openLink } from '$lib/preview-links.js';
   import { splitStreamingMarkdown } from '$lib/markdown-stream.js';
   import { writeRichText, encodeCopyText } from '$lib/clipboard.js';
@@ -101,21 +102,15 @@
     FORBID_TAGS: ['form', 'style', 'dialog', 'map', 'area'],
     FORBID_ATTR: ['style', 'popover', 'popovertarget', 'popovertargetaction', 'command', 'commandfor', 'for'],
   };
-  /** For text a stranger may have written: nothing in it loads by itself. */
-  const SANITIZE_NO_MEDIA = {
-    ...SANITIZE,
-    FORBID_TAGS: [...SANITIZE.FORBID_TAGS, 'img', 'image', 'picture', 'source', 'video', 'audio', 'track', 'svg', 'math', 'input'],
-    FORBID_ATTR: [...SANITIZE.FORBID_ATTR, 'src', 'srcset', 'poster', 'background'],
-  };
 
   export function renderMarkdown(content: string, opts: { highlight?: boolean; media?: boolean } = {}): string {
-    const sanitize = opts.media === false ? SANITIZE_NO_MEDIA : SANITIZE;
+    const sanitize = opts.media === false ? sanitizeComment : (html: string) => DOMPurify.sanitize(html, SANITIZE);
     const instance = opts.highlight === false ? markedStreaming : markedInstance;
     try {
       const raw = instance.parse(content) as string;
-      return DOMPurify.sanitize(raw, sanitize);
+      return sanitize(raw);
     } catch {
-      return DOMPurify.sanitize(content, sanitize);
+      return sanitize(content);
     }
   }
 </script>

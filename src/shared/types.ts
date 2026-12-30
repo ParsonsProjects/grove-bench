@@ -854,6 +854,9 @@ export interface PrChecksSummary {
   passed: number;
   failed: number;
   pending: number;
+  /** Didn't run (their conditions weren't met): neither passed nor in the
+   *  way. Absent when none. */
+  skipped?: number;
 }
 
 /** An open pull request, as listed for picking one to review. */
@@ -925,7 +928,8 @@ export interface PrInfo {
   state?: 'OPEN' | 'MERGED' | 'CLOSED';
   isDraft?: boolean;
   title?: string;
-  /** APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | '' (no reviews requested). */
+  /** APPROVED | CHANGES_REQUESTED (by GitHub's decision, or by a reviewer
+   *  while GitHub has none or another) | REVIEW_REQUIRED | '' (none). */
   reviewDecision?: string;
   checks?: PrChecksSummary | null;
   /** Head commit the checks ran against. */
@@ -946,6 +950,9 @@ export interface PrInfo {
   /** Branch the PR merges from. Not always the session's recorded branch: the
    *  agent may open a PR from another branch it checked out in the session. */
   headRefName?: string;
+  /** The repository that branch is in (OWNER/NAME), when it isn't origin,
+   *  where Grove pushes: a fork's PR worked on here. */
+  headRepo?: string;
   /** Branch the PR merges into. Two open PRs from one head differ only here. */
   baseRefName?: string;
   /** Whether the gh account opened this PR. GitHub doesn't let an author
@@ -974,7 +981,7 @@ export interface PrPassedCheck {
   name: string;
   /** How long it ran, when GitHub says. */
   seconds?: number;
-  /** It didn't run (its conditions weren't met), which counts as passing. */
+  /** It didn't run (its conditions weren't met), which doesn't hold it up. */
   skipped?: true;
 }
 
@@ -1121,6 +1128,13 @@ export interface PrReviewComment {
   outdated?: true;
 }
 
+/** A PR's comments, as far as they are read. */
+export interface PrReviewComments {
+  list: PrReviewComment[];
+  /** GitHub may have more: it filled a page with one kind of them. */
+  more: boolean;
+}
+
 export interface PrCreateOpts {
   title: string;
   body: string;
@@ -1128,11 +1142,27 @@ export interface PrCreateOpts {
   draft?: boolean;
 }
 
-/** Local branch position vs its upstream. Upstream null = branch never pushed. */
+/** Where the local branch stands against its copy on GitHub. */
 export interface GitSyncStatus {
+  /** That copy, as git names it (`origin/feat`). Null: never pushed, or no
+   *  longer there (deleted after a merge). */
   upstream: string | null;
   ahead: number;
   behind: number;
+  /** GitHub has commits of the branch that were never fetched, which
+   *  `behind` doesn't count. */
+  unfetched?: true;
+}
+
+/** The PR of the branch checked out, which says where GitHub has it
+ *  (syncStatus in git.ts). */
+export interface SyncPr {
+  headSha: string;
+  headRefName: string;
+  /** Its base, once merged. */
+  mergedInto?: string;
+  /** Its branch is in another repository than origin. */
+  fork?: true;
 }
 
 /** A thread's linked project as git sees it now (git:linkedStatus): for its
@@ -2159,7 +2189,7 @@ export interface GroveBenchAPI {
    *  is gone (backgroundAgentStore asks). */
   generateCommitMessage(sessionId: string, substituteAgent?: string): Promise<string>;
   push(sessionId: string): Promise<void>;
-  getGitSyncStatus(sessionId: string): Promise<GitSyncStatus>;
+  getGitSyncStatus(sessionId: string, pr?: SyncPr): Promise<GitSyncStatus>;
   /** The thread's linked projects as git sees them now, in the order they
    *  were linked. `timeout`: kill each git command after this many ms (a
    *  check the user waits on). */
@@ -2222,7 +2252,7 @@ export interface GroveBenchAPI {
    *  copy too, unless one of `busySessionIds` (or a turn main knows of) is
    *  working in the checkout. */
   updatePrBranch(sessionId: string, pr: PrRef, rebase: boolean, head: string, busySessionIds: string[]): Promise<PrUpdateResult>;
-  getPrReviewComments(sessionId: string, prNumber: number): Promise<PrReviewComment[]>;
+  getPrReviewComments(sessionId: string, prNumber: number): Promise<PrReviewComments>;
   /** Post a review (approve, request changes or comment) on one of the
    *  session's PRs, with line comments placed inline where GitHub can take them. */
   submitPrReview(sessionId: string, review: PrReviewSubmit): Promise<PrReviewSubmitResult>;

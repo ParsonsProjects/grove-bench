@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto';
 import { isReadOnly } from './process-host.js';
 import { runInAgentHost } from './process-host-run.js';
-import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewer, PrReviewEvent } from '../shared/types.js';
+import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewComments, PrReviewer, PrReviewEvent } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
+import { ownPrs } from './pr-heads.js';
+import { isTrustedAssociation } from '../shared/author-association.js';
 import { CI_RERUN_UNANSWERED, tailCiLog, type CiLogTail } from '../shared/ci-log.js';
 
 /** obj.a.b... in JSON of unknown shape: undefined where a step isn't an
@@ -189,10 +192,11 @@ export function resetGhLoginCacheForTests(): void {
 }
 
 const PR_BASE_FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author';
-/** What the PR tab shows of merging and reviewing. Fields a gh too
- *  old to know them would refuse the whole call over ("Unknown JSON
- *  field"), so prFields drops them once one has. */
-const PR_MERGE_FIELDS = 'mergeStateStatus,autoMergeRequest,reviewRequests';
+/** What the PR tab shows of merging and reviewing, and which repository the
+ *  PR's branch is in. Fields a gh too old to know them would refuse the
+ *  whole call over ("Unknown JSON field"), so prFields drops them once one
+ *  has. */
+const PR_MERGE_FIELDS = 'mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner';
 let mergeFieldsUnknown = false;
 
 function prFields(): string {
@@ -236,48 +240,86 @@ function inProgress(item: CheckRow): boolean {
   return checkVerdict(item) === 'PENDING';
 }
 
+/** The Actions run a check belongs to. */
+function runIdOf(item: CheckRow): string | undefined {
+  return parseActionsLink(typeof item.detailsUrl === 'string' ? item.detailsUrl : '')?.runId;
+}
+
+/** One of gh's times in ms, NaN when GitHub gave none (0001-01-01). */
+function timeOf(value: unknown): number {
+  const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+  return ms > 0 ? ms : NaN;
+}
+
+const isFailed = (item: CheckRow) => FAILED_VERDICTS.has(checkVerdict(item));
+const isSkippedCheck = (item: CheckRow) => checkVerdict(item) === 'SKIPPED';
+
+/** `a` is a later attempt than `b`. One still in progress is the latest:
+ *  GitHub reruns only finished jobs, and gh gives a queued one no start time. */
+function isNewer(a: CheckRow, b: CheckRow): boolean {
+  return inProgress(a) !== inProgress(b) ? inProgress(a) : String(a.startedAt ?? '') > String(b.startedAt ?? '');
+}
+
+/** `other` makes up for a check that failed: a rerun of it, or another run
+ *  that started once it was over. One that ran beside it (on push and on
+ *  pull_request) or was skipped says nothing of the failure. */
+function replacesFailed(other: CheckRow, failed: CheckRow): boolean {
+  const run = runIdOf(failed);
+  if (run && runIdOf(other) === run) return isNewer(other, failed);
+  if (isSkippedCheck(other)) return false;
+  // A cancelled run failed nothing; without a run there is only its time.
+  if (checkVerdict(failed) === 'CANCELLED' || (inProgress(other) && !runIdOf(other))) return isNewer(other, failed);
+  const over = timeOf(failed.completedAt);
+  return timeOf(other.startedAt) > timeOf(failed.startedAt) && !(timeOf(other.startedAt) < over);
+}
+
 /**
- * Each check in a statusCheckRollup array once: its newest attempt. gh
- * passes on every attempt of a job that was rerun, and every run of a
- * workflow started again on the same commit (marked ready for review,
- * reopened). Counting them all would keep a PR red after a rerun passed, or
- * after a cancelled run was followed by a passing one. gh's own `pr checks`
- * keeps the newest by start time per name, workflow and event; the JSON has
- * no event, so here a check is one name in one workflow (or one name, for
- * other apps' checks), and a status is one context. An attempt still in
- * progress is the newest: GitHub reruns only finished jobs, and gh gives a
- * queued one no start time. Rows with nothing to match them by are kept.
+ * Each check in a statusCheckRollup array once: its newest attempt, and any
+ * failed one that isn't made up for (replacesFailed). gh passes on every
+ * attempt of a job that was rerun, and every run of a workflow started again
+ * on the same commit (marked ready for review, reopened). Counting them all
+ * would keep a PR red after a rerun passed, or after a cancelled run was
+ * followed by a passing one. gh's own `pr checks` keeps the newest by start
+ * time per name, workflow and event; the JSON has no event, so here a check
+ * is one name in one workflow (or one name, for other apps' checks), and a
+ * status is one context. Rows with nothing to match them by are kept.
+ *
+ * `unstable`: GitHub says a check hasn't passed. When none of those kept is
+ * the reason, a failed one of an earlier run is, so those are kept as well.
  */
-export function latestChecks(rollup: unknown): CheckRow[] {
+export function latestChecks(rollup: unknown, unstable = false): CheckRow[] {
   if (!Array.isArray(rollup)) return [];
   const keyOf = (item: CheckRow): string | null => {
     if (typeof item.context === 'string' && item.context) return `status\0${item.context}`;
     if (typeof item.name !== 'string' || !item.name) return null;
     return `check\0${item.name}\0${typeof item.workflowName === 'string' ? item.workflowName : ''}`;
   };
-  const newer = (a: CheckRow, b: CheckRow) =>
-    inProgress(a) !== inProgress(b) ? inProgress(a) : String(a.startedAt ?? '') > String(b.startedAt ?? '');
-  const kept: CheckRow[] = [];
-  const slot = new Map<string, number>();
+  const attempts: CheckRow[][] = [];
+  const byKey = new Map<string, CheckRow[]>();
   for (const item of rollup.filter(isRecord)) {
     const key = keyOf(item);
-    const index = key === null ? undefined : slot.get(key);
-    if (index === undefined) {
-      if (key !== null) slot.set(key, kept.length);
-      kept.push(item);
-    } else if (newer(item, kept[index])) {
-      kept[index] = item;
-    }
+    const same = key === null ? undefined : byKey.get(key);
+    if (same) { same.push(item); continue; }
+    const first = [item];
+    if (key !== null) byKey.set(key, first);
+    attempts.push(first);
   }
-  return kept;
+  const keep = (rows: CheckRow[], replaced: (failed: CheckRow, other: CheckRow) => boolean): CheckRow[] => {
+    // One that ran says more than one that was skipped.
+    const newest = rows.reduce((best, row) => (isSkippedCheck(row) !== isSkippedCheck(best) ? isSkippedCheck(best) : isNewer(row, best)) ? row : best);
+    return rows.filter((row) => row === newest || (isFailed(row) && !rows.some((other) => replaced(row, other))));
+  };
+  const kept = attempts.flatMap((rows) => keep(rows, (failed, other) => replacesFailed(other, failed)));
+  if (!unstable || kept.some((item) => isFailed(item) || inProgress(item))) return kept;
+  return attempts.flatMap((rows) => keep(rows, (failed, other) => runIdOf(failed) === runIdOf(other) && replacesFailed(other, failed)));
 }
 
 /** Whole seconds from one of gh's times to another, if both are real:
  *  gh writes a time GitHub didn't give as 0001-01-01. */
 function secondsBetween(from: unknown, to: unknown): number | undefined {
-  const start = typeof from === 'string' ? Date.parse(from) : NaN;
-  const end = typeof to === 'string' ? Date.parse(to) : NaN;
-  if (!(start > 0) || !(end >= start)) return undefined;
+  const start = timeOf(from);
+  const end = timeOf(to);
+  if (!(end >= start)) return undefined;
   return Math.round((end - start) / 1000);
 }
 
@@ -339,6 +381,15 @@ export function failingActionsRuns(rollup: unknown, prUrl: string): FailingRun[]
   return splitFailing(latestChecks(rollup), prUrl).runs;
 }
 
+/** Changes with the text of a comment by someone in the repository, so an
+ *  edit of theirs is news. Not for anyone else's: a bot rewrites its one
+ *  comment on every push. */
+function editMark(comment: unknown): string {
+  const body = at(comment, 'body');
+  if (typeof body !== 'string' || !body || !isTrustedAssociation(String(at(comment, 'authorAssociation')))) return '';
+  return `:${createHash('sha1').update(body).digest('hex').slice(0, 12)}`;
+}
+
 /** Opaque ids for conversation comments + submitted reviews, for new-feedback detection.
  *  ignoreLogin drops entries authored by that user (the gh-authenticated account):
  *  the agent replying on the PR must not read as new feedback, or auto
@@ -349,7 +400,7 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
     for (const c of comments as unknown[]) {
       const author = at(c, 'author', 'login');
       if (ignoreLogin && author === ignoreLogin) continue;
-      sig.push(`c:${String(at(c, 'id') ?? `${author}@${at(c, 'createdAt')}`)}`);
+      sig.push(`c:${String(at(c, 'id') ?? `${author}@${at(c, 'createdAt')}`)}${editMark(c)}`);
     }
   }
   if (Array.isArray(reviews)) {
@@ -357,13 +408,13 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
       if (String(at(r, 'state')).toUpperCase() === 'PENDING') continue;
       const author = at(r, 'author', 'login');
       if (ignoreLogin && author === ignoreLogin) continue;
-      sig.push(`r:${String(at(r, 'id') ?? `${author}@${at(r, 'submittedAt')}`)}`);
+      sig.push(`r:${String(at(r, 'id') ?? `${author}@${at(r, 'submittedAt')}`)}${editMark(r)}`);
     }
   }
   return sig;
 }
 
-/** Fold gh's statusCheckRollup array into pass/fail/pending counts. */
+/** Fold gh's statusCheckRollup array into pass/fail/pending/skipped counts. */
 export function summarizeChecks(rollup: unknown): PrChecksSummary | null {
   return summarize(latestChecks(rollup));
 }
@@ -374,7 +425,8 @@ function summarize(checks: CheckRow[]): PrChecksSummary | null {
   for (const item of checks) {
     // CheckRun rows carry status/conclusion; StatusContext rows carry state.
     const verdict = String(item.conclusion || item.state || '').toUpperCase();
-    if (PASSED_VERDICTS.has(verdict)) summary.passed++;
+    if (verdict === 'SKIPPED') summary.skipped = (summary.skipped ?? 0) + 1;
+    else if (PASSED_VERDICTS.has(verdict)) summary.passed++;
     else if (FAILED_VERDICTS.has(verdict)) summary.failed++;
     else summary.pending++;
   }
@@ -400,6 +452,16 @@ interface GhPrJson {
   mergeStateStatus?: string;
   autoMergeRequest?: unknown;
   reviewRequests?: unknown;
+  isCrossRepository?: boolean;
+  headRepository?: { name?: string } | null;
+  headRepositoryOwner?: { login?: string } | null;
+}
+
+/** The repository the PR's branch is in, OWNER/NAME; '' when that was a fork
+ *  deleted since, undefined when gh doesn't say. */
+function headRepoOf({ isCrossRepository, headRepository, headRepositoryOwner }: GhPrJson): string | undefined {
+  if (headRepository?.name && headRepositoryOwner?.login) return `${headRepositoryOwner.login}/${headRepository.name}`;
+  return isCrossRepository === true ? '' : undefined;
 }
 
 const MERGE_STATES = new Set<PrMergeState>(['clean', 'behind', 'blocked', 'dirty', 'unstable', 'has_hooks', 'draft', 'unknown']);
@@ -454,22 +516,26 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
   if (!isRecord(json)) return null;
   const data = json as GhPrJson;
   if (!data.number || !data.url) return null;
+  const mergeState = mergeStateOf(data.mergeStateStatus);
   // Each check once, worked out once for all three.
-  const checks = latestChecks(data.statusCheckRollup);
+  const checks = latestChecks(data.statusCheckRollup, mergeState === 'unstable');
   const { runs: failingRuns, others: otherFailingChecks } = splitFailing(checks, data.url);
   // The checks summarize counts as pending: neither passed nor failed.
   const runningChecks = checks.filter((item) => { const v = checkVerdict(item); return !PASSED_VERDICTS.has(v) && !FAILED_VERDICTS.has(v); }).map(checkName);
   const passedChecks = passedChecksOf(checks);
-  const mergeState = mergeStateOf(data.mergeStateStatus);
   const reviewers = reviewersOf(data.reviews, [data.author?.login, selfLogin]);
   const requestedReviewers = requestedReviewersOf(data.reviewRequests);
+  const headRepo = headRepoOf(data);
   return {
     number: data.number,
     url: data.url,
     state: data.state,
     isDraft: data.isDraft === true,
     title: data.title,
-    reviewDecision: data.reviewDecision ?? '',
+    // GitHub's API docs say only that the decision may be null, and it goes by
+    // the base branch's rules: a reviewer's own request for changes stands
+    // whatever they say. Whether the PR can merge is mergeState's to say.
+    reviewDecision: reviewers.some((r) => r.state === 'changes_requested') ? 'CHANGES_REQUESTED' : (data.reviewDecision ?? ''),
     checks: summarize(checks),
     headSha: data.headRefOid,
     failingChecks: checks.filter((item) => FAILED_VERDICTS.has(checkVerdict(item))).map(checkName),
@@ -478,6 +544,7 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
     commentSignature: commentSignature(data.comments, data.reviews, selfLogin),
     ...(typeof data.headRefName === 'string' && data.headRefName ? { headRefName: data.headRefName } : {}),
     ...(typeof data.baseRefName === 'string' && data.baseRefName ? { baseRefName: data.baseRefName } : {}),
+    ...(headRepo !== undefined ? { headRepo } : {}),
     // Only when both logins are known: an unknown answer must not hide the
     // review options for a PR someone else opened.
     ...(selfLogin && typeof data.author?.login === 'string' ? { viewerIsAuthor: data.author.login === selfLogin } : {}),
@@ -598,13 +665,26 @@ export function sortPrs(prs: PrInfo[]): PrInfo[] {
   });
 }
 
-/** All PRs for a set of head branches (deduplicated by number), sorted with
- *  sortPrs. One gh call per branch, in sequence, so a session with a few
+/** A repository's name now, from GitHub, which answers to its old ones too;
+ *  null when it has none by this one, or won't say. */
+async function repoFullName(repoPath: string, host: string, repo: string): Promise<string | null> {
+  try {
+    const name = at(JSON.parse(await ghOnline(['api', '--hostname', host, `repos/${repo}`], repoPath)), 'full_name');
+    return typeof name === 'string' ? name : null;
+  } catch (e) {
+    if (isNetworkError(e) || isRateLimitError(e)) throw e;
+    return null;
+  }
+}
+
+/** All PRs for a set of head branches (deduplicated by number), those from
+ *  other people's forks left out (ownPrs), sorted with sortPrs. One gh call per branch, in sequence, so a session with a few
  *  branches doesn't fan out into parallel gh processes. */
 export async function prsForBranches(repoPath: string, branches: string[], selfLogin?: string | null): Promise<PrInfo[]> {
   const byNumber = new Map<number, PrInfo>();
   for (const branch of [...new Set(branches.filter(Boolean))]) {
-    for (const pr of await prList(repoPath, branch, selfLogin)) {
+    const listed = await prList(repoPath, branch, selfLogin);
+    for (const pr of await ownPrs(repoPath, branch, listed, (host, repo) => repoFullName(repoPath, host, repo))) {
       if (!byNumber.has(pr.number)) byNumber.set(pr.number, pr);
     }
   }
@@ -694,17 +774,21 @@ async function resolvedThreads(repoPath: string, prNumber: number): Promise<Set<
   return resolved;
 }
 
+/** The most GitHub gives of each kind of comment at once. */
+const COMMENTS_PAGE = 100;
+
 /** Inline review comments, submitted review bodies, and PR conversation comments,
  *  flattened, for the PR tab and for prompting. Conversation comments must be included: new-feedback
  *  detection (commentSignature) counts them, so an alert can fire for a plain PR
  *  comment with no review activity at all.
- *  Capped at the first 100 items per endpoint; the prompt tells the agent how to
+ *  Capped at the first page of each (`more` says one was full, whatever of it
+ *  is left out here); the prompt tells the agent how to
  *  fetch the rest when more exist.
  *  Throws when a list can't be read, rather than pass off part of the
  *  feedback as all of it. selfLogin marks the gh account's own (`mine`).
  *  gh substitutes {owner}/{repo} from the repo's origin remote. */
-export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null): Promise<PrReviewComment[]> {
-  const fetchList = (endpoint: string) => ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?per_page=100`], repoPath)
+export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null): Promise<PrReviewComments> {
+  const fetchList = (endpoint: string) => ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?per_page=${COMMENTS_PAGE}`], repoPath)
     .then((s): unknown => JSON.parse(s));
   const [inline, reviews, conversation, resolved] = await Promise.all([
     fetchList(`pulls/${prNumber}/comments`),
@@ -759,7 +843,8 @@ export async function prReviewComments(repoPath: string, prNumber: number, selfL
       });
     }
   }
-  return result;
+  const more = [inline, reviews, conversation].some((page) => Array.isArray(page) && page.length >= COMMENTS_PAGE);
+  return { list: result, more };
 }
 
 /** Create a PR for an already-pushed branch and return its full status. */
@@ -781,8 +866,9 @@ export async function prCreate(repoPath: string, branch: string, opts: PrCreateO
     throw new Error(`PR was created but could not be read back — check GitHub (${message ?? e})`, { cause: e });
   }
   if (!created) throw new Error('PR was created but could not be read back — check GitHub');
-  // Opened with the gh account just now, so it's the viewer's own.
-  return { ...created, viewerIsAuthor: true };
+  // Opened with the gh account just now, from the branch pushed to origin.
+  const { headRepo: _origin, ...pr } = created;
+  return { ...pr, viewerIsAuthor: true };
 }
 
 /** A readable reason from a failed `gh api` call. gh prints GitHub's JSON

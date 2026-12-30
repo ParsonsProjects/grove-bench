@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectPrEvents, newPrWatchState, isTrustedAssociation } from './pr-watch.js';
+import { detectPrEvents, newPrWatchState } from './pr-watch.js';
 import type { PrInfo } from '../../shared/types.js';
 
 function pr(overrides: Partial<PrInfo> = {}): PrInfo {
@@ -110,19 +110,5 @@ describe('detectPrEvents()', () => {
     expect(detectPrEvents(state, null)).toEqual([]);
     expect(detectPrEvents(state, pr({ state: 'MERGED' }))).toEqual([]);
     expect(state.seeded).toBe(false);
-  });
-});
-
-describe('isTrustedAssociation()', () => {
-  it('trusts owner, member, and collaborator', () => {
-    expect(isTrustedAssociation('OWNER')).toBe(true);
-    expect(isTrustedAssociation('member')).toBe(true);
-    expect(isTrustedAssociation('COLLABORATOR')).toBe(true);
-  });
-
-  it('does not trust contributors or outsiders', () => {
-    expect(isTrustedAssociation('CONTRIBUTOR')).toBe(false);
-    expect(isTrustedAssociation('NONE')).toBe(false);
-    expect(isTrustedAssociation('')).toBe(false);
   });
 });

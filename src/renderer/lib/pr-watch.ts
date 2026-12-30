@@ -68,10 +68,3 @@ export function detectPrEvents(state: PrWatchState, pr: PrInfo | null): PrWatchE
 
   return events;
 }
-
-/** Author associations trusted for automatic (unattended) review handling. */
-const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
-
-export function isTrustedAssociation(association: string): boolean {
-  return TRUSTED_ASSOCIATIONS.has(association.toUpperCase());
-}
