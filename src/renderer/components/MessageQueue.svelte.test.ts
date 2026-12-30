@@ -201,6 +201,26 @@ describe('MessageQueue', () => {
     expect(screen.queryByText('Resume')).not.toBeInTheDocument();
   });
 
+  it('offers Resume at reset only when a usage limit holds the queue, and to take it back', async () => {
+    queueTwo();
+    messageStore.markSessionStopped(SID);
+    render(MessageQueue, { props: { sessionId: SID } });
+    expect(screen.queryByRole('button', { name: 'Resume at reset' })).not.toBeInTheDocument();
+
+    messageStore.ingestEvent(SID, { type: 'rate_limit', status: 'rejected', rateLimitType: 'five_hour', resetsAt: Date.now() / 1000 + 3600 });
+    const button = await screen.findByRole('button', { name: 'Resume at reset' });
+    expect(screen.getByText(/, limit resets \d/)).toBeInTheDocument();
+    button.focus();
+    await fireEvent.click(button);
+    expect(screen.getByText(/· resumes \d/)).toBeInTheDocument();
+    expect(screen.queryByText(/· paused/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Keep paused' })).toHaveFocus();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Keep paused' }));
+    expect(screen.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument();
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+  });
+
   describe('keeps the keyboard', () => {
     function queue(...texts: string[]) {
       messageStore.setIsRunning(SID, true);

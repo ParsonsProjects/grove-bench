@@ -77,6 +77,8 @@ You can keep typing while it works. **Enter**, or the send button (a list with a
 
 The queue pauses when you stop the agent, rewind, or the agent hits its plan's usage limit, so queued messages don't go out into a turn you interrupted or one that can't run. **Resume** in the queue sends the next one when you're ready.
 
+When a usage limit paused it, the queue shows when the limit resets and offers **Resume at reset**. The messages then go by themselves, one turn each, about a minute after the reset. **Keep paused** takes that back, and so does stopping the agent, rewinding or closing the thread. Grove Bench has to be running at the time (hidden in the tray is fine). If the PC is asleep, they go soon after it wakes, or once you open the thread if its agent didn't survive the sleep. After a restart of Grove Bench the queue is paused again, so turn it on again.
+
 ### The queue
 
 Queued messages wait at the end of the thread, under the agent's latest reply, in the order they go. When one is sent, it leaves the queue and joins the thread as usual.
