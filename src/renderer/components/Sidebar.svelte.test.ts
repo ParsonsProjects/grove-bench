@@ -2215,6 +2215,21 @@ describe('Sidebar delete conversation', () => {
     await waitFor(() => expect(destroySession).toHaveBeenCalledWith('s2', false));
   });
 
+  it('keeps Back off a thread being deleted, though it was to reconnect when opened', async () => {
+    let finish!: () => void;
+    mockGroveBench.destroySession.mockReturnValueOnce(new Promise<void>((r) => { finish = r; }));
+    store.activeSessionId = 's2';
+    store.activeSessionId = null;
+    await openDeleteDialog();
+    store.deferResume('s2');
+    expect(store.threadInHistory(-1)?.id).toBe('s2');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(mockGroveBench.destroySession).toHaveBeenCalled());
+    expect(store.threadInHistory(-1)).toBeNull();
+    finish();
+    await waitFor(() => expect(store.sessions.some((s) => s.id === 's2')).toBe(false));
+  });
+
   it('waits for its checks before Delete can be pressed', async () => {
     let finish!: (v: { entries: [] }) => void;
     mockGroveBench.getGitStatus.mockReturnValueOnce(new Promise((r) => { finish = r; }));

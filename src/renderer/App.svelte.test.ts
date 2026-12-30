@@ -296,6 +296,23 @@ describe('App: back and forward between threads', () => {
     expect(store.activeSessionId).toBe('h2');
   });
 
+  it('comes before a control that uses the arrow keys', async () => {
+    await openThree();
+    // A Segmented's option or a panel's edge: neither looks for Alt.
+    const control = document.body.appendChild(document.createElement('button'));
+    const used = vi.fn((e: Event) => e.preventDefault());
+    control.addEventListener('keydown', used);
+    try {
+      await alt('ArrowLeft', {}, control);
+      expect(store.activeSessionId).toBe('h2');
+      expect(used).not.toHaveBeenCalled();
+      await alt('ArrowLeft', { altKey: false }, control);
+      expect(used).toHaveBeenCalledTimes(1);
+    } finally {
+      control.remove();
+    }
+  });
+
   it('leaves the keys to the shell in the terminal', async () => {
     await openThree();
     // As xterm builds it. It stops most keys itself, but not all.

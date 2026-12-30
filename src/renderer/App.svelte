@@ -433,23 +433,17 @@
   }
 
   /** Back and forward between threads. Not when what has the keyboard uses
-   *  the keys itself: Preview for its page, the terminal for its shell. */
+   *  the keys itself: Preview for its page, the terminal for its shell. In
+   *  the capture phase and stopped here, as other controls that move with the
+   *  arrow keys (a Segmented, a panel's edge) don't look for Alt. */
   function handleHistoryKeydown(e: KeyboardEvent) {
     const step = historyStep(e);
-    if (step === null || e.defaultPrevented) return;
-    if (e.target instanceof Element && e.target.closest('.xterm')) return;
+    if (step === null) return;
+    if (e.target instanceof Element && e.target.closest('.xterm, [data-preview-panel]')) return;
     e.preventDefault();
+    e.stopPropagation();
     // One thread a press, however long it is held.
     if (!e.repeat && !modalOpen()) goInHistory(step);
-  }
-
-  /** Preview listens on the window too, from later on, so it would hear the
-   *  key after this. Added again in the capture phase, this listener is last,
-   *  and can tell whether the key was used. */
-  function hearHistoryKeysLast(e: KeyboardEvent) {
-    if (historyStep(e) === null) return;
-    window.removeEventListener('keydown', handleHistoryKeydown);
-    window.addEventListener('keydown', handleHistoryKeydown);
   }
 
   // Sessions with a resume in flight (Set, not a single id, so resumes of
@@ -559,7 +553,7 @@
       console.error('Failed to load repos:', e);
     });
     window.addEventListener('keydown', handleGlobalKeydown);
-    window.addEventListener('keydown', hearHistoryKeysLast, true);
+    window.addEventListener('keydown', handleHistoryKeydown, true);
     window.addEventListener('keydown', skipWakeScene, true);
 
     // Watch every open session's PR (checks, reviews) — not just the focused
@@ -657,8 +651,7 @@
       stopIdleManager();
       reviewRequestsStore.stop();
       window.removeEventListener('keydown', handleGlobalKeydown);
-      window.removeEventListener('keydown', hearHistoryKeysLast, true);
-      window.removeEventListener('keydown', handleHistoryKeydown);
+      window.removeEventListener('keydown', handleHistoryKeydown, true);
       window.removeEventListener('keydown', skipWakeScene, true);
     };
   });

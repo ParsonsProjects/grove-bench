@@ -881,8 +881,10 @@
   async function destroySessionById(id: string, deleteBranch: boolean, onError: (message: string) => void = (m) => store.setError(m)): Promise<boolean> {
     destroying = new Set([...destroying, id]);
 
-    // Mark stopped immediately so the tab closes right away
+    // Mark stopped immediately so the tab closes right away, and not as one
+    // that reconnects when opened: Back (Alt+Left) would go to it.
     store.updateStatus(id, 'stopped');
+    store.clearDeferredResume(id);
 
     // Deactivate so the auto-resume $effect doesn't bring the tab back, and
     // land on the landing screen rather than another conversation.

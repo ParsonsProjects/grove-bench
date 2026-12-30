@@ -353,7 +353,7 @@
   {/if}
 {/snippet}
 
-<div class="flex flex-col h-full min-h-0" bind:this={panelEl}>
+<div class="flex flex-col h-full min-h-0" bind:this={panelEl} data-preview-panel>
   <!-- Toolbar. Not a PanelHeader (it holds the address field), so it
        matches one: same edge, fill, padding and height. -->
   <div class="flex items-center gap-1 px-3 py-1 min-h-8 border-b border-border bg-card/50 shrink-0">
