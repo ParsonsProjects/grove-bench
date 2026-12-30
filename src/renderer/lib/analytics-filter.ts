@@ -17,6 +17,11 @@ const SCAN_MAX = 2000;
 const FILE_NAME = /^[^\\/\s]*?\.(?:[cm]?[jt]sx?|svelte|css|html?|jsonl?|md|ya?ml|toml|txt|log|lock|env|exe|cmd|bat|ps1|dll|node|asar|png|svg)(?![\w-])/i;
 /** What a quoted name in code looks like: `reading 'title'`. */
 const CODE_NAME = /^[\w$.:#-]{1,40}$/;
+/** What the browser and Electron write before one. Anywhere else a quoted
+ *  word may be the user's: a branch, a project. */
+const BEFORE_CODE_NAME = /(?:\((?:reading|setting) |remote method |handler registered for |Unexpected token |Failed to execute |Failed to execute '\w+' on |(?:set|destructure|redefine|delete) property |export named |Identifier |not of type )$/;
+/** All a built app's Svelte error says is where it's explained. */
+const SVELTE_ERROR = /https:\/\/svelte\.dev\/e\/(\w+)/g;
 /** An id or key: long, unbroken, and with a digit in it. */
 const LONG_TOKEN = /(?=[\w+=~-]*\d)[\w+=~-]{20,}/g;
 /** Quoted text, to the end when the quote isn't closed. An apostrophe inside
@@ -35,17 +40,20 @@ function pathEnd(rest: string): string {
 /**
  * A crash's message, function name or file, cut down to what says which bug
  * it was: its first line, with paths cut to file names, and without quoted
- * text (but for names in code), commands' arguments, addresses, ids and keys.
+ * text (but for names from code), commands' arguments, addresses, ids and keys.
  */
 export function crashText(text: string): string {
   // Node's own files have no user's folder in them.
   if (/^node:[\w/]+$/.test(text)) return text;
   const line = text.slice(0, SCAN_MAX).trimStart().split(/[\r\n]/, 1)[0];
   let cut = line
+    .replace(SVELTE_ERROR, 'svelte:$1')
     .replace(COMMAND, '$1<command>')
-    .replace(QUOTED, (_all, quote: string, inside: string) => {
-      const kept = /[\\/]/.test(inside) ? pathEnd(inside.replace(/^.*[\\/]/, '')) : inside;
-      return `${quote}${CODE_NAME.test(kept) || kept === '<path>' ? kept : '<text>'}${quote}`;
+    .replace(QUOTED, (_all, quote: string, inside: string, at: number, whole: string) => {
+      const isPath = /[\\/]/.test(inside);
+      const kept = isPath ? pathEnd(inside.replace(/^.*[\\/]/, '')) : inside;
+      const keep = kept === '<path>' || (CODE_NAME.test(kept) && (isPath || BEFORE_CODE_NAME.test(whole.slice(0, at))));
+      return `${quote}${keep ? kept : '<text>'}${quote}`;
     })
     // Not quoted, a path may have spaces: from the word it starts in to the
     // last separator on the line.

@@ -34,6 +34,22 @@ describe('crashText', () => {
     expect(crashText("It can't open the users' list")).toBe("It can't open the users' list");
   });
 
+  it("keeps a quoted word only where it's a name from code, not one of the user's", () => {
+    expect(crashText('Branch "acme-merger" not found')).toBe('Branch "<text>" not found');
+    expect(crashText("No project named 'AcmeSecret'")).toBe("No project named '<text>'");
+    for (const text of [
+      "Cannot set properties of null (setting 'open')", "No handler registered for 'git:push'",
+      "Failed to execute 'insertBefore' on 'Node': the node is not a child of this node.",
+      "Cannot destructure property 'id' of undefined",
+    ]) expect(crashText(text), text).toBe(text);
+  });
+
+  it('says which Svelte error it was', () => {
+    expect(crashText('Uncaught Error: https://svelte.dev/e/effect_update_depth_exceeded')).toBe('Uncaught Error: svelte:effect_update_depth_exceeded');
+    // Only Svelte's own address.
+    expect(crashText('https://svelte.dev.acme.test/e/x_y')).toBe('<path>');
+  });
+
   it("leaves out a command's arguments and all but the first line", () => {
     expect(crashText('Command failed with exit code 128: git commit -m Acme\n\nfatal: Acme')).toBe('Command failed with exit code 128: <command>');
     expect(crashText("Error invoking remote method 'git:push': Error: Command timed out after 30 milliseconds: git push acme"))
