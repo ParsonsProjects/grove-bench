@@ -2,6 +2,7 @@
  * Moving through the sidebar's list with the keyboard. The list is one Tab
  * stop: Up, Down, Home and End go through its headings and rows
  * (Sidebar.svelte), and the keyboard follows a thread whose row moves.
+ * Ctrl+1 to Ctrl+9 open the first threads in it.
  */
 
 /** A heading, a thread's row or the draft's, in the order they are listed. */
@@ -10,6 +11,17 @@ export interface NavItem {
   key: string;
   /** The thread, for a row. */
   thread?: string;
+}
+
+/** The rows Ctrl+1 to Ctrl+9 open, in order: the first nine threads, each at
+ *  its first row. */
+export function numberedRows(items: readonly NavItem[]): Required<NavItem>[] {
+  const rows = new Map<string, Required<NavItem>>();
+  for (const { key, thread } of items) {
+    if (rows.size === 9) break;
+    if (thread !== undefined && !rows.has(thread)) rows.set(thread, { key, thread });
+  }
+  return [...rows.values()];
 }
 
 /** Where a key goes from `key`, or null for a key the list doesn't use.

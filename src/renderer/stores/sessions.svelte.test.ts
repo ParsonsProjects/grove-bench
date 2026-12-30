@@ -435,4 +435,69 @@ describe('loadRepos', () => {
     expect(localStorage.getItem('grove-bench:repos')).toBeNull();
     store.repos = [];
   });
+
+  describe('back and forward between threads', () => {
+    const IDS = ['a', 'b', 'c'];
+    const open = (...ids: string[]) => { for (const id of ids) store.activeSessionId = id; };
+    /** Press Back (-1) or Forward (1), and say what is open then. */
+    const press = (step: -1 | 1) => {
+      const said = store.threadInHistory(step)?.id ?? null;
+      const before = store.activeSessionId;
+      const to = store.stepInHistory(step);
+      if (to) store.activeSessionId = to;
+      expect(store.activeSessionId).toBe(said ?? before);
+      return store.activeSessionId;
+    };
+
+    beforeEach(() => {
+      // Deleted first: the history lasts as long as the store.
+      for (const id of IDS) store.removeSession(id);
+      store.sessions = IDS.map((id) => makeSession({ id }));
+    });
+
+    it('goes back through the threads that were open, and forward again', () => {
+      open('a', 'b', 'c');
+      expect([press(-1), press(-1), press(-1)]).toEqual(['b', 'a', 'a']);
+      expect([press(1), press(1), press(1)]).toEqual(['b', 'c', 'c']);
+    });
+
+    it('goes back from the landing to the thread that was open last', () => {
+      open('a', 'b');
+      store.activeSessionId = null;
+      expect([press(-1), press(-1), press(1)]).toEqual(['b', 'a', 'b']);
+      press(-1);
+      store.activeSessionId = null;
+      expect(press(1)).toBe('b');
+    });
+
+    it('passes over a closed thread, and takes it again once it is open', () => {
+      open('a', 'b', 'c');
+      store.updateStatus('b', 'stopped');
+      expect(press(-1)).toBe('a');
+      expect(press(1)).toBe('c');
+      // An open tab still waiting to reconnect counts as open.
+      store.deferResume('b');
+      expect(press(-1)).toBe('b');
+    });
+
+    it('never goes to the thread already open, with a closed one between its two visits', () => {
+      open('c', 'a', 'b', 'a');
+      store.updateStatus('b', 'stopped');
+      expect(press(-1)).toBe('c');
+      open('a', 'b', 'a');
+      store.sessions = store.sessions.filter((s) => s.id !== 'c');
+      expect(store.threadInHistory(-1)).toBeNull();
+    });
+
+    it('forgets a deleted thread, the open one too', () => {
+      open('a', 'b', 'c');
+      press(-1);
+      store.removeSession('b');
+      expect(store.activeSessionId).toBeNull();
+      expect(store.threadInHistory(1)?.id).toBe('c');
+      expect(press(-1)).toBe('a');
+      store.addSession(makeSession({ id: 'b' }), false);
+      expect(press(1)).toBe('c');
+    });
+  });
 });

@@ -12,6 +12,7 @@
 import type { Command } from './commands.js';
 import { allPages } from './finder-pages.js';
 import { goHome } from './go-home.js';
+import { goInHistory } from './go-in-history.js';
 import { interruptTurn } from './interrupt-turn.js';
 import { ipcErrorText } from './mcp-errors.js';
 import { hasAgentReply, VIEW_MODE_LABELS } from './message-view.js';
@@ -32,6 +33,7 @@ import { store } from '../stores/sessions.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
+import type { HistoryStep } from '../stores/threadHistory.svelte.js';
 import { threadItemsStore } from '../stores/threadItems.svelte.js';
 import { usageReportStore } from '../stores/usageReport.svelte.js';
 import { ACTIVITY_VIEW_MODES, AGENT_CONTROL_PREFIX, CONTROL_IDS, type ControlDescriptor, type GroveBenchSettings } from '../../shared/types.js';
@@ -239,8 +241,16 @@ const settingsWords = (section: string) =>
 function goToCommands(): Command[] {
   const group = 'Go to';
   const atHome = !store.activeSessionId && !boardStore.open && !draftShows();
+  // The thread's name goes where a project's does: in the label, its words
+  // would come before the commands they name ("Fix settings" over Settings).
+  const visited = (step: HistoryStep, command: Pick<Command, 'id' | 'label' | 'keywords' | 'shortcut'>): Command[] => {
+    const to = store.threadInHistory(step);
+    return to ? [{ ...command, group, project: to.displayName || to.branch || 'New thread', run: () => goInHistory(step) }] : [];
+  };
   return [
     { id: 'go:find', label: 'Find a thread…', group, keywords: 'search messages open switch', shortcut: 'Ctrl+R', run: () => { store.finderOpen = true; } },
+    ...visited(-1, { id: 'go:back', label: 'Back to', keywords: 'previous last thread', shortcut: 'Alt+Left' }),
+    ...visited(1, { id: 'go:forward', label: 'Forward to', keywords: 'next thread', shortcut: 'Alt+Right' }),
     ...(atHome ? [] : [
       { id: 'go:home', label: 'Home', group, keywords: 'pick a thread landing grove map', shortcut: 'Ctrl+G', run: goHome } satisfies Command,
     ]),

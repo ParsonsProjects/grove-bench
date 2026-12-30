@@ -15,6 +15,7 @@ import { panelStore } from '../stores/panels.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import type { GitStatusResult } from '../../shared/types.js';
 import { DEFAULT_REPO_COLORS } from '../lib/repo-colors.js';
+import { HOLD_MS } from '../lib/held-ctrl.js';
 import { AGENT_SPRITES } from '../lib/agent-sprite.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import { groupStore } from '../stores/groups.svelte.js';
@@ -24,6 +25,7 @@ import { followUpsStore } from '../stores/followUps.svelte.js';
 import { memoryStore } from '../stores/memory.svelte.js';
 import { bookmarkStore } from '../stores/bookmarks.svelte.js';
 import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
+import { goInHistory } from '../lib/go-in-history.js';
 import { threadActionsStore } from '../stores/threadActions.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
@@ -3338,6 +3340,253 @@ describe('Sidebar from the keyboard', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await fireEvent.click(screen.getByTitle('Clean up old threads'));
     expect(await screen.findByRole('spinbutton', { name: 'Inactive for' })).toBeInTheDocument();
+  });
+});
+
+describe('Sidebar thread numbers', () => {
+  const thread = (id: string, displayName: string, lastActiveAt: number, over = {}) =>
+    ({ id, branch: id, repoPath: '/repo-a', status: 'running', displayName, lastActiveAt, ...over });
+  let elsewhere: HTMLTextAreaElement;
+  beforeEach(() => {
+    useView(DEFAULT_VIEW_ID, { views: starterViews() });
+    store.sessions = [thread('a', 'Alpha', 9), thread('b', 'Beta', 5), thread('c', 'Gamma', 1)] as any;
+    store.activeSessionId = null;
+    store.messageBoxFocus = null;
+    elsewhere = document.body.appendChild(document.createElement('textarea'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    elsewhere.remove();
+    store.messageBoxFocus = null;
+    store.needsAttention = {};
+    panelStore.collapsed = {};
+  });
+
+  const row = (name: string) => screen.getByText(name).closest('button')!;
+  /** True when Grove left the key alone. */
+  const ctrl = (key: string, init: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(document.activeElement!, { key, ctrlKey: true, ...init });
+  const numbers = () => [...document.querySelectorAll('[data-thread-number]')].map((k) => k.textContent);
+  /** The rows' names in order, with the number each shows. */
+  const shown = () => [...document.querySelectorAll('[data-view-list] [data-nav-key^="row|"]')]
+    .map((r) => [r.querySelector('.truncate')!.textContent, r.querySelector('[data-thread-number]')?.textContent ?? null]);
+  const hold = async () => {
+    vi.useFakeTimers();
+    await ctrl('Control');
+    vi.advanceTimersByTime(HOLD_MS);
+    vi.useRealTimers();
+    await tick();
+  };
+
+  it('Ctrl and a digit open that thread and ask for its message box, wherever the keyboard is', async () => {
+    store.needsAttention = { b: true };
+    useView(DEFAULT_VIEW_ID);
+    await renderSidebar();
+    elsewhere.focus();
+    expect(await ctrl('2')).toBe(false);
+    expect(store.activeSessionId).toBe('b');
+    expect(store.needsAttention.b).toBeUndefined();
+    expect(store.messageBoxFocus).toBe('b');
+    // Until the box is there, the keyboard stays.
+    expect(elsewhere).toHaveFocus();
+    const blurred = vi.fn();
+    elsewhere.addEventListener('blur', blurred);
+    store.messageBoxFocus = null; // what PromptEditor does as it takes the keyboard
+    await waitFor(() => expect(blurred).toHaveBeenCalled());
+    // No box took it here, so it goes back.
+    await waitFor(() => expect(elsewhere).toHaveFocus());
+  });
+
+  it('goes back in the history to the message box too, wherever the keyboard is', async () => {
+    store.activeSessionId = 'a';
+    store.activeSessionId = 'c';
+    await renderSidebar();
+    elsewhere.focus();
+    store.needsAttention = { a: true };
+    goInHistory(-1);
+    await tick();
+    expect(store.activeSessionId).toBe('a');
+    expect(store.needsAttention.a).toBeUndefined();
+    expect(store.messageBoxFocus).toBe('a');
+    const blurred = vi.fn();
+    elsewhere.addEventListener('blur', blurred);
+    store.messageBoxFocus = null; // what PromptEditor does as it takes the keyboard
+    await waitFor(() => expect(blurred).toHaveBeenCalled());
+  });
+
+  it("hands over to the message box, and doesn't close the thread already open", async () => {
+    store.activeSessionId = 'a';
+    await renderSidebar();
+    const box = document.body.appendChild(document.createElement('div'));
+    box.dataset.messageBox = '';
+    const input = box.appendChild(document.createElement('textarea'));
+    try {
+      elsewhere.focus();
+      await ctrl('1');
+      expect(store.activeSessionId).toBe('a');
+      store.messageBoxFocus = null;
+      void tick().then(() => { if (document.activeElement === document.body) input.focus(); });
+      await waitFor(() => expect(input).toHaveFocus());
+      // Already in it: left as it is, with no blur in between.
+      const blurred = vi.fn();
+      input.addEventListener('blur', blurred);
+      await ctrl('1');
+      expect(store.activeSessionId).toBe('a');
+      expect(store.messageBoxFocus).toBeNull();
+      await tick();
+      expect(blurred).not.toHaveBeenCalled();
+    } finally {
+      box.remove();
+    }
+  });
+
+  it('takes a number with no thread, a repeat and a key behind a dialog, and does nothing', async () => {
+    await renderSidebar();
+    expect(await ctrl('4')).toBe(false);
+    expect(await ctrl('1', { repeat: true })).toBe(false);
+    const dialog = document.body.appendChild(document.createElement('div'));
+    dialog.setAttribute('aria-modal', 'true');
+    expect(await ctrl('1')).toBe(false);
+    dialog.remove();
+    expect(store.activeSessionId).toBeNull();
+    // Not its keys.
+    expect(await ctrl('0')).toBe(true);
+    expect(await ctrl('1', { shiftKey: true })).toBe(true);
+    expect(store.activeSessionId).toBeNull();
+  });
+
+  it('goes by the list as it shows: folded headings and the picked project leave threads out', async () => {
+    store.repos = ['/repo-a', '/repo-b'];
+    store.sessions = [thread('a', 'Alpha', 9), thread('d', 'Delta', 8, { repoPath: '/repo-b' }), thread('b', 'Beta', 5)] as any;
+    useView('projects');
+    await renderSidebar();
+    await hold();
+    expect(shown()).toEqual([['Alpha', '1'], ['Beta', '2'], ['Delta', '3']]);
+    await fireEvent.click(document.querySelector('[data-view-heading="project"] button')!);
+    await hold();
+    expect(shown()).toEqual([['Delta', '1']]);
+    await ctrl('1');
+    expect(store.activeSessionId).toBe('d');
+  });
+
+  it('shows the first nine numbers while Ctrl is held, and says the key to screen readers always', async () => {
+    store.sessions = Array.from({ length: 11 }, (_, i) => thread(`t${i}`, `Thread ${i}`, 100 - i)) as any;
+    draftStore.open('/repo-a');
+    try {
+      await renderSidebar();
+      expect(numbers()).toEqual([]);
+      expect(row('Thread 0')).toHaveAttribute('aria-keyshortcuts', 'Control+1');
+      expect(row('Thread 9')).not.toHaveAttribute('aria-keyshortcuts');
+      await hold();
+      expect(numbers()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9']);
+      expect(document.querySelector('[data-draft-row] [data-thread-number]')).toBeNull();
+      expect(document.querySelector('[data-thread-number]')).toHaveAttribute('aria-hidden', 'true');
+      await fireEvent.keyUp(document.body, { key: 'Control' });
+      expect(numbers()).toEqual([]);
+    } finally {
+      draftStore.discard();
+    }
+  });
+
+  it('keeps the numbers in step with the list while Ctrl is held', async () => {
+    await renderSidebar();
+    await hold();
+    expect(shown()).toEqual([['Alpha', '1'], ['Beta', '2'], ['Gamma', '3']]);
+    // To Needs you, over the others.
+    store.markNeedsAttention('c');
+    await waitFor(() => expect(shown()[0]).toEqual(['Gamma', '1']));
+    expect(shown().map(([, n]) => n)).toEqual(['1', '2', '3']);
+    await ctrl('1');
+    expect(store.activeSessionId).toBe('c');
+  });
+
+  it('numbers the rail as it lists the threads', async () => {
+    panelStore.collapsed = { sidebar: true };
+    await renderSidebar();
+    await hold();
+    const rail = [...document.querySelectorAll<HTMLElement>('[data-rail-session]')];
+    expect(rail.map((r) => r.querySelector('[data-thread-number]')?.textContent)).toEqual(['1', '2', '3']);
+    expect(numbers()).toHaveLength(3);
+    await ctrl('3');
+    expect(store.activeSessionId).toBe(rail[2].dataset.railSession);
+  });
+});
+
+describe('Sidebar F2', () => {
+  beforeEach(() => {
+    useView(DEFAULT_VIEW_ID, { views: starterViews() });
+    store.sessions = [
+      { id: 'a', branch: 'a', repoPath: '/repo-a', status: 'running', displayName: 'Alpha', lastActiveAt: 9 },
+      { id: 'b', branch: 'b', repoPath: '/repo-a', status: 'running', displayName: 'Beta', lastActiveAt: 5 },
+    ] as any;
+    store.activeSessionId = null;
+  });
+  afterEach(() => {
+    store.needsAttention = {};
+    panelStore.collapsed = {};
+  });
+
+  const row = (name: string) => screen.getByText(name).closest('button')!;
+  const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement!, { key, ...init });
+  const dialog = () => screen.findByRole('dialog', { name: 'Rename Thread' });
+
+  it("renames the row's thread, and goes back to the row", async () => {
+    await renderSidebar();
+    expect(row('Beta')).toHaveAttribute('aria-description', expect.stringContaining('F2 renames it'));
+    row('Beta').focus();
+    expect(await press('F2')).toBe(false);
+    const name = within(await dialog()).getByRole('textbox', { name: 'Thread name' });
+    expect(name).toHaveValue('Beta');
+    name.focus();
+    await fireEvent.input(name, { target: { value: 'Better' } });
+    await press('Enter');
+    await waitFor(() => expect(row('Better')).toHaveFocus());
+    expect(mockGroveBench.renameSession).toHaveBeenCalledWith('b', 'Better');
+  });
+
+  it('goes back to the row on Cancel, also when its thread has moved under another heading', async () => {
+    await renderSidebar();
+    row('Beta').focus();
+    await press('F2');
+    let cancel = within(await dialog()).getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    await fireEvent.click(cancel);
+    await waitFor(() => expect(row('Beta')).toHaveFocus());
+
+    await press('F2');
+    cancel = within(await dialog()).getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    const before = row('Beta');
+    store.markNeedsAttention('b');
+    await tick();
+    await fireEvent.click(cancel);
+    await waitFor(() => expect(row('Beta')).toHaveFocus());
+    expect(row('Beta')).not.toBe(before);
+  });
+
+  it('does nothing on a heading, the draft or with a modifier, and works on the rail', async () => {
+    draftStore.open('/repo-a');
+    try {
+      await renderSidebar();
+      document.querySelector<HTMLElement>('[data-view-heading] button')!.focus();
+      expect(await press('F2')).toBe(true);
+      document.querySelector<HTMLElement>('[data-draft-row]')!.focus();
+      expect(await press('F2')).toBe(true);
+      row('Beta').focus();
+      expect(await press('F2', { shiftKey: true })).toBe(true);
+      expect(screen.queryByRole('dialog', { name: 'Rename Thread' })).toBeNull();
+      panelStore.collapsed = { sidebar: true };
+      await tick();
+      const dot = document.querySelector<HTMLElement>('[data-rail-session="b"]')!;
+      dot.focus();
+      expect(await press('F2')).toBe(false);
+      const cancel = within(await dialog()).getByRole('button', { name: 'Cancel' });
+      cancel.focus();
+      await fireEvent.click(cancel);
+      await waitFor(() => expect(dot).toHaveFocus());
+    } finally {
+      draftStore.discard();
+    }
   });
 });
 

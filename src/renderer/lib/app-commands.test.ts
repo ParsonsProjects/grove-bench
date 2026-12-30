@@ -74,7 +74,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   store.repos = ['/code/api'];
   menu = [row('Mark as To Do', 'todo'), row('Rename', 'rename'), row('Open Folder', 'folder'), row('Close Thread', 'close'), row('Delete Thread', 'destroy', { variant: 'destructive' })];
-  takeAway = threadActionsStore.provide({ items: () => menu, finish });
+  takeAway = threadActionsStore.provide({ items: () => menu, finish, open: (id) => { store.activeSessionId = id; } });
   settingsStore.loaded = true;
 });
 
@@ -465,6 +465,42 @@ describe('Go to and App', () => {
     expect(command('go:bookmarks').shortcut).toBe('Ctrl+B');
     command('go:home').run();
     expect(store.activeSessionId).toBeNull();
+  });
+
+  it('goes back and forward between threads, only when there is one to go to', () => {
+    openThread();
+    store.sessions = [...store.sessions, { id: 's2', branch: 'fix-settings', displayName: 'Fix settings and git push', repoPath: '/code/api', status: 'running' }] as never;
+    try {
+      const visits = () => allCommands().filter((c) => c.id === 'go:back' || c.id === 'go:forward').map((c) => [c.label, c.project, c.shortcut]);
+      expect(visits()).toEqual([]);
+      store.activeSessionId = 's2';
+      expect(visits()).toEqual([['Back to', 'feat', 'Alt+Left']]);
+      command('go:back').run();
+      expect(store.activeSessionId).toBe(ID);
+      expect(visits()).toEqual([['Forward to', 'Fix settings and git push', 'Alt+Right']]);
+      // The finder stays first in its group.
+      expect(ids().filter((id) => id.startsWith('go:')).slice(0, 2)).toEqual(['go:find', 'go:forward']);
+      const top = (query: string) => searchCommands(allCommands(), query)[0].id;
+      expect(top('forward')).toBe('go:forward');
+      expect(top('next thread')).toBe('go:forward');
+
+      store.activeSessionId = 's2';
+      expect(top('back')).toBe('go:back');
+      expect(top('previous thread')).toBe('go:back');
+      expect(top('feat')).toBe('go:back');
+      // With a panel open, back is out of that first, as it was before.
+      messageStore.setActiveTab('s2', 'terminal');
+      expect(searchCommands(allCommands(), 'back').slice(0, 2).map((c) => c.id)).toEqual(['thread:back', 'go:back']);
+      messageStore.setActiveTab('s2', 'activity');
+
+      // A thread named after a command doesn't come before it.
+      store.activeSessionId = ID;
+      expect(command('go:back').project).toBe('Fix settings and git push');
+      for (const query of ['settings', 'push', 'git']) expect(top(query), query).not.toBe('go:back');
+    } finally {
+      store.removeSession('s2');
+      store.removeSession(ID);
+    }
   });
 
   it('starts a new thread where Ctrl+N does, or in another project', async () => {

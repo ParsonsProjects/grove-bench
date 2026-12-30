@@ -58,6 +58,8 @@
   import { backgroundAgentStore } from './stores/background-agent.svelte.js';
   import { linkedStore } from './stores/linked.svelte.js';
   import { usageReportStore } from './stores/usageReport.svelte.js';
+  import type { HistoryStep } from './stores/threadHistory.svelte.js';
+  import { goInHistory } from './lib/go-in-history.js';
   import type { AppErrorReport } from '../shared/types.js';
   import { isTempBranch } from '../shared/temp-branch.js';
   import { draftStore } from './stores/draft.svelte.js';
@@ -423,6 +425,33 @@
     else if (matchesKey(e, 'n')) press(() => draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? ''));
   }
 
+  /** Alt+Left is -1, Alt+Right 1. Not on the number pad: there, Alt and
+   *  digits type a character by its code. */
+  function historyStep(e: KeyboardEvent): HistoryStep | null {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.code.startsWith('Numpad')) return null;
+    return e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : null;
+  }
+
+  /** Back and forward between threads. Not when what has the keyboard uses
+   *  the keys itself: Preview for its page, the terminal for its shell. */
+  function handleHistoryKeydown(e: KeyboardEvent) {
+    const step = historyStep(e);
+    if (step === null || e.defaultPrevented) return;
+    if (e.target instanceof Element && e.target.closest('.xterm')) return;
+    e.preventDefault();
+    // One thread a press, however long it is held.
+    if (!e.repeat && !modalOpen()) goInHistory(step);
+  }
+
+  /** Preview listens on the window too, from later on, so it would hear the
+   *  key after this. Added again in the capture phase, this listener is last,
+   *  and can tell whether the key was used. */
+  function hearHistoryKeysLast(e: KeyboardEvent) {
+    if (historyStep(e) === null) return;
+    window.removeEventListener('keydown', handleHistoryKeydown);
+    window.addEventListener('keydown', handleHistoryKeydown);
+  }
+
   // Sessions with a resume in flight (Set, not a single id, so resumes of
   // different sessions don't clobber each other's tracking).
   let resumingIds = new Set<string>();
@@ -530,6 +559,7 @@
       console.error('Failed to load repos:', e);
     });
     window.addEventListener('keydown', handleGlobalKeydown);
+    window.addEventListener('keydown', hearHistoryKeysLast, true);
     window.addEventListener('keydown', skipWakeScene, true);
 
     // Watch every open session's PR (checks, reviews) — not just the focused
@@ -627,6 +657,8 @@
       stopIdleManager();
       reviewRequestsStore.stop();
       window.removeEventListener('keydown', handleGlobalKeydown);
+      window.removeEventListener('keydown', hearHistoryKeysLast, true);
+      window.removeEventListener('keydown', handleHistoryKeydown);
       window.removeEventListener('keydown', skipWakeScene, true);
     };
   });

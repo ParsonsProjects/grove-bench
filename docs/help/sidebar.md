@@ -67,6 +67,7 @@ Click a thread to switch to it. The workspace will show that thread's activity, 
 - `Up` and `Down` move through the threads and headings, `Home` and `End` go to the first and last
 - `Enter` opens the thread and puts you in its message box
 - `Delete` does what the row's **✕** or bin does: closes an open thread (asking first if it is still working), or deletes a closed one (always asking first)
+- `F2` renames the thread
 - `Shift+F10`, or the menu key, opens the [context menu](#context-menu) of a thread, a group's heading or a project's tile
 - `Enter` on a heading folds it, and `Tab` from a heading goes on to its own buttons
 

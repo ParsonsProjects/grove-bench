@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { matchesKey, parseTabShortcut } from '$lib/keyboard-shortcuts.js';
+  import { matchesKey, parseTabShortcut, parseThreadShortcut } from '$lib/keyboard-shortcuts.js';
   import { keepFocus } from '$lib/return-focus.js';
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
@@ -42,11 +42,12 @@
 
   /** Which keys the terminal (xterm) takes. The shell has them all, its Ctrl
    *  keys too, but for the way out (F6), the keys for the panels (Alt+1 to
-   *  Alt+7), and copy and paste as Windows Terminal does them. False leaves
-   *  the key alone, so Grove's window listeners or the browser get it. */
+   *  Alt+7) and the threads (Ctrl+1 to Ctrl+9), and copy and paste as
+   *  Windows Terminal does them. False leaves the key alone, so Grove's
+   *  window listeners or the browser get it. */
   function handleKey(e: KeyboardEvent): boolean {
     if (e.key === 'F6' && !e.ctrlKey && !e.metaKey && !e.altKey) return false;
-    if (parseTabShortcut(e)) return false;
+    if (parseTabShortcut(e) || parseThreadShortcut(e)) return false;
     if (!e.ctrlKey || e.altKey || e.metaKey) return true;
     // With Shift too, as terminals elsewhere have it.
     if (matchesKey(e, 'c') && terminal?.hasSelection()) {
@@ -204,7 +205,7 @@
         Stopped
       {/if}
     </span>
-    <span id="{uid}-keys" class="truncate text-micro text-muted-foreground" title="Tab and Esc go to the shell. F6 or Shift+F6 leaves the terminal, and Alt+1 to Alt+7 work as usual"><Kbd variant="key">F6</Kbd> leaves the terminal</span>
+    <span id="{uid}-keys" class="truncate text-micro text-muted-foreground" title="Tab and Esc go to the shell. F6 or Shift+F6 leaves the terminal, and Alt+1 to Alt+7 and Ctrl+1 to Ctrl+9 work as usual"><Kbd variant="key">F6</Kbd> leaves the terminal</span>
     {#snippet actions()}
       <Button
         size="2xs"
