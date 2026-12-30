@@ -34,7 +34,7 @@ import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
 import { threadItemsStore } from '../stores/threadItems.svelte.js';
 import { usageReportStore } from '../stores/usageReport.svelte.js';
-import { ACTIVITY_VIEW_MODES, AGENT_MODE_CONTROL, CONTROL_IDS, type ControlDescriptor, type GroveBenchSettings } from '../../shared/types.js';
+import { ACTIVITY_VIEW_MODES, AGENT_CONTROL_PREFIX, CONTROL_IDS, type ControlDescriptor, type GroveBenchSettings } from '../../shared/types.js';
 
 type Thread = NonNullable<typeof store.activeSession>;
 
@@ -177,6 +177,12 @@ function draftAgentCommands(): Command[] {
   });
 }
 
+/** Whether a setting may change what the agent does without asking: the mode,
+ *  and an ACP agent's own ones, as Grove can't tell what those do, but for
+ *  the one it says is its effort. */
+const mayLoosen = ({ id, role }: ControlDescriptor) =>
+  id === CONTROL_IDS.permissionMode || (id.startsWith(AGENT_CONTROL_PREFIX) && !role);
+
 /** Agent settings, an option each, the one in use first: the mode, the model
  *  and what else the agent has for it. Another agent isn't here, as that asks how to switch. */
 function settingCommands({ controls, valueOf, setControl, models, model, setModel }: {
@@ -196,7 +202,7 @@ function settingCommands({ controls, valueOf, setControl, models, model, setMode
       group,
       keywords: c.id === CONTROL_IDS.permissionMode ? 'permission' : undefined,
       current: valueOf(c.id) === o.value,
-      careful: valueOf(c.id) !== o.value && (c.id === CONTROL_IDS.permissionMode || c.id === AGENT_MODE_CONTROL || o.tone === 'danger'),
+      careful: valueOf(c.id) !== o.value && mayLoosen(c),
       run: () => { if (valueOf(c.id) !== o.value) setControl(c.id, o.value); },
     })))),
     ...inUseFirst(models.map((m): Command => ({

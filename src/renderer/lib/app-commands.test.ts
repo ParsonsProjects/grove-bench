@@ -3,7 +3,7 @@ import { cleanup, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { allCommands } from './app-commands.js';
-import { searchCommands } from './command-search.js';
+import { mayLead, searchCommands } from './command-search.js';
 import { COMMAND_GROUPS } from './commands.js';
 import WorkspacePane from '../components/WorkspacePane.svelte';
 import { agentModelsStore } from '../stores/agentModels.svelte.js';
@@ -26,7 +26,7 @@ import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
 import { threadItemsStore } from '../stores/threadItems.svelte.js';
 import { usageReportStore } from '../stores/usageReport.svelte.js';
-import { AGENT_MODE_CONTROL, type ControlDescriptor } from '../../shared/types.js';
+import type { ControlDescriptor } from '../../shared/types.js';
 
 const ID = 's1';
 const MODE: ControlDescriptor = {
@@ -234,14 +234,22 @@ describe('what is listed', () => {
       .toEqual(['Done', 'Close Thread', 'Delete Thread…', 'Stop the agent', 'Mode: Plan']);
   });
 
-  it("marks an ACP agent's own modes the same, and any option that skips asking", () => {
+  it('never closes the thread for a word that is not in the name of what closes it', () => {
+    openThread();
+    for (const query of ['next thread', 'stop', 'finish', 'end']) {
+      const top = searchCommands(allCommands(), query, ['thread:done', 'thread:close']).at(0);
+      expect(!!top && mayLead(top, query) && ['thread:done', 'thread:close'].includes(top.id), query).toBe(false);
+    }
+  });
+
+  it("marks an ACP agent's own settings the same, as Grove can't tell what they do, but for its effort", () => {
     const own: ControlDescriptor = {
-      id: AGENT_MODE_CONTROL, label: 'Agent mode', default: 'default', options: [{ value: 'default', label: 'Default' }, { value: 'autoEdit', label: 'Auto Edit' }],
+      id: 'acp:mode', label: 'Agent mode', default: 'default', options: [{ value: 'default', label: 'Default' }, { value: 'autoEdit', label: 'Auto Edit' }],
     };
     const access: ControlDescriptor = {
-      id: 'acp:access', label: 'Access', default: 'ask', options: [{ value: 'ask', label: 'Ask' }, { value: 'full', label: 'Full', tone: 'danger' }],
+      id: 'acp:access', label: 'Access', default: 'ask', options: [{ value: 'ask', label: 'Ask' }, { value: 'full', label: 'Full' }],
     };
-    messageStore.controlsBySession = { [ID]: { descriptors: [own, access], values: {} } };
+    messageStore.controlsBySession = { [ID]: { descriptors: [own, access, { ...EFFORT, id: 'acp:effort', role: 'effort' }], values: {} } };
     openThread();
     expect(allCommands().filter((c) => c.group === 'Agent' && c.careful).map((c) => c.label)).toEqual(['Agent mode: Auto Edit', 'Access: Full']);
   });

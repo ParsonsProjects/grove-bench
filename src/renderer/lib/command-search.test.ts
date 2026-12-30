@@ -73,5 +73,20 @@ describe('searchCommands', () => {
     const done = command('Done', { careful: true });
     expect(mayLead(done, '')).toBe(false);
     expect(mayLead(done, 'do')).toBe(true);
+    expect(mayLead(done, 'finish')).toBe(false);
+  });
+
+  it('puts a careful command after those that match as well, though it was run lately', () => {
+    const risky = [
+      command('Mode: Bypass', { careful: true }), command('Mode: Ask', { current: true }),
+      command('Stop the agent', { careful: true }), command('Agent monitor'),
+      command('Done', { careful: true, keywords: 'next thread' }), command('Rethreaded', { keywords: 'next' }),
+    ];
+    expect(found('mode', ['Mode: Bypass'], risky)).toEqual(['Mode: Ask', 'Mode: Bypass']);
+    expect(found('agent', ['Stop the agent'], risky)).toEqual(['Agent monitor', 'Stop the agent']);
+    expect(found('next thread', ['Done'], risky)).toEqual(['Rethreaded', 'Done']);
+    // Named better than the others, it is still first.
+    expect(found('bypass', [], risky)).toEqual(['Mode: Bypass']);
+    expect(found('stop', [], [command('Unstoppable'), ...risky])[0]).toBe('Stop the agent');
   });
 });

@@ -1185,8 +1185,9 @@ export const CONTROL_IDS = {
   speed: 'speed',
 } as const;
 
-/** An ACP agent's own modes, beside Grove's: some skip asking altogether. */
-export const AGENT_MODE_CONTROL = 'acp:mode';
+/** An ACP agent's own controls get this prefix, so they never collide with
+ *  Grove's ids. */
+export const AGENT_CONTROL_PREFIX = 'acp:';
 
 /** App-level shortcuts bound to well-known control ids. */
 export const CONTROL_SHORTCUTS: Record<string, string> = {

@@ -9,11 +9,12 @@
 import * as settings from './settings.js';
 import { logger } from './logger.js';
 import { worktreeManager } from './worktree-manager.js';
-import { AGENT_MODE_CONTROL, type AgentEvent } from '../shared/types.js';
+import type { AgentEvent } from '../shared/types.js';
 import type { Emit, ManagedSession } from './session-types.js';
 import { BACKGROUND_TEXT_TIMEOUT_MS, generateBackgroundText } from './background-text.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
 import { latestReply, promptText, truncate, unquote } from './session-goal.js';
+import { AGENT_MODE_CONTROL } from './adapters/acp/mapping.js';
 
 /** The user's latest messages in the prompt: where the thread is heading now. */
 const RECENT_PROMPTS = 3;

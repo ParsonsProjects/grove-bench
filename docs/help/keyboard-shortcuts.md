@@ -64,10 +64,11 @@ In the terminal, the shell keeps its own keys, such as `Ctrl+R`, `Ctrl+K` and `A
 | `Enter` | Run the one you are on |
 | `Escape` or `Ctrl+K` | Close it, and go back to where you were |
 
-- Before you type, the last five commands you ran from it come first. `Enter` runs the top one again, unless it closes a thread, stops the agent or changes its mode: move to those with the arrow keys, or type part of the name.
+- Before you type, the last five commands you ran from it come first.
 - A command with keys of its own shows them at the right.
 - **current** marks what is already on, such as the mode the thread is in.
-- A command that deletes something is red. `Enter` runs it only once you have typed part of its name or moved to it with the arrow keys.
+- A command that deletes something is red.
+- `Enter` runs a command that deletes or closes a thread, stops the agent or changes its mode only once you have typed part of its name or moved to it with the arrow keys.
 
 ## Changes and By Turn
 

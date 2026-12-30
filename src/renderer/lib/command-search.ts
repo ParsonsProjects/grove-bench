@@ -35,22 +35,26 @@ function points(typed: string, fields: readonly (readonly string[])[]): number {
 }
 
 /** Less than anything else counts, so it only settles ties. */
-const RECENT_NUDGE = 0.5;
+const RECENT_NUDGE = 0.4;
+const CARE_NUDGE = 0.4;
+
+const takesCare = (command: Command) => !!(command.destructive || command.careful);
 
 /** Whether Enter may run a command just because it is at the top of the list.
- *  A careful one only once something was typed, a destructive one only when
- *  that starts words of its label. */
+ *  A careful or destructive one only when what was typed starts words of its
+ *  label: a word it is only found by isn't asking for it. */
 export function mayLead(command: Command, query: string): boolean {
+  if (!takesCare(command)) return true;
   const typed = words(query);
-  if (!command.destructive) return !command.careful || typed.length > 0;
   const label = words(command.label);
   return typed.length > 0 && typed.every((t) => label.some((w) => w.startsWith(t)));
 }
 
 /**
  * The commands that match every word of the query, best first, and in the
- * order given where two match as well. A destructive one that may not lead
- * comes after all the others.
+ * order given where two match as well, but for a recent one, which is first,
+ * and a careful or destructive one, which is last. One of those that may not
+ * lead comes after all the others.
  */
 export function searchCommands(commands: readonly Command[], query: string, recent: readonly string[] = []): Command[] {
   const typed = [...new Set(words(query))];
@@ -59,7 +63,7 @@ export function searchCommands(commands: readonly Command[], query: string, rece
       const fields = [words(command.label), words(command.keywords ?? ''), words(`${command.group} ${command.project ?? ''}`)];
       const each = typed.map((t) => points(t, fields));
       if (each.includes(0)) return [];
-      const score = each.reduce((sum, p) => sum + p, recent.includes(command.id) ? RECENT_NUDGE : 0);
+      const score = each.reduce((sum, p) => sum + p, takesCare(command) ? -CARE_NUDGE : recent.includes(command.id) ? RECENT_NUDGE : 0);
       return [{ command, score, leads: mayLead(command, query) }];
     })
     .sort((a, b) => Number(b.leads) - Number(a.leads) || b.score - a.score)

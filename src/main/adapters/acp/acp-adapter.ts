@@ -29,7 +29,7 @@ import type {
   SignInCheck, TextCallUsage, UserMessage,
 } from '../types.js';
 import type { AgentStage, ControlDescriptor, ControlOption, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
-import { AGENT_MODE_CONTROL, CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
+import { CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
 import { cleanEnv } from '../../agent-utils.js';
 import { decideToolCall, groveServersOf } from '../../tool-policy.js';
 import { RunningCost } from '../running-cost.js';
@@ -54,7 +54,7 @@ import {
   type AcpPromptResponse, type AcpStopReason, type AcpToolCall,
 } from './protocol.js';
 import {
-  agentControls, categoryForKind, configIdForControl, contentImages, contentText, firstText,
+  AGENT_MODE_CONTROL, agentControls, categoryForKind, configIdForControl, contentImages, contentText, firstText,
   mergeToolCall, modelList, pickPermissionOption, planSummary, planText, specifierFor, toolNameFor, toolViewFor,
   type AcpModelList,
 } from './mapping.js';

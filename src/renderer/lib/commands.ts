@@ -19,9 +19,9 @@ export interface Command {
   /** Already so: the mode the thread is in, say. */
   current?: boolean;
   destructive?: boolean;
-  /** It ends something, or changes what the agent may do without asking:
-   *  with nothing typed, being at the top of Recent isn't enough for Enter
-   *  to run it. */
+  /** It ends something, or may change what the agent does without asking: as
+   *  with a destructive one, Enter runs it only once its name is typed or it
+   *  is moved to, and it comes after those that match as well. */
   careful?: boolean;
   /** Called once the palette has closed and given the keyboard back to what
    *  had it, so a dialog this opens returns it there. */

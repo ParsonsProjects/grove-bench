@@ -4,7 +4,7 @@
  * permission options. No I/O, so it is tested directly.
  */
 import path from 'node:path';
-import { AGENT_MODE_CONTROL, type ControlDescriptor, type ControlOption, type ControlTone, type ToolCategory } from '../../../shared/types.js';
+import { AGENT_CONTROL_PREFIX, type ControlDescriptor, type ControlOption, type ControlTone, type ToolCategory } from '../../../shared/types.js';
 import type { ToolView, ToolTextEdit } from '../../../shared/tool-view.js';
 import { groveToolOf } from '../../../shared/grove-tools.js';
 import type {
@@ -253,8 +253,8 @@ export function pickPermissionOption(
 
 // ─── Controls ───
 
-/** Agent controls get this prefix so they never collide with Grove's ids. */
-export const AGENT_CONTROL_PREFIX = 'acp:';
+/** The agent's own modes (the `modes` API, or a config option in the mode category). */
+export const AGENT_MODE_CONTROL = `${AGENT_CONTROL_PREFIX}mode`;
 
 function flatOptions(option: AcpConfigOption): AcpConfigSelectOption[] {
   const out: AcpConfigSelectOption[] = [];

@@ -68,9 +68,9 @@
     if (selectedIndex >= 0) place = selectedIndex;
   });
 
-  // Back to the top when the query changes. Not onto a destructive command
-  // the query doesn't name, nor one from Recent that closes a thread, stops
-  // the agent or changes its mode: those take an arrow key or a click.
+  // Back to the top when the query changes. Not onto a command that deletes,
+  // closes, stops or changes the mode, unless the query names it: those take
+  // an arrow key or a click.
   $effect(() => {
     const q = query;
     untrack(() => {
