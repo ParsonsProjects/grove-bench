@@ -110,6 +110,11 @@ class SessionStore {
     return [...open.filter((s) => pinStore.has(s.id)), ...open.filter((s) => !pinStore.has(s.id))];
   }
 
+  /** The open threads that openConversations leaves out. */
+  get snoozedConversations(): SessionEntry[] {
+    return this.sessions.filter((s) => this.isOpenTab(s) && snoozeStore.has(s.id) && s.id !== this.activeSessionId);
+  }
+
   get canCreate() {
     return this.repos.length > 0;
   }

@@ -24,7 +24,10 @@
   });
 
   function undo() {
-    if (done?.snoozed) snoozeStore.end(done.id);
+    if (done?.snoozed) {
+      snoozeStore.end(done.id);
+      if (done.snoozed.wasUnread && !done.snoozed.wasOpen) store.markNeedsAttention(done.id);
+    }
     const reopen = done && (!done.snoozed || done.snoozed.wasOpen);
     if (reopen && store.sessions.some((s) => s.id === done.id)) store.activeSessionId = done.id;
     threadActionsStore.finished = null;

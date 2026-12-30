@@ -24,8 +24,9 @@ interface Provided {
 class ThreadActionsStore {
   private provided = $state.raw<Provided | null>(null);
   /** The thread last marked done or snoozed, while Undo is offered
-   *  (DoneToast). A snoozed one says until when, and whether it was open. */
-  finished = $state.raw<{ id: string; label: string; snoozed?: { until: number; wasOpen: boolean } } | null>(null);
+   *  (DoneToast). A snoozed one says until when, and whether it was open
+   *  or unread. */
+  finished = $state.raw<{ id: string; label: string; snoozed?: { until: number; wasOpen: boolean; wasUnread: boolean } } | null>(null);
 
   /** Returns what takes them away again. */
   provide(actions: Provided): () => void {

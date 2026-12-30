@@ -1081,6 +1081,38 @@ describe('Sidebar pins and snoozes', () => {
     await choose('Bravo', 'Snooze…');
     await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Tomorrow/ }));
     expect(store.needsAttention).toEqual({});
+    // For Undo to put back.
+    expect(threadActionsStore.finished?.snoozed?.wasUnread).toBe(true);
+  });
+
+  it('says where a project\'s threads are when they are all pinned or snoozed', async () => {
+    pinStore.ids = ['one'];
+    snoozeStore.resetForTests({ two: Date.now() + HOUR }, true);
+    useView('projects');
+    await renderSidebar();
+    const group = (repo: string) => document.querySelector(`[data-view-group="${repo}"]`);
+    expect(group('/repo-a')).toHaveTextContent('1 pinned');
+    expect(screen.queryByText('No threads in this project')).toBeNull();
+    pinStore.ids = ['one', 'three'];
+    await tick();
+    expect(group('/repo-b')).toHaveTextContent('1 pinned, 1 snoozed');
+  });
+
+  it('shortens the counts at the foot in a narrow sidebar once a thread is snoozed', async () => {
+    mockGroveBench.getSidebarWidth.mockResolvedValueOnce(240);
+    await renderSidebar();
+    const closed = () => screen.getByRole('button', { name: '0 closed' });
+    expect(closed()).toHaveTextContent('0 closed');
+    snoozeStore.resetForTests({ two: Date.now() + HOUR }, true);
+    await tick();
+    expect(closed().textContent?.trim()).toBe('0');
+    expect(screen.getByRole('button', { name: '1 snoozed' }).textContent?.trim()).toBe('1');
+  });
+
+  it('says how many are snoozed when that empties the list', async () => {
+    snoozeStore.resetForTests({ one: Date.now() + HOUR, two: Date.now() + HOUR, three: Date.now() + HOUR }, true);
+    await renderSidebar();
+    expect(screen.getByText('No threads in this view (3 snoozed)')).toBeInTheDocument();
   });
 
   it('takes a time you pick, if it is still to come', async () => {

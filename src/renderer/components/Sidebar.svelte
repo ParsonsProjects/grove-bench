@@ -19,6 +19,8 @@
   import { formatSnoozeTime } from '../lib/snooze.js';
   import SnoozeDialog from './SnoozeDialog.svelte';
   import PinIcon from '@lucide/svelte/icons/pin';
+  import ArchiveIcon from '@lucide/svelte/icons/archive';
+  import AlarmClockIcon from '@lucide/svelte/icons/alarm-clock';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
   import { nextThread } from '../lib/next-thread.js';
   import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
@@ -50,7 +52,7 @@
   import GroupNameDialog from './GroupNameDialog.svelte';
   import ReviewRequests from './ReviewRequests.svelte';
   import { sidebarViewsStore, sessionSortFor, threadFacts, viewContext, viewStatus } from '../stores/sidebarViews.svelte.js';
-  import { layoutView, matchesView, type ThreadFacts, type ViewGroup, type ViewLayout } from '../lib/thread-views.js';
+  import { fieldValues, layoutView, matchesView, type ThreadFacts, type ViewGroup, type ViewLayout } from '../lib/thread-views.js';
   import TodoMark from './TodoMark.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -116,6 +118,9 @@
   const SIDEBAR_COMPACT_BELOW = 280;
   let sidebarWidth = $state(SIDEBAR_DEFAULT);
   let compact = $derived(sidebarWidth < SIDEBAR_COMPACT_BELOW);
+  // Below this the foot has no room for both counts in words, so with some
+  // threads snoozed they are an icon and a number each.
+  const FOOT_COMPACT_BELOW = 320;
   let resizing = $state(false);
   // Folded down to a rail: the open conversations' status marks and the
   // footer's buttons. The full sidebar stays mounted (hidden) so its scroll
@@ -734,10 +739,11 @@
     const session = store.sessions.find((s) => s.id === id);
     if (!session) return;
     const wasOpen = store.activeSessionId === id;
+    const wasUnread = store.isUnread(session);
     store.clearNeedsAttention(id);
     snoozeStore.set(id, until);
     if (wasOpen) openNextThread(id);
-    threadActionsStore.finished = { id, label: sessionRowLabel(session), snoozed: { until, wasOpen } };
+    threadActionsStore.finished = { id, label: sessionRowLabel(session), snoozed: { until, wasOpen, wasUnread } };
   }
 
   /** The close confirmation's words: why the threads are still working, and
@@ -1348,6 +1354,24 @@
       if (open && !pickedProjectStore.includes(open)) pickedProjectStore.pick(null);
     });
   });
+
+  let snoozedShown = $derived(snoozedFacts.length > 0 || aside === 'snoozed');
+  let footCompact = $derived(snoozedShown && sidebarWidth < FOOT_COMPACT_BELOW);
+
+  /** Snoozed threads the view would list. */
+  let snoozedInView = $derived(snoozedFacts.filter((f) => f.id !== store.activeSessionId && matchesView(view, f, viewCtx)));
+
+  /** Where the threads of an empty heading are, if it has any: under Pinned,
+   *  or snoozed. "No threads" there would be wrong, and a project's heading
+   *  has a button to remove it with all of them. */
+  function threadsElsewhere(g: ViewGroup): string | null {
+    const { field, value } = g;
+    if (field === 'pinned' || layout.kind !== 'grouped') return null;
+    const here = (f: ThreadFacts) => fieldValues(field, f, viewCtx).includes(value);
+    const pinned = layout.groups.find((o) => o.field === 'pinned')?.threads.filter(here).length ?? 0;
+    const snoozed = triageFilter === 'all' ? snoozedInView.filter(here).length : 0;
+    return [pinned > 0 ? `${pinned} pinned` : '', snoozed > 0 ? `${snoozed} snoozed` : ''].filter(Boolean).join(', ') || null;
+  }
 
   /** The view the list is laid out by. Under To do it drops its filters,
    *  keeping its headings and order: a flagged thread is listed whatever
@@ -2246,7 +2270,7 @@
                 <p class="text-xs text-muted-foreground pl-4 py-1">{MISSING_PROJECT}</p>
               {:else if g.threads.length === 0}
                 <p class="text-xs text-muted-foreground pl-4 py-1">
-                  {triageFilter === 'all' ? `No threads${g.field === 'project' ? ' in this project' : ''}` : `No threads match "${TRIAGE_FILTER_LABELS[triageFilter]}"`}
+                  {threadsElsewhere(g) ?? (triageFilter === 'all' ? `No threads${g.field === 'project' ? ' in this project' : ''}` : `No threads match "${TRIAGE_FILTER_LABELS[triageFilter]}"`)}
                 </p>
               {/if}
             {/if}
@@ -2265,7 +2289,7 @@
         {:else if triageFilter !== 'all'}
           <p class="text-xs text-muted-foreground pl-4 py-1">No threads match "{TRIAGE_FILTER_LABELS[triageFilter]}"</p>
         {:else if store.sessions.length > 0 && (layout.kind === 'flat' || layout.groups.length === 0)}
-          <p class="text-xs text-muted-foreground pl-4 py-1">{pickedProjectStore.path ? `No threads here in ${store.repoDisplayName(pickedProjectStore.path)}` : aside === 'closed' ? 'No closed threads' : aside === 'snoozed' ? 'No snoozed threads' : 'No threads in this view'}</p>
+          <p class="text-xs text-muted-foreground pl-4 py-1">{pickedProjectStore.path ? `No threads here in ${store.repoDisplayName(pickedProjectStore.path)}` : aside === 'closed' ? 'No closed threads' : aside === 'snoozed' ? 'No snoozed threads' : 'No threads in this view'}{!aside && snoozedInView.length > 0 ? ` (${snoozedInView.length} snoozed)` : ''}</p>
         {/if}
       {/if}
 
@@ -2304,19 +2328,21 @@
       onclick={() => toggleAside('closed')}
       disabled={closedCount === 0 && aside !== 'closed'}
       aria-pressed={aside === 'closed'}
+      aria-label={footCompact ? `${closedCount} closed` : undefined}
       title={aside === 'closed' ? 'Back to the view' : 'List the closed threads'}
       data-closed-toggle
-    >{closedCount} closed</Button>
-    {#if snoozedFacts.length > 0 || aside === 'snoozed'}
+    >{#if footCompact}<ArchiveIcon />{closedCount}{:else}{closedCount} closed{/if}</Button>
+    {#if snoozedShown}
       <Button
         variant="quiet"
         size="xs"
         class={aside === 'snoozed' ? 'bg-sidebar-accent text-foreground' : ''}
         onclick={() => toggleAside('snoozed')}
         aria-pressed={aside === 'snoozed'}
+        aria-label={footCompact ? `${snoozedFacts.length} snoozed` : undefined}
         title={aside === 'snoozed' ? 'Back to the view' : 'List the snoozed threads'}
         data-snoozed-toggle
-      >{snoozedFacts.length} snoozed</Button>
+      >{#if footCompact}<AlarmClockIcon />{snoozedFacts.length}{:else}{snoozedFacts.length} snoozed{/if}</Button>
     {/if}
     <span class="mr-auto"></span>
     {@render cleanupButton()}
