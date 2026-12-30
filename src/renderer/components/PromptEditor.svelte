@@ -21,6 +21,7 @@
   import CheckIcon from '@lucide/svelte/icons/check';
   import CornerDownRightIcon from '@lucide/svelte/icons/corner-down-right';
   import ListPlusIcon from '@lucide/svelte/icons/list-plus';
+  import StickyNoteIcon from '@lucide/svelte/icons/sticky-note';
   import PaperclipIcon from '@lucide/svelte/icons/paperclip';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import SquareIcon from '@lucide/svelte/icons/square';
@@ -34,6 +35,9 @@
   } from '$lib/file-attachments.js';
   import AttachmentChips from './AttachmentChips.svelte';
   import ThreadCommentsBar from './ThreadCommentsBar.svelte';
+  import PromptStashBar from './PromptStashBar.svelte';
+  import { promptStash, type Saved } from '../stores/promptStash.svelte.js';
+  import { matchesKey } from '../lib/keyboard-shortcuts.js';
   import { threadCommentStore } from '../stores/threadComments.svelte.js';
   import { commentReply, inThreadOrder } from '../lib/thread-comment-reply.js';
   import { extractAtRefs, buildRefTags, buildOutgoingMessage } from '$lib/prompt-file-refs.js';
@@ -141,6 +145,7 @@
   });
   function handleExpandedKeydown(e: KeyboardEvent) {
     plainPaste = isPlainPaste(e);
+    if (handleStashKey(e)) return;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing) {
       e.preventDefault();
       sendExpanded();
@@ -485,6 +490,74 @@
     return true;
   }
 
+  function emptyBox() {
+    value = '';
+    attachedFiles = [];
+    closePicker();
+    closeCommandPicker();
+    userResized = false;
+    if (container) container.style.height = '';
+    if (textarea) textarea.style.height = '';
+  }
+
+  // ─── Messages put aside (promptStash) ───
+
+  let canPutAside = $derived((!!value.trim() || attachedFiles.length > 0) && !queuedEdit);
+
+  /** Whether the box can be swapped for something else now. Says why not. */
+  function boxIsFree(): boolean {
+    if (queuedEdit) showDropMessage('Finish editing the queued message first.', false);
+    // Read after the swap, they would join the wrong message.
+    else if (reading > 0) showDropMessage('Still reading the attached files. Try again in a moment.', false);
+    else return true;
+    return false;
+  }
+
+  function warnUnsaved(saved: Saved) {
+    if (saved === 'text') showDropMessage("Put aside. The files put aside in this thread are too big to save, so they won't be there after a restart.", false, 6000);
+    else if (saved === 'none') showDropMessage("Put aside, but it couldn't be saved, so a restart would lose it.", true, 6000);
+    // The larger editor covers the list of them.
+    else if (expanded) showDropMessage('Put aside. Alt+S in the empty box brings it back.', false);
+  }
+
+  function putAside() {
+    if (!canPutAside || !boxIsFree()) return;
+    const saved = promptStash.add(sessionId, value, $state.snapshot(attachedFiles));
+    emptyBox();
+    warnUnsaved(saved);
+    refocus();
+  }
+
+  function bringBack(id: string) {
+    if (!boxIsFree()) return;
+    const swapping = canPutAside;
+    const back = promptStash.swap(sessionId, id, { text: value, attachments: $state.snapshot(attachedFiles) });
+    if (!back) return;
+    emptyBox();
+    value = back.item.text;
+    attachedFiles = [...back.item.attachments];
+    if (swapping) warnUnsaved(back.saved);
+    void tick().then(() => {
+      autoResize();
+      refocus();
+      textarea?.setSelectionRange(value.length, value.length);
+    });
+  }
+
+  /** Alt+S puts the message aside, or in the empty box brings back the
+   *  latest. Held down, it does so once. */
+  function handleStashKey(e: KeyboardEvent): boolean {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !matchesKey(e, 's')) return false;
+    e.preventDefault();
+    if (e.repeat) return true;
+    const latest = promptStash.list(sessionId)[0];
+    if (value.trim() || attachedFiles.length > 0) {
+      if (boxIsFree()) putAside();
+    } else if (latest) bringBack(latest.id);
+    else showDropMessage('No message put aside in this thread.', false);
+    return true;
+  }
+
   /** Keys the @ picker takes. Held while its code is still loading, so
    *  Enter can't send a half-typed @ reference (Escape closes it). */
   const PICKER_KEYS = new Set(['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
@@ -494,6 +567,7 @@
     // Keys that belong to an input method (Japanese, Chinese): Enter there
     // takes its suggestion, not this message.
     if (e.isComposing) return;
+    if (handleStashKey(e)) return;
     if (pickerOpen && pickerRef) {
       if (pickerRef.handleKeydown(e)) return;
     } else if (pickerOpen) {
@@ -560,13 +634,7 @@
       const sel = window.getSelection()?.toString() || '';
       if (!sel && (value.length > 0 || attachedFiles.length > 0)) {
         e.preventDefault();
-        value = '';
-        attachedFiles = [];
-        closePicker();
-        closeCommandPicker();
-        userResized = false;
-        if (container) container.style.height = '';
-        if (textarea) textarea.style.height = '';
+        emptyBox();
         return;
       }
     }
@@ -859,6 +927,9 @@
     <ThreadCommentsBar {sessionId} {comments} />
   {/if}
 
+  <!-- Messages put aside for later -->
+  <PromptStashBar {sessionId} onpick={bringBack} />
+
   <!-- Queued messages (waiting for the agent to be free) -->
   <MessageQueue {sessionId} />
 
@@ -934,6 +1005,16 @@
         aria-label="Expand the message box"
       >
         <Maximize2Icon />
+      </Button>
+      <Button
+        variant="quiet"
+        size="icon-xs"
+        onclick={putAside}
+        disabled={!canPutAside}
+        title="Put this message aside for later (Alt+S)"
+        aria-label="Put the message aside"
+      >
+        <StickyNoteIcon />
       </Button>
       <div class="flex-1 min-w-0">{@render foot?.()}</div>
       <Button

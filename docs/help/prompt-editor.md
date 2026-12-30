@@ -28,6 +28,16 @@ Press **Up** in the empty prompt editor to bring back the last message you sent 
 
 Once you edit the message or move the cursor, **Up** and **Down** move through its text as usual. Files that were attached don't come back, but `@` references do, as they are part of the text. Messages still in [the queue](#the-queue) aren't included: **Edit** opens those. Nor are `!` shell commands, which the terminal keeps.
 
+## Put a Message Aside
+
+Halfway through a message and need to send something else first? Press **Alt+S**, or click the note button beside the expand button. The text and its attachments move to a list above the box, and the box is empty for the other message.
+
+- Press **Alt+S** in the empty box to bring back the latest one.
+- Click any message in the list to put that one back. If you have something typed, the two swap, so nothing is lost.
+- **×** deletes one. You can undo that for 5 seconds.
+
+Each thread has its own list, and it is still there after a restart. Large images and files may not be: a note tells you when they are too big to save.
+
 ## File References
 
 Type `@` followed by a filename to open the file picker. Select a file to reference it in your message — the agent will have that file's content as context.

@@ -9,6 +9,7 @@ import { settingsStore } from '../stores/settings.svelte.js';
 import { store as sessionStore } from '../stores/sessions.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { threadCommentStore } from '../stores/threadComments.svelte.js';
+import { promptStash } from '../stores/promptStash.svelte.js';
 import type { ChatMessage } from '../stores/messages.svelte.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 
@@ -1061,4 +1062,130 @@ describe('PromptEditor: lists for a screen reader and the keyboard', () => {
     await waitFor(() => expect(box).toHaveFocus());
     submit.mockRestore();
   });
+});
+
+describe('PromptEditor: messages put aside', () => {
+  const image = { type: 'image' as const, name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' };
+  const altS = { key: 's', code: 'KeyS', altKey: true };
+  const box = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  const type = (text: string) => fireEvent.input(box(), { target: { value: text } });
+  const aside = () => promptStash.list(SID).map((p) => p.text);
+
+  beforeEach(() => {
+    messageStore.destroyAllSessions();
+    messageStore.messagesBySession = { [SID]: [] };
+    promptStash.clear(SID);
+  });
+  afterEach(() => { cleanup(); promptStash.clear(SID); });
+
+  it('Alt+S puts the text and files aside, and brings them back into the empty box', async () => {
+    messageStore.setAttachments(SID, [image]);
+    render(PromptEditor, { sessionId: SID });
+    await type('half a\nmessage');
+    await fireEvent.keyDown(box(), altS);
+
+    expect(box().value).toBe('');
+    expect(screen.queryByRole('button', { name: /Remove shot\.png/ })).not.toBeInTheDocument();
+    const list = screen.getByTestId('prompt-stash');
+    expect(within(list).getByText('half a')).toBeInTheDocument();
+    expect(within(list).getByText('+1 line')).toBeInTheDocument();
+    expect(within(list).getByText('1 file')).toBeInTheDocument();
+
+    await fireEvent.keyDown(box(), altS);
+    expect(box().value).toBe('half a\nmessage');
+    expect(messageStore.getAttachments(SID)).toEqual([image]);
+    expect(screen.queryByTestId('prompt-stash')).not.toBeInTheDocument();
+  });
+
+  it('works on a Russian layout, once while held, and not with Ctrl (AltGr)', async () => {
+    render(PromptEditor, { sessionId: SID });
+    await type('later');
+    await fireEvent.keyDown(box(), { ...altS, ctrlKey: true });
+    expect(box().value).toBe('later');
+    await fireEvent.keyDown(box(), { ...altS, key: 'ы' });
+    await fireEvent.keyDown(box(), { ...altS, key: 'ы', repeat: true });
+    expect(box().value).toBe('');
+    expect(aside()).toEqual(['later']);
+  });
+
+  it('swaps what is typed with the one clicked', async () => {
+    promptStash.add(SID, 'older', []);
+    promptStash.add(SID, 'newer', []);
+    render(PromptEditor, { sessionId: SID });
+    await type('typed');
+    await fireEvent.click(screen.getByRole('button', { name: 'older' }));
+
+    expect(box().value).toBe('older');
+    expect(aside()).toEqual(['newer', 'typed']);
+  });
+
+  it('has a button too, off with nothing to put aside', async () => {
+    render(PromptEditor, { sessionId: SID });
+    const button = screen.getByRole('button', { name: 'Put the message aside' });
+    expect(button).toBeDisabled();
+    await type('later');
+    await fireEvent.click(button);
+    expect(aside()).toEqual(['later']);
+    expect(box()).toHaveFocus();
+  });
+
+  it('deletes one, with Undo', async () => {
+    promptStash.add(SID, 'older', []);
+    promptStash.add(SID, 'newer', []);
+    render(PromptEditor, { sessionId: SID });
+    const [first] = screen.getAllByRole('button', { name: 'Delete message put aside' });
+    first.focus();
+    await fireEvent.click(first);
+    expect(aside()).toEqual(['older']);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete message put aside' })).toHaveFocus());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(aside()).toEqual(['newer', 'older']);
+  });
+
+  it('leaves a queued message being edited alone', async () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitMessage(SID, { displayText: 'queued', outgoing: 'queued', typed: { text: 'queued', attachments: [] } });
+    promptStash.add(SID, 'later', []);
+    render(PromptEditor, { sessionId: SID });
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    const el = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Queued message' });
+    await waitFor(() => expect(el.value).toBe('queued'));
+    await fireEvent.keyDown(el, altS);
+    await fireEvent.click(screen.getByRole('button', { name: 'later' }));
+
+    expect(el.value).toBe('queued');
+    expect(aside()).toEqual(['later']);
+    expect(screen.getByText('Finish editing the queued message first.')).toBeInTheDocument();
+  });
+
+  it('waits for files still being read', async () => {
+    const file = new File(['x'], 'log.txt', { type: 'text/plain' });
+    render(PromptEditor, { sessionId: SID });
+    await type('see the log');
+    void fireEvent.drop(box(), { dataTransfer: { files: [file], types: ['Files'] } });
+    void fireEvent.keyDown(box(), altS);
+    await tick();
+
+    expect(aside()).toEqual([]);
+    expect(screen.getByText(/Still reading the attached files/)).toBeInTheDocument();
+    await waitFor(() => expect(messageStore.getAttachments(SID)).toHaveLength(1));
+    await fireEvent.keyDown(box(), altS);
+    expect(promptStash.list(SID)[0].attachments.map((a) => a.name)).toEqual(['log.txt']);
+  });
+
+  it('works in the larger editor, and says so there', async () => {
+    sessionStore.activeSessionId = SID;
+    onTestFinished(() => { sessionStore.activeSessionId = null; });
+    render(PromptEditor, { sessionId: SID });
+    await type('long one');
+    await fireEvent.click(screen.getByRole('button', { name: 'Expand the message box' }));
+    const dialog = await screen.findByRole('dialog', undefined, { timeout: 20_000 });
+    const editor = within(dialog).getByRole<HTMLTextAreaElement>('textbox');
+    await fireEvent.keyDown(editor, altS);
+    expect(editor.value).toBe('');
+    expect(within(dialog).getByText(/Alt\+S in the empty box brings it back/)).toBeInTheDocument();
+    await fireEvent.keyDown(editor, altS);
+    expect(editor.value).toBe('long one');
+  }, 30_000);
 });
