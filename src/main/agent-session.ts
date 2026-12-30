@@ -51,7 +51,7 @@ import { missingSkill, missingSkillWarning, SessionSkills } from './session-skil
 import { SessionPromptSuggestions } from './session-prompt-suggestions.js';
 import {
   backgroundAgents, beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit as answerLimit,
-  savedThreadLimits, toolCallSeen, turnActive, turnEnded, turnStopped, whileWaiting,
+  savedThreadLimits, toolCallSeen, turnActive, turnEnded, turnStopped, whileAsleep, whileWaiting,
   type LimitDecision, type LimitGateContext, type SavedThreadLimits,
 } from './session-limits.js';
 import { nextContextUsage, sameContextUsage } from './session-context-usage.js';
@@ -3487,14 +3487,24 @@ class AgentSessionManager {
    *  'suspend' so that on 'resume' we can bring back exactly the tabs that were
    *  live before sleep (their SDK queries usually die during suspend). */
   private runningAtSuspend = new Set<string>();
+  /** Start each turn's clock again after the PC slept (whileAsleep). */
+  private wakeClocks: (() => void)[] = [];
 
-  /** Snapshot the running sessions at suspend so wake-from-sleep can resume them. */
+  /** Snapshot the running sessions at suspend so wake-from-sleep can resume
+   *  them, and stop their turns' clocks until then. */
   captureSuspendState(): void {
+    // Windows can say it twice.
+    this.startClocks();
     const ids = new Set<string>();
     for (const [id, session] of this.sessions) {
+      this.wakeClocks.push(whileAsleep(session.limits));
       if (session.status === 'running') ids.add(id);
     }
     this.runningAtSuspend = ids;
+  }
+
+  private startClocks(): void {
+    for (const wake of this.wakeClocks.splice(0)) wake();
   }
 
   /**
@@ -3505,6 +3515,7 @@ class AgentSessionManager {
    * should resume so they don't silently close.
    */
   healthCheckAll(): string[] {
+    this.startClocks();
     for (const [id, session] of this.sessions) {
       if (session.status !== 'running') continue;
 

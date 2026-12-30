@@ -246,6 +246,15 @@ export function whileWaiting<T>(limits: SessionLimits, wait: Promise<T>, now: ()
   return wait.finally(() => resumeClock(turn, now()));
 }
 
+/** Don't count the time the PC sleeps toward the turn's minutes, from now
+ *  until the returned function is called. */
+export function whileAsleep(limits: SessionLimits, now = Date.now()): (now?: number) => void {
+  const turn = limits.turn;
+  if (!turn) return () => {};
+  pauseClock(turn, now);
+  return (woke = Date.now()) => resumeClock(turn, woke);
+}
+
 export function limitUsage(limits: SessionLimits, now = Date.now()): LimitUsage {
   const today = todaySpend(now);
   const turn = limits.turn;

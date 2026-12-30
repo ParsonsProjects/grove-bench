@@ -9,6 +9,7 @@ import { perfSteps } from './perf-steps.js';
 import { worktreeManager } from './worktree-manager.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { STREAM_FLUSH_MS } from './session-stream.js';
+import { turnElapsedMs } from './session-limits.js';
 
 // ─── Mock infrastructure ───
 
@@ -6438,6 +6439,28 @@ describe('AgentSessionManager wake-from-sleep', () => {
     expect(sessionManager.getSession('test-sleep-alive')?.status).toBe('running');
 
     await sessionManager.destroySession('test-sleep-alive');
+  });
+
+  it("doesn't count the time asleep toward a turn's minutes, said once or twice", async () => {
+    await makeRunningSession('test-sleep-clock');
+    await sessionManager.sendMessage('test-sleep-clock', 'go');
+    const { limits } = sessionManager.getSession('test-sleep-clock')!;
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const start = limits.turn!.startedAt;
+      const at = (minutes: number) => now.mockReturnValue(start + minutes * 60_000);
+      at(2);
+      sessionManager.captureSuspendState();
+      sessionManager.captureSuspendState();
+      at(540);
+      sessionManager.healthCheckAll();
+      sessionManager.healthCheckAll();
+      at(543);
+      expect(turnElapsedMs(limits.turn!)).toBe(5 * 60_000);
+    } finally {
+      now.mockRestore();
+    }
+    await sessionManager.destroySession('test-sleep-clock');
   });
 
   it('only resumes sessions captured at suspend, not ones started afterwards', async () => {

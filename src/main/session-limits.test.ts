@@ -10,7 +10,7 @@ vi.mock('./app-state.js', () => ({
 
 import {
   backgroundAgents, beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit, savedThreadLimits, todaySpend, toolCallSeen,
-  turnActive, turnElapsedMs, turnEnded, turnSpend, turnStopped, whileWaiting, type LimitGateContext, type SessionLimits,
+  turnActive, turnElapsedMs, turnEnded, turnSpend, turnStopped, whileAsleep, whileWaiting, type LimitGateContext, type SessionLimits,
 } from './session-limits.js';
 
 const MIN = 60_000;
@@ -117,6 +117,27 @@ describe('turn time', () => {
     const waiting = whileWaiting(limits, new Promise<void>((r) => { answer = r; }));
     vi.advanceTimersByTime(10 * MIN);
     expect(turnElapsedMs(limits.turn!)).toBe(2 * MIN);
+    answer();
+    await waiting;
+    vi.advanceTimersByTime(MIN);
+    expect(turnElapsedMs(limits.turn!)).toBe(3 * MIN);
+  });
+
+  it('leaves out time the PC was asleep, a permission waiting through it or not', async () => {
+    const limits = limitsFromHistory([]);
+    promptSent(limits);
+    vi.advanceTimersByTime(2 * MIN);
+    let wake = whileAsleep(limits);
+    vi.advanceTimersByTime(9 * 60 * MIN);
+    wake();
+    expect(turnElapsedMs(limits.turn!)).toBe(2 * MIN);
+
+    let answer!: () => void;
+    const waiting = whileWaiting(limits, new Promise<void>((r) => { answer = r; }));
+    wake = whileAsleep(limits);
+    vi.advanceTimersByTime(60 * MIN);
+    wake();
+    vi.advanceTimersByTime(5 * MIN);
     answer();
     await waiting;
     vi.advanceTimersByTime(MIN);

@@ -70,7 +70,7 @@
     unit="minutes"
     value={settingsStore.draft.turnMinutesLimit}
     onchange={(v) => { settingsStore.draft.turnMinutesLimit = v; }}
-    description="Time spent waiting on you (a permission, a question) doesn't count."
+    description="Time spent waiting on you (a permission, a question) doesn't count, nor does time the PC is asleep."
   />
   <p class="text-xs text-muted-foreground leading-relaxed -mt-2">
     Claude Code is checked before every tool call. Other agents can only be paused before the calls they ask you about, so one set to act without asking runs on until it next asks.

@@ -116,7 +116,7 @@ Control how the agent handles actions that need approval. The mode new threads s
   - **Pause a thread once it has spent**: The thread's spend over its whole life, in USD
   - **Pause every thread once today's spend reaches**: Spend across all threads since midnight, your time
   - **Pause a turn after ... tool calls**: Catches a turn that keeps going. Subagents' tool calls count toward their turn too. A turn counts on, in tool calls and in minutes, for as long as background subagents work after it, and through the turn the agent then starts by itself to report on them. A background command (a dev server, a watcher) doesn't keep it going. Sending a message starts both counts again, for subagents still working too
-  - **Pause a turn after ... minutes**: Time spent waiting on you (a permission, a question) doesn't count
+  - **Pause a turn after ... minutes**: Time spent waiting on you (a permission, a question) doesn't count, nor does time the PC is asleep
 - Spend is the agent's own estimate, counted when each turn ends, so a turn already running finishes before a spend limit can pause it. For Claude Code signed in with a plan, it is the list price of what the turn used, not what you are billed. Agents that don't report a cost are never paused for spend. Background work (memory notes, commit messages) isn't counted
 - Claude Code is checked before every tool call. Other agents can only be paused before the calls they ask you about, so one set to act without asking runs on until it next asks
 
