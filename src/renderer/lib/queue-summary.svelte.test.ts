@@ -12,6 +12,14 @@ describe('queueSummary', () => {
     expect(queueSummary(SID, 0)).toBe('');
   });
 
+  it('says when a paused queue resumes by itself', () => {
+    messageStore.queuedBySession = { [SID]: [{ id: 'q', displayText: 'y', outgoing: 'y' }] };
+    messageStore.queuePausedBySession = { [SID]: true };
+    expect(queueSummary(SID, 0)).toBe('1 queued, paused');
+    messageStore.queueResumeAtBySession = { [SID]: Date.now() + 3_600_000 };
+    expect(queueSummary(SID, 0)).toMatch(/^1 queued, resumes \d/);
+  });
+
   it('counts down to a held steer, before the queue', () => {
     messageStore.steersBySession = { [SID]: [steer('sent'), steer('holding')] };
     messageStore.queuedBySession = { [SID]: [{ id: 'q', displayText: 'y', outgoing: 'y' }] };

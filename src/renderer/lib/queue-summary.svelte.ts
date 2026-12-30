@@ -1,4 +1,5 @@
 import { messageStore } from '../stores/messages.svelte.js';
+import { formatResetTime } from './reset-time.js';
 
 /** Seconds until a held steer goes to the agent. */
 export function secondsLeft(sendAt: number, now: number): number {
@@ -12,9 +13,11 @@ export function queueSummary(sessionId: string, now: number): string {
   const steers = messageStore.getSteers(sessionId);
   const queued = messageStore.getQueue(sessionId).length;
   const held = steers.find((s) => s.phase === 'holding');
+  const resumeAt = messageStore.getQueueResumeAt(sessionId);
+  const pause = !messageStore.isQueuePaused(sessionId) ? '' : resumeAt === null ? ', paused' : `, resumes ${formatResetTime(resumeAt / 1000)}`;
   return [
     held ? `steering in ${secondsLeft(held.sendAt, now)}s` : steers.length > 0 ? `${steers.length} steering` : '',
-    queued > 0 ? `${queued} queued${messageStore.isQueuePaused(sessionId) ? ', paused' : ''}` : '',
+    queued > 0 ? `${queued} queued${pause}` : '',
   ].filter(Boolean).join(' · ');
 }
 

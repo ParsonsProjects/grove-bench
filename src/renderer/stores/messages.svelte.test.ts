@@ -3772,6 +3772,169 @@ describe('outgoing message queue', () => {
     expect(messageStore.isQueuePaused(SID)).toBe(false);
   });
 
+  describe('Resume at reset', () => {
+    const MINUTE = 60_000;
+    /** Two held by a limit that resets in an hour, on a thread that is up. */
+    function holdTwo() {
+      messageStore.submitMessage(SID, { displayText: 'first', outgoing: 'first' });
+      messageStore.submitMessage(SID, { displayText: 'second', outgoing: 'second' });
+      messageStore.submitMessage(SID, { displayText: 'third', outgoing: 'third' });
+      limit(60);
+      messageStore.ingestEvent(SID, result);
+      mockGroveBench.sendMessage.mockClear();
+    }
+    const limit = (minutes: number, rateLimitType = 'five_hour') => messageStore.ingestEvent(SID, {
+      type: 'rate_limit', status: 'rejected', rateLimitType, resetsAt: Date.now() / 1000 + minutes * 60,
+    });
+    const sent = () => mockGroveBench.sendMessage.mock.calls.map((c) => c[1]);
+    const setStatus = (status: 'running' | 'sleeping' | 'stopped' | 'error') => {
+      sessionStore.sessions = [{ id: SID, branch: 'b', repoPath: '/r', status }];
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: 1_800_000_000_000 });
+      setStatus('running');
+    });
+    afterEach(() => {
+      messageStore.destroyAllSessions();
+      vi.advanceTimersByTime(MINUTE);
+      vi.useRealTimers();
+      sessionStore.sessions = [];
+    });
+
+    it('is off until asked for: past the reset the queue still waits', () => {
+      holdTwo();
+      expect(messageStore.queueLimitReset(SID)).toBe(1_800_003_600);
+      vi.advanceTimersByTime(90 * MINUTE);
+      expect(sent()).toEqual([]);
+      expect(messageStore.isQueuePaused(SID)).toBe(true);
+    });
+
+    it('sends the messages one turn each, a minute after the reset', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      vi.advanceTimersByTime(60 * MINUTE + 30_000);
+      expect(sent()).toEqual([]);
+      vi.advanceTimersByTime(MINUTE);
+      expect(sent()).toEqual(['second']);
+      expect(messageStore.getQueueResumeAt(SID)).toBeNull();
+      messageStore.ingestEvent(SID, result);
+      expect(sent()).toEqual(['second', 'third']);
+    });
+
+    it('wakes a thread put to sleep meanwhile', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      setStatus('sleeping');
+      vi.advanceTimersByTime(62 * MINUTE);
+      expect(sent()).toEqual(['second']);
+    });
+
+    it.each([
+      ['Keep paused', () => messageStore.keepQueuePaused(SID)],
+      ['Stop', () => messageStore.markSessionStopped(SID, { byUser: true })],
+      ['a rewind', () => messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'none', conversationOnly: true })],
+    ])('%s takes it back', (_name, act) => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      act();
+      expect(messageStore.getQueueResumeAt(SID)).toBeNull();
+      vi.advanceTimersByTime(62 * MINUTE);
+      expect(sent()).toEqual([]);
+      expect(messageStore.isQueuePaused(SID)).toBe(true);
+    });
+
+    it('waits for a thread whose agent ended by itself to be brought back', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      setStatus('stopped');
+      messageStore.markSessionStopped(SID);
+      vi.advanceTimersByTime(62 * MINUTE);
+      expect(sent()).toEqual([]);
+      setStatus('running');
+      vi.advanceTimersByTime(MINUTE);
+      expect(sent()).toEqual(['second']);
+    });
+
+    it('after the PC slept past the reset, gives threads until the next check', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      vi.setSystemTime(Date.now() + 8 * 60 * MINUTE);
+      vi.advanceTimersByTime(20_000);
+      expect(sent()).toEqual([]);
+      vi.advanceTimersByTime(20_000);
+      expect(sent()).toEqual(['second']);
+    });
+
+    it('sends to a thread whose agent failed to start, as Resume does', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      setStatus('error');
+      vi.advanceTimersByTime(62 * MINUTE);
+      expect(sent()).toEqual(['second']);
+    });
+
+    it('stays on when an old rewind is replayed', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      messageStore.replayEvents(SID, [{ type: 'rewind', toMessageId: 'none', conversationOnly: true }]);
+      expect(messageStore.getQueueResumeAt(SID)).not.toBeNull();
+    });
+
+    it('waits for a history that is still loading', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      messageStore.setHistoryLoaded(SID, false);
+      vi.advanceTimersByTime(62 * MINUTE);
+      expect(sent()).toEqual([]);
+      messageStore.setHistoryLoaded(SID, true);
+      vi.advanceTimersByTime(20_000);
+      expect(sent()).toEqual(['second']);
+    });
+
+    it('stays off after Undo when it was taken back since', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      messageStore.removeQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+      messageStore.keepQueuePaused(SID);
+      messageStore.undoQueueChange(SID);
+      expect(messageStore.getQueue(SID)).toHaveLength(2);
+      expect(messageStore.getQueueResumeAt(SID)).toBeNull();
+    });
+
+    it('keeps a later time through Undo', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      messageStore.removeQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+      limit(3 * 24 * 60, 'seven_day');
+      const at = messageStore.getQueueResumeAt(SID);
+      messageStore.undoQueueChange(SID);
+      expect(messageStore.getQueueResumeAt(SID)).toBe(at);
+    });
+
+    it('moves on to a later limit hit meanwhile', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      messageStore.sendQueuedNow(SID, messageStore.getQueue(SID)[0].id);
+      limit(3 * 24 * 60, 'seven_day');
+      messageStore.ingestEvent(SID, result);
+      expect(messageStore.getQueueResumeAt(SID)).toBe(1_800_000_000_000 + (3 * 24 * 60 + 1) * MINUTE);
+      vi.advanceTimersByTime(62 * MINUTE);
+      expect(sent()).toEqual(['second']);
+      expect(messageStore.isQueuePaused(SID)).toBe(true);
+    });
+
+    it('goes with a cleared queue, and comes back with Undo', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      const at = messageStore.getQueueResumeAt(SID);
+      messageStore.clearQueue(SID);
+      expect(messageStore.getQueueResumeAt(SID)).toBeNull();
+      messageStore.undoQueueChange(SID);
+      expect(messageStore.getQueueResumeAt(SID)).toBe(at);
+    });
+  });
+
   it('slash commands queue while running and dispatch through sendCommand', () => {
     messageStore.submitMessage(SID, { displayText: 'first', outgoing: 'first' });
     mockGroveBench.sendMessage.mockClear();

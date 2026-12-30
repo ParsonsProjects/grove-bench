@@ -651,6 +651,8 @@
     if (store.activeSessionId === id) store.activeSessionId = null;
     store.updateStatus(id, 'stopped');
     store.clearDeferredResume(id);
+    // Opening it again shouldn't send its queue.
+    messageStore.keepQueuePaused(id);
     terminalStore.markClosed(id);
     // Refetch this session's preview next time it's needed — the cached one
     // (if any) predates the conversation that just ended.
