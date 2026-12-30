@@ -11,7 +11,8 @@
   import PanelToggle from './PanelToggle.svelte';
   import type { DiffStats, GitStatusEntry, RewindOptions } from '../../shared/types.js';
   import { canRewindThread } from '../lib/agent-commands.js';
-  import { FILES_REPLACED, startsAfresh } from '../lib/rewind-text.js';
+  import { FILES_REPLACED, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
+  import { otherThreadsHere } from '../lib/folder-sharers.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -73,8 +74,13 @@
     return point?.text ?? `Turn checkpoint`;
   }
 
+  /** The other threads in this folder, whose changes go back too. */
+  let others = $state<string[]>([]);
+
   function ask(mode: RewindMode) {
     if (!selectedUuid || isFullThread) return;
+    others = [];
+    if (mode !== 'conversation') void otherThreadsHere(sessionId).then((names) => { others = names; });
     askedFrom = document.activeElement;
     confirming = { mode, uuid: selectedUuid };
     // Show what it would undo: everything since this checkpoint.
@@ -118,14 +124,15 @@
     if (!confirming || confirming.uuid !== selectedUuid || !selectedCheckpoint) return null;
     const at = `#${selectedCheckpoint.turn}`;
     const thread = 'This turn and later ones leave the thread, and the checkpoints after it are deleted.';
+    const shared = others.length > 0 ? ` ${othersGoToo(others)}` : '';
     const afresh = canRewindThread(sessionId) ? '' : ` ${startsAfresh(agentName)}`;
     switch (confirming.mode) {
       case 'files':
-        return { message: `Restore files to ${at}? They go back to before this turn: ${FILES_REPLACED}.`, confirm: 'Restore' };
+        return { message: `Restore files to ${at}? They go back to before this turn: ${FILES_REPLACED}.${shared}`, confirm: 'Restore' };
       case 'conversation':
         return { message: `Rewind the thread to ${at}? ${thread} Files stay as they are.${afresh}`, confirm: 'Rewind thread' };
       case 'all':
-        return { message: `Rewind to ${at}? Files go back to before this turn: ${FILES_REPLACED}. ${thread}${afresh}`, confirm: 'Rewind' };
+        return { message: `Rewind to ${at}? Files go back to before this turn: ${FILES_REPLACED}.${shared} ${thread}${afresh}`, confirm: 'Rewind' };
     }
   });
   /** What F6 and the tab's shortcut land on while no file is listed: the

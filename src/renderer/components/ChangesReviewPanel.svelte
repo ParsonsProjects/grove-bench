@@ -539,13 +539,13 @@
         {@const isUntracked = confirmEntry.status === 'untracked'}
         <!-- Revert on a staged entry runs `git checkout HEAD`, which also
              drops edits not staged yet, and on a new file `git rm -f`, which
-             deletes it: one staged as new or as a copy, or an unstaged add,
-             which is a file added with `git add -N` (revertFile reads both
+             deletes it: one staged as new or as a copy, or an unstaged add or
+             copy, which is a file added with `git add -N` (revertFile reads both
              the same way, and refuses a conflict). Say so, rather than "the
              changes shown here". -->
         {@const entryPath = confirmEntry.filePath}
         {@const isNewStaged = confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
-        {@const isIntentToAdd = !confirmEntry.staged && confirmEntry.status === 'added'}
+        {@const isIntentToAdd = !confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
         {@const alsoUnstaged = confirmEntry.staged && gitStatus.entries.some((e) => !e.staged && e.filePath === entryPath)}
         <Dialog.Header>
           <Dialog.Title>{isUntracked || isNewStaged || isIntentToAdd ? 'Discard file?' : 'Revert file?'}</Dialog.Title>

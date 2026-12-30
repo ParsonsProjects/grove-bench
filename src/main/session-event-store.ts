@@ -9,6 +9,7 @@ import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
 import { formatBytes, freezeLog } from './freeze-log.js';
+import { writeFileAtomic, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
 import { perfLine } from './perf-log.js';
 import { SearchIndexCache, type EventSearchIndex, type EventSearchHit, type EventSearchOptions } from './event-search.js';
@@ -184,7 +185,9 @@ export class SessionEventStore {
       // Closed first, so the rewrite starts the file afresh rather than
       // racing the handle appends go through.
       await this.closeHandle(file);
-      await fs.promises.writeFile(file, data);
+      // Through a temp file: writing over the log would leave the thread
+      // with part of its history if the app stopped half way.
+      await writeFileAtomic(file, data).done;
     });
   }
 
@@ -249,7 +252,7 @@ export class SessionEventStore {
 
   /** Empty a stopped conversation's log on disk, but for the events in `keep`. */
   clearStored(id: string, keep: readonly AgentEvent[] = []): void {
-    try { fs.writeFileSync(eventLogPath(id), logLines(keep)); } catch { /* non-fatal */ }
+    try { writeFileAtomicSync(eventLogPath(id), logLines(keep)); } catch { /* non-fatal */ }
     this.forget(id);
   }
 

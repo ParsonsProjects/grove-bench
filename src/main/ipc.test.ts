@@ -31,6 +31,7 @@ const m = vi.hoisted(() => {
       'syncBranch', 'list', 'register', 'listRepos', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote',
       'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'copyProjectFiles', 'unlinkProject',
+      'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
     previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage'),
@@ -1964,6 +1965,7 @@ describe('git handlers', () => {
   });
 
   it('continues or aborts an operation in the thread\'s worktree, but not while the agent works', async () => {
+    m.worktreeManager.checkoutSharers.mockResolvedValue(['s1']);
     await invoke(IPC.GIT_OPERATION_CONTINUE, 's1', 'rebase');
     expect(git.continueGitOperation).toHaveBeenCalledWith(wt, 'rebase');
     await invoke(IPC.GIT_OPERATION_ABORT, 's1', 'merge');
@@ -1972,6 +1974,29 @@ describe('git handlers', () => {
     m.sessionManager.isMidTurn.mockReturnValue(true);
     await expect(invoke(IPC.GIT_OPERATION_ABORT, 's1', 'merge')).rejects.toThrow('Wait for the agent to finish its turn.');
     expect(git.abortGitOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it('changes no files under another thread working in the same folder', async () => {
+    m.worktreeManager.checkoutSharers.mockResolvedValue(['s1', 's2']);
+    m.sessionManager.isMidTurn.mockImplementation((id: string) => id === 's2');
+    const refused = 'Another thread in this folder is working. Wait for it to finish, then try again.';
+
+    await expect(invoke(IPC.GIT_OPERATION_CONTINUE, 's1', 'rebase')).rejects.toThrow(refused);
+    await expect(invoke(IPC.GIT_OPERATION_ABORT, 's1', 'rebase')).rejects.toThrow(refused);
+    await expect(invoke(IPC.AGENT_REWIND, 's1', 'u1')).rejects.toThrow(refused);
+    await expect(invoke(IPC.AGENT_BRING_BACK_FILES, 's1', 'copy')).rejects.toThrow(refused);
+    expect(git.continueGitOperation).not.toHaveBeenCalled();
+    expect(git.abortGitOperation).not.toHaveBeenCalled();
+    expect(m.sessionManager.rewindFiles).not.toHaveBeenCalled();
+    expect(m.sessionManager.bringBackFiles).not.toHaveBeenCalled();
+
+    // Its files stay as they are.
+    await invoke(IPC.AGENT_REWIND, 's1', 'u1', { conversationOnly: true });
+    expect(m.sessionManager.rewindFiles).toHaveBeenCalledWith('s1', 'u1', { conversationOnly: true });
+    // A turn of its own doesn't stop a rewind, which stops that turn.
+    m.sessionManager.isMidTurn.mockImplementation((id: string) => id === 's1');
+    await invoke(IPC.AGENT_REWIND, 's1', 'u1');
+    expect(m.sessionManager.rewindFiles).toHaveBeenLastCalledWith('s1', 'u1', undefined);
   });
 
   it('GIT_STATUS says so when git fails, rather than reading as a clean tree', async () => {

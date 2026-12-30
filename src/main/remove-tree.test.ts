@@ -1,11 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 vi.mock('./logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 import { createRemoveTree, MAX_THREAD_FAILURES, type StartThread } from './remove-tree.js';
-import { handleRemoveRequest, isRemoveMessage, isRemoveRequest, type RemoveRequest } from './remove-tree-protocol.js';
+import { removeDirectory } from './fs-utils.js';
+import { handleRemoveRequest, isRemoveMessage, isRemoveRequest, RM_OPTIONS, type RemoveRequest } from './remove-tree-protocol.js';
 
 /** A thread that holds each request until the test answers it. */
 function fakeThread() {
@@ -30,6 +34,32 @@ let removeHere: ReturnType<typeof vi.fn<(dir: string) => Promise<void>>>;
 
 beforeEach(() => {
   removeHere = vi.fn(async () => {});
+});
+
+describe('a junction in a deleted folder', () => {
+  let tmp: string;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-remove-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
+
+  // The thread's way, and this process's.
+  it.each([
+    ['rmSync', (dir: string) => fs.rmSync(dir, RM_OPTIONS)],
+    ['removeDirectory', removeDirectory],
+  ] as const)('goes without the files it leads to: %s', async (_name, remove) => {
+    const shared = path.join(tmp, 'shared');
+    const worktree = path.join(tmp, 'wt');
+    fs.mkdirSync(shared);
+    fs.writeFileSync(path.join(shared, 'keep.txt'), 'keep');
+    fs.mkdirSync(path.join(worktree, 'packages', 'app'), { recursive: true });
+    // A junction on Windows, a symlink elsewhere.
+    fs.symlinkSync(shared, path.join(worktree, 'node_modules'), 'junction');
+    fs.symlinkSync(shared, path.join(worktree, 'packages', 'app', 'node_modules'), 'junction');
+
+    await remove(worktree);
+
+    expect(fs.existsSync(worktree)).toBe(false);
+    expect(fs.readFileSync(path.join(shared, 'keep.txt'), 'utf8')).toBe('keep');
+  });
 });
 
 describe('removeTree', () => {

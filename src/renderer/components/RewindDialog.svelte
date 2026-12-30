@@ -7,7 +7,8 @@
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { canRewindThread } from '../lib/agent-commands.js';
-  import { FILES_REPLACED, startsAfresh } from '../lib/rewind-text.js';
+  import { FILES_REPLACED, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
+  import { otherThreadsHere } from '../lib/folder-sharers.js';
   import { errorMessage } from '../../shared/error-message.js';
 
   let { sessionId }: { sessionId: string } = $props();
@@ -35,6 +36,16 @@
   /** An agent that can't forget part of a thread starts afresh after a rewind. */
   let canForget = $derived(canRewindThread(sessionId));
   let agentName = $derived(agentsStore.get(store.sessions.find((s) => s.id === sessionId)?.agentType)?.displayName ?? 'The agent');
+
+  /** The other threads in this folder, whose changes go back too. */
+  let others = $state<string[]>([]);
+  $effect(() => {
+    others = [];
+    if (!open || noGit) return;
+    let current = true;
+    void otherThreadsHere(sessionId).then((names) => { if (current) others = names; });
+    return () => { current = false; };
+  });
 
   // Opened from a message in the Activity thread: preselect it and load its
   // preview so the user only has to confirm. Runs once per open; a manual
@@ -128,6 +139,11 @@
         {#if linkedNames && !noGit && !conversationOnly}
           <span class="text-muted-foreground text-xs block mt-1" data-testid="rewind-linked-stay">
             Only this project's files go back. Changes in {linkedNames} stay as they are.
+          </span>
+        {/if}
+        {#if others.length > 0 && !noGit && !conversationOnly}
+          <span class="text-foreground text-xs block mt-1" data-testid="rewind-others">
+            {othersGoToo(others)}
           </span>
         {/if}
         {#if !canForget}

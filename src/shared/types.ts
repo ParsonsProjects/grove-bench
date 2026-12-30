@@ -1936,6 +1936,16 @@ export interface GroveBenchAPI {
    *  (applyFollowUpsChange applies it to the list). */
   onFollowUpsChanged(callback: (change: FollowUpsChange) => void): () => void;
 
+  /** Threads removed because git no longer lists their worktrees, whose
+   *  folders are still in the trash. None once dismissed. */
+  getTrashedThreads(): Promise<TrashedThread[]>;
+  /** The user can see the notice: their folders' last week starts, for those
+   *  not shown before. Returns them as they are now. */
+  trashedThreadsShown(): Promise<TrashedThread[]>;
+  dismissTrashedThreads(): Promise<void>;
+  openTrashedThreads(): Promise<void>;
+  onTrashedThreadsChanged(callback: () => void): () => void;
+
   // Prerequisites
   /** Full check of git + agent CLI (spawns processes; excludes gh). */
   checkPrerequisites(): Promise<PrerequisiteStatus>;
@@ -2961,6 +2971,25 @@ export function isPermissionMode(mode: unknown): mode is PermissionMode {
   return (PERMISSION_MODES as readonly unknown[]).includes(mode);
 }
 
+/** A thread the sweep removed because git no longer lists its worktree (its
+ *  project was deleted and cloned again, say), or one that lost a linked
+ *  project that way. The files, which may hold work, went to the trash. */
+export interface TrashedThread {
+  name: string;
+  /** The project whose git no longer lists the worktree. */
+  repoPath: string;
+  /** Where the files are. */
+  path: string;
+  /** When the user was first told. The files are deleted TRASH_RETENTION_MS
+   *  after that, not before. */
+  shownAt?: number;
+  /** The user closed the notice. */
+  dismissed?: boolean;
+}
+
+/** How long a removed thread's files stay in the trash. */
+export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60_000;
+
 export const IPC = {
   FILE_OPEN_IN_EDITOR: 'file:openInEditor',
   REPO_SELECT: 'repo:select',
@@ -3196,6 +3225,15 @@ export const IPC = {
   FOLLOW_UP_REMOVE: 'followUps:remove',
   /** Main → renderer: what changed in the follow-ups (an agent added one, say). */
   FOLLOW_UPS_CHANGED: 'followUps:changed',
+  /** Threads whose worktrees the sweep put in the trash (TrashedThread). */
+  TRASHED_THREADS_GET: 'trashedThreads:get',
+  /** Renderer → main: the user can see the notice now. */
+  TRASHED_THREADS_SHOWN: 'trashedThreads:shown',
+  TRASHED_THREADS_DISMISS: 'trashedThreads:dismiss',
+  /** Renderer → main: show the first one's folder in File Explorer. */
+  TRASHED_THREADS_OPEN: 'trashedThreads:open',
+  /** Main → renderer: the sweep put more there. */
+  TRASHED_THREADS_CHANGED: 'trashedThreads:changed',
   FIND_EVENT_INDEX_BY_UUID: 'agent:findEventIndexByUuid',
   MEMORY_LIST: 'memory:list',
   MEMORY_READ: 'memory:read',

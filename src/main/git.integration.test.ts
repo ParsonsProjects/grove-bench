@@ -487,6 +487,22 @@ describe('reverting a file added with git add -N', () => {
     expect(run('status', '--porcelain')).toBe('');
   });
 
+  // With status.renames=copies, one like another file shows as its copy.
+  it('deletes one that shows as a copy too', async () => {
+    run('config', 'status.renames', 'copies');
+    const body = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
+    commit('long.txt', body);
+    fs.appendFileSync(path.join(repo, 'long.txt'), 'edited\n');
+    fs.writeFileSync(path.join(repo, 'copy.txt'), `${body}\nnew work\n`);
+    run('add', '-N', 'copy.txt');
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' })).toContain(' C long.txt -> copy.txt');
+
+    await revertFile(repo, 'copy.txt', false);
+
+    expect(fs.existsSync(path.join(repo, 'copy.txt'))).toBe(false);
+    expect(fs.readFileSync(path.join(repo, 'long.txt'), 'utf8')).toContain('edited');
+  });
+
   it('deletes one put back with git add -N after git rm --cached, leaving the delete staged', async () => {
     commit('f.txt', 'committed');
     run('rm', '-q', '--cached', 'f.txt');

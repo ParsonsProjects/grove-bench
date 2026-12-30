@@ -156,6 +156,10 @@ Grove Bench also starts on the landing screen. The threads you had open are list
 
 If a project's folder isn't found when Grove Bench starts, such as one on a drive that isn't connected, the project stays in the list and says so, and its threads aren't listed. They are kept: connect the drive or put the folder back, then restart Grove Bench. Removing the project meanwhile also deletes its threads that run in the project folder.
 
+### When a project was deleted and cloned again
+
+A new clone doesn't know the copies (worktrees) your threads worked in, so those threads can't go on and leave the list. Their files aren't deleted straight away: a notice names the threads, and **Open folder** shows the files, so you can copy out work you hadn't pushed. They are deleted a week after the notice was first shown. It comes back each time you start Grove Bench until you close it, and closing it doesn't delete the files any sooner.
+
 ## Starting threads and adding projects
 
 - **New thread**: the **New** button over the list (or `Ctrl+N`) starts a draft in the project picked in the tiles, or else the open thread's. The draft has a row at the top of the list until you send its first message or discard it, and **New** goes back to it. Each project heading also has its own **+**, which starts a thread in that project

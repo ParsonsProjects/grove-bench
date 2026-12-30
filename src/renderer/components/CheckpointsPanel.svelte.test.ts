@@ -282,6 +282,21 @@ describe('CheckpointsPanel rewinds', () => {
     expect(getByRole('alert')).toHaveTextContent("Gemini CLI can't forget part of a thread, so it starts afresh from there");
   });
 
+  it('names the other threads in the folder when files go back, not for the thread only', async () => {
+    const session = { branch: 'main', repoPath: '/repo', status: 'running' as const, direct: true };
+    store.sessions = [{ ...session, id: SID, displayName: 'Mine' }, { ...session, id: 'b', displayName: 'Fix login' }, { ...session, id: 'c', displayName: 'Tidy up' }];
+    mockGroveBench.getCheckoutSharers.mockResolvedValue([SID, 'b', 'c']);
+    const { getByRole } = await pick('Add polling');
+
+    await fireEvent.click(getByRole('button', { name: 'Rewind all' }));
+    await waitFor(() => expect(getByRole('alert')).toHaveTextContent('Fix login and Tidy up work in this folder too, so what they changed goes back as well.'));
+    await fireEvent.click(getByRole('button', { name: 'Cancel' }));
+    await fireEvent.click(getByRole('button', { name: 'Thread only' }));
+    expect(getByRole('alert')).not.toHaveTextContent('Fix login');
+    store.sessions = [];
+    mockGroveBench.getCheckoutSharers.mockImplementation((id: string) => Promise.resolve([id]));
+  });
+
   // Main restores only the files of these (rewindFiles), so the tab offers
   // only that, before a /clear or after an earlier rewind took the message.
   it.each([

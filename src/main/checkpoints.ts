@@ -61,6 +61,17 @@ function keptRef(sessionId: string): string {
   return `refs/grove/checkpoints/${sessionId}/kept`;
 }
 
+/** The copy a restore under way made, there until the thread offers it
+ *  (restoreNoted). One still there when the thread opens is from a restore
+ *  the app quit during. */
+function restoringRef(sessionId: string): string {
+  return `refs/grove/checkpoints/${sessionId}/restoring`;
+}
+
+/** A kept copy's message; `staged` is the commit of what was staged then
+ *  (keepStaged), which is one of its parents too, so git keeps it. */
+const keptMessage = (staged: string | null) => `grove kept files${staged ? ` staged=${staged}` : ''}`;
+
 /** The files a thread's snapshots use (see snapshotTree). */
 interface SnapshotPaths {
   /** The thread's snapshot index, kept between snapshots. */
@@ -142,6 +153,25 @@ async function ignoredFiles(cwd: string, files: string[]): Promise<string[]> {
     if ((err as { exitCode?: number } | null)?.exitCode === 1) return [];
     throw err;
   }
+}
+
+/** The tracked files marked assume-unchanged (`git update-index
+ *  --assume-unchanged`, often for a config file with local edits), which git
+ *  takes to be as they are in the index without looking. */
+async function assumedUnchanged(cwd: string, env: Record<string, string> = {}): Promise<string[]> {
+  // -v: a tag, a space and the path, the tag in lower case for these.
+  return (await gitEnv(['ls-files', '-v', '-z'], cwd, env)).split('\0').filter((line) => /^[a-z] /.test(line)).map((line) => line.slice(2));
+}
+
+/** Set `where` (--worktree, --staged) to `source` from `cwd` down, removing
+ *  what it doesn't have. Files inside submodules are left as they are, even
+ *  with `submodule.recurse` on: a checkpoint has only a submodule's commit,
+ *  so its uncommitted edits would be lost for good. */
+async function restoreFrom(cwd: string, source: string, where: string[]): Promise<void> {
+  // Git refuses `.` when it matches nothing: a project with no files yet at
+  // the checkpoint, and none in the index now.
+  if (!(await git(['ls-tree', '--name-only', source], cwd)) && !(await git(['ls-files', '-z', '--', '.'], cwd))) return;
+  await git(['restore', '--no-recurse-submodules', '--source', source, ...where, '--', '.'], cwd);
 }
 
 /** Delete `files` (relative to `cwd`), and the folders that leaves empty. */
@@ -340,9 +370,9 @@ export class CheckpointManager {
    * So it always holds what a fresh copy would. Falls back to a temp index
    * from HEAD, then to an empty one on a branch with no commits yet.
    *
-   * A copied index keeps skip-worktree and assume-unchanged bits: sparse
-   * checkouts snapshot correctly, but a file the user marked
-   * assume-unchanged is recorded as it is in the index.
+   * A copied index keeps skip-worktree bits, so sparse checkouts snapshot
+   * correctly. Assume-unchanged ones are cleared in the copy: with them, a
+   * file's local edits would be left out, and a rewind would lose them.
    */
   private snapshotTree(sessionId: string, cwd: string): Promise<string> {
     const s = this.getOrCreate(sessionId);
@@ -402,6 +432,11 @@ export class CheckpointManager {
       // commit was snapshotted as the committed file.
       const earlier = new Date(mtimeMs - 1000);
       await fs.promises.utimes(paths.index, earlier, earlier);
+      const env = { GIT_INDEX_FILE: paths.index };
+      const assumed = await assumedUnchanged(cwd, env);
+      if (assumed.length > 0) {
+        await gitEnv(['update-index', '--no-assume-unchanged', '-z', '--stdin'], cwd, env, assumed.map((rel) => `${rel}\0`).join(''));
+      }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       await this.readHead(sessionId, cwd, paths.index);
@@ -507,8 +542,9 @@ export class CheckpointManager {
 
   /** Copy the files as they are now (the only copy there would be), then
    *  set the working tree to `oid`: tracked files restored, files it doesn't
-   *  have removed, ignored files left alone, nothing staged. Returns the copy;
-   *  a restore that fails partway throws with it (`copy`) as the way back.
+   *  have removed, ignored files left alone, nothing staged but what was when
+   *  `oid`, a kept copy, was made. Returns the copy; a restore that fails
+   *  partway throws with it (`copy`) as the way back.
    *
    *  Only files the copy has are removed. `git clean` would go by the
    *  .gitignore just restored, and delete files that only a newer one
@@ -523,10 +559,14 @@ export class CheckpointManager {
       throw new Error(`Couldn't keep a copy of the files as they are, so none were restored: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
     try {
-      await git(['restore', '--source', oid, '--worktree', '--staged', '--', '.'], cwd);
+      const assumed = await assumedUnchanged(cwd);
+      await restoreFrom(cwd, oid, ['--worktree', '--staged']);
       const untracked = new Set(await gitPaths(['ls-files', '-z', '--others', '--exclude-standard', '--', '.'], cwd));
       await deleteFiles(cwd, (await addedFiles(cwd, oid, copy)).filter((rel) => untracked.has(rel)));
+      await this.writeMissing(cwd);
       await git(['reset', '--quiet', '--', '.'], cwd);
+      await this.stageAgain(cwd, oid);
+      await this.assumeUnchanged(cwd, assumed);
     } catch (err) {
       throw Object.assign(
         new Error(`Couldn't finish restoring the files, so some may have changed: ${err instanceof Error ? err.message : String(err)}`),
@@ -534,6 +574,67 @@ export class CheckpointManager {
       );
     }
     return copy;
+  }
+
+  /** Write the restored files that aren't on disk. Where letter case doesn't
+   *  tell files apart (Windows), restore writes a file under its old name and
+   *  then removes the new one, which is that same file. */
+  private async writeMissing(cwd: string): Promise<void> {
+    const missing = await git(['ls-files', '-z', '--deleted'], cwd);
+    if (missing) await git(['checkout-index', '-f', '-z', '--stdin'], cwd, { input: missing });
+  }
+
+  /** Mark `files` assume-unchanged again, those still tracked: a restore
+   *  drops the mark, and their local edits would then show as changes to
+   *  commit. */
+  private async assumeUnchanged(cwd: string, files: string[]): Promise<void> {
+    if (files.length === 0) return;
+    const tracked = new Set(await gitPaths(['ls-files', '-z'], cwd));
+    const still = files.filter((rel) => tracked.has(rel));
+    if (still.length > 0) await git(['update-index', '--assume-unchanged', '-z', '--stdin'], cwd, { input: still.map((rel) => `${rel}\0`).join('') });
+  }
+
+  /** What is staged, as a commit whose message names HEAD: a file edited
+   *  since it was staged has content that is nowhere else. Null when nothing
+   *  is, or with conflicts, which can't be written as a tree. */
+  private async keepStaged(cwd: string): Promise<string | null> {
+    if (await git(['ls-files', '--unmerged', '-z'], cwd)) return null;
+    const tree = (await git(['write-tree'], cwd)).trim();
+    const head = await this.headOf(cwd);
+    const committed = head ? await git(['rev-parse', `${head}^{tree}`], cwd) : await git(['hash-object', '-t', 'tree', '--stdin'], cwd, { input: '' });
+    if (tree === committed.trim()) return null;
+    return (await gitEnv(['commit-tree', tree, '-m', `grove staged files head=${head}`], cwd, CHECKPOINT_IDENTITY_ENV)).trim();
+  }
+
+  /** Stage what was staged when `oid`, a kept copy, was made. Not once HEAD
+   *  has moved: against another commit, the same index would stage undoing
+   *  what was committed since. */
+  private async stageAgain(cwd: string, oid: string): Promise<void> {
+    const subject = async (commit: string) => (await git(['log', '-1', '--format=%s', commit], cwd)).trim();
+    const staged = /^grove kept files staged=([0-9a-f]{40,64})$/.exec(await subject(oid))?.[1];
+    if (!staged) return;
+    if (await subject(staged) !== `grove staged files head=${await this.headOf(cwd)}`) return;
+    await restoreFrom(cwd, staged, ['--staged']);
+  }
+
+  /** HEAD's commit; '' on a branch with no commits yet. */
+  private async headOf(cwd: string): Promise<string> {
+    return (await git(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd).catch(() => '')).trim();
+  }
+
+  /** The thread has offered back `copy`, which its last restore made. */
+  async restoreNoted(sessionId: string, cwd: string, copy: string): Promise<void> {
+    // Only while the ref is still that copy: another restore may have started.
+    await this.queued(sessionId, () => git(['update-ref', '-d', restoringRef(sessionId), copy], cwd))
+      .catch((err: unknown) => logger.debug(`[checkpoints] could not drop the restore marker session=${sessionId}:`, err));
+  }
+
+  /** The copy made by a restore the app quit during, which nothing in the
+   *  thread offers yet, and when; null when there is none. */
+  async unfinishedRestore(sessionId: string, cwd: string): Promise<{ copy: string; at: number } | null> {
+    const found = await this.queued(sessionId, () => git(['for-each-ref', '--format=%(objectname) %(committerdate:unix)', restoringRef(sessionId)], cwd));
+    const [copy, seconds] = found.trim().split(' ');
+    return copy ? { copy, at: Number(seconds) * 1000 } : null;
   }
 
   /**
@@ -555,18 +656,19 @@ export class CheckpointManager {
   }
 
   /** Write the working tree, with the ignored files that restoring `oid`
-   *  would write over, as a commit at keptRef and return it. Its parent
-   *  is the copy before, so every copy stays reachable, and can be brought
-   *  back, for as long as the thread has its refs. */
+   *  would write over, as a commit at keptRef and return it. Its parents
+   *  are the copy before, so every copy stays reachable, and can be brought
+   *  back, for as long as the thread has its refs, and what is staged. */
   private async keepFiles(sessionId: string, cwd: string, oid: string): Promise<string> {
     const treeOid = await this.withOverwritten(sessionId, cwd, await this.snapshotTree(sessionId, cwd), oid);
+    const staged = await this.keepStaged(cwd);
     const before = (await git(['for-each-ref', '--format=%(objectname)', keptRef(sessionId)], cwd)).trim();
     // No uuid= in the message: the checkpoint list, history and resume
     // read only commits that have one.
     const commitOid = (await gitEnv(
-      ['commit-tree', treeOid, ...(before ? ['-p', before] : []), '-m', 'grove kept files'], cwd, CHECKPOINT_IDENTITY_ENV,
+      ['commit-tree', treeOid, ...(before ? ['-p', before] : []), ...(staged ? ['-p', staged] : []), '-m', keptMessage(staged)], cwd, CHECKPOINT_IDENTITY_ENV,
     )).trim();
-    await git(['update-ref', keptRef(sessionId), commitOid], cwd);
+    await git(['update-ref', '--stdin'], cwd, { input: [keptRef(sessionId), restoringRef(sessionId)].map((ref) => `update ${ref} ${commitOid}\n`).join('') });
     return commitOid;
   }
 

@@ -708,11 +708,12 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
     await git(['rm', '-f', '-q', '--', literal(relPath)], cwd);
   } else if (record?.xy === '??') {
     await fs.rm(path.join(cwd, relPath), { force: true, recursive: true });
-  } else if (code === 'A' || (staged && code === 'C')) {
+  } else if (code === 'A' || code === 'C') {
     // `git checkout HEAD -- <path>` fails here: the path isn't in HEAD. And
     // an add in the worktree column is a file added with `git add -N`
-    // (" A", or "DA" after `git rm --cached`), which has no content in the
-    // index, so `git checkout -- <path>` would empty it.
+    // (" A", or "DA" after `git rm --cached`; " C" for one like another file,
+    // with `status.renames=copies`), which has no content in the index, so
+    // `git checkout -- <path>` would empty it.
     await git(['rm', '-f', '-q', '--', literal(relPath)], cwd);
   } else if (code === 'D') {
     // checkout makes room for the file: it would delete a folder now at its

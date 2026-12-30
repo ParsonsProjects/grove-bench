@@ -106,6 +106,8 @@ vi.mock('./git.js', () => ({
   isGitRepo: vi.fn().mockResolvedValue(true),
 }));
 
+/** What the next opened threads' checkpoints say of a restore the app quit during. */
+const leftRestore = vi.hoisted(() => ({ value: null as { copy: string; at: number } | null }));
 vi.mock('./checkpoints.js', () => {
   class MockCheckpointManager {
     static instances: MockCheckpointManager[] = [];
@@ -114,6 +116,8 @@ vi.mock('./checkpoints.js', () => {
     captureBaseline = vi.fn().mockResolvedValue(true);
     restore = vi.fn().mockResolvedValue('kept-copy');
     restoreKept = vi.fn().mockResolvedValue('kept-copy-2');
+    restoreNoted = vi.fn().mockResolvedValue(undefined);
+    unfinishedRestore = vi.fn(async () => leftRestore.value);
     pruneAfter = vi.fn().mockResolvedValue(undefined);
     resume = vi.fn().mockResolvedValue(undefined);
     cleanup = vi.fn().mockResolvedValue(undefined);
@@ -5031,6 +5035,54 @@ describe('AgentSessionManager.bringBackFiles()', () => {
     await expect(sessionManager.bringBackFiles('test-bring-back-partway', 'kept-copy')).rejects.toThrow("Couldn't finish restoring");
     expect(session.eventHistory.at(-1)).toMatchObject({ type: 'files_kept', reason: 'unfinished', copy: 'before-attempt' });
     await sessionManager.destroySession('test-bring-back-partway');
+  });
+});
+
+describe('a restore Grove Bench quit during', () => {
+  const missing = () => { throw new Error('ENOENT'); };
+  /** Open a thread whose log holds `events`. */
+  async function reopen(id: string, events: AgentEvent[]) {
+    const log = events.map((e) => `${JSON.stringify(e)}\n`).join('');
+    const isLog = (p: unknown) => String(p).endsWith(`${id}.jsonl`);
+    vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => isLog(p) ? { mtimeMs: 1, size: log.length } : missing()) as typeof fs.statSync);
+    vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => isLog(p) ? log : missing());
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    return sessionManager.getSession(id)!;
+  }
+  const offers = (events: AgentEvent[]) => events.filter((e) => e.type === 'files_kept');
+
+  beforeEach(() => { leftRestore.value = { copy: 'left-copy', at: 1234 }; });
+  afterEach(() => {
+    leftRestore.value = null;
+    vi.mocked(fs.statSync).mockImplementation(missing);
+    vi.mocked(fs.readFileSync).mockImplementation(missing);
+  });
+
+  it('is offered back when the thread opens', async () => {
+    const session = await reopen('test-left', [{ type: 'user_message', text: 'hi', uuid: 'u1' }]);
+    await vi.waitFor(() => expect(session.checkpoints.restoreNoted).toHaveBeenCalledWith('test-left', '/repo', 'left-copy'));
+    expect(offers(session.eventHistory)).toEqual([{ type: 'files_kept', reason: 'unfinished', copy: 'left-copy', at: 1234 }]);
+    await sessionManager.destroySession('test-left');
+  });
+
+  it('is not offered twice when the thread has it already', async () => {
+    const offered: AgentEvent = { type: 'files_kept', reason: 'rewind', copy: 'left-copy', at: 1234 };
+    const session = await reopen('test-left-known', [{ type: 'user_message', text: 'hi', uuid: 'u1' }, offered]);
+    await vi.waitFor(() => expect(session.checkpoints.restoreNoted).toHaveBeenCalledWith('test-left-known', '/repo', 'left-copy'));
+    expect(offers(session.eventHistory)).toEqual([offered]);
+    await sessionManager.destroySession('test-left-known');
+  });
+
+  // Git's marker is all that leads to the copy until the offer is on disk.
+  it('forgets a restore only once its offer is written', async () => {
+    leftRestore.value = null;
+    const session = await reopen('test-left-order', []);
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+    await sessionManager.bringBackFiles('test-left-order', 'kept-copy');
+    expect(session.checkpoints.restoreNoted).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(session.checkpoints.restoreNoted).toHaveBeenCalledWith('test-left-order', '/repo', 'kept-copy-2'));
+    expect(session.logBuffer).toEqual([]);
+    await sessionManager.destroySession('test-left-order');
   });
 });
 

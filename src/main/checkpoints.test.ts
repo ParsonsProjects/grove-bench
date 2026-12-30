@@ -371,11 +371,12 @@ describe('CheckpointManager', () => {
       mockGit.mockReset();
       const order: string[] = [];
       mockGit.mockImplementation(async (args: string[]) => {
-        order.push(args[0]);
+        order.push(args.includes('--others') ? 'ls-files --others' : args[0]);
         if (args[0] === 'rev-parse') return 'abc123';
         // Untracked once restored: one made since, and one that was ignored
         // when the copy was made, so the copy doesn't have it.
-        if (args[0] === 'ls-files') return 'src/new.ts\0.env.local\0';
+        if (args[0] === 'ls-files') return args.includes('--others') ? 'src/new.ts\0.env.local\0' : '';
+        if (args[0] === 'ls-tree') return 'src\n';
         if (args[0] === 'diff-tree') return args.at(-1) === 'kept1' ? 'src/new.ts\0' : '';
         return '';
       });
@@ -388,13 +389,13 @@ describe('CheckpointManager', () => {
         ['rev-parse', expect.stringContaining('refs/grove/checkpoints/sess1/')], '/repo'
       );
       expect(mockGit).toHaveBeenCalledWith(
-        ['restore', '--source', 'abc123', '--worktree', '--staged', '--', '.'], '/repo'
+        ['restore', '--no-recurse-submodules', '--source', 'abc123', '--worktree', '--staged', '--', '.'], '/repo'
       );
       expect(mockGit).toHaveBeenCalledWith(
         ['reset', '--quiet', '--', '.'], '/repo'
       );
-      expect(order.indexOf('restore')).toBeLessThan(order.indexOf('ls-files'));
-      expect(order.at(-1)).toBe('reset');
+      expect(order.indexOf('restore')).toBeLessThan(order.indexOf('ls-files --others'));
+      expect(order.indexOf('ls-files --others')).toBeLessThan(order.indexOf('reset'));
       const deleted = vi.mocked(fs.promises.rm).mock.calls.map(([file]) => file);
       expect(deleted).toContain(path.join('/repo', 'src/new.ts'));
       expect(deleted).not.toContain(path.join('/repo', '.env.local'));
@@ -434,7 +435,7 @@ describe('CheckpointManager', () => {
       await mgr.capture('sess1', '/repo', 'uuid-1');
       mockGit.mockReset();
       mockGit.mockImplementation(async (args: string[]) => {
-        if (args[0] === 'ls-files') return 'locked.ts\0';
+        if (args[0] === 'ls-files') return args.includes('--others') ? 'locked.ts\0' : '';
         if (args[0] === 'diff-tree') return args.at(-1) === 'kept1' ? 'locked.ts\0' : '';
         return args[0] === 'for-each-ref' ? '' : 'abc123';
       });
@@ -460,12 +461,12 @@ describe('CheckpointManager', () => {
       const order: string[] = [];
       mockGit.mockImplementation(async (args: string[]) => {
         order.push(args[0] === 'update-ref' ? `update-ref ${args[1]}` : args[0]);
-        if (args[0] === 'ls-files') await new Promise<void>((r) => { finishList = r; });
-        return args[0] === 'for-each-ref' || args[0] === 'diff-tree' ? '' : 'abc123';
+        if (args.includes('--others')) await new Promise<void>((r) => { finishList = r; });
+        return ['for-each-ref', 'diff-tree', 'ls-files'].includes(args[0]) ? '' : 'abc123';
       });
 
       const restoring = mgr.restore('sess1', '/repo', 'uuid-1');
-      await vi.waitFor(() => expect(order).toContain('ls-files'));
+      await vi.waitFor(() => expect(finishList).toBeDefined());
       const capturing = mgr.capture('sess1', '/repo', 'uuid-2');
       await new Promise((r) => setTimeout(r, 20));
       expect(order.some((c) => c.includes('/turn/2'))).toBe(false);
@@ -483,7 +484,7 @@ describe('CheckpointManager', () => {
       const mgr = new CheckpointManager();
       await mgr.capture('sess1', '/repo', 'uuid-1');
       mockGit.mockReset();
-      mockGit.mockImplementation(async (args: string[]) => (args[0] === 'for-each-ref' ? 'previous\n' : args[0] === 'diff-tree' ? '' : 'abc123'));
+      mockGit.mockImplementation(async (args: string[]) => (args[0] === 'for-each-ref' ? 'previous\n' : ['diff-tree', 'ls-files'].includes(args[0]) ? '' : 'abc123'));
       mockGitEnv.mockImplementation(async (args: string[]) => (args[0] === 'commit-tree' ? 'kept2\n' : 'tree'));
 
       expect(await mgr.restore('sess1', '/repo', 'uuid-1')).toBe('kept2');

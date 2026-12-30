@@ -54,7 +54,6 @@ vi.mock('./logger.js', () => ({
 
 const mockFsUtils = vi.hoisted(() => ({
   removeDirectory: vi.fn(),
-  removeDirectoryWithRetry: vi.fn(),
   pathExists: vi.fn(),
   // Pass through to the mocked fs so tests can script manifest reads/writes.
   readFileWithRetry: vi.fn((p: string) => mockFs.readFile(p, 'utf-8')),
@@ -491,17 +490,19 @@ describe('remove, deleting in place', () => {
     mockFs.rename.mockReset();
   });
 
-  it('removes worktree from manifest and calls git worktree remove', async () => {
+  // Git on Windows is reported to delete what a junction points to.
+  it('deletes the folder itself, not with git, then has git forget it', async () => {
+    const wtPath = path.join('/mock/userData/worktrees', crypto.createHash('sha256').update('/repo').digest('hex').slice(0, 8), 'wt-a');
     mockFs.readFile.mockResolvedValue(JSON.stringify({ ...manifest }));
-    mockGit.mockResolvedValue('');
+    mockGit.mockImplementation(gitListing([wtPath]));
+    mockFsUtils.pathExists.mockResolvedValue(false);
     mockFs.readdir.mockResolvedValue(['wt-b']);
 
     await manager.remove('wt-a');
 
-    expect(mockGit).toHaveBeenCalledWith(
-      ['worktree', 'remove', expect.stringContaining('wt-a')],
-      '/repo',
-    );
+    expect(mockRemoveTree).toHaveBeenCalledWith(wtPath);
+    const removals = mockGit.mock.calls.map((c) => c[0]).filter((args) => args[1] === 'remove');
+    expect(removals).toEqual([forget(wtPath)]);
     expect(savedManifest).not.toHaveProperty('wt-a');
     expect(savedManifest).toHaveProperty('wt-b');
   });
@@ -512,22 +513,6 @@ describe('remove, deleting in place', () => {
     await manager.remove('nonexistent');
 
     expect(mockGit).not.toHaveBeenCalled();
-  });
-
-  it('falls back to force remove when normal remove fails', async () => {
-    mockFs.readFile.mockResolvedValue(JSON.stringify({ ...manifest }));
-    mockGit
-      .mockRejectedValueOnce(new Error('locked'))   // normal remove fails
-      .mockResolvedValueOnce('')                     // force remove succeeds
-      .mockResolvedValue('');                        // any further calls
-    mockFs.readdir.mockResolvedValue(['wt-b']);
-
-    await manager.remove('wt-a');
-
-    expect(mockGit).toHaveBeenCalledWith(
-      ['worktree', 'remove', '--force', expect.stringContaining('wt-a')],
-      '/repo',
-    );
   });
 
   it('deletes branch when deleteBranch is true', async () => {
@@ -550,16 +535,17 @@ describe('remove, deleting in place', () => {
     });
     mockFs.readdir.mockResolvedValue([]);
 
-    // Track the order of git worktree remove calls to verify serialization
-    const callOrder: string[] = [];
-    mockGit.mockImplementation(async (args: string[]) => {
-      const id = args[0] === 'worktree' ? args[2] : args[1]; // extract path or branch
-      callOrder.push(`start:${args[0]}:${id}`);
-      // Simulate async work so interleaving would be visible
+    // How many git calls and deletes of the two overlap.
+    let running = 0;
+    let most = 0;
+    const work = async () => {
+      most = Math.max(most, ++running);
       await new Promise((r) => setTimeout(r, 10));
-      callOrder.push(`end:${args[0]}:${id}`);
+      running--;
       return '';
-    });
+    };
+    mockGit.mockImplementation(work);
+    mockRemoveTree.mockImplementationOnce(async () => { await work(); }).mockImplementationOnce(async () => { await work(); });
 
     // Fire both removes concurrently
     await Promise.all([
@@ -570,15 +556,8 @@ describe('remove, deleting in place', () => {
     // Both should complete
     expect(savedManifest).not.toHaveProperty('wt-a');
     expect(savedManifest).not.toHaveProperty('wt-b');
-
-    // Verify serialization: the second worktree remove starts only after the
-    // first has ended (either order is fine, but they must not overlap)
-    const [first, second] = callOrder
-      .filter((e) => e.startsWith('start:worktree:'))
-      .map((e) => e.slice('start:worktree:'.length)); // a Windows path has its own ':'
-    expect(second).toBeDefined();
-    expect(callOrder.indexOf(`start:worktree:${second}`))
-      .toBeGreaterThan(callOrder.indexOf(`end:worktree:${first}`));
+    expect(mockRemoveTree).toHaveBeenCalledTimes(2);
+    expect(most).toBe(1);
   });
 
   it('cleans up empty repoHash directory', async () => {
@@ -598,28 +577,10 @@ describe('remove, deleting in place', () => {
     );
   });
 
-  it('retries the raw delete when both git removes fail', async () => {
-    const wtPath = path.join('/mock/userData/worktrees', crypto.createHash('sha256').update('/repo').digest('hex').slice(0, 8), 'wt-a');
-    mockFs.readFile.mockResolvedValue(JSON.stringify({ ...manifest }));
-    mockGit
-      .mockRejectedValueOnce(new Error('locked'))   // worktree remove
-      .mockRejectedValueOnce(new Error('locked'))   // worktree remove --force
-      .mockImplementation(gitListing([wtPath]));    // forgetting it, branch ops
-    mockFsUtils.removeDirectoryWithRetry.mockResolvedValue(undefined);
-    mockFsUtils.pathExists.mockResolvedValue(false);
-    mockFs.readdir.mockResolvedValue(['wt-b']);
-
-    await manager.remove('wt-a');
-
-    expect(mockFsUtils.removeDirectoryWithRetry).toHaveBeenCalledWith(expect.stringContaining('wt-a'));
-    expect(mockGit).toHaveBeenCalledWith(forget(wtPath), '/repo');
-    expect(savedManifest).not.toHaveProperty('wt-a');
-  });
-
   it('keeps a hidden manifest entry when the directory stays locked', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({ ...manifest }));
-    mockGit.mockRejectedValue(new Error('locked'));
-    mockFsUtils.removeDirectoryWithRetry.mockRejectedValue(Object.assign(new Error('EBUSY'), { code: 'EBUSY' }));
+    mockGit.mockResolvedValue('');
+    mockRemoveTree.mockRejectedValueOnce(Object.assign(new Error('EBUSY'), { code: 'EBUSY' }));
 
     await manager.remove('wt-a', true);
 
@@ -711,12 +672,16 @@ describe('remove, moving the folder aside', () => {
     expect(savedManifest['wt-a']).not.toHaveProperty('removingPath');
   });
 
-  it('deletes in place, as before, when the folder cannot be moved', async () => {
+  it('deletes in place when the folder cannot be moved', async () => {
     mockFs.rename.mockRejectedValue(Object.assign(new Error('EBUSY'), { code: 'EBUSY' }));
+
+    mockFsUtils.removeDirectory.mockResolvedValue(undefined);
+    mockFsUtils.pathExists.mockResolvedValue(false);
 
     await manager.remove('wt-a');
 
-    expect(mockGit).toHaveBeenCalledWith(['worktree', 'remove', wtPath], '/repo');
+    expect(mockRemoveTree).toHaveBeenCalledWith(wtPath);
+    expect(mockGit).toHaveBeenCalledWith(forget(wtPath), '/repo');
     expect(savedManifest).not.toHaveProperty('wt-a');
   });
 
@@ -1945,11 +1910,13 @@ describe("Settings > Git's worktree folder", () => {
     mockFs.readdir.mockResolvedValue([]);
     mockFs.rm.mockResolvedValue(undefined);
     mockFs.rename.mockRejectedValue(errno('EBUSY')); // deleted in place
+    mockGit.mockImplementation(gitListing([inFolder('a1')]));
+    mockFsUtils.pathExists.mockResolvedValue(false);
 
     await manager.remove('a1');
 
     const ran = mockGit.mock.calls.map((c) => c[0].join(' '));
-    expect(ran.slice(0, 2)).toEqual([`worktree unlock ${inFolder('a1')}`, `worktree remove ${inFolder('a1')}`]);
+    expect(ran).toEqual([`worktree unlock ${inFolder('a1')}`, 'worktree list --porcelain', forget(inFolder('a1')).join(' ')]);
     expect(savedManifest).toEqual({});
     mockFs.rename.mockReset();
   });

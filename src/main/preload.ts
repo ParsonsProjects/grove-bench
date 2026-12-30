@@ -168,6 +168,19 @@ const api: GroveBenchAPI = {
     };
   },
 
+  // Threads whose worktrees the sweep put in the trash
+  getTrashedThreads: () => ipcRenderer.invoke(IPC.TRASHED_THREADS_GET),
+  trashedThreadsShown: () => ipcRenderer.invoke(IPC.TRASHED_THREADS_SHOWN),
+  dismissTrashedThreads: () => ipcRenderer.invoke(IPC.TRASHED_THREADS_DISMISS),
+  openTrashedThreads: () => ipcRenderer.invoke(IPC.TRASHED_THREADS_OPEN),
+  onTrashedThreadsChanged: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on(IPC.TRASHED_THREADS_CHANGED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.TRASHED_THREADS_CHANGED, handler);
+    };
+  },
+
   // Mode control
   setMode: (sessionId: string, mode: string) =>
     ipcRenderer.invoke(IPC.AGENT_SET_MODE, sessionId, mode),

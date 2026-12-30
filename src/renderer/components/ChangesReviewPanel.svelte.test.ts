@@ -395,8 +395,9 @@ describe('ChangesReviewPanel — revert warnings', () => {
     expect(await view.findByText(/its unstaged edits too/)).toBeInTheDocument();
   });
 
-  it('says reverting a file added with git add -N deletes it', async () => {
-    const view = await openRevertFor([entry('src/new.ts', { staged: false, status: 'added' })]);
+  // 'copied': one like another file, with status.renames=copies.
+  it.each(['added', 'copied'] as const)('says reverting a file added with git add -N deletes it, shown as %s', async (status) => {
+    const view = await openRevertFor([entry('src/new.ts', { staged: false, status })]);
     const dialog = within(await view.findByRole('dialog'));
     expect(dialog.getByText('Discard file?')).toBeInTheDocument();
     expect(dialog.getByText(/was added with/)).toHaveTextContent('src/new.ts was added with git add -N, so git has none of its content, and reverting it deletes it from disk. This cannot be undone.');

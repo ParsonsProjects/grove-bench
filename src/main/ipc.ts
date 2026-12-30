@@ -1959,6 +1959,16 @@ export function registerHandlers() {
     await commit(worktree.path, message);
   });
 
+  /** Throw while another thread in `sessionId`'s folder is working: its
+   *  agent would keep editing files that are changing under it, or may be
+   *  the one running the operation. */
+  async function refuseWhileOthersWork(sessionId: string): Promise<void> {
+    const sharers = await worktreeManager.checkoutSharers(sessionId);
+    if (sharers.some((id) => id !== sessionId && sessionManager.isMidTurn(id))) {
+      throw new Error('Another thread in this folder is working. Wait for it to finish, then try again.');
+    }
+  }
+
   // A merge, rebase, cherry-pick or revert stopped part way (GitStatusResult.operation).
   for (const [channel, act] of [[IPC.GIT_OPERATION_CONTINUE, continueGitOperation], [IPC.GIT_OPERATION_ABORT, abortGitOperation]] as const) {
     ipcMain.handle(channel, async (_event, sessionId: string, kind: GitOperation['kind']) => {
@@ -1966,6 +1976,7 @@ export function registerHandlers() {
       if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
       // The agent may be the one running it, or editing the files it touches.
       if (sessionManager.isMidTurn(sessionId)) throw new Error('Wait for the agent to finish its turn.');
+      await refuseWhileOthersWork(sessionId);
       await act(worktree.path, kind);
     });
   }
@@ -2120,10 +2131,12 @@ export function registerHandlers() {
   // ─── Checkpoint rewind ───
 
   ipcMain.handle(IPC.AGENT_REWIND, async (_event, sessionId: string, userMessageId: string, options?: import('../shared/types.js').RewindOptions) => {
+    if (!options?.conversationOnly) await refuseWhileOthersWork(sessionId);
     await sessionManager.rewindFiles(sessionId, userMessageId, options);
   });
 
   ipcMain.handle(IPC.AGENT_BRING_BACK_FILES, async (_event, sessionId: string, copy: string) => {
+    await refuseWhileOthersWork(sessionId);
     await sessionManager.bringBackFiles(sessionId, copy);
   });
 
@@ -2829,6 +2842,21 @@ export function registerHandlers() {
       if (!w.isDestroyed()) w.webContents.send(IPC.FOLLOW_UPS_CHANGED, change);
     }
   });
+
+  // ─── Threads in the trash (WorktreeManager.trashThreadFolder) ───
+
+  ipcMain.handle(IPC.TRASHED_THREADS_GET, () => worktreeManager.trashedThreads());
+  ipcMain.handle(IPC.TRASHED_THREADS_SHOWN, () => worktreeManager.trashedThreadsShown());
+  ipcMain.handle(IPC.TRASHED_THREADS_DISMISS, () => worktreeManager.dismissTrashedThreads());
+  ipcMain.handle(IPC.TRASHED_THREADS_OPEN, () => {
+    const first = worktreeManager.trashedThreads()[0];
+    if (first) shell.showItemInFolder(first.path);
+  });
+  worktreeManager.onThreadsTrashed = () => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send(IPC.TRASHED_THREADS_CHANGED);
+    }
+  };
 
   // ─── Settings ───
 

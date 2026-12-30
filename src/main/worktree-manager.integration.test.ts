@@ -20,6 +20,8 @@ vi.mock('./logger.js', () => ({
 }));
 
 import { WorktreeManager } from './worktree-manager.js';
+import { resetAppStateForTests } from './app-state.js';
+import { TRASH_RETENTION_MS } from '../shared/types.js';
 
 // Real git is slow to start on Windows.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -580,5 +582,59 @@ describe('an existing branch that only a remote has, with real git', () => {
     await expect(new WorktreeManager().create({ repoPath: clone, branchName: 'v1', id: 'b1', useExisting: true }))
       .rejects.toThrow('Branch "v1" does not exist');
     expect(git(clone, 'worktree', 'list').split('\n')).toHaveLength(1);
+  });
+});
+
+describe('a project deleted and cloned again', () => {
+  beforeEach(() => {
+    resetAppStateForTests();
+    const manifest = readManifest();
+    manifest[ID].displayName = 'Add polling';
+    fs.writeFileSync(manifestPath(), JSON.stringify(manifest));
+    fs.writeFileSync(path.join(wtPath, 'work.txt'), 'not committed\n');
+    // The new clone knows nothing of the thread's worktree.
+    const clone = path.join(tmp, 'clone');
+    git(tmp, 'clone', '-q', repo, clone);
+    fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    fs.renameSync(clone, repo);
+  });
+  afterEach(() => resetAppStateForTests());
+
+  it('says which threads went and where their files are, until closed', async () => {
+    const manager = new WorktreeManager();
+    const told = vi.fn();
+    manager.onThreadsTrashed = told;
+    expect(await manager.cleanupOrphans(repo)).toBe(1);
+
+    expect(readManifest()).not.toHaveProperty(ID);
+    expect(told).toHaveBeenCalledTimes(1);
+    const [thread, ...more] = manager.trashedThreads();
+    expect(more).toEqual([]);
+    expect(thread).toEqual({ name: 'Add polling', repoPath: repo, path: expect.stringContaining(path.join(root, '.trash')) });
+    expect(fs.readFileSync(path.join(thread.path, 'work.txt'), 'utf8')).toBe('not committed\n');
+
+    // After a restart too.
+    expect(new WorktreeManager().trashedThreads()).toHaveLength(1);
+    manager.dismissTrashedThreads();
+    expect(manager.trashedThreads()).toEqual([]);
+  });
+
+  it('deletes the files a week after the notice was shown, not a week after they moved', async () => {
+    const manager = new WorktreeManager();
+    await manager.cleanupOrphans(repo);
+    const { path: files } = manager.trashedThreads()[0];
+    // Shut for a month: nobody has been told yet.
+    const back = Date.now() + 30 * 86_400_000;
+    expect(await manager.purgeTrash(back)).toBe(0);
+
+    expect(manager.trashedThreadsShown(back)).toEqual([expect.objectContaining({ shownAt: back })]);
+    // Shown again later, it still counts from the first time.
+    expect(manager.trashedThreadsShown(back + 1000)).toEqual([expect.objectContaining({ shownAt: back })]);
+    expect(await manager.purgeTrash(back + TRASH_RETENTION_MS - 1)).toBe(0);
+    expect(fs.existsSync(files)).toBe(true);
+
+    expect(await manager.purgeTrash(back + TRASH_RETENTION_MS)).toBe(1);
+    expect(fs.existsSync(files)).toBe(false);
+    expect(manager.trashedThreads()).toEqual([]);
   });
 });

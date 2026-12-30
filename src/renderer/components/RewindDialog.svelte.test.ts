@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, type Mock } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, waitFor, screen, fireEvent } from '@testing-library/svelte';
 
+import { mockGroveBench } from '../__mocks__/setup.js';
 import RewindDialog from './RewindDialog.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
@@ -44,6 +45,23 @@ describe('RewindDialog', () => {
     const rewindBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Rewind');
     expect(rewindBtn).toBeDefined();
     expect(rewindBtn!).not.toBeDisabled();
+  });
+
+  it("names the other threads in the folder, whose changes go back too, unless files stay", async () => {
+    const session = { branch: 'main', repoPath: '/repo', status: 'running' as const, direct: true };
+    store.sessions = [
+      { ...session, id: SID, displayName: 'Mine' },
+      { ...session, id: 'other', displayName: 'Fix login' },
+      { ...session, id: 'elsewhere', displayName: 'Not here' },
+    ];
+    mockGroveBench.getCheckoutSharers.mockResolvedValue([SID, 'other']);
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+
+    expect(await screen.findByTestId('rewind-others')).toHaveTextContent('Fix login works in this folder too, so what it changed goes back as well.');
+    await fireEvent.click(screen.getByLabelText(/Thread only/));
+    expect(screen.queryByTestId('rewind-others')).toBeNull();
+    mockGroveBench.getCheckoutSharers.mockImplementation((id: string) => Promise.resolve([id]));
   });
 
   it('keeps the preview of the message picked last when an earlier one arrives after it', async () => {
