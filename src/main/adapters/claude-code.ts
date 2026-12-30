@@ -281,6 +281,14 @@ export function limitHook(beforeToolUse: NonNullable<AdapterConfig['beforeToolUs
   };
 }
 
+/** The result of a turn that did nothing: as it resumes a conversation,
+ *  Claude Code first reports the background commands that ended with the
+ *  last process, as a turn of its own that never reaches the model. */
+function isEmptyNotificationTurn(message: SDKMessage): boolean {
+  return message.type === 'result' && message.subtype === 'success' && !message.is_error
+    && message.num_turns === 0 && !message.result && message.origin?.kind === 'task-notification';
+}
+
 /**
  * A PreToolUse hook for what Grove refuses whatever the mode: canUseTool
  * isn't asked about the calls Claude Code runs by itself (reads, read-only
@@ -2682,12 +2690,24 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // Steers sent into the running turn, and the result held while one is
     // unread (claude-steers.ts).
     const steers = new SteerTracker();
+    // A prompt was sent that no result has answered yet.
+    let promptWaiting = false;
 
     function* handleMessage(message: SDKMessage): Generator<AdapterEvent> {
       // Capture session ID from system_init
       if (message.type === 'system' && message.subtype === 'init') {
         sessionId = message.session_id;
+        // One opens every turn, a slash command's and one Claude starts by
+        // itself included, and none comes without a turn.
+        yield { type: 'turn_started' };
       }
+      // Its result isn't the prompt's: the prompt's own turn comes next. What
+      // it cost, if anything, is in the running totals of that turn's result.
+      if (isEmptyNotificationTurn(message)) {
+        if (!promptWaiting) yield { type: 'turn_empty' };
+        return;
+      }
+      if (message.type === 'result') promptWaiting = false;
       if (message.type === 'result' && message.modelUsage) learnContextWindows(message.modelUsage);
 
       // The conversation to resume is gone. Say so instead of passing on
@@ -2780,6 +2800,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           message: { role: 'user', content: userMessageContent(message) },
           parent_tool_use_id: null,
         } as SDKUserMessage;
+        promptWaiting = true;
         if (held) held.push(input);
         else inputController.enqueue(input);
       },
@@ -2812,6 +2833,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // only starting.
         if (held?.length) {
           held = [];
+          promptWaiting = false;
           return 'unsent';
         }
         // Cancels the in-flight turn via a control request but leaves the

@@ -239,6 +239,9 @@ export interface ManagedSession {
    *  renderer's history replay (turnState) only. Never logged: a
    *  description can hold a command line's secrets. */
   liveBackgroundTasks?: LiveBackgroundTask[];
+  /** When the last of them ended (ms). The agent then starts a turn to report
+   *  on it, and idle sleep gives it a moment to. */
+  backgroundTasksEndedAt?: number;
   /** Set when the agent compacts the context, with the size it estimated
    *  after (if it gave one), and cleared by its next usage event or the next
    *  message sent. A turn that ends with it set has no newer size, so one is

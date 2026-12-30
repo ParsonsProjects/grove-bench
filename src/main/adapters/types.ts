@@ -337,7 +337,13 @@ export type AdapterEvent =
   // A steer (AgentQueryHandle.steer) the agent has read, or let go of
   // unread. Only the session manager sees these (claude-steers.ts).
   | { type: 'steer_read'; uuid: string }
-  | { type: 'steer_dropped'; uuid: string };
+  | { type: 'steer_dropped'; uuid: string }
+  // A turn the agent starts, whoever asked for it: sent as it starts, ahead
+  // of any reply, by an adapter whose agent always ends one with a result.
+  // `turn_empty` stands in for the result of one that did nothing and that
+  // nobody asked for. Only the session manager sees these.
+  | { type: 'turn_started' }
+  | { type: 'turn_empty' };
 
 /** Thrown by a handle's `events` when the agent no longer has the conversation
  *  it was asked to resume (e.g. its transcript was deleted). The session

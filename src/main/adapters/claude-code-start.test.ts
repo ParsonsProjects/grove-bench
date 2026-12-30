@@ -596,7 +596,8 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
     fake.send(init('sess-1'));
     fake.end();
     const events = await drain(handle);
-    expect(events[0]).toMatchObject({ type: 'system_init', sessionId: 'sess-1' });
+    // Every init opens a turn, which counts from there.
+    expect(events).toEqual([{ type: 'turn_started' }, expect.objectContaining({ type: 'system_init', sessionId: 'sess-1' })]);
     expect(handle.getSessionId()).toBe('sess-1');
   });
 
@@ -613,6 +614,59 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
     await expect(drain(handle)).resolves.toEqual([expect.objectContaining({
       type: 'result', subtype: 'error_during_execution', isError: true, errors: ['No conversation found with session ID gone'],
     })]);
+  });
+
+  // A resumed conversation's background commands ended with the last process:
+  // the CLI reports that as a turn of its own, ahead of the prompt's.
+  describe("the empty turn about the last process's background commands", () => {
+    const empty = { type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 0, duration_ms: 1, total_cost_usd: 6, modelUsage: {}, origin: { kind: 'task-notification' } };
+    const answer = { ...empty, result: 'done', num_turns: 1, total_cost_usd: 7, origin: undefined };
+    const prior = { resumeSessionId: 's1', priorCostUsd: 5 };
+    const ends = (events: AdapterEvent[]) => events.filter((e) => e.type === 'result' || e.type === 'turn_empty');
+
+    it("doesn't end the turn of a prompt sent meanwhile, whose own result carries any cost", async () => {
+      const { handle, fake } = await start(prior);
+      handle.sendMessage({ text: 'carry on' });
+      for (const m of [init('s1'), empty, init('s1'), answer]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle))).toEqual([expect.objectContaining({ type: 'result', result: 'done', totalCostUsd: 2, sessionCostUsd: 7 })]);
+    });
+
+    it('ends without a result when no prompt is waiting', async () => {
+      const { handle, fake } = await start(prior);
+      for (const m of [init('s1'), empty]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle))).toEqual([{ type: 'turn_empty' }]);
+    });
+
+    it('ends without one again once the prompt has had its result', async () => {
+      const { handle, fake } = await start(prior);
+      handle.sendMessage({ text: 'carry on' });
+      for (const m of [init('s1'), answer, init('s1'), empty]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle)).map((e) => e.type)).toEqual(['result', 'turn_empty']);
+    });
+
+    it('ends without one when the prompt was stopped before the agent was given it', async () => {
+      const fake = fakeQuery();
+      // Holds the prompt back, as Default effort does until it is applied.
+      fake.q.applyFlagSettings.mockImplementationOnce(() => new Promise<void>(() => {}));
+      query.mockImplementationOnce(() => fake.q);
+      const handle = await describedAdapter().start(config({ model: 'claude-opus-4-8', ...prior }));
+      handle.sendMessage({ text: 'oops' });
+      expect(await handle.interrupt!()).toBe('unsent');
+      for (const m of [init('s1'), empty]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle))).toEqual([{ type: 'turn_empty' }]);
+    });
+
+    it('is told from a turn about a task that did something, or one that says why it did not run', async () => {
+      const { handle, fake } = await start(prior);
+      handle.sendMessage({ text: 'carry on' });
+      for (const m of [{ ...empty, num_turns: 1, result: 'The build is done.' }, { ...empty, result: 'Blocked by a hook' }]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle)).map((e) => e.type)).toEqual(['result', 'result']);
+    });
   });
 
   it('stops reading once aborted', async () => {

@@ -115,6 +115,10 @@ function messageInThread(session: ManagedSession, uuid: string): boolean {
   return session.eventHistory.some((e) => e.type === 'user_message' && e.uuid === uuid);
 }
 
+/** How long idle sleep waits once a thread's last background task has ended,
+ *  for the agent to start its turn about it. */
+const TASKS_ENDED_HOLD_MS = 30_000;
+
 /** Why idle sleep must leave `session` awake for now, or null when it can
  *  sleep. Checked here rather than trusting the renderer's view alone. */
 function sleepRefusal(session: ManagedSession): string | null {
@@ -131,6 +135,7 @@ function sleepRefusal(session: ManagedSession): string | null {
     const types = [...new Set(tasks.values())].filter((t): t is string => !!t && /^\w{1,40}$/.test(t));
     return `${tasks.size} background task${tasks.size > 1 ? 's' : ''} running${types.length > 0 ? ` (${types.join(', ')})` : ''}`;
   }
+  if (session.backgroundTasksEndedAt !== undefined && Date.now() - session.backgroundTasksEndedAt < TASKS_ENDED_HOLD_MS) return 'a background task has only just ended';
   return null;
 }
 
@@ -879,6 +884,7 @@ class AgentSessionManager {
     // history, so a replay ends with them gone as well.
     session.backgroundTasks = new Map();
     session.liveBackgroundTasks = [];
+    session.backgroundTasksEndedAt = undefined;
     if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [] });
     // Only a resumed conversation can turn out to be missing.
     session.promptsBeforeInit = resumingProviderSession ? { handle, prompts: [] } : null;
@@ -908,6 +914,13 @@ class AgentSessionManager {
           // Not from a run that was stopped or replaced: its steers went
           // back to the window already (returnUnreadSteers).
           if (session.queryHandle === handle) this.settleSteer(session, adapterEvent);
+          continue;
+        }
+        // So are these (AdapterEvent).
+        if (adapterEvent.type === 'turn_started' || adapterEvent.type === 'turn_empty') {
+          if (abortController.signal.aborted) break;
+          if (adapterEvent.type === 'turn_started') this.turnUnderWay(session, handle);
+          else this.endEmptyTurn(session, handle, emit);
           continue;
         }
         if (!TRANSIENT_EVENT_TYPES.has(adapterEvent.type)) {
@@ -961,19 +974,19 @@ class AgentSessionManager {
         }
 
         // A reply means a turn is running, including ones the agent starts
-        // itself (e.g. when a background task finishes). A subagent's work
-        // doesn't: a background one carries on after the turn ends.
+        // itself (e.g. when a background task finishes), for an agent that
+        // doesn't say so sooner (turn_started). A subagent's work doesn't: a
+        // background one carries on after the turn ends.
         if ((event.type === 'assistant_text' || event.type === 'assistant_tool_use'
           || event.type === 'thinking' || event.type === 'partial_text') && !subagentParent(event)) {
-          session.turnHandle = handle;
-          turnActive(session.limits);
-          this.watchTurnFiles(session);
+          this.turnUnderWay(session, handle);
         }
         // The agent's whole set of running background tasks, for idle sleep.
         // Taken as is each time rather than paired from task_started and
         // task_notification, which can go missing and would keep a finished
         // task running for good.
         if (event.type === 'background_tasks_changed' && session.queryHandle === handle) {
+          if (session.backgroundTasks?.size && event.tasks.length === 0) session.backgroundTasksEndedAt = Date.now();
           session.backgroundTasks = new Map(event.tasks.map((t) => [t.taskId, t.taskType]));
           session.liveBackgroundTasks = event.tasks;
         }
@@ -1173,6 +1186,23 @@ class AgentSessionManager {
         (this.sessions.get(id) ?? session).emit?.({ type: 'memory_autosave', status: 'completed', filesWritten });
       },
     };
+  }
+
+  /** `handle`'s agent is in a turn, whoever started it. */
+  private turnUnderWay(session: ManagedSession, handle: AgentQueryHandle): void {
+    session.turnHandle = handle;
+    turnActive(session.limits);
+    this.watchTurnFiles(session);
+  }
+
+  /** The turn under way did nothing and nobody asked for it (turn_empty):
+   *  over without a result, which would read as a finished turn. */
+  private endEmptyTurn(session: ManagedSession, handle: AgentQueryHandle, emit: Emit): void {
+    if (session.turnHandle === handle) session.turnHandle = null;
+    turnStopped(session.limits);
+    void this.endTurnFiles(session, emit);
+    this.runHeldMcpReconnects(session);
+    this.runHeldRestart(session);
   }
 
   /** A turn's result from `handle`'s run: list the files the turn made, count

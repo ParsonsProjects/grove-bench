@@ -4240,6 +4240,34 @@ describe('AgentSessionManager sleep and wake', () => {
     await sessionManager.destroySession('test-sleep-own-turn');
   });
 
+  it('counts a turn from its start, before the agent has said anything', async () => {
+    const { session } = await startSession('test-sleep-turn-start');
+
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-sleep-turn-start').midTurn).toBe(true));
+    expect(await sessionManager.sleepSession('test-sleep-turn-start')).toBe(false);
+    // The session manager's own: not for the thread.
+    expect(session.eventHistory.map((e) => e.type)).not.toContain('turn_started');
+
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(async () => expect(await sessionManager.sleepSession('test-sleep-turn-start')).toBe(true));
+
+    await sessionManager.destroySession('test-sleep-turn-start');
+  });
+
+  it('an empty turn ends without a result', async () => {
+    const { session } = await startSession('test-sleep-empty-turn');
+
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-sleep-empty-turn').midTurn).toBe(true));
+    mockAdapter.control!.emitEvent({ type: 'turn_empty' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-sleep-empty-turn').midTurn).toBe(false));
+
+    expect(session.eventHistory.map((e) => e.type)).not.toContain('result');
+    expect(await sessionManager.sleepSession('test-sleep-empty-turn')).toBe(true);
+    await sessionManager.destroySession('test-sleep-empty-turn');
+  });
+
   it('a background subagent working after the turn ends does not start one', async () => {
     const { win } = await startSession('test-sleep-subagent');
 
@@ -4360,7 +4388,16 @@ describe('AgentSessionManager sleep and wake', () => {
     expect(session.status).toBe('running');
 
     mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [] });
-    await vi.waitFor(async () => expect(await sessionManager.sleepSession('test-sleep-bg')).toBe(true));
+    await vi.waitFor(() => expect(session.backgroundTasks?.size).toBe(0));
+    // The agent is about to start a turn to report on it.
+    expect(await sessionManager.sleepSession('test-sleep-bg')).toBe(false);
+    const later = Date.now() + 31_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      expect(await sessionManager.sleepSession('test-sleep-bg')).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
 
     await sessionManager.destroySession('test-sleep-bg');
   });
