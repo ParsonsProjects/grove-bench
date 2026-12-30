@@ -35,6 +35,17 @@ export function parseTabShortcut(e: { altKey: boolean; key: string; code?: strin
   return TAB_BY_KEY[e.key] ?? (digit ? TAB_BY_KEY[digit] : undefined) ?? null;
 }
 
+/**
+ * The number of the thread Ctrl+1 to Ctrl+9 opens (Cmd too), or null for
+ * another key. Digits are read as for the tabs above: by place too, and not
+ * from the number pad.
+ */
+export function parseThreadShortcut(e: { key: string; code?: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean }): number | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.code?.startsWith('Numpad')) return null;
+  const digit = /^\d$/.test(e.key) ? e.key : /^Digit(\d)$/.exec(e.code ?? '')?.[1];
+  return Number(digit) || null;
+}
+
 /** How many dialogs are open over the page, not counting one on its way out. */
 export function modalCount(): number {
   return [...document.querySelectorAll('[aria-modal="true"]:not([data-state="closed"])')]

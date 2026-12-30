@@ -81,8 +81,10 @@
   import { panelStore } from '../stores/panels.svelte.js';
   import type { LinkedProjectStatus, SessionStatus, PrInfo } from '../../shared/types.js';
   import { limitedQueue } from '../lib/limited-queue.js';
-  import { navFollow, navStep, type NavItem } from '../lib/thread-list-nav.js';
+  import { navFollow, navStep, numberedRows, type NavItem } from '../lib/thread-list-nav.js';
   import { focusLost, focusMessageBox, keepFocus } from '../lib/return-focus.js';
+  import { modalOpen, parseThreadShortcut } from '../lib/keyboard-shortcuts.js';
+  import { watchHeldCtrl } from '../lib/held-ctrl.js';
   import { resizeByKey } from '../lib/resize-keys.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { splitSkillLine } from '../../shared/skill-line.js';
@@ -203,7 +205,7 @@
 
   type MenuItem = ThreadAction;
   // The same actions in the open thread's own menu (ThreadHeader).
-  onMount(() => threadActionsStore.provide({ items: getContextMenuItems, finish: finishThread }));
+  onMount(() => threadActionsStore.provide({ items: getContextMenuItems, finish: finishThread, open: (id) => openFromKeyboard(id, true) }));
 
   function getContextMenuItems(sessionId: string): MenuItem[] {
     const session = store.sessions.find(s => s.id === sessionId);
@@ -879,8 +881,10 @@
   async function destroySessionById(id: string, deleteBranch: boolean, onError: (message: string) => void = (m) => store.setError(m)): Promise<boolean> {
     destroying = new Set([...destroying, id]);
 
-    // Mark stopped immediately so the tab closes right away
+    // Mark stopped immediately so the tab closes right away, and not as one
+    // that reconnects when opened: Back (Alt+Left) would go to it.
     store.updateStatus(id, 'stopped');
+    store.clearDeferredResume(id);
 
     // Deactivate so the auto-resume $effect doesn't bring the tab back, and
     // land on the landing screen rather than another conversation.
@@ -1358,6 +1362,23 @@
     return items;
   });
 
+  /** What Ctrl+1 to Ctrl+9 open, and the number of each row by its key. */
+  let numbered = $derived(numberedRows(navItems));
+  let rowNumbers = $derived(new Map(numbered.map((row, i) => [row.key, i + 1])));
+  /** Ctrl is held: the rows show their numbers. */
+  let showNumbers = $state(false);
+  onMount(() => watchHeldCtrl((held) => { showNumbers = held; }));
+
+  function openNumbered(e: KeyboardEvent) {
+    const n = parseThreadShortcut(e);
+    if (n === null) return;
+    // Taken also with no thread there, or it would go on to the page.
+    e.preventDefault();
+    if (e.repeat || modalOpen()) return;
+    const row = numbered[n - 1];
+    if (row) openFromKeyboard(row.thread, true);
+  }
+
   /** The item the keyboard was last on. */
   let navKey = $state<string | null>(null);
   /** The list's one Tab stop: where the keyboard was last, else the open
@@ -1370,10 +1391,12 @@
    *  Not for a row that was clicked: nobody using the mouse expects the
    *  keyboard to move to another row. */
   let inList = false;
-  /** The thread opened with Enter, while its message box is still to take
-   *  the keyboard. The row keeps it until then: a thread that is waking or
-   *  loading has no box yet. */
+  /** The thread opened from the keyboard, while its message box is
+   *  still to take the keyboard. What has it (the row) keeps it until then:
+   *  a thread that is waking or loading has no box yet. */
   let handingOver: string | null = null;
+  /** It takes the keyboard from whatever has it, not only from a row. */
+  let fromAnywhere = false;
 
   /** An item's own button: the first in its row or heading. */
   function navButton(key: string): HTMLElement | null {
@@ -1433,16 +1456,19 @@
     if (inList && navKey !== null && (focusLost() || stuck)) navButton(navKey)?.focus();
   }
 
-  /** Enter on a row: open the thread and go to its message box. Not the
-   *  click's toggle, which would close the open thread again. */
-  function openFromKeyboard(id: string) {
+  /** Enter on a row, or its number or Alt+Left from anywhere: open the thread and go to
+   *  its message box. Not the click's toggle, which would close the open
+   *  thread again. */
+  function openFromKeyboard(id: string, anywhere = false) {
     if (store.activeSessionId !== id) toggleSession(id, 1);
+    else if (document.activeElement?.matches('[data-message-box] textarea')) return;
     handingOver = id;
+    fromAnywhere = anywhere;
     focusMessageBox(id);
   }
 
   // The message box is there and has asked for the keyboard, which it takes
-  // only from nothing: let go of the row.
+  // only from nothing: let go of the row, or of whatever has it.
   $effect(() => {
     const wanted = store.messageBoxFocus;
     if (!handingOver || wanted === handingOver) return;
@@ -1453,16 +1479,28 @@
 
   async function letGo() {
     const at = document.activeElement;
-    if (!focusLost() && !at?.closest('[data-nav-key]')) return;
+    const onRow = !!at?.closest('[data-nav-key]');
+    const anywhere = fromAnywhere;
+    if (!focusLost() && !onRow && !anywhere) return;
     inList = false;
     if (at instanceof HTMLElement) at.blur();
     await tick();
     await tick();
     // The box couldn't take it (a panel covers the chat).
     if (!focusLost()) return;
+    if (anywhere && !onRow) {
+      if (at instanceof HTMLElement) at.focus({ preventScroll: true });
+      return;
+    }
     inList = true;
     void followRow();
   }
+
+  // The Rename dialog gives the keyboard back to the row it opened from. If
+  // the thread has moved to another row meanwhile, it goes there.
+  $effect(() => {
+    if (renamingSessionId === null && inList) void followRow();
+  });
 
   function navKeydown(e: KeyboardEvent) {
     if (!(e.target instanceof Element)) return;
@@ -1489,13 +1527,16 @@
       if (e.repeat) return;
       if (store.isOpenTab(session)) requestClose([session.id]);
       else requestDestroy(session.id);
+    } else if (e.key === 'F2') {
+      e.preventDefault();
+      if (!e.repeat) startRename(session.id, sessionLabel(session));
     }
   }
 
   /** A row's description for screen readers: its tooltip, then its keys.
    *  Spread on, as Svelte's types don't have aria-description yet. */
   function rowDescription(title: string, open: boolean) {
-    return { 'aria-description': `${title.replaceAll('\n', '. ')}. ${open ? 'Delete closes it' : 'Delete deletes it, after asking'}, and Shift+F10 opens its menu.` };
+    return { 'aria-description': `${title.replaceAll('\n', '. ')}. ${open ? 'Delete closes it' : 'Delete deletes it, after asking'}, F2 renames it, and Shift+F10 opens its menu.` };
   }
 
   /** To the board or back. The button pressed goes with the sidebar's other
@@ -1527,6 +1568,8 @@
   let followUpsLabel = $derived(openFollowUps === 0 ? 'Follow-ups' : `Follow-ups: ${openFollowUps} open`);
 
 </script>
+
+<svelte:window onkeydown={openNumbered} />
 
 <aside
   bind:this={sidebar}
@@ -1653,6 +1696,8 @@
     {@const stage = ship?.track.stage ?? PLAIN_BRANCH}
     {@const branchIconLabel = (session.noGit ? 'In the project folder (no git)' : session.direct ? 'Direct (no worktree)' : 'Worktree') + (ship?.summary ? `: ${ship.summary}` : '')}
     {@const title = rowTitle(session.id, label, fullSubtitle, shells?.tooltip)}
+    {@const number = rowNumbers.get(key)}
+    {@const hinted = number !== undefined && showNumbers}
     <!-- The quick action is a sibling of the row button, not inside it: a
          button can't hold another. It isn't a Tab stop: from the keyboard,
          Delete does the same (navKeydown). -->
@@ -1668,6 +1713,7 @@
         aria-current={store.activeSessionId === session.id ? 'true' : undefined}
         tabindex={key === navStop ? 0 : -1}
         data-region-focus={key === navStop || undefined}
+        aria-keyshortcuts={number ? `Control+${number}` : undefined}
         {...rowDescription(title, store.isOpenTab(session))}
         {title}
         class="w-full flex flex-col pl-4 pr-2 py-1.5 text-left transition-colors
@@ -1705,9 +1751,9 @@
             <span class="shrink-0 flex text-foreground/80" role="img" aria-label="To do" title="To do (right-click to clear)" data-row-todo><TodoMark /></span>
           {/if}
           {#if ts}
-            <!-- Invisible, not hidden, while the quick action sits over it, so the name doesn't reflow. -->
+            <!-- Invisible, not hidden, while the quick action or the number sits over it, so the name doesn't reflow. -->
             <span
-              class="shrink-0 text-micro text-muted-foreground {isDestroying ? '' : 'group-hover/session:invisible group-has-[:focus-visible]/session:invisible'}"
+              class="shrink-0 text-micro text-muted-foreground {isDestroying ? '' : hinted ? 'invisible' : 'group-hover/session:invisible group-has-[:focus-visible]/session:invisible'}"
               title="{session.lastActiveAt ? 'Last active' : 'Created'} {new Date(ts).toLocaleString()}"
             >{formatAge(ts)}</span>
           {/if}
@@ -1808,6 +1854,8 @@
           </Button>
         {/if}
       {/if}
+      <!-- Where the age is, and over the quick action. -->
+      {#if hinted}<Kbd variant="key" class="absolute top-2 right-2 bg-muted text-foreground pointer-events-none" aria-hidden="true" data-thread-number>{number}</Kbd>{/if}
     </div>
   {/snippet}
 
@@ -1865,10 +1913,13 @@
         {@const shells = describeShells(backgroundShells(session))}
         {@const title = rowTitle(session.id, name, subtitle, shells?.tooltip)}
         {@const key = railKey(session.id)}
+        {@const number = rowNumbers.get(key)}
+        {@const hinted = number !== undefined && showNumbers}
         <button
           data-nav-key={key}
           tabindex={key === navStop ? 0 : -1}
           data-region-focus={key === navStop || undefined}
+          aria-keyshortcuts={number ? `Control+${number}` : undefined}
           {...rowDescription(title, true)}
           onclick={(e) => { if (!isDestroying) toggleSession(session.id, e.detail); }}
           oncontextmenu={(e) => { if (isDestroying) { e.preventDefault(); return; } openContextMenu(e, session.id); }}
@@ -1888,6 +1939,7 @@
               <TerminalIcon class="size-2.5" />
             </span>
           {/if}
+          {#if hinted}<Kbd variant="key" class="absolute top-0 left-0 bg-muted text-foreground pointer-events-none" aria-hidden="true" data-thread-number>{number}</Kbd>{/if}
         </button>
       {/each}
     </div>

@@ -17,12 +17,13 @@ Closing a thread or deleting it closes its terminal and ends everything started 
 
 ## Keys
 
-The terminal gets nearly every key you press in it, `Tab`, `Esc` and the `Ctrl` keys included, so your shell works as it does anywhere else. That means `Ctrl+R`, `Ctrl+K`, `Ctrl+B`, `Ctrl+N`, `Ctrl+G` and `Ctrl+F`, and `Alt+M`, `Alt+E` and `Alt+T`, don't do what they do in the rest of Grove Bench. These still do:
+The terminal gets nearly every key you press in it, `Tab`, `Esc` and the `Ctrl` keys included, so your shell works as it does anywhere else. That means `Ctrl+R`, `Ctrl+K`, `Ctrl+B`, `Ctrl+N`, `Ctrl+G` and `Ctrl+F`, and `Alt+M`, `Alt+E`, `Alt+T`, `Alt+Left` and `Alt+Right`, don't do what they do in the rest of Grove Bench. These still do:
 
 | Shortcut | Action |
 |----------|--------|
 | `F6` / `Shift+F6` | Leave the terminal, for the next or the previous part of the window |
 | `Alt+1` to `Alt+7` | Open another panel, or go back to the thread |
+| `Ctrl+1` to `Ctrl+9` | Open one of the first nine threads in the list |
 | `F1`, `Ctrl+,`, `Ctrl+Shift+A`, `Ctrl+Shift+T` | Help, Settings, the agent monitor, and reopening a thread |
 
 To get into the terminal from the keyboard, press `Alt+4` to open it, then `Alt+4` again.

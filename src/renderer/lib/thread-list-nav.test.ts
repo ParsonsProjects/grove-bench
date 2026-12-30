@@ -1,10 +1,23 @@
 import { describe, it, expect } from 'vitest';
-import { navFollow, navStep, type NavItem } from './thread-list-nav.js';
+import { navFollow, navStep, numberedRows, type NavItem } from './thread-list-nav.js';
 
 const heading = (key: string): NavItem => ({ key });
 const row = (under: string, thread: string): NavItem => ({ key: `${under}|${thread}`, thread });
 
 const list = [heading('working'), row('working', 'a'), heading('idle'), row('idle', 'b'), row('idle', 'c')];
+
+describe('numberedRows', () => {
+  it('counts threads only, each at its first row', () => {
+    expect(numberedRows([{ key: 'draft' }, ...list, heading('mine'), row('mine', 'a'), row('mine', 'd')]))
+      .toEqual([row('working', 'a'), row('idle', 'b'), row('idle', 'c'), row('mine', 'd')]);
+    expect(numberedRows([heading('empty')])).toEqual([]);
+  });
+
+  it('stops at nine', () => {
+    const many = Array.from({ length: 12 }, (_, i) => row('all', String(i)));
+    expect(numberedRows(many)).toEqual(many.slice(0, 9));
+  });
+});
 
 describe('navStep', () => {
   it('goes through headings and rows, and stops at the ends', () => {

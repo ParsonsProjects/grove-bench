@@ -12,6 +12,8 @@ interface Provided {
   items: (sessionId: string) => ThreadAction[];
   /** Close a thread that's dealt with and open the next that wants you. */
   finish: (sessionId: string) => void;
+  /** Open a thread and go to its message box, wherever the keyboard is. */
+  open: (sessionId: string) => void;
 }
 
 /**
@@ -36,6 +38,10 @@ class ThreadActionsStore {
 
   finish(sessionId: string) {
     this.provided?.finish(sessionId);
+  }
+
+  open(sessionId: string) {
+    this.provided?.open(sessionId);
   }
 }
 

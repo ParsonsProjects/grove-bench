@@ -31,6 +31,11 @@ describe('previewKeyAction', () => {
 
   it("hands Grove's shortcuts back to Grove", () => {
     for (const n of ['1', '2', '3', '4', '5', '6', '7']) expect(previewKeyAction(key(n, { alt: true }))).toEqual({ kind: 'grove' });
+    // The threads in the sidebar.
+    for (const n of ['1', '5', '9']) {
+      expect(previewKeyAction(key(n, { control: true }))).toEqual({ kind: 'grove' });
+      expect(previewKeyAction(key(n, { meta: true }))).toEqual({ kind: 'grove' });
+    }
     expect(previewKeyAction(key('b', { control: true }))).toEqual({ kind: 'grove' });
     expect(previewKeyAction(key('n', { control: true }))).toEqual({ kind: 'grove' });
     expect(previewKeyAction(key('k', { control: true }))).toEqual({ kind: 'grove' });
@@ -48,10 +53,12 @@ describe('previewKeyAction', () => {
   it('goes by where the key is on other layouts, but not on the number pad', () => {
     expect(previewKeyAction(key('т', { control: true, code: 'KeyN' }))).toEqual({ kind: 'grove' });
     expect(previewKeyAction(key('é', { alt: true, code: 'Digit2' }))).toEqual({ kind: 'grove' });
+    expect(previewKeyAction(key('é', { control: true, code: 'Digit2' }))).toEqual({ kind: 'grove' });
     // A layout that moves the letters: by the letter it types.
     expect(previewKeyAction(key('x', { control: true, code: 'KeyB' }))).toBeNull();
     // Alt and digits there type a character by its code.
     expect(previewKeyAction(key('2', { alt: true, code: 'Numpad2' }))).toBeNull();
+    expect(previewKeyAction(key('2', { control: true, code: 'Numpad2' }))).toBeNull();
   });
 
   it('keeps Ctrl+R and Ctrl+F in the page', () => {
@@ -60,7 +67,7 @@ describe('previewKeyAction', () => {
   });
 
   it('leaves normal typing and editing keys to the page', () => {
-    for (const k of [key('a'), key('c', { control: true }), key('v', { control: true }), key('z', { control: true }), key('8', { alt: true }), key('Enter')]) {
+    for (const k of [key('a'), key('c', { control: true }), key('v', { control: true }), key('z', { control: true }), key('8', { alt: true }), key('0', { control: true }), key('1', { control: true, shift: true }), key('Enter')]) {
       expect(previewKeyAction(k)).toBeNull();
     }
   });

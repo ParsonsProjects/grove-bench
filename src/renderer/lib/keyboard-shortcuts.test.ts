@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect } from 'vitest';
-import { matchesKey, modalCount, modalOpen, parseTabShortcut, TAB_BY_KEY } from './keyboard-shortcuts.js';
+import { matchesKey, modalCount, modalOpen, parseTabShortcut, parseThreadShortcut, TAB_BY_KEY } from './keyboard-shortcuts.js';
 import { isGroveWindowShortcut } from '../../shared/grove-shortcuts.js';
 
 describe('parseTabShortcut', () => {
@@ -31,6 +31,30 @@ describe('parseTabShortcut', () => {
     expect(parseTabShortcut({ altKey: true, key: '2', code: 'Numpad2' })).toBeNull();
     expect(parseTabShortcut({ altKey: true, ctrlKey: true, key: '2', code: 'Digit2' })).toBeNull();
     expect(parseTabShortcut({ altKey: true, shiftKey: true, key: '@', code: 'Digit2' })).toBeNull();
+  });
+});
+
+describe('parseThreadShortcut', () => {
+  it('maps Ctrl+1..9, and Cmd, to the thread by number', () => {
+    for (let n = 1; n <= 9; n++) {
+      expect(parseThreadShortcut({ ctrlKey: true, key: String(n), code: `Digit${n}` })).toBe(n);
+      expect(parseThreadShortcut({ metaKey: true, key: String(n) })).toBe(n);
+    }
+  });
+
+  it('returns null for other keys, and without Ctrl alone', () => {
+    expect(parseThreadShortcut({ ctrlKey: true, key: '0', code: 'Digit0' })).toBeNull();
+    expect(parseThreadShortcut({ ctrlKey: true, key: 'a', code: 'KeyA' })).toBeNull();
+    expect(parseThreadShortcut({ ctrlKey: true, key: 'F1', code: 'F1' })).toBeNull();
+    expect(parseThreadShortcut({ key: '1' })).toBeNull();
+    expect(parseThreadShortcut({ ctrlKey: true, shiftKey: true, key: '1' })).toBeNull();
+    // AltGr, which types a character.
+    expect(parseThreadShortcut({ ctrlKey: true, altKey: true, key: '2', code: 'Digit2' })).toBeNull();
+  });
+
+  it('goes by the key on AZERTY, and leaves the number pad alone', () => {
+    expect(parseThreadShortcut({ ctrlKey: true, key: 'é', code: 'Digit2' })).toBe(2);
+    expect(parseThreadShortcut({ ctrlKey: true, key: '2', code: 'Numpad2' })).toBeNull();
   });
 });
 
@@ -73,6 +97,17 @@ describe('tab shortcuts inside the Preview page', () => {
     for (const key of Object.keys(TAB_BY_KEY)) {
       expect(isGroveWindowShortcut({ key, ctrl: false, shift: false, alt: true })).toBe(true);
     }
+  });
+});
+
+describe('thread shortcuts inside the Preview page', () => {
+  it('are handed back to Grove, those keys and no others', () => {
+    for (const key of ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']) {
+      const taken = parseThreadShortcut({ key, ctrlKey: true }) !== null;
+      expect(isGroveWindowShortcut({ key, ctrl: true, shift: false, alt: false })).toBe(taken);
+    }
+    expect(isGroveWindowShortcut({ key: 'é', code: 'Digit2', ctrl: true, shift: false, alt: false })).toBe(true);
+    expect(isGroveWindowShortcut({ key: '1', ctrl: true, shift: true, alt: false })).toBe(false);
   });
 });
 

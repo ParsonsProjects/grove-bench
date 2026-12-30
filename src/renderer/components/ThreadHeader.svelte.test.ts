@@ -99,7 +99,7 @@ describe('ThreadHeader', () => {
   it('has the thread\'s actions in its menu, and closes on picking one', async () => {
     thread('claude-code');
     const rename = vi.fn();
-    const remove = threadActionsStore.provide({ items: (id) => [{ label: `Rename ${id}`, icon: 'rename', action: rename }], finish: vi.fn() });
+    const remove = threadActionsStore.provide({ items: (id) => [{ label: `Rename ${id}`, icon: 'rename', action: rename }], finish: vi.fn(), open: vi.fn() });
     render(ThreadHeader, props());
     await openMenu();
     await fireEvent.click(await row(/^Rename t1/));
@@ -113,7 +113,7 @@ describe('ThreadHeader', () => {
     thread('claude-code');
     const trigger = () => screen.getByRole('button', { name: 'About this thread' });
     let had: Element | null = null;
-    const remove = threadActionsStore.provide({ items: () => [{ label: 'Rename', icon: 'rename', action: () => { had = document.activeElement; } }], finish: vi.fn() });
+    const remove = threadActionsStore.provide({ items: () => [{ label: 'Rename', icon: 'rename', action: () => { had = document.activeElement; } }], finish: vi.fn(), open: vi.fn() });
     render(ThreadHeader, props());
     await openMenu();
     (await row(/^Rename/)).focus();
@@ -131,7 +131,7 @@ describe('ThreadHeader', () => {
   it('opens its menu when two actions share a name, as with two groups called New group', async () => {
     thread('claude-code');
     const add = { label: 'Add to New group', icon: 'folder' as const, action: vi.fn() };
-    const remove = threadActionsStore.provide({ items: () => [add, { ...add }], finish: vi.fn() });
+    const remove = threadActionsStore.provide({ items: () => [add, { ...add }], finish: vi.fn(), open: vi.fn() });
     try {
       render(ThreadHeader, props());
       await openMenu();

@@ -13,6 +13,7 @@
 | `F6` / `Shift+F6` | Go to the next or previous part of the window: the thread list, the thread, the message box, the panel beside it, and any notice in the corner. It is also the way out of the terminal and of a Preview page |
 | `Up` / `Down`, `Home` / `End` | Move through the thread list, a menu, a list of files or a list of results |
 | `Enter` on a thread in the list | Open it and go to its message box |
+| `F2` on a thread in the list | Rename it |
 | `Delete` on a thread in the list | Close it, or delete a closed one (it asks first) |
 | `Left` / `Right` on the edge of the sidebar or the side panel | Change its width |
 | `Up` / `Down`, `Page Up` / `Page Down`, `Home` in the thread | Scroll it. `End` goes to the latest message and follows it |
@@ -41,6 +42,8 @@ These leave you in the message box, so you can look and keep typing. Press the s
 | `Ctrl+F` | Search in the thread: `Up` / `Down` choose a match, `Enter` goes to it, `Escape` closes |
 | `Ctrl+K` | Open or close the [command palette](#command-palette): run nearly anything by name |
 | `Ctrl+R` | Find a thread, a message or a page (such as **memory** or **settings git**). Picking one puts you in its message box; `Esc` takes you back to where you were |
+| `Ctrl+1` to `Ctrl+9` | Open one of the first nine threads in the list, as it is now. Hold `Ctrl` to see their numbers |
+| `Alt+Left` / `Alt+Right` | Back to the thread you had open before, and forward again. Closed threads are skipped |
 | `Ctrl+G` | Back to **Pick a thread** (or the [grove map](settings.md#the-grove-general)), with no thread open. Clicking the tree logo at the left of the title bar does the same |
 | `Ctrl+N` | New thread draft (in the project picked in the sidebar, or the open thread's) |
 | `Ctrl+Shift+T` | Reopen the last thread you closed |
@@ -52,7 +55,7 @@ In the finder, `Up` / `Down` and `Page Up` / `Page Down` move through the result
 
 Inside a Preview page, browser keys work as usual (`F5`, `F12`, `Alt+Left`). See [Preview tab](preview-tab.md#keys-inside-the-page).
 
-In the terminal, the shell keeps its own keys, such as `Ctrl+R`, `Ctrl+K` and `Alt+M`. See [Terminal tab](terminal-tab.md).
+In the terminal, the shell keeps its own keys, such as `Ctrl+R`, `Ctrl+K`, `Alt+M` and `Alt+Left`. See [Terminal tab](terminal-tab.md).
 
 ## Command Palette
 

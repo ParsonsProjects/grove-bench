@@ -71,15 +71,19 @@ describe('TerminalPanel: the keyboard', () => {
   /** Whether the shell gets the key; false leaves it to Grove or the browser. */
   const shellGets = (key: string, over: KeyboardEventInit = {}) => xterm.keys!(new KeyboardEvent('keydown', { key, cancelable: true, ...over }));
 
-  it('lets F6 and Alt+1 to Alt+7 out to Grove, and leaves the rest to the shell', () => {
+  it('lets F6, Alt+1 to Alt+7 and Ctrl+1 to Ctrl+9 out to Grove, and leaves the rest to the shell', () => {
     render(TerminalPanel, { sessionId: SID });
     expect(shellGets('F6')).toBe(false);
     expect(shellGets('F6', { shiftKey: true })).toBe(false);
     for (const key of ['1', '2', '3', '4', '5', '6', '7']) expect(shellGets(key, { altKey: true })).toBe(false);
+    for (const key of ['1', '2', '3', '4', '5', '6', '7', '8', '9']) expect(shellGets(key, { ctrlKey: true })).toBe(false);
+    expect(shellGets('é', { ctrlKey: true, code: 'Digit2' })).toBe(false);
 
     for (const key of ['Tab', 'Escape', 'F5']) expect(shellGets(key)).toBe(true);
     for (const key of ['r', 'b', 'n', 'g', 'l', 'f', 'c']) expect(shellGets(key, { ctrlKey: true })).toBe(true);
     for (const key of ['8', 'm', 't', 'e']) expect(shellGets(key, { altKey: true })).toBe(true);
+    expect(shellGets('0', { ctrlKey: true })).toBe(true);
+    expect(shellGets('2', { ctrlKey: true, code: 'Numpad2' })).toBe(true);
     // AltGr, which types a character.
     expect(shellGets('@', { ctrlKey: true, altKey: true, code: 'Digit2' })).toBe(true);
   });

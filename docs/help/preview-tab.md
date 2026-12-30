@@ -42,7 +42,7 @@ Your page is a view of its own, so `Tab` doesn't go from the toolbar into it. Pr
 | `Alt+Left` / `Alt+Right` | Back / forward |
 | `Ctrl+L` or `Alt+D` | Go to the address bar |
 | `F6` / `Shift+F6` | Leave the page |
-| `Alt+1` to `Alt+7`, `Alt+M`, `Alt+T`, `Alt+E`, `Ctrl+B`, `Ctrl+G`, `Ctrl+K`, `Ctrl+N`, `Ctrl+Shift+A`, `Ctrl+Shift+T`, `Ctrl+,`, `F1` | Grove Bench shortcuts, as usual |
+| `Alt+1` to `Alt+7`, `Ctrl+1` to `Ctrl+9`, `Alt+M`, `Alt+T`, `Alt+E`, `Ctrl+B`, `Ctrl+G`, `Ctrl+K`, `Ctrl+N`, `Ctrl+Shift+A`, `Ctrl+Shift+T`, `Ctrl+,`, `F1` | Grove Bench shortcuts, as usual |
 
 Reload, back, forward, the address bar and `F12` work from the toolbar as well.
 

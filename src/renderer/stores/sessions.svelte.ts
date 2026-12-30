@@ -1,5 +1,7 @@
+import { untrack } from 'svelte';
 import type { PrerequisiteStatus, SessionStatus } from '../../shared/types.js';
 import { sortSessions, DEFAULT_SORT, type SessionSortState } from '../lib/session-sort.js';
+import { ThreadHistory, type HistoryStep } from './threadHistory.svelte.js';
 
 interface SessionEntry {
   id: string;
@@ -30,7 +32,7 @@ class SessionStore {
   /** Projects that are plain folders, not git repositories. */
   folderRepos = $state<string[]>([]);
   /** The open thread, or null (the landing, the draft). Moving off a thread
-   *  notes the time in lastLeftAt. */
+   *  notes the time in lastLeftAt, and opening one puts it in the history. */
   get activeSessionId(): string | null {
     return this._activeSessionId;
   }
@@ -38,6 +40,8 @@ class SessionStore {
     const left = this._activeSessionId;
     if (left !== null && left !== id) this.lastLeftAt.set(left, Date.now());
     this._activeSessionId = id;
+    // Untracked: an effect that opens a thread mustn't run again for this.
+    if (id !== null) untrack(() => this.history.opened(id));
   }
   private _activeSessionId = $state<string | null>(null);
   /** When the user last moved off each thread this run (ms), noted as it
@@ -45,6 +49,8 @@ class SessionStore {
    *  a visit that starts and ends between two ticks (idle-manager.ts). Plain:
    *  only that tick reads it. */
   readonly lastLeftAt = new Map<string, number>();
+  /** The threads opened this run, for Alt+Left and Alt+Right. */
+  private readonly history = new ThreadHistory();
   error = $state<string | null>(null);
   creating = $state(false);
   prerequisites = $state<PrerequisiteStatus | null>(null);
@@ -132,6 +138,21 @@ class SessionStore {
 
   get activeSession() {
     return this.sessions.find((s) => s.id === this.activeSessionId) ?? null;
+  }
+
+  /** Closed threads are passed over: opening one starts its agent again. */
+  private canGoTo = (id: string): boolean => this.sessions.some((s) => s.id === id && this.isOpenTab(s));
+
+  /** The thread that going back (-1) or forward (1) would open, if any. */
+  threadInHistory(step: HistoryStep): SessionEntry | null {
+    const id = this.history.peek(step, this.activeSessionId, this.canGoTo);
+    return this.sessions.find((s) => s.id === id) ?? null;
+  }
+
+  /** Move back or forward in the history, and give the thread to open
+   *  (lib/go-in-history.ts). */
+  stepInHistory(step: HistoryStep): string | null {
+    return this.history.go(step, this.activeSessionId, this.canGoTo);
   }
 
   /**
@@ -226,6 +247,7 @@ class SessionStore {
     // Back to the landing screen rather than jumping into another conversation.
     if (this.activeSessionId === id) this.activeSessionId = null;
     this.lastLeftAt.delete(id);
+    this.history.forget(id);
   }
 
   updateStatus(id: string, status: SessionStatus) {

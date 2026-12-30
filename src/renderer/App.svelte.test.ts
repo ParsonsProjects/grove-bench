@@ -14,6 +14,7 @@ import { boardStore } from './stores/board.svelte.js';
 import { followUpsStore } from './stores/followUps.svelte.js';
 import { agentMonitorStore } from './stores/agentMonitor.svelte.js';
 import { commandPaletteStore } from './stores/commandPalette.svelte.js';
+import { previewStore } from './stores/preview.svelte.js';
 import { TURN_SETTLE_MS } from './lib/turn-end.js';
 import { mockGroveBench } from './__mocks__/setup.js';
 
@@ -193,6 +194,137 @@ describe('App shortcuts', () => {
     await fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
     expect(await screen.findByRole('complementary', { name: 'Bookmarks' })).toBeInTheDocument();
     await fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+  });
+});
+
+describe('App: back and forward between threads', () => {
+  const alt = (key: string, over: KeyboardEventInit = {}, on: Element | Window = window) => fireEvent.keyDown(on, { key, code: key, altKey: true, ...over });
+
+  /** Three running threads, opened in order, so 'h3' is open. */
+  async function openThree() {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue([]);
+    getOpenTabs.mockResolvedValue([]);
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    render(App);
+    await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+    store.sessions = ['h1', 'h2', 'h3'].map((id) => ({ id, branch: id, repoPath: '/repo', status: 'running' }));
+    for (const id of ['h1', 'h2', 'h3']) {
+      store.activeSessionId = id;
+      flushSync();
+    }
+  }
+
+  afterEach(() => {
+    draftStore.discard();
+    boardStore.close();
+    store.finderOpen = false;
+    for (const id of ['h1', 'h2', 'h3']) {
+      store.removeSession(id);
+      messageStore.setActiveTab(id, 'activity');
+      messageStore.destroySession(id);
+      previewStore.forget(id);
+    }
+  });
+
+  it('goes back with Alt+Left and forward with Alt+Right, one thread a press', async () => {
+    await openThree();
+    // Always taken, so nothing else acts on it: fireEvent says false then.
+    expect(await alt('ArrowLeft')).toBe(false);
+    expect(store.activeSessionId).toBe('h2');
+    expect(await alt('ArrowLeft', { repeat: true })).toBe(false);
+    expect(store.activeSessionId).toBe('h2');
+    await alt('ArrowLeft');
+    expect(store.activeSessionId).toBe('h1');
+    await alt('ArrowRight');
+    expect(store.activeSessionId).toBe('h2');
+  });
+
+  it('leaves other keys alone, and the number pad, which types characters with Alt', async () => {
+    await openThree();
+    for (const over of [{ altKey: false }, { ctrlKey: true }, { shiftKey: true }, { metaKey: true }, { code: 'Numpad4' }]) {
+      expect(await alt('ArrowLeft', over)).toBe(true);
+    }
+    expect(store.activeSessionId).toBe('h3');
+  });
+
+  it('does nothing behind a dialog', async () => {
+    await openThree();
+    store.finderOpen = true;
+    await screen.findByRole('dialog', { name: 'Find a thread' });
+    expect(await alt('ArrowLeft')).toBe(false);
+    expect(store.activeSessionId).toBe('h3');
+  });
+
+  it('goes back from the board and from a draft, which is kept', async () => {
+    await openThree();
+    const before = settingsStore.current;
+    settingsStore.current = { ...before, boardView: true };
+    try {
+      boardStore.show();
+      flushSync();
+      await alt('ArrowLeft');
+      expect(store.activeSessionId).toBe('h3');
+      expect(boardStore.open).toBe(false);
+
+      draftStore.open('/repo');
+      flushSync();
+      expect(draftStore.visible).toBe(true);
+      await alt('ArrowLeft');
+      expect(store.activeSessionId).toBe('h3');
+      expect(draftStore.draft).not.toBeNull();
+    } finally {
+      settingsStore.current = before;
+    }
+  });
+
+  it("leaves the keys to Preview's page while the keyboard is in its panel", async () => {
+    await openThree();
+    previewStore.applyState('h3', 'user', { url: 'http://localhost:5173/', title: 'App', loading: false, canGoBack: true, canGoForward: true, error: null, crashed: false });
+    messageStore.setActiveTab('h3', 'preview');
+    const address = await screen.findByRole('textbox', { name: 'Address' }, { timeout: 5000 });
+    mockGroveBench.previewCommand.mockClear();
+    address.focus();
+    await alt('ArrowLeft', {}, address);
+    expect(mockGroveBench.previewCommand).toHaveBeenCalledExactlyOnceWith('h3', 'user', 'back');
+    expect(store.activeSessionId).toBe('h3');
+
+    // With the panel open but the keyboard elsewhere they are the threads'.
+    address.blur();
+    await alt('ArrowLeft', {}, document.body);
+    expect(mockGroveBench.previewCommand).toHaveBeenCalledTimes(1);
+    expect(store.activeSessionId).toBe('h2');
+  });
+
+  it('comes before a control that uses the arrow keys', async () => {
+    await openThree();
+    // A Segmented's option or a panel's edge: neither looks for Alt.
+    const control = document.body.appendChild(document.createElement('button'));
+    const used = vi.fn((e: Event) => e.preventDefault());
+    control.addEventListener('keydown', used);
+    try {
+      await alt('ArrowLeft', {}, control);
+      expect(store.activeSessionId).toBe('h2');
+      expect(used).not.toHaveBeenCalled();
+      await alt('ArrowLeft', { altKey: false }, control);
+      expect(used).toHaveBeenCalledTimes(1);
+    } finally {
+      control.remove();
+    }
+  });
+
+  it('leaves the keys to the shell in the terminal', async () => {
+    await openThree();
+    // As xterm builds it. It stops most keys itself, but not all.
+    const xterm = document.body.appendChild(document.createElement('div'));
+    xterm.className = 'terminal xterm';
+    const input = xterm.appendChild(document.createElement('textarea'));
+    try {
+      expect(await alt('ArrowLeft', {}, input)).toBe(true);
+      expect(store.activeSessionId).toBe('h3');
+    } finally {
+      xterm.remove();
+    }
   });
 });
 
