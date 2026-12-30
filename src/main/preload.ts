@@ -322,8 +322,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.AGENT_DIFF_HISTORY, sessionId),
   getCheckpointFiles: (sessionId: string, uuid: string, scope: 'turn' | 'since' | 'full') =>
     ipcRenderer.invoke(IPC.AGENT_CHECKPOINT_FILES, sessionId, uuid, scope),
-  getCheckpointFileDiff: (sessionId: string, uuid: string, scope: 'turn' | 'since' | 'full', filePath: string) =>
-    ipcRenderer.invoke(IPC.AGENT_CHECKPOINT_FILE_DIFF, sessionId, uuid, scope, filePath),
+  getCheckpointFileDiff: (sessionId: string, uuid: string, scope: 'turn' | 'since' | 'full', filePath: string, renamedFrom?: string) =>
+    ipcRenderer.invoke(IPC.AGENT_CHECKPOINT_FILE_DIFF, sessionId, uuid, scope, filePath, renamedFrom),
   getCheckpointFileLines: (sessionId: string, uuid: string, scope: 'turn' | 'since' | 'full', filePath: string) =>
     ipcRenderer.invoke(IPC.AGENT_CHECKPOINT_FILE_LINES, sessionId, uuid, scope, filePath),
 

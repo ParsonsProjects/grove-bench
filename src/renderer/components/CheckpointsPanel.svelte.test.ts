@@ -46,11 +46,18 @@ describe('CheckpointsPanel on the shared review panel', () => {
     await waitFor(() => expect(container.querySelector('[data-file-key="src/a.ts:false"]')).not.toBeNull());
     expect(mockGroveBench.getCheckpointFiles).toHaveBeenCalledWith(SID, 'u2', 'turn');
     await waitFor(() => expect(container.textContent).toContain('new line'));
-    expect(mockGroveBench.getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'u2', 'turn', 'src/a.ts');
+    expect(mockGroveBench.getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'u2', 'turn', 'src/a.ts', undefined);
     expect(getByText('Changed this turn')).toBeInTheDocument();
     // No git-client actions on a checkpoint comparison.
     expect(container.textContent).not.toContain('Stage');
     expect(container.textContent).not.toContain('Revert');
+  });
+
+  it("asks for a renamed file's diff with the name it had", async () => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [{ filePath: 'src/new.ts', origPath: 'src/old.ts', status: 'renamed', staged: false }] });
+    const { getByText } = render(CheckpointsPanel, { sessionId: SID });
+    await fireEvent.click(getByText('Add polling'));
+    await waitFor(() => expect(mockGroveBench.getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'u2', 'turn', 'src/new.ts', 'src/old.ts'));
   });
 
   it('labels an old checkpoint that stored attached file content with the message text instead', () => {

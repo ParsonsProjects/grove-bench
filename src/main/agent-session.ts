@@ -3592,10 +3592,10 @@ class AgentSessionManager {
     return session.checkpoints.files(id, session.worktreePath, uuid, scope);
   }
 
-  async getCheckpointFileDiff(id: string, uuid: string, scope: import('../shared/types.js').CheckpointDiffScope, relPath: string): Promise<import('../shared/types.js').FileDiffResult> {
+  async getCheckpointFileDiff(id: string, uuid: string, scope: import('../shared/types.js').CheckpointDiffScope, relPath: string, renamedFrom?: string): Promise<import('../shared/types.js').FileDiffResult> {
     const session = this.sessions.get(id);
     if (!session) throw new Error(`Thread ${id} not found`);
-    return session.checkpoints.fileDiff(id, session.worktreePath, uuid, scope, relPath);
+    return session.checkpoints.fileDiff(id, session.worktreePath, uuid, scope, relPath, renamedFrom);
   }
 
   async getCheckpointFileLines(id: string, uuid: string, scope: import('../shared/types.js').CheckpointDiffScope, relPath: string): Promise<import('../shared/types.js').FileLinesResult> {

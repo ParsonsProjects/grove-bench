@@ -2156,7 +2156,7 @@ export interface GroveBenchAPI {
   // Diff history tracking
   getDiffHistory(sessionId: string): Promise<DiffHistoryResult>;
   getCheckpointFiles(sessionId: string, uuid: string, scope: CheckpointDiffScope): Promise<GitStatusResult>;
-  getCheckpointFileDiff(sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string): Promise<FileDiffResult>;
+  getCheckpointFileDiff(sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string, renamedFrom?: string): Promise<FileDiffResult>;
   getCheckpointFileLines(sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string): Promise<FileLinesResult>;
 
   // Git status

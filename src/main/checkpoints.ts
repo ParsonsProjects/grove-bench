@@ -1,7 +1,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit } from './git.js';
+import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, fileDiffArgs, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit } from './git.js';
 import { copyIndex } from './index-copy.js';
 import { parseDiffRaw, parseNumstat as parseNumstatRows } from './git-status-parser.js';
 import { logger } from './logger.js';
@@ -727,10 +727,10 @@ export class CheckpointManager {
   }
 
   /** Recent working-tree snapshots. The review UI asks for the file list and
-   *  then several per-file diffs within a few hundred ms; those calls opt in
-   *  to reusing one tree object so they stay consistent with each other and
-   *  don't re-add the whole tree each time. Everything else (history stats,
-   *  the Rewind preview) always snapshots fresh. */
+   *  then several per-file diffs within a few hundred ms; the diffs opt in to
+   *  reusing the list's tree object so they stay consistent with it and don't
+   *  re-add the whole tree each time. Everything else (the list itself,
+   *  history stats, the Rewind preview) always snapshots fresh. */
   private workingTreeMemo = new Map<string, { oid: string; at: number }>();
   private static WORKING_TREE_REUSE_MS = 1000;
 
@@ -752,29 +752,30 @@ export class CheckpointManager {
    * the next one (or the working tree for the latest turn); `since` = this
    * checkpoint to the working tree; `full` = the session's oldest checkpoint
    * to the working tree. Null when the checkpoint cannot be found.
+   * `reuseRecent`: see writeWorkingTree.
    */
-  async range(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope): Promise<{ from: string; to: string } | null> {
+  async range(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, reuseRecent = true): Promise<{ from: string; to: string } | null> {
     if (scope === 'full') {
       await this.waitForPending(sessionId);
       let refs: CheckpointRef[] = [];
       try { refs = await this.listRefs(sessionId, cwd); } catch { /* no refs */ }
       if (refs.length === 0) return null;
-      return { from: refs[0].ref, to: await this.writeWorkingTree(sessionId, cwd, true) };
+      return { from: refs[0].ref, to: await this.writeWorkingTree(sessionId, cwd, reuseRecent) };
     }
     const ref = await this.resolveRef(sessionId, cwd, uuid);
     if (!ref) return null;
-    if (scope === 'since') return { from: ref, to: await this.writeWorkingTree(sessionId, cwd, true) };
+    if (scope === 'since') return { from: ref, to: await this.writeWorkingTree(sessionId, cwd, reuseRecent) };
     let refs: CheckpointRef[] = [];
     try { refs = await this.listRefs(sessionId, cwd); } catch { /* fall through */ }
     const idx = refs.findIndex(r => r.ref === ref);
     const next = idx >= 0 ? refs[idx + 1] : undefined;
-    return { from: ref, to: next ? next.ref : await this.writeWorkingTree(sessionId, cwd, true) };
+    return { from: ref, to: next ? next.ref : await this.writeWorkingTree(sessionId, cwd, reuseRecent) };
   }
 
   /** Files changed across a checkpoint comparison, with line counts and the
    *  new-side blob id as content hash. */
   async files(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope): Promise<GitStatusResult> {
-    const range = await this.range(sessionId, cwd, uuid, scope);
+    const range = await this.range(sessionId, cwd, uuid, scope, false);
     if (!range) return { entries: [], scopeError: scope === 'full' ? 'No checkpoints found for this thread' : 'No checkpoint found for this message' };
     const entries = parseDiffRaw(await git(['diff', '--raw', '-z', '--no-abbrev', range.from, range.to, '--', '.'], cwd));
     if (entries.length === 0) return { entries };
@@ -788,13 +789,14 @@ export class CheckpointManager {
     return { entries };
   }
 
-  /** Unified diff of one file across a checkpoint comparison. */
-  async fileDiff(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string): Promise<FileDiffResult> {
+  /** Unified diff of one file across a checkpoint comparison; `renamedFrom`
+   *  is the path a renamed one had before. */
+  async fileDiff(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string, renamedFrom?: string): Promise<FileDiffResult> {
     const imgExt = imageExtFor(relPath);
     if (imgExt) return { kind: 'image', ext: imgExt };
     const range = await this.range(sessionId, cwd, uuid, scope);
     if (!range) return { kind: 'text', patch: '' };
-    const diff = await gitPatch(['diff', range.from, range.to, '--', relPath], cwd);
+    const diff = await gitPatch(fileDiffArgs([range.from, range.to], relPath, renamedFrom), cwd);
     if (diff === null) return patchOverLimit();
     if (detectBinaryDiff(diff)) return { kind: 'binary' };
     return patchResult(diff);

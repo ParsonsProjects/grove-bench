@@ -2195,11 +2195,12 @@ export function registerHandlers() {
     return sessionManager.getCheckpointFiles(sessionId, uuid, scope);
   });
 
-  ipcMain.handle(IPC.AGENT_CHECKPOINT_FILE_DIFF, async (_event, sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string) => {
+  ipcMain.handle(IPC.AGENT_CHECKPOINT_FILE_DIFF, async (_event, sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string, renamedFrom?: string) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     const { relPath } = sanitizeWorktreeRelPath(worktree.path, filePath);
-    return sessionManager.getCheckpointFileDiff(sessionId, uuid, scope, relPath);
+    const from = renamedFrom ? sanitizeWorktreeRelPath(worktree.path, renamedFrom).relPath : undefined;
+    return sessionManager.getCheckpointFileDiff(sessionId, uuid, scope, relPath, from);
   });
 
   ipcMain.handle(IPC.AGENT_CHECKPOINT_FILE_LINES, async (_event, sessionId: string, uuid: string, scope: CheckpointDiffScope, filePath: string) => {

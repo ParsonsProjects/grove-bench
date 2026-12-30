@@ -72,7 +72,7 @@ class CheckpointStore {
   loadFileDiff(sessionId: string, entry: GitStatusEntry): Promise<FileDiffResult> {
     const selected = this.getSelected(sessionId);
     if (!selected) return Promise.resolve({ kind: 'text', patch: '' });
-    return window.groveBench.getCheckpointFileDiff(sessionId, selected, this.getScope(sessionId), entry.filePath);
+    return window.groveBench.getCheckpointFileDiff(sessionId, selected, this.getScope(sessionId), entry.filePath, entry.status === 'renamed' ? entry.origPath : undefined);
   }
 
   loadFileLines(sessionId: string, entry: GitStatusEntry): Promise<FileLinesResult> {

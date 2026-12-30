@@ -161,6 +161,35 @@ describe('checkpoints with real git', () => {
     ]);
   });
 
+  it("shows a renamed file's diff against the file it was, and one with a bracketed name", async () => {
+    write('old name.ts', 'one\ntwo\nthree\nfour\nfive\n');
+    write('[id].ts', 'was\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.renameSync(path.join(wt, 'old name.ts'), path.join(wt, 'new name.ts'));
+    write('new name.ts', 'one\ntwo\nthree\nfour\nsix\n');
+    write('[id].ts', 'is\n');
+    write('i.ts', 'another file the brackets match\n');
+
+    const { entries } = await mgr.files('s1', wt, 'u1', 'turn');
+    const renamed = entries.find((e) => e.filePath === 'new name.ts')!;
+    expect(renamed).toMatchObject({ status: 'renamed', origPath: 'old name.ts' });
+    const changed = async (file: string, renamedFrom?: string) => {
+      const diff = await mgr.fileDiff('s1', wt, 'u1', 'turn', file, renamedFrom);
+      return diff.kind === 'text' ? diff.patch.split('\n').filter((l) => /^(rename|[-+](?!--|\+\+))/.test(l)) : diff.kind;
+    };
+    expect(await changed('new name.ts', renamed.origPath)).toEqual(['rename from old name.ts', 'rename to new name.ts', '-five', '+six']);
+    expect(await changed('[id].ts')).toEqual(['-was', '+is']);
+  });
+
+  it('lists the files as they are each time it is asked, however soon after the last', async () => {
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    expect((await mgr.files('s1', wt, 'u1', 'since')).entries).toEqual([]);
+    write('late.ts', 'late\n');
+    expect((await mgr.files('s1', wt, 'u1', 'since')).entries.map((e) => e.filePath)).toEqual(['late.ts']);
+  });
+
   it('previews a rewind too long to show as the files it changes', async () => {
     // Colour on even outside a terminal: the preview must still be plain text.
     run(['config', 'color.ui', 'always'], wt);

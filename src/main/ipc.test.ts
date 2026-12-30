@@ -1986,6 +1986,12 @@ describe('git handlers', () => {
     expect(git.commit).toHaveBeenCalledWith(wt, 'Fix it', ':staged a.ts');
   });
 
+  it('AGENT_CHECKPOINT_FILE_DIFF passes on the name a renamed file had, in the worktree only', async () => {
+    await invoke(IPC.AGENT_CHECKPOINT_FILE_DIFF, 's1', 'u1', 'turn', 'new.ts', 'src/old.ts');
+    expect(m.sessionManager.getCheckpointFileDiff).toHaveBeenCalledWith('s1', 'u1', 'turn', 'new.ts', 'src/old.ts');
+    await expect(invoke(IPC.AGENT_CHECKPOINT_FILE_DIFF, 's1', 'u1', 'turn', 'new.ts', '../old.ts')).rejects.toThrow('Path traversal');
+  });
+
   it('GIT_STATUS reports a merge or rebase stopped part way, in either scope', async () => {
     const rebase = { kind: 'rebase' as const, branch: 'feat', incoming: 'main', step: 1, total: 2 };
     vi.mocked(git.gitOperation).mockResolvedValue(rebase);
