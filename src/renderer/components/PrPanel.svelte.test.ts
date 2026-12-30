@@ -1202,7 +1202,6 @@ describe('The PR button: a merge or rebase stopped part way', () => {
   afterEach(() => gitStatusStore.clear(ACTIVE));
 
   it('shows it on the button, and the PR tab opens Changes to finish it', async () => {
-    const refresh = vi.spyOn(gitStatusStore, 'refresh').mockResolvedValue(undefined);
     gitStatusStore.statusBySession = { ...gitStatusStore.statusBySession, [ACTIVE]: { entries: [], operation: { kind: 'rebase', branch: 'feat-a', incoming: 'main', step: 1, total: 2 } } };
     renderButton();
 
@@ -1212,8 +1211,6 @@ describe('The PR button: a merge or rebase stopped part way', () => {
     render(PrPanel, { props: { sessionId: ACTIVE } });
     await fireEvent.click(screen.getByRole('button', { name: /finish or abort it in the Changes tab/ }));
     expect(messageStore.getActiveTab(ACTIVE)).toBe('changes');
-    expect(refresh).toHaveBeenCalledWith(ACTIVE);
-    refresh.mockRestore();
   });
 
   it('shows nothing when none is under way', () => {

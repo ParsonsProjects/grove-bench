@@ -1,4 +1,4 @@
-import type { CommentAnchor, CommentLines, CommentPlace, DiffLine } from './diff-types.js';
+import type { CommentAnchor, CommentLines, CommentPlace, CommentSurroundings, DiffLine, Landmark } from './diff-types.js';
 
 /**
  * A line comment is on some code, not on a line number: the agent goes on
@@ -16,10 +16,11 @@ const read = (text: string) => (text.endsWith('\r') ? text.slice(0, -1) : text);
 
 /** The lines the diff shows on one side, by number, and which of them a
  *  comment on that side can be drawn under: an unchanged line takes those of
- *  the new side only. */
-interface Shown { text: Map<number, string>; ends: Set<number> }
+ *  the new side only. `old` has the unchanged lines' old numbers, for the new
+ *  side: edits don't move those. */
+interface Shown { text: Map<number, string>; ends: Set<number>; old: Map<number, number> }
 function shownOn(side: 'old' | 'new', lines: DiffLine[]): Shown {
-  const shown: Shown = { text: new Map(), ends: new Set() };
+  const shown: Shown = { text: new Map(), ends: new Set(), old: new Map() };
   for (const l of lines) {
     const changed = l.type === (side === 'old' ? 'del' : 'add');
     if (!changed && l.type !== 'context') continue;
@@ -27,8 +28,41 @@ function shownOn(side: 'old' | 'new', lines: DiffLine[]): Shown {
     if (n === undefined) continue;
     shown.text.set(n, l.text);
     if (changed || side === 'new') shown.ends.add(n);
+    if (!changed && side === 'new' && l.oldLineNum !== undefined) shown.old.set(n, l.oldLineNum);
   }
   return shown;
+}
+
+/** More than a bracket or a blank line, which are no sign of a place. */
+const saysSomething = (text: string) => /[\p{L}\p{N}]/u.test(text);
+
+/** The nearest line from `n` on that says where it is, with none hidden
+ *  before it. */
+function landmark({ text: shown, old }: Shown, n: number, step: 1 | -1): Landmark | undefined {
+  for (let text = shown.get(n); text !== undefined; text = shown.get(n += step)) {
+    if (saysSomething(text)) return { text: read(text), old: old.get(n) };
+    if (old.has(n)) return { old: old.get(n) };
+  }
+  return undefined;
+}
+
+function surroundings(shown: Shown, startLine: number, endLine: number): CommentSurroundings {
+  const unchanged = [...shown.old].find(([n]) => n >= startLine && n <= endLine);
+  return {
+    above: landmark(shown, startLine - 1, -1),
+    below: landmark(shown, endLine + 1, 1),
+    old: unchanged?.[1],
+    // Git shows unchanged lines after an added one, unless the file ends.
+    atEnd: shown.text.has(endLine) && !shown.old.has(endLine) && !shown.text.has(endLine + 1),
+  };
+}
+
+/** Whether lines that say the same are the same lines. Code put in right
+ *  above or below them changes one side, so one is enough. */
+function isSamePlace(was: CommentSurroundings, is: CommentSurroundings): boolean {
+  const same = <T>(a: T | undefined, b: T | undefined) => a !== undefined && a === b;
+  const sameLandmark = (a?: Landmark, b?: Landmark) => same(a?.text, b?.text) || same(a?.old, b?.old);
+  return same(was.old, is.old) || sameLandmark(was.above, is.above) || sameLandmark(was.below, is.below) || (!!was.atEnd && !!is.atEnd);
 }
 
 /** A commented line's text, and how far it is from the first. */
@@ -75,7 +109,7 @@ export function commentLines(lines: DiffLine[], { side, startLine, endLine }: Co
     out.push(text);
   }
   const at: CommentLines = { side, startLine, endLine, snippet: out.join('\n') };
-  return { ...at, repeated: startsWhere(shown, wroteOf(at)).length > 1 };
+  return { ...at, repeated: startsWhere(shown, wroteOf(at)).length > 1, around: surroundings(shown, startLine, endLine) };
 }
 
 /** Finds comments' lines in this diff. */
@@ -88,12 +122,14 @@ export function placer(lines: DiffLine[]): (c: CommentLines) => CommentPlace {
     const same = now.every((text, i) => text === undefined || read(text) === wrote[i].text);
     // Drawn under its last line, which has to be there for that.
     if (same && shown.ends.has(c.endLine)) return { at: 'here', startLine: c.startLine, endLine: c.endLine };
-    // Elsewhere, if it can only be there. A lone bracket or a blank line is
-    // no sign of it.
-    if (!c.repeated && /[\p{L}\p{N}]/u.test(c.snippet)) {
+    // Elsewhere, if it can only be there and what was around it is too: many
+    // lines (`return null;`) are in other code as well.
+    if (!c.repeated && c.around && saysSomething(c.snippet)) {
       const starts = startsWhere(shown, wrote);
       const endLine = starts[0] + c.endLine - c.startLine;
-      if (starts.length === 1 && shown.ends.has(endLine)) return { at: 'here', startLine: starts[0], endLine };
+      if (starts.length === 1 && shown.ends.has(endLine) && isSamePlace(c.around, surroundings(shown, starts[0], endLine))) {
+        return { at: 'here', startLine: starts[0], endLine };
+      }
     }
     return { at: same ? 'hidden' : 'changed' };
   };

@@ -5,8 +5,10 @@
  */
 
 // First what stays as it is: tabs, line ends, and the joiners and variation
-// selectors that make up an emoji.
-const HIDDEN = /([\t\n]|\r(?=\n|$)|(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{fe0f}])\u{200d}(?=\p{Extended_Pictographic})|(?<=\p{Extended_Pictographic})\u{fe0f}|(?<=[0-9#*])\u{fe0f}(?=\u{20e3}))|[\p{Default_Ignorable_Code_Point}\p{Cc}\u{2028}\u{2029}]/gu;
+// selectors that make up an emoji. The flags of England, Scotland and Wales
+// are a black flag and hidden letters: only those three, whole, as hidden
+// letters can spell anything.
+const HIDDEN = /([\t\n]|\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}|\r(?=\n|$)|(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{fe0f}])\u{200d}(?=\p{Extended_Pictographic})|(?<=\p{Extended_Pictographic})\u{fe0f}|(?<=[0-9#*])\u{fe0f}(?=\u{20e3}))|[\p{Default_Ignorable_Code_Point}\p{Cc}\u{2028}\u{2029}]/gu;
 
 const codeOf = (char: string) => `<U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`;
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { DiffScope, GitStatusEntry } from '../../shared/types.js';
-  import type { ReadStatus } from '../stores/gitStatus.svelte.js';
+  import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import ReviewDiffPanel from './ReviewDiffPanel.svelte';
   import ChangesTabs from './ChangesTabs.svelte';
   import UnpushedNote from './UnpushedNote.svelte';
@@ -10,9 +10,7 @@
   import { prStore } from '../stores/pr.svelte.js';
   import { checkoutId } from '../../shared/checkout-id.js';
   import { linkedReviewKey } from '../stores/review.svelte.js';
-  import { resolveBaseBranch } from '../lib/base-branch.js';
-  import { filesIn, openingScope, otherTabHint, scopeWith } from '../lib/changes-tabs.js';
-  import { errorMessage } from '../../shared/error-message.js';
+  import { otherTabHint, scopeWith } from '../lib/changes-tabs.js';
   import type { ChangesRequest } from '../stores/changesFocus.svelte.js';
 
   /**
@@ -49,125 +47,79 @@
   /** How often the files are read again while the agent works. */
   const WHILE_WORKING_MS = 5_000;
 
-  /** Until the user picks one, the tab with something in it when this opened
-   *  (openingScope). */
-  let scope = $state<DiffScope>('working');
-  let picked = false;
-  let opening = false;
-  /** What was last read, and compared with: the linked branch's PR's base,
-   *  else the Default base branch setting, else the project's default branch
-   *  (resolveBaseBranch). */
-  let status = $state<ReadStatus | null>(null);
-  let entries = $derived(status?.scope === scope ? status.entries : null);
-  let loading = $state(false);
+  /** Its status and the tab picked are kept as the thread's own are, under
+   *  this checkout's id. The panel isn't used for another project ({#key}). */
+  const id = untrack(() => checkoutId(sessionId, repoPath));
+  let scope = $derived(gitStatusStore.getScope(id).scope);
+  let status = $derived(gitStatusStore.getStatus(id));
+  /** The files of the tab shown, or null until they have been read. */
+  let entries = $derived(gitStatusStore.getEntries(id));
+  let loading = $derived(gitStatusStore.isLoading(id));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let name = $derived(sessionStore.repoDisplayName(repoPath));
   let isBranchScope = $derived(scope === 'branch');
-  let prBase = $derived(prStore.reviewablePr(checkoutId(sessionId, repoPath))?.baseRefName);
-
-  let projectBase: string | undefined;
-  /** Bumped per read, so an older answer can't replace a newer one. */
-  let generation = 0;
-  async function refresh() {
-    const mine = ++generation;
-    loading = true;
-    try {
-      const base = prBase ? { base: prBase, asPr: true } : { base: (projectBase ??= await resolveBaseBranch(repoPath)) };
-      if (mine !== generation) return;
-      const read = () => window.groveBench.getGitStatus(sessionId, { scope, ...base, linkedRepo: repoPath });
-      let result = await read();
-      if (mine !== generation) return;
-      if (opening && result.error === undefined) {
-        opening = false;
-        const next = status && filesIn(result, scope) ? scope : openingScope(result, !!prBase);
-        if (next !== scope) {
-          scope = next;
-          result = await read();
-          if (mine !== generation) return;
-        }
-      }
-      status = { ...result, ...base, scope };
-    } catch (e) {
-      // Skipped or failed: what was shown stays, if anything was.
-      if (mine === generation && !entries) status = { entries: [], error: errorMessage(e, "Couldn't read the changes"), scope };
-    } finally {
-      if (mine === generation) loading = false;
-    }
-  }
+  let prBase = $derived(prStore.reviewablePr(id)?.baseRefName);
 
   // The branch's PR is known only once its status is read, often after the
   // first read here: its base is what to compare with.
   $effect(() => {
     if (!prBase) return;
-    untrack(() => { if (active && status && !(status.asPr && status.base === prBase)) void refresh(); });
+    untrack(() => { if (active && gitStatusStore.hasStatus(id) && !(status.asPr && status.base === prBase)) void gitStatusStore.reload(id); });
   });
 
   // Read when shown.
   $effect(() => {
-    if (!active) return;
-    untrack(() => {
-      opening = !picked;
-      if (opening && status && status.error === undefined) scope = openingScope(status, !!prBase);
-      void refresh();
-    });
+    if (active) untrack(() => gitStatusStore.opened(id));
   });
 
   // A turn may have changed, committed or pushed files there.
   let prevRunning = false;
   $effect(() => {
     const running = isRunning;
-    if (prevRunning && !running && active) untrack(() => void refresh());
+    if (prevRunning && !running && active) untrack(() => void gitStatusStore.refresh(id));
     prevRunning = running;
   });
 
   $effect(() => {
     if (!active || !isRunning) return;
-    const timer = setInterval(() => void refresh(), WHILE_WORKING_MS);
+    const timer = setInterval(() => void gitStatusStore.refresh(id), WHILE_WORKING_MS);
     return () => clearInterval(timer);
   });
 
   $effect(() => {
     if (!active) return;
-    const onFocus = () => void refresh();
+    const onFocus = () => void gitStatusStore.refresh(id);
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   });
-
-  /** The user picked a tab, or a file asked for is in it. */
-  function show(next: DiffScope, byUser = false) {
-    if (byUser) picked = true;
-    opening = false;
-    scope = next;
-    return refresh();
-  }
 
   /** The request the list has been read for since it was asked, so a list
    *  from before the edit never decides. */
   let readFor = $state<number | null>(null);
   let focusId = $derived(focus?.id ?? null);
   $effect(() => {
-    const id = focusId;
-    if (id === null || untrack(() => readFor) === id) return;
-    untrack(() => void readForRequest(id));
+    const request = focusId;
+    if (request === null || untrack(() => readFor) === request) return;
+    untrack(() => void readForRequest(request));
   });
-  async function readForRequest(id: number) {
-    await refresh();
-    if (focus?.id !== id) return;
-    const has = status && scopeWith(status, focus.path, focusFirst);
-    if (has && has !== scope) await show(has);
-    if (focus?.id === id) readFor = id;
+  async function readForRequest(request: number) {
+    const read = await gitStatusStore.reload(id);
+    if (focus?.id !== request) return;
+    const has = read && scopeWith(read, focus.path, focusFirst);
+    if (has && has !== scope) await gitStatusStore.showScope(id, has);
+    if (focus?.id === request) readFor = request;
   }
   let focusFile = $derived(focus && readFor === focus.id ? focus.path : null);
 
-  let sourceKey = $derived(`linked:${repoPath}:${isBranchScope ? `branch:${status?.asPr ? 'pr:' : ''}${status?.base ?? ''}` : 'working'}`);
+  let sourceKey = $derived(`linked:${repoPath}:${isBranchScope ? `branch:${status.asPr ? 'pr:' : ''}${status.base ?? ''}` : 'working'}`);
   /** Said with each line comment the agent gets: the files are another
    *  project's, in the worktree the thread has of it (the prompt says
    *  where). Not the path, which arrives with the status after the first
    *  read: a comment written before it would then stop showing. */
   let where = $derived(`in ${name}, in this thread's worktree of it`);
-  let commentContext = $derived(isBranchScope ? `${where}, branch vs ${status?.base ?? 'base'}` : `${where}, uncommitted`);
+  let commentContext = $derived(isBranchScope ? `${where}, branch vs ${status.base ?? 'base'}` : `${where}, uncommitted`);
   let emptyTitle = $derived(
-    !status || !entries
+    !entries
       ? 'Loading changes…'
       : status.error !== undefined
         ? "Couldn't read the changes"
@@ -176,11 +128,11 @@
           : `No uncommitted changes in ${name}`,
   );
   let emptyHint = $derived.by(() => {
-    if (!status || !entries || status.error !== undefined) return undefined;
+    if (!entries || status.error !== undefined) return undefined;
     if (isRunning && !isBranchScope) return `Edits in ${name} show up here as the agent makes them`;
     return otherTabHint(status, scope);
   });
-  let unpushed = $derived(isBranchScope ? prStore.unpushedCount(checkoutId(sessionId, repoPath)) : 0);
+  let unpushed = $derived(isBranchScope ? prStore.unpushedCount(id) : 0);
 
   function loadDiff(entry: GitStatusEntry) {
     return window.groveBench.getFileDiff(sessionId, entry.filePath, entry.staged, {
@@ -194,16 +146,16 @@
   }
   /** Committed's diffs: the commits since this base, never the working files. */
   function committedVs() {
-    return isBranchScope && status?.base ? { base: status.base, asPr: status.asPr } : {};
+    return isBranchScope && status.base ? { base: status.base, asPr: status.asPr } : {};
   }
 </script>
 
 {#snippet sidebarTop()}
-  <ChangesTabs {scope} status={status ?? { entries: [] }} where=" in {name}" onpick={(next: DiffScope) => void show(next, true)} />
+  <ChangesTabs {scope} {status} where=" in {name}" onpick={(next: DiffScope) => void gitStatusStore.setScope(id, next)} />
 {/snippet}
 
 {#snippet sidebarSummaryNote()}
-  {#if isBranchScope && status?.baseRef}
+  {#if isBranchScope && status.baseRef}
     <span class="truncate min-w-0" title="Compared against the merge base with {status.baseRef}">vs {status.baseRef}</span>
   {/if}
 {/snippet}
@@ -220,17 +172,18 @@
 <ReviewDiffPanel
   {sessionId}
   {sourceKey}
+  viewedIn={scope}
   entries={entries ?? []}
   {active}
   {loading}
   changesLabel={isBranchScope ? 'Committed' : 'Changes'}
   {loadDiff}
   {loadFileLines}
-  onRefresh={() => void refresh()}
+  onRefresh={() => void gitStatusStore.reload(id)}
   {commentContext}
   {emptyTitle}
   {emptyHint}
-  emptyError={entries ? status?.error : undefined}
+  emptyError={entries ? status.error : undefined}
   emptyScene="changes"
   panel="changesFiles"
   reviewKey={linkedReviewKey(sessionId, repoPath)}

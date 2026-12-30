@@ -64,6 +64,53 @@ describe('placer', () => {
   });
 });
 
+describe('a comment whose lines are found elsewhere', () => {
+  const diff = (...lines: string[]) => parseDiffLines([...lines, ''].join('\n'));
+  const before = diff('@@ -10,4 +10,5 @@', ' function load() {', '   const u = get();', '-  if (!u) throw e;', '+  if (!u)', '+    return null;', ' }');
+
+  it('is not on other code that says the same', () => {
+    const now = placer(diff(
+      '@@ -10,4 +10,4 @@', ' function load() {', '   const u = get();', '-  if (!u) throw e;', '+  if (!u) throw new NotFound();', ' }',
+      '@@ -40,2 +40,4 @@', ' function parse() {', '+  if (bad)', '+    return null;', ' }',
+    ));
+    expect(now(commentLines(before, on(13)))).toEqual({ at: 'changed' });
+  });
+
+  it('is when code came in or went above it, right above it too', () => {
+    const comment = commentLines(before, on(13));
+    const further = diff('@@ -10,4 +10,6 @@', ' function load() {', '+  log();', '   const u = get();', '-  if (!u) throw e;', '+  if (!u)', '+    return null;', ' }');
+    expect(placer(further)(comment)).toEqual({ at: 'here', startLine: 14, endLine: 14 });
+    const rightAbove = diff('@@ -10,4 +10,6 @@', ' function load() {', '   const u = get();', '-  if (!u) throw e;', '+  if (!u)', '+    // none', '+    return null;', ' }');
+    expect(placer(rightAbove)(comment)).toEqual({ at: 'here', startLine: 14, endLine: 14 });
+    const fewer = diff('@@ -10,4 +10,4 @@', ' function load() {', '-  const u = get();', '-  if (!u) throw e;', '+  if (!u)', '+    return null;', ' }');
+    expect(placer(fewer)(comment)).toEqual({ at: 'here', startLine: 12, endLine: 12 });
+  });
+
+  it('is at the start and the end of a file', () => {
+    const file = added('first();', '', 'last();');
+    const above = placer(added('// new', 'first();', '', 'last();'));
+    expect(above(commentLines(file, on(1)))).toEqual({ at: 'here', startLine: 2, endLine: 2 });
+    expect(above(commentLines(file, on(1, 3)))).toEqual({ at: 'here', startLine: 2, endLine: 4 });
+    expect(above(commentLines(file, on(3)))).toEqual({ at: 'here', startLine: 4, endLine: 4 });
+    const between = placer(added('first();', '', '// new', 'last();'));
+    expect(between(commentLines(file, on(3)))).toEqual({ at: 'here', startLine: 4, endLine: 4 });
+    expect(placer(added('// new', 'only();'))(commentLines(added('only();'), on(1)))).toEqual({ at: 'here', startLine: 2, endLine: 2 });
+  });
+
+  it('is at the edge of a hunk, where the lines beyond are hidden', () => {
+    const file = diff('@@ -20,3 +20,4 @@', ' one();', '+two();', ' three();', ' four();');
+    const now = placer(diff('@@ -20,3 +20,6 @@', '+zero();', ' one();', '+two();', ' three();', '+half();', ' four();'));
+    expect(now(commentLines(file, on(20)))).toEqual({ at: 'here', startLine: 21, endLine: 21 });
+    expect(now(commentLines(file, on(23)))).toEqual({ at: 'here', startLine: 25, endLine: 25 });
+  });
+
+  it('stays where it is, but is not looked for, when it was saved without what was around it', () => {
+    const { around: _none, ...saved } = commentLines(before, on(13));
+    expect(placer(before)(saved)).toEqual({ at: 'here', startLine: 13, endLine: 13 });
+    expect(placer(added('return null;', ...Array.from({ length: 20 }, (_, i) => `x${i}`)))(saved)).toEqual({ at: 'changed' });
+  });
+});
+
 describe('a range with lines the diff hides', () => {
   const lines = parseDiffLines(['@@ -1,1 +1,2 @@', ' one', '+two', '@@ -5,1 +6,2 @@', ' six', '+seven', ''].join('\n'));
 

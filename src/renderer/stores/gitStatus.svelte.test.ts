@@ -12,7 +12,10 @@ beforeEach(() => {
   mockGroveBench.getGitStatus.mockReset();
   mockGroveBench.getDefaultBranch.mockReset();
   gitStatusStore.statusBySession = {};
+  // The throttle and scheduled refreshes run on the test's clock.
+  vi.useFakeTimers();
 });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('gitStatusStore — per-session refresh suppression', () => {
   it('suppresses refresh only for the suppressed session', async () => {
@@ -94,6 +97,31 @@ describe('gitStatusStore — overlapping refreshes', () => {
     gitStatusStore.clear('race');
   });
 
+  it('settles a reload with what git says after it was asked, not with a read already out', async () => {
+    const before = deferred<GitStatusResult>();
+    mockGroveBench.getGitStatus.mockReturnValueOnce(before.promise);
+    const first = gitStatusStore.reload('asked');
+    await vi.advanceTimersByTimeAsync(0);
+    const after = deferred<GitStatusResult>();
+    mockGroveBench.getGitStatus.mockReturnValueOnce(after.promise);
+    const second = gitStatusStore.reload('asked');
+    // One asked before that read has begun is the same one.
+    const third = gitStatusStore.reload('asked');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(2);
+
+    // An answer that comes while a later read is out is shown until then.
+    before.resolve(entry('before.ts'));
+    expect(await first).toMatchObject(entry('before.ts'));
+    expect(gitStatusStore.getStatus('asked')).toMatchObject(entry('before.ts'));
+    expect(gitStatusStore.isLoading('asked')).toBe(true);
+    after.resolve(entry('after.ts'));
+    expect(await second).toMatchObject(entry('after.ts'));
+    expect(await third).toMatchObject(entry('after.ts'));
+    expect(gitStatusStore.isLoading('asked')).toBe(false);
+    gitStatusStore.clear('asked');
+  });
+
   it('drops a result for a conversation cleared while it was loading', async () => {
     const slow = deferred<GitStatusResult>();
     mockGroveBench.getGitStatus.mockReturnValueOnce(slow.promise);
@@ -142,10 +170,10 @@ describe('gitStatusStore: what it compares with, and which tab it shows', () => 
     mockGroveBench.getDefaultBranch.mockReturnValueOnce(lookup.promise);
     const first = gitStatusStore.refresh('fresh');
     gitStatusStore.scheduleRefresh('fresh', 0);
-    await new Promise((r) => setTimeout(r, 5));
+    await vi.advanceTimersByTimeAsync(5);
     lookup.resolve('develop');
     await first;
-    await new Promise((r) => setTimeout(r, 5));
+    await vi.advanceTimersByTimeAsync(5);
 
     expect(mockGroveBench.getDefaultBranch).toHaveBeenCalledTimes(1);
     expect(mockGroveBench.getDefaultBranch).toHaveBeenCalledWith('/repo');
@@ -199,7 +227,7 @@ describe('gitStatusStore: what it compares with, and which tab it shows', () => 
       await gitStatusStore.refresh('open');
       counts(1, 0);
       // Committed since, which the read on opening finds.
-      await new Promise((r) => setTimeout(r, 510));
+      await vi.advanceTimersByTimeAsync(510);
       gitStatusStore.opened('open');
       expect(gitStatusStore.getScope('open').scope).toBe('working');
       await vi.waitFor(() => expect(shown()).toEqual(['branch.ts']));
@@ -225,7 +253,7 @@ describe('gitStatusStore: what it compares with, and which tab it shows', () => 
 
     prBase.pr = 'main';
     gitStatusStore.prBaseChanged('pr');
-    await new Promise((r) => setTimeout(r, 350));
+    await vi.advanceTimersByTimeAsync(350);
     expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('pr', { scope: 'working', base: 'main', asPr: true });
   });
 
@@ -235,7 +263,7 @@ describe('gitStatusStore: what it compares with, and which tab it shows', () => 
 
     settingsStore.current = { ...settingsStore.current, defaultBaseBranch: 'develop' };
     gitStatusStore.scheduleRefresh('setting', 0);
-    await new Promise((r) => setTimeout(r, 5));
+    await vi.advanceTimersByTimeAsync(5);
     expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('setting', { scope: 'working', base: 'develop' });
   });
 
@@ -301,7 +329,7 @@ describe('gitStatusStore — continue or abort', () => {
     expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(1);
 
     // Left to run, it would start another, which could overtake this one.
-    await new Promise((r) => setTimeout(r, 150));
+    await vi.advanceTimersByTimeAsync(150);
     expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(1);
   });
 });
@@ -353,7 +381,7 @@ describe('gitStatusStore: a refresh soon after another', () => {
     expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(1);
 
     await vi.waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(2));
-    await new Promise((r) => setTimeout(r, 600));
+    await vi.advanceTimersByTimeAsync(600);
     expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(2);
   });
 });
@@ -385,6 +413,26 @@ describe('gitStatusStore: threads in one folder', () => {
     mockGroveBench.getCheckoutSharers.mockImplementation((id: string) => Promise.resolve([id]));
   });
 
+  it('never get an answer older than their own', async () => {
+    const answer: Record<string, (r: GitStatusResult) => void> = {};
+    const file = (filePath: string): GitStatusResult => ({ entries: [{ filePath, status: 'modified', staged: false }] });
+    mockGroveBench.getCheckoutSharers.mockResolvedValue(['one', 'two']);
+    mockGroveBench.getGitStatus.mockImplementation(((id: string) => new Promise((resolve) => { answer[id] = resolve; })) as never);
+    void gitStatusStore.refresh('one');
+    await vi.advanceTimersByTimeAsync(0);
+    void gitStatusStore.refresh('two');
+    await vi.advanceTimersByTimeAsync(0);
+    answer.two(file('later.ts'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gitStatusStore.getStatus('one')).toMatchObject(file('later.ts'));
+
+    answer.one(file('earlier.ts'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gitStatusStore.getStatus('one')).toMatchObject(file('later.ts'));
+    expect(gitStatusStore.getStatus('two')).toMatchObject(file('later.ts'));
+    expect(gitStatusStore.isLoading('one')).toBe(false);
+  });
+
   it('refresh together, with one read for those that show the same', async () => {
     await gitStatusStore.refresh('one');
     const main = { base: 'main' };
@@ -394,7 +442,7 @@ describe('gitStatusStore: threads in one folder', () => {
     // It has a worktree of its own, and one not shown yet reads when it is.
     expect(gitStatusStore.getStatus('own').entries).toEqual([]);
     expect(gitStatusStore.hasStatus('unread')).toBe(false);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.advanceTimersByTimeAsync(20);
     // In any order, but each once.
     expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(3);
     expect(mockGroveBench.getGitStatus.mock.calls).toEqual(expect.arrayContaining([

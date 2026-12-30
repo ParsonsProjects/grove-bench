@@ -190,9 +190,6 @@
     if (tab === activeTab) return;
     messageStore.setActiveTab(sessionId, tab);
     if (noGit) return;
-    if (tab === 'changes') {
-      void gitStatusStore.refresh(sessionId);
-    }
     if (tab === 'checkpoints') {
       void checkpointStore.refresh(sessionId);
     }
