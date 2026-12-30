@@ -70,3 +70,40 @@ describe('Viewed', () => {
     expect(row('a.ts:false')).not.toHaveAttribute('data-viewed');
   });
 });
+
+describe('A diff with no content hash to check it by', () => {
+  const plain = (path: string) => entry(path, { contentHash: undefined, additions: 1, deletions: 1 });
+  const amount = (n: string) => patchOf('@@ -1 +1 @@', '-amount = 1', `+amount = ${n}`);
+
+  it('is read again after each status, though the counts are the same', async () => {
+    const diffs: Record<string, FileDiffResult> = { 'c.ts:false': amount('10') };
+    const files = () => ['a.ts', 'b.ts', 'c.ts', 'd.ts'].map(plain);
+    const { row, rerender, shows, container, loadDiff } = open(files(), diffs);
+    await shows('new a.ts');
+    await fireEvent.click(row('c.ts:false'));
+    await shows('amount = 10');
+    await fireEvent.click(row('a.ts:false'));
+    await shows('new a.ts');
+
+    // c.ts, no longer next to the selected file, is edited again. The reply
+    // for it is held back to see what shows until then.
+    await rerender({ entries: files() });
+    loadDiff.mockImplementation(() => new Promise(() => {}));
+    await fireEvent.click(row('c.ts:false'));
+    expect(row('c.ts:false')).toHaveAttribute('aria-current', 'true');
+    expect(container).not.toHaveTextContent('amount = 10');
+  });
+
+  it('is read again when its file is selected', async () => {
+    const diffs: Record<string, FileDiffResult> = { 'b.ts:false': amount('10') };
+    const { row, shows, loadDiff } = open([plain('a.ts'), plain('b.ts')], diffs);
+    // Read with a.ts, as the file next to it.
+    await waitFor(() => expect(loadDiff).toHaveBeenCalledTimes(2));
+    await shows('new a.ts');
+    diffs['b.ts:false'] = amount('9999');
+    await fireEvent.click(row('b.ts:false'));
+    await shows('amount = 9999');
+    // Once: the file next to it isn't read again for that.
+    expect(loadDiff).toHaveBeenCalledTimes(3);
+  });
+});

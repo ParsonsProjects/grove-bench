@@ -349,11 +349,12 @@
         const byKey = new Map(list.map(e => [fileKey(e), e]));
         for (const [key, diff] of Object.entries(fileDiffs)) {
           const e = byKey.get(key);
-          // Keep a diff while its file is as it was when fetched. Only the
-          // selected file and its neighbours reload below, so a changed file
-          // kept here would show its old patch when selected. The selected
-          // one stays on screen until its reload lands.
-          if (e && (diffSigByKey.get(key) === entrySig(e) || key === selectedFileKey)) kept[key] = diff;
+          // Keep a diff while its file is as it was when fetched, which only
+          // its content hash can tell (a long list of files comes without).
+          // Only the selected file and its neighbours reload below, so a
+          // changed file kept here would show its old patch when selected.
+          // The selected one stays on screen until its reload lands.
+          if (e && ((e.contentHash && diffSigByKey.get(key) === entrySig(e)) || key === selectedFileKey)) kept[key] = diff;
         }
       } else {
         // Replies still on their way are for the old comparison.
@@ -441,8 +442,10 @@
   async function loadDiff(entry: GitStatusEntry, forceReload = false) {
     const key = fileKey(entry);
     // A diff that failed is read again when asked for (selected, or a
-    // neighbour of the one selected), not kept as the answer.
-    if (!forceReload && (diffInFlight.has(key) || (fileDiffs[key] !== undefined && !(key in diffErrors)))) return;
+    // neighbour of the one selected), not kept as the answer. So is the
+    // selected file's without a content hash to say it's still as it was.
+    const known = fileDiffs[key] !== undefined && !(key in diffErrors) && (!!entry.contentHash || key !== selectedFileKey);
+    if (!forceReload && (diffInFlight.has(key) || known)) return;
     const seq = (diffRequestSeq.get(key) ?? 0) + 1;
     const gen = diffGen;
     diffRequestSeq.set(key, seq);
