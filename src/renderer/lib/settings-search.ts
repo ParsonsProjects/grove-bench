@@ -67,7 +67,7 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: 'auto-install-deps', section: 'git', label: 'Auto-install dependencies', keywords: 'npm pnpm yarn bun install' },
   { id: 'submodules', section: 'git', label: 'Submodules in new worktrees', keywords: 'submodule gitmodules recursive nested worktree empty folder' },
 
-  { id: 'notify-turn-complete', section: 'notifications', label: 'Agent finishes a turn', keywords: 'done' },
+  { id: 'notify-turn-complete', section: 'notifications', label: "Agent finishes a turn, or a scheduled skill can't start its thread", keywords: 'done' },
   { id: 'notify-permission', section: 'notifications', label: 'Agent is waiting on a permission, question or limit', keywords: 'needs you paused' },
   { id: 'notify-pr-alert', section: 'notifications', label: 'PR activity', keywords: 'pull request ci review comments' },
   { id: 'notify-plan-usage', section: 'notifications', label: 'Plan usage reaches your alert level', keywords: 'rate limit 5-hour weekly warning' },

@@ -1520,9 +1520,10 @@ export interface McpAddServerOpts {
 /** Renderer → main request to show a desktop notification. Main gates on
  *  window focus and the per-kind settings, so callers can fire unconditionally. */
 export interface OsNotificationRequest {
-  kind: 'turn_complete' | 'permission_request' | 'pr_alert' | 'plan_usage';
-  /** Session to focus when the notification is clicked. */
-  sessionId: string;
+  kind: 'turn_complete' | 'permission_request' | 'pr_alert' | 'plan_usage' | 'schedule_failed';
+  /** Session to focus when the notification is clicked. None for a scheduled
+   *  run that started no thread: a click only brings the window back. */
+  sessionId?: string;
   title: string;
   body: string;
 }
@@ -2635,7 +2636,8 @@ export interface GroveBenchSettings {
   closeWindow: CloseWindowAction;
 
   // Notifications (OS-level; shown only while the window is unfocused)
-  /** Notify when an agent finishes a turn. Default true. */
+  /** Notify when an agent finishes a turn, or a scheduled run can't start.
+   *  Default true. */
   notifyOnTurnComplete: boolean;
   /** Notify when an agent is blocked waiting on a permission decision. Default true. */
   notifyOnPermission: boolean;

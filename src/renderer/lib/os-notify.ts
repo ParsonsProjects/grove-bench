@@ -15,7 +15,16 @@ export function sessionLabel(sessionId: string): string {
 export function notifyOs(kind: OsNotificationRequest['kind'], sessionId: string, body: string): void {
   const session = sessionStore.sessions.find((s) => s.id === sessionId);
   if (!session || session.status === 'stopped') return;
+  send({ kind, sessionId, title: sessionLabel(sessionId), body });
+}
+
+/** The same for a scheduled run that started no thread. */
+export function notifyScheduleFailed(title: string, body: string): void {
+  send({ kind: 'schedule_failed', title, body });
+}
+
+function send(req: OsNotificationRequest): void {
   try {
-    window.groveBench.notify({ kind, sessionId, title: sessionLabel(sessionId), body });
+    window.groveBench.notify(req);
   } catch { /* notifications are best-effort */ }
 }
