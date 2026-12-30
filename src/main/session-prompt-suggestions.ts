@@ -12,6 +12,7 @@ import { worktreeManager } from './worktree-manager.js';
 import type { AgentEvent } from '../shared/types.js';
 import type { Emit, ManagedSession } from './session-types.js';
 import { BACKGROUND_TEXT_TIMEOUT_MS, generateBackgroundText } from './background-text.js';
+import { JobAttempts } from './job-attempts.js';
 import { plainModelFor, type TextSource } from './plain-model.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
 import { latestReply, promptText, truncate, unquote } from './session-goal.js';
@@ -157,7 +158,7 @@ export class SessionPromptSuggestions {
   /** The request each thread is waiting on. */
   private inFlight = new Map<string, AbortController>();
   /** Failed requests in a row, per thread. */
-  private failures = new Map<string, number>();
+  private failures = new JobAttempts('nextPrompt');
   /** Threads whose latest turn the user stopped: no suggestion for it from
    *  either path, as they are about to say what's next. */
   private stopped = new Set<string>();
@@ -181,7 +182,7 @@ export class SessionPromptSuggestions {
     // Held back where Claude Code holds back its own: after an error and in
     // plan mode. And after a stop.
     if (event.isError || this.stopped.has(id) || inPlanMode(session)) return;
-    if ((this.failures.get(id) ?? 0) >= MAX_FAILURES) return;
+    if (this.failures.get(id) >= MAX_FAILURES) return;
     const input = suggestionInputFromEvents(session.eventHistory);
     // Nor on a thread's first turn, as Claude Code doesn't: one message is
     // too little to guess the next from.
@@ -224,7 +225,7 @@ export class SessionPromptSuggestions {
       }
     } catch (err) {
       if (controller.signal.aborted) return;
-      this.failures.set(id, (this.failures.get(id) ?? 0) + 1);
+      this.failures.set(id, this.failures.get(id) + 1);
       logger.debug(`[prompt-suggestions] no suggestion for ${id}:`, err);
     } finally {
       if (this.inFlight.get(id) === controller) this.inFlight.delete(id);

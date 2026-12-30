@@ -5,7 +5,10 @@ vi.mock('./logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: v
 const settingsMock = vi.hoisted(() => ({ promptSuggestions: true, backgroundPromptSuggestions: true }));
 vi.mock('./settings.js', () => ({ getSettings: () => settingsMock }));
 const plainModel = vi.hoisted((): { source: unknown } => ({ source: null }));
-vi.mock('./plain-model.js', () => ({ plainModelFor: () => plainModel.source }));
+vi.mock('./plain-model.js', () => ({
+  plainModelFor: () => plainModel.source,
+  plainModelAttemptKey: () => (plainModel.source ? 'plain' : ''),
+}));
 const goal = vi.hoisted(() => ({ text: null as string | null }));
 vi.mock('./worktree-manager.js', () => ({
   worktreeManager: { getGoal: vi.fn(async () => ({ text: goal.text, source: goal.text ? 'auto' : null, hidden: false })) },

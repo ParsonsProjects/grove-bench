@@ -170,10 +170,12 @@ Small jobs normally start the thread's own agent for one short reply. A model AP
    - **Next prompt suggestions**: sends your messages and the agent's last reply, when **Also suggest with other agents** is on. Claude Code still makes its own
 
 - A ticked job sends its text to that provider whichever agent the thread is on. Everything else stays on the thread's agent, memory compaction and skill suggestions included
-- If the model API fails, the job fails: nothing is sent to the agent instead. A commit message or a refreshed goal shows the error; the others are in the app log
+- If the model API fails, or has no model picked, the job fails: nothing is sent to the agent instead. A commit message or a refreshed goal shows the error; the others are in the app log
 - Changing the provider or the address clears the model and the ticks, so you choose again what the new one gets
 - Your project's instruction files (such as `CLAUDE.md`) aren't sent, so rules you keep there for commit messages or branch names don't apply. The **Branch naming rule** in Settings does
 - A local model needs room: give it at least 32,000 tokens of context. Ollama gives 4,000 on a graphics card with less than 24 GB of memory unless you raise it ([Ollama: context length](https://docs.ollama.com/context-length)), and then only sees part of a large commit
+- A job gets up to a minute, or five on Ollama, LM Studio or another server
+- Branch names, thread goals and suggestions stop being tried in a thread after a few failures. **Try it** working starts them again
 - It isn't counted in the Usage dialog or the spend limits. Each request's tokens are in the app log
 
 ## Tool shed (MCP servers)

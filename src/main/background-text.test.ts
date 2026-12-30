@@ -51,6 +51,20 @@ describe('generateBackgroundText', () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it('waits as long as the source needs, when that is longer', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const generateText = async (_s: string, _u: string, opts: { abortSignal: AbortSignal }) => {
+      signal = opts.abortSignal;
+      return new Promise<string>(() => {});
+    };
+    void generateBackgroundText({ ...makeAdapter(generateText), textTimeoutMs: 5_000 }, 's', 'u', '/wt', { purpose: 'p', timeoutMs: 1_000 });
+    vi.advanceTimersByTime(4_999);
+    expect(signal?.aborted).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('aborts the request when the caller\'s signal aborts', async () => {
     let signal: AbortSignal | undefined;
     const generateText = vi.fn((_s: string, _u: string, opts: { abortSignal: AbortSignal }) => {

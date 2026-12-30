@@ -35,6 +35,7 @@ import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
 import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showAttachedFileInFolder, showImageInFolder } from './attachments.js';
 import { locateChangedFile, openWorktreeFile, showWorktreeFileInFolder } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
+import { JobAttempts } from './job-attempts.js';
 import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
@@ -113,7 +114,7 @@ function sanitizeControls(value: unknown): Record<string, string> | undefined {
  *  attempts have been made. Bounded so a failing agent isn't asked again on
  *  every turn. */
 const branchAutoNameInFlight = new Set<string>();
-const branchAutoNameAttempts = new Map<string, number>();
+const branchAutoNameAttempts = new JobAttempts('branchNames');
 /** Names generated but not applied because a turn had started; used on the
  *  next try instead of asking the agent again. */
 const branchAutoNamePending = new Map<string, string>();
@@ -123,7 +124,7 @@ const MAX_BRANCH_AUTO_NAME_ATTEMPTS = 2;
  *  tries each has had this run. Bounded like branch names, so a failing
  *  agent isn't asked again after every turn. */
 const goalInFlight = new Set<string>();
-const goalAutoAttempts = new Map<string, number>();
+const goalAutoAttempts = new JobAttempts('goals');
 const MAX_GOAL_AUTO_ATTEMPTS = 2;
 
 /** Longest idle sleep loop line written to the app log (APP_LOG_IDLE). */
@@ -1081,7 +1082,7 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.SESSION_GOAL_AUTO, async (_event, sessionId: string): Promise<ConversationGoal | null> => {
     if (!settings.getSettings().showConversationGoal || goalInFlight.has(sessionId)) return null;
-    const attempts = goalAutoAttempts.get(sessionId) ?? 0;
+    const attempts = goalAutoAttempts.get(sessionId);
     if (attempts >= MAX_GOAL_AUTO_ATTEMPTS) return null;
     // Marked before the first await, so a second call can't pass the checks.
     goalInFlight.add(sessionId);
@@ -1152,7 +1153,7 @@ export function registerHandlers() {
     // command it is running (a push of the old name, say). The
     // renderer asks again after the next turn ends.
     if (sessionManager.isWorking(sessionId)) return null;
-    const attempts = branchAutoNameAttempts.get(sessionId) ?? 0;
+    const attempts = branchAutoNameAttempts.get(sessionId);
     if (attempts >= MAX_BRANCH_AUTO_NAME_ATTEMPTS) return null;
     // As the chat showed it: attached files as a name label, not their content,
     // which would otherwise crowd the typed task out of the prompt.

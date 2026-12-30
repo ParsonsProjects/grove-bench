@@ -43,6 +43,15 @@ describe('PlainModelSettings', () => {
     expect(saved()).toMatchObject({ provider: 'ollama', model: 'qwen', jobs: ['commitMessages'] });
   });
 
+  it('keeps a ticked job ticked, and free to untick, while the model is empty', async () => {
+    show({ provider: 'ollama', model: 'qwen', jobs: ['goals'] });
+    await fireEvent.input(screen.getByLabelText('Model'), { target: { value: '' } });
+    expect(screen.getByText(/Until then the ticked jobs fail/)).toBeInTheDocument();
+    expect(job('Commit messages')).toBeDisabled();
+    await fireEvent.click(job('Thread goals'));
+    expect(saved().jobs).toEqual([]);
+  });
+
   it('waits for a key before asking a provider for its models', async () => {
     show({ provider: 'openai' });
     await waitFor(() => expect(mockGroveBench.plainModelKeyState).toHaveBeenCalled());

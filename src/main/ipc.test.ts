@@ -84,7 +84,7 @@ const sharing = vi.hoisted(() => ({ skillSharing: vi.fn(), linkSkills: vi.fn(), 
 vi.mock('./skill-sharing.js', () => sharing);
 const skillFiles = vi.hoisted(() => ({ readSkillFile: vi.fn(), saveSkillFile: vi.fn() }));
 vi.mock('./skills.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./skills.js')>()), ...skillFiles }));
-const plainModel = vi.hoisted(() => ({ plainModelFor: vi.fn((): unknown => null) }));
+const plainModel = vi.hoisted(() => ({ plainModelFor: vi.fn((): unknown => null), plainModelAttemptKey: () => '' }));
 vi.mock('./plain-model.js', () => plainModel);
 vi.mock('./background-tasks.js', () => ({ agentForProject: vi.fn(), recordedAgent: vi.fn(), backgroundModelFor: vi.fn(), namedBackgroundModel: vi.fn() }));
 vi.mock('./editor-launch.js', () => ({ launchEditor: vi.fn() }));

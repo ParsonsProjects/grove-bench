@@ -31,11 +31,14 @@ describe('the model API address', () => {
 describe('plainModelRuns', () => {
   const on: PlainModelSettings = { provider: 'ollama', baseUrl: '', model: 'small', jobs: ['goals'] };
 
-  it('needs a provider, a model and the job ticked', () => {
+  it('needs a provider and the job ticked', () => {
     expect(plainModelRuns(on, 'goals')).toBe(true);
     expect(plainModelRuns(on, 'commitMessages')).toBe(false);
-    expect(plainModelRuns({ ...on, model: ' ' }, 'goals')).toBe(false);
     expect(plainModelRuns({ ...on, provider: '' }, 'goals')).toBe(false);
-    expect(plainModelRuns({ ...on, provider: 'custom' }, 'goals')).toBe(false);
+  });
+
+  it("doesn't hand a ticked job back to the agent while the model or address is missing", () => {
+    expect(plainModelRuns({ ...on, model: ' ' }, 'goals')).toBe(true);
+    expect(plainModelRuns({ ...on, provider: 'custom' }, 'goals')).toBe(true);
   });
 });

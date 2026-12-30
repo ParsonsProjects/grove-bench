@@ -15,18 +15,24 @@ import { logger } from './logger.js';
 import { getSettings } from './settings.js';
 import { textCallUsageLine } from './token-usage-log.js';
 import {
-  PLAIN_MODEL_PROVIDERS, plainModelBaseUrl, plainModelName, plainModelRuns,
+  PLAIN_MODEL_PROVIDERS, PLAIN_MODEL_PROVIDER_INFO, plainModelBaseUrl, plainModelName, plainModelRuns,
   type PlainModelJob, type PlainModelServer,
 } from '../shared/plain-model.js';
 import type { PlainModelKeyState } from '../shared/types.js';
 
 /** What background jobs need from whoever writes the text: an agent, or the
  *  model API. */
-export type TextSource = Pick<AgentAdapter, 'id' | 'displayName' | 'generateText' | 'backgroundModel'>;
+export type TextSource = Pick<AgentAdapter, 'id' | 'displayName' | 'generateText' | 'backgroundModel'> & {
+  /** How long a job may take here, when that is longer than usual. */
+  textTimeoutMs?: number;
+};
 
 const LIST_TIMEOUT_MS = 15_000;
 /** Long, as a local server may load the model first. */
 const TEST_TIMEOUT_MS = 60_000;
+/** For a server the user runs: loading a model and reading a large commit can
+ *  take minutes without a fast graphics card. */
+const OWN_SERVER_TIMEOUT_MS = 5 * 60_000;
 const ANTHROPIC_VERSION = '2026-10-21';
 /** Anthropic asks for a limit. Thinking counts towards it, so a short reply
  *  still needs room. */
@@ -131,10 +137,19 @@ const chatReplySchema = z.object({
   choices: z.array(z.object({
     message: z.object({ content: z.string().nullish(), refusal: z.string().nullish() }),
     finish_reason: z.string().nullish(),
+    error: z.unknown().optional(),
   })).min(1),
   model: z.string().optional(),
   usage: z.object({ prompt_tokens: tokens, completion_tokens: tokens }).nullish().catch(null),
 });
+
+/** Some local servers leave a model's thinking in front of its reply. Its
+ *  opening tag can be missing, as some models' prompts already hold it: then
+ *  only a closing tag that ends its line counts, so a reply that merely
+ *  mentions one is kept whole. */
+function withoutThinking(text: string): string {
+  return text.replace(/^(?:\s*<think>[\s\S]*?<\/think>|[\s\S]*?<\/think>[ \t]*\r?\n)/, '');
+}
 
 /** Ask the model once. */
 async function ask(server: PlainModelServer, model: string, system: string, user: string, signal: AbortSignal): Promise<Reply> {
@@ -170,13 +185,17 @@ async function ask(server: PlainModelServer, model: string, system: string, user
     const said = errorText(json);
     throw said ? new Error(`${name} answered with an error: ${said}`) : unreadable();
   }
-  const { message, finish_reason } = parsed.data.choices[0];
-  if (message.refusal) throw new Error(`${name} declined to answer.`);
+  const { message, finish_reason, error } = parsed.data.choices[0];
+  // The model behind the server failed part way: what it wrote isn't whole.
+  if (error || finish_reason === 'error') {
+    const said = errorText({ error });
+    throw new Error(`${name} answered with an error${said ? `: ${said}` : '.'}`);
+  }
+  if (message.refusal || finish_reason === 'content_filter') throw new Error(`${name} declined to answer.`);
   if (finish_reason === 'length') throw cutOff();
   const usage = parsed.data.usage;
   return {
-    // Some local servers leave a model's thinking in front of its reply.
-    text: (message.content ?? '').replace(/^\s*<think>[\s\S]*?<\/think>/, ''),
+    text: withoutThinking(message.content ?? ''),
     usage: usage ? {
       models: [parsed.data.model ?? model], input: usage.prompt_tokens, output: usage.completion_tokens,
       cacheRead: 0, cacheWrite: 0, noCacheSplit: true,
@@ -190,14 +209,17 @@ export function plainModelFor(job: PlainModelJob): TextSource | null {
   const settings = getSettings().plainModel;
   if (!plainModelRuns(settings, job)) return null;
   const model = settings.model.trim();
+  const ownServer = PLAIN_MODEL_PROVIDER_INFO[settings.provider || 'custom'].key !== 'needed';
   return {
     id: 'plain-model',
     displayName: plainModelName(settings),
+    ...(ownServer ? { textTimeoutMs: OWN_SERVER_TIMEOUT_MS } : {}),
     generateText: async (system, user, options = {}) => {
       const start = performance.now();
       const purpose = options.purpose ?? 'text';
       const chars = system.length + user.length;
       try {
+        if (!model) throw new Error('The model API has no model. Pick one in Settings > Tending.');
         const { text, usage } = await ask(settings, model, system, user, options.abortSignal ?? AbortSignal.timeout(TEST_TIMEOUT_MS));
         logger.info(textCallUsageLine(purpose, chars, usage && { ...usage, durationMs: performance.now() - start }));
         return text.trim();
@@ -209,6 +231,18 @@ export function plainModelFor(job: PlainModelJob): TextSource | null {
   };
 }
 
+/** Goes up when the model API is found to work, or gets another key. */
+let fixes = 0;
+
+/** What does `job` now, for counting its failures (job-attempts.ts): '' for
+ *  the thread's agent, and another key for each server and model, and once
+ *  the user has fixed one that failed. */
+export function plainModelAttemptKey(job: PlainModelJob): string {
+  const settings = getSettings().plainModel;
+  if (!plainModelRuns(settings, job)) return '';
+  return JSON.stringify([plainModelBaseUrl(settings), settings.model.trim(), fixes]);
+}
+
 // ─── Settings ───
 
 const modelListSchema = z.object({ data: z.array(z.object({ id: z.string() })) });
@@ -218,7 +252,8 @@ async function listWithKey(server: PlainModelServer, key: string | null): Promis
   const path = server.provider === 'anthropic' ? '/models?limit=1000' : '/models';
   const parsed = modelListSchema.safeParse(await request(server, path, { key, signal: AbortSignal.timeout(LIST_TIMEOUT_MS) }));
   if (!parsed.success) throw new Error(`${plainModelName(server)} didn't give a list of models. You can still type a model's name.`);
-  return parsed.data.data.map((m) => m.id).sort((a, b) => a.localeCompare(b));
+  // A server in front of several can name a model more than once.
+  return [...new Set(parsed.data.data.map((m) => m.id))].sort((a, b) => a.localeCompare(b));
 }
 
 /** The models the server offers. */
@@ -232,6 +267,7 @@ export async function testPlainModel(server: PlainModelServer, model: unknown): 
   const start = performance.now();
   const { text } = await ask(server, model.trim(), 'You are being checked. Reply with one word.', 'Reply with the word OK.', AbortSignal.timeout(TEST_TIMEOUT_MS));
   if (!text.trim()) throw new Error(`${plainModelName(server)} answered with no text. Try another model.`);
+  fixes++;
   return Math.round(performance.now() - start);
 }
 
@@ -252,6 +288,7 @@ export async function savePlainModelKey(server: PlainModelServer, rawKey: unknow
     }
   });
   saveApiKey(keyId(server), key);
+  fixes++;
   return plainModelKeyState(server);
 }
 

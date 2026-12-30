@@ -80,7 +80,9 @@ export function isUnencrypted(server: PlainModelServer): boolean {
   return url.protocol === 'http:' && !/^(localhost|127(\.\d+){3}|\[::1\])$/.test(url.hostname);
 }
 
-/** Whether `job` runs on the model API rather than on the thread's agent. */
+/** Whether `job` runs on the model API rather than on the thread's agent. Also
+ *  while its model or address is missing: the job fails then, as sending it to
+ *  the agent would send its text where the user didn't say. */
 export function plainModelRuns(settings: PlainModelSettings, job: PlainModelJob): boolean {
-  return settings.jobs.includes(job) && settings.model.trim() !== '' && plainModelBaseUrl(settings) !== null;
+  return settings.provider !== '' && settings.jobs.includes(job);
 }

@@ -267,15 +267,18 @@
           <p class="text-xs text-muted-foreground">
             {picked.model.trim()
               ? `A ticked job sends the text listed under it to ${name}, whichever agent the thread is on. If it fails, it isn't sent anywhere else.`
-              : 'Pick a model first.'}
+              : picked.jobs.length > 0
+                ? 'Pick a model. Until then the ticked jobs fail, as they are never sent to the agent instead.'
+                : 'Pick a model first.'}
           </p>
         </div>
         {#each PLAIN_MODEL_JOBS as job (job)}
+          {@const off = !picked.model.trim() && !picked.jobs.includes(job)}
           <div class="flex flex-col gap-1">
-            <label class="flex w-fit items-start gap-2 text-sm text-foreground {picked.model.trim() ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}">
+            <label class="flex w-fit items-start gap-2 text-sm text-foreground {off ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}">
               <Checkbox
                 bind:checked={() => picked.jobs.includes(job), (on: boolean) => setJob(job, on)}
-                disabled={!picked.model.trim()}
+                disabled={off}
                 class="mt-0.5"
                 aria-describedby="plain-model-job-{job}"
               />

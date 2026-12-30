@@ -22,8 +22,8 @@ export function assertTextGeneration(adapter: TextSource): asserts adapter is Te
 }
 
 /** Ask the agent for one short reply on its background model, with as little
- *  reasoning as the model allows (`brief`), giving up after `timeoutMs` or
- *  when `signal` aborts. `purpose` names the request in the token log
+ *  reasoning as the model allows (`brief`), giving up after `timeoutMs` (or
+ *  the source's own limit, when that is longer) or when `signal` aborts. `purpose` names the request in the token log
  *  (token-usage-log.ts). `instructionFiles: false` leaves the project's
  *  instruction files out, for a reply that doesn't follow its rules. Throws
  *  when the agent can't generate text. */
@@ -37,7 +37,7 @@ export async function generateBackgroundText(
   assertTextGeneration(adapter);
   signal?.throwIfAborted();
   const abortController = new AbortController();
-  const timeout = setTimeout(() => abortController.abort(), timeoutMs);
+  const timeout = setTimeout(() => abortController.abort(), Math.max(timeoutMs, adapter.textTimeoutMs ?? 0));
   const abort = () => abortController.abort();
   signal?.addEventListener('abort', abort, { once: true });
   try {

@@ -48,6 +48,7 @@ src/
     catalogs.ts        # ACP Registry and models.dev, fetched daily (install commands, model sizes)
     windows-path.ts    # Folders added to PATH since the app started, so an agent just installed is found on Re-check
     plain-model.ts     # A model API (Anthropic, OpenAI, OpenRouter, Ollama, LM Studio or another) for the small background jobs the user ticks, in place of the thread's agent
+    job-attempts.ts    # Counts failed tries of an automatic job per thread, afresh when something else does the job
     credentials.ts     # Encrypted API key storage (safeStorage), and encrypting values kept in settings.json
     logger.ts          # File-based logging
     rotating-log.ts    # Size-rotated log file (app log and performance.log share it)

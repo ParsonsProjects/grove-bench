@@ -20,7 +20,7 @@ vi.mock('./credentials.js', () => ({
   clearApiKey: (id: string) => { h.keys.delete(id); },
 }));
 
-import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
+import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelAttemptKey, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
 
 /** A real server, so what is sent and how a redirect ends are the real thing. */
 let answer: { status: number; body: unknown; headers?: Record<string, string> } = { status: 200, body: {} };
@@ -61,6 +61,29 @@ describe('plainModelFor', () => {
     expect(plainModelFor('goals')).toBeNull();
   });
 
+  it('fails a ticked job with no model or address, instead of leaving it to the agent', async () => {
+    use({ model: '' });
+    await expect(ask()).rejects.toThrow(/has no model/);
+    use({ baseUrl: '' });
+    await expect(ask()).rejects.toThrow(/has no address/);
+    expect(got).toEqual([]);
+  });
+
+  it('gives a server the user runs longer than a hosted one', () => {
+    expect(plainModelFor('goals')!.textTimeoutMs).toBeGreaterThan(60_000);
+    use({ provider: 'openai' });
+    expect(plainModelFor('goals')!.textTimeoutMs).toBeUndefined();
+  });
+
+  it.each([
+    ['<think>\nhm\n</think>\n\nAdd export', 'Add export'],
+    ['The diff adds an export.\n</think>\n\nAdd export', 'Add export'],
+    ['Strip the </think> tag from replies', 'Strip the </think> tag from replies'],
+  ])('leaves thinking out of %j', async (content, text) => {
+    answer.body = chat(content);
+    expect(await ask()).toBe(text);
+  });
+
   it('asks an OpenAI-compatible server, and logs the tokens it used', async () => {
     answer.body = chat('<think>\nhm\n</think>\n\nAdd export\n');
     expect(await ask()).toBe('Add export');
@@ -84,6 +107,8 @@ describe('plainModelFor', () => {
   it.each([
     ['a reply cut off', { body: chat('Add ex', { finish_reason: 'length' }) }, /cut off/],
     ['a refusal', { body: { choices: [{ message: { content: null, refusal: 'no' } }] } }, /declined/],
+    ['a filtered reply', { body: chat('Add ex', { finish_reason: 'content_filter' }) }, /declined/],
+    ['a model that failed part way', { body: chat('Add ex', { finish_reason: 'error', error: { code: 502, message: 'upstream dropped' } }) }, /error: upstream dropped/],
     ['an error with a 200', { body: { error: { message: 'model is down', code: 502 } } }, /model is down/],
     ['an unknown model', { status: 404, body: { error: { message: 'model "small" not found' } } }, /\(404\): model "small" not found/],
     ['an error in plain words', { status: 500, body: { error: 'out of memory' } }, /\(500\): out of memory/],
@@ -136,7 +161,7 @@ describe('the server\'s key', () => {
 
 describe('setting it up', () => {
   it('lists the models by name, and tries one', async () => {
-    answer.body = { data: [{ id: 'b' }, { id: 'a' }] };
+    answer.body = { data: [{ id: 'b' }, { id: 'a' }, { id: 'b' }] };
     expect(await listPlainModels(local)).toEqual(['a', 'b']);
     answer.body = { hello: 1 };
     await expect(listPlainModels(local)).rejects.toThrow(/still type a model's name/);
@@ -145,6 +170,17 @@ describe('setting it up', () => {
     expect(got.at(-1)!.body.model).toBe('small');
     answer.body = chat('');
     await expect(testPlainModel(local, 'small')).rejects.toThrow(/no text/);
+  });
+
+  it('counts failures afresh for another model, and once this one works', async () => {
+    const keys = [plainModelAttemptKey('goals')];
+    use({ model: 'other' });
+    keys.push(plainModelAttemptKey('goals'));
+    await testPlainModel(local, 'other');
+    keys.push(plainModelAttemptKey('goals'));
+    expect(new Set(keys).size).toBe(3);
+    expect(plainModelAttemptKey('goals')).toBe(keys[2]);
+    expect(plainModelAttemptKey('commitMessages')).toBe('');
   });
 
   it('turns down a server the window names wrongly', () => {
