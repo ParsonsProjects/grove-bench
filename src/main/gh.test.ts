@@ -728,7 +728,8 @@ describe('prReviewComments()', () => {
           { id: 22, body: '  ' },
         ]))); // issues/N/comments
 
-    const result = await prReviewComments('/repo', 42);
+    const { list: result, more } = await prReviewComments('/repo', 42);
+    expect(more).toBe(false);
     expect(mockRun).toHaveBeenCalledWith('gh', ['api', 'repos/{owner}/{repo}/pulls/42/comments?per_page=100'], { cwd: '/repo', ...READS });
     expect(mockRun).toHaveBeenCalledWith('gh', ['api', 'repos/{owner}/{repo}/issues/42/comments?per_page=100'], { cwd: '/repo', ...READS });
     expect(result).toEqual([
@@ -736,6 +737,16 @@ describe('prReviewComments()', () => {
       { id: 'comment-9', author: 'bob', authorAssociation: 'COLLABORATOR', path: 'src/a.ts', line: 12, body: 'Rename this variable' },
       { id: 'discussion-21', author: 'dave', authorAssociation: 'OWNER', body: 'Please also update the changelog' },
     ]);
+  });
+
+  it("says there are more by GitHub's page, not by what is left of it", async () => {
+    // A review with no words of its own isn't in the list, but took a place.
+    const reviews = (n: number) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: i, body: i === 0 ? 'Nit' : '', state: 'COMMENTED' })));
+    let n = 100;
+    mockRun.mockImplementation(async (_cmd, args) => printed(args[1]?.includes('/reviews') ? reviews(n) : '[]'));
+    expect(await prReviewComments('/repo', 42)).toMatchObject({ list: [{ id: 'review-0' }], more: true });
+    n = 99;
+    expect((await prReviewComments('/repo', 42)).more).toBe(false);
   });
 
   it('returns conversation comments even when a review never happened', async () => {
@@ -746,7 +757,7 @@ describe('prReviewComments()', () => {
           { id: 30, body: 'Can you split this PR?', user: { login: 'erin' }, author_association: 'MEMBER' },
         ]))); // issues/N/comments
 
-    expect(await prReviewComments('/repo', 42)).toEqual([
+    expect((await prReviewComments('/repo', 42)).list).toEqual([
       { id: 'discussion-30', author: 'erin', authorAssociation: 'MEMBER', body: 'Can you split this PR?' },
     ]);
   });
@@ -755,7 +766,7 @@ describe('prReviewComments()', () => {
     const hunk = ['@@ -1,20 +1,20 @@ function a()', ...Array.from({ length: 20 }, (_, i) => ` line ${i}`), '+changed'].join('\n');
     mockRun.mockImplementation(async (_cmd, args) => printed(args[1]?.includes('pulls/42/comments')
       ? JSON.stringify([{ id: 1, body: 'a', path: 'a.ts', diff_hunk: hunk }, { id: 2, body: 'b', path: 'a.ts', diff_hunk: hunk, in_reply_to_id: 1 }]) : '[]'));
-    const [first, reply] = await prReviewComments('/repo', 42);
+    const { list: [first, reply] } = await prReviewComments('/repo', 42);
     const lines = first.hunk!.split('\n');
     expect(lines.at(-1)).toBe('+changed');
     expect(lines.length).toBeLessThanOrEqual(12);
@@ -779,7 +790,7 @@ describe('prReviewComments()', () => {
         : '[]',
     ));
     const base = { authorAssociation: 'MEMBER', path: 'a.ts', createdAt: '2026-01-01T00:00:00Z' };
-    expect(await prReviewComments('/repo', 42, 'me')).toEqual([
+    expect((await prReviewComments('/repo', 42, 'me')).list).toEqual([
       { ...base, id: 'comment-1', author: 'bob', line: 3, body: 'c1', url: 'https://github.com/o/r/pull/42#r1', resolved: true },
       { ...base, id: 'comment-2', author: 'me', mine: true, line: 3, body: 'c2', url: 'https://github.com/o/r/pull/42#r2', replyTo: 'comment-1', resolved: true },
       { ...base, id: 'comment-3', author: 'bob', line: 9, body: 'c3', url: 'https://github.com/o/r/pull/42#r3', outdated: true },
@@ -800,7 +811,7 @@ describe('prReviewComments()', () => {
       }
       return printed(args[1].includes('pulls/42/comments') ? JSON.stringify([1, 2, 3].map((id) => ({ id, body: `c${id}`, path: 'a.ts', line: 3 }))) : '[]');
     });
-    expect((await prReviewComments('/repo', 42)).map((c) => !!c.resolved)).toEqual([true, true, false]);
+    expect((await prReviewComments('/repo', 42)).list.map((c) => !!c.resolved)).toEqual([true, true, false]);
   });
 });
 

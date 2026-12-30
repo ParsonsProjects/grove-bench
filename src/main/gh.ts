@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isReadOnly } from './process-host.js';
 import { runInAgentHost } from './process-host-run.js';
-import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewer, PrReviewEvent } from '../shared/types.js';
+import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewComments, PrReviewer, PrReviewEvent } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
 import { ownPrs } from './pr-heads.js';
@@ -774,17 +774,21 @@ async function resolvedThreads(repoPath: string, prNumber: number): Promise<Set<
   return resolved;
 }
 
+/** The most GitHub gives of each kind of comment at once. */
+const COMMENTS_PAGE = 100;
+
 /** Inline review comments, submitted review bodies, and PR conversation comments,
  *  flattened, for the PR tab and for prompting. Conversation comments must be included: new-feedback
  *  detection (commentSignature) counts them, so an alert can fire for a plain PR
  *  comment with no review activity at all.
- *  Capped at the first 100 items per endpoint; the prompt tells the agent how to
+ *  Capped at the first page of each (`more` says one was full, whatever of it
+ *  is left out here); the prompt tells the agent how to
  *  fetch the rest when more exist.
  *  Throws when a list can't be read, rather than pass off part of the
  *  feedback as all of it. selfLogin marks the gh account's own (`mine`).
  *  gh substitutes {owner}/{repo} from the repo's origin remote. */
-export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null): Promise<PrReviewComment[]> {
-  const fetchList = (endpoint: string) => ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?per_page=100`], repoPath)
+export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null): Promise<PrReviewComments> {
+  const fetchList = (endpoint: string) => ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?per_page=${COMMENTS_PAGE}`], repoPath)
     .then((s): unknown => JSON.parse(s));
   const [inline, reviews, conversation, resolved] = await Promise.all([
     fetchList(`pulls/${prNumber}/comments`),
@@ -839,7 +843,8 @@ export async function prReviewComments(repoPath: string, prNumber: number, selfL
       });
     }
   }
-  return result;
+  const more = [inline, reviews, conversation].some((page) => Array.isArray(page) && page.length >= COMMENTS_PAGE);
+  return { list: result, more };
 }
 
 /** Create a PR for an already-pushed branch and return its full status. */

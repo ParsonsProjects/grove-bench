@@ -14,9 +14,6 @@ export interface PrCommentThread {
   outdated: boolean;
 }
 
-/** GitHub is asked for this many of each kind (prReviewComments in main). */
-const PAGE = 100;
-
 /** Without the comments that show nothing: a bot's notes to itself. */
 export function shownComments(comments: PrReviewComment[]): PrReviewComment[] {
   return comments.filter((c) => commentText(c.body) !== '');
@@ -60,9 +57,4 @@ export function threadsToSend(comments: readonly PrReviewComment[], sent: Readon
   const open = commentThreads(comments).filter((t) => !t.resolved && !threadMarked(t, dismissed));
   const left = open.filter((t) => !threadMarked(t, sent));
   return left.length > 0 ? left : open;
-}
-
-/** One kind filled its page, so GitHub has more than is shown. */
-export function moreOnGitHub(comments: readonly PrReviewComment[]): boolean {
-  return ['review-', 'comment-', 'discussion-'].some((kind) => comments.filter((c) => c.id.startsWith(kind)).length >= PAGE);
 }

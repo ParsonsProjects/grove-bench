@@ -1093,6 +1093,13 @@ export interface PrReviewComment {
   outdated?: true;
 }
 
+/** A PR's comments, as far as they are read. */
+export interface PrReviewComments {
+  list: PrReviewComment[];
+  /** GitHub may have more: it filled a page with one kind of them. */
+  more: boolean;
+}
+
 export interface PrCreateOpts {
   title: string;
   body: string;
@@ -2209,7 +2216,7 @@ export interface GroveBenchAPI {
    *  copy too, unless one of `busySessionIds` (or a turn main knows of) is
    *  working in the checkout. */
   updatePrBranch(sessionId: string, pr: PrRef, rebase: boolean, head: string, busySessionIds: string[]): Promise<PrUpdateResult>;
-  getPrReviewComments(sessionId: string, prNumber: number): Promise<PrReviewComment[]>;
+  getPrReviewComments(sessionId: string, prNumber: number): Promise<PrReviewComments>;
   /** Post a review (approve, request changes or comment) on one of the
    *  session's PRs, with line comments placed inline where GitHub can take them. */
   submitPrReview(sessionId: string, review: PrReviewSubmit): Promise<PrReviewSubmitResult>;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PrReviewComment } from '../../shared/types.js';
-import { commentThreads, moreOnGitHub, shownComments, threadMarked, threadsToSend } from './pr-comments.js';
+import { commentThreads, shownComments, threadMarked, threadsToSend } from './pr-comments.js';
 
 const comment = (id: string, over: Partial<PrReviewComment> = {}): PrReviewComment => ({ id, author: 'alice', authorAssociation: 'MEMBER', body: id, ...over });
 
@@ -44,12 +44,6 @@ describe('what has been sent', () => {
     // Never a dismissed one.
     expect(threadsToSend(list, new Set(), new Set(['comment-1'])).map((t) => t.id)).toEqual(['comment-3']);
   });
-});
-
-it('says GitHub has more once one kind fills its page', () => {
-  const many = (kind: string, n: number) => Array.from({ length: n }, (_, i) => comment(`${kind}-${i}`));
-  expect(moreOnGitHub([...many('comment', 99), ...many('review', 99)])).toBe(false);
-  expect(moreOnGitHub(many('discussion', 100))).toBe(true);
 });
 
 it('leaves out comments that show nothing', () => {

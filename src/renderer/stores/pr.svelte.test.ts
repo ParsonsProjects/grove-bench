@@ -468,9 +468,9 @@ describe('multiple PRs per session', () => {
   it('addresses the primary PR on its own head branch, not the session branch', async () => {
     setStatus('running');
     await refreshWith(stacked(), open());
-    mockGroveBench.getPrReviewComments.mockResolvedValue([
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
-    ]);
+    ], more: false });
     expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
     expect(mockGroveBench.getPrReviewComments).toHaveBeenCalledWith(SID, 52);
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, expect.stringContaining('PR #52 for this branch (feat/x-part-2)'), undefined, undefined);
@@ -480,7 +480,7 @@ describe('multiple PRs per session', () => {
     messageStore.destroySession(SID); // free, whatever a test before left running
     setStatus('running');
     await refreshWith(open());
-    mockGroveBench.getPrReviewComments.mockResolvedValue([{ id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' }]);
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [{ id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' }], more: false });
     expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
     expect(prStore.getSentComments(SID)).toEqual(['r1']);
     messageStore.ingestEvent(SID, { type: 'process_exit' });
@@ -504,7 +504,7 @@ describe('a comment edited since it was sent or dismissed', () => {
   const STORED = `grove-bench:pr-comments:${SID}`;
   const said = (id: string, body: string) => ({ id, author: 'alice', authorAssociation: 'MEMBER', body });
   const read = async (...list: ReturnType<typeof said>[]) => {
-    mockGroveBench.getPrReviewComments.mockResolvedValue(list);
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list, more: false });
     await prStore.loadComments(SID, true);
   };
   beforeEach(async () => {
@@ -542,7 +542,7 @@ describe('a comment edited since it was sent or dismissed', () => {
   it('is found by the send itself, which reads them anew', async () => {
     await read(said('c1', 'Fix this'), said('c2', 'Looks good'));
     prStore.setDismissed(SID, ['c2'], true);
-    mockGroveBench.getPrReviewComments.mockResolvedValue([said('c1', 'Fix this'), said('c2', 'Rename it too')]);
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [said('c1', 'Fix this'), said('c2', 'Rename it too')], more: false });
     expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
     expect(mockGroveBench.sendMessage).toHaveBeenLastCalledWith(SID, expect.stringContaining('Rename it too'), undefined, undefined);
   });
@@ -1123,9 +1123,9 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
   });
 
   it('addresses new comments that came in mid-turn once the thread is free', async () => {
-    mockGroveBench.getPrReviewComments.mockResolvedValue([
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
-    ]);
+    ], more: false });
     prStore.setAuto(SID, { addressReviews: true });
     await refreshWith(pr({ commentSignature: ['c1'] })); // seeds
     busy();
@@ -1145,7 +1145,7 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
   function slowComments() {
     let answer!: () => void;
     mockGroveBench.getPrReviewComments.mockImplementationOnce(() => new Promise((resolve) => {
-      answer = () => resolve([{ id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' }]);
+      answer = () => resolve({ list: [{ id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' }], more: false });
     }));
     return () => answer();
   }
@@ -1207,9 +1207,9 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
 
     // Nothing queued: a thread with the same id later sends nothing by
     // itself, though there are comments to address.
-    mockGroveBench.getPrReviewComments.mockResolvedValue([
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
-    ]);
+    ], more: false });
     setStatus('running');
     await refreshWith(pr({ commentSignature: ['c1', 'c2'] }));
     await settle();
@@ -1218,9 +1218,9 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
   });
 
   it('sends the queued fix first, then the comments the next time the thread is free', async () => {
-    mockGroveBench.getPrReviewComments.mockResolvedValue([
+    mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
-    ]);
+    ], more: false });
     prStore.setAuto(SID, { fixCi: true, addressReviews: true });
     await refreshWith(running('sha-2'));
     busy();

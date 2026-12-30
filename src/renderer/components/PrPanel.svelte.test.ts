@@ -397,14 +397,14 @@ describe('The Branch button and tab', () => {
 
     beforeEach(() => {
       vi.mocked(window.groveBench.sendMessage).mockClear();
-      vi.mocked(window.groveBench.getPrReviewComments).mockReset().mockResolvedValue([
+      vi.mocked(window.groveBench.getPrReviewComments).mockReset().mockResolvedValue({ list: [
         comment({ createdAt: '2026-01-01T10:00:00Z' }),
         comment({ id: 'comment-2', author: 'me', mine: true, replyTo: 'comment-1', body: 'Will do' }),
         comment({ id: 'discussion-3', author: 'stranger', authorAssociation: 'NONE', path: undefined, line: undefined, body: 'Add a changelog entry' }),
         comment({ id: 'comment-4', author: 'bob', path: 'src/b.ts', body: 'Typo', resolved: true }),
-      ]);
+      ], more: false });
     });
-    afterEach(() => vi.mocked(window.groveBench.getPrReviewComments).mockReset().mockResolvedValue([]));
+    afterEach(() => vi.mocked(window.groveBench.getPrReviewComments).mockReset().mockResolvedValue({ list: [], more: false }));
 
     it('sends them once when you leave the tab and come back while they are being read', async () => {
       await renderWithPrs(pr({ reviewDecision: 'CHANGES_REQUESTED', reviewers: [{ login: 'alice', state: 'changes_requested' }] }));
@@ -513,14 +513,24 @@ describe('The Branch button and tab', () => {
       // A thread on code: your own reply leaves it away, another's brings it back.
       await fireEvent.click(within(comments()).getByRole('button', { name: /^Dismiss: alice/ }));
       expect(within(comments()).getByText('1 unresolved')).toBeInTheDocument();
-      const list = await window.groveBench.getPrReviewComments(ACTIVE, 42);
-      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue([...list, comment({ id: 'comment-5', replyTo: 'comment-1', body: 'Still there' })]);
+      const { list } = await window.groveBench.getPrReviewComments(ACTIVE, 42);
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [...list, comment({ id: 'comment-5', replyTo: 'comment-1', body: 'Still there' })], more: false });
       await prStore.loadComments(ACTIVE, true);
       await waitFor(() => expect(within(comments()).getByText('2 unresolved')).toBeInTheDocument());
     });
 
+    it('says GitHub has more, however few of them there are to show', async () => {
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment()], more: true });
+      await renderWithPrs(pr());
+      await openBranch();
+      expect(await within(comments()).findByText('There are more than fit here. The rest are on GitHub.')).toBeInTheDocument();
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [], more: false });
+      await prStore.loadComments(ACTIVE, true);
+      await waitFor(() => expect(within(comments()).queryByText(/There are more than fit here/)).toBeNull());
+    });
+
     it('shows the code a comment is on', async () => {
-      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue([comment({ hunk: ' const a = 1;\n+const b = 2;' })]);
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment({ hunk: ' const a = 1;\n+const b = 2;' })], more: false });
       await renderWithPrs(pr());
       await openBranch();
       expect((await screen.findByTestId('comment-code')).textContent).toBe(' const a = 1;+const b = 2;');
@@ -538,9 +548,9 @@ describe('The Branch button and tab', () => {
     });
 
     it('loads nothing a comment points at', async () => {
-      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue([
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [
         comment({ body: '![shot](https://evil.example/a.png)\n<img src="https://evil.example/b.png">\n<video src="https://evil.example/c.mp4"></video><!-- hidden -->' }),
-      ]);
+      ], more: false });
       await renderWithPrs(pr());
       await openBranch();
       await waitFor(() => expect(cards()).toHaveLength(1));
@@ -554,8 +564,8 @@ describe('The Branch button and tab', () => {
     const press = async (el: HTMLElement) => { el.focus(); await fireEvent.click(el); };
 
     it('goes on to the next comment as you dismiss one, then to those put away', async () => {
-      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue(['ann', 'bob', 'cy'].map((author) => (
-        { id: `comment-${author}`, author, authorAssociation: 'MEMBER', createdAt: '2026-01-01T00:00:00Z', url: 'u', body: 'Look here' })));
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: ['ann', 'bob', 'cy'].map((author) => (
+        { id: `comment-${author}`, author, authorAssociation: 'MEMBER', createdAt: '2026-01-01T00:00:00Z', url: 'u', body: 'Look here' })), more: false });
       try {
         await renderWithPrs(pr());
         await openBranch();

@@ -190,6 +190,8 @@ interface PrCommentsState {
   loading: boolean;
   /** Null until they have been read once. */
   list: PrReviewComment[] | null;
+  /** GitHub may have more than it gave. */
+  more: boolean;
   /** The last read failed: list may be old. */
   failed: boolean;
 }
@@ -1142,18 +1144,19 @@ class PrStore {
     const had = this.getComments(sessionId);
     if (!force && had?.key === key && (had.loading || Date.now() - had.readAt < COMMENTS_FRESH_MS)) return;
     const readAt = Date.now();
-    const state = { prNumber: pr.number, key, readAt, list: had?.list ?? null };
+    const state = { prNumber: pr.number, key, readAt, list: had?.list ?? null, more: had?.more ?? false };
     this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, loading: true, failed: false } };
-    const settle = (next: Pick<PrCommentsState, 'list' | 'failed'>) => {
+    const settle = (next: Pick<PrCommentsState, 'list' | 'more' | 'failed'>) => {
       // A newer read, or another PR's, or the thread is gone.
       const now = this.commentsBySession[sessionId];
       if (now?.readAt !== readAt || now.key !== key) return;
       this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, ...next, loading: false } };
     };
     try {
-      settle({ list: this.takeComments(sessionId, await window.groveBench.getPrReviewComments(sessionId, pr.number)), failed: false });
+      const { list, more } = await window.groveBench.getPrReviewComments(sessionId, pr.number);
+      settle({ list: this.takeComments(sessionId, list), more, failed: false });
     } catch {
-      settle({ list: state.list, failed: true });
+      settle({ list: state.list, more: state.more, failed: true });
     }
   }
 
@@ -1235,7 +1238,7 @@ class PrStore {
     this.reviewFetches.set(sessionId, (this.reviewFetches.get(sessionId) ?? 0) + 1);
     let all: PrReviewComment[];
     try {
-      all = this.takeComments(sessionId, await window.groveBench.getPrReviewComments(sessionId, pr.number));
+      all = this.takeComments(sessionId, (await window.groveBench.getPrReviewComments(sessionId, pr.number)).list);
     } finally {
       const left = (this.reviewFetches.get(sessionId) ?? 0) - 1;
       if (left > 0) this.reviewFetches.set(sessionId, left);
