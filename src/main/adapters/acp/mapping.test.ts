@@ -177,6 +177,13 @@ describe('customAcpAgents', () => {
     expect(defs).toEqual([{ id: 'acp-codex-acp', displayName: 'Codex (ACP)', command: 'codex-acp', args: [] }]);
   });
 
+  it('passes on the variables an agent has', () => {
+    const agent = { id: '', name: 'Kiro', command: 'kiro-cli', args: ['acp'] };
+    const [withKey] = customAcpAgents([{ ...agent, env: { KIRO_API_KEY: 'enc:abc' } }]);
+    expect(withKey.sealedEnv).toEqual({ KIRO_API_KEY: 'enc:abc' });
+    expect(customAcpAgents([{ ...agent, env: {} }])[0]).not.toHaveProperty('sealedEnv');
+  });
+
   it('falls back to the command when the name gives no usable id', () => {
     expect(customAcpAgents([{ id: '', name: '\u4ee3\u7406', command: 'codex-acp', args: [] }]))
       .toEqual([{ id: 'acp-codex-acp', displayName: '\u4ee3\u7406', command: 'codex-acp', args: [] }]);

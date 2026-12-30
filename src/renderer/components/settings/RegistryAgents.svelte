@@ -103,13 +103,14 @@
               {#if agent.install && 'command' in agent.install}
                 <p class="text-muted-foreground">Install it by running this in a terminal:</p>
                 <CommandLine command={agent.install.command} label="Install {agent.name}" />
-              {:else if agent.install && 'download' in agent.install}
+              {:else if agent.install && 'download' in agent.install && !agent.builtIn}
                 {@const url = agent.install.download}
                 <Button variant="external" size="inline" class="self-start" onclick={() => window.groveBench.openExternal(url)}>Download {agent.name} for this computer</Button>
               {/if}
               <div class="flex items-center gap-3">
                 {#if agent.builtIn}
-                  <span class="text-muted-foreground">Already in Grove Bench under its own name.</span>
+                  <!-- No download: its program's name isn't the one Grove starts -->
+                  <span class="text-muted-foreground">Already in Grove Bench under its own name. Its group above says how to install it.</span>
                 {:else if agent.launch}
                   {@const launch = agent.launch}
                   <Button variant="link" size="inline" onclick={() => onUse({ name: agent.name, command: launch.command, args: launch.args })}>Use</Button>

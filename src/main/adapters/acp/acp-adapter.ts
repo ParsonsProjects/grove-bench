@@ -31,13 +31,14 @@ import type {
 import { PromptUnsentError } from '../types.js';
 import type { AgentStage, ControlDescriptor, ControlOption, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
 import { CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
-import { commandFor } from '../../../shared/shell-command.js';
-import { cleanEnv } from '../../agent-utils.js';
+import { commandFor, type ShellCommand } from '../../../shared/shell-command.js';
+import { cleanEnv, withEnv } from '../../agent-utils.js';
 import { decideToolCall, groveServersOf } from '../../tool-policy.js';
 import { RunningCost } from '../running-cost.js';
 import { runProcess, spawnProcess } from '../../process-host.js';
 import type { HostedProcess } from '../../process-host-spawn.js';
-import { getApiKey } from '../../credentials.js';
+import { getApiKey, openSecret } from '../../credentials.js';
+import { refreshWindowsPath } from '../../windows-path.js';
 import { logger } from '../../logger.js';
 import { textCallUsageLine } from '../../token-usage-log.js';
 import { isReadOnlyToolCall } from '../../read-only-tools.js';
@@ -70,6 +71,9 @@ export interface AcpAgentDefinition {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  /** Variables the user set for their own agent, encrypted (sealSecret).
+   *  They win over every other source of one. */
+  sealedEnv?: Record<string, string>;
   /** An API key the user can save in Grove; the agent gets it in
    *  `apiKey.envVar`, over any value inherited from Grove's environment. */
   apiKey?: ApiKeyDescriptor;
@@ -83,7 +87,7 @@ export interface AcpAgentDefinition {
   cliSignIn?: CliSignInDescriptor;
   /** The command that installs the program, shown with a copy button when
    *  it isn't found. The ACP Registry's, when it has one, comes first. */
-  installCommand?: string;
+  installCommand?: ShellCommand;
   /** The agent's id in the ACP Registry (catalogs.ts), for its current
    *  install command and version. */
   registryId?: string;
@@ -220,14 +224,47 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
  *  given (warnUnusedRoots), so a restart or wake doesn't say it again. */
 const unusedRootsWarned = new Map<string, string>();
 
+/** The user's own variables for an agent, decrypted. One that can't be read
+ *  stops the start: without its key the agent would only fail less clearly. */
+function openEnv(def: AcpAgentDefinition): Record<string, string> {
+  return Object.fromEntries(Object.entries(def.sealedEnv ?? {}).map(([name, sealed]) => {
+    const value = openSecret(sealed);
+    if (value === null) {
+      throw new Error(`${def.displayName} can't start: the value saved for ${name} can't be read on this Windows account. Remove the agent in Settings > Agents, add it again and restart Grove Bench.`);
+    }
+    return [name, value];
+  }));
+}
+
+/** Where the agent's program is on the PATH it will be started with (the
+ *  user's own, when they gave the agent one), or null. In the process host,
+ *  like git, so the lookup never holds up the window. It only reads, so it
+ *  runs again if the host dies under it. */
+async function findProgram(def: AcpAgentDefinition): Promise<string | null> {
+  const own = Object.entries(def.sealedEnv ?? {}).flatMap(([name, sealed]) => {
+    const value = /^path(ext)?$/i.test(name) ? openSecret(sealed) : null;
+    return value === null ? [] : [[name, value]];
+  });
+  const env = withEnv(cleanEnv(process.env) as Record<string, string>, Object.fromEntries(own) as Record<string, string>);
+  // By its full path: the user's PATH may not have Windows' own folders.
+  const lookup = process.platform !== 'win32' ? 'which'
+    : process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'where.exe') : 'where.exe';
+  try {
+    const { stdout, exitCode } = await runProcess(lookup, [def.command], { env, extendEnv: false, reject: false, timeout: 10_000, idempotent: true });
+    return (exitCode === 0 && String(stdout).trim().split(/\r?\n/)[0]) || null;
+  } catch {
+    return null;
+  }
+}
+
 function spawnAgent(def: AcpAgentDefinition, cwd: string, extraEnv?: Record<string, string> | null): HostedProcess {
   const savedKey = def.apiKey ? getApiKey(def.id) : null;
-  const env = {
+  const env = withEnv({
     ...cleanEnv(process.env),
     ...(def.env ?? {}),
     ...(extraEnv ?? {}),
     ...(savedKey && def.apiKey ? { [def.apiKey.envVar]: savedKey } : {}),
-  } as Record<string, string>;
+  } as Record<string, string>, openEnv(def));
   Object.assign(env, def.spawnEnv?.(env, { savedKey: savedKey !== null }));
   return spawnProcess(def.command, def.args, { cwd, env, findCommand: true });
 }
@@ -388,7 +425,7 @@ export class AcpAdapter implements AgentAdapter {
 
   /** How to install the program: the ACP Registry's command when it has an
    *  npm or Python package for it, else the definition's own. */
-  private installCommand(): string | undefined {
+  private installCommand(): ShellCommand | undefined {
     const listed = catalogs.registryAgent(this.def.registryId);
     const fromRegistry = listed ? installFor(listed) : null;
     return fromRegistry && 'command' in fromRegistry ? fromRegistry.command : this.def.installCommand;
@@ -547,6 +584,10 @@ export class AcpAdapter implements AgentAdapter {
 
   // ─── Install check ───
 
+  /** The last check didn't find the program, so the next one also looks in
+   *  folders added to PATH since: the user may have just installed it. */
+  private missing = false;
+
   async checkPrerequisites(): Promise<AdapterPrerequisiteStatus> {
     // A full path is checked directly: where.exe takes a name or
     // path:pattern, not a path.
@@ -560,21 +601,13 @@ export class AcpAdapter implements AgentAdapter {
         ...(this.installCommand() ? { installCommand: this.installCommand() } : {}),
       };
     }
-    const lookup = process.platform === 'win32' ? 'where.exe' : 'which';
-    try {
-      // In the process host, like git, so the lookup never holds up the
-      // window. It only reads, so it runs again if the host dies under it.
-      const { stdout, exitCode } = await runProcess(lookup, [this.def.command], { reject: false, timeout: 10_000, idempotent: true });
-      const found = exitCode === 0 ? String(stdout).trim().split(/\r?\n/)[0] : '';
-      if (found) {
-        // Signing in happens in the agent's own CLI and is only reported when
-        // a session starts (an auth_required error), so it isn't checked here:
-        // the answer is what the last start (or Check sign-in) found.
-        return { available: true, path: found, installRequired: true, ...this.knownSignIn() };
-      }
-    } catch {
-      // fall through
-    }
+    let found = await findProgram(this.def);
+    if (!found && this.missing && await refreshWindowsPath()) found = await findProgram(this.def);
+    this.missing = !found;
+    // Signing in happens in the agent's own CLI and is only reported when a
+    // session starts (an auth_required error), so it isn't checked here: the
+    // answer is what the last start (or Check sign-in) found.
+    if (found) return { available: true, path: found, installRequired: true, ...this.knownSignIn() };
     return {
       available: false,
       installRequired: true,

@@ -20,7 +20,7 @@ import { cleanUserGoal, generateGoal, goalInputFromEvents, type GoalInput } from
 import { launchEditor } from './editor-launch.js';
 import { ThreadBranchMovedError, worktreeManager } from './worktree-manager.js';
 import { apiKeyState, checkCorePrerequisites, checkGh } from './prerequisites.js';
-import { canStoreApiKey, clearApiKey, parseApiKey, saveApiKey } from './credentials.js';
+import { canStoreApiKey, clearApiKey, parseApiKey, saveApiKey, sealSecret } from './credentials.js';
 import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
@@ -1334,6 +1334,8 @@ export function registerHandlers() {
     clearApiKey(adapter.id);
     return withFreshApiKeyState(adapter);
   });
+
+  ipcMain.handle(IPC.CREDENTIALS_SEAL, (_event, value: unknown): string => sealSecret(value));
 
   ipcMain.on(IPC.APP_RESTORE_COMPLETE, () => {
     appEvents.emit('restore-complete');

@@ -2013,6 +2013,9 @@ export interface GroveBenchAPI {
   setApiKey(adapterId: string, key: string): Promise<PrerequisiteStatus>;
   /** Remove an agent's saved API key. Resolves with the updated status. */
   clearApiKey(adapterId: string): Promise<PrerequisiteStatus>;
+  /** Encrypt a value to keep in the settings (AcpAgentSetting.env). Rejects
+   *  with a user-facing message when it can't be. */
+  sealSecret(value: string): Promise<string>;
   /** Start an agent briefly to find out whether it is signed in
    *  (signInCheckable agents). Resolves with the updated status. */
   checkAgentSignIn(adapterId: string): Promise<PrerequisiteStatus>;
@@ -2484,7 +2487,7 @@ export interface RegistryAgentSummary {
   install: { command: string } | { download: string } | null;
   /** How Grove would start it (npx or uvx), or null for downloads. */
   launch: { command: string; args: string[] } | null;
-  /** Grove has it built in (Gemini CLI, Copilot CLI, OpenCode). */
+  /** Grove has it built in (ACP_PRESETS). */
   builtIn: boolean;
 }
 
@@ -2496,6 +2499,9 @@ export interface AcpAgentSetting {
   /** Program to run, on PATH or a full path. */
   command: string;
   args: string[];
+  /** Environment variables it starts with, such as an API key. The values
+   *  are encrypted (sealSecret in main's credentials.ts). */
+  env?: Record<string, string>;
 }
 
 /** Another Claude account, such as work next to personal. Claude Code keeps
@@ -3108,6 +3114,7 @@ export const IPC = {
   PREREQUISITES_CHECK_SIGN_IN: 'prerequisites:checkSignIn',
   CREDENTIALS_SET_API_KEY: 'credentials:setApiKey',
   CREDENTIALS_CLEAR_API_KEY: 'credentials:clearApiKey',
+  CREDENTIALS_SEAL: 'credentials:seal',
   /** Renderer → main: session restore finished; deferred background work may start. */
   APP_RESTORE_COMPLETE: 'app:restoreComplete',
   AGENT_EVENT: 'agent:event',          // agent:event:{sessionId}

@@ -46,7 +46,8 @@ src/
     settings.ts        # User settings
     prerequisites.ts   # Git/Claude detection & version checks
     catalogs.ts        # ACP Registry and models.dev, fetched daily (install commands, model sizes)
-    credentials.ts     # Encrypted API key storage (safeStorage)
+    windows-path.ts    # Folders added to PATH since the app started, so an agent just installed is found on Re-check
+    credentials.ts     # Encrypted API key storage (safeStorage), and encrypting values kept in settings.json
     logger.ts          # File-based logging
     rotating-log.ts    # Size-rotated log file (app log and performance.log share it)
     freeze-log.ts      # Main-process stalls, slow window frames (100 ms+), process launches, timed work, GC pauses, agent output, process CPU
@@ -68,7 +69,7 @@ src/
       claude-schedules.ts # Prompts Claude schedules for itself (CronCreate, ScheduleWakeup), which idle sleep waits for
       claude-project-runs.ts # What a project's Claude Code files run without asking (hooks, MCP servers, plugins, helper commands), and whether the user trusts the folder in Claude Code
       claude-accounts.ts # Other Claude accounts: one adapter each, with its own CLAUDE_CONFIG_DIR
-      acp/             # Agent Client Protocol adapter (Gemini CLI, Copilot CLI, OpenCode, custom agents)
+      acp/             # Agent Client Protocol adapter (Gemini CLI, Copilot CLI, OpenCode, Kiro CLI, Antigravity CLI, custom agents)
       file-attachments.ts # How attached files reach each agent (by path; audio inline for ACP agents that take it)
       grove-tools.ts   # Grove's memory, Preview, follow-up and thread tools, defined once
       grove-mcp-http.ts # Those tools over MCP HTTP, for agents other than Claude Code

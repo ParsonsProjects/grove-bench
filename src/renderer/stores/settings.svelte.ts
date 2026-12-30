@@ -1,4 +1,4 @@
-import type { ClaudeAccountSetting, GroveBenchSettings } from '../../shared/types.js';
+import type { AcpAgentSetting, ClaudeAccountSetting, GroveBenchSettings } from '../../shared/types.js';
 import { slugify } from '../../shared/slug.js';
 import type { SettingsSectionId } from '../lib/settings-search.js';
 import { errorMessage } from '../../shared/error-message.js';
@@ -309,7 +309,7 @@ class SettingsStore {
     this.draft.workingDirectories = this.draft.workingDirectories.filter((_, i) => i !== index);
   }
 
-  addAcpAgent(agent: { name: string; command: string; args: string[] }) {
+  addAcpAgent(agent: Omit<AcpAgentSetting, 'id'>) {
     this.draft.acpAgents = [...this.draft.acpAgents, { id: '', ...agent }];
   }
 

@@ -887,6 +887,7 @@ const api: Record<string, unknown> = {
   previewClaudeAccount: async ({ name }: { name: string }) => name.trim()
     ? { ok: true as const, configDir: `C:\\Users\\demo\\.claude-${name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')}` }
     : { ok: false as const, error: 'Enter a name for the account, such as Work.' },
+  sealSecret: async () => 'enc:demo',
   addClaudeAccount: async (): Promise<never> => { throw new Error('Adding accounts is not available in the demo.'); },
   getAdapterControls: async (adapterType?: string) => adapterType === 'codex' ? [
     { id: 'permissionMode', label: 'Mode', default: 'default', options: [

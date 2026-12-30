@@ -16,9 +16,11 @@ import {
   isApiKeyRejected,
   isApiKeyUnverified,
   markApiKeyRejected,
+  openSecret,
   parseApiKey,
   resetCredentialsCache,
   saveApiKey,
+  sealSecret,
 } from './credentials.js';
 
 let userData: string;
@@ -206,5 +208,34 @@ describe('credentials', () => {
     saveApiKey('claude-code', 'sk-d', { unverified: true });
     clearApiKey('claude-code');
     expect(isApiKeyUnverified('claude-code')).toBe(false);
+  });
+});
+
+describe('sealSecret and openSecret', () => {
+  it('keep a value encrypted, and give it back trimmed', () => {
+    const sealed = sealSecret(' ksk-test with spaces ');
+    expect(sealed).toMatch(/^enc:/);
+    expect(sealed).not.toContain('ksk-test');
+    expect(openSecret(sealed)).toBe('ksk-test with spaces');
+    // Nothing goes in credentials.json: the settings hold it.
+    expect(fs.existsSync(credentialsFile())).toBe(false);
+  });
+
+  it('take a plain value written in settings.json by hand', () => {
+    expect(openSecret('info')).toBe('info');
+  });
+
+  it('give null for a value another Windows account encrypted', () => {
+    const sealed = sealSecret('x');
+    vi.mocked(safeStorage.decryptString).mockImplementationOnce(() => { throw new Error('DPAPI'); });
+    expect(openSecret(sealed)).toBeNull();
+  });
+
+  it('turn away a value that is empty, on two lines or not text, and any with no secure storage', () => {
+    expect(() => sealSecret('  ')).toThrow('Enter a value.');
+    expect(() => sealSecret('a\nb')).toThrow('one line');
+    expect(() => sealSecret(5)).toThrow();
+    vi.mocked(safeStorage.isEncryptionAvailable).mockReturnValue(false);
+    expect(() => sealSecret('x')).toThrow('no secure storage');
   });
 });

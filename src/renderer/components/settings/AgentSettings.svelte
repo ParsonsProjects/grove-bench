@@ -4,6 +4,7 @@
   import { store } from '../../stores/sessions.svelte.js';
   import { agentsStore } from '../../stores/agents.svelte.js';
   import RegistryAgents from './RegistryAgents.svelte';
+  import AgentEnvFields from './AgentEnvFields.svelte';
   import { prerequisitesStore } from '../../stores/prerequisites.svelte.js';
   import * as Select from '$lib/components/ui/select/index.js';
   import { Textarea } from '$lib/components/ui/textarea/index.js';
@@ -227,11 +228,17 @@
   let acpName = $state('');
   let acpCommand = $state('');
   let acpArgs = $state('');
+  /** Its environment variables, the values encrypted. */
+  let acpEnv = $state<Record<string, string>>({});
+  let acpEnvFields = $state<{ commit(): Promise<boolean>; clear(): void } | null>(null);
+  let addingAcp = $state(false);
   /** Put an agent picked from the registry in the form. */
   function fillAcpAgent(agent: { name: string; command: string; args: string[] }) {
     acpName = agent.name;
     acpCommand = agent.command;
     acpArgs = joinArgs(agent.args);
+    // Variables set for another agent, such as its key, don't go to this one
+    acpEnvFields?.clear();
     void moveFocus(() => acpNameInput);
   }
   /** Remove an agent, and stay by it: its button now removes the next one,
@@ -242,17 +249,26 @@
     const last = settingsStore.draft.acpAgents.length - 1;
     void moveFocus(() => [...(list?.isConnected ? list.querySelectorAll('button') : [])].at(Math.min(index, last)), () => acpNameInput);
   }
-  function addAcpAgent() {
+  async function addAcpAgent() {
     const command = acpCommand.trim();
-    if (!command) return;
+    if (!command || addingAcp) return;
+    addingAcp = true;
+    try {
+      // A variable typed but not added yet counts too
+      if (acpEnvFields && !(await acpEnvFields.commit())) return;
+    } finally {
+      addingAcp = false;
+    }
     settingsStore.addAcpAgent({
       name: acpName.trim() || command,
       command,
       args: splitArgs(acpArgs),
+      ...(Object.keys(acpEnv).length > 0 ? { env: $state.snapshot(acpEnv) } : {}),
     });
     acpName = '';
     acpCommand = '';
     acpArgs = '';
+    acpEnvFields?.clear();
     // Add is off again now the form is empty
     acpNameInput?.focus();
   }
@@ -566,7 +582,7 @@
 
 <SettingsGroup
   title="Other agents (ACP)"
-  description="Any agent that speaks the Agent Client Protocol over stdio, such as Codex through codex-acp: type its command, or pick one from the public ACP Registry. Gemini CLI, GitHub Copilot CLI and OpenCode are built in. Restart Grove Bench after a change."
+  description="Any agent that speaks the Agent Client Protocol over stdio, such as Codex through codex-acp: type its command, or pick one from the public ACP Registry. Gemini CLI, GitHub Copilot CLI, OpenCode, Kiro CLI and Antigravity CLI are built in. Restart Grove Bench after a change."
   card
   collapse={{ key: 'acp-agents', open: false }}
 >
@@ -575,7 +591,7 @@
       <ul class="flex flex-col gap-1" aria-label="Other agents">
         {#each settingsStore.draft.acpAgents as agent, i (i)}
           <li class="flex items-center justify-between gap-1 pl-2 text-xs min-w-0 bg-muted">
-            <span class="truncate"><span class="text-foreground">{agent.name}</span> <code class="text-muted-foreground">{joinArgs([agent.command, ...agent.args])}</code></span>
+            <span class="truncate"><span class="text-foreground">{agent.name}</span> <code class="text-muted-foreground">{joinArgs([agent.command, ...agent.args])}</code>{#if agent.env}{' '}<span class="text-muted-foreground">with {Object.keys(agent.env).join(', ')}</span>{/if}</span>
             <Button
               size="icon-xs"
               variant="quiet-destructive"
@@ -596,11 +612,12 @@
         bind:value={acpArgs}
         placeholder='Arguments ("C:\My Files" for one with spaces)'
         aria-label="Agent arguments"
-        onkeydown={(e) => { if (e.key === 'Enter') addAcpAgent(); }}
+        onkeydown={(e) => { if (e.key === 'Enter') void addAcpAgent(); }}
         class="flex-1"
       />
-      <Button variant="subtle-primary" onclick={addAcpAgent} disabled={!acpCommand.trim()} title={acpCommand.trim() ? undefined : 'Type its command first'}>Add</Button>
     </div>
+    <AgentEnvFields bind:this={acpEnvFields} bind:env={acpEnv} />
+    <Button variant="subtle-primary" class="self-start mb-2" onclick={addAcpAgent} busy={addingAcp} disabled={!acpCommand.trim()} title={acpCommand.trim() ? undefined : 'Type its command first'}>Add agent</Button>
     <RegistryAgents onUse={fillAcpAgent} />
   </div>
 </SettingsGroup>

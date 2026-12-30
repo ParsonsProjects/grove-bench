@@ -80,6 +80,15 @@ describe('loadSettings', () => {
     expect(loadSettings().enabledAlphaAgents).toEqual([]);
   });
 
+  it("reads an ACP agent's variables, and keeps the agent without ones it can't read", () => {
+    const agent = { id: '', name: 'Kiro', command: 'kiro-cli', args: ['acp'] };
+    mockReadFileSync.mockReturnValue(JSON.stringify({ acpAgents: [{ ...agent, env: { KIRO_API_KEY: 'enc:abc' } }, { ...agent, env: 'x' }, agent] }));
+    expect(loadSettings().acpAgents).toEqual([{ ...agent, env: { KIRO_API_KEY: 'enc:abc' } }, agent, agent]);
+    // One bad value doesn't take the key with it.
+    mockReadFileSync.mockReturnValue(JSON.stringify({ acpAgents: [{ ...agent, env: { KIRO_API_KEY: 'enc:abc', DEBUG: 1, BAD: { a: 1 } } }] }));
+    expect(loadSettings().acpAgents[0].env).toEqual({ KIRO_API_KEY: 'enc:abc', DEBUG: '1' });
+  });
+
   it('starts with no other Claude accounts, fills a missing id or folder, and drops a malformed list', () => {
     mockReadFileSync.mockImplementation(() => { throw enoent(); });
     expect(loadSettings().claudeAccounts).toEqual([]);

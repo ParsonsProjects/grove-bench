@@ -26,7 +26,7 @@ To see how an agent signs in, switch to another account or change the key later,
 
 ### Other agents
 
-Gemini CLI, GitHub Copilot CLI and OpenCode are separate programs. When one isn't installed, a new thread shows the command that installs it with a copy button; run it in a terminal (Grove Bench never runs it for you), then click **Re-check**.
+Gemini CLI, GitHub Copilot CLI, OpenCode, Kiro CLI and Antigravity CLI are separate programs (the last three are in alpha: turn them on in [Settings](settings.md#other-agents-acp) first). When one isn't installed, a new thread shows the command that installs it with a copy button; run it in a terminal (Grove Bench never runs it for you), then click **Re-check**.
 
 - **GitHub Copilot CLI** signs in with your GitHub Copilot plan: copy `copilot login`, run it in a terminal, then click **Check sign-in**. That starts Copilot CLI for a moment to see whether it lets Grove Bench in.
 - **Gemini CLI** stopped working with personal Google accounts on 18 June 2026. A Gemini API key works (**Get a key** opens Google AI Studio; billed by Google through the Gemini API), as does a Gemini Code Assist Standard or Enterprise sign-in or Vertex AI set up in Gemini CLI itself. If Gemini CLI was set to sign in another way, saving a key switches it to the key, and Gemini CLI remembers that.

@@ -168,6 +168,41 @@ export function isApiKeyUnverified(adapterId: string): boolean {
   return unverified.has(adapterId);
 }
 
+// ─── Values kept in settings.json ───
+
+/** Marks a value sealSecret encrypted. One without it is plain text, as
+ *  someone editing settings.json by hand would write. */
+const SEALED_PREFIX = 'enc:';
+
+const secretSchema = z
+  .string()
+  .trim()
+  .min(1, 'Enter a value.')
+  .max(4096, 'That value is too long.')
+  // eslint-disable-next-line no-control-regex
+  .regex(/^[^\x00-\x1f]*$/, 'A value has to be one line.');
+
+/** Encrypts a value that is kept with the settings (a custom agent's
+ *  variables), so the window and settings.json only ever hold it encrypted. */
+export function sealSecret(raw: unknown): string {
+  const parsed = secretSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? 'That value is not valid.');
+  if (!canStoreApiKey()) throw new Error("This computer has no secure storage, so the value can't be saved.");
+  return SEALED_PREFIX + safeStorage.encryptString(parsed.data).toString('base64');
+}
+
+/** The value back, or null when it can't be decrypted: it was saved by
+ *  another Windows account, or on another computer. */
+export function openSecret(stored: string): string | null {
+  if (!stored.startsWith(SEALED_PREFIX)) return stored;
+  try {
+    return safeStorage.decryptString(Buffer.from(stored.slice(SEALED_PREFIX.length), 'base64'));
+  } catch (err) {
+    logger.warn('[credentials] could not decrypt a saved value:', err);
+    return null;
+  }
+}
+
 /** Test hook: forget decrypted keys so the next read goes to disk. */
 export function resetCredentialsCache(): void {
   cache.clear();

@@ -17,7 +17,12 @@ vi.mock('../grove-mcp-http.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../grove-mcp-http.js')>();
   return { ...actual, startGroveMcpHttp: vi.fn(actual.startGroveMcpHttp) };
 });
-vi.mock('../../credentials.js', () => ({ getApiKey: (id: string) => savedKeys.get(id) ?? null }));
+vi.mock('../../credentials.js', () => ({
+  getApiKey: (id: string) => savedKeys.get(id) ?? null,
+  openSecret: (stored: string) => (stored.startsWith('enc:') ? stored.slice(4) : null),
+}));
+const refreshPath = vi.hoisted(() => vi.fn(() => Promise.resolve(false)));
+vi.mock('../../windows-path.js', () => ({ refreshWindowsPath: refreshPath }));
 const catalog = new Map<string, unknown[]>();
 const signIn = new Map<string, { signedIn: boolean; message?: string; checkedAt: number }>();
 vi.mock('../../app-state.js', () => ({
@@ -897,6 +902,26 @@ describe('AcpAdapter', () => {
     ]);
   });
 
+  it('looks in folders added to PATH since, once a check has not found the program', async () => {
+    const name = 'grove-just-installed-agent';
+    const before = process.env.PATH;
+    refreshPath.mockImplementation(() => {
+      process.env.PATH = `${before}${path.delimiter}${cwd}`;
+      return Promise.resolve(true);
+    });
+    try {
+      const adapter = new AcpAdapter({ ...def(), command: name });
+      expect((await adapter.checkPrerequisites()).available).toBe(false);
+      expect(refreshPath).not.toHaveBeenCalled();
+      fs.writeFileSync(path.join(cwd, process.platform === 'win32' ? `${name}.cmd` : name), '', { mode: 0o755 });
+      expect((await adapter.checkPrerequisites()).available).toBe(true);
+      expect(refreshPath).toHaveBeenCalledTimes(1);
+    } finally {
+      process.env.PATH = before;
+      refreshPath.mockReset().mockResolvedValue(false);
+    }
+  }, SPAWNS_TIMEOUT_MS);
+
   it('finds an agent given by full path', async () => {
     const adapter = new AcpAdapter({ ...def(), command: process.execPath });
     // Signing in only shows when a session starts.
@@ -998,6 +1023,44 @@ describe('AcpAdapter', () => {
       } finally {
         vi.unstubAllEnvs();
       }
+    });
+  });
+
+  describe("the variables of a user's own agent", () => {
+    const own = (sealed: string): AcpAgentDefinition => ({ ...def(), sealedEnv: { FAKE_KEY_VAR: sealed } });
+
+    it('reach it decrypted, over ones from Grove\'s own environment', async () => {
+      vi.stubEnv('FAKE_KEY_VAR', 'k-inherited');
+      try {
+        expect(JSON.parse(await new AcpAdapter(own('enc:k-own')).generateText('sys', 'env', { cwd }))).toMatchObject({ key: 'k-own' });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('win over the ones a thread sets, such as its git identity', async () => {
+      const handle = await new AcpAdapter(own('enc:k-own')).start(config({ extraEnv: { FAKE_KEY_VAR: 'k-thread' } }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'env' });
+      const text = (await until(handle, 'result')).find((e) => e.type === 'assistant_text');
+      expect(JSON.parse((text as { text: string }).text)).toMatchObject({ key: 'k-own' });
+      handle.close();
+    });
+
+    it('find its program on the PATH the user gave it, as its start does', async () => {
+      const name = 'grove-own-path-agent';
+      fs.writeFileSync(path.join(cwd, process.platform === 'win32' ? `${name}.cmd` : name), '', { mode: 0o755 });
+      const agent = { ...def(), command: name };
+      expect((await new AcpAdapter(agent).checkPrerequisites()).available).toBe(false);
+      const withPath = new AcpAdapter({ ...agent, sealedEnv: { PATH: `enc:${cwd}${path.delimiter}${process.env.PATH}` } });
+      expect(await withPath.checkPrerequisites()).toMatchObject({ available: true, path: expect.stringContaining(name) });
+    }, SPAWNS_TIMEOUT_MS);
+
+    it('stop the start, saying which, when one can\'t be read', async () => {
+      const handle = await new AcpAdapter(own('lost')).start(config());
+      const events = await until(handle, 'error');
+      expect(JSON.stringify(events.at(-1))).toContain("Fake Agent can't start: the value saved for FAKE_KEY_VAR can't be read");
+      handle.close();
     });
   });
 

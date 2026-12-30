@@ -1,6 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { cleanEnv, matchToolRule, parseToolRule, toolCallSpecifier, splitShellCommand, splitPowerShellCommand, checkToolRules, readableStreamToAsyncIterable, findRewindForkPoint, lastTurnUuid, isAuthFailure, canonicalizePowerShellCommand, capToolResult } from './agent-utils.js';
+import { cleanEnv, withEnv, matchToolRule, parseToolRule, toolCallSpecifier, splitShellCommand, splitPowerShellCommand, checkToolRules, readableStreamToAsyncIterable, findRewindForkPoint, lastTurnUuid, isAuthFailure, canonicalizePowerShellCommand, capToolResult } from './agent-utils.js';
 import type { AgentEvent } from '../shared/types.js';
+
+describe('withEnv()', () => {
+  it('replaces a variable whatever its case on Windows, where names have none', () => {
+    const env = { Path: 'C:\\old', HOME: 'h' };
+    expect(withEnv(env, { PATH: 'C:\\new' }, 'win32')).toEqual({ HOME: 'h', PATH: 'C:\\new' });
+    expect(withEnv(env, { PATH: '/new' }, 'linux')).toEqual({ Path: 'C:\\old', HOME: 'h', PATH: '/new' });
+  });
+});
 
 describe('cleanEnv()', () => {
   it('strips npm_ prefixed vars', () => {
