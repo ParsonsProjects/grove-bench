@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { settingsStore } from '../../stores/settings.svelte.js';
   import { store } from '../../stores/sessions.svelte.js';
   import { DEFAULT_REPO_COLORS } from '../../lib/repo-colors.js';
@@ -8,7 +9,7 @@
   import { Label } from '$lib/components/ui/label/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { VIEW_MODE_DESCRIPTIONS, VIEW_MODE_LABELS } from '$lib/message-view.js';
-  import { ACTIVITY_VIEW_MODES, type ActivityViewMode, type GroveBenchSettings } from '../../../shared/types.js';
+  import { ACTIVITY_VIEW_MODES, TERMINAL_SHELLS, TERMINAL_SHELL_LABELS, type ActivityViewMode, type GroveBenchSettings, type TerminalShell } from '../../../shared/types.js';
   import SettingRow from './SettingRow.svelte';
   import CheckboxSetting from './CheckboxSetting.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
@@ -21,6 +22,14 @@
     { value: 'dark', label: 'Dark' },
     { value: 'light', label: 'Light' },
   ];
+
+  const WSL_NOTE = " WSL starts your default Linux distribution, so you need one installed. Linux git can't read a thread's worktree, because the worktree points to its project by a Windows path: use git.exe there.";
+  let foundShells = $state.raw<TerminalShell[]>([]);
+  onMount(() => {
+    void window.groveBench.terminalShells().then((found) => { foundShells = found; }, () => { /* only the picked one shows */ });
+  });
+  /** The ones on this PC, and the picked one if it's gone. */
+  const shells = $derived(TERMINAL_SHELLS.filter((s) => s === 'cmd' || s === draft.terminalShell || foundShells.includes(s)));
 
   const DIFF_VIEWS: { value: 'unified' | 'side-by-side'; label: string; description: string }[] = [
     { value: 'unified', label: 'Unified', description: 'Removed and added lines in one column.' },
@@ -222,6 +231,23 @@
       <Segmented.Item value="quit">Quit Grove Bench</Segmented.Item>
       <Segmented.Item value="tray">Keep running in the tray</Segmented.Item>
     </Segmented.Root>
+  </SettingRow>
+  <SettingRow
+    setting="terminal-shell"
+    label="Terminal shell"
+    for="settings-terminal-shell"
+    description="What new terminals run, from the shells on this PC. In one that's already open, Restart switches it.{draft.terminalShell === 'wsl' ? WSL_NOTE : ''}"
+  >
+    <Select.Root type="single" value={draft.terminalShell} onValueChange={(v) => { if (v) settingsStore.draft.terminalShell = v as TerminalShell; }}>
+      <Select.Trigger id="settings-terminal-shell" class="w-48">
+        {TERMINAL_SHELL_LABELS[draft.terminalShell] ?? TERMINAL_SHELL_LABELS.cmd}
+      </Select.Trigger>
+      <Select.Content>
+        {#each shells as shell (shell)}
+          <Select.Item value={shell} label={TERMINAL_SHELL_LABELS[shell]} />
+        {/each}
+      </Select.Content>
+    </Select.Root>
   </SettingRow>
 </SettingsGroup>
 

@@ -1,7 +1,7 @@
 import { previewStore } from './preview.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { ipcErrorText } from '../lib/mcp-errors.js';
-import type { PtySpawnResult } from '../../shared/types.js';
+import type { PtySpawnResult, TerminalShell } from '../../shared/types.js';
 
 /** After Enter in a thread's terminal, how long its output must stay quiet
  *  before the git status is read again: the command has likely finished. */
@@ -29,6 +29,9 @@ class TerminalStore {
   startingBySession = $state<Record<string, number>>({});
   /** Why the last start failed, until the next one. */
   startErrorBySession = $state<Record<string, string>>({});
+  /** The shell picked in Settings that the last start didn't find, so it
+   *  runs Command Prompt. */
+  missingShellBySession = $state<Record<string, TerminalShell>>({});
 
   private dataCleanups = new Map<string, () => void>();
   private exitCleanups = new Map<string, () => void>();
@@ -58,6 +61,14 @@ class TerminalStore {
   /** Why the shell didn't start, or null. */
   startError(sessionId: string): string | null {
     return this.startErrorBySession[sessionId] ?? null;
+  }
+
+  missingShell(sessionId: string): TerminalShell | null {
+    return this.missingShellBySession[sessionId] ?? null;
+  }
+
+  dismissMissingShell(sessionId: string) {
+    delete this.missingShellBySession[sessionId];
   }
 
   /** One per session, until destroySession drops it. A reply that comes
@@ -153,12 +164,14 @@ class TerminalStore {
     this.startingBySession = restStarting;
     const { [sessionId]: _error, ...restErrors } = this.startErrorBySession;
     this.startErrorBySession = restErrors;
+    this.dismissMissingShell(sessionId);
   }
 
   /** Spawn a PTY for the session. */
   async spawn(sessionId: string): Promise<boolean> {
     const token = this.tokenOf(sessionId);
     delete this.startErrorBySession[sessionId];
+    this.dismissMissingShell(sessionId);
     let result: PtySpawnResult;
     try {
       result = await window.groveBench.ptySpawn(sessionId);
@@ -168,6 +181,7 @@ class TerminalStore {
     if (this.destroyedSince(sessionId, token)) return false;
     this.aliveBySession[sessionId] = result.ok;
     if (!result.ok) this.startErrorBySession[sessionId] = result.error;
+    else if (result.missingShell) this.missingShellBySession[sessionId] = result.missingShell;
     return result.ok;
   }
 

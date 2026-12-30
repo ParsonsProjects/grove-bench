@@ -466,7 +466,7 @@ describe('DraftPane sign-in choices', () => {
     expect(await screen.findByText('Claude Agent runs on Claude Code, so it signs in the same way.')).toBeInTheDocument();
     const plan = await screen.findByRole('region', { name: 'Sign in with Claude Code' });
     expect(plan).toHaveTextContent('Use your Claude plan (Pro, Max, Team or Enterprise)');
-    expect(plan).toHaveTextContent('Run claude in a terminal and sign in when it asks');
+    expect(plan).toHaveTextContent('Run this in a terminal and sign in when it asks');
     expect(screen.queryByRole('button', { name: 'How to install Claude Code' })).toBeNull();
     const key = screen.getByRole('region', { name: 'Use an API key' });
     expect(key).toHaveTextContent('Or use an API key');

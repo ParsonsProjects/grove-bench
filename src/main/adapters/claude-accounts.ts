@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import type { ClaudeAccountSetting } from '../../shared/types.js';
+import type { ShellLines } from '../../shared/shell-command.js';
 import { slugify } from '../../shared/slug.js';
 
 /** Adapter ids of the user's other Claude accounts carry this prefix, so
@@ -70,13 +71,19 @@ export function accountEnv(env: Readonly<Record<string, string | undefined>>, co
  *  CharTraits.cs). Each is written twice to stand for itself. */
 const POWERSHELL_SINGLE_QUOTES = /['\u2018\u2019\u201A\u201B]/g;
 
-/** The PowerShell line that signs in to the account: Claude Code's own
- *  `claude auth login`, pointed at the account's folder. The variable is
- *  cleared afterwards, so a later `claude` in the same window uses the
- *  default account again. */
-export function accountSignInCommand(configDir: string): string {
-  const quoted = configDir.replace(POWERSHELL_SINGLE_QUOTES, '$&$&');
-  return `$env:CLAUDE_CONFIG_DIR = '${quoted}'; claude auth login; Remove-Item Env:CLAUDE_CONFIG_DIR`;
+/** The line that signs in to the account: Claude Code's own `claude auth
+ *  login`, pointed at the account's folder. The variable doesn't last, so a
+ *  later `claude` in the same window uses the default account again. */
+export function accountSignInCommand(configDir: string): ShellLines {
+  const powershell = configDir.replace(POWERSHELL_SINGLE_QUOTES, '$&$&');
+  const bash = configDir.replaceAll("'", "'\\''");
+  return {
+    cmd: `set "CLAUDE_CONFIG_DIR=${configDir}" && claude auth login & set "CLAUDE_CONFIG_DIR="`,
+    powershell: `$env:CLAUDE_CONFIG_DIR = '${powershell}'; claude auth login; Remove-Item Env:CLAUDE_CONFIG_DIR`,
+    'git-bash': `CLAUDE_CONFIG_DIR='${bash}' claude auth login`,
+    // WSLENV passes the variable on to Windows.
+    wsl: `CLAUDE_CONFIG_DIR='${bash}' WSLENV=CLAUDE_CONFIG_DIR cmd.exe /c claude auth login`,
+  };
 }
 
 /** `name` in `env`, matched in any case as Windows does. */

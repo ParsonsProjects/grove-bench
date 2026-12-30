@@ -2,6 +2,7 @@ import { app, ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import { isSkipped, runProcess } from './process-host.js';
 import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode } from '../shared/types.js';
+import { commandFor } from '../shared/shell-command.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
@@ -43,6 +44,7 @@ import { showOsNotification, showTestNotification } from './notifications.js';
 import { parseGitStatusPorcelain, parseNumstat, parseNameStatus, parseHashObjectOutput } from './git-status-parser.js';
 import { logger } from './logger.js';
 import { terminalManager } from './terminal.js';
+import { foundShells, shellToStart } from './terminal-shell.js';
 import { previewManager } from './preview.js';
 import { applyUpdateSettings, checkForUpdate, downloadUpdate, getUpdateState, restartToUpdate } from './auto-updater.js';
 import * as settings from './settings.js';
@@ -391,7 +393,7 @@ export function registerHandlers() {
       if (signal.aborted) throw e;
       logger.warn(`Submodule setup failed for linked worktree ${dir}:`, e);
       const detail = (e as Error | null)?.message || String(e);
-      return `Not all of ${project}'s submodules could be set up, so some of their folders may be empty in its worktree:\n${detail}\n\nOnce that's sorted, run this in ${dir}:\n${commandLine(args)}`;
+      return `Not all of ${project}'s submodules could be set up, so some of their folders may be empty in its worktree:\n${detail}\n\nOnce that's sorted, run this in ${dir}:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`;
     }
   }
 
@@ -622,7 +624,7 @@ export function registerHandlers() {
             const detail = (e as Error | null)?.message || String(e);
             emitPrelaunch({
               type: 'error',
-              message: `Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandLine(args)}`,
+              message: `Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`,
             });
           }
           signal.throwIfAborted();
@@ -2599,14 +2601,18 @@ export function registerHandlers() {
       const next = sessionManager.setupSettled(sessionId);
       setup = next === setup ? undefined : next;
     }
+    const { program, missingShell } = await shellToStart(settings.getSettings().terminalShell);
     if (!terminalManager.holdsTicket(sessionId, ticket)) return { ok: false, error: 'The thread was closed.' };
     if (!worktree) {
       logger.debug(`[PTY_SPAWN] No worktree for session ${sessionId}`);
       return { ok: false, error: "This thread has no worktree, so there's nowhere to open the terminal." };
     }
     if (event.sender.isDestroyed()) return { ok: false, error: 'The window closed.' };
-    return terminalManager.spawnPty(sessionId, worktree.path, event.sender);
+    const result = terminalManager.spawnPty(sessionId, worktree.path, event.sender, program);
+    return result.ok && missingShell ? { ...result, missingShell } : result;
   });
+
+  ipcMain.handle(IPC.PTY_SHELLS, () => foundShells());
 
   ipcMain.on(IPC.PTY_WRITE, (_event, sessionId: string, data: string) => {
     terminalManager.write(sessionId, data);

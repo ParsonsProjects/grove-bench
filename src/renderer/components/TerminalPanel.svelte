@@ -11,6 +11,7 @@
   import { openLink } from '$lib/preview-links.js';
   import { terminalColors, prefersLight, onColorSchemeChange } from '$lib/terminal-theme.js';
   import { FONTS } from '../../shared/brand.js';
+  import { TERMINAL_SHELL_LABELS } from '../../shared/types.js';
   import { PanelHeader } from '$lib/components/ui/panel-header/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
@@ -40,6 +41,7 @@
   /** Starting, or waiting for a new thread's worktree first. */
   let isStarting = $derived(terminalStore.isStarting(sessionId));
   let startError = $derived(terminalStore.startError(sessionId));
+  let missingShell = $derived(terminalStore.missingShell(sessionId));
 
   /** Which keys the terminal (xterm) takes. The shell has them all, its Ctrl
    *  keys too, but for the way out (F6), the keys for the panels (Alt+1 to
@@ -255,6 +257,15 @@
         <Button size="2xs" variant="subtle" onclick={handleRestart}>Try again</Button>
       {/snippet}
       <p>Couldn't start the terminal: {startError}</p>
+    </Notice>
+  {/if}
+
+  {#if missingShell && isAlive}
+    <Notice tone="warning" class="items-center shrink-0 border-b border-b-border">
+      {#snippet actions()}
+        <Button size="2xs" variant="subtle" onclick={() => { terminalStore.dismissMissingShell(sessionId); terminal?.focus(); }}>Dismiss</Button>
+      {/snippet}
+      <p>{TERMINAL_SHELL_LABELS[missingShell]} isn't available on this PC, so this is Command Prompt. Pick another in Settings, under Terminal shell.</p>
     </Notice>
   {/if}
 

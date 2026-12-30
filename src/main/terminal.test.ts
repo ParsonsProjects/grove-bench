@@ -49,6 +49,8 @@ function makeSender(): WebContents {
   return { send: vi.fn(), isDestroyed: vi.fn(() => false) } as unknown as WebContents;
 }
 
+const SHELL = { file: 'cmd.exe', args: [] };
+
 /** Helper: get the Nth spawned PTY (0-indexed). */
 function ptyAt(n: number): MockPty {
   return spawnedPtys[n];
@@ -87,25 +89,31 @@ describe('TerminalManager', () => {
 
   describe('spawn and kill basics', () => {
     it('spawns a PTY and marks session alive', () => {
-      expect(tm.spawnPty('s1', '/tmp', sender)).toEqual({ ok: true });
+      expect(tm.spawnPty('s1', '/tmp', sender, SHELL)).toEqual({ ok: true });
       expect(tm.isAlive('s1')).toBe(true);
       expect(pty.spawn).toHaveBeenCalledOnce();
     });
 
+    it("starts the shell with its arguments, and its variables on top of the app's", () => {
+      tm.spawnPty('s1', '/tmp', sender, { file: 'bash.exe', args: ['--login'], env: { CHERE_INVOKING: '1' } });
+      expect(pty.spawn).toHaveBeenCalledWith('bash.exe', ['--login'], expect.objectContaining({ cwd: '/tmp' }));
+      expect(vi.mocked(pty.spawn).mock.calls[0][2].env).toMatchObject({ CHERE_INVOKING: '1', PATH: process.env.PATH });
+    });
+
     it('says why and marks dead when pty.spawn throws', () => {
       vi.mocked(pty.spawn).mockImplementationOnce(() => { throw new Error('fail'); });
-      expect(tm.spawnPty('s1', '/tmp', sender)).toEqual({ ok: false, error: 'fail' });
+      expect(tm.spawnPty('s1', '/tmp', sender, SHELL)).toEqual({ ok: false, error: 'fail' });
       expect(tm.isAlive('s1')).toBe(false);
     });
 
     it('never says why with nothing', () => {
       vi.mocked(pty.spawn).mockImplementationOnce(() => { throw new Error(''); });
-      expect(tm.spawnPty('s1', '/tmp', sender)).toEqual({ ok: false, error: 'no reason given' });
+      expect(tm.spawnPty('s1', '/tmp', sender, SHELL)).toEqual({ ok: false, error: 'no reason given' });
       expect(tm.isAlive('s1')).toBe(false);
     });
 
     it('kill removes session from map', async () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       const killing = tm.killPty('s1');
       expect(tm.isAlive('s1')).toBe(false);
       await killing;
@@ -113,7 +121,7 @@ describe('TerminalManager', () => {
     });
 
     it('kill takes down processes started from the shell before the shell itself', async () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       await tm.killPty('s1');
       expect(killDescendants).toHaveBeenCalledWith(ptyAt(0).pid);
       expect(killDescendants.mock.invocationCallOrder[0])
@@ -121,15 +129,15 @@ describe('TerminalManager', () => {
     });
 
     it('kill on non-existent session is a no-op', async () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       await tm.killPty('nope');
       expect(killDescendants).not.toHaveBeenCalled();
       expect(ptyAt(0).kill).not.toHaveBeenCalled();
     });
 
     it('killAll kills all sessions', async () => {
-      tm.spawnPty('s1', '/tmp', sender);
-      tm.spawnPty('s2', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
+      tm.spawnPty('s2', '/tmp', sender, SHELL);
       await tm.killAll();
       expect(tm.isAlive('s1')).toBe(false);
       expect(tm.isAlive('s2')).toBe(false);
@@ -140,19 +148,19 @@ describe('TerminalManager', () => {
 
   describe('write and resize', () => {
     it('write forwards to pty', () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       tm.write('s1', 'hello');
       expect(ptyAt(0).write).toHaveBeenCalledWith('hello');
     });
 
     it('write to non-existent session is a no-op', () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       tm.write('nope', 'hello');
       expect(ptyAt(0).write).not.toHaveBeenCalled();
     });
 
     it('resize forwards to pty', () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       tm.resize('s1', 120, 40);
       expect(ptyAt(0).resize).toHaveBeenCalledWith(120, 40);
     });
@@ -160,7 +168,7 @@ describe('TerminalManager', () => {
 
   describe('data buffering and flush', () => {
     it('buffers data and flushes after 8ms', () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       const p = ptyAt(0);
       p._onDataCb!('chunk1');
       p._onDataCb!('chunk2');
@@ -178,7 +186,7 @@ describe('TerminalManager', () => {
     });
 
     it('drops output nobody can receive instead of holding it', () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       const p = ptyAt(0);
       const isDestroyed = sender.isDestroyed as ReturnType<typeof vi.fn>;
       isDestroyed.mockReturnValue(true);
@@ -196,7 +204,7 @@ describe('TerminalManager', () => {
 
   describe('onExit sends exit event for active PTY', () => {
     it('sends exit event and removes session', () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       expect(tm.isAlive('s1')).toBe(true);
 
       ptyAt(0)._onExitCb!({ exitCode: 0, signal: undefined });
@@ -212,7 +220,7 @@ describe('TerminalManager', () => {
 
   describe('stale PTY guards (restart scenario)', () => {
     it('killPty removes session before calling kill so sync onExit is guarded', async () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       const p = ptyAt(0);
 
       // Simulate onExit firing synchronously during kill() (Windows behavior)
@@ -232,12 +240,12 @@ describe('TerminalManager', () => {
     });
 
     it('old PTY onExit after kill+spawn does not delete new session', () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       const oldPty = ptyAt(0);
 
       // Kill and spawn new PTY (simulates restart flow: kill + spawn)
       void tm.killPty('s1');
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       expect(tm.isAlive('s1')).toBe(true);
       expect(spawnedPtys).toHaveLength(2);
 
@@ -254,7 +262,7 @@ describe('TerminalManager', () => {
     });
 
     it('old PTY flush timer does not send data after new PTY replaces it', () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       const oldPty = ptyAt(0);
 
       // Old PTY buffers some data
@@ -262,7 +270,7 @@ describe('TerminalManager', () => {
 
       // Kill and spawn new PTY before flush fires
       void tm.killPty('s1');
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
 
       // Advance past the 8ms flush timer of the old PTY
       vi.advanceTimersByTime(10);
@@ -274,7 +282,7 @@ describe('TerminalManager', () => {
     });
 
     it('old PTY onExit does not flush stale buffer after replacement', () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       const oldPty = ptyAt(0);
 
       // Old PTY buffers data
@@ -282,7 +290,7 @@ describe('TerminalManager', () => {
 
       // Kill and spawn new PTY
       void tm.killPty('s1');
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
 
       // Old PTY exits
       oldPty._onExitCb!({ exitCode: 0, signal: undefined });
@@ -296,11 +304,11 @@ describe('TerminalManager', () => {
 
   describe('spawnPty kills existing PTY for same session', () => {
     it('auto-kills existing session before spawning new one', async () => {
-      tm.spawnPty('s1', '/tmp', sender);
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
       expect(tm.isAlive('s1')).toBe(true);
 
       // Spawn again with same sessionId
-      tm.spawnPty('s1', '/other', sender);
+      tm.spawnPty('s1', '/other', sender, SHELL);
       expect(tm.isAlive('s1')).toBe(true);
       expect(spawnedPtys).toHaveLength(2);
       await vi.waitFor(() => expect(ptyAt(0).kill).toHaveBeenCalledOnce());

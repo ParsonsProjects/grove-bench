@@ -15,6 +15,8 @@
   import { agentsStore } from '../stores/agents.svelte.js';
   import { prerequisitesStore } from '../stores/prerequisites.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
+  import { commandShell } from '../stores/command-shell.svelte.js';
+  import { commandFor } from '../../shared/shell-command.js';
   import { agentReady, gitReady } from '../../shared/prerequisites.js';
   import { filesFromPaste, isPlainPaste, longPasteNote, processFiles } from '$lib/file-attachments.js';
   import { lazyComponent } from '$lib/lazy-component.js';
@@ -503,7 +505,7 @@
           {#if !installed && agentStatus?.installCommand}
             <section class="flex flex-col gap-1.5" aria-label="Install {cli?.cliName ?? agentName}">
               <p class="text-xs font-medium text-foreground">Install {cli?.cliName ?? agentName}</p>
-              <p class="text-xs text-muted-foreground">Copy this into a terminal (PowerShell) and run it, then click <span class="text-foreground">Re-check</span>.</p>
+              <p class="text-xs text-muted-foreground">Copy this into a terminal and run it, then click <span class="text-foreground">Re-check</span>.</p>
               <CommandLine command={agentStatus.installCommand} label="Install command" />
             </section>
           {/if}
@@ -516,12 +518,12 @@
               </p>
               {#if installed}
                 <p class="text-xs text-muted-foreground">
-                  Run <code class="text-foreground">{cli.command}</code> in a terminal and sign in when it asks. Then click <span class="text-foreground">{agentStatus?.signInCheckable ? 'Check sign-in' : 'Re-check'}</span>.
+                  Run this in a terminal and sign in when it asks. Then click <span class="text-foreground">{agentStatus?.signInCheckable ? 'Check sign-in' : 'Re-check'}</span>.
                 </p>
                 <CommandLine command={cli.command} label="Sign-in command" />
               {:else}
                 <p class="text-xs text-muted-foreground">
-                  Install {cli.cliName}, run <code class="text-foreground">{cli.command}</code> in a terminal and sign in when it asks. Then click <span class="text-foreground">Re-check</span>.
+                  Install {cli.cliName}, run <code class="text-foreground">{commandFor(cli.command, commandShell.current)}</code> in a terminal and sign in when it asks. Then click <span class="text-foreground">Re-check</span>.
                 </p>
                 <Button
                   variant="external"

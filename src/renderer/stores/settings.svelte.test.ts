@@ -44,6 +44,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   spellcheck: true,
   steerOnEnter: false,
   closeWindow: 'quit',
+  terminalShell: 'cmd',
   notifyOnTurnComplete: true,
   notifyOnPermission: true,
   notifyOnPrAlert: true,

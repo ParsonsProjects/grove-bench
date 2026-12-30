@@ -28,7 +28,7 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [x] Persistent shell state (env vars, directory changes across commands)
 - [x] Per-session PTY terminals (split, toggle, resize, clear, restart)
 - [x] Attach terminal output as context to AI messages — "To prompt" in the terminal toolbar inserts the selection (or the last 200 lines of scrollback) into the prompt as a fenced block and switches to Activity
-- [ ] Choose the terminal's shell (PowerShell, cmd, Git Bash, WSL) in Settings; today it always starts `COMSPEC` (`terminal.ts`)
+- [x] Choose the terminal's shell in Settings: Command Prompt (the default), Windows PowerShell, PowerShell 7, Git Bash or WSL, from the ones found on the PC (`terminal-shell.ts`). If the picked one is gone the terminal runs Command Prompt and says so
 
 ### Checkpointing & Revert
 - [x] Git-based snapshots at each agent turn

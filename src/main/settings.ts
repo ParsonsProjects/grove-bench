@@ -2,7 +2,7 @@ import path from 'node:path';
 import { app, BrowserWindow, nativeTheme } from 'electron';
 import { NIGHT, PAPER } from '../shared/brand.js';
 import { z } from 'zod';
-import { CLOSE_WINDOW_ACTIONS, SUBMODULE_SETUPS, type GroveBenchSettings } from '../shared/types.js';
+import { CLOSE_WINDOW_ACTIONS, SUBMODULE_SETUPS, TERMINAL_SHELLS, type GroveBenchSettings } from '../shared/types.js';
 import { effectiveCompactTimeoutSeconds } from '../shared/compact-timeout.js';
 import { migrateRaw, stampSchemaVersion, type Migration } from './persisted-state.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
@@ -67,6 +67,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   spellcheck: true,
   steerOnEnter: false,
   closeWindow: 'quit',
+  terminalShell: 'cmd',
 
   // Notifications
   notifyOnTurnComplete: true,
@@ -287,6 +288,7 @@ const settingsSchema = z.object({
   spellcheck: z.boolean().catch(DEFAULT_SETTINGS.spellcheck),
   steerOnEnter: z.boolean().catch(DEFAULT_SETTINGS.steerOnEnter),
   closeWindow: z.enum(CLOSE_WINDOW_ACTIONS).catch(DEFAULT_SETTINGS.closeWindow),
+  terminalShell: z.enum(TERMINAL_SHELLS).catch(DEFAULT_SETTINGS.terminalShell),
 
   notifyOnTurnComplete: z.boolean().catch(DEFAULT_SETTINGS.notifyOnTurnComplete),
   notifyOnPermission: z.boolean().catch(DEFAULT_SETTINGS.notifyOnPermission),

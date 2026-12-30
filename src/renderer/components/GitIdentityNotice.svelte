@@ -1,15 +1,20 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import CopyButton from './CopyButton.svelte';
+  import { commandShell } from '../stores/command-shell.svelte.js';
+  import { commandFor } from '../../shared/shell-command.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
 
   /** Shown on the new conversation screen, before there is a conversation. */
   let { beforeStart = false }: { beforeStart?: boolean } = $props();
 
+  onMount(() => { void commandShell.load(); });
+
   // Placeholders: the user swaps in their own name and email before running.
-  const commands = [
+  const commands = $derived([
     'git config --global user.name "Your Name"',
     'git config --global user.email "you@example.com"',
-  ];
+  ].map((command) => commandFor(command, commandShell.current)));
 </script>
 
 <Notice tone="warning" role="note" class="my-1">
