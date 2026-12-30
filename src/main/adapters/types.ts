@@ -9,7 +9,7 @@ import type { SkillDirs } from '../skills.js';
 import type { MemorySearchOptions, MemorySearchResult } from '../memory-search.js';
 import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
 import type { PreviewEmulation } from '../../shared/preview-emulation.js';
-import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
+import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, ScheduledPrompt, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
 
 // ─── Capability Flags ───
 
@@ -303,6 +303,9 @@ export interface AdapterConfig {
   /** And each model's running totals (lastRunningModels), so the first
    *  turn after resuming splits by what it did rather than by the totals. */
   priorModels?: Record<string, ModelTotals> | null;
+  /** When resuming: the prompts the agent had scheduled for itself that it
+   *  brings back, for an adapter that reports them (scheduled_prompts). */
+  scheduledPrompts?: ScheduledPrompt[] | null;
   onPermissionRequest: PermissionHandler;
   /** Called before a tool call runs, wherever the adapter can hold one:
    *  every call for Claude Code (a PreToolUse hook), the calls the agent

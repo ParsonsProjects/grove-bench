@@ -35,6 +35,7 @@ import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
 import { nonNegative } from '../../shared/limits.js';
 import { attachedFilesNote } from './file-attachments.js';
 import { SteerTracker, STEER_HOLD_MS, type SteerObservation } from './claude-steers.js';
+import { ScheduleTracker } from './claude-schedules.js';
 import { checkKeyWithGet, type KeyCheckFetch } from './key-check.js';
 import { createMemoryMcpServer } from './memory-mcp-server.js';
 import { createPreviewMcpServer } from './preview-mcp-server.js';
@@ -278,6 +279,15 @@ export function limitHook(beforeToolUse: NonNullable<AdapterConfig['beforeToolUs
         permissionDecisionReason: LIMIT_STOP_REASON,
       },
     };
+  };
+}
+
+/** A Stop hook that passes on the prompts Claude Code says it still has to
+ *  run (claude-schedules.ts). It never holds the turn open. */
+function schedulesHook(turnEnding: ScheduleTracker['turnEnding']): HookCallback {
+  return (input) => {
+    if (input.hook_event_name === 'Stop') turnEnding(input.session_crons);
+    return Promise.resolve({});
   };
 }
 
@@ -2582,6 +2592,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ...(projectLimits?.attribution !== undefined ? { attribution: projectLimits.attribution as Settings['attribution'] } : {}),
     };
 
+    // The prompts Claude has scheduled for itself (claude-schedules.ts).
+    const schedules = new ScheduleTracker(config.resumeSessionId ? config.scheduledPrompts ?? [] : []);
+
     const q: Query = queryFn({
       prompt: afterGate(readableStreamToAsyncIterable(inputStream), inputOpen),
       options: {
@@ -2628,6 +2641,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // Code goes ahead with a call whose hook ran out of time.
             timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
           }],
+          Stop: [{ hooks: [schedulesHook((crons) => schedules.turnEnding(crons))] }],
           ...(config.onProjectSettingsChange ? { ConfigChange: [{ hooks: [projectSettingsHook(config.onProjectSettingsChange)] }] } : {}),
         },
         // Without a handler the SDK declines every elicitation.
@@ -2714,6 +2728,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       // the error result, so the session manager can start a new one.
       const missing = config.resumeSessionId ? missingConversationError(message) : null;
       if (missing) throw new ResumeNotFoundError(missing);
+
+      schedules.observe(message, ctx.toolUseMap);
+      const scheduled = schedules.takeChange();
+      if (scheduled) yield { type: 'scheduled_prompts', prompts: scheduled };
 
       yield* transformMessage(message, ctx);
     }

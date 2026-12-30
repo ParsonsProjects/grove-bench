@@ -4430,6 +4430,47 @@ describe('AgentSessionManager sleep and wake', () => {
     await sessionManager.destroySession('test-sleep-bg');
   });
 
+  it('stays awake while the agent has a prompt scheduled for itself', async () => {
+    const { session } = await startSession('test-sleep-scheduled');
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [{ id: 'c1', recurring: true }] });
+    await vi.waitFor(() => expect(session.scheduledPrompts).toHaveLength(1));
+    expect(await sessionManager.sleepSession('test-sleep-scheduled')).toBe(false);
+
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [] });
+    await vi.waitFor(async () => expect(await sessionManager.sleepSession('test-sleep-scheduled')).toBe(true));
+    await sessionManager.destroySession('test-sleep-scheduled');
+  });
+
+  it('keeps only the scheduled prompts a restarted agent brings back', async () => {
+    const { session } = await startSession('test-scheduled-restart');
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [
+      { id: 'c1', recurring: true }, { id: 'wakeup', dueAt: Date.now() + 60_000, untilExit: true },
+    ] });
+    await vi.waitFor(() => expect(session.scheduledPrompts).toHaveLength(2));
+
+    await sessionManager.stopQuery('test-scheduled-restart');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+
+    expect(session.scheduledPrompts).toEqual([{ id: 'c1', recurring: true }]);
+    expect(mockAdapter.lastConfig!.scheduledPrompts).toEqual([{ id: 'c1', recurring: true }]);
+    await sessionManager.destroySession('test-scheduled-restart');
+  });
+
+  it('expects none of them in a new conversation', async () => {
+    const { session } = await startSession('test-scheduled-new');
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [{ id: 'c1', recurring: true }] });
+    await vi.waitFor(() => expect(session.scheduledPrompts).toHaveLength(1));
+
+    session.providerSessionId = null;
+    await sessionManager.stopQuery('test-scheduled-new');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+
+    expect(session.scheduledPrompts).toEqual([]);
+    await sessionManager.destroySession('test-scheduled-new');
+  });
+
   it("is not kept awake by a background task of an agent that has since restarted", async () => {
     const { session } = await startSession('test-sleep-bg-restart');
     mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [{ taskId: 'b1', description: 'npm run dev' }] });

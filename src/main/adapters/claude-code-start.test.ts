@@ -669,6 +669,28 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
     });
   });
 
+  it('reports the prompts Claude schedules for itself as they change', async () => {
+    const { handle, fake, options } = await start({ resumeSessionId: 's1', scheduledPrompts: [{ id: 'old', recurring: true }] });
+    fake.send({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'ScheduleWakeup', input: { delaySeconds: 1200 } }] } });
+    fake.send({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'Next wakeup scheduled' }] }, tool_use_result: { scheduledFor: 5000 } });
+    const events = handle.events[Symbol.asyncIterator]();
+    const next = async () => {
+      for (;;) {
+        const { value } = await events.next() as { value: AdapterEvent };
+        if (value.type === 'scheduled_prompts') return value.prompts;
+      }
+    };
+    const wakeup = { id: 'wakeup', dueAt: 5000, untilExit: true };
+    expect(await next()).toEqual([{ id: 'old', recurring: true }, wakeup]);
+
+    // The next turn ends with the old one deleted, and the wakeup listed.
+    const [stop] = (options.hooks as NonNullable<Options['hooks']>).Stop![0].hooks;
+    const answered = await stop({ hook_event_name: 'Stop', session_crons: [{ id: 'c9', recurring: false, schedule: '1 2 3 4 *', prompt: '' }] } as never, undefined, { signal: new AbortController().signal });
+    expect(answered).toEqual({});
+    fake.send(init('s1'));
+    expect(await next()).toEqual([wakeup]);
+  });
+
   it('stops reading once aborted', async () => {
     const { handle, fake, options } = await start();
     handle.abort();

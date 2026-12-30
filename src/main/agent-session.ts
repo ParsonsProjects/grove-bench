@@ -29,6 +29,7 @@ import type { AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMes
 import { checkProjectSettings, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
 import { ResumeNotFoundError } from './adapters/types.js';
+import { hasPendingPrompt, lastScheduledPrompts, resumedPrompts } from './adapters/claude-schedules.js';
 import { lastRunningCost, lastRunningModels, lastRunningTokens } from './adapters/running-cost.js';
 import { getGitIdentity } from './git.js';
 import { capToolResult, findRewindForkPoint, isAuthFailure, lastTurnUuid } from './agent-utils.js';
@@ -136,6 +137,7 @@ function sleepRefusal(session: ManagedSession): string | null {
     return `${tasks.size} background task${tasks.size > 1 ? 's' : ''} running${types.length > 0 ? ` (${types.join(', ')})` : ''}`;
   }
   if (session.backgroundTasksEndedAt !== undefined && Date.now() - session.backgroundTasksEndedAt < TASKS_ENDED_HOLD_MS) return 'a background task has only just ended';
+  if (hasPendingPrompt(session.scheduledPrompts)) return 'the agent has a prompt scheduled';
   return null;
 }
 
@@ -731,6 +733,11 @@ class AgentSessionManager {
       logger.warn(`[runQuery] ${id}: ${session.adapter.id} has no structured output; the output format is ignored`);
     }
 
+    // An agent that can't resume starts a new conversation each time.
+    const freshConversation = !(caps.resume && session.providerSessionId);
+    // Those the last agent had scheduled for itself that this one brings back.
+    const scheduledPrompts = freshConversation ? [] : await resumedPrompts(lastScheduledPrompts(session.eventHistory), session.worktreePath, projectSettings.use);
+
     // Git identity, skills and the baseline above.
     perfSteps.step(id, 'agent setup');
     // Closed or deleted while those ran: start no agent for it.
@@ -745,8 +752,6 @@ class AgentSessionManager {
       return;
     }
     let handle: AgentQueryHandle;
-    // An agent that can't resume starts a new conversation each time.
-    const freshConversation = !(caps.resume && session.providerSessionId);
     try {
     const folders = agentFolders(session.worktreePath, currentSettings.workingDirectories, session.linked);
     handle = await session.adapter.start({
@@ -791,6 +796,7 @@ class AgentSessionManager {
       controls: session.controls,
       thinkingSummaries: currentSettings.showThinkingSummaries,
       promptSuggestions: currentSettings.promptSuggestions,
+      scheduledPrompts,
       // An agent that can't resume starts a new conversation each time; the
       // thread still shows the earlier turns from Grove's own event log.
       resumeSessionId: caps.resume ? session.providerSessionId : null,
@@ -885,6 +891,7 @@ class AgentSessionManager {
     session.backgroundTasks = new Map();
     session.liveBackgroundTasks = [];
     session.backgroundTasksEndedAt = undefined;
+    session.scheduledPrompts = scheduledPrompts;
     if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [] });
     // Only a resumed conversation can turn out to be missing.
     session.promptsBeforeInit = resumingProviderSession ? { handle, prompts: [] } : null;
@@ -990,6 +997,7 @@ class AgentSessionManager {
           session.backgroundTasks = new Map(event.tasks.map((t) => [t.taskId, t.taskType]));
           session.liveBackgroundTasks = event.tasks;
         }
+        if (event.type === 'scheduled_prompts' && session.queryHandle === handle) session.scheduledPrompts = event.prompts;
         if (event.type === 'assistant_tool_use') {
           toolCallSeen(session.limits, event.toolUseId);
           const view = toolViewOf(event);
