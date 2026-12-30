@@ -117,6 +117,9 @@ export interface AcpAgentDefinition {
   /** It takes what follows `file://` in a link as the path itself, so a link
    *  has to carry the path as Windows writes it, not as a URL does. */
   plainFileLinks?: true;
+  /** What leads the text it sends, in place of the protocol's
+   *  current_mode_update, when its mode changes: the mode's id follows. */
+  modeTextPrefix?: string;
   /** A prompt it has begun to answer stays in its conversation when the turn
    *  fails or is stopped. Without it, such a prompt counts as forgotten
    *  (promptDropped). */
@@ -1534,6 +1537,11 @@ class AcpQuery {
       case 'agent_thought_chunk': {
         if (update.content?.type !== 'text' || !update.content.text) return;
         const kind = update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thinking';
+        const mode = kind === 'text' ? this.modeInText(update.content.text) : null;
+        if (mode !== null) {
+          this.takeMode(mode);
+          return;
+        }
         this.replied = true;
         const messageId = update.messageId ?? null;
         this.noteLate();
@@ -1557,13 +1565,9 @@ class AcpQuery {
         this.commands = (update.availableCommands ?? []).map((c) => c?.name).filter((n): n is string => typeof n === 'string');
         this.commandsSeen();
         return;
-      case 'current_mode_update': {
-        if (!this.modes) return;
-        const before = this.controlValues();
-        this.modes = { ...this.modes, currentModeId: update.currentModeId };
-        this.reportControlChanges(before);
+      case 'current_mode_update':
+        this.takeMode(update.currentModeId);
         return;
-      }
       case 'config_option_update': {
         const before = this.controlValues();
         this.takeConfigOptions(update.configOptions);
@@ -1585,6 +1589,23 @@ class AcpQuery {
         // user_message_chunk: Grove shows its own copy of what the user sent.
         return;
     }
+  }
+
+  /** The agent switched its mode by itself. */
+  private takeMode(modeId: string): void {
+    if (!this.modes) return;
+    const before = this.controlValues();
+    this.modes = { ...this.modes, currentModeId: modeId };
+    this.reportControlChanges(before);
+  }
+
+  /** The mode a piece of the agent's text says it switched to
+   *  (modeTextPrefix), or null for any other text. */
+  private modeInText(text: string): string | null {
+    const prefix = this.def.modeTextPrefix;
+    if (!prefix || !text.startsWith(prefix)) return null;
+    const mode = text.slice(prefix.length);
+    return this.modes?.availableModes?.some((m) => m.id === mode) ? mode : null;
   }
 
   private flushText(): void {

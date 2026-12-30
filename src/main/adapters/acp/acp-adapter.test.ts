@@ -222,6 +222,31 @@ describe('AcpAdapter', () => {
     });
   });
 
+  it('reads a mode an agent sends as text as a mode change, only from an agent that does and for a mode it has', async () => {
+    const run = async (extra: Partial<AcpAgentDefinition>) => {
+      const handle = await new AcpAdapter({ ...def(), ...extra }).start(config());
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'mode-text' });
+      return { handle, turn: await until(handle, 'result') };
+    };
+    const texts = (events: AdapterEvent[]) => events.flatMap((e) => (e.type === 'assistant_text' || e.type === 'partial_text' ? [e.text] : []));
+
+    const { handle, turn } = await run({ modeTextPrefix: '[MODE_UPDATE] ' });
+    expect(turn.filter((e) => e.type === 'agent_controls')).toEqual([{ type: 'agent_controls', values: { 'acp:mode': 'yolo' } }]);
+    expect(texts(turn)).toEqual(['[MODE_UPDATE] nonsense', '[MODE_UPDATE] nonsense']);
+    // Between turns too, where it starts no turn of its own.
+    const after = await until(handle, 'agent_controls');
+    expect(after).toEqual([{ type: 'agent_controls', values: { 'acp:mode': 'default' } }]);
+    handle.sendMessage({ text: 'echo' });
+    expect(texts(await until(handle, 'result'))).toEqual(['echo', 'echo']);
+    handle.close();
+
+    const other = await run({});
+    expect(other.turn.some((e) => e.type === 'agent_controls')).toBe(false);
+    expect(texts(other.turn).join()).toContain('[MODE_UPDATE] yolo');
+    other.handle.close();
+  });
+
   it('shows the cause of an error the agent only calls internal', async () => {
     const handle = await new AcpAdapter(def()).start(config());
     await until(handle, 'system_init');

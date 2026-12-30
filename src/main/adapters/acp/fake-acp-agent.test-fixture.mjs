@@ -98,6 +98,12 @@ async function prompt(params) {
     if (last === 'fail-late') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me see' } });
     throw Object.assign(new Error('Internal error'), { data: { details: 'No quota left' } });
   }
+  if (last === 'mode-text') {
+    // Like Gemini CLI: its mode as text, during a turn and after it.
+    for (const mode of ['yolo', 'nonsense']) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `[MODE_UPDATE] ${mode}` } });
+    setTimeout(() => update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '[MODE_UPDATE] default' } }), 50);
+    return { stopReason: 'end_turn' };
+  }
   if (last === 'wait' || text.endsWith('\n\nwait')) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working' } });
     update(sid, { sessionUpdate: 'tool_call', toolCallId: 'slow', kind: 'execute', title: 'Sleep', status: 'in_progress', rawInput: { command: 'sleep 100' } });

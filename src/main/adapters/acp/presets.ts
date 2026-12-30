@@ -62,6 +62,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     // #resolvePrompt cuts `file://` off a link and opens the rest, without
     // decoding it, and handleApprovalModeChanged sends the mode as text.
     plainFileLinks: true,
+    modeTextPrefix: '[MODE_UPDATE] ',
     installCommand: 'npm install -g @google/gemini-cli',
     // https://geminicli.com/docs/cli/skills/. Google's docs don't say which
     // of the two wins on a name clash; guides say the .agents alias does
