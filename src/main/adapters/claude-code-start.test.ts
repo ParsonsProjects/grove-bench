@@ -44,7 +44,7 @@ interface QueryParams {
   options: Record<string, unknown> & {
     abortController: AbortController;
     env: Record<string, string | undefined>;
-    canUseTool: (toolName: string, input: Record<string, unknown>, options: { toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] }) => Promise<unknown>;
+    canUseTool: (toolName: string, input: Record<string, unknown>, options: { signal?: AbortSignal; toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] }) => Promise<unknown>;
     spawnClaudeCodeProcess: (options: { command: string; args: string[]; cwd?: string; env: Record<string, string | undefined>; signal?: AbortSignal }) => HostedProcess;
   };
 }
@@ -691,7 +691,7 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
     expect(await monitor('npm run watch')).toMatchObject({ behavior: 'allow' });
     expect(onPermissionRequest).not.toHaveBeenCalled();
     await monitor('tail -f build.log');
-    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'Monitor', toolCategory: 'bash' }));
+    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'Monitor', toolCategory: 'bash' }), undefined);
   });
 
   it('allows one the user always allows, without asking, its input as it was', async () => {
@@ -706,11 +706,13 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
       behavior: 'allow', updatedInput: { command: 'npm test' }, updatedPermissions: call.suggestions,
     }));
     const { options } = await start({ onPermissionRequest });
-    const answer = await options.canUseTool('Bash', { command: 'npm test' }, call);
+    // Aborts when Claude stops waiting, as when a subagent is stopped.
+    const { signal } = new AbortController();
+    const answer = await options.canUseTool('Bash', { command: 'npm test' }, { ...call, signal });
     expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({
       requestId: '', toolName: 'Bash', toolUseId: 'tu1', toolInput: { command: 'npm test' },
       decisionReason: 'Bash wants to run', suggestions: call.suggestions, isPlanExecution: false, planText: undefined,
-    }));
+    }), signal);
     expect(answer).toEqual({ behavior: 'allow', updatedInput: { command: 'npm test' }, updatedPermissions: call.suggestions });
   });
 
@@ -807,7 +809,7 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
     const onPermissionRequest = vi.fn(() => Promise.resolve<PermissionResponse>({ behavior: 'deny', message: 'Keep planning' }));
     const { options } = await start({ permissionMode: 'plan', onPermissionRequest });
     expect(await options.canUseTool('ExitPlanMode', { plan: '1. Fix it' }, call)).toEqual({ behavior: 'deny', message: 'Keep planning' });
-    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'ExitPlanMode', isPlanExecution: true, planText: '1. Fix it' }));
+    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'ExitPlanMode', isPlanExecution: true, planText: '1. Fix it' }), undefined);
   });
 });
 

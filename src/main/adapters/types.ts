@@ -109,7 +109,9 @@ export type PermissionResponse =
   | { behavior: 'allow'; updatedInput: Record<string, unknown>; updatedPermissions?: unknown[] }
   | { behavior: 'deny'; message: string };
 
-export type PermissionHandler = (request: PermissionRequest) => Promise<PermissionResponse>;
+/** `signal` aborts when the agent stops waiting for the answer (it stopped
+ *  the subagent that asked), for an agent that says so. */
+export type PermissionHandler = (request: PermissionRequest, signal?: AbortSignal) => Promise<PermissionResponse>;
 
 /** Ask the user to answer an MCP elicitation. `signal` aborts when the agent
  *  stops waiting (the server gave up or the query ended). */

@@ -2461,7 +2461,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const canUseTool = async (
       toolName: string,
       input: Record<string, unknown>,
-      options: { toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] },
+      options: { signal?: AbortSignal; toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] },
     ) => {
       // Grove's shared policy (tool-policy.ts): allowed tools, the user's
       // rules (neutral shell(...), edit(...), ... or Claude's tool names; a
@@ -2508,7 +2508,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         toolCategory: category,
         planText: toolName === 'ExitPlanMode' && typeof input.plan === 'string' ? input.plan : undefined,
         mustAsk,
-      });
+      }, options.signal);
       // updatedPermissions are the SDK's own suggestions above, handed back
       // when the user picks Always allow.
       return response.behavior === 'allow'
