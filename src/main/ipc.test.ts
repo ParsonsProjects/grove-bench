@@ -42,7 +42,7 @@ const m = vi.hoisted(() => {
       'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
       'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
       'loadSidebarWidth', 'saveSidebarWidth', 'loadCollapsedPanels', 'saveUnreadSessionIds',
-      'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache',
+      'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache',
     ),
     prerequisites: fns('apiKeyState', 'checkCorePrerequisites', 'checkGh'),
     credentials: fns('canStoreApiKey', 'clearApiKey', 'parseApiKey', 'saveApiKey'),
@@ -2836,6 +2836,19 @@ describe('adapters, skills and MCP config', () => {
     expect(skillFiles.readSkillFile).not.toHaveBeenCalled();
     expect(skillFiles.saveSkillFile).not.toHaveBeenCalled();
     expect(sharing.setSkillReach).not.toHaveBeenCalled();
+  });
+
+  it("lists a project's MCP servers, which starts them, only once the user said to use its settings", async () => {
+    const listConfiguredMcpServers = vi.fn(() => Promise.resolve([]));
+    const projectRuns = vi.fn().mockResolvedValue(null);
+    m.appState.loadProjectTrust.mockReturnValue({});
+    m.adapterRegistry.getDefault.mockReturnValue({ id: 'claude-code', listConfiguredMcpServers, projectRuns });
+    expect(await invoke(IPC.MCP_CONFIG_LIST, '/repo')).toEqual({ servers: [] });
+    expect(listConfiguredMcpServers.mock.calls).toEqual([['/repo']]);
+    listConfiguredMcpServers.mockClear();
+    projectRuns.mockResolvedValue({ entries: [{ text: 'MCP server x: y', id: 'never-asked', folder: '/repo' }], fingerprint: 'f' });
+    expect(await invoke(IPC.MCP_CONFIG_LIST, '/repo')).toEqual({ servers: [], projectLeftOut: true });
+    expect(listConfiguredMcpServers.mock.calls).toEqual([[]]);
   });
 
   it("refuses MCP and plugin calls for an agent that isn't registered, rather than change the default's", async () => {

@@ -64,6 +64,7 @@ import { isThreadId } from './session-event-store.js';
 import { perfSteps, logWindowTiming } from './perf-steps.js';
 import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
+import { mayUseProjectSettings } from './project-trust.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
 import { applyAttentionBadge } from './attention-badge.js';
@@ -2485,11 +2486,13 @@ export function registerHandlers() {
 
   // ─── MCP server configuration ───
 
-  ipcMain.handle(IPC.MCP_CONFIG_LIST, async (_event, cwd?: string, adapterType?: string) => {
+  ipcMain.handle(IPC.MCP_CONFIG_LIST, async (_event, cwd?: string, adapterType?: string): Promise<import('../shared/types.js').McpConfigList> => {
     const adapter = resolveAdapter(adapterType);
-    if (!adapter.listConfiguredMcpServers) return [];
+    if (!adapter.listConfiguredMcpServers) return { servers: [] };
     try {
-      return await adapter.listConfiguredMcpServers(cwd);
+      // Listing them starts them, to see whether they work.
+      if (cwd && !(await mayUseProjectSettings(adapter, cwd))) return { servers: await adapter.listConfiguredMcpServers(), projectLeftOut: true };
+      return { servers: await adapter.listConfiguredMcpServers(cwd) };
     } catch (e) {
       logger.warn('Failed to list configured MCP servers:', e instanceof Error ? e.message : String(e));
       throw e;

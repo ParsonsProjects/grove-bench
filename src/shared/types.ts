@@ -1440,6 +1440,14 @@ export interface McpConfiguredServer {
   managedBy?: McpServerManager;
 }
 
+/** What the settings list for a project. */
+export interface McpConfigList {
+  servers: McpConfiguredServer[];
+  /** Only the user's own servers: listing the project's starts them, and the
+   *  user hasn't said to use its settings. */
+  projectLeftOut?: boolean;
+}
+
 /** The owner of an MCP server Grove can't remove, as the adapter describes it. */
 export interface McpServerManager {
   /** Short tag shown in place of Remove, e.g. "figma plugin". */
@@ -2186,7 +2194,7 @@ export interface GroveBenchAPI {
 
   // MCP server configuration (agent CLI config, not per-session). `adapterType`
   // picks the agent; the default agent when omitted.
-  mcpConfigList(cwd?: string, adapterType?: string): Promise<McpConfiguredServer[]>;
+  mcpConfigList(cwd?: string, adapterType?: string): Promise<McpConfigList>;
   mcpConfigAdd(opts: McpAddServerOpts, adapterType?: string): Promise<void>;
   mcpConfigRemove(name: string, scope?: McpConfigScope, cwd?: string, adapterType?: string): Promise<void>;
   /** Approve a project server that must be approved before it connects, for

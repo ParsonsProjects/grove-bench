@@ -1013,7 +1013,7 @@ describe('SettingsPanel MCP servers', () => {
   });
 
   afterEach(() => {
-    mockGroveBench.mcpConfigList.mockResolvedValue([]);
+    mockGroveBench.mcpConfigList.mockResolvedValue({ servers: [] });
     mockGroveBench.mcpConfigAdd.mockResolvedValue(undefined);
   });
 
@@ -1028,8 +1028,15 @@ describe('SettingsPanel MCP servers', () => {
     expect(mockGroveBench.mcpConfigList).toHaveBeenCalledTimes(1);
   });
 
+  it("says when a project's servers are left out", async () => {
+    mockGroveBench.mcpConfigList.mockResolvedValue({ servers: [], projectLeftOut: true });
+    await renderPanel();
+    await openSection('MCP servers');
+    expect(await screen.findByText(/^Only your own servers are listed/)).toBeInTheDocument();
+  });
+
   it('asks before removing a server', async () => {
-    mockGroveBench.mcpConfigList.mockResolvedValue([{ name: 'github', target: 'npx github-mcp', status: 'connected' }]);
+    mockGroveBench.mcpConfigList.mockResolvedValue({ servers: [{ name: 'github', target: 'npx github-mcp', status: 'connected' }] });
     await renderPanel();
     await openSection('MCP servers');
 
@@ -1060,7 +1067,7 @@ describe('SettingsPanel MCP servers', () => {
   });
 
   it('drops a pending Remove when the list changes', async () => {
-    mockGroveBench.mcpConfigList.mockResolvedValue([{ name: 'github', target: 'npx github-mcp', status: 'connected' }]);
+    mockGroveBench.mcpConfigList.mockResolvedValue({ servers: [{ name: 'github', target: 'npx github-mcp', status: 'connected' }] });
     await renderPanel();
     await openSection('MCP servers');
     await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));

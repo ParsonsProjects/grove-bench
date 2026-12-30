@@ -15,6 +15,8 @@ function bridgeHas(fn: 'mcpConfigList' | 'mcpConfigAdd' | 'mcpConfigRemove' | 'm
 /** Configured MCP servers from the agent CLI config (settings panel view). */
 class McpConfigStore {
   servers = $state<McpConfiguredServer[]>([]);
+  /** The list has only the user's own servers (McpConfigList). */
+  projectLeftOut = $state(false);
   loading = $state(false);
   /** True once the first refresh has completed (empty list vs never loaded). */
   loaded = $state(false);
@@ -65,7 +67,9 @@ class McpConfigStore {
     this.loading = true;
     this.clearError();
     try {
-      this.servers = await window.groveBench.mcpConfigList(this.cwd, this.adapterType);
+      const listed = await window.groveBench.mcpConfigList(this.cwd, this.adapterType);
+      this.servers = listed.servers;
+      this.projectLeftOut = listed.projectLeftOut === true;
       this.loaded = true;
     } catch (e) {
       this.fail('list', errorMessage(e));

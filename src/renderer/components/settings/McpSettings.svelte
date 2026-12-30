@@ -200,6 +200,12 @@
       <Notice tone="danger"><p class="whitespace-pre-wrap">{listError}</p></Notice>
     {/if}
 
+    {#if mcpConfigStore.projectLeftOut && !showLoading}
+      <Notice tone="info">
+        <p>Only your own servers are listed. Listing this project's starts them, and you haven't said to use all of the project's settings. A new thread in the project asks about any you haven't been asked about.</p>
+      </Notice>
+    {/if}
+
     {#if showLoading}
       <div class="flex items-center justify-center py-6 text-muted-foreground">
         <Pulse class="mr-2" />

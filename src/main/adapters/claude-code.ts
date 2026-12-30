@@ -51,6 +51,7 @@ import { runInAgentHost, type AgentHostRunOptions } from '../process-host-run.js
 import { windowsExeName } from '../process-memory.js';
 import { extractJsonObject } from '../extract-json.js';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import * as path from 'node:path';
 
 /**
@@ -62,8 +63,14 @@ import * as path from 'node:path';
  * which is restarted when a command goes unanswered. A timeout kills the
  * whole tree, not just cmd.exe.
  */
-function runClaudeCli(file: string, args: string[], options: AgentHostRunOptions = {}): Promise<ProcessResult> {
-  return runInAgentHost(file, args, { ...options, shell: true });
+async function runClaudeCli(file: string, args: string[], options: AgentHostRunOptions = {}): Promise<ProcessResult> {
+  try {
+    return await runInAgentHost(file, args, { ...options, shell: true });
+  } catch (e) {
+    // Settings show this one as it is.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new Error("The claude command wasn't found. Install Claude Code, or add its folder to PATH.", { cause: e });
+    throw e;
+  }
 }
 
 /** Shown when Claude can't sign in: a bad or revoked API key, or an expired
@@ -2979,8 +2986,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   async listConfiguredMcpServers(cwd?: string): Promise<McpConfiguredServer[]> {
     // `claude mcp list` health-checks each server, so this can take seconds.
+    // It starts those of the folder it runs in, so without a project it runs
+    // in the user's own, not Grove's, which may be some project's.
     const { stdout } = await runClaudeCli('claude', ['mcp', 'list'], {
-      ...(cwd ? { cwd } : {}),
+      cwd: cwd ?? homedir(),
       timeout: 60_000,
       idempotent: true,
       ...this.cliEnv(),
