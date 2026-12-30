@@ -221,6 +221,18 @@ describe('the files changed on the branch', () => {
     }
   });
 
+  it('keep the file another is a copy of, with git set to find copies', async () => {
+    commit({ 'source.ts': lines(20) });
+    run('config', 'diff.renames', 'copies');
+    write('source.ts', `${lines(20)}more\n`);
+    write('zcopy.ts', lines(20));
+    run('add', '.');
+    const result = await status({ base: 'main' });
+    expect(result.entries).toMatchObject([{ filePath: 'source.ts' }, { filePath: 'zcopy.ts', status: 'copied', origPath: 'source.ts' }]);
+    expect(result.changed).toEqual([{ filePath: 'source.ts', committed: true, uncommitted: true }, { filePath: 'zcopy.ts', uncommitted: true }]);
+    expect(result.uncommitted).toBe(2);
+  });
+
   it('are the uncommitted ones without a base, and says a count it has no base for is unknown', async () => {
     write('both.txt', 'edited\n');
     const result = await status({ base: 'gone' });

@@ -270,9 +270,11 @@ function changedFiles(committed: GitStatusEntry[], uncommitted: GitStatusEntry[]
     files.set(e.filePath, { filePath: e.filePath, ...(e.origPath ? { origPath: e.origPath } : {}), committed: true, ...(e.status === 'deleted' ? { gone: true } : {}) });
   }
   for (const e of uncommitted) {
-    const before = e.origPath ? files.get(e.origPath) : files.get(e.filePath);
-    if (e.origPath) files.delete(e.origPath);
-    const origPath = e.origPath ?? before?.origPath;
+    // A copy (listed as one with diff.renames=copies) leaves its source where it was.
+    const renamedFrom = e.status === 'renamed' ? e.origPath : undefined;
+    const before = files.get(renamedFrom ?? e.filePath);
+    if (renamedFrom) files.delete(renamedFrom);
+    const origPath = renamedFrom ?? before?.origPath;
     // A file's unstaged row comes after its staged one, and says what is on disk.
     files.set(e.filePath, {
       filePath: e.filePath,
