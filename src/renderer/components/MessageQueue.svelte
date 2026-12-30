@@ -11,6 +11,7 @@
   import { agentsStore } from '../stores/agents.svelte.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
   import { keepFocus, moveFocus } from '../lib/return-focus.js';
+  import { formatResetTime } from '../lib/reset-time.js';
   import { secondsLeft, steerClock } from '../lib/queue-summary.svelte.js';
   import XIcon from '@lucide/svelte/icons/x';
   import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
@@ -22,6 +23,9 @@
 
   let queue = $derived(messageStore.getQueue(sessionId));
   let paused = $derived(messageStore.isQueuePaused(sessionId));
+  // Paused by a plan's usage limit: it can resume by itself at the reset.
+  let limitReset = $derived(messageStore.queueLimitReset(sessionId));
+  let resumeAt = $derived(messageStore.getQueueResumeAt(sessionId));
   // A turn Grove Bench cut off waits above (CutOffBlock): Continue sends
   // the queue after it.
   let cutOff = $derived(messageStore.openCutOff(sessionId) !== null);
@@ -115,8 +119,10 @@
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground mb-1.5">
         <span>
           {summary}
-          {#if queue.length > 0 && paused}
-            <span class="text-amber-500">· paused</span>
+          {#if queue.length > 0 && resumeAt !== null}
+            · resumes {formatResetTime(resumeAt / 1000)}
+          {:else if queue.length > 0 && paused}
+            <span class="text-amber-500">· paused</span>{#if limitReset !== null}, limit resets {formatResetTime(limitReset)}{/if}
           {:else if queue.length > 0 && isRunning && !undo}
             · sends when the agent is free
           {/if}
@@ -127,9 +133,19 @@
           <span class="text-caption">Goes after the cut-off turn is continued</span>
         {/if}
         <div class="flex items-center gap-1">
+          {#if resumeAt !== null || limitReset !== null}
+            <Button
+              variant={resumeAt === null ? 'subtle-primary' : 'subtle'}
+              size="2xs"
+              onclick={() => (resumeAt === null ? messageStore.resumeQueueAtReset(sessionId) : messageStore.keepQueuePaused(sessionId))}
+              title={resumeAt === null
+                ? 'Send them by themselves, one turn each, once your plan\'s usage limit resets. Grove Bench has to be running then.'
+                : 'Don\'t send them by themselves: wait for Resume'}
+            >{resumeAt === null ? 'Resume at reset' : 'Keep paused'}</Button>
+          {/if}
           {#if paused}
             <Button
-              variant="subtle-primary"
+              variant={limitReset === null ? 'subtle-primary' : 'subtle'}
               size="2xs"
               onclick={() => messageStore.resumeQueue(sessionId)}
               title="Send the queued messages again, one turn each"

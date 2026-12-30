@@ -117,7 +117,7 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [ ] Usage: keep the ledger small by rolling turns older than about 90 days into daily totals (it grows about 250 bytes a turn and is read whole on first open)
 - [x] Usage: cost per day as a chart (`UsageDayChart.svelte`; weeks or months over long stretches, tokens when no agent reports cost), a thread opens from its row in **By thread**, **Export CSV** saves the range shown with a row per turn and model (`src/main/usage-csv.ts`), and the Activity popup links to **All usage** and **Limits & alerts** before a thread's first turn ends
 - [ ] Usage: plan limits for agents other than Claude (only `claude-code.ts` implements `getUsage`), and custom prices per model for agents that don't report cost
-- [ ] Resume at reset: when a plan limit pauses the queue, offer to send the next message automatically when the window resets. `rateLimitStore` already has `resetsAt`, but today the queue waits for a manual Resume
+- [x] Resume at reset: when a plan limit pauses the queue, **Resume at reset** in its heading sends the messages by themselves a minute after the limit resets (`resumeQueueAtReset` in `messages.svelte.ts`). Off until picked, for that queue only, and not kept over a restart. Stop, a rewind or closing the thread cancels it
 
 ### Session Export
 - [ ] Markdown transcript per session written to disk (`.grove-wt/<id>/thread.md` or under the repo's memory dir) with an "Open in editor" action

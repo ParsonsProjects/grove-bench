@@ -368,6 +368,13 @@ describe('Sidebar session rows', () => {
     expect(close).toHaveAccessibleDescription(/^Stops the agent and terminal and takes it out of the Open view/);
   });
 
+  it("takes back a closed thread's Resume at reset", async () => {
+    messageStore.queueResumeAtBySession = { s1: Date.now() + 60_000 };
+    render(Sidebar);
+    await fireEvent.click(screen.getByTitle(/^Close thread/));
+    expect(messageStore.getQueueResumeAt('s1')).toBeNull();
+  });
+
   it('closes an idle conversation straight away', async () => {
     render(Sidebar);
     await fireEvent.click(screen.getByTitle(/^Close thread/));

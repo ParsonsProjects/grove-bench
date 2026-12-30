@@ -292,6 +292,13 @@ export interface PromptInsert {
 
 /** How long Undo stays offered after a queue change (DraftUndoToast's span). */
 export const QUEUE_UNDO_MS = 5_000;
+/** How long after a usage limit's reset a queue resumes: the PC's clock may
+ *  be ahead, and a message sent early would be refused. */
+const RESET_MARGIN_MS = 60_000;
+const RESUME_CHECK_MS = 20_000;
+/** A longer gap between two checks means the PC slept. A hidden window's
+ *  timers can run as little as once a minute. */
+const RESUME_SLEPT_MS = 150_000;
 
 export interface QueuedMessage {
   id: string;
@@ -356,6 +363,8 @@ export interface QueueUndo {
   label: string;
   queue: QueuedMessage[];
   paused: boolean;
+  /** When it was to resume by itself (epoch ms). */
+  resumeAt: number | null;
 }
 
 function nextId(): string {
@@ -567,6 +576,13 @@ class MessageStore {
   queuePausedBySession = $state<Record<string, boolean>>(
     Object.fromEntries(Object.keys(this.queuedBySession).map((id) => [id, true])),
   );
+
+  /** When a queue held by a usage limit resumes by itself (epoch ms), for
+   *  threads where the user asked for that (resumeQueueAtReset). Not kept
+   *  over a restart: a queue brought back waits for the user. */
+  queueResumeAtBySession = $state<Record<string, number>>({});
+  private queueResumeTimer: ReturnType<typeof setInterval> | undefined;
+  private queueResumeCheckedAt = 0;
 
   /** The queued message being edited in the message box, per session. */
   queuedEditBySession = $state<Record<string, QueuedEdit>>({});
@@ -1309,7 +1325,7 @@ class MessageStore {
     // Saved with the queue from here on.
     if (this.getQueue(sessionId).some((m) => m.first)) forgetFirstMessage(sessionId);
     this.queuedBySession = { ...this.queuedBySession, [sessionId]: items };
-    if (items.length === 0) delete this.queuePausedBySession[sessionId];
+    if (items.length === 0) this.unpauseQueue(sessionId);
     saveQueue(sessionId, $state.snapshot<QueuedMessage[]>(items));
   }
 
@@ -1563,7 +1579,12 @@ class MessageStore {
   private offerQueueUndo(sessionId: string, label: string, added: string[] = []) {
     this.queueUndoBySession = {
       ...this.queueUndoBySession,
-      [sessionId]: { label, queue: this.getQueue(sessionId), paused: this.isQueuePaused(sessionId) },
+      [sessionId]: {
+        label,
+        queue: this.getQueue(sessionId),
+        paused: this.isQueuePaused(sessionId),
+        resumeAt: this.getQueueResumeAt(sessionId),
+      },
     };
     this.queueUndoAdded.set(sessionId, new Set(added));
     clearTimeout(this.queueUndoTimers.get(sessionId));
@@ -1605,6 +1626,7 @@ class MessageStore {
     this.setQueue(sessionId, [...undo.queue, ...since]);
     if (undo.paused && undo.queue.length > 0) {
       this.queuePausedBySession = { ...this.queuePausedBySession, [sessionId]: true };
+      if (undo.resumeAt !== null && this.getQueueResumeAt(sessionId) === null) this.resumeQueueAt(sessionId, undo.resumeAt);
     }
     this.flushQueue(sessionId);
   }
@@ -1780,7 +1802,7 @@ class MessageStore {
       const item: QueuedMessage = { id: nextId(), displayText: CONTINUE_PROMPT, outgoing: CONTINUE_PROMPT, continued: true };
       this.setQueue(sessionId, [item, ...this.getQueue(sessionId)]);
     }
-    delete this.queuePausedBySession[sessionId];
+    this.unpauseQueue(sessionId);
     if (this.getIsReady(sessionId)) this.flushQueue(sessionId, { resumed: true });
   }
 
@@ -1805,8 +1827,73 @@ class MessageStore {
    *  that ended or didn't start) and send the next
    *  queued item if idle. The user's call: it goes out even while limited. */
   resumeQueue(sessionId: string) {
-    delete this.queuePausedBySession[sessionId];
+    this.unpauseQueue(sessionId);
     this.flushQueue(sessionId, { resumed: true });
+  }
+
+  private unpauseQueue(sessionId: string) {
+    delete this.queuePausedBySession[sessionId];
+    delete this.queueResumeAtBySession[sessionId];
+  }
+
+  /** When the usage limit holding a paused queue resets (epoch seconds), or
+   *  null when it isn't a limit that holds it. */
+  queueLimitReset(sessionId: string): number | null {
+    if (!this.isQueuePaused(sessionId) || !this.isRateLimited(sessionId)) return null;
+    return rateLimitStore.get(sessionId)?.resetsAt ?? null;
+  }
+
+  /** When the paused queue resumes by itself (epoch ms), or null. */
+  getQueueResumeAt(sessionId: string): number | null {
+    return this.queueResumeAtBySession[sessionId] ?? null;
+  }
+
+  /** Resume the queue by itself once the usage limit holding it resets. */
+  resumeQueueAtReset(sessionId: string) {
+    const reset = this.queueLimitReset(sessionId);
+    if (reset !== null) this.resumeQueueAt(sessionId, reset * 1000 + RESET_MARGIN_MS);
+    // The limit reset while the button was still on screen.
+    else if (this.isQueuePaused(sessionId)) this.resumeQueue(sessionId);
+  }
+
+  /** Take that back: the queue waits for Resume, also one Undo brings back. */
+  keepQueuePaused(sessionId: string) {
+    delete this.queueResumeAtBySession[sessionId];
+    const undo = this.queueUndoBySession[sessionId];
+    if (undo) this.queueUndoBySession = { ...this.queueUndoBySession, [sessionId]: { ...undo, resumeAt: null } };
+  }
+
+  private resumeQueueAt(sessionId: string, at: number) {
+    this.queueResumeAtBySession = { ...this.queueResumeAtBySession, [sessionId]: at };
+    if (this.queueResumeTimer !== undefined) return;
+    // By the clock, not one long timer: that would stand still while the PC
+    // sleeps.
+    this.queueResumeCheckedAt = Date.now();
+    this.queueResumeTimer = setInterval(() => this.resumeDueQueues(), RESUME_CHECK_MS);
+  }
+
+  private resumeDueQueues() {
+    const now = Date.now();
+    const slept = now - this.queueResumeCheckedAt > RESUME_SLEPT_MS;
+    this.queueResumeCheckedAt = now;
+    // The PC was asleep: give the network, and threads whose agent didn't
+    // survive it (App.svelte, onPowerResume), until the next check.
+    if (slept) return;
+    for (const [sessionId, at] of Object.entries(this.queueResumeAtBySession)) {
+      if (at > now) continue;
+      // One without its agent (it didn't survive the PC's sleep, say) takes
+      // it on a later check, once it is back. A message wakes a sleeping
+      // agent, and starts one that failed again.
+      const status = sessionStore.sessions.find((s) => s.id === sessionId)?.status;
+      if (status !== 'running' && status !== 'sleeping' && status !== 'error') continue;
+      // The history would land after the message.
+      if (this.historyLoaded[sessionId] === false) continue;
+      this.unpauseQueue(sessionId);
+      this.flushQueue(sessionId);
+    }
+    if (Object.keys(this.queueResumeAtBySession).length > 0) return;
+    clearInterval(this.queueResumeTimer);
+    this.queueResumeTimer = undefined;
   }
 
   /** Whether the thread's plan usage limit is reached and its reset still
@@ -2269,7 +2356,10 @@ class MessageStore {
    *  its agent has ended, so nothing late comes from it, and what asks next
    *  is the one that starts in its place. */
   markSessionStopped(sessionId: string, opts?: { byUser?: boolean; keepBackground?: boolean; agentGone?: boolean }) {
-    if (opts?.byUser) this.userStops.set(sessionId, this.userStopCount(sessionId) + 1);
+    if (opts?.byUser) {
+      this.userStops.set(sessionId, this.userStopCount(sessionId) + 1);
+      this.keepQueuePaused(sessionId);
+    }
     // Apply deltas still waiting on the stream timer first, or they would
     // show up after the stop as a new fragment of the stopped reply.
     this.settleStreamBuffer(sessionId, 'process_exit');
@@ -2685,7 +2775,13 @@ class MessageStore {
           // arrives and hit the same limit (flushQueue also checks, for ones
           // queued after this). Not when extra usage lets turns go on. Live
           // only: a replayed one is from whenever that turn ran.
-          if (this._replayBuffer === null && !event.extraUsage) this.pauseQueue(sessionId);
+          if (this._replayBuffer === null && !event.extraUsage) {
+            this.pauseQueue(sessionId);
+            // A message sent meanwhile hit another limit, which resets later
+            // (the weekly one, say).
+            const at = this.getQueueResumeAt(sessionId);
+            if (at !== null && event.resetsAt && event.resetsAt * 1000 > at) this.resumeQueueAtReset(sessionId);
+          }
         }
         break;
 
@@ -3411,6 +3507,7 @@ class MessageStore {
     this.streamingThinking[sessionId] = '';
     // A rewind rewrites history; queued follow-ups may no longer make sense.
     this.pauseQueue(sessionId);
+    if (this._replayBuffer === null) this.keepQueuePaused(sessionId);
     // Refresh git status since files may have changed on disk
     if (this.sideEffects) void gitStatusStore.refresh(sessionId);
   }
@@ -3741,7 +3838,7 @@ class MessageStore {
       this.activeTabBySession, this.viewModeBySession,
       this.draftBySession, this.attachmentsBySession, this.preservedEditHistory, this.paginationBySession,
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
-      this.queuedBySession, this.queuePausedBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
+      this.queuedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
       this.pendingMessageAfterClear, this.stoppingSession, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
