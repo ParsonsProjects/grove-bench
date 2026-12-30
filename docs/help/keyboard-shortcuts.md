@@ -107,6 +107,7 @@ These work in a thread and in a new thread's draft.
 | `Shift+Enter` | New line in prompt editor |
 | `Ctrl+Enter` | Send message, or start the new thread, from the larger editor (where `Enter` adds a line). In a comment box in the thread, save the comment (`Escape` cancels it) |
 | `Tab` | Use the suggested next prompt (shown in the empty prompt editor) |
+| `Ctrl+Shift+V` | Paste [long text](prompt-editor.md#file-attachments) into the message instead of attaching it as a file |
 | `Up` / `Down` in the empty prompt editor | Bring back the [messages you sent](prompt-editor.md#earlier-messages) in this thread, and come forward again |
 | `Escape` | Close a popup, picker or panel |
 | `Up` / `Down`, then `Enter` or `Tab` | Pick a file from the `@` list or a command from the `/` list |

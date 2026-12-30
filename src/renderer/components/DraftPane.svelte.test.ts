@@ -275,6 +275,21 @@ describe('DraftPane drag and drop', () => {
     await waitFor(() => expect(draftStore.draft?.attachments).toHaveLength(3));
   });
 
+  it('attaches long text pasted, but not with Ctrl+Shift+V or after a command', async () => {
+    render(DraftPane);
+    const box = screen.getByLabelText('First message');
+    const paste = () => fireEvent.paste(box, { clipboardData: { items: [], getData: () => 'x'.repeat(40_000) } });
+    expect(await paste()).toBe(false);
+    expect(await screen.findByText('pasted-text.txt')).toBeInTheDocument();
+    expect(screen.getByText(/^Long text attached as pasted-text\.txt\./)).toBeInTheDocument();
+
+    await fireEvent.keyDown(box, { key: 'V', ctrlKey: true, shiftKey: true });
+    expect(await paste()).toBe(true);
+    await fireEvent.input(box, { target: { value: '/review ' } });
+    expect(await paste()).toBe(true);
+    expect(draftStore.draft?.attachments).toHaveLength(1);
+  });
+
   it('removes a dropped file', async () => {
     render(DraftPane);
     await fireEvent.drop(screen.getByLabelText('First message'), dropped(notes()));
