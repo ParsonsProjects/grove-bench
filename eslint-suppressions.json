@@ -19,11 +19,6 @@
       "count": 1
     }
   },
-  "src/renderer/components/ChangesReviewPanel.svelte": {
-    "@typescript-eslint/no-unsafe-argument": {
-      "count": 1
-    }
-  },
   "src/renderer/components/PromptEditor.svelte": {
     "@typescript-eslint/no-unsafe-call": {
       "count": 1

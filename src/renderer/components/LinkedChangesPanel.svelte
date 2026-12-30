@@ -199,7 +199,7 @@
 </script>
 
 {#snippet sidebarTop()}
-  <ChangesTabs {scope} status={status ?? { entries: [] }} where=" in {name}" onpick={(next) => void show(next, true)} />
+  <ChangesTabs {scope} status={status ?? { entries: [] }} where=" in {name}" onpick={(next: DiffScope) => void show(next, true)} />
 {/snippet}
 
 {#snippet sidebarSummaryNote()}

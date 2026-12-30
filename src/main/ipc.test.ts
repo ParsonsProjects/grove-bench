@@ -133,7 +133,6 @@ vi.mock('./session-goal.js', async (importOriginal) => ({
 }));
 
 import { ipcMain, BrowserWindow, dialog, shell } from 'electron';
-import { execa } from 'execa';
 import { IPC } from '../shared/types.js';
 import { checkoutId } from '../shared/checkout-id.js';
 import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionPreview } from '../shared/types.js';

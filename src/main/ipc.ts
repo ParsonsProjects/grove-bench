@@ -1,5 +1,5 @@
 import { app, ipcMain, BrowserWindow, dialog, shell } from 'electron';
-import { isSkipped, runProcess } from './process-host.js';
+import { isSkipped } from './process-host.js';
 import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode } from '../shared/types.js';
 import { commandFor } from '../shared/shell-command.js';

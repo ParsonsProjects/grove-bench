@@ -323,7 +323,7 @@
 </script>
 
 {#snippet sidebarTop()}
-  <ChangesTabs scope={scopeState.scope} status={gitStatus} onpick={(scope) => void gitStatusStore.setScope(sessionId, scope)} />
+  <ChangesTabs scope={scopeState.scope} status={gitStatus} onpick={(scope: DiffScope) => void gitStatusStore.setScope(sessionId, scope)} />
 {/snippet}
 
 {#snippet sidebarSummaryNote()}
@@ -561,7 +561,7 @@
         pr={reviewPr}
         comments={branchComments}
         onclose={() => reviewOpen = false}
-        onposted={(p) => onReviewPosted(reviewPr.number, p)}
+        onposted={(p: Parameters<typeof onReviewPosted>[1]) => onReviewPosted(reviewPr.number, p)}
       />
     {/await}
   {/if}
