@@ -70,11 +70,16 @@ type GitResult = Parameters<typeof mockExeca.mockResolvedValue>[0];
 const printed = (stdout: string | Buffer) => ({ stdout }) as GitResult;
 
 /** Answer git by command (args joined with spaces, matched by prefix)
- *  rather than by call order. Unmatched commands print nothing. */
+ *  rather than by call order. Unmatched commands print nothing. A ref whose
+ *  merge base is an error is one the repository doesn't have. */
 function scriptGit(answers: Record<string, string | Error>) {
   mockExeca.mockImplementation((async (_cmd: string, args: string[]) => {
     const line = args.join(' ');
     const key = Object.keys(answers).find((k) => line.startsWith(k));
+    if (key === undefined && line.startsWith('rev-parse --verify --quiet')) {
+      const missing = [`merge-base ${args[3].replace('^{commit}', '')} HEAD`, 'merge-base'].some((k) => answers[k] instanceof Error);
+      return { stdout: '', stderr: '', exitCode: missing ? 1 : 0 };
+    }
     const answer = key === undefined ? '' : answers[key];
     if (answer instanceof Error) throw answer;
     return { stdout: answer };
@@ -477,12 +482,17 @@ describe('commit()', () => {
 
 describe('isTracked()', () => {
   it('asks git whether the path is in the index', async () => {
-    mockExeca.mockResolvedValue(printed('src/a.ts'));
+    const exits = (exitCode: number, stderr = '') => mockExeca.mockResolvedValue({ exitCode, stdout: '', stderr } as GitResult);
+    exits(0);
     expect(await isTracked('/repo', 'src/a.ts')).toBe(true);
-    expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '--error-unmatch', '--', 'src/a.ts'], { cwd: '/repo' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '--error-unmatch', '--', ':(literal)src/a.ts'], expect.objectContaining({ cwd: '/repo' }));
 
-    mockExeca.mockRejectedValue(new Error("error: pathspec 'new.ts' did not match any file(s) known to git"));
+    exits(1, "error: pathspec 'new.ts' did not match any file(s) known to git");
     expect(await isTracked('/repo', 'new.ts')).toBe(false);
+
+    // Git failing doesn't make it a new file.
+    exits(128, 'fatal: index file corrupt');
+    await expect(isTracked('/repo', 'src/a.ts')).rejects.toThrow('index file corrupt');
   });
 });
 
@@ -743,7 +753,7 @@ describe('branchCommits()', () => {
       throw new Error('not a git repository');
     }) as never);
     const err = await branchCommits('/repo', 'main').catch((e: unknown) => e);
-    expect(err).toEqual(new Error('No merge base with main'));
+    expect(err).toEqual(new Error('not a git repository'));
     expect(err).not.toBeInstanceOf(MissingBaseError);
   });
 
@@ -785,9 +795,33 @@ describe('resolveMergeBase()', () => {
     scriptGit({
       'merge-base refs/heads/main HEAD': 'local',
       'merge-base origin/main HEAD': 'remote',
-      'merge-base --is-ancestor local remote': new Error('not an ancestor'),
+      'merge-base --is-ancestor local remote': Object.assign(new Error('not an ancestor'), { exitCode: 1 }),
     });
     expect(await resolveMergeBase('/repo', 'main')).toEqual({ ref: 'refs/heads/main', mergeBase: 'local' });
+  });
+
+  it("takes origin's copy of a pull request's base, else the local one", async () => {
+    scriptGit({
+      'merge-base refs/heads/main HEAD': 'local',
+      'merge-base origin/main HEAD': 'remote',
+      'merge-base --is-ancestor local remote': Object.assign(new Error('not an ancestor'), { exitCode: 1 }),
+    });
+    expect(await resolveMergeBase('/repo', 'main', { asPr: true })).toEqual({ ref: 'origin/main', mergeBase: 'remote' });
+
+    scriptGit({ 'merge-base refs/heads/main HEAD': 'local', 'merge-base origin/main HEAD': new Error('unknown revision') });
+    expect(await resolveMergeBase('/repo', 'main', { asPr: true })).toEqual({ ref: 'refs/heads/main', mergeBase: 'local' });
+  });
+
+  it("doesn't take git failing for a missing base", async () => {
+    // Skipped, as background git is while its process restarts.
+    scriptGit({ 'merge-base': Object.assign(new Error('Skipped'), { skipped: true }) });
+    await expect(resolveMergeBase('/repo', 'main')).rejects.toThrow('Skipped');
+
+    mockExeca.mockImplementation((async (_cmd: string, args: string[]) => {
+      if (args[0] === 'merge-base') throw Object.assign(new Error('timed out'), { timedOut: true });
+      return { exitCode: 0, stdout: '', stderr: '' };
+    }) as never);
+    await expect(resolveMergeBase('/repo', 'main')).rejects.toThrow('timed out');
   });
 
   it('never passes a base that git would read as an option', async () => {

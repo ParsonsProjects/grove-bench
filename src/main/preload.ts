@@ -295,7 +295,7 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.GIT_SYNC_STATUS, sessionId),
   getLinkedStatus: (sessionId: string, opts?: { timeout?: number; loose?: boolean }) =>
     ipcRenderer.invoke(IPC.GIT_LINKED_STATUS, sessionId, opts),
-  getBranchCommits: (sessionId: string, base: string, opts?: { timeout?: number; merged?: string[] }) =>
+  getBranchCommits: (sessionId: string, base: string, opts?: { timeout?: number; merged?: string[]; asPr?: boolean }) =>
     ipcRenderer.invoke(IPC.GIT_BRANCH_COMMITS, sessionId, base, opts),
 
   // Branch operations

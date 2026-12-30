@@ -367,7 +367,12 @@ export async function squashSince(cwd: string, base: string, message: string): P
   if (!message.trim()) return { success: false, error: 'A commit message is required.' };
   const notReady = await requireReadyTree(cwd);
   if (notReady) return notReady;
-  const resolved = await resolveMergeBase(cwd, base);
+  let resolved: Awaited<ReturnType<typeof resolveMergeBase>>;
+  try {
+    resolved = await resolveMergeBase(cwd, base);
+  } catch (e) {
+    return { success: false, error: e instanceof Error ? e.message : String(e) };
+  }
   if (!resolved) return { success: false, error: `Cannot find a merge base with ${base}.` };
   const { mergeBase } = resolved;
   const count = parseInt((await git(['rev-list', '--count', `${mergeBase}..HEAD`], cwd)).trim(), 10);
@@ -529,14 +534,12 @@ export async function fileDiff(
   return patch;
 }
 
-/** Whether git tracks a path (it is in the index), unlike a new or ignored file. */
+/** Whether git tracks a path (it is in the index), unlike a new or ignored
+ *  file. Throws when git can't say. */
 export async function isTracked(cwd: string, relPath: string): Promise<boolean> {
-  try {
-    await git(['ls-files', '--error-unmatch', '--', relPath], cwd);
-    return true;
-  } catch {
-    return false;
-  }
+  const { exitCode, stderr } = await gitExit(['ls-files', '--error-unmatch', '--', literal(relPath)], cwd);
+  if (exitCode === 0 || exitCode === 1) return exitCode === 0;
+  throw new Error(stderr.trim() || 'git ls-files failed');
 }
 
 /** Diff a single file against an arbitrary ref (working tree vs `ref`), or
@@ -553,32 +556,52 @@ export async function fileDiffAgainst(cwd: string, relPath: string, ref: string)
  * started from as its own: in the branch diff, and in what a squash folds in.
  * When they have diverged, the local branch wins. A base that is neither (a
  * tag, a commit) is looked up as it is.
+ *
+ * `asPr`: as GitHub compares a pull request into `base`, with origin's copy
+ * when there is one. A commit that is only on the local base is in the pull
+ * request too.
+ *
+ * Null when there is no such base, or nothing in common with it. Any other
+ * failure throws: it says nothing about the base.
  */
-export async function resolveMergeBase(cwd: string, base: string, opts?: Pick<GitOptions, 'timeout'>, tip = 'HEAD'): Promise<{ ref: string; mergeBase: string } | null> {
+export async function resolveMergeBase(cwd: string, base: string, { asPr, ...opts }: Pick<GitOptions, 'timeout'> & { asPr?: boolean } = {}, tip = 'HEAD'): Promise<{ ref: string; mergeBase: string } | null> {
   if (!isRefArg(base)) return null;
+  const local = localRef(base);
+  const remote = `origin/${base}`;
   let best: { ref: string; mergeBase: string } | null = null;
-  for (const ref of [localRef(base), `origin/${base}`, base]) {
-    if (ref === base && best) break;
-    let mergeBase: string;
-    try {
-      mergeBase = (await git(['merge-base', ref, tip], cwd, opts)).trim();
-    } catch { continue; /* ref missing */ }
+  for (const ref of asPr ? [remote, local, base] : [local, remote, base]) {
+    if (best && (asPr || ref === base)) break;
+    const mergeBase = await mergeBaseOf(cwd, ref, tip, opts);
     if (!mergeBase) continue;
-    if (!best) {
-      best = { ref, mergeBase };
-    } else if (mergeBase !== best.mergeBase && (await isAncestor(cwd, best.mergeBase, mergeBase, opts))) {
-      best = { ref, mergeBase };
-    }
+    if (!best || (mergeBase !== best.mergeBase && (await isAncestor(cwd, best.mergeBase, mergeBase, opts)))) best = { ref, mergeBase };
   }
   return best;
+}
+
+/** The merge base of two refs, or null when one of them doesn't exist or
+ *  they have none. */
+async function mergeBaseOf(cwd: string, ref: string, tip: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string | null> {
+  try {
+    return (await git(['merge-base', ref, tip], cwd, opts)).trim() || null;
+  } catch (e) {
+    // 1 is git's answer for none in common. A ref it doesn't have is a fatal
+    // error like any other, so ask about the ref.
+    if ((e as { exitCode?: number }).exitCode === 1) return null;
+    if (isSkipped(e)) throw e;
+    for (const name of [ref, tip]) {
+      if ((await gitExit(['rev-parse', '--verify', '--quiet', `${name}^{commit}`], cwd, opts)).exitCode === 1) return null;
+    }
+    throw e;
+  }
 }
 
 async function isAncestor(cwd: string, ancestor: string, descendant: string, opts?: Pick<GitOptions, 'timeout'>): Promise<boolean> {
   try {
     await git(['merge-base', '--is-ancestor', ancestor, descendant], cwd, opts);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    if ((e as { exitCode?: number }).exitCode === 1) return false;
+    throw e;
   }
 }
 
@@ -1070,8 +1093,10 @@ export class MissingBaseError extends Error {
  *
  *  `branch` is the one the checkout belongs to: with HEAD detached (an older
  *  commit checked out, a bisect), its commits are listed and not HEAD's,
- *  which could hold none of them. */
-export async function branchCommits(cwd: string, base: string, { merged = [], branch, ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[]; branch?: string } = {}): Promise<BranchCommit[]> {
+ *  which could hold none of them.
+ *
+ *  `asPr`: the commits a pull request into `base` holds (resolveMergeBase). */
+export async function branchCommits(cwd: string, base: string, { merged = [], branch, asPr, ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[]; branch?: string; asPr?: boolean } = {}): Promise<BranchCommit[]> {
   if (!isRefArg(base)) throw new Error('Not a branch name');
   // The local base or origin/<base>, whichever is further ahead (see resolveMergeBase).
   let tip = 'HEAD';
@@ -1079,7 +1104,7 @@ export async function branchCommits(cwd: string, base: string, { merged = [], br
     const { exitCode } = await gitExit(['rev-parse', '--verify', '--quiet', `${localRef(branch)}^{commit}`], cwd, opts);
     if (exitCode === 0) tip = localRef(branch);
   }
-  const resolved = await resolveMergeBase(cwd, base, opts, tip);
+  const resolved = await resolveMergeBase(cwd, base, { ...opts, asPr }, tip);
   if (!resolved) {
     // rev-parse exits 1 for a ref the repository doesn't have; 128 (or no
     // exit code) means git couldn't read the repository at all.
