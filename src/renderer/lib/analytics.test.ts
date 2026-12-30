@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import http from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import posthog from 'posthog-js';
@@ -61,6 +61,9 @@ beforeEach(() => {
   events = [];
   sent = [];
 });
+
+// Off again for the next test: opting in sends something only when it was off.
+afterEach(() => analytics.setAnalyticsEnabled(false));
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
