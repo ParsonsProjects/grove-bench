@@ -581,6 +581,7 @@ describe('detectBinaryDiff()', () => {
   it('returns false for a normal text patch', () => {
     const out = '@@ -1,2 +1,2 @@\n-old\n+new\n context\n';
     expect(detectBinaryDiff(out)).toBe(false);
+    expect(detectBinaryDiff('@@ -1 +1,2 @@\n+GIT binary patch\n+Binary files a and b differ\n')).toBe(false);
   });
 
   it('returns false for empty input', () => {

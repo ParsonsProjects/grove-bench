@@ -670,7 +670,8 @@ export function patchOverLimit(): FileDiffResult {
 
 /** True when a git diff describes a binary change rather than a text patch. */
 export function detectBinaryDiff(diffOutput: string): boolean {
-  return /^Binary files .* differ$/m.test(diffOutput) || diffOutput.includes('GIT binary patch');
+  // At the start of a line: a text file's own lines come after a space, + or -.
+  return /^(Binary files .* differ|GIT binary patch)$/m.test(diffOutput);
 }
 
 /** Image extensions previewed as before/after thumbnails. SVG is excluded — it diffs as XML text. */
