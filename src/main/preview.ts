@@ -34,7 +34,7 @@ import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
 import { keyPressEvents, parseKeyPress, previewKeyAction } from './preview-keys.js';
 import { KEPT_SHUT, focusedScript, keepShutScript, locateScript, openInTabScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
 import { PreviewNetwork, contentLength, decodeBody, formatRequest, formatRequestList, isTextMime, type BodyResult, type NetworkRequest } from './preview-network.js';
-import { emulationCommands, evaluateInPage, type DevToolsSend } from './preview-devtools.js';
+import { emulationCommands, evaluateInPage, frameWasUsed, type DevToolsSend } from './preview-devtools.js';
 import {
   CPU_SLOWDOWN_MAX, DEFAULT_EMULATION, describeEmulation, emulationAction, isDefaultEmulation, type PreviewEmulation,
 } from '../shared/preview-emulation.js';
@@ -64,6 +64,8 @@ const NETWORK_BUFFER = { maxTotalBufferSize: 20_000_000, maxResourceBufferSize: 
 
 /** How long a click or key counts for a pop-up, as in Chrome's own blocker. */
 const INPUT_COUNTS_MS = 5000;
+/** How long an embedded frame gets to start opening its pop-up's address. */
+const FRAME_OPENS_MS = 300;
 
 /** Errors that just mean a load was replaced by another one. */
 const ERR_ABORTED = -3;
@@ -126,6 +128,10 @@ function originOf(url: string): string {
  * to be the frame with the focus, where a click just landed. Null when that
  * would be a guess: the page holds another site's frame, and nobody clicked
  * or typed just now.
+ *
+ * That is still a guess: for a few seconds after you click or type in the
+ * page, a frame that hides its referrer (some sandboxed ones always do) can
+ * move the page, though you never clicked in that frame.
  */
 function popupOpener(wc: Pick<WebContents, 'mainFrame' | 'focusedFrame'>, referrer: string, justUsed: boolean): WebFrameMain | null {
   const main = wc.mainFrame;
@@ -133,6 +139,11 @@ function popupOpener(wc: Pick<WebContents, 'mainFrame' | 'focusedFrame'>, referr
   if (from) return originOf(main.url) === from ? main : main.framesInSubtree.find((f) => originOf(f.url) === from) ?? null;
   if (!justUsed && main.framesInSubtree.some((f) => f.origin !== main.origin)) return null;
   return wc.focusedFrame ?? main;
+}
+
+/** Say something in your page's console, for Developer tools: it has no log. */
+function noteInConsole(wc: WebContents, text: string): void {
+  if (!wc.isDestroyed()) wc.mainFrame.executeJavaScript(`console.warn(${JSON.stringify(text)})`).catch(() => {});
 }
 
 interface UserPage {
@@ -367,11 +378,7 @@ export class PreviewManager {
       void checkFileRequest(details.url, owner?.kind ?? 'agent', owner?.entry.worktreePath ?? '', details.resourceType).then((check) => {
         if (!check.ok) {
           agent?.log.add({ kind: 'page', level: 'warning', text: check.reason });
-          // Your page has no log: say it in its console, for Developer tools.
-          const wc = user?.view.webContents;
-          if (wc && !wc.isDestroyed() && details.resourceType !== 'mainFrame') {
-            wc.mainFrame.executeJavaScript(`console.warn(${JSON.stringify(check.reason)})`).catch(() => {});
-          }
+          if (user && details.resourceType !== 'mainFrame') noteInConsole(user.view.webContents, check.reason);
           logger.info(`[preview] ${owner?.entry.sessionId ?? 'no page'}: ${check.reason}`);
         }
         callback({ cancel: !check.ok });
@@ -594,18 +601,23 @@ export class PreviewManager {
     wc.on('will-navigate', (event, url) => guard(event, url));
     wc.on('will-redirect', (event, url, _isInPlace, isMainFrame) => { if (isMainFrame) guard(event, url); });
     let lastInput = -Infinity;
-    wc.on('input-event', (_e, input) => { if (/Down$|Up$/.test(input.type)) lastInput = Date.now(); });
-    // Pop-ups and target=_blank open in the same page. The frame that asked
-    // goes there itself, as with a link: loadURL would count as you typing the
-    // address, which sends even SameSite=Strict cookies, and would let an
-    // embedded frame move the whole page. Chromium stops a frame nobody
-    // clicked in from doing that.
+    const noteInput = (type: string) => { if (/Down$/.test(type)) lastInput = Date.now(); };
+    wc.on('input-event', (_e, input) => noteInput(input.type));
+    // The first click in another site's frame only shows here.
+    wc.on('before-mouse-event', (_e, mouse) => noteInput(mouse.type));
+    // The click that opened this page wasn't in it.
+    wc.on('did-navigate', () => { lastInput = -Infinity; });
+    // Pop-ups and target=_blank open in the same page.
     wc.setWindowOpenHandler(({ url, referrer }) => {
+      const blocked = () => {
+        log('warning', `Blocked pop-up to ${url}`);
+        if (kind === 'user') noteInConsole(wc, `Blocked pop-up to ${url}`);
+      };
       const opener = checkNavigation(url, kind, entry.worktreePath).ok
         ? popupOpener(wc, referrer.url, Date.now() - lastInput < INPUT_COUNTS_MS)
         : null;
-      if (opener) opener.executeJavaScript(openInTabScript(url, !!referrer.url)).catch(() => {});
-      else log('warning', `Blocked pop-up to ${url}`);
+      if (opener) void this.openPopup(kind, wc, opener, url, !!referrer.url).then((opened) => { if (!opened) blocked(); });
+      else blocked();
       return { action: 'deny' };
     });
     // Local dev servers often use self-signed certificates.
@@ -619,6 +631,41 @@ export class PreviewManager {
     });
     // A beforeunload prompt would otherwise block navigation and close silently.
     wc.on('will-prevent-unload', (event) => event.preventDefault());
+  }
+
+  /**
+   * Open a pop-up's address in the page. The frame that asked goes there
+   * itself, as with a link: loadURL would count as you typing the address,
+   * which sends even SameSite=Strict cookies, and would let an embedded frame
+   * move the whole page. Chromium stops a frame nobody clicked in from doing
+   * that. It also stops one whose sandbox allows pop-ups but not moving the
+   * page (an email preview), so in your page the page itself goes there for a
+   * frame you did click in. False when neither goes.
+   */
+  private async openPopup(kind: PreviewPageKind, wc: WebContents, opener: WebFrameMain, url: string, referrer: boolean): Promise<boolean> {
+    const main = wc.mainFrame;
+    if (opener === main) {
+      main.executeJavaScript(openInTabScript(url, referrer)).catch(() => {});
+      return true;
+    }
+    const frameUrl = opener.url;
+    let moved = false;
+    const onStart = (details: { isMainFrame: boolean; isSameDocument: boolean }) => { if (details.isMainFrame && !details.isSameDocument) moved = true; };
+    wc.on('did-start-navigation', onStart);
+    let scripts = true;
+    // What Electron says of a frame whose sandbox has no scripts.
+    opener.executeJavaScript(openInTabScript(url, referrer)).catch((e: unknown) => { scripts = errorText(e) !== 'Script not run'; });
+    await sleep(FRAME_OPENS_MS);
+    if (wc.isDestroyed()) return true;
+    wc.off('did-start-navigation', onStart);
+    if (moved) return true;
+    // The agent can't click in such a frame, and its page's DevTools
+    // connection is taken.
+    if (kind === 'agent') return false;
+    // One without scripts can't have asked by itself, so any click will do.
+    if (!await frameWasUsed(wc.debugger, frameUrl, scripts) || wc.isDestroyed()) return false;
+    wc.mainFrame.executeJavaScript(openInTabScript(url, false)).catch(() => {});
+    return true;
   }
 
   /** Context menu and keyboard shortcuts for your page. */

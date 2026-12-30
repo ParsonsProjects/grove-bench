@@ -346,6 +346,12 @@ describe('openInTab', () => {
     ]);
   });
 
+  it('never throws, whatever the page did to links', () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => { throw new Error('Script not run'); });
+    expect(() => openInTab({ url: 'https://example.com/a', referrer: true })).not.toThrow();
+    click.mockRestore();
+  });
+
   it('takes the address as data, not code', () => {
     expect(openInTabScript('https://example.com/"+alert(1)+"', true)).toContain('"https://example.com/\\"+alert(1)+\\""');
   });

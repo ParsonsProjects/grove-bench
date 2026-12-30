@@ -404,13 +404,16 @@ export function focusedScript(): string {
 
 /** Runs in a page or one of its frames: opens `url` in the whole tab, as a
  *  link there would. A link, not location.href, which can't leave out the
- *  referrer. */
+ *  referrer. Never throws, so a page can't pass for one without scripts
+ *  (openPopup in preview.ts). */
 function openInTab(spec: { url: string; referrer: boolean }): void {
-  const link = document.createElement('a');
-  link.href = spec.url;
-  link.target = '_top';
-  if (!spec.referrer) link.rel = 'noreferrer';
-  link.click();
+  try {
+    const link = document.createElement('a');
+    link.href = spec.url;
+    link.target = '_top';
+    if (!spec.referrer) link.rel = 'noreferrer';
+    link.click();
+  } catch { /* the page changed one of these */ }
 }
 
 export function openInTabScript(url: string, referrer: boolean): string {

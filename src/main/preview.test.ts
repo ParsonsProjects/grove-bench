@@ -5,9 +5,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { app, session } from 'electron';
+import { frameWasUsed } from './preview-devtools.js';
 import { PreviewManager, blocksCookies, isOffMachineRequest, previewPartition, withoutHeader } from './preview.js';
 import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
 import { KEPT_SHUT, keepShutScript, openInTabScript } from './preview-scripts.js';
+
+vi.mock('./preview-devtools.js', async (original) => ({ ...await original<object>(), frameWasUsed: vi.fn() }));
 
 afterEach(() => {
   vi.useRealTimers();
@@ -142,6 +145,11 @@ describe('PreviewManager: the keyboard and your page', () => {
 });
 
 describe('PreviewManager: pop-ups', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(frameWasUsed).mockReset().mockResolvedValue(false);
+  });
+
   type FakeFrame = { url: string; origin: string; executeJavaScript: ReturnType<typeof vi.fn> };
   const frame = (url: string): FakeFrame => ({ url, origin: new URL(url).origin, executeJavaScript: vi.fn(() => Promise.resolve()) });
 
@@ -155,6 +163,9 @@ describe('PreviewManager: pop-ups', () => {
       mainFrame: main,
       focusedFrame: null as FakeFrame | null,
       isDestroyed: () => false,
+      getURL: () => '',
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+      debugger: {},
       loadURL: vi.fn(() => Promise.resolve()),
       setWindowOpenHandler: (fn: typeof handler) => { handler = fn; },
     });
@@ -163,8 +174,10 @@ describe('PreviewManager: pop-ups', () => {
     (m as unknown as { wirePage: (entry: unknown, kind: string, wc: unknown) => void }).wirePage(entry, kind, wc);
     const open = (url: string, referrer = '') => { expect(handler({ url, referrer: { url: referrer } })).toEqual({ action: 'deny' }); };
     const embedAd = () => { main.framesInSubtree.push(embed); };
-    const click = () => { wc.emit('input-event', {}, { type: 'mouseDown' }); wc.emit('input-event', {}, { type: 'mouseUp' }); };
-    return { wc, main, embed, embedAd, open, click, add };
+    const click = () => { wc.emit('before-mouse-event', {}, { type: 'mouseDown' }); wc.emit('before-mouse-event', {}, { type: 'mouseUp' }); };
+    /** Long enough for a frame to have started opening the address. */
+    const settle = () => vi.advanceTimersByTimeAsync(300);
+    return { wc, main, embed, embedAd, open, click, settle, add };
   }
 
   it('opens one in the same page as a link in it would, not as an address you typed', async () => {
@@ -174,7 +187,7 @@ describe('PreviewManager: pop-ups', () => {
     open('https://bank.test/help');
     expect(main.executeJavaScript).toHaveBeenLastCalledWith(openInTabScript('https://bank.test/help', false));
     // loadURL would send SameSite=Strict cookies.
-    await new Promise((r) => setImmediate(r));
+    await vi.runAllTimersAsync();
     expect(wc.loadURL).not.toHaveBeenCalled();
   });
 
@@ -198,6 +211,79 @@ describe('PreviewManager: pop-ups', () => {
     wc.focusedFrame = embed;
     open('http://localhost:3000/c');
     expect(embed.executeJavaScript).toHaveBeenCalledOnce();
+  });
+
+  it("takes a key pressed in the page for use of it too, but not the click that opened the page", () => {
+    const { wc, main, embedAd, open, click } = setUp('agent');
+    embedAd();
+    click();
+    wc.emit('input-event', {}, { type: 'mouseDown' });
+    wc.emit('did-navigate', {}, 'https://app.test/page');
+    wc.emit('input-event', {}, { type: 'mouseUp' });
+    open('http://localhost:3000/a');
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+    wc.emit('input-event', {}, { type: 'rawKeyDown' });
+    open('http://localhost:3000/b');
+    expect(main.executeJavaScript).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(5_000);
+    open('http://localhost:3000/c');
+    expect(main.executeJavaScript).toHaveBeenCalledOnce();
+  });
+
+  it("opens one for a frame you clicked in whose sandbox can't move the page, once the frame has tried", async () => {
+    const { wc, main, embed, embedAd, open, settle } = setUp();
+    embedAd();
+    vi.mocked(frameWasUsed).mockResolvedValue(true);
+    open('https://docs.test/a', 'https://ads.test/');
+    expect(embed.executeJavaScript).toHaveBeenCalledOnce();
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+    await settle();
+    expect(frameWasUsed).toHaveBeenCalledExactlyOnceWith(wc.debugger, 'https://ads.test/ad', true);
+    expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith(openInTabScript('https://docs.test/a', false));
+
+    // Without scripts it can't have asked by itself.
+    embed.executeJavaScript.mockRejectedValue('Script not run');
+    open('https://docs.test/b', 'https://ads.test/');
+    await settle();
+    expect(frameWasUsed).toHaveBeenLastCalledWith(wc.debugger, 'https://ads.test/ad', false);
+  });
+
+  it('leaves it to the frame when that worked', async () => {
+    const { wc, main, embedAd, open, settle } = setUp();
+    embedAd();
+    open('https://docs.test/a', 'https://ads.test/');
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    await settle();
+    expect(frameWasUsed).not.toHaveBeenCalled();
+    expect(main.executeJavaScript).not.toHaveBeenCalled();
+
+    // Another frame's load, or a new #part of the page, isn't it.
+    open('https://docs.test/b', 'https://ads.test/');
+    wc.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+    await settle();
+    expect(frameWasUsed).toHaveBeenCalledOnce();
+  });
+
+  it("drops one from a frame you didn't click in, and says so in your page's console", async () => {
+    const { main, embedAd, open, settle } = setUp();
+    embedAd();
+    open('https://docs.test/a', 'https://ads.test/');
+    await settle();
+    expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith('console.warn("Blocked pop-up to https://docs.test/a")');
+    // With no telling whose it is, and for an address that isn't allowed.
+    open('https://docs.test/b');
+    open('vscode://file/x', 'https://app.test/');
+    expect(main.executeJavaScript.mock.calls.slice(1)).toEqual([['console.warn("Blocked pop-up to https://docs.test/b")'], ['console.warn("Blocked pop-up to vscode://file/x")']]);
+  });
+
+  it("logs one the agent's page drops, and leaves its DevTools connection alone", async () => {
+    const { embedAd, open, settle, add } = setUp('agent');
+    embedAd();
+    open('http://localhost:3000/a', 'https://ads.test/');
+    await settle();
+    expect(add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Blocked pop-up to http://localhost:3000/a' }));
+    expect(frameWasUsed).not.toHaveBeenCalled();
   });
 
   it("still blocks one the page's rules don't allow, and logs it", () => {
