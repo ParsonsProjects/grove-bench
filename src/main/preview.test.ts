@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { app, session } from 'electron';
 import { PreviewManager, blocksCookies, isOffMachineRequest, previewPartition, withoutHeader } from './preview.js';
-import { openInTabScript } from './preview-scripts.js';
+import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
+import { KEPT_SHUT, keepShutScript, openInTabScript } from './preview-scripts.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -206,6 +207,51 @@ describe('PreviewManager: pop-ups', () => {
       expect(add).toHaveBeenLastCalledWith(expect.objectContaining({ text: `Blocked pop-up to ${url}` }));
     }
     expect(main.executeJavaScript).not.toHaveBeenCalled();
+  });
+});
+
+describe('PreviewManager: what the agent\'s page can\'t open', () => {
+  function setUp() {
+    const sent: { method: string; params?: Record<string, unknown>; session?: string }[] = [];
+    const dbg = Object.assign(new EventEmitter(), {
+      isAttached: () => sent.length > 0,
+      attach: vi.fn(),
+      sendCommand: vi.fn((method: string, params?: Record<string, unknown>, session?: string) => {
+        sent.push({ method, params, session });
+        return Promise.resolve({});
+      }),
+    });
+    const wc = { isDestroyed: () => false, debugger: dbg };
+    const add = vi.fn();
+    const page = { log: { add }, network: { handle: vi.fn() }, emulation: { ...DEFAULT_EMULATION }, ensureDebugger: () => {}, devtoolsReady: Promise.resolve() };
+    (new PreviewManager() as unknown as { wireDevTools: (page: unknown, wc: unknown) => void }).wireDevTools(page, wc);
+    return { sent, dbg, add, page };
+  }
+  const shut = (session?: string) => [
+    expect.objectContaining({ method: 'Page.setInterceptFileChooserDialog', params: { enabled: true }, session }),
+    expect.objectContaining({ method: 'Page.addScriptToEvaluateOnNewDocument', params: { source: keepShutScript(), runImmediately: true }, session }),
+    expect.objectContaining({ method: 'Target.setAutoAttach', session }),
+  ];
+
+  it('is set up before the page\'s first load', async () => {
+    const { sent, page } = setUp();
+    expect(sent).toEqual(expect.arrayContaining(shut()));
+    await page.devtoolsReady;
+  });
+
+  it('is set up in a frame from another site before the frame may run', async () => {
+    const { sent, dbg } = setUp();
+    sent.length = 0;
+    dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'frame-1', targetInfo: { type: 'iframe' } });
+    expect(sent.map((s) => s.method)).not.toContain('Runtime.runIfWaitingForDebugger');
+    await vi.waitFor(() => { expect(sent.at(-1)).toMatchObject({ method: 'Runtime.runIfWaitingForDebugger', session: 'frame-1' }); });
+    expect(sent).toEqual(expect.arrayContaining(shut('frame-1')));
+  });
+
+  it('logs a file picker it closed', () => {
+    const { dbg, add } = setUp();
+    dbg.emit('message', {}, 'Page.fileChooserOpened', { mode: 'selectSingle' });
+    expect(add).toHaveBeenCalledExactlyOnceWith({ kind: 'page', level: 'warning', text: KEPT_SHUT.files });
   });
 });
 
@@ -482,6 +528,26 @@ describe('PreviewManager: one store per project', () => {
     expect(send('https://github.com/api', 1)).toEqual({});
     expect(reply('https://github.com/login', 1)).toEqual({});
     expect(send('https://github.com/api', undefined, 'https://github.com/sw.js')).toEqual({});
+  });
+
+  it('lets your page copy to the clipboard, but not the agent\'s, which logs it', () => {
+    const add = vi.fn();
+    const entry = internals.ensureEntry('s1', wt1, repo);
+    entry.user = userPage(1);
+    entry.agent = { ...agentPage(2), log: { add } };
+    const ask = ses.setPermissionRequestHandler.mock.calls[0][0] as (wc: unknown, permission: string, callback: (ok: boolean) => void) => void;
+    const check = ses.setPermissionCheckHandler.mock.calls[0][0] as (wc: unknown, permission: string) => boolean;
+    const allowed = (id: number, permission: string) => {
+      let ok: boolean | undefined;
+      ask(contents(id), permission, (r) => { ok = r; });
+      expect(check(contents(id), permission)).toBe(ok);
+      return ok;
+    };
+    expect(allowed(1, 'clipboard-sanitized-write')).toBe(true);
+    expect(add).not.toHaveBeenCalled();
+    expect(allowed(2, 'clipboard-sanitized-write')).toBe(false);
+    expect(add).toHaveBeenCalledExactlyOnceWith({ kind: 'page', level: 'warning', text: KEPT_SHUT.copy });
+    for (const id of [1, 2]) expect(allowed(id, 'clipboard-read')).toBe(false);
   });
 
   it('closing a thread keeps the project\'s sign-ins', () => {

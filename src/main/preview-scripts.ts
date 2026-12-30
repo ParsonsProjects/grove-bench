@@ -417,6 +417,33 @@ export function openInTabScript(url: string, referrer: boolean): string {
   return `(${openInTab.toString()})(${JSON.stringify({ url, referrer })})`;
 }
 
+/** What the agent's page's log says when the page tries to use something of
+ *  yours that the agent's browser keeps shut. */
+export const KEPT_SHUT = {
+  print: "The page called print(). The agent's browser doesn't print.",
+  copy: "The page tried to copy to the clipboard. The agent's browser doesn't let pages change the user's clipboard.",
+  files: "The page opened a file picker. The agent's browser closes them, so no file was chosen.",
+};
+
+/** Runs in every document of the agent's page, frames included, before its
+ *  own scripts: print() would open a print window on your screen, and
+ *  execCommand('copy') isn't a permission that can be refused. */
+function keepShut(notes: { print: string; copy: string }): void {
+  const note = console.warn.bind(console);
+  window.print = () => note(notes.print);
+  const run = Reflect.get<Document, 'execCommand'>(Document.prototype, 'execCommand');
+  Document.prototype.execCommand = function (this: Document, command: string, ...rest: [boolean?, string?]) {
+    const name = String(command);
+    if (!/^(?:copy|cut)$/i.test(name)) return run.call(this, name, ...rest);
+    note(notes.copy);
+    return false;
+  };
+}
+
+export function keepShutScript(): string {
+  return `(${keepShut.toString()})(${JSON.stringify({ print: KEPT_SHUT.print, copy: KEPT_SHUT.copy })})`;
+}
+
 /** `option` is the text being typed, used to pick an option when the target
  *  turns out to be a <select>. */
 export function locateScript(target: ElementTarget, purpose: 'click' | 'type', clear?: boolean, option?: string): string {
@@ -429,4 +456,4 @@ export function readScript(opts: { selector?: string; maxChars: number }): strin
 }
 
 // Exported for tests, which run them against jsdom.
-export const __test = { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab };
+export const __test = { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab, keepShut };

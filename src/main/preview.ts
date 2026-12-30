@@ -17,7 +17,7 @@
  *   page only opens local URLs (see preview-policy.ts).
  *
  * Both pages run sandboxed with no preload and no Node, deny permission
- * requests (except writing to the clipboard) and are closed with the
+ * requests (except writing to the clipboard in your page) and are closed with the
  * conversation. The project's storage stays until Clear sign-ins or Remove
  * project.
  */
@@ -32,7 +32,7 @@ import { isLocalHostname, isLocalHttpUrl, normalizeTypedUrl } from '../shared/pr
 import { checkFileRequest, checkNavigation } from './preview-policy.js';
 import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
 import { keyPressEvents, parseKeyPress, previewKeyAction } from './preview-keys.js';
-import { focusedScript, locateScript, openInTabScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
+import { KEPT_SHUT, focusedScript, keepShutScript, locateScript, openInTabScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
 import { PreviewNetwork, contentLength, decodeBody, formatRequest, formatRequestList, isTextMime, type BodyResult, type NetworkRequest } from './preview-network.js';
 import { emulationCommands, evaluateInPage, type DevToolsSend } from './preview-devtools.js';
 import {
@@ -157,7 +157,8 @@ interface AgentPage {
   /** Attach the DevTools protocol client if it isn't (it can drop when the
    *  page's process restarts). */
   ensureDebugger: () => void;
-  /** Settles once the protocol's Page and Network domains are on. */
+  /** Settles once the protocol's Page and Network domains are on, and file
+   *  pickers, printing and copying are shut. */
   devtoolsReady: Promise<void>;
   /** The blank first load of a new page (warmUpAgentPage), shared by every
    *  way of opening it. */
@@ -340,9 +341,15 @@ export class PreviewManager {
     const ses: Session = electronSession.fromPartition(partition);
 
     // Camera, microphone, notifications, geolocation, USB and the rest stay
-    // off. Copy buttons in the page still work.
-    ses.setPermissionRequestHandler((_wc, permission, callback) => callback(permission === 'clipboard-sanitized-write'));
-    ses.setPermissionCheckHandler((_wc, permission) => permission === 'clipboard-sanitized-write');
+    // off. Copy buttons still work in your page, but not in the agent's: it's
+    // your clipboard, and the agent clicks.
+    ses.setPermissionRequestHandler((wc, permission, callback) => {
+      const copies = permission === 'clipboard-sanitized-write';
+      const agent = this.agentPageFor(wc?.id);
+      if (copies) agent?.log.add({ kind: 'page', level: 'warning', text: KEPT_SHUT.copy });
+      callback(copies && !agent);
+    });
+    ses.setPermissionCheckHandler((wc, permission) => permission === 'clipboard-sanitized-write' && !this.agentPageFor(wc?.id));
     ses.setDevicePermissionHandler(() => false);
 
     // Files load only from inside the page's own worktree, and a page only
@@ -471,6 +478,10 @@ export class PreviewManager {
     wc.on('paint', () => { page.frameVersion++; });
     wc.on('console-message', (_event, level, message, line, sourceId) => {
       if (isElectronNoise(message)) return;
+      if (message === KEPT_SHUT.print || message === KEPT_SHUT.copy) {
+        page.log.add({ kind: 'page', level: 'warning', text: message });
+        return;
+      }
       page.log.add({ kind: 'console', level: consoleLevel(level), text: message, source: sourceId ? `${sourceId}:${line}` : undefined });
     });
     win.on('closed', () => {
@@ -488,10 +499,33 @@ export class PreviewManager {
    * opened it and every later one would hang. What the dialog said and the
    * answer go in the log, so the action's result reports them. (Electron
    * doesn't support prompt().) It also records the page's requests for
-   * preview_network, and keeps preview_emulate's settings applied.
+   * preview_network, and keeps preview_emulate's settings applied. And it
+   * keeps file pickers, print windows and copying shut (keepShut): those
+   * would open on your screen or change your clipboard.
    */
   private wireDevTools(page: AgentPage, wc: WebContents): void {
+    const send = async (method: string, params?: object, session?: string) => {
+      try { await wc.debugger.sendCommand(method, params, session); } catch { /* the page or frame has gone */ }
+    };
+    // A frame from another site runs in a process of its own, with a DevTools
+    // session of its own. It waits to be set up, so its scripts can't run first.
+    const keepShut = (session?: string) => Promise.all([
+      send('Page.enable', undefined, session),
+      send('Page.setInterceptFileChooserDialog', { enabled: true }, session),
+      send('Page.addScriptToEvaluateOnNewDocument', { source: keepShutScript(), runImmediately: true }, session),
+      send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'iframe' }] }, session),
+    ]);
     wc.debugger.on('message', (_event, method: string, params: unknown) => {
+      if (method === 'Target.attachedToTarget') {
+        const frame = (params as { sessionId: string }).sessionId;
+        // Only once the rest is done: sent together, the frame never loads.
+        void within(keepShut(frame), 2000).then(() => send('Runtime.runIfWaitingForDebugger', undefined, frame));
+        return;
+      }
+      if (method === 'Page.fileChooserOpened') {
+        page.log.add({ kind: 'page', level: 'warning', text: KEPT_SHUT.files });
+        return;
+      }
       if (method.startsWith('Network.')) {
         page.network.handle(method, params);
         return;
@@ -515,8 +549,8 @@ export class PreviewManager {
       // These resolve only once the page has a renderer, after its first
       // load, so aren't awaited here (agentOpen waits for them).
       page.devtoolsReady = Promise.all([
-        wc.debugger.sendCommand('Page.enable').catch(() => {}),
-        wc.debugger.sendCommand('Network.enable', NETWORK_BUFFER).catch(() => {}),
+        keepShut(),
+        send('Network.enable', NETWORK_BUFFER),
       ]).then(() => {});
       // A new connection starts with the page's real settings.
       if (!isDefaultEmulation(page.emulation)) {

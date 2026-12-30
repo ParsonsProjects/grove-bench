@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { __test, locateScript, openInTabScript, plainValueFunction, readScript } from './preview-scripts.js';
+import { KEPT_SHUT, __test, locateScript, openInTabScript, plainValueFunction, readScript } from './preview-scripts.js';
 
-const { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab } = __test;
+const { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab, keepShut } = __test;
 
 /** jsdom has no layout: give every element a box unless it's marked zero-size,
  *  and let tests decide what sits on top at a point. */
@@ -348,5 +348,33 @@ describe('openInTab', () => {
 
   it('takes the address as data, not code', () => {
     expect(openInTabScript('https://example.com/"+alert(1)+"', true)).toContain('"https://example.com/\\"+alert(1)+\\""');
+  });
+});
+
+describe('keepShut', () => {
+  it("doesn't print or copy, and says so in the console; other commands still run", () => {
+    const run = vi.fn((..._args: unknown[]) => true);
+    const had = Object.getOwnPropertyDescriptor(Document.prototype, 'execCommand');
+    const print = window.print;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Document.prototype.execCommand = run;
+    try {
+      keepShut(KEPT_SHUT);
+      const said = warn.mock.calls;
+      window.print();
+      expect(said).toEqual([[KEPT_SHUT.print]]);
+      for (const name of ['copy', 'Cut']) expect(document.execCommand(name)).toBe(false);
+      expect(said.slice(1)).toEqual([[KEPT_SHUT.copy], [KEPT_SHUT.copy]]);
+      // A name that reads differently each time can't slip through.
+      const names = ['bold', 'copy'];
+      document.execCommand({ toString: () => names.shift() ?? 'copy' } as unknown as string);
+      document.execCommand('insertText', false, 'x');
+      expect(run.mock.calls).toEqual([['bold'], ['insertText', false, 'x']]);
+    } finally {
+      window.print = print;
+      warn.mockRestore();
+      if (had) Object.defineProperty(Document.prototype, 'execCommand', had);
+      else delete (Document.prototype as Partial<Document>).execCommand;
+    }
   });
 });
