@@ -11,7 +11,7 @@ vi.mock('dompurify', async () => {
 
 import DiffView from './DiffView.svelte';
 import { parseDiffLines } from '../lib/diff-parse.js';
-import type { DiffLine, ReviewComment } from '../lib/diff-types.js';
+import type { DiffLine, Placed, ReviewComment } from '../lib/diff-types.js';
 
 afterEach(() => {
   cleanup();
@@ -20,8 +20,9 @@ afterEach(() => {
 
 const lines = parseDiffLines(['@@ -5,2 +5,2 @@', ' keep();', '-oldCall();', '+newCall();', ''].join('\n'));
 
-function comment(side: 'old' | 'new', line: number, body: string): ReviewComment {
-  return { id: body, filePath: 'f.ts', side, startLine: line, endLine: line, snippet: '', body, createdAt: 0 };
+function comment(side: 'old' | 'new', line: number, body: string): Placed<ReviewComment> {
+  const at = { startLine: line, endLine: line };
+  return { item: { id: body, filePath: 'f.ts', side, ...at, snippet: '', body, createdAt: 0 }, place: { at: 'here', ...at } };
 }
 
 /** A diff of one changed line. Each test gets its own text, since coloured

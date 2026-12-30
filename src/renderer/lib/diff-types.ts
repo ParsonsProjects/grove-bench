@@ -54,23 +54,52 @@ export interface SideBySideRow {
   rightRanges?: [number, number][];
 }
 
-/** Where a new comment is being written: the anchored line range on one side. */
+/** A range of lines on one side of a file's diff. */
 export interface CommentAnchor { side: 'old' | 'new'; startLine: number; endLine: number }
 
-/** A review comment anchored to lines of a file in the diff. `side` says
- *  which line numbering `startLine`/`endLine` use. */
-export interface ReviewComment {
+/** The lines a comment is on, and what they said (lib/comment-lines.ts), to
+ *  find them again when the diff changes. */
+export interface CommentLines extends CommentAnchor {
+  /** Captured when the comment was started, so the prompt still makes sense
+   *  if the file changes underneath. */
+  snippet: string;
+  /** The same text was elsewhere in the diff too, so finding it on another
+   *  line later says nothing about where these lines went. */
+  repeated?: boolean;
+}
+
+/** A review comment on lines of a file in the diff. `side` says which line
+ *  numbering `startLine`/`endLine` use. */
+export interface ReviewComment extends CommentLines {
   id: string;
   filePath: string;
-  side: 'old' | 'new';
-  startLine: number;
-  endLine: number;
-  /** The anchored lines' text, captured when the comment was written so the
-   *  prompt still makes sense if the file changes underneath. */
-  snippet: string;
   body: string;
   createdAt: number;
   /** Which comparison the comment was written against (e.g. "checkpoint #3,
    *  this turn"). Absent for the uncommitted working tree. */
   context?: string;
+  /** Written on the file's staged part, or not. Absent on a comment saved
+   *  before this was kept. */
+  staged?: boolean;
+}
+
+/** An open comment box: a new comment, or a change to one (`commentId`). */
+export interface ReviewDraft extends Omit<ReviewComment, 'createdAt'> {
+  commentId?: string;
+}
+
+/** Where a comment's lines are in the diff now: on these lines, changed so
+ *  they can't be found, or not among the lines the diff shows. */
+export type CommentPlace = { at: 'here'; startLine: number; endLine: number } | { at: 'changed' } | { at: 'hidden' };
+
+/** A comment or an open box, with where its lines are now. */
+export interface Placed<T> { item: T; place: CommentPlace }
+
+/** What can be done with a comment and the box it's written in. */
+export interface CommentActions {
+  type: (draft: ReviewDraft, body: string) => void;
+  save: (draft: ReviewDraft) => void;
+  cancel: (draft: ReviewDraft) => void;
+  edit: (comment: ReviewComment) => void;
+  remove: (comment: ReviewComment) => void;
 }

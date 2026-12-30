@@ -274,7 +274,7 @@ describe('ChangesReviewPanel — review features', () => {
   });
 
   it('closes an open comment box when another file is selected', async () => {
-    const { container, getByPlaceholderText, queryByPlaceholderText } = render(ChangesReviewPanel, { sessionId: SID });
+    const { container, getByPlaceholderText, queryByPlaceholderText, getByRole } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(diffText(container)).toContain('bar'));
     await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 11"]')!);
     await tick();
@@ -286,6 +286,8 @@ describe('ChangesReviewPanel — review features', () => {
 
     expect(queryByPlaceholderText('What should the agent change here?')).toBeNull();
     expect(reviewStore.getComments(SID)).toEqual([]);
+    // What was typed is kept, for a.ts.
+    expect(getByRole('button', { name: '1 unfinished comment' })).toBeInTheDocument();
   });
 
   it('scrolls its own file list, not a hidden panel showing the same file', async () => {

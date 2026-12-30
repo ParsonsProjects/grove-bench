@@ -84,3 +84,54 @@ describe('reviewStore — linked projects', () => {
     reviewStore.clear('s-other');
   });
 });
+
+describe('reviewStore: open comment boxes', () => {
+  const box = { filePath: 'a.ts', side: 'new' as const, startLine: 1, endLine: 1, snippet: 'x', body: '' };
+
+  it('makes a comment of what was typed, or changes the one it is about', () => {
+    const id = reviewStore.openDraft(SID, box);
+    reviewStore.saveDraft(SID, id); // nothing typed: stays open
+    expect(reviewStore.drafts(SID)).toHaveLength(1);
+    reviewStore.updateDraft(SID, id, { body: ' first ' });
+    reviewStore.saveDraft(SID, id);
+    expect(reviewStore.drafts(SID)).toEqual([]);
+    const [made] = reviewStore.getComments(SID);
+    expect(made).toMatchObject({ ...box, body: 'first' });
+
+    const change = reviewStore.openDraft(SID, { ...box, body: 'second', commentId: made.id });
+    reviewStore.saveDraft(SID, change);
+    expect(reviewStore.getComments(SID)).toEqual([{ ...made, body: 'second' }]);
+
+    // Sent while it was being changed: the change is a comment of its own.
+    const late = reviewStore.openDraft(SID, { ...box, body: 'third', commentId: made.id });
+    reviewStore.openDraft(SID, { ...box, body: 'second', commentId: made.id });
+    reviewStore.clearComments(SID);
+    expect(reviewStore.drafts(SID).map((d) => d.body)).toEqual(['third']);
+    reviewStore.saveDraft(SID, late);
+    expect(reviewStore.getComments(SID).map((c) => c.body)).toEqual(['third']);
+  });
+
+  it('closes the ones with nothing typed, of one comparison', () => {
+    const made = reviewStore.addComment(SID, { ...box, body: 'as it was' });
+    reviewStore.openDraft(SID, box);
+    reviewStore.openDraft(SID, { ...box, body: 'as it was', commentId: made.id });
+    reviewStore.openDraft(SID, { ...box, body: 'typed' });
+    reviewStore.openDraft(SID, { ...box, context: 'branch vs main' });
+    reviewStore.closeUntouchedDrafts(SID, undefined);
+    expect(reviewStore.drafts(SID).map((d) => [d.body, d.context])).toEqual([['typed', undefined], ['', 'branch vs main']]);
+  });
+
+  it('keeps what was typed after a restart, until the thread is deleted', async () => {
+    const id = reviewStore.openDraft(SID, box);
+    reviewStore.updateDraft(SID, id, { body: 'half a thou' });
+    const linked = linkedReviewKey(SID, '/code/billing');
+    reviewStore.openDraft(linked, { ...box, body: 'linked' });
+    vi.resetModules();
+    const { reviewStore: reloaded } = await import('./review.svelte.js');
+    expect(reloaded.drafts(SID).map((d) => d.body)).toEqual(['half a thou']);
+    reloaded.clear(SID);
+    expect(reloaded.drafts(SID)).toEqual([]);
+    expect(reloaded.drafts(linked)).toEqual([]);
+    expect(localStorage).toHaveLength(0);
+  });
+});

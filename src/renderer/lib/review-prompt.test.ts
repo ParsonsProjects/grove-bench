@@ -33,6 +33,11 @@ describe('buildReviewPrompt', () => {
     expect(buildReviewPrompt([c({ context: 'checkpoint #2, this turn' })])).toContain('### src/a.ts:5 (checkpoint #2, this turn)\n');
   });
 
+  it('says when a comment is on staged changes, or on code that changed since', () => {
+    expect(buildReviewPrompt([c({ staged: true })])).toContain('### src/a.ts:5 (staged changes)\n');
+    expect(buildReviewPrompt([{ ...c({ staged: false }), outdated: true }])).toContain('### src/a.ts:5 (outdated: the code changed since this comment)\n');
+  });
+
   it('flags comments on removed lines', () => {
     expect(buildReviewPrompt([c({ side: 'old' })])).toContain('(removed lines)');
   });

@@ -8,9 +8,9 @@ function fenceLang(filePath: string): string {
 
 /** Turn a batch of line comments into one prompt for the agent, grouped by
  *  file and ordered by line, GitHub-review style. */
-export function buildReviewPrompt(comments: ReviewComment[]): string {
+export function buildReviewPrompt(comments: (ReviewComment & { outdated?: boolean })[]): string {
   if (comments.length === 0) return '';
-  const byFile = new Map<string, ReviewComment[]>();
+  const byFile = new Map<string, typeof comments>();
   for (const c of comments) {
     const list = byFile.get(c.filePath) ?? [];
     list.push(c);
@@ -25,7 +25,9 @@ export function buildReviewPrompt(comments: ReviewComment[]): string {
       const where = c.startLine === c.endLine ? `${c.startLine}` : `${c.startLine}-${c.endLine}`;
       const sideNote = c.side === 'old' ? ' (removed lines)' : '';
       const ctxNote = c.context ? ` (${c.context})` : '';
-      parts.push(`\n### ${filePath}:${where}${sideNote}${ctxNote}`);
+      const stagedNote = c.staged ? ' (staged changes)' : '';
+      const oldNote = c.outdated ? ' (outdated: the code changed since this comment)' : '';
+      parts.push(`\n### ${filePath}:${where}${sideNote}${ctxNote}${stagedNote}${oldNote}`);
       const fence = fenceFor(c.snippet);
       if (c.snippet.trim()) parts.push(`${fence}${fenceLang(filePath)}\n${c.snippet}\n${fence}`);
       parts.push(c.body.trim());
