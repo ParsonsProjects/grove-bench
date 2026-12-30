@@ -19,14 +19,15 @@ export function threadFailed(session: { id: string; status: SessionStatus }): bo
  * scene uses it too, so the character wears the same colour in both.
  * `destroying` is tracked by the sidebar, which runs the removal.
  *
- * A tab restored at startup is 'stopped' until it reconnects, but it is
- * still open, not closed, so it shows as sleeping: agent off until opened.
+ * A tab restored at startup, or whose agent ended by itself, is 'stopped'
+ * until it reconnects, but it is still open, not closed, so it shows as
+ * sleeping: agent off until opened.
  */
 export function sessionSpriteState(session: { id: string; status: SessionStatus }, destroying = false): AgentSpriteState {
-  const restoredTab = session.status === 'stopped' && !!store.deferredResume[session.id];
+  const waitingTab = session.status === 'stopped' && !!store.deferredResume[session.id];
   return agentSpriteState({
     destroying,
-    status: restoredTab ? 'sleeping' : session.status,
+    status: waitingTab ? 'sleeping' : session.status,
     // A turn cut off when Grove Bench stopped waits on the user too.
     hasPending: messageStore.needsInput(session.id) || threadCutOff(session.id) !== null,
     isRunning: messageStore.getIsRunning(session.id),

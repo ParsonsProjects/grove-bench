@@ -26,7 +26,7 @@ function newRequestId(kind: 'perm' | 'elicit', session: ManagedSession): string 
  * `ask` rule names them; anything else is put to the user, and denied if they
  * don't answer in time.
  */
-export function requestPermission(session: ManagedSession, request: PermissionRequest, emit: Emit): Promise<PermissionResponse> {
+export function requestPermission(session: ManagedSession, request: PermissionRequest, emit: Emit, signal?: AbortSignal): Promise<PermissionResponse> {
   // Mutating, out-of-worktree, or unrecognized calls fall through to the
   // prompt below. session.permissionMode is read live so mid-query mode
   // switches take effect immediately. (Native auto mode never reaches here
@@ -37,7 +37,17 @@ export function requestPermission(session: ManagedSession, request: PermissionRe
   const pendingPermissions = session.pendingPermissions;
   const requestId = newRequestId('perm', session);
   return new Promise<PermissionResponse>((resolve) => {
+    // The agent stopped waiting (the subagent that asked was stopped): an
+    // answer would go nowhere.
+    const onAbort = () => {
+      const pending = pendingPermissions.get(requestId);
+      if (!pending) return;
+      pendingPermissions.delete(requestId);
+      emit({ type: 'permission_resolved', requestId, toolUseId: request.toolUseId, decision: 'deny' });
+      pending.resolve({ behavior: 'deny', message: 'The agent stopped waiting for an answer, so the call did not run.' });
+    };
     const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
       pendingPermissions.delete(requestId);
       emit({
         type: 'permission_resolved',
@@ -62,6 +72,7 @@ export function requestPermission(session: ManagedSession, request: PermissionRe
       toolCategory: request.toolCategory,
       resolve: (result) => {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         resolve(result);
       },
     });
@@ -78,6 +89,8 @@ export function requestPermission(session: ManagedSession, request: PermissionRe
       ...(request.toolView ? { toolView: request.toolView } : {}),
       planText: request.planText,
     });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 

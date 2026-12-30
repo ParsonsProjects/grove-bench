@@ -44,7 +44,7 @@ interface QueryParams {
   options: Record<string, unknown> & {
     abortController: AbortController;
     env: Record<string, string | undefined>;
-    canUseTool: (toolName: string, input: Record<string, unknown>, options: { toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] }) => Promise<unknown>;
+    canUseTool: (toolName: string, input: Record<string, unknown>, options: { signal?: AbortSignal; toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] }) => Promise<unknown>;
     spawnClaudeCodeProcess: (options: { command: string; args: string[]; cwd?: string; env: Record<string, string | undefined>; signal?: AbortSignal }) => HostedProcess;
   };
 }
@@ -596,7 +596,8 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
     fake.send(init('sess-1'));
     fake.end();
     const events = await drain(handle);
-    expect(events[0]).toMatchObject({ type: 'system_init', sessionId: 'sess-1' });
+    // Every init opens a turn, which counts from there.
+    expect(events).toEqual([{ type: 'turn_started' }, expect.objectContaining({ type: 'system_init', sessionId: 'sess-1' })]);
     expect(handle.getSessionId()).toBe('sess-1');
   });
 
@@ -613,6 +614,81 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
     await expect(drain(handle)).resolves.toEqual([expect.objectContaining({
       type: 'result', subtype: 'error_during_execution', isError: true, errors: ['No conversation found with session ID gone'],
     })]);
+  });
+
+  // A resumed conversation's background commands ended with the last process:
+  // the CLI reports that as a turn of its own, ahead of the prompt's.
+  describe("the empty turn about the last process's background commands", () => {
+    const empty = { type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 0, duration_ms: 1, total_cost_usd: 6, modelUsage: {}, origin: { kind: 'task-notification' } };
+    const answer = { ...empty, result: 'done', num_turns: 1, total_cost_usd: 7, origin: undefined };
+    const prior = { resumeSessionId: 's1', priorCostUsd: 5 };
+    const ends = (events: AdapterEvent[]) => events.filter((e) => e.type === 'result' || e.type === 'turn_empty');
+
+    it("doesn't end the turn of a prompt sent meanwhile, whose own result carries any cost", async () => {
+      const { handle, fake } = await start(prior);
+      handle.sendMessage({ text: 'carry on' });
+      for (const m of [init('s1'), empty, init('s1'), answer]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle))).toEqual([expect.objectContaining({ type: 'result', result: 'done', totalCostUsd: 2, sessionCostUsd: 7 })]);
+    });
+
+    it('ends without a result when no prompt is waiting', async () => {
+      const { handle, fake } = await start(prior);
+      for (const m of [init('s1'), empty]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle))).toEqual([{ type: 'turn_empty' }]);
+    });
+
+    it('ends without one again once the prompt has had its result', async () => {
+      const { handle, fake } = await start(prior);
+      handle.sendMessage({ text: 'carry on' });
+      for (const m of [init('s1'), answer, init('s1'), empty]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle)).map((e) => e.type)).toEqual(['result', 'turn_empty']);
+    });
+
+    it('ends without one when the prompt was stopped before the agent was given it', async () => {
+      const fake = fakeQuery();
+      // Holds the prompt back, as Default effort does until it is applied.
+      fake.q.applyFlagSettings.mockImplementationOnce(() => new Promise<void>(() => {}));
+      query.mockImplementationOnce(() => fake.q);
+      const handle = await describedAdapter().start(config({ model: 'claude-opus-4-8', ...prior }));
+      handle.sendMessage({ text: 'oops' });
+      expect(await handle.interrupt!()).toBe('unsent');
+      for (const m of [init('s1'), empty]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle))).toEqual([{ type: 'turn_empty' }]);
+    });
+
+    it('is told from a turn about a task that did something, or one that says why it did not run', async () => {
+      const { handle, fake } = await start(prior);
+      handle.sendMessage({ text: 'carry on' });
+      for (const m of [{ ...empty, num_turns: 1, result: 'The build is done.' }, { ...empty, result: 'Blocked by a hook' }]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle)).map((e) => e.type)).toEqual(['result', 'result']);
+    });
+  });
+
+  it('reports the prompts Claude schedules for itself as they change', async () => {
+    const { handle, fake, options } = await start({ resumeSessionId: 's1', scheduledPrompts: [{ id: 'old', recurring: true }] });
+    fake.send({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'ScheduleWakeup', input: { delaySeconds: 1200 } }] } });
+    fake.send({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'Next wakeup scheduled' }] }, tool_use_result: { scheduledFor: 5000 } });
+    const events = handle.events[Symbol.asyncIterator]();
+    const next = async () => {
+      for (;;) {
+        const { value } = await events.next() as { value: AdapterEvent };
+        if (value.type === 'scheduled_prompts') return value.prompts;
+      }
+    };
+    const wakeup = { id: 'wakeup', dueAt: 5000, untilExit: true };
+    expect(await next()).toEqual([{ id: 'old', recurring: true }, wakeup]);
+
+    // The next turn ends with the old one deleted, and the wakeup listed.
+    const [stop] = (options.hooks as NonNullable<Options['hooks']>).Stop![0].hooks;
+    const answered = await stop({ hook_event_name: 'Stop', session_crons: [{ id: 'c9', recurring: false, schedule: '1 2 3 4 *', prompt: '' }] } as never, undefined, { signal: new AbortController().signal });
+    expect(answered).toEqual({});
+    fake.send(init('s1'));
+    expect(await next()).toEqual([wakeup]);
   });
 
   it('stops reading once aborted', async () => {
@@ -691,7 +767,7 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
     expect(await monitor('npm run watch')).toMatchObject({ behavior: 'allow' });
     expect(onPermissionRequest).not.toHaveBeenCalled();
     await monitor('tail -f build.log');
-    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'Monitor', toolCategory: 'bash' }));
+    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'Monitor', toolCategory: 'bash' }), undefined);
   });
 
   it('allows one the user always allows, without asking, its input as it was', async () => {
@@ -706,11 +782,13 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
       behavior: 'allow', updatedInput: { command: 'npm test' }, updatedPermissions: call.suggestions,
     }));
     const { options } = await start({ onPermissionRequest });
-    const answer = await options.canUseTool('Bash', { command: 'npm test' }, call);
+    // Aborts when Claude stops waiting, as when a subagent is stopped.
+    const { signal } = new AbortController();
+    const answer = await options.canUseTool('Bash', { command: 'npm test' }, { ...call, signal });
     expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({
       requestId: '', toolName: 'Bash', toolUseId: 'tu1', toolInput: { command: 'npm test' },
       decisionReason: 'Bash wants to run', suggestions: call.suggestions, isPlanExecution: false, planText: undefined,
-    }));
+    }), signal);
     expect(answer).toEqual({ behavior: 'allow', updatedInput: { command: 'npm test' }, updatedPermissions: call.suggestions });
   });
 
@@ -807,7 +885,7 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
     const onPermissionRequest = vi.fn(() => Promise.resolve<PermissionResponse>({ behavior: 'deny', message: 'Keep planning' }));
     const { options } = await start({ permissionMode: 'plan', onPermissionRequest });
     expect(await options.canUseTool('ExitPlanMode', { plan: '1. Fix it' }, call)).toEqual({ behavior: 'deny', message: 'Keep planning' });
-    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'ExitPlanMode', isPlanExecution: true, planText: '1. Fix it' }));
+    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'ExitPlanMode', isPlanExecution: true, planText: '1. Fix it' }), undefined);
   });
 });
 

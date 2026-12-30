@@ -116,7 +116,7 @@
         {#if msg.decision === 'allow'}
           <span class="text-green-400">allowed</span>
         {:else}
-          <span class="text-destructive">{msg.timedOut ? 'timed out' : 'denied'}</span>
+          <span class="text-destructive">{msg.timedOut ? 'timed out' : msg.unanswered ? 'not answered' : 'denied'}</span>
         {/if}
       {/if}
       {#if link?.kind === 'passed'}

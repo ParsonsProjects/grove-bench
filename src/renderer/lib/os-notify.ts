@@ -10,11 +10,11 @@ export function sessionLabel(sessionId: string): string {
 }
 
 /** Fire-and-forget desktop notification request. Main gates on window focus
- *  and settings; this gates on the session still being open — a stopped or
+ *  and settings; this gates on the session still being open — a closed or
  *  removed session has nothing actionable behind the toast. */
 export function notifyOs(kind: OsNotificationRequest['kind'], sessionId: string, body: string): void {
   const session = sessionStore.sessions.find((s) => s.id === sessionId);
-  if (!session || session.status === 'stopped') return;
+  if (!session || !sessionStore.isOpenTab(session)) return;
   send({ kind, sessionId, title: sessionLabel(sessionId), body });
 }
 
@@ -27,4 +27,25 @@ function send(req: OsNotificationRequest): void {
   try {
     window.groveBench.notify(req);
   } catch { /* notifications are best-effort */ }
+}
+
+/** How long agents that end together count as one notification. */
+export const AGENTS_ENDED_MS = 500;
+
+let endedTogether: string[] = [];
+
+/** The agent of an open thread ended by itself and cut its work off. The
+ *  agents run from one host process: if that dies they all go at once, so
+ *  threads that end together share a notification. */
+export function notifyAgentEnded(sessionId: string): void {
+  endedTogether.push(sessionId);
+  if (endedTogether.length > 1) return;
+  setTimeout(() => {
+    const ids = endedTogether.filter((id) => sessionStore.sessions.some((s) => s.id === id && sessionStore.isOpenTab(s)));
+    endedTogether = [];
+    if (ids.length === 0) return;
+    const others = ids.length - 1;
+    const also = others === 0 ? '' : others === 1 ? ', and so did 1 other thread' : `, and so did ${others} other threads`;
+    notifyOs('turn_complete', ids[0], `The agent stopped before it finished${also}`);
+  }, AGENTS_ENDED_MS);
 }

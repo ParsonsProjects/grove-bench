@@ -1239,8 +1239,10 @@ describe('AgentSessionManager event processing', () => {
     it("lists only the plan files this thread read or wrote, not other threads'", async () => {
       // Spelled differently from the listing: the match ignores case.
       const session = await compactWith('test-plan-own', ['sessions/My-Plan.md']);
-      expect(session.queryHandle!.sendMessage).toHaveBeenCalledTimes(1);
-      const { text } = vi.mocked(session.queryHandle!.sendMessage).mock.calls[0][0] as { text: string };
+      // Into the turn that is running, not as a prompt behind it.
+      expect(session.queryHandle!.sendMessage).not.toHaveBeenCalled();
+      expect(session.queryHandle!.steer).toHaveBeenCalledTimes(1);
+      const { text } = vi.mocked(session.queryHandle!.steer!).mock.calls[0][0];
       expect(text).toContain('sessions/my-plan.md');
       expect(text).not.toContain('other-thread-todo');
       expect(text).not.toContain('architecture/plan.md');
@@ -1250,7 +1252,33 @@ describe('AgentSessionManager event processing', () => {
     it('sends no reminder when this thread used none of the plan files', async () => {
       const session = await compactWith('test-plan-none', ['conventions/style.md']);
       expect(session.queryHandle!.sendMessage).not.toHaveBeenCalled();
+      expect(session.queryHandle!.steer).not.toHaveBeenCalled();
       await sessionManager.destroySession('test-plan-none');
+    });
+
+    it('shows in the thread where the agent reads it', async () => {
+      const session = await compactWith('test-plan-read', ['sessions/my-plan.md']);
+      const [, uuid] = vi.mocked(session.queryHandle!.steer!).mock.calls[0];
+      mockAdapter.control!.emitEvent({ type: 'steer_read', uuid });
+      await vi.waitFor(() => expect(session.eventHistory).toContainEqual(expect.objectContaining({ type: 'user_message', uuid, steer: true })));
+      await sessionManager.destroySession('test-plan-read');
+    });
+
+    it("doesn't outlive a Stop, nor come back to the queue as a message of the user's", async () => {
+      const session = await compactWith('test-plan-stop', ['sessions/my-plan.md']);
+      const handle = mockAdapter.lastHandle!;
+      const { _send } = session.window as unknown as ReturnType<typeof makeMockWindow>;
+
+      await sessionManager.interruptQuery('test-plan-stop');
+
+      // A plain interrupt would leave it to run as the next turn.
+      expect(handle.interrupt).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+      expect(session.pendingSteers?.size).toBe(0);
+      const sent = _send.mock.calls.map(([, e]: [string, AgentEvent]) => e.type);
+      expect(sent).toContain('compact_boundary');
+      expect(sent).not.toContain('steer_returned');
+      await sessionManager.destroySession('test-plan-stop');
     });
   });
 
@@ -4461,6 +4489,34 @@ describe('AgentSessionManager sleep and wake', () => {
     await sessionManager.destroySession('test-sleep-own-turn');
   });
 
+  it('counts a turn from its start, before the agent has said anything', async () => {
+    const { session } = await startSession('test-sleep-turn-start');
+
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-sleep-turn-start').midTurn).toBe(true));
+    expect(await sessionManager.sleepSession('test-sleep-turn-start')).toBe(false);
+    // The session manager's own: not for the thread.
+    expect(session.eventHistory.map((e) => e.type)).not.toContain('turn_started');
+
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(async () => expect(await sessionManager.sleepSession('test-sleep-turn-start')).toBe(true));
+
+    await sessionManager.destroySession('test-sleep-turn-start');
+  });
+
+  it('an empty turn ends without a result', async () => {
+    const { session } = await startSession('test-sleep-empty-turn');
+
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-sleep-empty-turn').midTurn).toBe(true));
+    mockAdapter.control!.emitEvent({ type: 'turn_empty' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-sleep-empty-turn').midTurn).toBe(false));
+
+    expect(session.eventHistory.map((e) => e.type)).not.toContain('result');
+    expect(await sessionManager.sleepSession('test-sleep-empty-turn')).toBe(true);
+    await sessionManager.destroySession('test-sleep-empty-turn');
+  });
+
   it('a background subagent working after the turn ends does not start one', async () => {
     const { win } = await startSession('test-sleep-subagent');
 
@@ -4581,9 +4637,59 @@ describe('AgentSessionManager sleep and wake', () => {
     expect(session.status).toBe('running');
 
     mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [] });
-    await vi.waitFor(async () => expect(await sessionManager.sleepSession('test-sleep-bg')).toBe(true));
+    await vi.waitFor(() => expect(session.backgroundTasks?.size).toBe(0));
+    // The agent is about to start a turn to report on it.
+    expect(await sessionManager.sleepSession('test-sleep-bg')).toBe(false);
+    const later = Date.now() + 31_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      expect(await sessionManager.sleepSession('test-sleep-bg')).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
 
     await sessionManager.destroySession('test-sleep-bg');
+  });
+
+  it('stays awake while the agent has a prompt scheduled for itself', async () => {
+    const { session } = await startSession('test-sleep-scheduled');
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [{ id: 'c1', recurring: true }] });
+    await vi.waitFor(() => expect(session.scheduledPrompts).toHaveLength(1));
+    expect(await sessionManager.sleepSession('test-sleep-scheduled')).toBe(false);
+
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [] });
+    await vi.waitFor(async () => expect(await sessionManager.sleepSession('test-sleep-scheduled')).toBe(true));
+    await sessionManager.destroySession('test-sleep-scheduled');
+  });
+
+  it('keeps only the scheduled prompts a restarted agent brings back', async () => {
+    const { session } = await startSession('test-scheduled-restart');
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [
+      { id: 'c1', recurring: true }, { id: 'wakeup', dueAt: Date.now() + 60_000, untilExit: true },
+    ] });
+    await vi.waitFor(() => expect(session.scheduledPrompts).toHaveLength(2));
+
+    await sessionManager.stopQuery('test-scheduled-restart');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+
+    expect(session.scheduledPrompts).toEqual([{ id: 'c1', recurring: true }]);
+    expect(mockAdapter.lastConfig!.scheduledPrompts).toEqual([{ id: 'c1', recurring: true }]);
+    await sessionManager.destroySession('test-scheduled-restart');
+  });
+
+  it('expects none of them in a new conversation', async () => {
+    const { session } = await startSession('test-scheduled-new');
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [{ id: 'c1', recurring: true }] });
+    await vi.waitFor(() => expect(session.scheduledPrompts).toHaveLength(1));
+
+    session.providerSessionId = null;
+    await sessionManager.stopQuery('test-scheduled-new');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+
+    expect(session.scheduledPrompts).toEqual([]);
+    await sessionManager.destroySession('test-scheduled-new');
   });
 
   it("is not kept awake by a background task of an agent that has since restarted", async () => {
@@ -5237,6 +5343,31 @@ describe('AgentSessionManager.steerMessage()', () => {
 
     expect(sessionManager.getEventHistory('test-steer-retired').some((e) => e.type === 'user_message' && e.steer)).toBe(false);
     await sessionManager.destroySession('test-steer-retired');
+  });
+
+  it('Stop ends the agent process when a prompt went out behind the running turn, until that turn ends', async () => {
+    steerOn();
+    await running('test-steer-behind');
+    // A turn the agent started itself, which the window doesn't show yet.
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-steer-behind').midTurn).toBe(true));
+    await sessionManager.sendMessage('test-steer-behind', 'go');
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-steer-behind').midTurn).toBe(false));
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-steer-behind').midTurn).toBe(true));
+    const handle = mockAdapter.lastHandle!;
+    await sessionManager.interruptQuery('test-steer-behind');
+    expect(handle.interrupt).toHaveBeenCalledOnce();
+
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.turnState('test-steer-behind').midTurn).toBe(true));
+    await sessionManager.sendMessage('test-steer-behind', 'and this');
+    await sessionManager.interruptQuery('test-steer-behind');
+    // An interrupt would leave it to run as the next turn.
+    expect(handle.interrupt).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    await sessionManager.destroySession('test-steer-behind');
   });
 
   it('Stop with an unread steer ends the agent process instead of interrupting, and gives the steer back', async () => {
@@ -6480,6 +6611,22 @@ describe('AgentSessionManager ending an agent to stop or restart it', () => {
     expect(unclosed()).toEqual([session.queryHandle]);
     expect(textsTo(session.queryHandle!)).toEqual(['hello']);
     await sessionManager.destroySession('test-start-mid-stop');
+  });
+
+  it('says why the turn ended when its agent goes without an error, and nothing when it was idle', async () => {
+    const errors = (session: { eventHistory: AgentEvent[] }) => session.eventHistory.filter((e) => e.type === 'error');
+    const { session: idle } = await startSession('test-ends-idle');
+    mockAdapter.control!.finish();
+    await vi.waitFor(() => expect(idle.status).toBe('stopped'));
+    expect(errors(idle)).toEqual([]);
+
+    const { session: working } = await startSession('test-ends-mid-turn');
+    await sessionManager.sendMessage('test-ends-mid-turn', 'hello');
+    mockAdapter.control!.finish();
+    await vi.waitFor(() => expect(working.status).toBe('stopped'));
+    expect(errors(working)).toEqual([{ type: 'error', message: 'The agent stopped before it finished.' }]);
+    await sessionManager.destroySession('test-ends-idle');
+    await sessionManager.destroySession('test-ends-mid-turn');
   });
 
   it('says so when an agent started in place of an ended one ends too', async () => {
@@ -7901,7 +8048,8 @@ describe('AgentSessionManager streamed text and thinking', () => {
     control.finish();
     await processed();
 
-    expect(sent(win).slice(-3)).toEqual(['partial_text:last', 'process_exit', 'status:stopped']);
+    // Cut off mid-turn, so the thread says so.
+    expect(sent(win).slice(-4)).toEqual(['partial_text:last', 'error', 'process_exit', 'status:stopped']);
     await destroy('stream-exit');
   });
 

@@ -35,6 +35,7 @@ import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
 import { nonNegative } from '../../shared/limits.js';
 import { attachedFilesNote } from './file-attachments.js';
 import { SteerTracker, STEER_HOLD_MS, type SteerObservation } from './claude-steers.js';
+import { ScheduleTracker } from './claude-schedules.js';
 import { checkKeyWithGet, type KeyCheckFetch } from './key-check.js';
 import { createMemoryMcpServer } from './memory-mcp-server.js';
 import { createPreviewMcpServer } from './preview-mcp-server.js';
@@ -279,6 +280,23 @@ export function limitHook(beforeToolUse: NonNullable<AdapterConfig['beforeToolUs
       },
     };
   };
+}
+
+/** A Stop hook that passes on the prompts Claude Code says it still has to
+ *  run (claude-schedules.ts). It never holds the turn open. */
+function schedulesHook(turnEnding: ScheduleTracker['turnEnding']): HookCallback {
+  return (input) => {
+    if (input.hook_event_name === 'Stop') turnEnding(input.session_crons);
+    return Promise.resolve({});
+  };
+}
+
+/** The result of a turn that did nothing: as it resumes a conversation,
+ *  Claude Code first reports the background commands that ended with the
+ *  last process, as a turn of its own that never reaches the model. */
+function isEmptyNotificationTurn(message: SDKMessage): boolean {
+  return message.type === 'result' && message.subtype === 'success' && !message.is_error
+    && message.num_turns === 0 && !message.result && message.origin?.kind === 'task-notification';
 }
 
 /**
@@ -2461,7 +2479,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const canUseTool = async (
       toolName: string,
       input: Record<string, unknown>,
-      options: { toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] },
+      options: { signal?: AbortSignal; toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] },
     ) => {
       // Grove's shared policy (tool-policy.ts): allowed tools, the user's
       // rules (neutral shell(...), edit(...), ... or Claude's tool names; a
@@ -2508,7 +2526,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         toolCategory: category,
         planText: toolName === 'ExitPlanMode' && typeof input.plan === 'string' ? input.plan : undefined,
         mustAsk,
-      });
+      }, options.signal);
       // updatedPermissions are the SDK's own suggestions above, handed back
       // when the user picks Always allow.
       return response.behavior === 'allow'
@@ -2574,6 +2592,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ...(projectLimits?.attribution !== undefined ? { attribution: projectLimits.attribution as Settings['attribution'] } : {}),
     };
 
+    // The prompts Claude has scheduled for itself (claude-schedules.ts).
+    const schedules = new ScheduleTracker(config.resumeSessionId ? config.scheduledPrompts ?? [] : []);
+
     const q: Query = queryFn({
       prompt: afterGate(readableStreamToAsyncIterable(inputStream), inputOpen),
       options: {
@@ -2620,6 +2641,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // Code goes ahead with a call whose hook ran out of time.
             timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
           }],
+          Stop: [{ hooks: [schedulesHook((crons) => schedules.turnEnding(crons))] }],
           ...(config.onProjectSettingsChange ? { ConfigChange: [{ hooks: [projectSettingsHook(config.onProjectSettingsChange)] }] } : {}),
         },
         // Without a handler the SDK declines every elicitation.
@@ -2682,18 +2704,34 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // Steers sent into the running turn, and the result held while one is
     // unread (claude-steers.ts).
     const steers = new SteerTracker();
+    // A prompt was sent that no result has answered yet.
+    let promptWaiting = false;
 
     function* handleMessage(message: SDKMessage): Generator<AdapterEvent> {
       // Capture session ID from system_init
       if (message.type === 'system' && message.subtype === 'init') {
         sessionId = message.session_id;
+        // One opens every turn, a slash command's and one Claude starts by
+        // itself included, and none comes without a turn.
+        yield { type: 'turn_started' };
       }
+      // Its result isn't the prompt's: the prompt's own turn comes next. What
+      // it cost, if anything, is in the running totals of that turn's result.
+      if (isEmptyNotificationTurn(message)) {
+        if (!promptWaiting) yield { type: 'turn_empty' };
+        return;
+      }
+      if (message.type === 'result') promptWaiting = false;
       if (message.type === 'result' && message.modelUsage) learnContextWindows(message.modelUsage);
 
       // The conversation to resume is gone. Say so instead of passing on
       // the error result, so the session manager can start a new one.
       const missing = config.resumeSessionId ? missingConversationError(message) : null;
       if (missing) throw new ResumeNotFoundError(missing);
+
+      schedules.observe(message, ctx.toolUseMap);
+      const scheduled = schedules.takeChange();
+      if (scheduled) yield { type: 'scheduled_prompts', prompts: scheduled };
 
       yield* transformMessage(message, ctx);
     }
@@ -2780,6 +2818,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           message: { role: 'user', content: userMessageContent(message) },
           parent_tool_use_id: null,
         } as SDKUserMessage;
+        promptWaiting = true;
         if (held) held.push(input);
         else inputController.enqueue(input);
       },
@@ -2812,6 +2851,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // only starting.
         if (held?.length) {
           held = [];
+          promptWaiting = false;
           return 'unsent';
         }
         // Cancels the in-flight turn via a control request but leaves the

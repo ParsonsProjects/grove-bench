@@ -4,7 +4,7 @@
  */
 import type { BrowserWindow } from 'electron';
 import type { TurnFiles } from './turn-files.js';
-import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, SessionStatus, ThreadContextUsage, ToolCategory } from '../shared/types.js';
+import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, ScheduledPrompt, SessionStatus, ThreadContextUsage, ToolCategory } from '../shared/types.js';
 import type { AgentAdapter, AgentQueryHandle, PermissionResponse, UserMessage } from './adapters/types.js';
 import type { Checkpoints } from './no-git-checkpoints.js';
 import type { SessionLimits } from './session-limits.js';
@@ -203,8 +203,13 @@ export interface ManagedSession {
   unsentPrompts?: Set<string>;
   /** Steers sent into the running turn that the agent hasn't read yet, by
    *  uuid (steerMessage). One joins the history as a user_message only once
-   *  it is read, where it was read. */
-  pendingSteers?: Map<string, { text: string; sentAt: number; handle: AgentQueryHandle }>;
+   *  it is read, where it was read. `own`: Grove's own note to the agent
+   *  (steerNote), which goes back to nobody when it is left unread. */
+  pendingSteers?: Map<string, { text: string; sentAt: number; handle: AgentQueryHandle; own?: true }>;
+  /** The run a prompt was sent to while it was in a turn already: until that
+   *  turn's result it may be waiting in the agent's queue, where only ending
+   *  the agent stops it (interruptQuery). */
+  promptBehindTurn?: AgentQueryHandle | null;
   /** Steers given back to the renderer unread (a stop, or the agent let
    *  them go). A late read of one is still recorded, so the renderer can
    *  take it off the queue. */
@@ -246,6 +251,13 @@ export interface ManagedSession {
    *  renderer's history replay (turnState) only. Never logged: a
    *  description can hold a command line's secrets. */
   liveBackgroundTasks?: LiveBackgroundTask[];
+  /** When the last of them ended (ms). The agent then starts a turn to report
+   *  on it, and idle sleep gives it a moment to. */
+  backgroundTasksEndedAt?: number;
+  /** The prompts the agent has scheduled for itself and that are still to
+   *  run (scheduled_prompts). They end with its process, so idle sleep waits
+   *  for them. */
+  scheduledPrompts?: ScheduledPrompt[];
   /** Set when the agent compacts the context, with the size it estimated
    *  after (if it gave one), and cleared by its next usage event or the next
    *  message sent. A turn that ends with it set has no newer size, so one is

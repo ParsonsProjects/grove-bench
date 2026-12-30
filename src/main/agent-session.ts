@@ -29,6 +29,7 @@ import type { AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMes
 import { checkProjectSettings, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
 import { ResumeNotFoundError } from './adapters/types.js';
+import { hasPendingPrompt, lastScheduledPrompts, resumedPrompts } from './adapters/claude-schedules.js';
 import { lastRunningCost, lastRunningModels, lastRunningTokens } from './adapters/running-cost.js';
 import { getGitIdentity } from './git.js';
 import { capToolResult, findRewindForkPoint, isAuthFailure, lastTurnUuid } from './agent-utils.js';
@@ -142,6 +143,10 @@ function messageInThread(session: ManagedSession, uuid: string): boolean {
   return session.eventHistory.some((e) => e.type === 'user_message' && e.uuid === uuid);
 }
 
+/** How long idle sleep waits once a thread's last background task has ended,
+ *  for the agent to start its turn about it. */
+const TASKS_ENDED_HOLD_MS = 30_000;
+
 /** Why idle sleep must leave `session` awake for now, or null when it can
  *  sleep. Checked here rather than trusting the renderer's view alone. */
 function sleepRefusal(session: ManagedSession): string | null {
@@ -158,6 +163,8 @@ function sleepRefusal(session: ManagedSession): string | null {
     const types = [...new Set(tasks.values())].filter((t): t is string => !!t && /^\w{1,40}$/.test(t));
     return `${tasks.size} background task${tasks.size > 1 ? 's' : ''} running${types.length > 0 ? ` (${types.join(', ')})` : ''}`;
   }
+  if (session.backgroundTasksEndedAt !== undefined && Date.now() - session.backgroundTasksEndedAt < TASKS_ENDED_HOLD_MS) return 'a background task has only just ended';
+  if (hasPendingPrompt(session.scheduledPrompts)) return 'the agent has a prompt scheduled';
   return null;
 }
 
@@ -760,6 +767,11 @@ class AgentSessionManager {
       logger.warn(`[runQuery] ${id}: ${session.adapter.id} has no structured output; the output format is ignored`);
     }
 
+    // An agent that can't resume starts a new conversation each time.
+    const freshConversation = !(caps.resume && session.providerSessionId);
+    // Those the last agent had scheduled for itself that this one brings back.
+    const scheduledPrompts = freshConversation ? [] : await resumedPrompts(lastScheduledPrompts(session.eventHistory), session.worktreePath, projectSettings.use);
+
     // Git identity, skills and the baseline above.
     perfSteps.step(id, 'agent setup');
     // Closed or deleted while those ran: start no agent for it.
@@ -774,8 +786,6 @@ class AgentSessionManager {
       return;
     }
     let handle: AgentQueryHandle;
-    // An agent that can't resume starts a new conversation each time.
-    const freshConversation = !(caps.resume && session.providerSessionId);
     try {
     const folders = agentFolders(session.worktreePath, currentSettings.workingDirectories, session.linked);
     handle = await session.adapter.start({
@@ -820,6 +830,7 @@ class AgentSessionManager {
       controls: session.controls,
       thinkingSummaries: currentSettings.showThinkingSummaries,
       promptSuggestions: currentSettings.promptSuggestions,
+      scheduledPrompts,
       // An agent that can't resume starts a new conversation each time; the
       // thread still shows the earlier turns from Grove's own event log.
       resumeSessionId: caps.resume ? session.providerSessionId : null,
@@ -834,7 +845,7 @@ class AgentSessionManager {
       alwaysAllowedTools: session.alwaysAllowedTools,
       // Time spent waiting on the user doesn't count toward a turn's minutes.
       onElicitation: (request, signal) => whileWaiting(session.limits, awaitElicitation(session, request, signal)),
-      onPermissionRequest: (request) => whileWaiting(session.limits, requestPermission(session, request, emit)),
+      onPermissionRequest: (request, signal) => whileWaiting(session.limits, requestPermission(session, request, emit, signal)),
       beforeToolUse: ({ toolUseId }) => beforeToolUse(this.limitGate(session), toolUseId),
     });
 
@@ -912,6 +923,8 @@ class AgentSessionManager {
     // for good (after a rewind, or reopening a closed thread). Kept in the
     // history, so a replay ends with them gone as well.
     setBackgroundTasks(session, []);
+    session.backgroundTasksEndedAt = undefined;
+    session.scheduledPrompts = scheduledPrompts;
     if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [] });
     // Only a resumed conversation can turn out to be missing.
     session.promptsBeforeInit = resumingProviderSession ? { handle, prompts: [] } : null;
@@ -941,6 +954,13 @@ class AgentSessionManager {
           // Not from a run that was stopped or replaced: its steers went
           // back to the window already (returnUnreadSteers).
           if (session.queryHandle === handle) this.settleSteer(session, adapterEvent);
+          continue;
+        }
+        // So are these (AdapterEvent).
+        if (adapterEvent.type === 'turn_started' || adapterEvent.type === 'turn_empty') {
+          if (abortController.signal.aborted) break;
+          if (adapterEvent.type === 'turn_started') this.turnUnderWay(session, handle);
+          else this.endEmptyTurn(session, handle, emit);
           continue;
         }
         if (!TRANSIENT_EVENT_TYPES.has(adapterEvent.type)) {
@@ -994,25 +1014,26 @@ class AgentSessionManager {
         }
 
         // A reply means a turn is running, including ones the agent starts
-        // itself (e.g. when a background task finishes). A subagent's work
-        // doesn't: a background one carries on after the turn ends.
+        // itself (e.g. when a background task finishes), for an agent that
+        // doesn't say so sooner (turn_started). A subagent's work doesn't: a
+        // background one carries on after the turn ends.
         if ((event.type === 'assistant_text' || event.type === 'assistant_tool_use'
           || event.type === 'thinking' || event.type === 'partial_text') && !subagentParent(event)) {
-          session.turnHandle = handle;
-          turnActive(session.limits);
-          this.watchTurnFiles(session);
+          this.turnUnderWay(session, handle);
         }
         // The agent's whole set of running background tasks, for idle sleep.
         // Taken as is each time rather than paired from task_started and
         // task_notification, which can go missing and would keep a finished
         // task running for good.
         if (event.type === 'background_tasks_changed' && session.queryHandle === handle) {
+          if (session.backgroundTasks?.size && event.tasks.length === 0) session.backgroundTasksEndedAt = Date.now();
           setBackgroundTasks(session, event.tasks);
           event.at = Date.now();
           // A turn that reports on the agents comes next, and its end runs a
           // held restart. For when none does.
           if (session.restartAfterTurn && !working(session)) setTimeout(() => this.runHeldRestart(session), this.reportWaitMs).unref();
         }
+        if (event.type === 'scheduled_prompts' && session.queryHandle === handle) session.scheduledPrompts = event.prompts;
         if (event.type === 'assistant_tool_use') {
           toolCallSeen(session.limits, event.toolUseId);
           const view = toolViewOf(event);
@@ -1092,7 +1113,7 @@ class AgentSessionManager {
           const ownPlanFiles = planFiles.filter(f => touched?.has(memory.memoryPathKey(f.relativePath)));
           if (ownPlanFiles.length > 0) {
             const fileList = ownPlanFiles.map(f => f.relativePath).join(', ');
-            void this.sendMessage(session.id,
+            this.steerNote(session, handle,
               `[System] Context was just compacted. You have active plan/todo files in memory: ${fileList}. Use memory_read to restore your progress before continuing.`
             );
           }
@@ -1108,6 +1129,11 @@ class AgentSessionManager {
         emit(event);
       }
       logger.debug(`[runQuery] session=${id} event loop ended normally`);
+      // The agent went mid-turn without an error of its own: say why the
+      // turn ended. Not one that a stop, a sleep or a close ended.
+      if (session.turnHandle === handle && session.queryHandle === handle && !session.interrupting && !session.destroying && !this.stoppedRuns.has(handle)) {
+        emit({ type: 'error', message: 'The agent stopped before it finished.' });
+      }
     } catch (err) {
       const e = err as RunError | null;
       // Abort errors are expected when the user stops a query — don't surface them.
@@ -1206,6 +1232,23 @@ class AgentSessionManager {
     };
   }
 
+  /** `handle`'s agent is in a turn, whoever started it. */
+  private turnUnderWay(session: ManagedSession, handle: AgentQueryHandle): void {
+    session.turnHandle = handle;
+    turnActive(session.limits);
+    this.watchTurnFiles(session);
+  }
+
+  /** The turn under way did nothing and nobody asked for it (turn_empty):
+   *  over without a result, which would read as a finished turn. */
+  private endEmptyTurn(session: ManagedSession, handle: AgentQueryHandle, emit: Emit): void {
+    if (session.turnHandle === handle) session.turnHandle = null;
+    turnStopped(session.limits);
+    void this.endTurnFiles(session, emit);
+    this.runHeldMcpReconnects(session);
+    this.runHeldRestart(session);
+  }
+
   /** A turn's result from `handle`'s run: list the files the turn made, count
    *  what it cost and log the result. The turn counts as in flight until the
    *  result is in the history (see turnInFlight), so a history page read
@@ -1224,6 +1267,7 @@ class AgentSessionManager {
     session.resultLogging = logging;
     // A prompt sent from here on starts the next turn.
     if (session.turnHandle === handle) session.turnHandle = null;
+    session.promptBehindTurn = null;
     try {
       // A finished turn is activity too, as much as a prompt sent.
       worktreeManager.updateLastActive(id).catch((e) => {
@@ -1502,6 +1546,20 @@ class AgentSessionManager {
     return 'steered';
   }
 
+  /** Send the agent a note of Grove's own in the turn that is running.
+   *  Tracked like a steer: one sent as a prompt would wait in the agent's
+   *  queue, and run as a turn of its own after a Stop. */
+  private steerNote(session: ManagedSession, handle: AgentQueryHandle, text: string): void {
+    if (session.queryHandle !== handle || typeof handle.steer !== 'function') return;
+    const uuid = crypto.randomUUID();
+    try {
+      handle.steer({ text }, uuid);
+      (session.pendingSteers ??= new Map()).set(uuid, { text, sentAt: Date.now(), handle, own: true });
+    } catch (e) {
+      logger.warn(`[steerNote] session=${session.id} steer failed:`, e);
+    }
+  }
+
   /** The agent read a steer, or let it go unread. */
   private settleSteer(session: ManagedSession, event: { type: 'steer_read' | 'steer_dropped'; uuid: string }) {
     if (event.type === 'steer_dropped') {
@@ -1509,6 +1567,7 @@ class AgentSessionManager {
       if (!steer) return;
       session.pendingSteers!.delete(event.uuid);
       (session.returnedSteers ??= new Map()).set(event.uuid, { text: steer.text, sentAt: steer.sentAt });
+      if (steer.own) return;
       session.emit?.({ type: 'steer_returned', steers: [{ uuid: event.uuid, text: steer.text }] });
       return;
     }
@@ -1532,7 +1591,7 @@ class AgentSessionManager {
       if (handle && steer.handle !== handle) continue;
       pending.delete(uuid);
       (session.returnedSteers ??= new Map()).set(uuid, { text: steer.text, sentAt: steer.sentAt });
-      back.push({ uuid, text: steer.text });
+      if (!steer.own) back.push({ uuid, text: steer.text });
     }
     if (back.length === 0) return;
     logger.debug(`[steers] session=${session.id} ${back.length} unread steer(s) back to the queue${stopped ? ' (stopped)' : ''}`);
@@ -1734,6 +1793,7 @@ class AgentSessionManager {
         };
         if (withNote) session.handoffSentTo = queryHandle;
         queryHandle.sendMessage(message);
+        if (turnRunning) session.promptBehindTurn = queryHandle;
         session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
         if (linkNote) session.linkNote = null;
         if (session.promptsBeforeInit?.handle === queryHandle) session.promptsBeforeInit.prompts.push(message);
@@ -2329,9 +2389,11 @@ class AgentSessionManager {
     // leaves queued messages to run as the next turn (the SDK's interrupt
     // receipt lists them as still_queued). The SDK offers no way to cancel
     // one, so Stop ends the agent process instead; the steer goes back to
-    // the paused queue in the window.
-    if (session.pendingSteers?.size) {
-      logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers.size} unread steer(s): stopping the process instead`);
+    // the paused queue in the window. A prompt that went out behind a turn
+    // (one Claude had just started itself, say) waits there too.
+    const promptQueued = session.adapter.capabilities.steering && session.promptBehindTurn === handle;
+    if (session.pendingSteers?.size || promptQueued) {
+      logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers?.size ?? 0} unread steer(s)${promptQueued ? ' and a prompt behind the turn' : ''}: stopping the process instead`);
       this.returnUnreadSteers(session, true);
       return this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
     }

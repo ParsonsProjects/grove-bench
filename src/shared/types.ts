@@ -446,6 +446,10 @@ export type AgentEvent =
    *  Foreground tasks, which the turn waits on, aren't in it. `at`: when the
    *  agent sent it (epoch ms), which main adds (see openCutOff). */
   | { type: 'background_tasks_changed'; tasks: LiveBackgroundTask[]; at?: number }
+  /** Every prompt the agent has scheduled for itself and that is still to
+   *  run (replace semantics). Kept in the history, so main knows which of
+   *  them the agent brings back when it starts again. */
+  | { type: 'scheduled_prompts'; prompts: ScheduledPrompt[] }
   // Auth status
   | { type: 'auth_status'; isAuthenticating: boolean; output: string[]; authError?: string }
   // Tool use summary (after compaction)
@@ -550,6 +554,22 @@ export interface LiveBackgroundTask {
  *  or remotely. Not a background shell ('local_bash'): that can be a dev
  *  server that never ends. */
 export const AGENT_TASK_TYPES: ReadonlySet<string> = new Set(['local_agent', 'local_workflow', 'remote_agent']);
+
+/** A prompt the agent scheduled for itself: a repeating or one-time prompt,
+ *  or a wakeup of the loop it is in. Its text isn't kept. */
+export interface ScheduledPrompt {
+  id: string;
+  /** Runs again and again, until it is deleted or `expiresAt`. */
+  recurring?: true;
+  /** When a one-time prompt or a wakeup runs. */
+  dueAt?: number;
+  expiresAt?: number;
+  /** Saved in the project's folder, not only in the agent's process. */
+  saved?: true;
+  /** Ends with the agent's process: a wakeup, or a prompt from before a
+   *  /clear. The rest come back when the thread is resumed. */
+  untilExit?: true;
+}
 
 /** A page of a thread's history. `turn` is read in the same step as the
  *  events, so it fits the end of the history as main had it then: an event

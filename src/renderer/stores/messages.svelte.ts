@@ -147,6 +147,8 @@ export interface ChatPermissionMessage {
   decision?: 'allow' | 'deny';
   /** Denied because nobody answered in time, not by the user. */
   timedOut?: boolean;
+  /** Its call failed with no answer logged, so there is none to show. */
+  unanswered?: boolean;
   decisionReason?: string;
   suggestions?: unknown[];
   /** Set by the adapter when this permission is for executing a plan. */
@@ -598,8 +600,18 @@ class MessageStore {
   private pendingMessageAfterClear: Record<string, string> = {};
 
   /** Set after markSessionStopped — suppresses late permission_request events
-   *  from the dying query until the next system_init re-initializes the session. */
-  private stoppingSession: Record<string, boolean> = {};
+   *  from the dying query until the next system_init re-initializes the session.
+   *  Holds the Agent calls of the background subagents that outlive the stop
+   *  (an interrupt): theirs still show. */
+  private stoppingSession: Record<string, ReadonlySet<string>> = {};
+  /** MCP and limit questions that came during a stop background subagents
+   *  outlive. They don't say who asks, so they wait for its end: the ones
+   *  still open then are shown (see onModeSync). */
+  private askedWhileStopping: Record<string, AgentEvent[]> = {};
+
+  /** Threads whose agent ended in the middle of a turn, or with a background
+   *  agent at work. App reads it once main says the agent has gone. */
+  private endedAtWork: Record<string, boolean> = {};
 
   /** Set when a user message has been submitted but the agent hasn't responded
    *  yet. Lets onSystemInit know not to clear isRunning — otherwise a query that
@@ -893,6 +905,7 @@ class MessageStore {
     // A turn starting moves the thread on from the suggestion, however it
     // starts: a prompt, or the agent on its own (a background task ended).
     if (value) {
+      delete this.endedAtWork[sessionId];
       this.turnsStarted.set(sessionId, this.turnCount(sessionId) + 1);
       this.clearPromptSuggestion(sessionId);
     }
@@ -1307,8 +1320,8 @@ class MessageStore {
   /** Whether a submission right now would be sent immediately (vs queued).
    *  Idle with nothing queued: send. Idle with a paused queue: the user is
    *  intervening, so their new prompt goes ahead of the held items. Idle with
-   *  an unpaused, non-empty queue (transient, e.g. after a process exit before
-   *  the restart connects): queue behind to keep order. */
+   *  an unpaused, non-empty queue (transient, e.g. the next one is open in the
+   *  box): queue behind to keep order. */
   canSendNow(sessionId: string): boolean {
     if (this.getIsRunning(sessionId) || this.rewinding.has(sessionId)) return false;
     return this.getQueue(sessionId).length === 0 || this.isQueuePaused(sessionId);
@@ -1788,7 +1801,8 @@ class MessageStore {
     this.setMessagesForMutation(sessionId, msgs.map((m) => (m === open ? { ...open, dismissed: true } : m)));
   }
 
-  /** Lift a pause set by Stop/rewind or a usage limit and send the next
+  /** Lift a pause (Stop, a rewind, a usage limit, a failed turn or an agent
+   *  that ended or didn't start) and send the next
    *  queued item if idle. The user's call: it goes out even while limited. */
   resumeQueue(sessionId: string) {
     delete this.queuePausedBySession[sessionId];
@@ -1831,7 +1845,8 @@ class MessageStore {
     this.dispatch(sessionId, next);
   }
 
-  private pauseQueue(sessionId: string) {
+  /** Hold what is queued until the user resumes it. */
+  pauseQueue(sessionId: string) {
     if (this.getQueue(sessionId).length === 0) return;
     this.queuePausedBySession = { ...this.queuePausedBySession, [sessionId]: true };
   }
@@ -2250,8 +2265,10 @@ class MessageStore {
    *  the user stopped it (Stop, or stopping at a limit), not its process
    *  ending. keepBackground: only the turn stopped and the agent is still up
    *  (an interrupt), so background subagents work on, and the calls they are
-   *  running stay running, as settleReplayedToolCalls leaves them. */
-  markSessionStopped(sessionId: string, opts?: { byUser?: boolean; keepBackground?: boolean }) {
+   *  running stay running, as settleReplayedToolCalls leaves them. agentGone:
+   *  its agent has ended, so nothing late comes from it, and what asks next
+   *  is the one that starts in its place. */
+  markSessionStopped(sessionId: string, opts?: { byUser?: boolean; keepBackground?: boolean; agentGone?: boolean }) {
     if (opts?.byUser) this.userStops.set(sessionId, this.userStopCount(sessionId) + 1);
     // Apply deltas still waiting on the stream timer first, or they would
     // show up after the stop as a new fragment of the stopped reply.
@@ -2263,10 +2280,6 @@ class MessageStore {
     delete this.awaitingResponse[sessionId];
     this.activityBySession[sessionId] = { activity: 'idle' };
 
-    // Suppress late permission_request events from the dying query.
-    // Cleared on the next system_init when the new query connects.
-    this.stoppingSession[sessionId] = true;
-
     // Stop is an intervention: hold queued follow-ups until the user resumes,
     // rather than firing the next one into the restarted query.
     this.pauseQueue(sessionId);
@@ -2276,6 +2289,13 @@ class MessageStore {
 
     // Resolve any pending tool calls and prompts so spinners/buttons don't linger
     const msgs = this.messagesBySession[sessionId] ?? [];
+
+    // Suppress late permission_request events from the dying query.
+    // Cleared on the next system_init when the new query connects.
+    if (opts?.agentGone) delete this.stoppingSession[sessionId];
+    else this.stoppingSession[sessionId] = new Set(!opts?.keepBackground ? [] : msgs.flatMap((m) =>
+      m.kind === 'tool_call' && !m.pending && backgroundTaskStore.isRunningFor(sessionId, m.toolUseId) ? [m.toolUseId] : []));
+
     // A subagent is in the background when its Agent call has returned and
     // its task still runs; one the turn waited on stops with the turn.
     const inBackground = (call: ChatToolCallMessage) => {
@@ -2287,6 +2307,45 @@ class MessageStore {
     if (updated !== msgs) {
       this.messagesBySession[sessionId] = updated;
     }
+  }
+
+  /** Whether main's saying the agent has gone ('stopped') cut work off: a
+   *  turn, or a background agent. Asked once for each end. */
+  takeEndedAtWork(sessionId: string): boolean {
+    const cut = this.endedAtWork[sessionId] ?? false;
+    delete this.endedAtWork[sessionId];
+    return cut;
+  }
+
+  /** Whether a call belongs to one of these subagents (their Agent calls),
+   *  or to one they started. */
+  private isCallUnder(sessionId: string, toolUseId: string, agents: ReadonlySet<string>): boolean {
+    const msgs = this.messagesBySession[sessionId] ?? [];
+    let id: string | undefined = toolUseId;
+    for (const seen = new Set<string>(); id && !seen.has(id);) {
+      seen.add(id);
+      const callId: string = id;
+      const parent: string | undefined = msgs.find((m): m is ChatToolCallMessage => m.kind === 'tool_call' && m.toolUseId === callId)?.parentToolUseId;
+      if (parent && agents.has(parent)) return true;
+      id = parent;
+    }
+    return false;
+  }
+
+  /** Whether to leave out an MCP or limit question that came during a stop:
+   *  the stopped turn's goes, and one that may be a background subagent's
+   *  waits for the stop's end. */
+  private holdWhileStopping(sessionId: string, event: AgentEvent): boolean {
+    const outliving = this.stoppingSession[sessionId];
+    if (!outliving) return false;
+    if (outliving.size > 0) (this.askedWhileStopping[sessionId] ??= []).push(event);
+    return true;
+  }
+
+  /** A question held during a stop was settled before the stop's end. */
+  private dropHeldQuestion(sessionId: string, requestId: string) {
+    const held = this.askedWhileStopping[sessionId];
+    if (held) this.askedWhileStopping[sessionId] = held.filter((e) => !('requestId' in e) || e.requestId !== requestId);
   }
 
   /** Add a prompt to the display as it goes to main, with its images and
@@ -2482,6 +2541,8 @@ class MessageStore {
         // If the session never initialized (system_init never arrived),
         // unlock the input so the user can see the error and retry.
         if (!this.getIsReady(sessionId)) {
+          // Before it says the turn is over: the agent may be about to go.
+          if (this._replayBuffer === null && this.getIsRunning(sessionId)) this.endedAtWork[sessionId] = true;
           this.setIsReady(sessionId, true);
           this.setIsRunning(sessionId, false);
           delete this.awaitingResponse[sessionId];
@@ -2579,6 +2640,12 @@ class MessageStore {
         break;
 
       case 'process_exit':
+        if (this._replayBuffer === null) {
+          if (this.getIsRunning(sessionId) || backgroundTaskStore.hasRunningAgent(sessionId)) this.endedAtWork[sessionId] = true;
+          // Nothing sends the queue now, and a new message goes ahead of it:
+          // it starts the agent again.
+          this.pauseQueue(sessionId);
+        }
         this.settleReplayedToolCalls(sessionId, true);
         this.flushStreamingText(sessionId);
         this.streamingThinking[sessionId] = '';
@@ -2910,12 +2977,16 @@ class MessageStore {
           ...(event.images?.length ? { images: event.images } : {}),
         };
       }
-      // Fallback: if a tool_result exists, the tool ran, so the permission
+      // Fallback: if the call worked, the tool ran, so the permission
       // was allowed. permission_resolved is the primary path but this catches
-      // cases where that event is lost or from pre-refactor history.
+      // cases where that event is lost or from pre-refactor history. One that
+      // failed may never have run (the turn was stopped, say), so it says
+      // only that nobody answered.
       if (m.kind === 'permission' && m.toolUseId === event.toolUseId && !m.resolved) {
         changed = true;
-        return { ...m, resolved: true as const, decision: 'allow' as const };
+        return event.isError
+          ? { ...m, resolved: true as const, decision: 'deny' as const, unanswered: true }
+          : { ...m, resolved: true as const, decision: 'allow' as const };
       }
       if (m.kind === 'question' && m.toolUseId === event.toolUseId && !m.resolved) {
         changed = true;
@@ -2942,8 +3013,10 @@ class MessageStore {
 
   private onPermissionRequest(sessionId: string, event: Extract<AgentEvent, { type: 'permission_request' }>) {
     // Drop stale permission requests from a dying query after the user
-    // clicked Stop. The new query will re-request if needed.
-    if (this.stoppingSession[sessionId]) return;
+    // clicked Stop. The new query will re-request if needed. A background
+    // subagent works on through the stop, and waits for its answer.
+    const outliving = this.stoppingSession[sessionId];
+    if (outliving && !this.isCallUnder(sessionId, event.toolUseId, outliving)) return;
 
     // Desktop notification for live requests only — replayed history must not
     // re-notify. Main gates on window focus and settings.
@@ -3006,7 +3079,7 @@ class MessageStore {
   }
 
   private onElicitationRequest(sessionId: string, event: Extract<AgentEvent, { type: 'elicitation_request' }>) {
-    if (this.stoppingSession[sessionId]) return;
+    if (this.holdWhileStopping(sessionId, event)) return;
     if (this._replayBuffer === null) {
       notifyOs('permission_request', sessionId, `${event.request.serverName} needs your input`);
     }
@@ -3021,6 +3094,7 @@ class MessageStore {
   }
 
   private markElicitationResolved(sessionId: string, requestId: string, action: McpElicitationResponse['action']) {
+    this.dropHeldQuestion(sessionId, requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     const idx = msgs.findIndex((m) => m.kind === 'elicitation' && m.requestId === requestId && !m.resolved);
     if (idx < 0) return;
@@ -3042,7 +3116,7 @@ class MessageStore {
   }
 
   private onLimitRequest(sessionId: string, event: Extract<AgentEvent, { type: 'limit_request' }>) {
-    if (this.stoppingSession[sessionId]) return;
+    if (this.holdWhileStopping(sessionId, event)) return;
     if (this._replayBuffer === null) {
       notifyOs('permission_request', sessionId, `Paused at your ${limitName(event.limit)}`);
     }
@@ -3059,6 +3133,7 @@ class MessageStore {
   }
 
   private markLimitResolved(sessionId: string, requestId: string, decision: 'continue' | 'stop', timedOut = false): boolean {
+    this.dropHeldQuestion(sessionId, requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     const idx = msgs.findIndex((m) => m.kind === 'limit' && m.requestId === requestId && !m.resolved);
     if (idx < 0) return false;
@@ -3136,6 +3211,7 @@ class MessageStore {
 
     this.flushStreamingText(sessionId);
     this.setIsRunning(sessionId, false);
+    delete this.endedAtWork[sessionId];
     // The agent may start the next turn itself, about something else.
     if (this._replayBuffer === null) delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
@@ -3169,6 +3245,10 @@ class MessageStore {
     // still in its hold missed the turn, so it goes next. Not for a result
     // replayed from history: the steer belongs to the turn running now.
     if (this._replayBuffer === null) this.queueHeldSteers(sessionId);
+    // A turn that failed (a sign-in that expired, the service down) would
+    // likely fail for each one queued, until none are left. Not one the user
+    // stopped: that paused the queue, and they may have resumed it since.
+    if (event.isError && this._replayBuffer === null && !this.stoppingSession[sessionId]) this.pauseQueue(sessionId);
     this.flushQueue(sessionId);
   }
 
@@ -3263,6 +3343,9 @@ class MessageStore {
     if (this.stoppingSession[sessionId]) {
       delete this.stoppingSession[sessionId];
     }
+    const held = this.askedWhileStopping[sessionId];
+    delete this.askedWhileStopping[sessionId];
+    for (const question of held ?? []) this.ingestEvent(sessionId, question);
   }
 
   private onRewind(sessionId: string, event: Extract<AgentEvent, { type: 'rewind' }>) {
@@ -3597,6 +3680,7 @@ class MessageStore {
     // for the old history sees it gone and is dropped.
     delete this.paginationBySession[sessionId];
     delete this.stoppingSession[sessionId];
+    delete this.askedWhileStopping[sessionId];
     delete this.userExplicitMode[sessionId];
     this.streamBuf.delete(sessionId);
     // Preserve isRunning and isReady — caller controls these based on main's
@@ -3656,7 +3740,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queuePausedBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.pendingMessageAfterClear, this.stoppingSession, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
+      this.pendingMessageAfterClear, this.stoppingSession, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
