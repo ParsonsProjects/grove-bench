@@ -8,7 +8,7 @@
    * when the PR gets new ones (prStore.loadComments).
    *
    * Anyone may comment on a public PR: their Markdown is shown with nothing
-   * in it loading by itself (commentMarkdown), and those from outside the
+   * in it loading by itself (sanitizeComment), and those from outside the
    * repository are marked, here and to the agent.
    */
   import { untrack } from 'svelte';
@@ -18,7 +18,6 @@
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-  import { commentMarkdown } from '../lib/comment-text.js';
   import { commentThreads, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
   import { isTrustedAssociation } from '../../shared/author-association.js';
   import { timeAgo } from '../lib/time-ago.js';
@@ -165,7 +164,7 @@
           {/if}
         </div>
         <div class="min-w-0 break-words text-foreground {long && !unfolded[c.id] ? 'max-h-32 overflow-hidden [mask-image:linear-gradient(black_70%,transparent)]' : ''}">
-          <MarkdownBlock content={commentMarkdown(c.body)} media={false} />
+          <MarkdownBlock content={c.body} media={false} />
         </div>
         {#if long}
           <Button variant="link" size="inline" class="self-start" aria-expanded={!!unfolded[c.id]} onclick={() => { unfolded[c.id] = !unfolded[c.id]; }}>{unfolded[c.id] ? 'Show less' : 'Show all of it'}</Button>

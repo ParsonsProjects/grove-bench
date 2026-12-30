@@ -1,18 +1,18 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { cleanup, render } from '@testing-library/svelte';
-import { commentMarkdown, commentText } from './comment-text.js';
+import { commentSource, commentText } from './comment-text.js';
 import MarkdownBlock from '../components/MarkdownBlock.svelte';
 
 /** What the PR tab draws of a comment, as an element. */
 function drawn(body: string): HTMLElement {
-  return render(MarkdownBlock, { props: { content: commentMarkdown(body), media: false } }).container.querySelector<HTMLElement>('.markdown-content')!;
+  return render(MarkdownBlock, { props: { content: body, media: false } }).container.querySelector<HTMLElement>('.markdown-content')!;
 }
 afterEach(cleanup);
 
 describe('commentText', () => {
   it('gives the words of a comment, with what its Markdown says', () => {
     expect(commentText('Rename `foo_bar` to **baz**, ~~or drop it~~.\n\n- one\n- two')).toBe('Rename `foo_bar` to **baz**, ~~or drop it~~.\n- one\n- two');
-    expect(commentText('```suggestion\nconst a = 1 < 2;\n```')).toBe('```\nconst a = 1 < 2;\n```');
+    expect(commentText('```suggestion\nconst a = 1 < 2;\n```')).toBe('```suggestion\nconst a = 1 < 2;\n```');
     expect(commentText('See [the docs](https://x.example/a) and https://x.example/b')).toBe('See [the docs](https://x.example/a) and https://x.example/b');
     expect(commentText('![shot](https://x.example/a.png)')).toBe('[shot](https://x.example/a.png)');
     expect(commentText('| a | b |\n|---|---|\n| 1 | 2 |')).toBe('a | b\n1 | 2');
@@ -29,13 +29,23 @@ describe('commentText', () => {
       'Fix this\n\n<template>secret</template>',
       'Fix this<span title="secret"></span>',
       'Fix this[](https://x.example/secret)',
+      'Fix this\n\n<!--\n```\nsecret\n```\n-->',
+      'Fix this\n\n> <!-- secret -->',
+      'Fix this<!-- `secret` -->',
+      'Fix this<img alt="secret">',
+      `Fix this${[...'secret'].map((c) => `&#${0xe0000 + c.charCodeAt(0)};`).join('')}`,
       `Fix this${[...'secret'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('')}`,
     ];
     for (const body of hidden) {
       expect(commentText(body)).toBe('Fix this');
-      expect(drawn(body).textContent?.trim()).not.toContain('secret');
+      const text = drawn(body).textContent ?? '';
+      expect(text).not.toContain('secret');
+      expect(text).not.toMatch(/[\u{E0000}-\u{E0FFF}]/u);
     }
-    expect(commentText('<!-- only for bots -->')).toBe('');
+    // Neither GitHub nor the tab says what a fence calls its language.
+    expect(commentText('```secret\na\n```')).toBe('```\na\n```');
+    expect(commentText('<pre><code class="language-secret">a</code></pre>')).toBe('```\na\n```');
+    for (const body of ['<!-- only for bots -->', '- <!-- a -->\n- <!-- b -->', '> <!-- a -->']) expect(commentText(body)).toBe('');
   });
 
   it("shows what a comment tries to hide in the tab, as GitHub does, so both say the same", () => {
@@ -56,14 +66,86 @@ describe('commentText', () => {
   });
 });
 
-describe('commentMarkdown', () => {
-  it('makes pictures links and drops what bots hide', () => {
-    expect(commentMarkdown('<!-- bot -->Look: ![a shot](https://x.example/a.png "title")')).toBe('Look: [a shot](https://x.example/a.png)');
-    expect(commentMarkdown('![](https://x.example/a.png)')).toBe('[image](https://x.example/a.png)');
-    expect(commentMarkdown('<img width="3" src="https://x.example/b.png" alt="b">')).toBe('<a href="https://x.example/b.png">image</a>');
+describe('what is code', () => {
+  /** Shown by the tab, and as the agent gets it. */
+  function both(body: string, shown: string, text: string) {
+    expect(drawn(body).textContent).toContain(shown);
+    expect(commentText(body)).toBe(text);
+  }
+
+  it('keeps an HTML comment in code, where it is text', () => {
+    const note = '<!-- keep -->';
+    both(`Add \`${note}\` here`, note, `Add \`${note}\` here`);
+    both('``a ` b``', 'a ` b', '``` a ` b ```');
+    both(`\`\`\`html\n${note}\n\`\`\``, note, `\`\`\`html\n${note}\n\`\`\``);
+    both(`~~~html\n${note}\n~~~`, note, `\`\`\`html\n${note}\n\`\`\``);
+    both(`See:\n\n    ${note}`, note, `See:\n\`\`\`\n${note}\n\`\`\``);
+    both(`\`\`\`html\n${note}`, note, `\`\`\`html\n${note}\n\`\`\``);
+    both(`> \`\`\`html\n> ${note}\n> \`\`\``, note, `> \`\`\`html\n> ${note}\n> \`\`\``);
+    both(`- one\n  \`\`\`html\n  ${note}\n  \`\`\``, note, `- one\n  \`\`\`html\n  ${note}\n  \`\`\``);
   });
 
-  it('drops a hidden note that only shows once another is taken out', () => {
-    expect(commentMarkdown('a<!-<!-- x -->- hidden -->b')).toBe('ab');
+  it('goes by where an HTML comment opens, not by a mark for its end or start in code', () => {
+    // Opened outside, closed inside what would be code: hidden to there.
+    expect(commentText('a\n\n<!-- secret\n```\nsecret -->\n\nb')).toBe('a\nb');
+    expect(drawn('a\n\n<!-- secret\n```\nsecret -->\n\nb').textContent).not.toContain('secret');
+    // Opened in code: nothing after it is hidden.
+    both('`<!--` starts one, `-->` ends it', 'starts one', '`<!--` starts one, `-->` ends it');
+    both('Use \\<div> here <!-- x -->', 'Use <div> here', 'Use <div> here');
+    both('a<!-<!-- x -->- shown -->b', 'a<!-- shown -->b', 'a<!-- shown -->b');
+  });
+
+  it('leaves the lines of code as they are, in a fence they cannot close', () => {
+    expect(commentText('```py\nif a:\n\n\n    b()\n```')).toBe('```py\nif a:\n\n\n    b()\n```');
+    expect(commentText('````md\n```\na\n```\n````')).toBe('````md\n```\na\n```\n````');
+  });
+
+  it('says a change is suggested, one that deletes the lines too', () => {
+    expect(commentText('```suggestion\n```')).toBe('```suggestion\n```');
+    for (const body of ['```suggestion\n```', '```suggestion\na\n```']) {
+      expect(drawn(body).querySelector('pre > code.language-suggestion')).not.toBeNull();
+    }
+  });
+});
+
+describe('what the rest means', () => {
+  it('keeps quotes, tasks, nested lists, headings and tables apart', () => {
+    expect(commentText('> Use a map\n>\n> - or a set\n\nNo, a list')).toBe('> Use a map\n> - or a set\nNo, a list');
+    expect(commentText('- [x] done\n- [ ] to do')).toBe('- [x] done\n- [ ] to do');
+    expect(drawn('- [x] done\n- [ ] to do').textContent).toMatch(/\[x\] done\s+\[ \] to do/);
+    expect(commentText('3. one\n   - a\n   - b\n4. two')).toBe('3. one\n   - a\n   - b\n4. two');
+    expect(commentText('## Bugs\n\nOne')).toBe('## Bugs\nOne');
+    expect(commentText('| a | b |\n|---|---|\n| `x \\| y` | 2 |')).toBe('a | b\n`x \\| y` | 2');
+    expect(commentText('<div><button>odd</button></div>')).toBe('odd');
+    expect(commentText('<ul>odd<li>one</li></ul>')).toBe('- odd\n- one');
+  });
+
+  it('makes pictures links, however they are written, and loads none', () => {
+    for (const [body, text] of [
+      ['Look: ![a shot](https://x.example/a.png "title")', 'Look: [a shot](https://x.example/a.png)'],
+      ['![](https://x.example/a.png)', '[image](https://x.example/a.png)'],
+      ['![a shot][1]\n\n[1]: https://x.example/a.png', '[a shot](https://x.example/a.png)'],
+      ['<img width="3" src=https://x.example/b.png alt="b">', '[b](https://x.example/b.png)'],
+      ['<video src="https://x.example/b.mp4"></video>', '[video](https://x.example/b.mp4)'],
+      ['[![build](https://x.example/b.svg)](https://x.example/ci)', '[build](https://x.example/ci)'],
+      ['See [the docs][d]\n\n[d]: https://x.example/d', 'See [the docs](https://x.example/d)'],
+    ]) {
+      expect(commentText(body)).toBe(text);
+      const el = drawn(body);
+      expect(el.querySelector('img, video')).toBeNull();
+      expect(el.querySelector('a')?.getAttribute('href')).toBe(/\((.*)\)/.exec(text)?.[1]);
+    }
+    expect(drawn('<a href="javascript:alert(1)"><img src="javascript:alert(1)">x</a><img src="javascript:alert(1)">').innerHTML).not.toContain('javascript');
+  });
+});
+
+describe('commentSource', () => {
+  it('is the same when only a hidden note differs, and not when anything shown does', () => {
+    const body = (note: string, code = 'a') => `\`<!-- 1 -->\` and \`${code}\`\r\n\r\n> quote\r\n\r\n<!-- ${note} -->\r\n\r\nEnd<!-- ${note} -->`;
+    expect(commentSource(body('1'))).toBe(commentSource(body('2')));
+    expect(commentSource(body('1'))).toContain('`<!-- 1 -->`');
+    expect(commentSource(body('1', 'b'))).not.toBe(commentSource(body('1')));
+    expect(commentSource('`<!-- 1 -->`')).not.toBe(commentSource('`<!-- 2 -->`'));
+    expect(commentSource('**a**')).not.toBe(commentSource('*a*'));
   });
 });
