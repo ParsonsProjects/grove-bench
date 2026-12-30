@@ -551,7 +551,8 @@ function applyExtraction(repoPath: string, { result, context }: Extraction, sess
 
 /**
  * Save minimal session metadata from event history without making an API call.
- * Used when the extraction fails and the thread has no note yet.
+ * Used when the extraction fails and the thread has no note yet. None of the
+ * user's own words: no model has left out the keys and passwords in them.
  */
 function saveSessionMetadata({ repoPath, sessionId, events, branchName }: AutoSaveOptions, sessionPath: string): void {
   const userMessages = events.filter(e => e.type === 'user_message');
@@ -563,10 +564,6 @@ function saveSessionMetadata({ repoPath, sessionId, events, branchName }: AutoSa
   const cost = lastResult && 'totalCostUsd' in lastResult ? lastResult.totalCostUsd : undefined;
   const turns = lastResult && 'numTurns' in lastResult ? lastResult.numTurns : userMessages.length;
 
-  const firstMessage = userMessages[0] && 'text' in userMessages[0]
-    ? userMessages[0].text.slice(0, 200)
-    : 'unknown';
-
   const title = branchName ? `Session: ${branchName}` : `Session ${sessionId.slice(0, 8)}`;
 
   const content = `---
@@ -574,7 +571,6 @@ title: "${title}"
 updatedAt: "${new Date().toISOString()}"
 ---
 
-- **First message**: ${firstMessage}
 - **Turns**: ${turns}
 - **Cost**: $${cost?.toFixed(4) ?? 'unknown'}
 - **Messages**: ${userMessages.length} user messages, ${events.length} total events
