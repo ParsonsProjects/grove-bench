@@ -9,15 +9,16 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type Mock } 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { SETUP_QUIT } from './session-types.js';
 
 const m = vi.hoisted(() => {
   const fns = <T extends string>(...names: T[]) =>
     Object.fromEntries(names.map((n) => [n, vi.fn()])) as Record<T, Mock<(...args: any[]) => any>>;
   return {
     sessionManager: fns(
-      'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
+      'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
       'closeSession', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'listSessions', 'renameSession',
-      'setBranch', 'isMidTurn', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
+      'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'clearEventHistory', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
       'getSessionAdapter', 'getWorktreePath', 'analyzeSkillSuggestionsForRepo', 'respondToPermission',
@@ -213,7 +214,7 @@ beforeEach(() => {
   m.adapterRegistry.getDefault.mockReturnValue({ id: 'claude-code' });
   m.sessionManager.getEventHistory.mockReturnValue([]);
   m.sessionManager.getSession.mockReturnValue(undefined);
-  m.sessionManager.isMidTurn.mockReturnValue(false);
+  m.sessionManager.isWorking.mockReturnValue(false);
   m.sessionManager.beginSearch.mockReturnValue(vi.fn());
   m.projectPath.projectKind.mockResolvedValue('git');
   m.previewManager.forgetProject.mockResolvedValue(undefined);
@@ -311,7 +312,7 @@ describe('SESSION_LINK_PROJECT and SESSION_UNLINK_PROJECT', () => {
     m.worktreeManager.listRepos.mockResolvedValue([]);
     m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
     m.sessionManager.getSession.mockReturnValue(live);
-    m.sessionManager.isMidTurn.mockReturnValue(false);
+    m.sessionManager.isWorking.mockReturnValue(false);
     m.sessionManager.getSessionAdapter.mockReturnValue({ capabilities: { additionalDirectoryInstructions: true } });
     m.worktreeManager.createLink.mockResolvedValue({ repoPath: '/b', path: '/wt/b/s1', branch: 'feat' });
     m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? { ...wtInfo(), linked: [{ repoPath: '/b', path: '/wt/b/s1', branch: 'feat' }] } : undefined));
@@ -361,8 +362,8 @@ describe('SESSION_LINK_PROJECT and SESSION_UNLINK_PROJECT', () => {
   });
 
   it('refuses mid-turn, for a thread not open, in the project folder, or for its own project', async () => {
-    m.sessionManager.isMidTurn.mockReturnValueOnce(true);
-    await expect(invoke(IPC.SESSION_LINK_PROJECT, 's1', '/b')).rejects.toThrow('once the agent finishes this turn');
+    m.sessionManager.isWorking.mockReturnValueOnce(true);
+    await expect(invoke(IPC.SESSION_LINK_PROJECT, 's1', '/b')).rejects.toThrow('once the agent finishes');
     m.sessionManager.getSession.mockReturnValueOnce({ id: 's1', status: 'stopped' });
     await expect(invoke(IPC.SESSION_LINK_PROJECT, 's1', '/b')).rejects.toThrow('Open the thread first');
     m.worktreeManager.getWorktreeOrManifest.mockResolvedValueOnce({ ...wtInfo(), direct: true });
@@ -895,6 +896,36 @@ describe('SESSION_CREATE', () => {
     expect(win.webContents.send).not.toHaveBeenCalledWith(IPC.SESSION_STATUS, id, 'error');
   });
 
+  describe('while Grove Bench is closing', () => {
+    it('makes the worktree, but installs nothing and starts no agent', async () => {
+      m.settings.getSettings.mockReturnValue({ autoInstallDeps: true });
+      let checked!: (exists: boolean) => void;
+      vi.mocked(git.branchExists).mockReturnValueOnce(new Promise((r) => { checked = r; }));
+      const created = create({ id: 'abc12345', branchName: 'feat' });
+      await vi.waitFor(() => expect(m.sessionManager.trackPendingSetup).toHaveBeenCalled());
+      // What quitting does (sessionManager.closeAll), to one step after another.
+      lastSetup().abort!.abort(SETUP_QUIT);
+      checked(false);
+      expect(await created).toMatchObject({ id: 'abc12345', branch: 'feat' });
+      const setup = lastSetup();
+      setup.abort!.abort(SETUP_QUIT);
+      await setup.promise;
+
+      expect(m.worktreeManager.create).toHaveBeenCalledWith(expect.objectContaining({ id: 'abc12345' }));
+      expect(installDependencies).not.toHaveBeenCalled();
+      expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+      expect(m.sessionManager.noteSetupCutOff).toHaveBeenCalledWith('abc12345');
+      expect(tabEvents('abc12345').some((e) => e.type === 'error')).toBe(false);
+    });
+
+    it('keeps a thread in the project folder whose agent it no longer starts', async () => {
+      vi.mocked(git.git).mockResolvedValue('main\n');
+      m.worktreeManager.registerDirect.mockResolvedValue({ id: 'd1', branch: 'main', path: '/repo' });
+      m.sessionManager.createSession.mockRejectedValueOnce(SETUP_QUIT);
+      expect(await create({ direct: true, adapterType: 'gemini-cli' })).toEqual({ id: 'd1', branch: 'main', agentType: 'gemini-cli' });
+    });
+  });
+
   it('direct mode runs on the checkout\'s current branch', async () => {
     // Not the default branch ('main'), so using that instead would fail.
     vi.mocked(git.git).mockResolvedValue('feature/x\n');
@@ -1090,7 +1121,7 @@ describe('BRANCH_AUTO_NAME', () => {
     expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000002')).toBeNull();
 
     liveOnPlaceholder('a0000003');
-    m.sessionManager.isMidTurn.mockReturnValue(true);
+    m.sessionManager.isWorking.mockReturnValue(true);
     expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000003')).toBeNull();
     expect(generateBranchName).not.toHaveBeenCalled();
   });
@@ -1099,7 +1130,7 @@ describe('BRANCH_AUTO_NAME', () => {
     liveOnPlaceholder('a0000004');
     vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
     // Idle when asked, mid-turn by the time the name comes back.
-    m.sessionManager.isMidTurn.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    m.sessionManager.isWorking.mockReturnValueOnce(false).mockReturnValueOnce(true);
     expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000004')).toBeNull();
     expect(m.worktreeManager.renameBranch).not.toHaveBeenCalled();
 
@@ -2020,14 +2051,14 @@ describe('git handlers', () => {
     await invoke(IPC.GIT_OPERATION_ABORT, 's1', 'merge');
     expect(git.abortGitOperation).toHaveBeenCalledWith(wt, 'merge');
 
-    m.sessionManager.isMidTurn.mockReturnValue(true);
-    await expect(invoke(IPC.GIT_OPERATION_ABORT, 's1', 'merge')).rejects.toThrow('Wait for the agent to finish its turn.');
+    m.sessionManager.isWorking.mockReturnValue(true);
+    await expect(invoke(IPC.GIT_OPERATION_ABORT, 's1', 'merge')).rejects.toThrow('Wait for the agent to finish.');
     expect(git.abortGitOperation).toHaveBeenCalledTimes(1);
   });
 
   it('changes no files under another thread working in the same folder', async () => {
     m.worktreeManager.checkoutSharers.mockResolvedValue(['s1', 's2']);
-    m.sessionManager.isMidTurn.mockImplementation((id: string) => id === 's2');
+    m.sessionManager.isWorking.mockImplementation((id: string) => id === 's2');
     const refused = 'Another thread in this folder is working. Wait for it to finish, then try again.';
 
     await expect(invoke(IPC.GIT_OPERATION_CONTINUE, 's1', 'rebase')).rejects.toThrow(refused);
@@ -2043,7 +2074,7 @@ describe('git handlers', () => {
     await invoke(IPC.AGENT_REWIND, 's1', 'u1', { conversationOnly: true });
     expect(m.sessionManager.rewindFiles).toHaveBeenCalledWith('s1', 'u1', { conversationOnly: true });
     // A turn of its own doesn't stop a rewind, which stops that turn.
-    m.sessionManager.isMidTurn.mockImplementation((id: string) => id === 's1');
+    m.sessionManager.isWorking.mockImplementation((id: string) => id === 's1');
     await invoke(IPC.AGENT_REWIND, 's1', 'u1');
     expect(m.sessionManager.rewindFiles).toHaveBeenLastCalledWith('s1', 'u1', undefined);
   });
@@ -2268,7 +2299,7 @@ describe('pull requests', () => {
       expect([id, opts.branch, opts.from, opts.rebase]).toEqual(['s1', 'feat', 'a'.repeat(40), true]);
 
       // Busy: one the renderer named, or one main finds in a turn by then.
-      m.sessionManager.isMidTurn.mockImplementation((sid: string) => sid === 's3');
+      m.sessionManager.isWorking.mockImplementation((sid: string) => sid === 's3');
       expect(['s1', 's2', 's3'].map(opts.isBusy)).toEqual([false, true, true]);
 
       await expect(invoke(IPC.PR_UPDATE_BRANCH, 's1', PR, false, 'other', [])).rejects.toThrow("That branch isn't one of this thread's");

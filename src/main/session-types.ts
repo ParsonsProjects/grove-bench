@@ -11,6 +11,10 @@ import type { SessionLimits } from './session-limits.js';
 import type { StreamDeltas } from './session-stream.js';
 import type { PromptPartSize } from './token-usage-log.js';
 
+/** Why closeAll() stops a new thread's setup, as its signal's reason: the
+ *  thread is kept, where one stopped by deleting it is not. */
+export const SETUP_QUIT = new Error('Grove Bench is closing.');
+
 export type Emit = (event: AgentEvent) => void;
 
 export interface PendingPermission {
@@ -88,6 +92,9 @@ export interface ManagedSession {
    *  is skipped. The session is going away, and on destroy its worktree is
    *  about to be removed, so nothing may spawn inside it. */
   destroying: boolean;
+  /** Its turn is logged as cut off already (endWithWindows): a close that
+   *  still follows doesn't log it again. */
+  cutOffLogged?: boolean;
   /** Last result data for completion callback */
   lastResult: { isError: boolean; totalCostUsd?: number; durationMs?: number } | null;
   /** Permission mode for the SDK query. */
@@ -106,7 +113,7 @@ export interface ManagedSession {
    *  prompt before the agent has it. */
   turnLinkNote?: string | null;
   /** The linked projects, or the project's own agent settings, changed
-   *  while a turn ran: the agent restarts to take them once the turn ends. */
+   *  while the agent worked: it restarts to take them once that ends. */
   restartAfterTurn?: boolean;
   /** Set while a start waits for the user to say whether to use the
    *  project's own agent settings; resolves once they have, or won't. */

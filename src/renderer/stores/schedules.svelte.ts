@@ -1,9 +1,11 @@
 import { CONTROL_IDS } from '../../shared/types.js';
-import { skillRunPrompt, type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+import { MAX_FAILED_OPEN, skillRunPrompt, type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { draftStore, type ThreadStart } from './draft.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { notifyScheduleFailed } from '../lib/os-notify.js';
+import { threadFailed } from '../lib/session-sprite-state.js';
 
 /** How often, and how many times, to ask again while app-state.json can't be
  *  read (a passing lock, usually an antivirus scan). */
@@ -14,7 +16,8 @@ const LOAD_ATTEMPTS = 5;
  * Skills run in a new thread: once, by hand (Run in the Skills popover), or
  * on a schedule main keeps (main/skill-schedules.ts). By hand, the thread
  * opens; on a schedule it starts without taking the screen, and not at all
- * while the schedule has `maxOpen` threads still open.
+ * while the schedule has `maxOpen` threads still open, or MAX_FAILED_OPEN
+ * failed ones.
  */
 class SchedulesStore {
   list = $state<SkillSchedule[]>([]);
@@ -66,10 +69,24 @@ class SchedulesStore {
   }
 
   /** The schedule's threads still in the Threads list: not closed or
-   *  deleted. Threads waiting to reconnect after a restart or a wake count. */
-  openThreads(schedule: SkillSchedule): number {
+   *  deleted. Threads waiting to reconnect after a restart or a wake count.
+   *  `failed`: how many of them show as failed (red): the agent couldn't
+   *  start, or the last turn ended with an error or a crash. */
+  private openOnes(schedule: SkillSchedule): { open: number; failed: number } {
     const ids = new Set(schedule.sessionIds);
-    return sessionStore.sessions.filter((s) => ids.has(s.id) && sessionStore.isOpenTab(s)).length;
+    const open = sessionStore.sessions.filter((s) => ids.has(s.id) && sessionStore.isOpenTab(s));
+    return { open: open.length, failed: open.filter((s) => s.status === 'error' || threadFailed(s)).length };
+  }
+
+  openThreads(schedule: SkillSchedule): number {
+    return this.openOnes(schedule).open;
+  }
+
+  /** Tell a user in another app that a scheduled run started no thread. Once
+   *  for the same reason in a row: an hourly schedule would say it all night. */
+  private notifyNoStart(schedule: SkillSchedule, reason: string): void {
+    if (reason === (schedule.lastOutcome?.error ?? schedule.lastOutcome?.skipped)) return;
+    notifyScheduleFailed(`Scheduled skill "${schedule.skill}"`, `Didn't start a thread: ${sentence(reason)}`);
   }
 
   /** Whether the schedule's skill is one Grove turned off for its agent
@@ -156,10 +173,17 @@ class SchedulesStore {
       return false;
     }
     if (scheduled) {
-      const open = this.openThreads(schedule);
+      const { open: all, failed } = this.openOnes(schedule);
+      const open = all - failed;
       if (open >= schedule.maxOpen) {
         // The cap working as set: noted, no toast.
         await this.record(schedule.id, { skipped: open === 1 ? '1 thread from it is still open' : `${open} threads from it are still open` });
+        return false;
+      }
+      if (failed >= MAX_FAILED_OPEN) {
+        const skipped = `${failed} threads from it failed and are still open`;
+        this.notifyNoStart(schedule, skipped);
+        await this.record(schedule.id, { skipped });
         return false;
       }
     }
@@ -168,6 +192,7 @@ class SchedulesStore {
       const result = await this.startRun(schedule, !scheduled);
       if ('error' in result) {
         sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
+        if (scheduled) this.notifyNoStart(schedule, result.error);
         await this.record(schedule.id, { error: result.error });
         return false;
       }

@@ -366,9 +366,9 @@ export function editDenyRule(root: string): string | null {
  * decision leaves the call to the normal permission flow.
  */
 export function limitHook(beforeToolUse: NonNullable<AdapterConfig['beforeToolUse']>): HookCallback {
-  return async (input, toolUseID) => {
+  return async (input, toolUseID, { signal }) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
-    const decision = await beforeToolUse({ toolName: input.tool_name, toolUseId: input.tool_use_id || toolUseID || '' });
+    const decision = await beforeToolUse({ toolName: input.tool_name, toolUseId: input.tool_use_id || toolUseID || '' }, signal);
     if (decision === 'continue') return {};
     return {
       hookSpecificOutput: {

@@ -27,7 +27,8 @@ export interface LimitUsage {
   /** Tool calls started this turn, the one asking included. */
   turnToolCalls: number;
   turnToolAllowance: number | null;
-  /** How long this turn has run, not counting time spent waiting on the user. */
+  /** How long this turn has run, not counting time spent waiting on the user or
+   *  with the PC asleep. */
   turnMs: number;
   turnMsAllowance: number | null;
 }

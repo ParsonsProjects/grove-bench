@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AdapterEvent, AgentAdapter, AgentQueryHandle, AdapterConfig, PermissionResponse } from './adapters/types.js';
-import type { ManagedSession } from './session-types.js';
+import { SETUP_QUIT, type ManagedSession } from './session-types.js';
 import type { PermissionMode } from '../shared/types.js';
 import { IPC, PERMISSION_TIMEOUT_MINUTES, type AgentEvent, type AgentSystemInfo, type McpServerInfo } from '../shared/types.js';
 import * as fs from 'node:fs';
@@ -9,6 +9,7 @@ import { perfSteps } from './perf-steps.js';
 import { worktreeManager } from './worktree-manager.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { STREAM_FLUSH_MS } from './session-stream.js';
+import { turnElapsedMs } from './session-limits.js';
 
 // ─── Mock infrastructure ───
 
@@ -1507,6 +1508,36 @@ describe('AgentSessionManager linked projects: what the review found', () => {
     await sessionManager.destroySession('test-link-mid-turn');
   });
 
+  it('waits for background agents too, and for the turn that reports on them', async () => {
+    const session = await started('test-link-agents');
+    const running = (tasks: string[]) => mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: tasks.map((taskId) => ({ taskId, taskType: 'local_agent', description: '' })) });
+    running(['a1']);
+    await vi.waitFor(() => expect(sessionManager.isWorking('test-link-agents')).toBe(true));
+    const starts = mockAdapter.startCallCount;
+    await sessionManager.setLinked('test-link-agents', [{ repoPath: '/code/b', path: '/wt/b1', branch: 'feat' }], 'Note: b is linked.\n');
+    running([]);
+    mockAdapter.control!.emitEvent({ type: 'assistant_text', text: 'It found two.', uuid: 'u1' });
+    await vi.waitFor(() => expect(session.eventHistory.at(-1)?.type).toBe('assistant_text'));
+    expect(mockAdapter.startCallCount).toBe(starts);
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+
+    // One that is stopped, and nothing said about it.
+    sessionManager.reportWaitMs = 20;
+    try {
+      running(['a2']);
+      await vi.waitFor(() => expect(sessionManager.isWorking('test-link-agents')).toBe(true));
+      await sessionManager.setLinked('test-link-agents', [], 'Note: b is gone.\n');
+      expect(mockAdapter.startCallCount).toBe(starts + 1);
+      running([]);
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 2));
+    } finally {
+      sessionManager.reportWaitMs = 30_000;
+    }
+
+    await sessionManager.destroySession('test-link-agents');
+  });
+
   it('unlinks with the agent stopped, its process tree first, then starts it again without the folder', async () => {
     const session = await started('test-unlink-stopped');
     session.linked = [{ repoPath: '/code/b', path: '/wt/b1', branch: 'feat' }];
@@ -2008,6 +2039,92 @@ describe('AgentSessionManager limits', () => {
     expect(sessionManager.getSession('test-limit-stop')!.limits.pending).toBeNull();
 
     await sessionManager.destroySession('test-limit-stop');
+  });
+
+  /** A thread at its limit of one tool call, its turn over and a subagent and
+   *  a dev server running in the background. */
+  async function agentLeftRunning(id: string) {
+    settingsMock.getSettings.mockImplementation(() => ({ ...baseSettings(), turnToolCallLimit: 1 }));
+    const win = makeMockWindow();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.lastConfig?.beforeToolUse).toBeDefined());
+    const before = mockAdapter.lastConfig!.beforeToolUse!;
+    await sessionManager.sendMessage(id, 'go');
+    await before({ toolName: 'Agent', toolUseId: 'tu_agent' });
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [
+      { taskId: 'a1', taskType: 'local_agent', description: 'Explore' },
+      { taskId: 'b1', taskType: 'local_bash', description: 'npm run dev' },
+    ] });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn(id)).toBe(false));
+    return { win, before };
+  }
+
+  it('asks about a background subagent after its turn ended, and stops that when the user stops', async () => {
+    const { win, before } = await agentLeftRunning('test-limit-agent');
+    const call = before({ toolName: 'Bash', toolUseId: 'tu_s1' });
+    const request = sessionManager.getEventHistory('test-limit-agent').find((e) => e.type === 'limit_request');
+    expect(request).toMatchObject({ limit: 'turnToolCalls', used: 1 });
+    win._send.mockClear();
+    sessionManager.respondToLimit('test-limit-agent', (request as { requestId: string }).requestId, 'stop');
+    await expect(call).resolves.toBe('stop');
+
+    // Not the dev server, and nothing to interrupt.
+    expect(vi.mocked(mockAdapter.lastHandle!.stopTask!).mock.calls).toEqual([['a1']]);
+    expect(mockAdapter.lastHandle!.interrupt).not.toHaveBeenCalled();
+    // The window hears the stop is over, as after an interrupt.
+    expect(win._send).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'mode_sync' }));
+
+    await sessionManager.destroySession('test-limit-agent');
+  });
+
+  it('carries the count on into the turn the agent starts to report on them, past an empty one', async () => {
+    await agentLeftRunning('test-limit-report');
+    const { limits } = sessionManager.getSession('test-limit-report')!;
+    const counted = limits.turn;
+    expect(counted?.toolIds.size).toBe(1);
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [] });
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn('test-limit-report')).toBe(true));
+    expect(limits.turn).toBe(counted);
+    mockAdapter.control!.emitEvent({ type: 'turn_empty' });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn('test-limit-report')).toBe(false));
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn('test-limit-report')).toBe(true));
+    expect(limits.turn).toBe(counted);
+    // The one after that is a new turn.
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn('test-limit-report')).toBe(false));
+    expect(limits.turn).toBeNull();
+
+    await sessionManager.destroySession('test-limit-report');
+  });
+
+  it('takes the question back when the subagent that asked is stopped, and the thread goes on', async () => {
+    const { before } = await agentLeftRunning('test-limit-withdrawn');
+    const stopped = new AbortController();
+    const call = before({ toolName: 'Bash', toolUseId: 'tu_s1' }, stopped.signal);
+    stopped.abort();
+    await expect(call).resolves.toBe('stop');
+    expect(sessionManager.getEventHistory('test-limit-withdrawn').at(-1)).toMatchObject({ type: 'limit_resolved', reason: 'withdrawn' });
+    expect(mockAdapter.lastHandle!.stopTask).not.toHaveBeenCalled();
+    expect(mockAdapter.lastHandle!.interrupt).not.toHaveBeenCalled();
+    expect(sessionManager.getSession('test-limit-withdrawn')!.limits.stopped).toBe(false);
+
+    await sessionManager.destroySession('test-limit-withdrawn');
+  });
+
+  it('stops the background subagents with the turn at a limit', async () => {
+    const { before } = await agentLeftRunning('test-limit-both');
+    await sessionManager.sendMessage('test-limit-both', 'and this');
+    await before({ toolName: 'Bash', toolUseId: 'tu_1' });
+    void before({ toolName: 'Bash', toolUseId: 'tu_2' });
+    const request = sessionManager.getEventHistory('test-limit-both').find((e) => e.type === 'limit_request');
+    sessionManager.respondToLimit('test-limit-both', (request as { requestId: string }).requestId, 'stop');
+    await vi.waitFor(() => expect(mockAdapter.lastHandle!.interrupt).toHaveBeenCalled());
+    expect(mockAdapter.lastHandle!.stopTask).toHaveBeenCalledWith('a1');
+
+    await sessionManager.destroySession('test-limit-both');
   });
 });
 
@@ -3466,6 +3583,67 @@ describe('AgentSessionManager close/destroy during setup', () => {
 });
 
 describe('AgentSessionManager.closeAll()', () => {
+  it('stops new threads being set up and starts no agent, however many steps are left', async () => {
+    const checks = new AbortController();
+    const setup = new AbortController();
+    let checked!: () => void;
+    let started: Promise<unknown> | undefined;
+    sessionManager.trackPendingSetup('test-quit-setup', new Promise<void>((r) => { checked = r; }).then(() => {
+      // The checks are done: the setup itself takes over, as in SESSION_CREATE.
+      sessionManager.trackPendingSetup('test-quit-setup', new Promise<void>((resolve) => {
+        setup.signal.addEventListener('abort', () => {
+          // A step that can't stop goes on to the agent.
+          started = sessionManager.createSession({
+            id: 'test-quit-setup', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+          });
+          started.then(() => resolve(), () => resolve());
+        });
+      }), setup);
+    }), checks);
+    // Closing the window stops it, so it asks.
+    expect(sessionManager.workingCount).toBe(1);
+    expect(sessionManager.pendingSetupCount).toBe(1);
+    const message = sessionManager.sendMessage('test-quit-setup', 'fix the login page');
+
+    let closed = false;
+    const closing = sessionManager.closeAll().then(() => { closed = true; });
+    expect(checks.signal.reason).toBe(SETUP_QUIT);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(closed).toBe(false);
+    checked();
+    await closing;
+
+    expect(setup.signal.reason).toBe(SETUP_QUIT);
+    await expect(started).rejects.toBe(SETUP_QUIT);
+    expect(await message).toBe(false);
+    expect(sessionManager.getSession('test-quit-setup')).toBeUndefined();
+    expect(sessionManager.workingCount).toBe(0);
+  });
+
+  it('closes a thread whose agent started just as its setup was stopped', async () => {
+    let release!: () => void;
+    await sessionManager.createSession({
+      id: 'test-quit-late', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    const late = sessionManager.getSession('test-quit-late')!;
+    const sessions = (sessionManager as unknown as { sessions: Map<string, typeof late> }).sessions;
+    sessions.delete('test-quit-late');
+    sessionManager.trackPendingSetup('test-quit-late', new Promise<void>((r) => { release = r; }).then(() => { sessions.set('test-quit-late', late); }));
+    const closing = sessionManager.closeAll();
+    release();
+    await closing;
+    expect(sessionManager.count).toBe(0);
+    expect(late.status).toBe('stopped');
+  });
+
+  it("says in a thread's history that a quit stopped its setup", () => {
+    vi.mocked(fs.appendFileSync).mockClear();
+    sessionManager.noteSetupCutOff('test-quit-note');
+    const [file, line] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
+    expect(String(file)).toContain('test-quit-note');
+    expect(JSON.parse(String(line))).toMatchObject({ type: 'status', level: 'warning', message: expect.stringContaining('was being set up') });
+  });
+
   it('stops every live agent on quit and keeps their checkpoints', async () => {
     const sessions = [];
     for (const id of ['test-quit-a', 'test-quit-b']) {
@@ -3735,6 +3913,33 @@ describe('AgentSessionManager turn state for a loading history', () => {
     expect(sending.queryHandle!.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('counts a thread as working while a background agent runs on after its turn, and quitting cuts it off', async () => {
+    const running = (tasks: { taskId: string; taskType: string }[]) => ({ type: 'background_tasks_changed', tasks: tasks.map((t) => ({ ...t, description: '' })) }) as AgentEvent;
+    const before = sessionManager.workingCount;
+    const { session } = await startSession('test-turn-agent-left');
+    const agent = mockAdapter.control!;
+    await sessionManager.sendMessage('test-turn-agent-left', 'look into it');
+    agent.emitEvent(running([{ taskId: 'a1', taskType: 'local_agent' }]));
+    agent.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    // A dev server isn't the agent at work.
+    const { session: server } = await startSession('test-turn-server-left');
+    mockAdapter.control!.emitEvent(running([{ taskId: 'b1', taskType: 'local_bash' }]));
+    await vi.waitFor(() => {
+      expect(session.eventHistory.at(-1)?.type).toBe('result');
+      expect(server.backgroundTasks?.size).toBe(1);
+    });
+
+    expect(sessionManager.isMidTurn('test-turn-agent-left')).toBe(false);
+    expect(sessionManager.isWorking('test-turn-agent-left')).toBe(true);
+    expect(sessionManager.isWorking('test-turn-server-left')).toBe(false);
+    expect(sessionManager.workingCount).toBe(before + 1);
+
+    await sessionManager.closeAll();
+
+    expect(session.eventHistory.slice(-2)).toEqual([{ type: 'turn_cut_off', reason: 'quit', at: expect.any(Number) }, { type: 'process_exit' }]);
+    expect(server.eventHistory.map((e) => e.type)).not.toContain('turn_cut_off');
+  });
+
   it('says why a quit cut a turn off: an update, or Windows ending the session', async () => {
     const { session } = await startSession('test-turn-quit-update');
     await sessionManager.sendMessage('test-turn-quit-update', 'run the tests');
@@ -3745,6 +3950,58 @@ describe('AgentSessionManager turn state for a loading history', () => {
       { type: 'turn_cut_off', reason: 'update', at: expect.any(Number) },
       { type: 'process_exit' },
     ]);
+  });
+
+  describe('Windows ending its session', () => {
+    /** What was appended to the thread's log at once, not in the background. */
+    const written = (id: string) => vi.mocked(fs.appendFileSync).mock.calls
+      .filter(([file]) => String(file).includes(id)).flatMap(([, data]) => String(data).trimEnd().split('\n').map((l) => JSON.parse(l) as AgentEvent));
+    const cutOff = { type: 'turn_cut_off', reason: 'windows', at: expect.any(Number) };
+
+    it('has the turns it cuts off in their logs before it returns, once, even if a quit follows', async () => {
+      const { session: busy } = await startSession('test-end-busy');
+      await sessionManager.sendMessage('test-end-busy', 'run the tests');
+      const { session: agents } = await startSession('test-end-agents');
+      mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [{ taskId: 'a1', taskType: 'local_agent', description: '' }] });
+      await vi.waitFor(() => expect(sessionManager.isWorking('test-end-agents')).toBe(true));
+      const { session: idle } = await startSession('test-end-idle');
+      vi.mocked(fs.appendFileSync).mockClear();
+
+      sessionManager.noteWorking();
+      expect(fs.appendFileSync).not.toHaveBeenCalled();
+      sessionManager.endWithWindows();
+
+      expect(written('test-end-busy').slice(-2)).toEqual([cutOff, { type: 'process_exit' }]);
+      expect(written('test-end-agents').slice(-2)).toEqual([cutOff, { type: 'process_exit' }]);
+      expect(written('test-end-idle').map((e) => e.type)).not.toContain('turn_cut_off');
+      for (const s of [busy, agents, idle]) expect(s.logBuffer).toEqual([]);
+
+      sessionManager.endWithWindows();
+      await sessionManager.closeAll('windows');
+      for (const s of [busy, agents]) expect(s.eventHistory.filter((e) => e.type === 'turn_cut_off')).toHaveLength(1);
+      expect(openCutOff(busy.eventHistory)).toEqual({ reason: 'windows', at: expect.any(Number) });
+    });
+
+    it('counts a turn whose agent Windows ended first, but not one that finished', async () => {
+      const { session: killed } = await startSession('test-end-killed');
+      await sessionManager.sendMessage('test-end-killed', 'run the tests');
+      const killedAgent = mockAdapter.control!;
+      const { session: finished } = await startSession('test-end-finished');
+      await sessionManager.sendMessage('test-end-finished', 'what changed?');
+      const finishedAgent = mockAdapter.control!;
+
+      sessionManager.noteWorking();
+      finishedAgent.emitEvent({ type: 'result', subtype: 'success', isError: false });
+      await vi.waitFor(() => expect(finished.eventHistory.at(-1)?.type).toBe('result'));
+      killedAgent.error(new Error('Claude Code process exited with code 1'));
+      finishedAgent.error(new Error('Claude Code process exited with code 1'));
+      await vi.waitFor(() => { for (const s of [killed, finished]) expect(s.agentEnded).toBe(true); });
+      sessionManager.endWithWindows();
+
+      expect(openCutOff(killed.eventHistory)).toEqual({ reason: 'windows', at: expect.any(Number) });
+      expect(openCutOff(finished.eventHistory)).toBeNull();
+      await sessionManager.closeAll('windows');
+    });
   });
 
   it("doesn't call a turn cut off when the user closes its thread", async () => {
@@ -6565,6 +6822,28 @@ describe('AgentSessionManager wake-from-sleep', () => {
     expect(sessionManager.getSession('test-sleep-alive')?.status).toBe('running');
 
     await sessionManager.destroySession('test-sleep-alive');
+  });
+
+  it("doesn't count the time asleep toward a turn's minutes, said once or twice", async () => {
+    await makeRunningSession('test-sleep-clock');
+    await sessionManager.sendMessage('test-sleep-clock', 'go');
+    const { limits } = sessionManager.getSession('test-sleep-clock')!;
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const start = limits.turn!.startedAt;
+      const at = (minutes: number) => now.mockReturnValue(start + minutes * 60_000);
+      at(2);
+      sessionManager.captureSuspendState();
+      sessionManager.captureSuspendState();
+      at(540);
+      sessionManager.healthCheckAll();
+      sessionManager.healthCheckAll();
+      at(543);
+      expect(turnElapsedMs(limits.turn!)).toBe(5 * 60_000);
+    } finally {
+      now.mockRestore();
+    }
+    await sessionManager.destroySession('test-sleep-clock');
   });
 
   it('only resumes sessions captured at suspend, not ones started afterwards', async () => {

@@ -314,7 +314,7 @@ export interface AdapterConfig {
    *  asks about for ACP agents. It waits while a reached limit is put to the
    *  user (session-limits.ts); 'stop' means refuse the call, as the turn is
    *  being stopped. Without it every call goes ahead. */
-  beforeToolUse?: (call: { toolName: string; toolUseId: string }) => Promise<'continue' | 'stop'>;
+  beforeToolUse?: (call: { toolName: string; toolUseId: string }, signal?: AbortSignal) => Promise<'continue' | 'stop'>;
   /** Answers MCP elicitations. Without it the adapter declines them. */
   onElicitation?: ElicitationHandler;
   /** The user's rules as they are now: read them for each call rather than

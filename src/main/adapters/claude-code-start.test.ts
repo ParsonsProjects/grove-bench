@@ -440,10 +440,11 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
   it('holds each tool call for the thread\'s limits, for longer than Grove waits for an answer', async () => {
     const beforeToolUse = vi.fn(() => Promise.resolve<'continue' | 'stop'>('stop'));
     const { options } = await start({ beforeToolUse });
-    const [matcher] = (options.hooks as { PreToolUse: { hooks: ((input: unknown, id: string) => Promise<unknown>)[]; timeout: number }[] }).PreToolUse;
+    const [matcher] = (options.hooks as { PreToolUse: { hooks: ((input: unknown, id: string, options: { signal: AbortSignal }) => Promise<unknown>)[]; timeout: number }[] }).PreToolUse;
     expect(matcher.timeout).toBe(PERMISSION_TIMEOUT_MINUTES * 60 + 60);
-    const decision = await matcher.hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'tu1' }, 'tu1');
-    expect(beforeToolUse).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu1' });
+    const { signal } = new AbortController();
+    const decision = await matcher.hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'tu1' }, 'tu1', { signal });
+    expect(beforeToolUse).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu1' }, signal);
     expect(decision).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: LIMIT_STOP_REASON } });
   });
 

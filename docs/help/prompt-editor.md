@@ -79,7 +79,7 @@ With two or more messages queued, **Merge** joins them into one message, in orde
 
 Remove, Clear queue and Merge can be undone for 5 seconds from the note that appears.
 
-The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it.
+The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it.
 
 ### Steering (alpha, Claude only)
 

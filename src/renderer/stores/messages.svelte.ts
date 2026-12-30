@@ -15,7 +15,7 @@ import { settingsStore } from './settings.svelte.js';
 import { previewStore } from './preview.svelte.js';
 import { prerequisitesStore } from './prerequisites.svelte.js';
 import { base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
-import { forgetQueue, loadQueues, saveQueue } from '../lib/queue-storage.js';
+import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue } from '../lib/queue-storage.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
 import { liveEventsMissingFrom } from '../../shared/live-events.js';
@@ -319,6 +319,10 @@ export interface QueuedMessage {
    *  button that sent it can say how far it has got (aboutState). Kept when
    *  it is edited or merged. */
   about?: string[];
+  /** The thread's first message, back from a run that closed before main had
+   *  it (queue-storage.ts). It leaves the queue should the history have one
+   *  after all. */
+  first?: boolean;
 }
 
 /** How long a steer waits before it goes to the agent, so Take back works:
@@ -1302,6 +1306,8 @@ class MessageStore {
   /** Every change to a queue goes through here, so it is saved for the next
    *  run (queue-storage.ts). An empty queue has nothing left to pause. */
   private setQueue(sessionId: string, items: QueuedMessage[]) {
+    // Saved with the queue from here on.
+    if (this.getQueue(sessionId).some((m) => m.first)) forgetFirstMessage(sessionId);
     this.queuedBySession = { ...this.queuedBySession, [sessionId]: items };
     if (items.length === 0) delete this.queuePausedBySession[sessionId];
     saveQueue(sessionId, $state.snapshot<QueuedMessage[]>(items));
@@ -3142,8 +3148,9 @@ class MessageStore {
   private onLimitResolved(sessionId: string, event: Extract<AgentEvent, { type: 'limit_resolved' }>) {
     const changed = this.markLimitResolved(sessionId, event.requestId, event.decision, event.reason === 'timeout');
     // Stopping at a limit is a stop like the Stop button's: hold queued
-    // prompts until the user resumes. Main is stopping the turn already.
-    if (changed && event.decision === 'stop' && this._replayBuffer === null && this.sideEffects) {
+    // prompts until the user resumes. Main is stopping the turn already. Not
+    // one withdrawn with the subagent that hit it: the thread goes on.
+    if (changed && event.decision === 'stop' && event.reason !== 'withdrawn' && this._replayBuffer === null && this.sideEffects) {
       // A question that timed out stopped without the user.
       this.markSessionStopped(sessionId, { byUser: event.reason !== 'timeout' });
     }
@@ -3246,6 +3253,15 @@ class MessageStore {
     this.flushQueue(sessionId);
   }
 
+  /** The thread's history has a message, live or replayed, so main has had
+   *  its first one: it isn't kept, or offered from the queue, any longer. */
+  private firstMessageSent(sessionId: string) {
+    if (!this.sideEffects) return;
+    forgetFirstMessage(sessionId);
+    const queue = this.getQueue(sessionId);
+    if (queue.some((m) => m.first)) this.setQueue(sessionId, queue.filter((m) => !m.first));
+  }
+
   private onUserMessage(sessionId: string, event: Extract<AgentEvent, { type: 'user_message' }>) {
     // A steer the agent read: it leaves the waiting rows and joins the
     // thread here, where it was read. Never stamped onto a sent prompt.
@@ -3254,6 +3270,7 @@ class MessageStore {
       this.pushMessage(sessionId, { ...userMessage(event.text, event.images, event.files, event.at), uuid: event.uuid, steer: true });
       return;
     }
+    this.firstMessageSent(sessionId);
     // When replay-user-messages is enabled, the SDK replays user messages
     // with UUIDs. We stamp the UUID onto the most recent user message
     // that doesn't already have one. Text matching is unreliable because

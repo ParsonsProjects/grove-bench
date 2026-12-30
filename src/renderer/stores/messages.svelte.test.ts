@@ -4,7 +4,7 @@ import { IDLE_TURN, mockGroveBench } from '../__mocks__/setup.js';
 
 import { messageStore, settlePrompts, TAKE_BACK_MS, type ChatUserMessage } from './messages.svelte.js';
 import { userMessageLabel } from '../lib/message-label.js';
-import { loadQueues } from '../lib/queue-storage.js';
+import { loadQueues, saveFirstMessage } from '../lib/queue-storage.js';
 import { MAX_TOTAL_SIZE } from '../lib/file-attachments.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { checkpointStore } from './checkpoints.svelte.js';
@@ -1186,6 +1186,16 @@ describe('ingestEvent — limits', () => {
     expect(messageStore.getMessages(SID).find((m) => m.kind === 'limit')).toMatchObject({ resolved: true, decision: 'stop', timedOut: true });
     expect(messageStore.getIsRunning(SID)).toBe(false);
     expect(messageStore.isQueuePaused(SID)).toBe(true);
+  });
+
+  it('closes one withdrawn with its subagent, and the turn goes on', () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.queuedBySession = { [SID]: [{ id: 'q1', displayText: 'next', outgoing: 'next' }] };
+    messageStore.ingestEvent(SID, request('lim-5'));
+    messageStore.ingestEvent(SID, { type: 'limit_resolved', requestId: 'lim-5', limit: 'turnToolCalls', decision: 'stop', reason: 'withdrawn' });
+    expect(messageStore.needsInput(SID)).toBe(false);
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+    expect(messageStore.isQueuePaused(SID)).toBe(false);
   });
 
   it('closes the question when main says it already ended', async () => {
@@ -3675,6 +3685,29 @@ describe('outgoing message queue', () => {
 
     messageStore.destroySession(SID);
     expect(loadQueues()[SID]).toBeUndefined();
+  });
+
+  describe("a new thread's first message, back from a run that closed first", () => {
+    const first = { id: `first-${SID}`, displayText: 'fix it', outgoing: 'fix it', first: true };
+    beforeEach(() => {
+      saveFirstMessage(SID, { displayText: 'fix it', outgoing: 'fix it' });
+      messageStore.queuedBySession = { [SID]: [first] };
+      messageStore.queuePausedBySession = { [SID]: true };
+    });
+
+    it('goes once: Resume sends it, and the next run has it nowhere', () => {
+      messageStore.resumeQueue(SID);
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith(SID, 'fix it', undefined, undefined);
+      expect(loadQueues()[SID]).toBeUndefined();
+    });
+
+    it('leaves the queue when the history shows main had it after all', () => {
+      messageStore.submitMessage(SID, { displayText: 'and this', outgoing: 'and this' });
+      messageStore.queuedBySession = { [SID]: [first, { id: '2', displayText: 'later', outgoing: 'later' }] };
+      messageStore.replayEvents(SID, [{ type: 'user_message', text: 'fix it', uuid: 'u1' }]);
+      expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['later']);
+      expect(loadQueues()[SID]?.map((m) => m.outgoing)).toEqual(['later']);
+    });
   });
 
   it('editQueuedMessage hands back the prompt as typed, with its attachments', () => {

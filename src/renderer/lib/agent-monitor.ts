@@ -13,8 +13,8 @@
  * from its task alone, so nothing that keeps the thread working is missing.
  */
 import type { ChatMessage, ChatToolCallMessage } from '../stores/messages.svelte.js';
-import { AGENT_TASK_TYPES, type BackgroundTask } from '../stores/backgroundTask.svelte.js';
-import type { LiveBackgroundTask } from '../../shared/types.js';
+import type { BackgroundTask } from '../stores/backgroundTask.svelte.js';
+import { AGENT_TASK_TYPES, type LiveBackgroundTask } from '../../shared/types.js';
 import { toolViewOf } from '../../shared/tool-view.js';
 import type { AgentSpriteState } from './agent-sprite.js';
 import { agentCallInput, isAgentCall } from './message-view.js';

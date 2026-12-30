@@ -446,8 +446,9 @@ export type AgentEvent =
   | { type: 'task_progress'; taskId: string; toolUseId?: string; description: string; summary?: string; lastToolName?: string; totalTokens: number; toolUses: number; durationMs: number }
   | { type: 'task_notification'; taskId: string; toolUseId?: string; taskStatus: 'completed' | 'failed' | 'stopped'; summary: string; outputFile: string; totalTokens?: number; toolUses?: number; durationMs?: number }
   /** Authoritative list of every live background task (replace semantics).
-   *  Foreground tasks, which the turn waits on, aren't in it. */
-  | { type: 'background_tasks_changed'; tasks: LiveBackgroundTask[] }
+   *  Foreground tasks, which the turn waits on, aren't in it. `at`: when the
+   *  agent sent it (epoch ms), which main adds (see openCutOff). */
+  | { type: 'background_tasks_changed'; tasks: LiveBackgroundTask[]; at?: number }
   /** Every prompt the agent has scheduled for itself and that is still to
    *  run (replace semantics). Kept in the history, so main knows which of
    *  them the agent brings back when it starts again. */
@@ -501,7 +502,7 @@ export type AgentEvent =
   | { type: 'limit_request'; requestId: string; limit: LimitKind; used: number; reachedAt: number; nextAllowance: number }
   // How it ended. `allowance`: the new point to stop at after Continue, kept
   // in the log so a thread's spend allowance survives a restart.
-  | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' }
+  | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' | 'withdrawn' }
   // Memory auto-save status
   | { type: 'memory_autosave'; status: 'started' | 'completed' | 'skipped'; filesWritten?: string[] }
   // Rewind checkpoint
@@ -551,6 +552,11 @@ export interface LiveBackgroundTask {
   shellKind?: string;
   observerOwned?: boolean;
 }
+
+/** Task types that are an agent at work: a subagent, or a workflow run here
+ *  or remotely. Not a background shell ('local_bash'): that can be a dev
+ *  server that never ends. */
+export const AGENT_TASK_TYPES: ReadonlySet<string> = new Set(['local_agent', 'local_workflow', 'remote_agent']);
 
 /** A prompt the agent scheduled for itself: a repeating or one-time prompt,
  *  or a wakeup of the loop it is in. Its text isn't kept. */
@@ -1537,9 +1543,10 @@ export interface McpAddServerOpts {
 /** Renderer → main request to show a desktop notification. Main gates on
  *  window focus and the per-kind settings, so callers can fire unconditionally. */
 export interface OsNotificationRequest {
-  kind: 'turn_complete' | 'permission_request' | 'pr_alert' | 'plan_usage';
-  /** Session to focus when the notification is clicked. */
-  sessionId: string;
+  kind: 'turn_complete' | 'permission_request' | 'pr_alert' | 'plan_usage' | 'schedule_failed';
+  /** Session to focus when the notification is clicked. None for a scheduled
+   *  run that started no thread: a click only brings the window back. */
+  sessionId?: string;
   title: string;
   body: string;
 }
@@ -2652,7 +2659,8 @@ export interface GroveBenchSettings {
   closeWindow: CloseWindowAction;
 
   // Notifications (OS-level; shown only while the window is unfocused)
-  /** Notify when an agent finishes a turn. Default true. */
+  /** Notify when an agent finishes a turn, or a scheduled run can't start.
+   *  Default true. */
   notifyOnTurnComplete: boolean;
   /** Notify when an agent is blocked waiting on a permission decision. Default true. */
   notifyOnPermission: boolean;
