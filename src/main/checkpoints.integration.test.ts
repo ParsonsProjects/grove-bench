@@ -197,10 +197,12 @@ describe('checkpoints with real git', () => {
     // Moved, not written over: git hides it on Windows, which refuses that.
     fs.renameSync(git, `${git}-real`);
     fs.writeFileSync(git, 'gitdir: /nowhere\n');
-    await expect(mgr.list('s1', wt)).rejects.toThrow(/not a git repository/);
-    await expect(mgr.history('s1', wt)).rejects.toThrow(/not a git repository/);
-    await expect(mgr.files('s1', wt, 'u1', 'turn')).rejects.toThrow(/not a git repository/);
-    await expect(new CheckpointManager().diff('s1', wt, 'u1')).rejects.toThrow(/not a git repository/);
+    // Newer git: "gitfile does not point to a valid repository".
+    const unreadable = /fatal: .*repository/;
+    await expect(mgr.list('s1', wt)).rejects.toThrow(unreadable);
+    await expect(mgr.history('s1', wt)).rejects.toThrow(unreadable);
+    await expect(mgr.files('s1', wt, 'u1', 'turn')).rejects.toThrow(unreadable);
+    await expect(new CheckpointManager().diff('s1', wt, 'u1')).rejects.toThrow(unreadable);
     fs.renameSync(`${git}-real`, git);
     expect((await mgr.list('s1', wt)).map((c) => c.uuid)).toEqual(['u1']);
   });
