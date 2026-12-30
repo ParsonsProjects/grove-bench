@@ -774,6 +774,9 @@ const api: Record<string, unknown> = {
   gitRebase: async () => ({ success: true }),
   gitCherryPick: async () => ({ success: false, conflicts: ['src/auth/session.ts'] }),
   gitSquash: async () => ({ success: true }),
+  // Read as the window opens, by the notice about threads in the trash.
+  getTrashedThreads: async () => [],
+  trashedThreadsShown: async () => [],
   // Read by the delete dialogs and Create PR; the Proxy's undefined isn't a result.
   getBranchCommits: async () => ({ commits: [] }),
   // The Branch view (the default) names its base; Uncommitted doesn't.
