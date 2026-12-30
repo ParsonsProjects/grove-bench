@@ -93,11 +93,13 @@
   markedStreaming.use({ renderer: { ...codeRenderer(false), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
 
   /** Raw HTML a reply can't use: a form would navigate the app window, and
-   *  the rest would let it draw outside its own message, over a permission
-   *  prompt or in place of its command. */
+   *  so would an image map's link, which the click handler doesn't see (it isn't an <a>).
+   *  The rest would let it draw outside its own message, over a permission
+   *  prompt or in place of its command, or press one of the app's buttons
+   *  (a label's `for`). */
   const SANITIZE = {
-    FORBID_TAGS: ['form', 'style', 'dialog'],
-    FORBID_ATTR: ['style', 'popover', 'popovertarget', 'popovertargetaction'],
+    FORBID_TAGS: ['form', 'style', 'dialog', 'map', 'area'],
+    FORBID_ATTR: ['style', 'popover', 'popovertarget', 'popovertargetaction', 'command', 'commandfor', 'for'],
   };
   /** For text a stranger may have written: nothing in it loads by itself. */
   const SANITIZE_NO_MEDIA = {
