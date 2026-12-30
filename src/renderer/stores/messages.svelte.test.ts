@@ -1502,6 +1502,51 @@ describe('cycleMode', () => {
     expect(messageStore.getMode(SID)).toBe('default');
   });
 
+  describe('past a mode the agent refuses', () => {
+    const cycle = async () => { messageStore.cycleMode(SID); await flushPromises(); return messageStore.getMode(SID); };
+    const flushPromises = () => new Promise((r) => setTimeout(r, 0));
+    const warnings = () => messageStore.getMessages(SID).filter((m) => m.kind === 'system' && m.level === 'warning').length;
+
+    beforeEach(() => {
+      messageStore.ingestEvent(SID, {
+        type: 'controls_sync', values: {},
+        descriptors: [{ id: 'permissionMode', label: 'Mode', default: 'default', options: ['default', 'auto', 'readSafe'].map((value) => ({ value, label: value })) }],
+      });
+      messageStore.modeBySession[SID] = 'default';
+      messageStore.setModelOverride(SID, 'model-a');
+      mockGroveBench.setMode.mockImplementation((_id: string, mode: string) =>
+        mode === 'auto' ? Promise.reject(new Error('auto mode unavailable for this model')) : Promise.resolve());
+    });
+    afterEach(() => { mockGroveBench.setMode.mockReset(); mockGroveBench.setMode.mockResolvedValue(undefined); });
+
+    it('goes on to the next one, with one warning', async () => {
+      expect(await cycle()).toBe('default');
+      expect(await cycle()).toBe('readSafe');
+      expect(await cycle()).toBe('default');
+      expect(await cycle()).toBe('readSafe');
+      expect(warnings()).toBe(1);
+    });
+
+    it('tries it again when picked by hand, on another model, or once the agent starts again', async () => {
+      await cycle();
+      mockGroveBench.setMode.mockClear();
+      await messageStore.setMode(SID, 'auto');
+      expect(mockGroveBench.setMode).toHaveBeenCalledWith(SID, 'auto');
+      messageStore.setModelOverride(SID, 'model-b');
+      await cycle();
+      expect(mockGroveBench.setMode).toHaveBeenLastCalledWith(SID, 'auto');
+      messageStore.ingestEvent(SID, { type: 'mode_sync', mode: 'default', source: 'session' });
+      mockGroveBench.setMode.mockResolvedValue(undefined);
+      expect(await cycle()).toBe('auto');
+    });
+
+    it('stays put when every other one was refused', async () => {
+      mockGroveBench.setMode.mockRejectedValue(new Error('no agent'));
+      for (let i = 0; i < 3; i++) await cycle();
+      expect(messageStore.getMode(SID)).toBe('default');
+      expect(warnings()).toBe(2);
+    });
+  });
 });
 
 describe('sendCommand', () => {

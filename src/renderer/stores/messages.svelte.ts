@@ -608,6 +608,9 @@ class MessageStore {
    *  Prevents stale SDK mode_sync events from overwriting the user's choice.
    *  Cleared on system_init (new query) or authoritative session mode_sync. */
   private userExplicitMode: Record<string, boolean> = {};
+  /** Modes a switch to was refused, on `model`, since the agent last started
+   *  (Auto, for a model or account without it): cycleMode skips them. */
+  private refusedModes: Record<string, { model: string; modes: Set<PermissionMode> }> = {};
 
   private cleanups = new Map<string, () => void>();
 
@@ -1963,20 +1966,28 @@ class MessageStore {
 
   async setMode(sessionId: string, mode: PermissionMode) {
     const previousMode = this.modeBySession[sessionId] ?? 'default';
+    const model = this.modelBySession[sessionId] ?? '';
     this.modeBySession[sessionId] = mode;
     // Mark as user-explicit so stale SDK mode_sync events don't overwrite it
     this.userExplicitMode[sessionId] = true;
     try {
       await window.groveBench.setMode(sessionId, mode);
+      this.refusedModes[sessionId]?.modes.delete(mode);
     } catch (e) {
       // Roll back to previous mode if the IPC failed
       console.warn('[setMode] IPC failed, rolling back:', e);
+      this.refusedModes[sessionId] = { model, modes: new Set([...this.refusedOn(sessionId, model), mode]) };
       // Unless another was picked meanwhile.
       if (this.modeBySession[sessionId] !== mode) return;
       this.modeBySession[sessionId] = previousMode;
       delete this.userExplicitMode[sessionId];
       this.pushMessage(sessionId, { kind: 'system', id: nextId(), level: 'warning', text: "Couldn't switch the mode. The thread is still in the one it was in." });
     }
+  }
+
+  private refusedOn(sessionId: string, model: string): ReadonlySet<PermissionMode> {
+    const refused = this.refusedModes[sessionId];
+    return refused?.model === model ? refused.modes : new Set();
   }
 
   cycleMode(sessionId: string) {
@@ -1987,12 +1998,16 @@ class MessageStore {
     const declared = this.getControlDescriptors(sessionId)
       .find((d) => d.id === CONTROL_IDS.permissionMode)
       ?.options.map((o) => o.value as PermissionMode);
-    const modes: readonly PermissionMode[] = declared && declared.length > 0
+    const offered: readonly PermissionMode[] = declared && declared.length > 0
       ? declared
       : ['default', 'acceptEdits', 'readSafe'];
+    // One just refused would be again, and stop the cycle there. Picking it
+    // from the list still tries.
+    const refused = this.refusedOn(sessionId, this.modelBySession[sessionId] ?? '');
+    const modes = offered.filter((m) => m === current || !refused.has(m));
     const idx = modes.indexOf(current);
     const next = modes[(idx + 1) % modes.length];
-    void this.setMode(sessionId, next);
+    if (next && next !== current) void this.setMode(sessionId, next);
   }
 
   private pushMessage(sessionId: string, msg: ChatMessage) {
@@ -3218,6 +3233,7 @@ class MessageStore {
     if (event.source === 'session') {
       this.modeBySession[sessionId] = event.mode;
       delete this.userExplicitMode[sessionId];
+      delete this.refusedModes[sessionId];
     } else if (!this.userExplicitMode[sessionId]) {
       this.modeBySession[sessionId] = event.mode;
     }
@@ -3624,7 +3640,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queuePausedBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.pendingMessageAfterClear, this.stoppingSession, this.awaitingResponse, this.userExplicitMode,
+      this.pendingMessageAfterClear, this.stoppingSession, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
