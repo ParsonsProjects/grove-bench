@@ -515,7 +515,7 @@
 
   function warnUnsaved(saved: Saved) {
     if (saved === 'text') showDropMessage("Put aside. The files put aside in this thread are too big to save, so they won't be there after a restart.", false, 6000);
-    else if (saved === 'none') showDropMessage("Put aside, but it couldn't be saved, so a restart would lose it.", true, 6000);
+    else if (saved === 'part') showDropMessage("Put aside, but there isn't room to save every message put aside in this thread, so a restart would lose some.", true, 6000);
     // The larger editor covers the list of them.
     else if (expanded) showDropMessage('Put aside. Alt+S in the empty box brings it back.', false);
   }
@@ -954,8 +954,9 @@
   />
 
   <!-- One box: what you type, and under it what it goes to and how. It
-       grows when the resize handle is dragged. -->
-  <div class="mx-4 mb-3 mt-2 min-h-0 grow flex flex-col bg-card border border-input focus-within:border-ring" data-message-box>
+       grows when the resize handle is dragged. In a small window the lists
+       above it shrink and scroll, down to a row each, before it does. -->
+  <div class="mx-4 mb-3 mt-2 min-h-20 grow flex flex-col bg-card border border-input focus-within:border-ring" data-message-box>
     <div class="relative grow min-h-0 flex flex-col">
     <textarea
       bind:this={textarea}

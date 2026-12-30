@@ -8,6 +8,7 @@ import { arrivalScene } from './arrivalScene.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { groupStore } from './groups.svelte.js';
 import { todoStore } from './todo.svelte.js';
+import { promptStash } from './promptStash.svelte.js';
 import { boardStore } from './board.svelte.js';
 import type { ControlDescriptor } from '../../shared/types.js';
 
@@ -635,6 +636,27 @@ describe('draftStore.start', () => {
     expect(arrivalScene.for('new1')).toBeNull();
     // The draft says what went wrong; no toast as well.
     expect(store.error).toBeNull();
+  });
+
+  it('gives what was put aside while it started to the next try, when main refuses', async () => {
+    const ids = ['new1', 'new2'];
+    vi.mocked(crypto.randomUUID).mockImplementation(() => ids.shift() as ReturnType<typeof crypto.randomUUID>);
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    const started = draftStore.start();
+    promptStash.add('new1', 'and then this', [{ type: 'text', name: 'a.txt', content: 'x' }]);
+    fail(new Error('Branch "feat/x" already exists'));
+    expect(await started).toBe(false);
+    expect(promptStash.list('new1')).toEqual([]);
+    expect(localStorage.getItem('grove-bench:prompt-stash:new1')).toBeNull();
+
+    createSessionMock().mockResolvedValue({ id: 'new2', branch: 'grove/new2', agentType: 'claude-code' });
+    expect(await draftStore.start()).toBe(true);
+    expect(promptStash.list('new2')).toEqual([expect.objectContaining({ text: 'and then this', attachments: [expect.objectContaining({ name: 'a.txt' })] })]);
+    promptStash.clear('new2');
   });
 
   it('drops the To do flag of a row flagged while it started, when main refuses', async () => {

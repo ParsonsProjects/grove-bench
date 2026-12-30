@@ -96,11 +96,12 @@
   }
 </script>
 
-<div class="relative" bind:this={root}>
+<!-- In a small window it shrinks, down to its heading and one row. -->
+<div class="relative shrink-[4] flex flex-col {queue.length > 0 || steers.length > 0 ? 'min-h-13.5' : 'min-h-0'}" bind:this={root}>
   {#if queue.length > 0 || steers.length > 0}
-    <div class="px-4 pt-2" data-testid="message-queue">
-      <div class="flex items-center gap-2 text-xs text-muted-foreground mb-1">
-        <span>
+    <div class="px-4 pt-2 min-h-0 flex flex-col" data-testid="message-queue">
+      <div class="flex items-center gap-2 text-xs text-muted-foreground mb-1 shrink-0">
+        <span class="min-w-0 truncate">
           {summary}
           {#if queue.length > 0 && paused}
             <span class="text-amber-500">· paused</span>
@@ -139,9 +140,9 @@
           {/if}
         </div>
       </div>
-      <ul class="flex flex-col gap-1 max-h-32 overflow-y-auto">
+      <ul class="flex flex-col gap-1 min-h-6.5 max-h-32 overflow-y-auto">
         {#each steers as steer (steer.id)}
-          <li class="flex items-center gap-2 text-xs border border-border/70 bg-card/60 px-2 py-1" data-testid="steer-row">
+          <li class="shrink-0 flex items-center gap-2 text-xs border border-border/70 bg-card/60 px-2 py-1" data-testid="steer-row">
             <Pulse size="xs" class="mx-0.5" />
             <span class="min-w-0 flex-1 truncate text-foreground/90" title={steer.displayText}>{firstLine(steer.displayText)}</span>
             {#if steer.phase === 'holding'}
@@ -163,7 +164,7 @@
           {@const editing = edit?.id === item.id}
           <li
             data-queued={item.id}
-            class="flex {open ? 'items-start' : 'items-center'} gap-2 text-xs border border-border/70 px-2 py-1
+            class="shrink-0 flex {open ? 'items-start' : 'items-center'} gap-2 text-xs border border-border/70 px-2 py-1
               {editing ? 'border-l-2 border-l-primary bg-accent' : 'bg-card/60'}"
           >
             <span class="text-muted-foreground shrink-0 font-mono">{i + 1}.</span>

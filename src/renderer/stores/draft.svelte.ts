@@ -9,6 +9,7 @@ import { store as sessionStore } from './sessions.svelte.js';
 import { pickedProjectStore } from './pickedProject.svelte.js';
 import { boardStore } from './board.svelte.js';
 import { groupStore } from './groups.svelte.js';
+import { promptStash, type StashedPrompt } from './promptStash.svelte.js';
 import { todoStore } from './todo.svelte.js';
 import { messageStore } from './messages.svelte.js';
 import { arrivalScene } from './arrivalScene.svelte.js';
@@ -67,6 +68,9 @@ export interface Draft {
   /** The follow-up this draft was started from (openFollowUp): the thread
    *  is noted against it once it starts. */
   followUpId?: string;
+  /** Messages put aside (Alt+S) in the thread while it started, when main
+   *  refused it: the next try gets them. */
+  putAside?: StashedPrompt[];
 }
 
 /** Whether a draft has a first message to send: something typed, or
@@ -650,7 +654,8 @@ class DraftStore {
       return false;
     }
     this.discard();
-    const started = await this.launch(d, (message, onScreen) => {
+    const started = await this.launch(d, (message, onScreen, putAside) => {
+      draft.putAside = putAside;
       // Back to the draft, message and all, unless one with a message or
       // files has been opened since: that one is kept and the error goes in
       // a toast.
@@ -723,8 +728,9 @@ class DraftStore {
   /** Add the thread's row, create it in main and send `d.text` (with its
    *  attachments) as its first message once main has it. `refused` runs when
    *  main refuses a thread that is still open, with whether its row was on
-   *  screen. The new thread's id, or null when it didn't start. */
-  private async launch(d: Draft, refused: (message: string, onScreen: boolean) => void, focus = true): Promise<string | null> {
+   *  screen and the messages put aside in it. The new thread's id, or null
+   *  when it didn't start. */
+  private async launch(d: Draft, refused: (message: string, onScreen: boolean, putAside: StashedPrompt[]) => void, focus = true): Promise<string | null> {
     const text = d.text.trim();
     // Text files go in the message text; images and other files alongside it.
     const { tags, images, files } = attachmentPayload(d.attachments);
@@ -756,6 +762,7 @@ class DraftStore {
       ...(placeholderName ? { displayName: placeholderName } : {}),
       ...(!direct && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
     }, focus);
+    if (d.putAside?.length) promptStash.adopt(id, d.putAside);
     // The draft's box goes, so the keyboard waits for the thread's.
     if (focus) sessionStore.messageBoxFocus = id;
     const stopsBefore = messageStore.userStopCount(id);
@@ -816,9 +823,10 @@ class DraftStore {
       // Closed or deleted while main was checking: the user is done with it,
       // so the draft stays gone and nothing is reported.
       const dropped = !this.stillOpen(id);
+      const putAside = promptStash.list(id);
       dropRow(id);
       if (dropped) return null;
-      refused(message, onScreen);
+      refused(message, onScreen, putAside);
       return null;
     }
   }
@@ -836,6 +844,7 @@ function dropRow(id: string): void {
   sessionStore.removeSession(id);
   todoStore.forget(id); // it can be flagged while it starts
   messageStore.destroySession(id);
+  promptStash.clear(id);
   arrivalScene.end(id);
 }
 

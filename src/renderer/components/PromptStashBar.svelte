@@ -36,17 +36,18 @@
   }
 </script>
 
-<div class="relative">
+<!-- In a small window it shrinks, down to its heading and one row. -->
+<div class="relative shrink-[4] flex flex-col {items.length > 0 ? 'min-h-13.5' : 'min-h-0'}">
   {#if items.length > 0}
-    <div class="px-4 pt-2" data-testid="prompt-stash">
-      <p class="text-xs text-muted-foreground mb-1 truncate">
+    <div class="px-4 pt-2 min-h-0 flex flex-col" data-testid="prompt-stash">
+      <p class="text-xs text-muted-foreground mb-1 shrink-0 truncate">
         {items.length} put aside · Alt+S in the empty box brings {items.length === 1 ? 'it' : 'the first'} back
       </p>
-      <ul bind:this={listEl} class="flex flex-col gap-1 max-h-32 overflow-y-auto">
+      <ul bind:this={listEl} class="flex flex-col gap-1 min-h-6.5 max-h-32 overflow-y-auto">
         {#each items as item, i (item.id)}
           {@const more = lines(item).length - 1}
           {@const files = item.attachments.length}
-          <li class="flex items-center gap-2 text-xs border border-border/70 bg-card/60 px-2 py-1">
+          <li class="shrink-0 flex items-center gap-2 text-xs border border-border/70 bg-card/60 px-2 py-1">
             <button
               type="button"
               class="min-w-0 flex-1 truncate text-left cursor-pointer text-foreground/90"

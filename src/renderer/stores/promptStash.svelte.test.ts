@@ -57,13 +57,38 @@ describe('promptStash', () => {
     expect(again.list(SID)).toEqual([expect.objectContaining({ text: 'look', attachments: [notes] })]);
   });
 
-  it('keeps no old copy when it can\'t save', async () => {
+  it('counts what other threads saved, so the queue and settings have room', async () => {
+    const stash = await start();
+    expect(stash.add(SID, 'one', [image(1_400_000)])).toBe('all');
+    expect(stash.add('s2', 'two', [image(1_400_000)])).toBe('text');
+
+    const again = await start();
+    expect(again.list(SID)[0].attachments).toHaveLength(1);
+    expect(again.list('s2')).toEqual([expect.objectContaining({ text: 'two', attachments: [] })]);
+  });
+
+  it('leaves out text files, then the longest message, before the others', async () => {
     const stash = await start();
     stash.add(SID, 'one', []);
-    const full = () => { throw new Error('QuotaExceededError'); };
-    vi.mocked(localStorage.setItem).mockImplementationOnce(full).mockImplementationOnce(full);
+    stash.add(SID, 'two', [{ type: 'text', name: 'log.txt', content: 'x'.repeat(3_000_000) }]);
+    expect((await start()).list(SID).map((p) => [p.text, p.attachments.length])).toEqual([['two', 0], ['one', 0]]);
 
-    expect(stash.add(SID, 'two', [])).toBe('none');
+    expect(stash.add(SID, 'y'.repeat(3_000_000), [])).toBe('part');
+    expect(stash.list(SID)).toHaveLength(3);
+    expect((await start()).list(SID).map((p) => p.text)).toEqual(['two', 'one']);
+  });
+
+  it('keeps no old copy when storage is full', async () => {
+    const stash = await start();
+    stash.add(SID, 'one', []);
+    const setItem = vi.mocked(localStorage.setItem);
+    const before = setItem.getMockImplementation();
+    setItem.mockImplementation(() => { throw new Error('QuotaExceededError'); });
+    try {
+      expect(stash.add(SID, 'two', [])).toBe('part');
+    } finally {
+      setItem.mockImplementation(before!);
+    }
     expect(stash.list(SID)).toHaveLength(2);
     expect(localStorage.getItem(KEY)).toBeNull();
   });

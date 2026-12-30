@@ -11,13 +11,15 @@ export interface StashedPrompt {
 }
 
 const STORAGE_PREFIX = 'grove-bench:prompt-stash:';
-/** The most saved for one thread, in characters. localStorage holds about
- *  5 million for the whole app, and the queue and settings need it too. */
-const MAX_SAVED = 2_000_000;
+/** The most saved over all threads, in characters: with images and files,
+ *  and with only the text. localStorage holds about 5 million for the whole
+ *  app, and a full one loses other things, such as the saved queue. */
+const MAX_WITH_FILES = 2_000_000;
+const MAX_TEXT = 3_000_000;
 
-/** Whether a change will outlast a restart: all of it, all but the images and
- *  other files, or none. */
-export type Saved = 'all' | 'text' | 'none';
+/** Whether a thread's list will outlast a restart: all of it, all but some of
+ *  its files, or only part of its messages. */
+export type Saved = 'all' | 'text' | 'part';
 
 const isEmpty = (p: { text: string; attachments: readonly AttachedFile[] }) => !p.text.trim() && p.attachments.length === 0;
 
@@ -36,27 +38,50 @@ function load(sessionId: string): StashedPrompt[] {
   }
 }
 
+/** How much the other threads' lists take up. */
+function savedElsewhere(key: string): number {
+  let size = 0;
+  for (let i = 0; i < localStorage.length; i++) {
+    const other = localStorage.key(i);
+    if (other?.startsWith(STORAGE_PREFIX) && other !== key) size += localStorage.getItem(other)?.length ?? 0;
+  }
+  return size;
+}
+
+/** Save a thread's list, leaving out as little as will fit: images and files
+ *  first, then text files, then the longest messages. */
 function persist(sessionId: string, items: StashedPrompt[]): Saved {
   const key = STORAGE_PREFIX + sessionId;
-  const write = (list: StashedPrompt[]): boolean => {
-    try {
+  try {
+    // Out first: it would bring back what has been sent since.
+    localStorage.removeItem(key);
+    if (items.length === 0) return 'all';
+    const elsewhere = savedElsewhere(key);
+    const write = (list: StashedPrompt[], max: number): boolean => {
       const json = JSON.stringify(list);
-      if (json.length > MAX_SAVED) return false;
-      if (list.length === 0) localStorage.removeItem(key);
-      else localStorage.setItem(key, json);
-      return true;
-    } catch {
-      return false;
+      if (elsewhere + json.length > max) return false;
+      try {
+        localStorage.setItem(key, json);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const keeping = (keep: (a: AttachedFile) => boolean) => items
+      .map((p) => ({ ...p, attachments: p.attachments.filter(keep) }))
+      .filter((p) => !isEmpty(p));
+
+    if (write(items, MAX_WITH_FILES)) return 'all';
+    if (write(keeping((a) => a.type === 'text'), MAX_TEXT)) return 'text';
+    let left = keeping(() => false);
+    if (write(left, MAX_TEXT)) return 'text';
+    while (left.length > 1) {
+      const longest = left.reduce((a, b) => (b.text.length > a.text.length ? b : a));
+      left = left.filter((p) => p !== longest);
+      if (write(left, MAX_TEXT)) break;
     }
-  };
-  if (write(items)) return 'all';
-  const textOnly = items
-    .map((p) => ({ ...p, attachments: p.attachments.filter((a) => a.type === 'text') }))
-    .filter((p) => !isEmpty(p));
-  if (write(textOnly)) return 'text';
-  // The copy saved before would bring back what has been sent since.
-  try { localStorage.removeItem(key); } catch { /* nothing more to do */ }
-  return 'none';
+  } catch { /* storage is turned off */ }
+  return 'part';
 }
 
 let nextId = 1;
@@ -95,6 +120,11 @@ class PromptStashStore {
     if (!item) return null;
     const held = isEmpty(box) ? [] : [{ ...box, id: `ps-${Date.now()}-${nextId++}` }];
     return { item, saved: this.set(sessionId, items.flatMap((p) => (p.id === id ? held : [p]))) };
+  }
+
+  /** Give a thread the messages put aside in one that didn't start. */
+  adopt(sessionId: string, items: StashedPrompt[]): void {
+    this.set(sessionId, items);
   }
 
   remove(sessionId: string, id: string): void {
