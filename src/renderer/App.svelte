@@ -53,6 +53,7 @@
   import { agentMonitorStore } from './stores/agentMonitor.svelte.js';
   import { goalStore } from './stores/goals.svelte.js';
   import { panelStore } from './stores/panels.svelte.js';
+  import { commandPaletteStore } from './stores/commandPalette.svelte.js';
   import { previewStore } from './stores/preview.svelte.js';
   import { backgroundAgentStore } from './stores/background-agent.svelte.js';
   import { linkedStore } from './stores/linked.svelte.js';
@@ -74,6 +75,8 @@
   let showAnalyticsConsent = $state(false);
   // Loaded the first time it opens (Ctrl+R or the search button).
   const loadSessionFinder = lazyComponent(() => import('./components/SessionFinder.svelte'));
+  // The command palette (Ctrl+K).
+  const loadCommandPalette = lazyComponent(() => import('./components/CommandPalette.svelte'));
   const loadBackgroundAgentDialog = lazyComponent(() => import('./components/BackgroundAgentDialog.svelte'));
   const loadLinkProjectDialog = lazyComponent(() => import('./components/LinkProjectDialog.svelte'));
   // New follow-up, from the + in the Follow-ups drawer or the board.
@@ -412,6 +415,7 @@
       return;
     }
     if (matchesKey(e, 'r')) press(() => { store.finderOpen = !store.finderOpen; }, store.finderOpen);
+    else if (matchesKey(e, 'k')) press(() => { commandPaletteStore.open = !commandPaletteStore.open; }, commandPaletteStore.open);
     else if (matchesKey(e, 'b')) press(() => bookmarkStore.toggleDrawer());
     else if (e.key === ',') press(() => { settingsStore.panelOpen = !settingsStore.panelOpen; }, settingsStore.panelOpen);
     else if (matchesKey(e, 'g')) press(() => goHome());
@@ -792,6 +796,12 @@
 {#if store.finderOpen}
   {#await loadSessionFinder() then SessionFinder}
     <SessionFinder onclose={() => store.finderOpen = false} />
+  {/await}
+{/if}
+
+{#if commandPaletteStore.open}
+  {#await loadCommandPalette() then CommandPalette}
+    <CommandPalette onclose={() => commandPaletteStore.open = false} />
   {/await}
 {/if}
 

@@ -17,7 +17,7 @@ Closing a thread or deleting it closes its terminal and ends everything started 
 
 ## Keys
 
-The terminal gets nearly every key you press in it, `Tab`, `Esc` and the `Ctrl` keys included, so your shell works as it does anywhere else. That means `Ctrl+R`, `Ctrl+B`, `Ctrl+N`, `Ctrl+G` and `Ctrl+F`, and `Alt+M`, `Alt+E` and `Alt+T`, don't do what they do in the rest of Grove Bench. These still do:
+The terminal gets nearly every key you press in it, `Tab`, `Esc` and the `Ctrl` keys included, so your shell works as it does anywhere else. That means `Ctrl+R`, `Ctrl+K`, `Ctrl+B`, `Ctrl+N`, `Ctrl+G` and `Ctrl+F`, and `Alt+M`, `Alt+E` and `Alt+T`, don't do what they do in the rest of Grove Bench. These still do:
 
 | Shortcut | Action |
 |----------|--------|

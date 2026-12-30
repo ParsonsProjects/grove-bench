@@ -39,6 +39,7 @@ These leave you in the message box, so you can look and keep typing. Press the s
 | Shortcut | Action |
 |----------|--------|
 | `Ctrl+F` | Search in the thread: `Up` / `Down` choose a match, `Enter` goes to it, `Escape` closes |
+| `Ctrl+K` | Open or close the [command palette](#command-palette): run nearly anything by name |
 | `Ctrl+R` | Find a thread, a message or a page (such as **memory** or **settings git**). Picking one puts you in its message box; `Esc` takes you back to where you were |
 | `Ctrl+G` | Back to **Pick a thread** (or the [grove map](settings.md#the-grove-general)), with no thread open. Clicking the tree logo at the left of the title bar does the same |
 | `Ctrl+N` | New thread draft (in the project picked in the sidebar, or the open thread's) |
@@ -51,7 +52,23 @@ In the finder, `Up` / `Down` and `Page Up` / `Page Down` move through the result
 
 Inside a Preview page, browser keys work as usual (`F5`, `F12`, `Alt+Left`). See [Preview tab](preview-tab.md#keys-inside-the-page).
 
-In the terminal, the shell keeps its own keys, such as `Ctrl+R`, `Ctrl+B` and `Alt+M`. See [Terminal tab](terminal-tab.md).
+In the terminal, the shell keeps its own keys, such as `Ctrl+R`, `Ctrl+K` and `Alt+M`. See [Terminal tab](terminal-tab.md).
+
+## Command Palette
+
+`Ctrl+K` lists what you can do right now: start a thread, open a panel, change the agent's mode or model, open a part of Settings, and more. Type a few letters of what you want, such as **term**, **mode plan** or **settings git**, then press `Enter`. To find a thread or a message, use `Ctrl+R` instead.
+
+| Shortcut | Action |
+|----------|--------|
+| `Up` / `Down`, `Page Up` / `Page Down`, `Home` / `End` | Move through the commands |
+| `Enter` | Run the one you are on |
+| `Escape` or `Ctrl+K` | Close it, and go back to where you were |
+
+- Before you type, the last five commands you ran from it come first.
+- A command with keys of its own shows them at the right.
+- **current** marks what is already on, such as the mode the thread is in.
+- A command that deletes something is red.
+- `Enter` runs a command that deletes or closes a thread, stops the agent or changes its mode only once you have typed part of its name or moved to it with the arrow keys.
 
 ## Changes and By Turn
 

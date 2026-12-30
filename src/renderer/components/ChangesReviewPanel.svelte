@@ -9,6 +9,7 @@
   import { reviewStore } from '../stores/review.svelte.js';
   import { backgroundAgentStore } from '../stores/background-agent.svelte.js';
   import { changesFocusStore } from '../stores/changesFocus.svelte.js';
+  import { gitRequestStore } from '../stores/gitRequests.svelte.js';
   import type { GitStatusEntry, DiffScope, PrReviewEvent, PrReviewSubmitResult } from '../../shared/types.js';
   import ReviewDiffPanel from './ReviewDiffPanel.svelte';
   import LinkedChangesPanel from './LinkedChangesPanel.svelte';
@@ -84,6 +85,8 @@
 
   /** Rebase / squash / cherry-pick dialog (branch operations between agent branches). */
   let gitOpsOpen = $state(false);
+  // Asked for from the command palette, which opens this tab for it.
+  $effect(() => { if (gitRequestStore.take(sessionId, 'git-ops')) gitOpsOpen = true; });
   const loadGitOpsDialog = lazyComponent(() => import('./GitOpsDialog.svelte'));
 
   let gitStatus = $derived(gitStatusStore.getStatus(sessionId));

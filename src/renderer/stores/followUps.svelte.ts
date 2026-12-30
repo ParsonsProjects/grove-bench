@@ -299,6 +299,12 @@ class FollowUpsStore {
     }
   }
 
+  /** Open it, or bring it over a panel opened since that covers it. */
+  showDrawer(): void {
+    this.toggleDrawer(true);
+    this.opening = nextOpening();
+  }
+
   /** Show an in-progress follow-up in full, or on two lines again. Yours
    *  to keep: closing the drawer doesn't undo it. */
   toggleUnfolded(id: string): void {

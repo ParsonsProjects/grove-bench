@@ -130,6 +130,19 @@ describe('SideDock', () => {
     expect(landing.container.querySelector('[data-dock]')?.getAttribute('data-dock')).toBe('bookmarks');
   });
 
+  it('brings a covered Bookmarks back over what covers it, with the keyboard', async () => {
+    const { container } = render(SideDock, { shared: true });
+    const top = () => container.querySelector('[data-dock]')?.getAttribute('data-dock');
+    bookmarkStore.toggleDrawer(true);
+    followUpsStore.toggleDrawer(true);
+    await tick();
+    expect(top()).toBe('followups');
+    bookmarkStore.showDrawer();
+    await tick();
+    expect(top()).toBe('bookmarks');
+    expect(within(container).getByRole('complementary', { name: 'Bookmarks' }).contains(document.activeElement)).toBe(true);
+  });
+
   it('takes the keyboard for a new opening, not when it mounts again', async () => {
     const { rerender } = render(SideDock, { sessionId: SID });
     markdownPreviewStore.show('# Plan', 'PLAN.md', SID);

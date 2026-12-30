@@ -82,6 +82,13 @@ describe('Settings shortcut inside the Preview page', () => {
   });
 });
 
+describe('Ctrl+K inside the Preview page', () => {
+  it('is handed back to Grove, so the command palette opens from there', () => {
+    expect(isGroveWindowShortcut({ key: 'k', ctrl: true, shift: false, alt: false })).toBe(true);
+    expect(isGroveWindowShortcut({ key: 'k', ctrl: true, shift: true, alt: false })).toBe(false);
+  });
+});
+
 describe('Ctrl+G inside the Preview page', () => {
   it('is handed back to Grove, so it still goes back to Pick a thread', () => {
     expect(isGroveWindowShortcut({ key: 'g', ctrl: true, shift: false, alt: false })).toBe(true);

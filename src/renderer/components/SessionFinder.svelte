@@ -7,15 +7,7 @@
   import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
   import { goalStore } from '../stores/goals.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
-  import { followUpsStore } from '../stores/followUps.svelte.js';
-  import { memoryStore } from '../stores/memory.svelte.js';
-  import { bookmarkStore } from '../stores/bookmarks.svelte.js';
-  import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
-  import { boardStore } from '../stores/board.svelte.js';
-  import { helpStore } from '../stores/help.svelte.js';
-  import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
-  import { SETTINGS_SECTIONS } from '../lib/settings-search.js';
-  import { matchPages, type FinderPage } from '../lib/finder-pages.js';
+  import { allPages, matchPages, type FinderPage } from '../lib/finder-pages.js';
   import { returnFocus } from '../lib/return-focus.js';
   import { sortSessions } from '../lib/session-sort.js';
   import { createFinderIndex, finderSearch, detailLine, focusOnMatch, type FinderEntry } from '../lib/finder-search.js';
@@ -153,27 +145,6 @@
     return () => clearTimeout(timer);
   });
 
-  /** Every page there is to go to. A project's opens with the project picked
-   *  in the sidebar's tiles, as picking it there first would. */
-  function allPages(): FinderPage[] {
-    const many = store.repos.length > 1;
-    const inProject = (repo: string, label: string, openPage: () => void): FinderPage => ({
-      label,
-      project: many ? store.repoDisplayName(repo) : undefined,
-      open: () => { if (many) pickedProjectStore.pick(repo); openPage(); },
-    });
-    return [
-      ...store.repos.flatMap((repo) => [
-        inProject(repo, 'Follow-ups', () => followUpsStore.toggleDrawer(true)),
-        inProject(repo, 'Memory', () => { memoryStore.panelOpen = true; }),
-        inProject(repo, 'Skills', () => skillsPanelStore.showScheduled(repo)),
-      ]),
-      ...(settingsStore.current.boardView ? [{ label: 'Board', open: () => boardStore.show() }] : []),
-      { label: 'Bookmarks', open: () => { if (!bookmarkStore.drawerOpen) bookmarkStore.toggleDrawer(); } },
-      { label: 'Help', open: () => helpStore.show() },
-      ...SETTINGS_SECTIONS.map((s) => ({ label: `Settings: ${s.label}`, open: () => settingsStore.openAt(s.id) })),
-    ];
-  }
   let pageResults = $derived(matchPages(allPages(), query));
 
   function selectPage(page: FinderPage) {
