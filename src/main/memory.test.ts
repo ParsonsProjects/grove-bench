@@ -57,6 +57,13 @@ describe('Grove\'s own files (names starting with _)', () => {
     expect(() => memory.deleteMemoryFile(REPO, '_pruned-sessions\\1-sessions__a.md')).toThrow(/starting with _/);
   });
 
+  it('refuses a drive letter in front, which Windows reads as the same file', () => {
+    for (const p of ['C:_index.json', 'C:_pruned-sessions/1-sessions__a.md', 'c:repo\\overview.md']) {
+      expect(() => memory.readMemoryFile(REPO, p), p).toThrow(/Invalid memory path/);
+      expect(() => memory.deleteMemoryFile(REPO, p), p).toThrow(/Invalid memory path/);
+    }
+  });
+
   it('reads none of the others', () => {
     putFile('_compact-backup/2026-01-01/repo/a.md', 'backup');
     putFile('_pruned-sessions/nested/a.md', 'nested');

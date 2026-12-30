@@ -134,7 +134,10 @@ function checkGroveOwnPath(relativePath: string, access: 'read' | 'change'): voi
 
 function validateAndResolvePath(repoPath: string, relativePath: string, access: 'read' | 'change'): string {
   const normalized = path.normalize(relativePath);
-  if (path.isAbsolute(normalized) || normalized.startsWith('..')) {
+  // A drive letter too, though not absolute on its own: on Windows
+  // `C:_index.json` is `_index.json` in the memory folder when that is on C:,
+  // and the check for Grove's own files below wouldn't know it.
+  if (path.isAbsolute(normalized) || normalized.startsWith('..') || /^[a-z]:/i.test(normalized)) {
     throw new Error(`Invalid memory path: ${relativePath}`);
   }
   checkGroveOwnPath(normalized, access);
