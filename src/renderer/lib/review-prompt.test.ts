@@ -24,6 +24,15 @@ describe('buildReviewPrompt', () => {
     expect(out).toContain('```md\n# t\n```');
   });
 
+  it('fences code that has a fence in it with a longer one', () => {
+    const snippet = '```sh\nnpm start\n```';
+    expect(buildReviewPrompt([c({ filePath: 'README.md', snippet })])).toContain('````md\n' + snippet + '\n````\nUse let');
+  });
+
+  it('names the comparison a comment was written on', () => {
+    expect(buildReviewPrompt([c({ context: 'checkpoint #2, this turn' })])).toContain('### src/a.ts:5 (checkpoint #2, this turn)\n');
+  });
+
   it('flags comments on removed lines', () => {
     expect(buildReviewPrompt([c({ side: 'old' })])).toContain('(removed lines)');
   });

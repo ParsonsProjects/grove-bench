@@ -1,3 +1,4 @@
+import { fenceFor } from '../../shared/code-fence.js';
 import type { ReviewComment } from './diff-types.js';
 
 function fenceLang(filePath: string): string {
@@ -23,9 +24,10 @@ export function buildReviewPrompt(comments: ReviewComment[]): string {
     for (const c of list) {
       const where = c.startLine === c.endLine ? `${c.startLine}` : `${c.startLine}-${c.endLine}`;
       const sideNote = c.side === 'old' ? ' (removed lines)' : '';
-      const ctxNote = c.context ? ` — ${c.context}` : '';
+      const ctxNote = c.context ? ` (${c.context})` : '';
       parts.push(`\n### ${filePath}:${where}${sideNote}${ctxNote}`);
-      if (c.snippet.trim()) parts.push('```' + fenceLang(filePath) + '\n' + c.snippet + '\n```');
+      const fence = fenceFor(c.snippet);
+      if (c.snippet.trim()) parts.push(`${fence}${fenceLang(filePath)}\n${c.snippet}\n${fence}`);
       parts.push(c.body.trim());
     }
   }
