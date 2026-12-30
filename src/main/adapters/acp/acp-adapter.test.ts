@@ -759,6 +759,42 @@ describe('AcpAdapter', () => {
     expect(refused.find((e) => e.type === 'error')).toMatchObject({ auth: true, keyRejected: true });
   }, SPAWNS_TIMEOUT_MS);
 
+  it('flags a saved key its provider refuses in the middle of a thread, after one check', async () => {
+    let answer: boolean | null = false;
+    const verifyApiKey = vi.fn(async () => answer);
+    const adapter = new AcpAdapter({
+      ...def(),
+      apiKey: { envVar: 'FAKE_KEY_VAR', label: 'Fake key', helpUrl: 'https://example.com' },
+      verifyApiKey,
+      keyMayBeRefused: (e) => e.code === 400,
+    });
+    const handle = await adapter.start(config());
+    await until(handle, 'system_init');
+    const failedTurn = async () => {
+      handle.sendMessage({ text: 'http-400' });
+      return until(handle, 'result');
+    };
+
+    // No key saved: there is nothing to check.
+    expect((await failedTurn()).at(-1)).toMatchObject({ isError: true, errors: ['API key not valid'] });
+    expect(verifyApiKey).not.toHaveBeenCalled();
+
+    savedKeys.set('fake-acp', 'old-key');
+    const refused = await failedTurn();
+    expect(verifyApiKey.mock.calls).toEqual([['old-key']]);
+    expect(refused.find((e) => e.type === 'error')).toMatchObject({ auth: true, keyRejected: true, message: expect.stringContaining('API key not valid') });
+    expect(refused.at(-1)).not.toHaveProperty('errors');
+    expect(signIn.get('fake-acp')).toMatchObject({ signedIn: false });
+
+    // A key that works, or one that couldn't be checked, isn't flagged.
+    for (answer of [true, null]) {
+      const other = await failedTurn();
+      expect(other.some((e) => e.type === 'error')).toBe(false);
+      expect(other.at(-1)).toMatchObject({ isError: true, errors: ['API key not valid'] });
+    }
+    handle.close();
+  }, SPAWNS_TIMEOUT_MS);
+
   it('checks sign-in by opening a session it throws away', async () => {
     const checked = new AcpAdapter(def());
     // Never checked: assumed fine, and said to be unchecked.

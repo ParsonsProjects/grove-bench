@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { openCodeEnv, verifyOpenRouterKey } from './opencode.js';
+import { openCodeEnv, openRouterMayHaveRefused, verifyOpenRouterKey } from './opencode.js';
 import { ACP_PRESETS } from './presets.js';
 import { AcpAdapter } from './acp-adapter.js';
 
@@ -113,5 +113,15 @@ describe('verifyOpenRouterKey', () => {
     await expect(verifyOpenRouterKey('k', { fetchFn: answering(403) })).resolves.toBe(false);
     await expect(verifyOpenRouterKey('k', { fetchFn: answering(503) })).resolves.toBeNull();
     await expect(verifyOpenRouterKey('k', { fetchFn: vi.fn(async () => { throw new Error('offline'); }) })).resolves.toBeNull();
+  });
+});
+
+describe('openRouterMayHaveRefused', () => {
+  it('is only for a provider error on an OpenRouter model', () => {
+    const apiError = { data: { service: 'session', errorName: 'APIError' } };
+    expect(openRouterMayHaveRefused(apiError, FLASH)).toBe(true);
+    expect(openRouterMayHaveRefused(apiError, 'anthropic/claude-x')).toBe(false);
+    expect(openRouterMayHaveRefused({ data: { errorName: 'UnknownError' } }, FLASH)).toBe(false);
+    expect(openRouterMayHaveRefused({}, FLASH)).toBe(false);
   });
 });

@@ -95,3 +95,9 @@ export async function verifyOpenRouterKey(
 ): Promise<boolean | null> {
   return checkKeyWithGet(OPENROUTER_KEY_CHECK_URL, { Authorization: `Bearer ${key}` }, { refused: [401, 403], label: 'opencode', fetchFn });
 }
+
+/** OpenCode names a provider's error answer 'APIError' and leaves its status
+ *  out (1.19.6, acp/service.ts), so any on an OpenRouter model may be one. */
+export function openRouterMayHaveRefused(e: { data?: unknown }, model: string): boolean {
+  return model.startsWith('openrouter/') && isRecord(e.data) && e.data.errorName === 'APIError';
+}

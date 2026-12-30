@@ -27,7 +27,7 @@ import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
 import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
 import { withAgentIds } from './agent-ids.js';
-import { openCodeEnv, verifyOpenRouterKey } from './opencode.js';
+import { openCodeEnv, openRouterMayHaveRefused, verifyOpenRouterKey } from './opencode.js';
 import { geminiSignInMethod, verifyGeminiKey } from './gemini.js';
 
 export const ACP_PRESETS: AcpAgentDefinition[] = [
@@ -55,6 +55,9 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     },
     verifyApiKey: (key) => verifyGeminiKey(key),
     signInMethod: geminiSignInMethod,
+    // Gemini CLI 0.74.1 gives the HTTP status as the error's code
+    // (acpSession.ts); Google answers 400 for a key that isn't valid.
+    keyMayBeRefused: (e) => [400, 401, 403].includes(e.code),
     installCommand: 'npm install -g @google/gemini-cli',
     // https://geminicli.com/docs/cli/skills/. Google's docs don't say which
     // of the two wins on a name clash; guides say the .agents alias does
@@ -104,6 +107,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
       billingNote: 'Billed by OpenRouter for each request, at the price of the model you pick.',
     },
     verifyApiKey: (key) => verifyOpenRouterKey(key),
+    keyMayBeRefused: openRouterMayHaveRefused,
     spawnEnv: openCodeEnv,
     installCommand: 'npm install -g opencode-ai',
     // https://opencode.ai/docs/skills/: its own folders win over the

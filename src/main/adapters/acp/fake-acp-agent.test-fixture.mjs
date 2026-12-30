@@ -17,7 +17,7 @@
 // FAKE_ACP_PIDS: a file for its pid and that of a process it starts, which
 // outlives it unless its whole tree is killed.
 // Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
-// 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'cost'; anything else runs the default turn.
+// 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'cost'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -314,6 +314,8 @@ async function handle(msg) {
       if (busy) return fail(-32603, 'A prompt is already running');
       busy = true;
       try {
+        // Like Gemini CLI: the provider's HTTP status as the error's code.
+        if (params.prompt.at(-1)?.text === 'http-400') return fail(400, 'API key not valid');
         return reply(await prompt(params));
       } finally {
         busy = false;
