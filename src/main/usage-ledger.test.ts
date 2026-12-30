@@ -258,6 +258,19 @@ describe('the ledger on disk', () => {
     expect(listed).toBe(0);
   });
 
+  it('loses only the line that was cut short, not the turn recorded after it', async () => {
+    const file = path.join(dir, 'usage-ledger.jsonl');
+    const line = (at: number) => JSON.stringify({ at, ...rec() }); // `at` first, as recordOf writes it
+    // The file as a crash left it, and as the next turn was then added.
+    fs.writeFileSync(file, `${line(1)}\n${line(2).slice(0, 30)}${line(3)}\n${line(4).slice(0, 30)}`);
+    const ledger = new UsageLedger(() => file, async () => []);
+    await ledger.record(rec({ at: 5 }));
+    await ledger.record(rec({ at: 6 }));
+    await ledger.settled();
+    expect((await new UsageLedger(() => file, async () => []).read()).records.map((r) => r.at)).toEqual([1, 3, 5, 6]);
+    expect(fs.readFileSync(file, 'utf-8').split('\n').filter((l) => l === '')).toHaveLength(1);
+  });
+
   it('counts what an agent used between turns, but not as a turn', async () => {
     const file = path.join(dir, 'usage-ledger.jsonl');
     const ledger = new UsageLedger(() => file, async () => []);

@@ -323,6 +323,8 @@ export class UsageLedger {
   private backfilled = false;
   /** The ledger's folder exists (made on the first append). */
   private madeDir = false;
+  /** The file ends in a whole line, so the next one can follow it. */
+  private atLineStart = false;
   private backfill: Promise<void> | null = null;
   /** Appends and the first read, in order, so a turn is never in memory
    *  twice or not at all. */
@@ -375,7 +377,12 @@ export class UsageLedger {
       await fs.promises.mkdir(path.dirname(this.file()), { recursive: true });
       this.madeDir = true;
     }
-    await fs.promises.appendFile(this.file(), text, 'utf-8');
+    // A line cut short (a crash or a full disk) has no line break: without
+    // one of its own, the next line would be lost with it.
+    const lineBreak = this.atLineStart || await endsInLineBreak(this.file()) ? '' : '\n';
+    this.atLineStart = false;
+    await fs.promises.appendFile(this.file(), lineBreak + text, 'utf-8');
+    this.atLineStart = true;
   }
 
   private async load(): Promise<void> {
@@ -394,10 +401,8 @@ export class UsageLedger {
       if (i > 0 && i % PARSE_CHUNK === 0) await yieldToMain();
       const line = lines[i];
       if (!line) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
+      const parsed = parseLine(line);
+      if (parsed === undefined) {
         logger.warn('[usage-ledger] skipping a corrupt line');
         continue;
       }
