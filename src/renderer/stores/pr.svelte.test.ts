@@ -500,6 +500,65 @@ describe('multiple PRs per session', () => {
   });
 });
 
+describe('a comment edited since it was sent or dismissed', () => {
+  const STORED = `grove-bench:pr-comments:${SID}`;
+  const said = (id: string, body: string) => ({ id, author: 'alice', authorAssociation: 'MEMBER', body });
+  const read = async (...list: ReturnType<typeof said>[]) => {
+    mockGroveBench.getPrReviewComments.mockResolvedValue(list);
+    await prStore.loadComments(SID, true);
+  };
+  beforeEach(async () => {
+    messageStore.destroySession(SID);
+    prStore.clearCheckout(SID);
+    localStorage.removeItem(STORED);
+    setStatus('running');
+    await refreshWith(pr({ headRefName: 'feat/x' }));
+  });
+  afterEach(() => {
+    messageStore.destroySession(SID);
+    prStore.clearCheckout(SID);
+    localStorage.removeItem(STORED);
+  });
+
+  it('comes back as one to answer', async () => {
+    await read(said('c1', 'Fix this'), said('c2', 'Looks good'), said('c3', 'Why?'));
+    prStore.setDismissed(SID, ['c2', 'c3'], true);
+    expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
+    expect(prStore.getSentComments(SID)).toEqual(['c1']);
+
+    // Read again as it was, or with only a bot's hidden note changed: still done with.
+    await read(said('c1', 'Fix this'), said('c2', 'Looks good<!-- 2 -->'), said('c3', 'Why?'));
+    expect(prStore.getSentComments(SID)).toEqual(['c1']);
+    expect(prStore.getDismissedComments(SID)).toEqual(['c2', 'c3']);
+
+    await read(said('c1', 'Fix this, and the test'), said('c2', 'Looks good, but for the name'), said('c3', 'Why?'));
+    expect(prStore.getSentComments(SID)).toEqual([]);
+    expect(prStore.getDismissedComments(SID)).toEqual(['c3']);
+    // After a restart as well.
+    prStore.setDismissed(SID, ['c2'], true);
+    expect(JSON.parse(localStorage.getItem(STORED)!).dismissed).toEqual(['c3', 'c2']);
+  });
+
+  it('is found by the send itself, which reads them anew', async () => {
+    await read(said('c1', 'Fix this'), said('c2', 'Looks good'));
+    prStore.setDismissed(SID, ['c2'], true);
+    mockGroveBench.getPrReviewComments.mockResolvedValue([said('c1', 'Fix this'), said('c2', 'Rename it too')]);
+    expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
+    expect(mockGroveBench.sendMessage).toHaveBeenLastCalledWith(SID, expect.stringContaining('Rename it too'), undefined, undefined);
+  });
+
+  it('is not every one marked by an earlier version of the app, which kept no text', async () => {
+    localStorage.setItem(STORED, JSON.stringify({ sent: ['c1'], dismissed: ['c2'] }));
+    await read(said('c1', 'Fix this'), said('c2', 'Looks good'));
+    expect(prStore.getSentComments(SID)).toEqual(['c1']);
+    expect(prStore.getDismissedComments(SID)).toEqual(['c2']);
+    // Known from here on.
+    await read(said('c1', 'Fix that'), said('c2', 'Looks good'));
+    expect(prStore.getSentComments(SID)).toEqual([]);
+    expect(prStore.getDismissedComments(SID)).toEqual(['c2']);
+  });
+});
+
 describe('global sweep', () => {
   const A = 'sweep-a';
   const B = 'sweep-b';

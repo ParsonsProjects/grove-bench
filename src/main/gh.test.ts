@@ -595,6 +595,15 @@ describe('prsForBranches()', () => {
 });
 
 describe('commentSignature()', () => {
+  it('changes for an edit by someone in the repository, not for a bot rewriting its comment', () => {
+    const sig = (body: string, authorAssociation: string) => commentSignature([{ id: 'C1', author: { login: 'a' }, authorAssociation, body }], [{ id: 'R1', author: { login: 'a' }, authorAssociation, state: 'COMMENTED', body }]);
+    expect(sig('Fix this', 'MEMBER')).toEqual(sig('Fix this', 'MEMBER'));
+    const [comment, review] = sig('Fix that', 'MEMBER');
+    expect(sig('Fix this', 'MEMBER')).not.toContain(comment);
+    expect(sig('Fix this', 'MEMBER')).not.toContain(review);
+    expect(sig('Coverage 80%', 'NONE')).toEqual(['c:C1', 'r:R1']);
+  });
+
   it('excludes the ignored user\'s own comments and reviews', () => {
     const comments = [
       { id: 'C1', author: { login: 'alan' } },

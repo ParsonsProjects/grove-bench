@@ -1,5 +1,6 @@
 import type { PrReviewComment } from '../../shared/types.js';
-import { commentText } from './comment-text.js';
+import { commentMarkdown, commentText } from './comment-text.js';
+import { hashString } from './agent-sprite.js';
 
 /** A comment on a PR with its replies: a thread on a line of code, or one
  *  comment by itself (a review's words, or one on the PR as a whole). */
@@ -19,6 +20,12 @@ const PAGE = 100;
 /** Without the comments that show nothing: a bot's notes to itself. */
 export function shownComments(comments: PrReviewComment[]): PrReviewComment[] {
   return comments.filter((c) => commentText(c.body) !== '');
+}
+
+/** Changes when a comment is edited, but not when only a bot's hidden note
+ *  is. Kept with the marks, so it goes by the text, not by how it is drawn. */
+export function commentVersion(comment: PrReviewComment): string {
+  return hashString(commentMarkdown(comment.body)).toString(36);
 }
 
 /** The comments as threads, the ones last written in first. Threads with no

@@ -9,9 +9,10 @@ import { buildAddressReviewsPrompt, buildCatchUpPrompt, buildConflictsPrompt, bu
 import { resolveBaseBranch } from '../lib/base-branch.js';
 import { checkoutId, parseCheckoutId, threadOf } from '../../shared/checkout-id.js';
 import { notifyOs } from '../lib/os-notify.js';
-import { detectPrEvents, newPrWatchState, isTrustedAssociation } from '../lib/pr-watch.js';
+import { detectPrEvents, newPrWatchState } from '../lib/pr-watch.js';
+import { isTrustedAssociation } from '../../shared/author-association.js';
 import type { PrWatchState, PrWatchEvent } from '../lib/pr-watch.js';
-import { commentThreads, shownComments, threadMarked, threadsToSend } from '../lib/pr-comments.js';
+import { commentThreads, commentVersion, shownComments, threadMarked, threadsToSend } from '../lib/pr-comments.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
@@ -123,8 +124,11 @@ function persistAuto(sessionId: string, auto: PrAutoConfig): void {
 interface CommentMarks {
   sent: readonly string[];
   dismissed: readonly string[];
+  /** What each said then, by id (commentVersion): one edited since is new
+   *  again. Marks from before Grove Bench kept these have none. */
+  versions: Readonly<Record<string, string>>;
 }
-const NO_MARKS: CommentMarks = { sent: [], dismissed: [] };
+const NO_MARKS: CommentMarks = { sent: [], dismissed: [], versions: {} };
 const MARKS_STORAGE_PREFIX = 'grove-bench:pr-comments:';
 /** The newest of each kept. */
 const MAX_MARKS = 1000;
@@ -133,7 +137,8 @@ function loadMarks(id: string): CommentMarks {
   try {
     const saved = JSON.parse(localStorage.getItem(MARKS_STORAGE_PREFIX + id) ?? 'null') as Partial<Record<keyof CommentMarks, unknown>> | null;
     const ids = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
-    return saved ? { sent: ids(saved.sent), dismissed: ids(saved.dismissed) } : NO_MARKS;
+    const versions = Object.entries(saved?.versions ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+    return saved ? { sent: ids(saved.sent), dismissed: ids(saved.dismissed), versions: Object.fromEntries(versions) } : NO_MARKS;
   } catch {
     return NO_MARKS;
   }
@@ -1146,7 +1151,7 @@ class PrStore {
       this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, ...next, loading: false } };
     };
     try {
-      settle({ list: shownComments(await window.groveBench.getPrReviewComments(sessionId, pr.number)), failed: false });
+      settle({ list: this.takeComments(sessionId, await window.groveBench.getPrReviewComments(sessionId, pr.number)), failed: false });
     } catch {
       settle({ list: state.list, failed: true });
     }
@@ -1165,9 +1170,30 @@ class PrStore {
 
   private setMarks(id: string, marks: CommentMarks): void {
     const newest = (ids: readonly string[]) => [...new Set(ids)].slice(-MAX_MARKS);
-    const next = { sent: newest(marks.sent), dismissed: newest(marks.dismissed) };
+    const next = { sent: newest(marks.sent), dismissed: newest(marks.dismissed), versions: Object.fromEntries(Object.entries(marks.versions).slice(-2 * MAX_MARKS)) };
     this.marksBySession = { ...this.marksBySession, [id]: next };
     persistMarks(id, next);
+  }
+
+  /** These comments' versions as they are now, with those there already. */
+  private versionsWith(id: string, comments: readonly PrReviewComment[]): Record<string, string> {
+    return { ...this.marksOf(id).versions, ...Object.fromEntries(comments.map((c) => [c.id, commentVersion(c)])) };
+  }
+
+  /** Comments just read, without those that show nothing. One edited since
+   *  it was sent or dismissed is there to answer again. */
+  private takeComments(id: string, read: PrReviewComment[]): PrReviewComment[] {
+    const list = shownComments(read);
+    const { sent, dismissed, versions } = this.marksOf(id);
+    const marked = new Set([...sent, ...dismissed]);
+    const changed = list.filter((c) => marked.has(c.id) && versions[c.id] !== commentVersion(c));
+    if (changed.length > 0) {
+      // One with no version yet isn't known to be edited: it is kept from now.
+      const edited = new Set(changed.filter((c) => versions[c.id] !== undefined).map((c) => c.id));
+      const left = (ids: readonly string[]) => ids.filter((c) => !edited.has(c));
+      this.setMarks(id, { sent: left(sent), dismissed: left(dismissed), versions: this.versionsWith(id, changed) });
+    }
+    return list;
   }
 
   /** Comments the agent has been sent, by id. */
@@ -1184,12 +1210,15 @@ class PrStore {
   setDismissed(id: string, commentIds: readonly string[], dismissed: boolean): void {
     const marks = this.marksOf(id);
     const others = marks.dismissed.filter((c) => !commentIds.includes(c));
-    this.setMarks(id, { ...marks, dismissed: dismissed ? [...others, ...commentIds] : others });
+    const now = (this.getComments(id)?.list ?? []).filter((c) => commentIds.includes(c.id));
+    this.setMarks(id, { ...marks, dismissed: dismissed ? [...others, ...commentIds] : others, versions: this.versionsWith(id, now) });
   }
 
   /** Ask the agent to address these comments. */
   sendComments(sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId)): 'sent' | 'queued' | false {
     if (!pr || comments.length === 0) return false;
+    // Marked as sent once the agent has them (onAsked), as they are here.
+    this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, comments) });
     return this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments), comments.map((c) => `comment:${c.id}` as const));
   }
 
@@ -1206,7 +1235,7 @@ class PrStore {
     this.reviewFetches.set(sessionId, (this.reviewFetches.get(sessionId) ?? 0) + 1);
     let all: PrReviewComment[];
     try {
-      all = shownComments(await window.groveBench.getPrReviewComments(sessionId, pr.number));
+      all = this.takeComments(sessionId, await window.groveBench.getPrReviewComments(sessionId, pr.number));
     } finally {
       const left = (this.reviewFetches.get(sessionId) ?? 0) - 1;
       if (left > 0) this.reviewFetches.set(sessionId, left);

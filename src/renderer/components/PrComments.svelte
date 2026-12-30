@@ -20,7 +20,7 @@
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { commentMarkdown } from '../lib/comment-text.js';
   import { commentThreads, moreOnGitHub, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
-  import { isTrustedAssociation } from '../lib/pr-watch.js';
+  import { isTrustedAssociation } from '../../shared/author-association.js';
   import { timeAgo } from '../lib/time-ago.js';
   import { keepFocus } from '../lib/return-focus.js';
   import type { PrInfo } from '../../shared/types.js';

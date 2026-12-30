@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { isReadOnly } from './process-host.js';
 import { runInAgentHost } from './process-host-run.js';
 import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewer, PrReviewEvent } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
 import { ownPrs } from './pr-heads.js';
+import { isTrustedAssociation } from '../shared/author-association.js';
 import { CI_RERUN_UNANSWERED, tailCiLog, type CiLogTail } from '../shared/ci-log.js';
 
 /** obj.a.b... in JSON of unknown shape: undefined where a step isn't an
@@ -379,6 +381,15 @@ export function failingActionsRuns(rollup: unknown, prUrl: string): FailingRun[]
   return splitFailing(latestChecks(rollup), prUrl).runs;
 }
 
+/** Changes with the text of a comment by someone in the repository, so an
+ *  edit of theirs is news. Not for anyone else's: a bot rewrites its one
+ *  comment on every push. */
+function editMark(comment: unknown): string {
+  const body = at(comment, 'body');
+  if (typeof body !== 'string' || !body || !isTrustedAssociation(String(at(comment, 'authorAssociation')))) return '';
+  return `:${createHash('sha1').update(body).digest('hex').slice(0, 12)}`;
+}
+
 /** Opaque ids for conversation comments + submitted reviews, for new-feedback detection.
  *  ignoreLogin drops entries authored by that user (the gh-authenticated account):
  *  the agent replying on the PR must not read as new feedback, or auto
@@ -389,7 +400,7 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
     for (const c of comments as unknown[]) {
       const author = at(c, 'author', 'login');
       if (ignoreLogin && author === ignoreLogin) continue;
-      sig.push(`c:${String(at(c, 'id') ?? `${author}@${at(c, 'createdAt')}`)}`);
+      sig.push(`c:${String(at(c, 'id') ?? `${author}@${at(c, 'createdAt')}`)}${editMark(c)}`);
     }
   }
   if (Array.isArray(reviews)) {
@@ -397,7 +408,7 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
       if (String(at(r, 'state')).toUpperCase() === 'PENDING') continue;
       const author = at(r, 'author', 'login');
       if (ignoreLogin && author === ignoreLogin) continue;
-      sig.push(`r:${String(at(r, 'id') ?? `${author}@${at(r, 'submittedAt')}`)}`);
+      sig.push(`r:${String(at(r, 'id') ?? `${author}@${at(r, 'submittedAt')}`)}${editMark(r)}`);
     }
   }
   return sig;

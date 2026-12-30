@@ -1,7 +1,7 @@
 import type { FailingRun, GitSyncStatus, OpenPrSummary, PrInfo, PrReviewComment } from '../../shared/types.js';
 import { ghRepoArg, parsePrUrl } from '../../shared/github-links.js';
 import { commentText } from './comment-text.js';
-import { isTrustedAssociation } from './pr-watch.js';
+import { isTrustedAssociation } from '../../shared/author-association.js';
 
 /** The turn sent to the session's agent when the user clicks Create PR. */
 export function buildCreatePrPrompt(branch: string, baseBranch: string): string {
