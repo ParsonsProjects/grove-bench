@@ -9,6 +9,7 @@ import { effectiveCompactTimeoutSeconds } from '../shared/compact-timeout.js';
 import { isRecord, migrateRaw, stampSchemaVersion, type Migration, type RawRecord } from './persisted-state.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
+import { withAgentIds } from './adapters/acp/agent-ids.js';
 import { PLAIN_MODEL_JOBS, PLAIN_MODEL_PROVIDERS } from '../shared/plain-model.js';
 
 const DEFAULT_SETTINGS: GroveBenchSettings = {
@@ -377,13 +378,15 @@ const settingsSchema = z.object({
 /**
  * Normalize an arbitrary object into a complete, valid settings object:
  * missing fields get their defaults, invalid values fall back to defaults,
- * unknown keys are dropped. Never throws.
+ * unknown keys are dropped, and an agent saved without an id gets the one
+ * it has had. Never throws.
  */
 export function validateSettings(raw: unknown): GroveBenchSettings {
   leftOut = [];
   const input = typeof raw === 'object' && raw !== null ? raw : {};
   const result = settingsSchema.safeParse({ ...DEFAULT_SETTINGS, ...input });
-  return result.success ? result.data : { ...DEFAULT_SETTINGS };
+  if (!result.success) return { ...DEFAULT_SETTINGS };
+  return { ...result.data, acpAgents: withAgentIds(result.data.acpAgents) };
 }
 
 /** Migrate + validate a parsed settings.json. `leftOut`: what in it couldn't

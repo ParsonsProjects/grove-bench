@@ -21,12 +21,12 @@
  * Agents that need a separate ACP wrapper (Codex through codex-acp, for
  * example) are added as custom agents.
  */
-import crypto from 'node:crypto';
 import type { AcpAgentSetting } from '../../../shared/types.js';
 import { powershellCommand } from '../../../shared/shell-command.js';
-import { slugify } from '../../../shared/slug.js';
 import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
+import { CUSTOM_ACP_PREFIX } from '../../../shared/acp-agents.js';
+import { withAgentIds } from './agent-ids.js';
 import { openCodeEnv, verifyOpenRouterKey } from './opencode.js';
 import { verifyGeminiKey } from './gemini.js';
 
@@ -166,27 +166,19 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
   },
 ];
 
-/** Adapter ids of the user's own ACP agents carry this prefix, so they can't
- *  take a built-in id. */
-export const CUSTOM_ACP_PREFIX = 'acp-';
-
-/** Definitions for the user's own agents. Entries without a command, or that
- *  repeat an id, are skipped. The id comes from the first of id, name and
- *  command that gives a usable slug, else a hash of the command, so a name
- *  in any script still works and stays the same across launches. */
+/** Definitions for the user's own agents. Entries without a command are
+ *  skipped. Two with one name are told apart by a number. */
 export function customAcpAgents(settings: readonly AcpAgentSetting[] | undefined): AcpAgentDefinition[] {
   const out: AcpAgentDefinition[] = [];
-  const seen = new Set<string>();
-  for (const s of settings ?? []) {
-    const command = s.command?.trim();
+  const names = new Map<string, number>();
+  for (const s of withAgentIds(settings ?? [])) {
+    const command = s.command.trim();
     if (!command) continue;
-    const slug = slugify(s.id) || slugify(s.name) || slugify(command)
-      || `agent-${crypto.createHash('sha1').update(command).digest('hex').slice(0, 8)}`;
-    const id = `${CUSTOM_ACP_PREFIX}${slug}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
+    const name = s.name.trim() || command;
+    const nth = (names.get(name.toLowerCase()) ?? 0) + 1;
+    names.set(name.toLowerCase(), nth);
     out.push({
-      id, displayName: s.name?.trim() || command, command, args: s.args ?? [],
+      id: `${CUSTOM_ACP_PREFIX}${s.id}`, displayName: nth > 1 ? `${name} (${nth})` : name, command, args: s.args ?? [],
       ...(s.env && Object.keys(s.env).length > 0 ? { sealedEnv: s.env } : {}),
     });
   }

@@ -2583,7 +2583,8 @@ export interface RegistryAgentSummary {
 
 /** An agent the user added that speaks the Agent Client Protocol over stdio. */
 export interface AcpAgentSetting {
-  /** Stable id (the adapter id is `acp-<id>`); defaults from the name. */
+  /** Stable id (the adapter id is `acp-<id>`), kept when it is renamed: its
+   *  threads record it. Older versions saved it empty (withAgentIds). */
   id: string;
   name: string;
   /** Program to run, on PATH or a full path. */

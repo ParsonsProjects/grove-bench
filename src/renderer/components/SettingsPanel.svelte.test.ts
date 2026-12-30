@@ -661,10 +661,41 @@ describe('SettingsPanel other agents (ACP)', () => {
     await type('Variable value', 'ksk-secret');
     await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
 
-    await waitFor(() => expect(lastSaved().acpAgents).toEqual([{ id: '', name: 'Kiro', command: 'kiro-cli', args: ['acp'], env: { kiro_api_key: 'enc:10' } }]));
+    await waitFor(() => expect(lastSaved().acpAgents).toEqual([{ id: 'kiro', name: 'Kiro', command: 'kiro-cli', args: ['acp'], env: { kiro_api_key: 'enc:10' } }]));
     expect(JSON.stringify(mockGroveBench.saveSettings.mock.calls)).not.toContain('ksk-secret');
     expect(screen.getByRole('list', { name: 'Other agents' })).toHaveTextContent('kiro-cli acp with kiro_api_key');
     expect(screen.queryByRole('list', { name: 'Variables to add' })).not.toBeInTheDocument();
+  });
+
+  it('refuses a name another agent has', async () => {
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), acpAgents: [{ id: 'kiro', name: 'kiro', command: 'a', args: [] }] });
+    await openForm();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('already an agent called Kiro');
+    await type('Agent name', 'Claude Agent');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('already an agent called Claude Agent'));
+    expect(mockGroveBench.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('changes an agent in place, keeping its id and variables, and gives a new one an id of its own', async () => {
+    const saved = { id: 'kiro', name: 'Kiro', command: 'kiro-cli', args: ['acp'], env: { K: 'enc:a' } };
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), acpAgents: [saved] });
+    await openForm();
+    await type('Agent name', 'Unfinished');
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit agent Kiro' }));
+    expect(screen.getByLabelText('Agent command')).toHaveValue('kiro-cli');
+    await type('Agent name', 'Work');
+    await type('Agent command', 'kiro-two');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save agent' }));
+    const changed = { ...saved, name: 'Work', command: 'kiro-two' };
+    await waitFor(() => expect(lastSaved().acpAgents).toEqual([changed]));
+
+    // The name is free again, its id isn't.
+    await type('Agent name', 'Kiro');
+    await type('Agent command', 'kiro-cli');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    await waitFor(() => expect(lastSaved().acpAgents).toEqual([changed, { id: 'kiro-2', name: 'Kiro', command: 'kiro-cli', args: [] }]));
   });
 
   it('keeps the agent in the form while a variable is not right, and says why', async () => {

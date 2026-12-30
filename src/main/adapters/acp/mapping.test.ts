@@ -168,13 +168,18 @@ describe('controls and models', () => {
 });
 
 describe('customAcpAgents', () => {
-  it('builds prefixed ids and skips entries without a command or with a repeated id', () => {
+  it('builds prefixed ids, skips entries without a command, and keeps two with one id or name apart', () => {
     const defs = customAcpAgents([
       { id: '', name: 'Codex (ACP)', command: 'codex-acp', args: [] },
       { id: 'codex-acp-', name: 'Again', command: 'x', args: [] },
       { id: 'empty', name: 'No command', command: '  ', args: [] },
+      { id: '', name: 'codex (acp)', command: 'y', args: [] },
     ]);
-    expect(defs).toEqual([{ id: 'acp-codex-acp', displayName: 'Codex (ACP)', command: 'codex-acp', args: [] }]);
+    expect(defs).toEqual([
+      { id: 'acp-codex-acp', displayName: 'Codex (ACP)', command: 'codex-acp', args: [] },
+      { id: 'acp-codex-acp-2', displayName: 'Again', command: 'x', args: [] },
+      { id: 'acp-codex-acp-3', displayName: 'codex (acp) (2)', command: 'y', args: [] },
+    ]);
   });
 
   it('passes on the variables an agent has', () => {

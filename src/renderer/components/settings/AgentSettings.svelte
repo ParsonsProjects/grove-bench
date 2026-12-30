@@ -9,7 +9,7 @@
   import * as Select from '$lib/components/ui/select/index.js';
   import { Textarea } from '$lib/components/ui/textarea/index.js';
   import { defaultModelChoices, DEFAULT_MODEL_VALUE } from '$lib/model-choices.js';
-  import type { AgentStage, CavemanMode, ControlDescriptor, ControlOption } from '../../../shared/types.js';
+  import type { AcpAgentSetting, AgentStage, CavemanMode, ControlDescriptor, ControlOption } from '../../../shared/types.js';
   import { CONTROL_IDS, controlShortcut } from '../../../shared/types.js';
   import SettingRow from './SettingRow.svelte';
   import CheckboxSetting from './CheckboxSetting.svelte';
@@ -29,6 +29,8 @@
   import { lazyComponent } from '$lib/lazy-component.js';
   import { keepFocus, moveFocus } from '../../lib/return-focus.js';
   import { joinArgs, splitArgs } from '$lib/split-args.js';
+  import { CUSTOM_ACP_PREFIX } from '../../../shared/acp-agents.js';
+  import PencilIcon from '@lucide/svelte/icons/pencil';
   import XIcon from '@lucide/svelte/icons/x';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
@@ -232,26 +234,54 @@
   let acpEnv = $state<Record<string, string>>({});
   let acpEnvFields = $state<{ commit(): Promise<boolean>; clear(): void } | null>(null);
   let addingAcp = $state(false);
+  /** The saved agent the form changes, by its id. Null: it adds one. */
+  let editingAcp = $state<string | null>(null);
+  let acpError = $state('');
   /** Put an agent picked from the registry in the form. */
   function fillAcpAgent(agent: { name: string; command: string; args: string[] }) {
+    clearAcpForm();
     acpName = agent.name;
     acpCommand = agent.command;
     acpArgs = joinArgs(agent.args);
-    // Variables set for another agent, such as its key, don't go to this one
-    acpEnvFields?.clear();
     void moveFocus(() => acpNameInput);
+  }
+  function editAcpAgent(agent: AcpAgentSetting) {
+    fillAcpAgent(agent);
+    acpEnv = $state.snapshot(agent.env) ?? {};
+    editingAcp = agent.id;
+  }
+  function clearAcpForm() {
+    acpName = '';
+    acpCommand = '';
+    acpArgs = '';
+    acpError = '';
+    editingAcp = null;
+    // Variables set for another agent, such as its key, don't go to the next
+    acpEnvFields?.clear();
+  }
+  /** Whether another agent, built in or the user's, has this name. The
+   *  user's own are read from the settings, as they may have changed since
+   *  they were registered at launch. */
+  function acpNameTaken(name: string): boolean {
+    const same = (other: string) => other.trim().toLowerCase() === name.toLowerCase();
+    return settingsStore.draft.acpAgents.some((a) => a.id !== editingAcp && same(a.name || a.command))
+      || agentsStore.list.some((a) => !a.id.startsWith(CUSTOM_ACP_PREFIX) && same(a.displayName));
   }
   /** Remove an agent, and stay by it: its button now removes the next one,
    *  unless it was the last. */
   function removeAcpAgent(index: number, e: MouseEvent) {
     const list = (e.currentTarget as HTMLElement).closest('ul');
+    if (settingsStore.draft.acpAgents[index]?.id === editingAcp) clearAcpForm();
     settingsStore.removeAcpAgent(index);
     const last = settingsStore.draft.acpAgents.length - 1;
-    void moveFocus(() => [...(list?.isConnected ? list.querySelectorAll('button') : [])].at(Math.min(index, last)), () => acpNameInput);
+    void moveFocus(() => [...(list?.isConnected ? list.querySelectorAll<HTMLElement>('[data-remove-agent]') : [])].at(Math.min(index, last)), () => acpNameInput);
   }
   async function addAcpAgent() {
     const command = acpCommand.trim();
     if (!command || addingAcp) return;
+    const name = acpName.trim() || command;
+    acpError = acpNameTaken(name) ? `There is already an agent called ${name}. Give this one another name, so you can tell them apart.` : '';
+    if (acpError) return;
     addingAcp = true;
     try {
       // A variable typed but not added yet counts too
@@ -259,16 +289,15 @@
     } finally {
       addingAcp = false;
     }
-    settingsStore.addAcpAgent({
-      name: acpName.trim() || command,
+    const agent = {
+      name,
       command,
       args: splitArgs(acpArgs),
       ...(Object.keys(acpEnv).length > 0 ? { env: $state.snapshot(acpEnv) } : {}),
-    });
-    acpName = '';
-    acpCommand = '';
-    acpArgs = '';
-    acpEnvFields?.clear();
+    };
+    if (editingAcp) settingsStore.updateAcpAgent(editingAcp, agent);
+    else settingsStore.addAcpAgent(agent);
+    clearAcpForm();
     // Add is off again now the form is empty
     acpNameInput?.focus();
   }
@@ -590,16 +619,23 @@
     {#if settingsStore.draft.acpAgents.length > 0}
       <ul class="flex flex-col gap-1" aria-label="Other agents">
         {#each settingsStore.draft.acpAgents as agent, i (i)}
+          {@const name = agent.name || agent.command}
           <li class="flex items-center justify-between gap-1 pl-2 text-xs min-w-0 bg-muted">
-            <span class="truncate"><span class="text-foreground">{agent.name}</span> <code class="text-muted-foreground">{joinArgs([agent.command, ...agent.args])}</code>{#if agent.env}{' '}<span class="text-muted-foreground">with {Object.keys(agent.env).join(', ')}</span>{/if}</span>
-            <Button
-              size="icon-xs"
-              variant="quiet-destructive"
-              onclick={(e: MouseEvent) => removeAcpAgent(i, e)}
-              aria-label="Remove agent {agent.name}"
-            >
-              <XIcon aria-hidden="true" />
-            </Button>
+            <span class="truncate"><span class="text-foreground">{name}</span> <code class="text-muted-foreground">{joinArgs([agent.command, ...agent.args])}</code>{#if agent.env}{' '}<span class="text-muted-foreground">with {Object.keys(agent.env).join(', ')}</span>{/if}</span>
+            <span class="flex shrink-0">
+              <Button size="icon-xs" variant="quiet" onclick={() => editAcpAgent(agent)} aria-label="Edit agent {name}">
+                <PencilIcon aria-hidden="true" />
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="quiet-destructive"
+                data-remove-agent
+                onclick={(e: MouseEvent) => removeAcpAgent(i, e)}
+                aria-label="Remove agent {name}"
+              >
+                <XIcon aria-hidden="true" />
+              </Button>
+            </span>
           </li>
         {/each}
       </ul>
@@ -617,7 +653,11 @@
       />
     </div>
     <AgentEnvFields bind:this={acpEnvFields} bind:env={acpEnv} />
-    <Button variant="subtle-primary" class="self-start mb-2" onclick={addAcpAgent} busy={addingAcp} disabled={!acpCommand.trim()} title={acpCommand.trim() ? undefined : 'Type its command first'}>Add agent</Button>
+    {#if acpError}<p class="text-xs text-destructive" role="alert">{acpError}</p>{/if}
+    <div class="flex gap-2 mb-2">
+      <Button variant="subtle-primary" onclick={addAcpAgent} busy={addingAcp} disabled={!acpCommand.trim()} title={acpCommand.trim() ? undefined : 'Type its command first'}>{editingAcp ? 'Save agent' : 'Add agent'}</Button>
+      {#if editingAcp}<Button variant="subtle" onclick={() => { clearAcpForm(); acpNameInput?.focus(); }}>Cancel</Button>{/if}
+    </div>
     <RegistryAgents onUse={fillAcpAgent} />
   </div>
 </SettingsGroup>

@@ -1,5 +1,6 @@
 import type { AcpAgentSetting, ClaudeAccountSetting, GroveBenchSettings } from '../../shared/types.js';
 import { slugify } from '../../shared/slug.js';
+import { freeAgentId } from '../../shared/acp-agents.js';
 import type { SettingsSectionId } from '../lib/settings-search.js';
 import { errorMessage } from '../../shared/error-message.js';
 
@@ -311,8 +312,16 @@ class SettingsStore {
     this.draft.workingDirectories = this.draft.workingDirectories.filter((_, i) => i !== index);
   }
 
+  /** Add an agent under an id of its own, which its threads record. */
   addAcpAgent(agent: Omit<AcpAgentSetting, 'id'>) {
-    this.draft.acpAgents = [...this.draft.acpAgents, { id: '', ...agent }];
+    const slug = slugify(agent.name) || slugify(agent.command) || `agent-${crypto.randomUUID().slice(0, 8)}`;
+    const id = freeAgentId(slug, new Set(this.draft.acpAgents.map((a) => a.id)));
+    this.draft.acpAgents = [...this.draft.acpAgents, { id, ...agent }];
+  }
+
+  /** Change an agent in place: its id, and so its threads, stay. */
+  updateAcpAgent(id: string, agent: Omit<AcpAgentSetting, 'id'>) {
+    this.draft.acpAgents = this.draft.acpAgents.map((a) => (a.id === id ? { ...a, env: undefined, ...agent } : a));
   }
 
   removeAcpAgent(index: number) {
