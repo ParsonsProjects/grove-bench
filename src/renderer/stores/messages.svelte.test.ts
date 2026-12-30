@@ -3206,6 +3206,20 @@ describe('outgoing message queue', () => {
     expect(messageStore.getDraft(SID)).toBe('half typed');
   });
 
+  it('/plan typed over a queued message switches the mode and leaves the message as it was', () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitMessage(SID, { displayText: 'a', outgoing: 'a' });
+    messageStore.setDraft(SID, 'mine');
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+
+    expect(messageStore.submitCommand(SID, '/plan')).toBe('sent');
+
+    expect(messageStore.getMode(SID)).toBe('plan');
+    expect(messageStore.getQueuedEdit(SID)).toBeNull();
+    expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['a']);
+    expect(messageStore.getDraft(SID)).toBe('mine');
+  });
+
   it('cancelling an edit leaves the message as it was and puts the draft back', () => {
     messageStore.setIsRunning(SID, true);
     messageStore.submitMessage(SID, { displayText: 'a', outgoing: 'a' });

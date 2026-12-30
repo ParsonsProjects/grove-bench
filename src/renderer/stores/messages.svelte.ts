@@ -1349,7 +1349,11 @@ class MessageStore {
       this.openRewindDialog(sessionId);
       return 'sent';
     }
-    if (this.switchModeCommand(sessionId, trimmed)) return 'sent';
+    if (this.switchModeCommand(sessionId, trimmed)) {
+      // Typed over a queued message open in the box: that one stays as it was.
+      this.cancelQueuedEdit(sessionId);
+      return 'sent';
+    }
     return this.submitOrQueue(sessionId, { displayText: trimmed, outgoing: trimmed, isCommand: true });
   }
 
