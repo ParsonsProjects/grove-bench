@@ -121,6 +121,38 @@ describe('SettingsPanel opened at a section', () => {
   });
 });
 
+describe('SettingsPanel usage', () => {
+  it('closes as a thread opens from its row, with the keyboard for its message box', async () => {
+    const used = { usd: 1, input: 10, output: 1, ms: 1000, turns: 1 };
+    mockGroveBench.getUsageSummary.mockResolvedValueOnce({
+      total: used, byModel: [], byDay: [], undated: used, recordingSince: null, backfilling: false,
+      byThread: [{ thread: 't1', title: 'Fix the parser', repoPath: '/r', agent: 'claude-code', removed: false, ...used }],
+    });
+    store.sessions = [{ id: 't1', branch: 'fix', repoPath: '/r', status: 'stopped' }] as never;
+    const gear = document.body.appendChild(document.createElement('button'));
+    try {
+      gear.focus();
+      settingsStore.panelOpen = true;
+      const { rerender, onclose } = await renderPanel();
+      await openSection('Usage');
+      const row = await screen.findByRole('button', { name: 'Fix the parser' });
+      row.focus();
+      await fireEvent.click(row);
+      expect(store.activeSessionId).toBe('t1');
+      expect(settingsStore.panelOpen).toBe(false);
+      await rerender({ open: settingsStore.panelOpen, onclose });
+      await waitFor(() => expect(store.messageBoxFocus).toBe('t1'));
+      expect(document.body).toHaveFocus();
+    } finally {
+      gear.remove();
+      store.sessions = [];
+      store.activeSessionId = null;
+      store.messageBoxFocus = null;
+      settingsStore.panelOpen = false;
+    }
+  });
+});
+
 describe('SettingsPanel default permission mode', () => {
   it('is not under Permissions, which points to Agents instead', async () => {
     await renderPanel();

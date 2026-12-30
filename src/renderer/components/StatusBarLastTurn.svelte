@@ -5,6 +5,7 @@
    * tokens) and, with a cost, what it and today have cost (main's figures,
    * the ones the spend limits count). The thread's and today's figures are
    * asked for while `active` (the popup is open) and again when a turn ends.
+   * Before the first turn ends there are only the links under them.
    */
   import { untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
@@ -53,6 +54,8 @@
   });
   /** How long the last turn took, as "18.4s". */
   let took = $derived(lastResult?.durationMs !== undefined ? `${(lastResult.durationMs / 1000).toFixed(1)}s` : '');
+  /** A turn has ended, with something to say about it. */
+  let hasLastTurn = $derived(!!lastTurnCost || lastResult?.durationMs !== undefined);
   let lastTurnTitle = $derived.by(() => {
     const usd = lastResult?.totalCostUsd;
     const tookText = took ? `took ${took}` : '';
@@ -70,7 +73,7 @@
   /** Only the latest ask's answers are shown. */
   let asking = 0;
   $effect(() => {
-    if (!active) {
+    if (!active || !hasLastTurn) {
       // Answers still on their way are for an open that has ended.
       asking++;
       thread = null;
@@ -101,7 +104,7 @@
   });
 </script>
 
-{#if lastTurnCost || lastResult?.durationMs !== undefined}
+{#if hasLastTurn}
   <dl class="space-y-1.5 text-muted-foreground">
     <div class="flex justify-between gap-3" title={lastTurnTitle} data-testid="last-turn">
       <dt>Last turn</dt>
@@ -124,12 +127,12 @@
     {/if}
     {reportsPlanUsage ? 'Tokens in count what the model read, prompt cache included.' : 'Tokens as the agent reported them.'}
   </p>
-  <div class="mt-2 flex gap-3">
-    <Button variant="link" size="inline" onclick={() => { onclose?.(); usageReportStore.open = true; }} data-testid="all-usage">
-      All usage
-    </Button>
-    <Button variant="link" size="inline" onclick={() => { onclose?.(); settingsStore.openAt('limits'); }}>
-      Limits & alerts
-    </Button>
-  </div>
 {/if}
+<div class="flex gap-3 {hasLastTurn ? 'mt-2' : ''}">
+  <Button variant="link" size="inline" onclick={() => { onclose?.(); usageReportStore.open = true; }} data-testid="all-usage">
+    All usage
+  </Button>
+  <Button variant="link" size="inline" onclick={() => { onclose?.(); settingsStore.openAt('limits'); }}>
+    Limits & alerts
+  </Button>
+</div>

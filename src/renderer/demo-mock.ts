@@ -9,6 +9,7 @@ import type { SkillSchedule, SkillScheduleInput } from '../shared/skill-schedule
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from '../shared/follow-ups.js';
 import { DEFAULT_VIEW_ID, starterViews } from '../shared/sidebar-views.js';
 import { DEFAULT_BOARD_VIEW_ID, starterBoardViews } from '../shared/board-views.js';
+import { localDay } from '../shared/limits.js';
 
 // Capture uncaught errors (a template error can kill Svelte's effect loop).
 const errs: string[] = [];
@@ -927,8 +928,29 @@ const api: Record<string, unknown> = {
     const t = (usd: number, input: number, output: number, ms: number, turns: number) => ({
       usd: usd * share, input: Math.round(input * share), output: Math.round(output * share), ms: Math.round(ms * share), turns: turns === 0 ? 0 : Math.max(1, Math.round(turns * share)),
     });
+    const total = t(14.62, 9_800_000, 312_000, 4.1 * 60 * 60 * 1000, 96);
+    const undated = since === null ? t(2.1, 1_400_000, 41_000, 0.5 * 60 * 60 * 1000, 12) : t(0, 0, 0, 0, 0);
+    // The dated turns, shared out over the range's days (11 weeks for all
+    // time) with two days off in seven. Each day takes the difference of two
+    // rounded running totals, so the days add up exactly.
+    const dayCount = since === null ? 77 : Math.ceil((now - since) / (24 * 60 * min));
+    const weights = Array.from({ length: dayCount }, (_, ago) => (ago % 7 === 3 || ago % 7 === 4 ? 0 : 3 + ((ago * 5) % 8))).reverse();
+    const allWeights = weights.reduce((a, b) => a + b, 0);
+    let before = 0;
+    const byDay = weights.flatMap((weight, i) => {
+      const from = before / allWeights;
+      const to = (before += weight) / allWeights;
+      if (weight === 0) return [];
+      const part = (key: keyof typeof total) => {
+        const dated = total[key] - undated[key];
+        return key === 'usd' ? dated * (to - from) : Math.round(dated * to) - Math.round(dated * from);
+      };
+      const date = new Date(now);
+      date.setDate(date.getDate() - (dayCount - 1 - i));
+      return [{ day: localDay(date.getTime()), usd: part('usd'), input: part('input'), output: part('output'), ms: part('ms'), turns: part('turns') }];
+    });
     return {
-      total: t(14.62, 9_800_000, 312_000, 4.1 * 60 * 60 * 1000, 96),
+      total,
       byModel: [
         { model: 'claude-opus-5-5', agent: 'claude-code', ...t(12.9, 8_100_000, 270_000, 3.5 * 60 * 60 * 1000, 78) },
         { model: 'claude-haiku-5-5', agent: 'claude-code', ...t(0.42, 1_100_000, 22_000, 0, 0) },
@@ -939,12 +961,14 @@ const api: Record<string, unknown> = {
         { thread: 's-e2e', title: 'Flaky e2e retries', repoPath: REPO_B, agent: 'claude-code', removed: false, lastAt: now - 3 * 60 * min, ...t(4.4, 3_000_000, 98_000, 1.2 * 60 * 60 * 1000, 30) },
         { thread: 's-old-parser', title: 'Try the new parser', repoPath: REPO_A, agent: 'codex', removed: true, lastAt: now - 2 * 24 * 60 * min, ...t(1.3, 600_000, 20_000, 0.6 * 60 * 60 * 1000, 18) },
       ],
-      undated: since === null ? t(2.1, 1_400_000, 41_000, 0.5 * 60 * 60 * 1000, 12) : { usd: 0, input: 0, output: 0, ms: 0, turns: 0 },
+      byDay,
+      undated,
       recordingSince: now - 9 * 24 * 60 * min,
       backfilling: false,
     };
   },
   exportThread: async () => null,
+  exportUsage: async () => null,
   // A thread image's Download and Open file location (no disk in a browser).
   // The demo's worktrees: <anything>\wt\<id>\<file>, or a relative path.
   locateChangedFile: async (_sessionId: string, filePath: string) => {

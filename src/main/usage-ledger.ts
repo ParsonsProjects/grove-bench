@@ -15,7 +15,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { app } from 'electron';
 import type { AgentEvent, ModelTurnUsage, UsageRecord, UsageSummary, UsageTotals } from '../shared/types.js';
-import { nonNegative } from '../shared/limits.js';
+import { localDay, nonNegative } from '../shared/limits.js';
 import { turnSpend, turnTokens } from './session-limits.js';
 import { logger } from './logger.js';
 
@@ -70,9 +70,34 @@ export function recordOf(result: AgentEvent, thread: { id: string; agent: string
 
 /** A model's part of a record's cost and tokens: its own share where the
  *  record has a split, the whole turn under model '' where it hasn't. */
-function modelShares(r: UsageRecord): ModelTurnUsage[] {
+export function modelShares(r: UsageRecord): ModelTurnUsage[] {
   if (!r.models?.length) return [{ model: '', input: r.tokens.input, output: r.tokens.output, costUsd: r.usd }];
   return r.models;
+}
+
+/** Whether a record counts from `since` (epoch ms; null for all time). One
+ *  with no date counts only toward all time. */
+export function inRange(r: UsageRecord, since: number | null): boolean {
+  return since === null || (r.at !== undefined && r.at >= since);
+}
+
+/** Gives the local day of each time asked for, as localDay does. Records
+ *  come mostly in date order, so the last day's bounds answer most of them
+ *  without a Date each. The bounds are both midnights: a day the clocks
+ *  change on isn't 24 hours. */
+function dayFinder(): (at: number) => string {
+  let day = '';
+  let start = 0;
+  let end = 0;
+  return (at) => {
+    if (at < start || at >= end) {
+      const d = new Date(at);
+      start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      end = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+      day = localDay(at);
+    }
+    return day;
+  };
 }
 
 /**
@@ -89,19 +114,24 @@ export function summarize(
   const undated = emptyTotals();
   const byModel = new Map<string, UsageSummary['byModel'][number]>();
   const byThread = new Map<string, UsageSummary['byThread'][number]>();
+  const byDay = new Map<string, UsageSummary['byDay'][number]>();
+  const dayOf = dayFinder();
   /** When the name a removed thread shows was recorded (undated: -1). */
   const namedAt = new Map<string, number>();
   let recordingSince: number | null = null;
 
   for (const r of records) {
     if (!r.backfilled && r.at !== undefined && (recordingSince === null || r.at < recordingSince)) recordingSince = r.at;
-    if (r.at === undefined) {
-      if (since !== null) continue;
-      add(undated, r);
-    } else if (since !== null && r.at < since) {
-      continue;
-    }
+    if (!inRange(r, since)) continue;
     add(total, r);
+    if (r.at === undefined) {
+      add(undated, r);
+    } else {
+      const day = dayOf(r.at);
+      const row = byDay.get(day) ?? { day, ...emptyTotals() };
+      add(row, r);
+      byDay.set(day, row);
+    }
 
     const shares = modelShares(r);
     shares.forEach((share, i) => {
@@ -145,6 +175,7 @@ export function summarize(
     total,
     byModel: [...byModel.values()].sort(biggestFirst),
     byThread: [...byThread.values()].sort(biggestFirst),
+    byDay: [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : 1)),
     undated,
     recordingSince,
   };

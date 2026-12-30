@@ -7,7 +7,7 @@
 </script>
 
 <Dialog.Root open={usageReportStore.open} onOpenChange={(o: boolean) => { usageReportStore.open = o; }}>
-  <Dialog.Content class="sm:max-w-3xl max-h-[85vh] overflow-y-auto">
+  <Dialog.Content class="sm:max-w-3xl max-h-[85vh] overflow-y-auto" onCloseAutoFocus={usageReportStore.onCloseAutoFocus}>
     <Dialog.Header>
       <Dialog.Title>Usage</Dialog.Title>
       <Dialog.Description>Cost, tokens and agent time across every thread and model, removed threads included.</Dialog.Description>

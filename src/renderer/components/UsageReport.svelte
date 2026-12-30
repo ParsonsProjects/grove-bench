@@ -1,8 +1,9 @@
 <script lang="ts">
   /**
    * Cost, tokens and agent time across every thread, removed ones included,
-   * by model and by thread, over a range of days (main's usage ledger). In
-   * the Usage dialog and the Usage section of Settings.
+   * by day, model and thread, over a range of days (main's usage ledger),
+   * and as a CSV file. A thread's row opens it. In the Usage dialog and the
+   * Usage section of Settings.
    */
   import { onMount, untrack } from 'svelte';
   import type { UsageSummary } from '../../shared/types.js';
@@ -11,12 +12,15 @@
   import { USAGE_RANGES, formatAgentTime, rangeSince, type UsageRange } from '../lib/usage-report.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { usageReportStore } from '../stores/usageReport.svelte.js';
+  import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import UsageDayChart from './UsageDayChart.svelte';
 
   /** What Claude Code's dollar figures are, and that a plan doesn't bill them. */
   const COSTS_DOC = 'https://code.claude.com/docs/en/costs';
@@ -25,6 +29,9 @@
 
   let range = $state<UsageRange>('week');
   let summary = $state<UsageSummary | null>(null);
+  /** Where `summary` starts. Kept from when it was asked for: midnight can
+   *  pass while it shows. */
+  let since = $state<number | null>(null);
   let failed = $state(false);
   /** Only the latest ask's answer is shown. */
   let asking = 0;
@@ -32,9 +39,12 @@
   async function load(): Promise<void> {
     const ask = ++asking;
     failed = false;
+    const from = rangeSince(range);
     try {
-      const next = await window.groveBench.getUsageSummary(rangeSince(range));
-      if (ask === asking) summary = next;
+      const next = await window.groveBench.getUsageSummary(from);
+      if (ask !== asking) return;
+      since = from;
+      summary = next;
     } catch (e) {
       console.warn('[usage] summary failed:', e);
       if (ask === asking) failed = true;
@@ -61,6 +71,19 @@
     const timer = setTimeout(() => void load(), BACKFILL_POLL_MS);
     return () => clearTimeout(timer);
   });
+
+  let exporting = $state(false);
+  /** Save the turns behind the figures shown. The error toast sits above dialogs. */
+  async function exportCsv() {
+    exporting = true;
+    try {
+      await window.groveBench.exportUsage(since);
+    } catch (e) {
+      store.setError(`Couldn't export usage: ${stripIpcErrorPrefix(e instanceof Error ? e.message : String(e))}`);
+    } finally {
+      exporting = false;
+    }
+  }
 
   const agentName = (id: string) => (id ? agentsStore.get(id)?.displayName ?? id : 'Unknown agent');
   const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -93,11 +116,16 @@
         <Segmented.Item value={r.id}>{r.label}</Segmented.Item>
       {/each}
     </Segmented.Root>
-    {#if summary?.backfilling}
-      <span class="flex items-center gap-1.5 text-muted-foreground" data-testid="usage-backfilling">
-        <Pulse />Adding up older threads…
-      </span>
-    {/if}
+    <div class="flex items-center gap-3">
+      {#if summary?.backfilling}
+        <span class="flex items-center gap-1.5 text-muted-foreground" data-testid="usage-backfilling">
+          <Pulse />Adding up older threads…
+        </span>
+      {/if}
+      <Button variant="subtle" size="xs" disabled={!summary || failed || empty} busy={exporting} onclick={exportCsv} title="Save these turns to a CSV file">
+        Export CSV
+      </Button>
+    </div>
   </div>
 
   {#if failed}
@@ -136,6 +164,8 @@
         <dd class="text-base font-semibold text-foreground tabular-nums">{summary.total.turns}</dd>
       </div>
     </dl>
+
+    <UsageDayChart days={summary.byDay} {since} />
 
     <section>
       <SectionLabel class="mb-1">By model</SectionLabel>
@@ -184,10 +214,16 @@
           </thead>
           <tbody>
             {#each summary.byThread as t (t.thread)}
+              {@const title = t.title || t.thread}
               <tr class="border-b border-border/60" data-testid="usage-thread-row">
                 <td class="py-1 pr-2 max-w-0 w-1/2">
                   <div class="flex items-center gap-1.5 min-w-0">
-                    <span class="truncate text-foreground" title={t.title || t.thread}>{t.title || t.thread}</span>
+                    <!-- One deleted since the report was read isn't in the store. -->
+                    {#if !t.removed && store.sessions.some((s) => s.id === t.thread)}
+                      <Button variant="link" size="inline" class="block min-w-0 shrink truncate" {title} onclick={() => usageReportStore.openThread(t.thread)}>{title}</Button>
+                    {:else}
+                      <span class="truncate text-foreground" {title}>{title}</span>
+                    {/if}
                     {#if t.removed}<Badge tone="muted" class="shrink-0">removed</Badge>{/if}
                   </div>
                   <div class="truncate text-muted-foreground">
