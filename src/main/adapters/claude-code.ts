@@ -28,7 +28,7 @@ import { loadModelCatalog, saveModelCatalog } from '../app-state.js';
 import { catalogs } from '../catalogs.js';
 import { z } from 'zod';
 import { asarUnpackedPath, cleanEnv, isPathInside, toolCallSpecifier, readableStreamToAsyncIterable } from '../agent-utils.js';
-import { decideToolCall, groveServersOf, type PolicyDecision } from '../tool-policy.js';
+import { decideToolCall, groveServersOf, refusedToolCall, type PolicyCall, type PolicyDecision } from '../tool-policy.js';
 import { mayUseProjectSettings } from '../project-trust.js';
 import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
@@ -232,9 +232,9 @@ export { asarUnpackedPath };
 interface MessageContext {
   /** Maps toolUseId → toolName for matching tool_results back to their tool. */
   toolUseMap: Map<string, string>;
-  /** Grove Bench-level permission mode. 'readSafe' is not an SDK mode — the
-   *  SDK runs in 'acceptEdits' while Grove is in 'readSafe', so SDK-reported
-   *  'acceptEdits' mode_syncs are translated back to 'readSafe'. */
+  /** Grove Bench-level permission mode. The SDK runs in 'default' for Edit
+   *  and Read-safe (toSdkPermissionMode), so a 'default' it reports is
+   *  translated back to the one Grove is in. */
   groveMode?: PermissionMode;
   /** Turns the query's running cost total into each turn's cost. Without
    *  one, each result is read as the first of a new conversation. */
@@ -303,23 +303,51 @@ export function limitHook(beforeToolUse: NonNullable<AdapterConfig['beforeToolUs
   };
 }
 
-/** Map Grove Bench permission modes to what the SDK understands. 'readSafe'
- *  is implemented app-side (read-only auto-approval in the permission
- *  handler); at the SDK level it behaves like acceptEdits so worktree edits
- *  don't prompt. 'auto' is the SDK's own classifier mode and passes through. */
-export function toSdkPermissionMode(mode: PermissionMode): 'default' | 'plan' | 'acceptEdits' | 'auto' {
-  return mode === 'readSafe' ? 'acceptEdits' : mode;
+/**
+ * A PreToolUse hook for what Grove refuses whatever the mode: canUseTool
+ * isn't asked about the calls Claude Code runs by itself (reads, read-only
+ * commands, what the user's Claude settings allow), so a deny rule checked
+ * only there wouldn't stop them. It hears subagents' calls too. Claude Code
+ * goes ahead when a hook fails, so a check that throws refuses the call.
+ */
+export function refusalHook(refusal: (toolName: string, input: Record<string, unknown>) => string | null): HookCallback {
+  return (input) => {
+    if (input.hook_event_name !== 'PreToolUse') return Promise.resolve({});
+    let reason: string | null;
+    try {
+      reason = refusal(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>);
+    } catch (e) {
+      logger.warn(`[ClaudeCodeAdapter] could not check ${input.tool_name} against the tool rules:`, e);
+      reason = 'Grove Bench could not check this call against its tool rules, so it did not run.';
+    }
+    return Promise.resolve(reason === null ? {} : {
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+    });
+  };
+}
+
+/** Whether Grove applies the mode itself: Edit and Read-safe approve edits
+ *  inside the worktree. The SDK's acceptEdits would also run rm, cp, mkdir
+ *  and the like there without asking, so the SDK stays in 'default'. */
+const approvesEdits = (mode: PermissionMode | undefined): mode is 'acceptEdits' | 'readSafe' => mode === 'acceptEdits' || mode === 'readSafe';
+
+/** Map Grove Bench permission modes to what the SDK understands. Edit and
+ *  Read-safe are Grove's own (approvesEdits, and read-only calls in the
+ *  permission handler). 'auto' is the SDK's own classifier mode and passes
+ *  through. */
+export function toSdkPermissionMode(mode: PermissionMode): 'default' | 'plan' | 'auto' {
+  return approvesEdits(mode) ? 'default' : mode;
 }
 
 /** Translate an SDK-reported mode back to the Grove-level mode for mode_sync
- *  events: while Grove is in 'readSafe', the SDK legitimately reports
- *  'acceptEdits' — surface that as 'readSafe' so the UI doesn't flip to Edit.
- *  Null for a mode Grove doesn't have (the SDK's bypassPermissions and
- *  dontAsk), which the UI has nothing to show for. */
+ *  events: while Grove is in Edit or Read-safe, the SDK reports 'default',
+ *  and the UI mustn't flip to Ask. Null for a mode Grove doesn't have (the
+ *  SDK's bypassPermissions and dontAsk), which the UI has nothing to show
+ *  for. */
 export function fromSdkSyncMode(mode: PermissionMode, ctx: MessageContext): PermissionMode;
 export function fromSdkSyncMode(mode: string, ctx: MessageContext): PermissionMode | null;
 export function fromSdkSyncMode(mode: string, ctx: MessageContext): PermissionMode | null {
-  if (mode === 'acceptEdits' && ctx.groveMode === 'readSafe') return 'readSafe';
+  if ((mode === 'default' || mode === 'acceptEdits') && approvesEdits(ctx.groveMode)) return ctx.groveMode;
   return isPermissionMode(mode) ? mode : null;
 }
 
@@ -2428,19 +2456,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
     // Build the canUseTool callback from the adapter config.
     const groveServers = groveServersOf(config);
-    const canUseTool = async (
-      toolName: string,
-      input: Record<string, unknown>,
-      options: { toolUseID: string; decisionReason?: string; suggestions?: unknown[] },
-    ) => {
-      // Grove's shared policy (tool-policy.ts): allowed tools, the user's
-      // rules (neutral shell(...), edit(...), ... or Claude's tool names; a
-      // PowerShell command is split by PowerShell's own syntax), attached
-      // files, Grove's own tools and always-allow. The sandbox checks below
-      // come before always-allow.
+    const policyCall = (toolName: string, input: Record<string, unknown>): PolicyCall => {
       const view = claudeToolView(toolName, input);
       const category = categoryForView(view);
-      const decision = decideToolCall({
+      return {
         toolName,
         category,
         view,
@@ -2448,7 +2467,22 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // Monitor doesn't say which shell runs its command, so rules read
         // it as both: a deny in either denies, an allow needs both.
         shells: toolName === 'Monitor' ? ['bash', 'powershell'] : [toolName === 'PowerShell' ? 'powershell' : 'bash'],
-      }, {
+      };
+    };
+    const refusal = (toolName: string, input: Record<string, unknown>) => refusedToolCall(policyCall(toolName, input), config)?.message ?? null;
+    const canUseTool = async (
+      toolName: string,
+      input: Record<string, unknown>,
+      options: { toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] },
+    ) => {
+      // Grove's shared policy (tool-policy.ts): allowed tools, the user's
+      // rules (neutral shell(...), edit(...), ... or Claude's tool names; a
+      // PowerShell command is split by PowerShell's own syntax), attached
+      // files, Grove's own tools and always-allow. The sandbox checks below
+      // come before always-allow.
+      const call = policyCall(toolName, input);
+      const { category } = call;
+      const decision = decideToolCall(call, {
         cwd: config.cwd,
         attachmentsDir: config.attachmentsDir,
         allowedTools: config.allowedTools,
@@ -2456,9 +2490,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         toolDenyRules: config.toolDenyRules,
         alwaysAllowedTools: config.alwaysAllowedTools,
         groveServers,
-        // The deny rules hold its own tools in every mode; this covers the
-        // calls that are asked about, such as an MCP server's edits.
         protectedEditRoots: config.protectedEditRoots,
+        // Edit and Read-safe. An edit with a reason to ask isn't one of the
+        // plain ones: a file Claude Code guards (.claude, .bashrc, ...), an
+        // `ask` rule, Plan mode, a path outside its folders.
+        approveEditsInWorktree: approvesEdits(ctx.groveMode) && !options.decisionReasonType && !options.matchedAskRule,
+        linkedWorktrees: config.additionalDirectories,
         guard: () => sandboxDecision(toolName, input, config),
       });
       if (decision.behavior === 'deny') return { behavior: 'deny' as const, message: decision.message };
@@ -2477,6 +2514,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         isPlanExecution: toolName === 'ExitPlanMode',
         toolCategory: category,
         planText: toolName === 'ExitPlanMode' && typeof input.plan === 'string' ? input.plan : undefined,
+        // An ask rule or a hook of the user's or the project's.
+        mustAsk: options.matchedAskRule !== undefined || options.decisionReasonType === 'rule' || options.decisionReasonType === 'hook',
       });
       // updatedPermissions are the SDK's own suggestions above, handed back
       // when the user picks Always allow.
@@ -2581,19 +2620,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           ? { resumeSessionAt: config.resumeAtUuid, forkSession: true }
           : {}),
         canUseTool,
-        ...(config.beforeToolUse || config.onProjectSettingsChange ? {
-          hooks: {
-            ...(config.beforeToolUse ? {
-              PreToolUse: [{
-                hooks: [limitHook(config.beforeToolUse)],
-                // Seconds. Longer than Grove waits for an answer to a limit
-                // (PERMISSION_TIMEOUT_MINUTES), so Grove settles it first.
-                timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
-              }],
-            } : {}),
-            ...(config.onProjectSettingsChange ? { ConfigChange: [{ hooks: [projectSettingsHook(config.onProjectSettingsChange)] }] } : {}),
-          },
-        } : {}),
+        hooks: {
+          PreToolUse: [{
+            hooks: [...(config.beforeToolUse ? [limitHook(config.beforeToolUse)] : []), refusalHook(refusal)],
+            // Seconds. Longer than Grove waits for an answer to a limit
+            // (PERMISSION_TIMEOUT_MINUTES), so Grove settles it first. Claude
+            // Code goes ahead with a call whose hook ran out of time.
+            timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
+          }],
+          ...(config.onProjectSettingsChange ? { ConfigChange: [{ hooks: [projectSettingsHook(config.onProjectSettingsChange)] }] } : {}),
+        },
         // Without a handler the SDK declines every elicitation.
         ...(config.onElicitation ? {
           onElicitation: async (request: SdkElicitationRequest, { signal }: { signal: AbortSignal }) => {

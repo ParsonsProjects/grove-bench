@@ -919,14 +919,13 @@ describe('transformMessage()', () => {
       expect(events).toContainEqual({ type: 'mode_sync', mode: 'default', source: 'sdk' });
     });
 
-    it('reports SDK acceptEdits as readSafe while Grove is in read-safe mode', () => {
-      const ctx = { ...makeCtx(), groveMode: 'readSafe' as const };
-      const events = transformMessage(
-        sdk({ type: 'system', subtype: 'status', permissionMode: 'acceptEdits' }),
-        ctx,
-      );
-      expect(events).toContainEqual({ type: 'mode_sync', mode: 'readSafe', source: 'sdk' });
-      // Outside read-safe mode the SDK's acceptEdits is just acceptEdits.
+    it("reports the SDK's default as Edit or Read-safe while Grove is in one", () => {
+      for (const groveMode of ['acceptEdits', 'readSafe'] as const) {
+        const events = transformMessage(sdk({ type: 'system', subtype: 'status', permissionMode: 'default' }), { ...makeCtx(), groveMode });
+        expect(events).toContainEqual({ type: 'mode_sync', mode: groveMode, source: 'sdk' });
+      }
+      expect(fromSdkSyncMode('default', { ...makeCtx(), groveMode: 'default' })).toBe('default');
+      expect(fromSdkSyncMode('plan', { ...makeCtx(), groveMode: 'acceptEdits' })).toBe('plan');
       expect(fromSdkSyncMode('acceptEdits', makeCtx())).toBe('acceptEdits');
     });
 
@@ -944,7 +943,8 @@ describe('transformMessage()', () => {
 
     it('passes native auto mode through to and from the SDK untouched', () => {
       expect(toSdkPermissionMode('auto')).toBe('auto');
-      expect(toSdkPermissionMode('readSafe')).toBe('acceptEdits');
+      expect(toSdkPermissionMode('readSafe')).toBe('default');
+      expect(toSdkPermissionMode('acceptEdits')).toBe('default');
       expect(toSdkPermissionMode('plan')).toBe('plan');
       const events = transformMessage(
         sdk({ type: 'system', subtype: 'status', permissionMode: 'auto' }),

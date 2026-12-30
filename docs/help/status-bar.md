@@ -24,13 +24,17 @@ The operating mode controls how much the agent may do without asking:
 |------|-------|-------------|
 | **Ask** | Blue | Default mode: the agent checks with you before each edit or command. Reading files and read-only commands run without asking |
 | **Plan** | Yellow | Planning mode — the agent explores and plans but doesn't edit files |
-| **Edit** | Purple | Accept-edits mode — file edits inside the worktree are applied without asking; commands still prompt |
+| **Edit** | Purple | Accept-edits mode — file edits inside the worktree are applied without asking; commands still prompt, ones that change files (`rm`, `cp`, `mkdir`) included |
 | **Auto** | Cyan | Claude Code's native auto mode — a classifier model reviews each action instead of you. Read-only actions and in-worktree edits are approved; risky or out-of-scope actions (force push, `curl \| bash`, secrets, mass deletion) are blocked and shown as a status line rather than prompted. Not offered on models that don't support it (Haiku) |
 | **Read-safe** | Green | Grove's own mode — edits and recognised read-only commands (file reads, `git status`, `git log`, `ls`, `grep`, …) run without asking. Anything that writes, reaches outside the worktree, touches the network, isn't on the allowlist, or holds something the shell would fill in or run (`$HOME`, `<(...)`) still prompts. A sandbox confines writes to the worktree as a backstop |
 
 Pick a mode in the Agent settings popup, or press `Alt+M` to cycle through them. The first four are Claude Code's own modes. Read-safe is Grove Bench's, so it sits under a line headed "Grove Bench" in the mode list and in Settings.
 
-Agents other than Claude Code (Gemini CLI, GitHub Copilot CLI, OpenCode and agents you add) get Ask, Edit and Read-safe. They have no OS sandbox, so in Read-safe the read-only check is the only thing between the agent and your files. In Edit and Read-safe they still ask before changing anything in a `.git` folder, since git can run what's in there. Their own modes show as a second column, named by the agent (for example Gemini CLI's **Agent mode**). A mode that runs tools without asking, such as Gemini CLI's **YOLO**, shows in red. When the agent changes its own mode, for example leaving Plan by itself, the badge follows.
+Agents other than Claude Code (Gemini CLI, GitHub Copilot CLI, OpenCode and agents you add) get Ask, Edit and Read-safe. They have no OS sandbox, so in Read-safe the read-only check is the only thing between the agent and your files. Their own modes show as a second column, named by the agent (for example Gemini CLI's **Agent mode**). A mode that runs tools without asking, such as Gemini CLI's **YOLO**, shows in red. When the agent changes its own mode, for example leaving Plan by itself, the badge follows.
+
+Some file edits still ask in Edit and Read-safe, as the file could make something run later: anything in a `.git` folder, and agents' own settings (`.claude`, `.mcp.json`, `.gemini`, `opencode.json`, `.opencode`, `.vscode`, and Copilot's in `.github`). So does an edit through a link that leads out of the worktree. Claude Agent also asks about shell startup files and a few others.
+
+If your Claude settings or the project's have an `ask` rule or a hook that asks, you are asked in Edit and Read-safe too.
 
 Read-safe and Auto differ in who decides: Read-safe uses a fixed allowlist inside Grove and asks you about everything else. Auto hands the decision to Claude's classifier and rarely prompts, so the agent can run tests, commit and so on without you, at the cost of a model making the call.
 

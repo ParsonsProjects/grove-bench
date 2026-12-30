@@ -9,8 +9,8 @@
  * The order: the thread's allowed tools, the user's deny and allow rules,
  * reads of the files the user attached, Grove's own tools, then the agent's
  * own checks (`guard`, Claude's sandbox), "always allow", and edits inside the
- * worktree (but not its git files) in Edit and Read-safe modes for agents
- * whose edits Grove approves.
+ * worktree (but not its git files or the agents' settings) in Edit and
+ * Read-safe modes.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,10 +48,10 @@ export interface PolicyContext {
    *  memory, follow-up and Preview looking tools run without a prompt. */
   groveServers?: ReadonlySet<GroveServerName>;
   /** Approve edits whose every path is inside `cwd`, or inside one of
-   *  `linkedWorktrees`, and not in a git folder: Edit and Read-safe modes, for agents whose modes
-   *  Grove applies itself (ACP). Claude Code applies its own. */
+   *  `linkedWorktrees` (editsInsideWorktree): Edit and Read-safe modes. */
   approveEditsInWorktree?: boolean;
-  /** The thread's linked projects' worktrees (AdapterConfig.linkedWorktrees). */
+  /** The thread's linked projects' worktrees (AdapterConfig.linkedWorktrees),
+   *  and for Claude Code the other folders it may work in. */
   linkedWorktrees?: readonly string[] | null;
   /** Linked projects' own folders (AdapterConfig.protectedEditRoots): an
    *  edit there is refused, whatever the rules say. */
@@ -71,19 +71,9 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
     return { behavior: 'deny', reason: 'not-allowed', message: `Tool "${call.toolName}" is not allowed in this session` };
   }
 
-  // A linked project's own folder: the thread works there through its worktree.
-  const protectedRoot = call.category === 'edit' ? editedProtectedRoot(call.view, ctx.cwd, ctx.protectedEditRoots) : null;
-  if (protectedRoot) {
-    return {
-      behavior: 'deny',
-      reason: 'guard',
-      message: `${protectedRoot} is a linked project's own folder, which this thread doesn't edit. Make the change in that project's worktree for this thread instead.`,
-    };
-  }
-
-  const rule = ruleVerdict(call, ctx);
-  if (rule?.behavior === 'deny') return { behavior: 'deny', reason: 'rule', message: `Denied by settings rule: ${rule.pattern}` };
-  if (rule?.behavior === 'allow') return { behavior: 'allow' };
+  const refused = refusedToolCall(call, ctx);
+  if (refused) return refused;
+  if (ruleVerdict(call, ctx)?.behavior === 'allow') return { behavior: 'allow' };
 
   // The files the user attached are saved outside the checkout, and the
   // message gives the agent their paths: reading them needs no prompt.
@@ -102,6 +92,26 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
   return { behavior: 'ask' };
 }
 
+/** What no mode or approval lets through: edits in a linked project's own
+ *  folder, and what the user's deny rules name. Claude Code also asks this
+ *  about the calls it would run without asking (its PreToolUse hook). */
+export function refusedToolCall(
+  call: PolicyCall,
+  ctx: Pick<PolicyContext, 'cwd' | 'protectedEditRoots' | 'toolAllowRules' | 'toolDenyRules'>,
+): Extract<PolicyDecision, { behavior: 'deny' }> | null {
+  // A linked project's own folder: the thread works there through its worktree.
+  const protectedRoot = call.category === 'edit' ? editedProtectedRoot(call.view, ctx.cwd, ctx.protectedEditRoots) : null;
+  if (protectedRoot) {
+    return {
+      behavior: 'deny',
+      reason: 'guard',
+      message: `${protectedRoot} is a linked project's own folder, which this thread doesn't edit. Make the change in that project's worktree for this thread instead.`,
+    };
+  }
+  const rule = ruleVerdict(call, ctx);
+  return rule?.behavior === 'deny' ? { behavior: 'deny', reason: 'rule', message: `Denied by settings rule: ${rule.pattern}` } : null;
+}
+
 /** The Grove servers an agent is given for a session: memory and
  *  follow-ups when the session has their operations, Preview when the user
  *  left the agent's browser tools on. */
@@ -113,17 +123,50 @@ export function groveServersOf(config: Pick<AdapterConfig, 'memoryOperations' | 
   return servers;
 }
 
+type RuleVerdict = { behavior: 'deny'; pattern: string } | { behavior: 'allow' } | null;
+
 /** The user's rules. Chained shell commands are split first (checkToolRules),
- *  so an allow has to match every command in the chain. */
-function ruleVerdict(call: PolicyCall, ctx: PolicyContext): { behavior: 'deny'; pattern: string } | { behavior: 'allow' } | null {
+ *  so an allow has to match every command in the chain, and every file of a
+ *  call that names several. */
+function ruleVerdict(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'toolAllowRules' | 'toolDenyRules'>): RuleVerdict {
   const { toolAllowRules, toolDenyRules } = ctx;
-  const check = (shell?: ShellSyntax) =>
-    checkToolRules(toolAllowRules, toolDenyRules, call.toolName, call.specifier, call.category, shell);
-  if (call.category !== 'bash') return check();
-  const verdicts = (call.shells?.length ? call.shells : (['bash'] as const)).map((shell) => check(shell));
+  const check = (specifier: string, shell?: ShellSyntax) =>
+    checkToolRules(toolAllowRules, toolDenyRules, call.toolName, specifier, call.category, shell);
+  let verdicts: RuleVerdict[];
+  if (call.category === 'bash') {
+    verdicts = (call.shells?.length ? call.shells : (['bash'] as const)).map((shell) => check(call.specifier, shell));
+  } else {
+    const paths = call.category === 'edit' || call.category === 'read' ? pathsOf(call.view) : [];
+    if (paths.length === 0) return check(call.specifier);
+    verdicts = paths.map((p) => {
+      const spelled = pathSpellings(ctx.cwd, path.resolve(ctx.cwd, p)).map((s) => check(s));
+      // A link in the worktree: what it leads to is denied, but not allowed,
+      // by a rule that names it.
+      const linked = linkTarget(ctx.cwd, p);
+      const target = linked ? pathSpellings(realTarget(ctx.cwd), linked).map((s) => check(s)) : [];
+      return [...spelled, ...target].find((v) => v?.behavior === 'deny') ?? spelled.find((v) => v?.behavior === 'allow') ?? null;
+    });
+  }
   const denied = verdicts.find((v) => v?.behavior === 'deny');
   if (denied) return denied;
   return verdicts.every((v) => v?.behavior === 'allow') ? { behavior: 'allow' } : null;
+}
+
+/** The ways a rule may write a file's path: from the worktree (`src/a.ts`)
+ *  or in full, with this system's slashes or `/`. Agents send either. */
+function pathSpellings(cwd: string, file: string): string[] {
+  const spellings = [path.relative(cwd, file) || '.', file];
+  return [...new Set(spellings.flatMap((s) => [s, s.split(path.sep).join('/')]))];
+}
+
+/** Where a path in the worktree really leads, when links take it elsewhere.
+ *  Only in the worktree: looking up any other path could reach out to
+ *  another computer. */
+function linkTarget(cwd: string, p: string): string | null {
+  const file = path.resolve(cwd, p);
+  if (!isPathInside(cwd, file)) return null;
+  const target = realTarget(file);
+  return path.relative(realTarget(cwd), target) === path.relative(cwd, file) ? null : target;
 }
 
 /** The paths a view names. */
@@ -140,14 +183,22 @@ export function readsAttachedFiles(view: ToolView, cwd: string, attachmentsDir: 
   return paths.length > 0 && paths.every((p) => isPathInside(attachmentsDir, path.resolve(cwd, p)));
 }
 
-/** Whether `name` is what git calls its folder (or a worktree's file), in any
- *  spelling Windows opens it by: other case, a trailing dot or space, a
- *  stream (`.git::$INDEX_ALLOCATION`), its short name. */
-function isGitName(name: string): boolean {
-  return /^(?:\.git|git~\d+)$/i.test(name.split(':')[0].replace(/[. ]+$/, ''));
-}
+/** A path in the worktree as Windows opens it: other case, a trailing dot or
+ *  space and a stream (`.git::$INDEX_ALLOCATION`) name the same file. */
+const plainPath = (rel: string) =>
+  rel.split(/[\\/]/).map((name) => name.split(':')[0].replace(/[. ]+$/, '').toLowerCase()).join('/');
 
-const namesGitFolder = (rel: string) => rel.split(/[\\/]/).some(isGitName);
+/** git's folder (or a worktree's file), also by its short name on Windows. */
+const GIT_FOLDER = /(?:^|\/)(?:\.git|git~\d+)(?:\/|$)/;
+
+/** Files the agents read settings from that can name programs to run (MCP
+ *  servers, hooks, plugins): Claude Code's, Gemini CLI's, OpenCode's, and
+ *  the ones Copilot CLI has besides Claude Code's. */
+const AGENT_SETTINGS = new RegExp('(?:^|/)(?:'
+  + '\\.(?:claude|gemini|opencode|vscode)(?:/|$)'
+  + '|\\.mcp\\.json$|opencode\\.jsonc?$'
+  + '|\\.github/(?:copilot|hooks|extensions|agents)(?:/|$)|\\.github/(?:mcp|lsp)\\.json$'
+  + ')');
 
 /** Where a write to `file` lands, links followed. The file may not exist
  *  yet, nor what a link points at. */
@@ -169,19 +220,23 @@ function realTarget(file: string, links = 0): string {
  *  one, by name or through a link. Its config and hooks hold commands that
  *  git runs, Grove's own `git status` included. */
 export function isGitInternal(root: string, file: string): boolean {
-  return namesGitFolder(path.relative(root, file))
-    || namesGitFolder(path.relative(realTarget(root), realTarget(file)));
+  return [path.relative(root, file), path.relative(realTarget(root), realTarget(file))]
+    .some((rel) => GIT_FOLDER.test(plainPath(rel)));
 }
 
 /** Whether every path an edit names is inside the worktree, or one of the
- *  thread's linked worktrees, and none is git's own (none named: no). Claude
- *  Code asks about git's files itself; for other agents Grove has to. */
+ *  thread's linked worktrees, links followed, and none is git's own or an
+ *  agent's settings (none named: no). Claude Code asks about those itself;
+ *  for other agents Grove has to. */
 export function editsInsideWorktree(view: ToolView, cwd: string, linkedWorktrees: readonly string[] = []): boolean {
   const paths = pathsOf(view);
   return paths.length > 0 && paths.every((p) => {
     const resolved = path.resolve(cwd, p);
     const root = [cwd, ...linkedWorktrees].find((w) => isPathInside(w, resolved));
-    return root !== undefined && !isGitInternal(root, resolved);
+    if (root === undefined || isGitInternal(root, resolved)) return false;
+    const [realRoot, target] = [realTarget(root), realTarget(resolved)];
+    return isPathInside(realRoot, target)
+      && ![path.relative(root, resolved), path.relative(realRoot, target)].some((rel) => AGENT_SETTINGS.test(plainPath(rel)));
   });
 }
 
@@ -189,8 +244,8 @@ export function editsInsideWorktree(view: ToolView, cwd: string, linkedWorktrees
 function editedProtectedRoot(view: ToolView, cwd: string, roots: readonly string[] | null | undefined): string | null {
   if (!roots?.length) return null;
   for (const p of pathsOf(view)) {
-    const resolved = path.resolve(cwd, p);
-    const root = roots.find((r) => isPathInside(r, resolved));
+    const linked = linkTarget(cwd, p);
+    const root = roots.find((r) => isPathInside(r, path.resolve(cwd, p)) || (linked !== null && isPathInside(realTarget(r), linked)));
     if (root) return root;
   }
   return null;

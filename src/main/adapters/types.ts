@@ -96,6 +96,9 @@ export interface PermissionRequest {
   toolView?: ToolView;
   /** Plan text extracted by the adapter for plan execution permissions. */
   planText?: string;
+  /** The user's or the project's own settings ask for a prompt here (an
+   *  `ask` rule or a hook), so Read-safe mode doesn't answer for the user. */
+  mustAsk?: boolean;
 }
 
 /** The user's answer. For a question (toolCategory 'question', its choices

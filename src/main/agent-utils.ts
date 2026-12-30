@@ -449,7 +449,9 @@ export function checkToolRules(
     matchToolRule(rule.pattern, toolName, subject ? `${toolName}(${subject})` : toolName, category, ignoreCase);
 
   if (category !== 'bash') {
-    const denied = denyRules.find((rule) => matches(rule, specifier));
+    // Windows opens a file by its name in any case.
+    const anyCase = process.platform === 'win32' && (category === 'edit' || category === 'read');
+    const denied = denyRules.find((rule) => matches(rule, specifier, anyCase));
     if (denied) return { behavior: 'deny', pattern: denied.pattern };
     return allowRules.some((rule) => matches(rule, specifier)) ? { behavior: 'allow' } : null;
   }

@@ -34,7 +34,7 @@ vi.mock('./sdk-mcp.js', () => ({ toSdkMcpServer }));
 
 import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, LIMIT_STOP_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests, type LearnedModel } from './claude-code.js';
 import { STEER_HOLD_MS } from './claude-steers.js';
-import { ResumeNotFoundError, type AdapterConfig, type AdapterEvent, type AgentQueryHandle, type PermissionResponse } from './types.js';
+import { ResumeNotFoundError, type AdapterConfig, type AdapterEvent, type AgentQueryHandle, type PermissionRequest, type PermissionResponse } from './types.js';
 import type { ClaudeAccount } from './claude-accounts.js';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 
@@ -44,7 +44,7 @@ interface QueryParams {
   options: Record<string, unknown> & {
     abortController: AbortController;
     env: Record<string, string | undefined>;
-    canUseTool: (toolName: string, input: Record<string, unknown>, options: { toolUseID: string; decisionReason?: string; suggestions?: unknown[] }) => Promise<unknown>;
+    canUseTool: (toolName: string, input: Record<string, unknown>, options: { toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] }) => Promise<unknown>;
     spawnClaudeCodeProcess: (options: { command: string; args: string[]; cwd?: string; env: Record<string, string | undefined>; signal?: AbortSignal }) => HostedProcess;
   };
 }
@@ -169,7 +169,7 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     expect(typeof options.canUseTool).toBe('function');
     expect(typeof options.spawnClaudeCodeProcess).toBe('function');
     const unset: (keyof Options)[] = [
-      'model', 'resume', 'resumeSessionAt', 'forkSession', 'mcpServers', 'hooks', 'onElicitation', 'skills', 'sandbox',
+      'model', 'resume', 'resumeSessionAt', 'forkSession', 'mcpServers', 'onElicitation', 'skills', 'sandbox',
       'settings', 'thinking', 'effort', 'promptSuggestions', 'outputFormat',
     ];
     for (const option of unset) expect(options).not.toHaveProperty(option);
@@ -245,8 +245,9 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     });
   });
 
-  it('runs Read-safe as acceptEdits, which the SDK has', async () => {
-    expect((await start({ permissionMode: 'readSafe' })).options.permissionMode).toBe('acceptEdits');
+  it("runs Edit and Read-safe in the SDK's default mode, as its acceptEdits runs rm and cp unasked", async () => {
+    expect((await start({ permissionMode: 'acceptEdits' })).options.permissionMode).toBe('default');
+    expect((await start({ permissionMode: 'readSafe' })).options.permissionMode).toBe('default');
     expect((await start({ permissionMode: 'plan' })).options.permissionMode).toBe('plan');
   });
 
@@ -443,6 +444,41 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     const decision = await matcher.hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'tu1' }, 'tu1');
     expect(beforeToolUse).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu1' });
     expect(decision).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: LIMIT_STOP_REASON } });
+  });
+
+  describe('what Grove refuses, in every mode', () => {
+    const refuses = async (extra: Partial<AdapterConfig>) => {
+      const { options } = await start(extra);
+      const [matcher] = (options.hooks as { PreToolUse: { hooks: ((input: unknown, id: string) => Promise<unknown>)[]; timeout: number }[] }).PreToolUse;
+      // Claude Code goes ahead with a call whose hook ran out of time.
+      expect(matcher.timeout).toBeGreaterThan(600);
+      return async (tool_name: string, tool_input: Record<string, unknown>) => {
+        const [out] = (await Promise.all(matcher.hooks.map((h) => h({ hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: 'tu1', agent_id: 'sub-1' }, 'tu1')))) as { hookSpecificOutput?: { permissionDecision: string; permissionDecisionReason: string } }[];
+        return out.hookSpecificOutput ? [out.hookSpecificOutput.permissionDecision, out.hookSpecificOutput.permissionDecisionReason] : null;
+      };
+    };
+
+    it("holds deny rules over the calls Claude Code doesn't ask about, and a new rule at once", async () => {
+      const toolDenyRules = [{ pattern: 'shell(git status*)' }];
+      const check = await refuses({ toolDenyRules });
+      expect(await check('Bash', { command: 'git status' })).toEqual(['deny', 'Denied by settings rule: shell(git status*)']);
+      const env = { file_path: path.resolve('/repo/wt/.env') };
+      expect(await check('Read', env)).toBeNull();
+      toolDenyRules.push({ pattern: 'read(.env*)' });
+      expect(await check('Read', env)).toEqual(['deny', 'Denied by settings rule: read(.env*)']);
+    });
+
+    it("holds a linked project's own folder", async () => {
+      const root = path.resolve('/linked');
+      const check = await refuses({ protectedEditRoots: [root] });
+      expect(await check('Write', { file_path: path.join(root, 'a.ts'), content: '' })).toEqual(['deny', expect.stringContaining(root)]);
+      expect(await check('Read', { file_path: path.join(root, 'a.ts') })).toBeNull();
+    });
+
+    it("refuses a call it can't check", async () => {
+      const check = await refuses({ toolDenyRules: [null as never] });
+      expect(await check('Bash', { command: 'ls' })).toEqual(['deny', expect.stringContaining('did not run')]);
+    });
   });
 
   it("puts an MCP server's question to the thread, passing back the content only with an accept", async () => {
@@ -667,6 +703,50 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
     expect(answer).toEqual({ behavior: 'allow', updatedInput: { command: 'npm test' }, updatedPermissions: call.suggestions });
   });
 
+  describe('in Edit and Read-safe', () => {
+    const { decisionReason: _none, ...plain } = call;
+    const write = (file_path: string) => ['Write', { file_path, content: 'x' }] as const;
+    const extra = { additionalDirectories: [path.resolve('/extra')] };
+
+    it.each(['acceptEdits', 'readSafe'] as const)('%s applies edits in the worktree and the extra folders, and asks about commands', async (permissionMode) => {
+      const onPermissionRequest = vi.fn(() => Promise.resolve<PermissionResponse>({ behavior: 'deny', message: 'no' }));
+      const { options } = await start({ permissionMode, onPermissionRequest, ...extra });
+      const decide = async ([name, input]: readonly [string, Record<string, unknown>], why = {}) =>
+        ((await options.canUseTool(name, input, { ...plain, ...why })) as PermissionResponse).behavior;
+      expect(await decide(write('/repo/wt/src/a.ts'))).toBe('allow');
+      expect(await decide(write('/extra/a.ts'))).toBe('allow');
+      expect(await decide(['NotebookEdit', { notebook_path: '/repo/wt/a.ipynb', new_source: 'x' }])).toBe('allow');
+      expect(onPermissionRequest).not.toHaveBeenCalled();
+      expect(await decide(['Bash', { command: 'rm -rf src' }])).toBe('deny');
+      expect(await decide(write('/elsewhere/a.ts'))).toBe('deny');
+      // Claude Code's own reasons to ask: a file it guards, the project's
+      // ask rule (alone, or with the tool's own reason), Plan mode.
+      expect(await decide(write('/repo/wt/.bashrc'), { decisionReasonType: 'safetyCheck' })).toBe('deny');
+      expect(await decide(write('/repo/wt/a.ts'), { decisionReasonType: 'rule' })).toBe('deny');
+      expect(await decide(write('/repo/wt/a.ts'), { matchedAskRule: { source: 'projectSettings', toolName: 'Edit' } })).toBe('deny');
+      expect(await decide(write('/repo/wt/a.ts'), { decisionReasonType: 'mode' })).toBe('deny');
+      expect(onPermissionRequest).toHaveBeenCalledTimes(6);
+    });
+
+    it('follows a mode changed while it runs', async () => {
+      const { options, handle } = await start();
+      expect(await options.canUseTool(...write('/repo/wt/a.ts'), plain)).toMatchObject({ behavior: 'deny' });
+      handle.setPermissionMode!('acceptEdits');
+      expect(await options.canUseTool(...write('/repo/wt/a.ts'), plain)).toMatchObject({ behavior: 'allow' });
+      handle.setPermissionMode!('default');
+      expect(await options.canUseTool(...write('/repo/wt/a.ts'), plain)).toMatchObject({ behavior: 'deny' });
+    });
+  });
+
+  it('says when an ask rule or a hook wants the prompt, so Read-safe asks', async () => {
+    const onPermissionRequest = vi.fn((_request: PermissionRequest) => Promise.resolve<PermissionResponse>({ behavior: 'deny', message: 'no' }));
+    const { options } = await start({ onPermissionRequest });
+    for (const why of [{ decisionReasonType: 'rule' }, { decisionReasonType: 'hook' }, { matchedAskRule: { source: 'userSettings', toolName: 'Bash' } }, { decisionReasonType: 'other' }, {}]) {
+      await options.canUseTool('Bash', { command: 'cat .env' }, { ...call, ...why });
+    }
+    expect(onPermissionRequest.mock.calls.map(([request]) => request.mustAsk)).toEqual([true, true, true, false, false]);
+  });
+
   it("refuses a write outside the sandbox's folders, even for a tool the user always allows", async () => {
     const onPermissionRequest = vi.fn();
     const { options } = await start({
@@ -799,13 +879,13 @@ describe('ClaudeCodeAdapter.start(): the handle', () => {
     expect(fake.q.stopTask).toHaveBeenCalledWith('task-7');
   });
 
-  it('changes the model, and the mode, Read-safe as acceptEdits', async () => {
+  it('changes the model, and the mode, Read-safe as default', async () => {
     const { handle, fake } = await start();
     await handle.setModel!('claude-sonnet-4-6');
     handle.setPermissionMode!('readSafe');
     handle.setPermissionMode!('plan');
     expect(fake.q.setModel).toHaveBeenCalledWith('claude-sonnet-4-6');
-    expect(fake.q.setPermissionMode.mock.calls).toEqual([['acceptEdits'], ['plan']]);
+    expect(fake.q.setPermissionMode.mock.calls).toEqual([['default'], ['plan']]);
   });
 
   describe('switching to a model with no Thinking control', () => {

@@ -31,3 +31,17 @@ describe('requestPermission ids', () => {
     expect(ids[0]).not.toBe(ids[1]);
   });
 });
+
+describe('requestPermission in Read-safe', () => {
+  it('runs a read-only call without asking, unless an ask rule names it', async () => {
+    const session = { ...freshSession(), permissionMode: 'readSafe', linked: [] } as unknown as ManagedSession;
+    const request = { requestId: 'adapter_1', toolName: 'Bash', toolUseId: 't1', toolInput: { command: 'git status' } };
+    const emit = vi.fn();
+    await expect(requestPermission(session, request, emit)).resolves.toMatchObject({ behavior: 'allow' });
+    expect(emit).not.toHaveBeenCalled();
+
+    vi.useFakeTimers();
+    void requestPermission(session, { ...request, mustAsk: true }, emit);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'permission_request', toolName: 'Bash' }));
+  });
+});

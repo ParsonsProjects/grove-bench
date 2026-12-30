@@ -481,6 +481,21 @@ describe('checkToolRules()', () => {
       .toEqual({ behavior: 'deny', pattern: 'edit(**/.env)' });
     expect(checkToolRules(rules('edit(src/**)'), [], 'Write', 'docs/a.md', 'edit')).toBeNull();
   });
+
+  it('ignores case in a file deny rule on Windows, which opens a file by its name in any case', () => {
+    const real = process.platform;
+    const verdict = (platform: string, allow: string[], deny: string[]) => {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      try {
+        return checkToolRules(rules(...allow), rules(...deny), 'Read', 'app/.ENV', 'read')?.behavior ?? null;
+      } finally {
+        Object.defineProperty(process, 'platform', { value: real, configurable: true });
+      }
+    };
+    expect(verdict('win32', [], ['read(**/.env)'])).toBe('deny');
+    expect(verdict('linux', [], ['read(**/.env)'])).toBeNull();
+    expect(verdict('win32', ['read(**/.env)'], [])).toBeNull();
+  });
 });
 
 describe('toolCallSpecifier()', () => {
