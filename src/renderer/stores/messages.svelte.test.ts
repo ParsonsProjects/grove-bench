@@ -1975,6 +1975,60 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
     expect(pendingById()['bg-child']).toBe(false);
   });
 
+  describe('what asks while a stop is under way', () => {
+    const ask = (toolUseId: string) => ev({ type: 'permission_request', requestId: `perm-${toolUseId}`, toolUseId, toolName: 'Bash', toolInput: { command: 'npm test' } });
+    const modeSync = ev({ type: 'mode_sync', mode: 'default', source: 'session' });
+    const waiting = () => messageStore.getMessages(SID).flatMap((m) => ('requestId' in m && !m.resolved ? [m.requestId] : []));
+
+    it("shows a background subagent's permission prompt, and drops the stopped turn's own", () => {
+      sessionStore.sessions = [{ id: SID, branch: 'b', repoPath: '/repo', status: 'running' }] as never;
+      seedSubagents();
+      // A subagent the background one started.
+      messageStore.messagesBySession[SID] = [
+        ...messageStore.getMessages(SID),
+        { kind: 'tool_call', id: 'nested', uuid: 'nested', toolUseId: 'nested', toolName: 'Agent', toolInput: {}, pending: true, parentToolUseId: 'bg' },
+        { kind: 'tool_call', id: 'nested-child', uuid: 'nested-child', toolUseId: 'nested-child', toolName: 'Bash', toolInput: {}, pending: true, parentToolUseId: 'nested' },
+      ];
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+
+      for (const id of ['own', 'fg-child', 'bg-child', 'nested-child']) messageStore.ingestEvent(SID, ask(id));
+
+      expect(waiting()).toEqual(['perm-bg-child', 'perm-nested-child']);
+      expect(messageStore.needsInput(SID)).toBe(true);
+      expect(mockGroveBench.notify).toHaveBeenCalledTimes(2);
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual(['perm-bg-child', 'perm-nested-child']);
+    });
+
+    it("drops a background subagent's too when the agent itself is stopping", () => {
+      seedSubagents();
+      messageStore.markSessionStopped(SID);
+      messageStore.ingestEvent(SID, ask('bg-child'));
+      expect(waiting()).toEqual([]);
+    });
+
+    it('shows MCP and limit questions still open once the stop is over', () => {
+      seedSubagents();
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      const mcp = (requestId: string) => ev({ type: 'elicitation_request', requestId, request: { serverName: 'jira', message: 'Which one?' } });
+      messageStore.ingestEvent(SID, mcp('ended'));
+      messageStore.ingestEvent(SID, mcp('open'));
+      messageStore.ingestEvent(SID, ev({ type: 'limit_request', requestId: 'limit', limit: 'dailySpend', used: 5, reachedAt: 5, nextAllowance: 10 }));
+      messageStore.ingestEvent(SID, ev({ type: 'elicitation_resolved', requestId: 'ended', action: 'cancel' }));
+      expect(waiting()).toEqual([]);
+
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual(['open', 'limit']);
+    });
+
+    it('drops them when no background subagent could be asking', () => {
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      messageStore.ingestEvent(SID, ev({ type: 'elicitation_request', requestId: 'late', request: { serverName: 'jira', message: 'Which one?' } }));
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual([]);
+    });
+  });
+
   describe('a tool result for a permission with no answer logged', () => {
     const events = (isError: boolean) => [
       ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: { command: 'npm test' }, toolUseId: 'tu', uuid: 'u' }),

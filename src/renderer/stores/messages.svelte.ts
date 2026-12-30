@@ -596,8 +596,14 @@ class MessageStore {
   private pendingMessageAfterClear: Record<string, string> = {};
 
   /** Set after markSessionStopped — suppresses late permission_request events
-   *  from the dying query until the next system_init re-initializes the session. */
-  private stoppingSession: Record<string, boolean> = {};
+   *  from the dying query until the next system_init re-initializes the session.
+   *  Holds the Agent calls of the background subagents that outlive the stop
+   *  (an interrupt): theirs still show. */
+  private stoppingSession: Record<string, ReadonlySet<string>> = {};
+  /** MCP and limit questions that came during a stop background subagents
+   *  outlive. They don't say who asks, so they wait for its end: the ones
+   *  still open then are shown (see onModeSync). */
+  private askedWhileStopping: Record<string, AgentEvent[]> = {};
 
   /** Set when a user message has been submitted but the agent hasn't responded
    *  yet. Lets onSystemInit know not to clear isRunning — otherwise a query that
@@ -2259,10 +2265,6 @@ class MessageStore {
     delete this.awaitingResponse[sessionId];
     this.activityBySession[sessionId] = { activity: 'idle' };
 
-    // Suppress late permission_request events from the dying query.
-    // Cleared on the next system_init when the new query connects.
-    this.stoppingSession[sessionId] = true;
-
     // Stop is an intervention: hold queued follow-ups until the user resumes,
     // rather than firing the next one into the restarted query.
     this.pauseQueue(sessionId);
@@ -2272,6 +2274,12 @@ class MessageStore {
 
     // Resolve any pending tool calls and prompts so spinners/buttons don't linger
     const msgs = this.messagesBySession[sessionId] ?? [];
+
+    // Suppress late permission_request events from the dying query.
+    // Cleared on the next system_init when the new query connects.
+    this.stoppingSession[sessionId] = new Set(!opts?.keepBackground ? [] : msgs.flatMap((m) =>
+      m.kind === 'tool_call' && !m.pending && backgroundTaskStore.isRunningFor(sessionId, m.toolUseId) ? [m.toolUseId] : []));
+
     // A subagent is in the background when its Agent call has returned and
     // its task still runs; one the turn waited on stops with the turn.
     const inBackground = (call: ChatToolCallMessage) => {
@@ -2283,6 +2291,37 @@ class MessageStore {
     if (updated !== msgs) {
       this.messagesBySession[sessionId] = updated;
     }
+  }
+
+  /** Whether a call belongs to one of these subagents (their Agent calls),
+   *  or to one they started. */
+  private isCallUnder(sessionId: string, toolUseId: string, agents: ReadonlySet<string>): boolean {
+    const msgs = this.messagesBySession[sessionId] ?? [];
+    let id: string | undefined = toolUseId;
+    for (const seen = new Set<string>(); id && !seen.has(id);) {
+      seen.add(id);
+      const callId: string = id;
+      const parent: string | undefined = msgs.find((m): m is ChatToolCallMessage => m.kind === 'tool_call' && m.toolUseId === callId)?.parentToolUseId;
+      if (parent && agents.has(parent)) return true;
+      id = parent;
+    }
+    return false;
+  }
+
+  /** Whether to leave out an MCP or limit question that came during a stop:
+   *  the stopped turn's goes, and one that may be a background subagent's
+   *  waits for the stop's end. */
+  private holdWhileStopping(sessionId: string, event: AgentEvent): boolean {
+    const outliving = this.stoppingSession[sessionId];
+    if (!outliving) return false;
+    if (outliving.size > 0) (this.askedWhileStopping[sessionId] ??= []).push(event);
+    return true;
+  }
+
+  /** A question held during a stop was settled before the stop's end. */
+  private dropHeldQuestion(sessionId: string, requestId: string) {
+    const held = this.askedWhileStopping[sessionId];
+    if (held) this.askedWhileStopping[sessionId] = held.filter((e) => !('requestId' in e) || e.requestId !== requestId);
   }
 
   /** Add a prompt to the display as it goes to main, with its images and
@@ -2942,8 +2981,10 @@ class MessageStore {
 
   private onPermissionRequest(sessionId: string, event: Extract<AgentEvent, { type: 'permission_request' }>) {
     // Drop stale permission requests from a dying query after the user
-    // clicked Stop. The new query will re-request if needed.
-    if (this.stoppingSession[sessionId]) return;
+    // clicked Stop. The new query will re-request if needed. A background
+    // subagent works on through the stop, and waits for its answer.
+    const outliving = this.stoppingSession[sessionId];
+    if (outliving && !this.isCallUnder(sessionId, event.toolUseId, outliving)) return;
 
     // Desktop notification for live requests only — replayed history must not
     // re-notify. Main gates on window focus and settings.
@@ -3006,7 +3047,7 @@ class MessageStore {
   }
 
   private onElicitationRequest(sessionId: string, event: Extract<AgentEvent, { type: 'elicitation_request' }>) {
-    if (this.stoppingSession[sessionId]) return;
+    if (this.holdWhileStopping(sessionId, event)) return;
     if (this._replayBuffer === null) {
       notifyOs('permission_request', sessionId, `${event.request.serverName} needs your input`);
     }
@@ -3021,6 +3062,7 @@ class MessageStore {
   }
 
   private markElicitationResolved(sessionId: string, requestId: string, action: McpElicitationResponse['action']) {
+    this.dropHeldQuestion(sessionId, requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     const idx = msgs.findIndex((m) => m.kind === 'elicitation' && m.requestId === requestId && !m.resolved);
     if (idx < 0) return;
@@ -3042,7 +3084,7 @@ class MessageStore {
   }
 
   private onLimitRequest(sessionId: string, event: Extract<AgentEvent, { type: 'limit_request' }>) {
-    if (this.stoppingSession[sessionId]) return;
+    if (this.holdWhileStopping(sessionId, event)) return;
     if (this._replayBuffer === null) {
       notifyOs('permission_request', sessionId, `Paused at your ${limitName(event.limit)}`);
     }
@@ -3059,6 +3101,7 @@ class MessageStore {
   }
 
   private markLimitResolved(sessionId: string, requestId: string, decision: 'continue' | 'stop', timedOut = false): boolean {
+    this.dropHeldQuestion(sessionId, requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     const idx = msgs.findIndex((m) => m.kind === 'limit' && m.requestId === requestId && !m.resolved);
     if (idx < 0) return false;
@@ -3253,6 +3296,9 @@ class MessageStore {
     if (this.stoppingSession[sessionId]) {
       delete this.stoppingSession[sessionId];
     }
+    const held = this.askedWhileStopping[sessionId];
+    delete this.askedWhileStopping[sessionId];
+    for (const question of held ?? []) this.ingestEvent(sessionId, question);
   }
 
   private onRewind(sessionId: string, event: Extract<AgentEvent, { type: 'rewind' }>) {
@@ -3587,6 +3633,7 @@ class MessageStore {
     // for the old history sees it gone and is dropped.
     delete this.paginationBySession[sessionId];
     delete this.stoppingSession[sessionId];
+    delete this.askedWhileStopping[sessionId];
     delete this.userExplicitMode[sessionId];
     this.streamBuf.delete(sessionId);
     // Preserve isRunning and isReady — caller controls these based on main's
@@ -3646,7 +3693,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queuePausedBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.pendingMessageAfterClear, this.stoppingSession, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
+      this.pendingMessageAfterClear, this.stoppingSession, this.askedWhileStopping, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
