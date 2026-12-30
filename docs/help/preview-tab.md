@@ -65,6 +65,7 @@ Ask for it in plain words, for example "start the dev server and check the signu
 - In network requests, sign-in headers, headers that look like they carry a key or token (such as `X-API-Key`) and cookie values are hidden from the agent. Request and response bodies are shown as they are, so a sign-in form's body includes what was typed into it
 - If the page shows an alert or a confirm box, it's answered OK unless the agent asked for Cancel, and the agent is told what it said
 - A page can't choose files, print or copy to your clipboard there, as that would open windows on your screen or replace what you copied. The agent is told when a page tries. In your page they work as usual
+- Keys the agent presses there do use your clipboard: `Ctrl+C` and `Ctrl+X` replace what you copied, and `Ctrl+V` pastes it into the page, where the agent can read it. Pressing a key asks first, unless you picked **Always allow** for it
 - Files load only from the thread's worktree, and only web files (HTML, CSS, scripts, images, fonts, media). A link to a page outside the worktree doesn't open in either page
 - A dot on the Preview tab means the agent used its browser since you last looked
 - The page is 1280×800 unless the agent picks another size, for example a phone size
