@@ -275,6 +275,9 @@ describe('an image', () => {
     expect(await diff('a.png', true)).toEqual(image('committed', 'staged'));
     expect(await diff('a.png')).toEqual(image('staged', 'on disk'));
     expect(await diff('new.png')).toEqual(image(null, 'new'));
+    // Git lists it, but has none of its content.
+    run('add', '-N', 'new.png');
+    expect(await diff('new.png')).toEqual(image(null, 'new'));
 
     run('add', 'new.png');
     run('mv', 'a.png', 'b.png');

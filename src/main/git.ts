@@ -1320,7 +1320,8 @@ export async function imageDiff(relPath: string, before: Promise<Buffer | null>,
     const bytes = Math.max(...sides.map((side) => side?.length ?? 0));
     if (bytes > MAX_IMAGE_BYTES) return { kind: 'tooLarge', bytes };
     const [from, to] = sides.map((side) => side && `data:${mime};base64,${side.toString('base64')}`);
-    return { kind: 'image', before: from, after: to };
+    // Empty before: a new file added with `git add -N`, which has no content in the index.
+    return { kind: 'image', before: sides[0]?.length ? from : null, after: to };
   } catch (e) {
     if ((e as { isMaxBuffer?: unknown } | null)?.isMaxBuffer === true) return { kind: 'tooLarge', bytes: MAX_IMAGE_BYTES, atLeast: true };
     throw e;
