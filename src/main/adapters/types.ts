@@ -360,6 +360,15 @@ export class ResumeNotFoundError extends Error {
   }
 }
 
+/** Thrown by a handle's `interrupt` when it can't stop the agent in place, and
+ *  the prompt that is stopped never reached the agent. */
+export class PromptUnsentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PromptUnsentError';
+  }
+}
+
 /** What a turn used, as its result event carries it. */
 export type TurnFigures = Pick<Extract<AgentEvent, { type: 'result' }>,
   'totalCostUsd' | 'sessionCostUsd' | 'turnTokens' | 'sessionTokens' | 'models' | 'sessionModels'>;
@@ -386,8 +395,8 @@ export interface AgentQueryHandle {
    *  Drops prompts that sendMessage() took but the agent hasn't been given
    *  yet (it is still starting). 'unsent' when that was the whole turn, so no
    *  result will follow for it. Rejects when the turn wouldn't stop, or the
-   *  agent hasn't got as far as taking one and may never: it is then ended,
-   *  and started again. */
+   *  agent hasn't got as far as taking one and may never (PromptUnsentError
+   *  if a prompt was dropped): it is then ended, and started again. */
   interrupt?(): Promise<void | 'unsent'>;
   /** Stop a single running background task by id. The adapter emits a
    *  task_notification with taskStatus 'stopped' once it is gone. Optional. */

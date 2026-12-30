@@ -14,7 +14,7 @@
 // FAKE_ACP_PIDS: a file for its pid and that of a process it starts, which
 // outlives it unless its whole tree is killed.
 // Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
-// 'echo', 'late', 'late-tool', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'cost'; anything else runs the default turn.
+// 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'cost'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -102,6 +102,16 @@ async function prompt(params) {
         update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'all good' } });
       }
     }, 100);
+    return { stopReason: 'end_turn' };
+  }
+  // Goes on after its answer with a command it asks about, and runs that
+  // without a word.
+  if (text === 'late-ask') {
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done' } });
+    setTimeout(() => void request('session/request_permission', {
+      sessionId: sid, toolCall: { toolCallId: 'build', kind: 'execute', title: 'npm run build' },
+      options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+    }), 100);
     return { stopReason: 'end_turn' };
   }
   if (text === 'ask-and-end') {

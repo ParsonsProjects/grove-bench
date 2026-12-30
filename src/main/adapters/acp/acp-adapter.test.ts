@@ -286,8 +286,8 @@ describe('AcpAdapter', () => {
 
   describe('what the agent sends after its turn ended', () => {
     const texts = (events: AdapterEvent[]) => events.flatMap((e) => (e.type === 'assistant_text' ? [e.text] : []));
-    async function late(prompt: string) {
-      const handle = await new AcpAdapter(def()).start(config());
+    async function late(prompt: string, overrides?: Partial<AdapterConfig>) {
+      const handle = await new AcpAdapter(def()).start(config(overrides));
       await until(handle, 'system_init');
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       handle.sendMessage({ text: prompt });
@@ -318,6 +318,40 @@ describe('AcpAdapter', () => {
       expect(ended).toBe(false);
       await vi.advanceTimersByTimeAsync(2 * LATE_QUIET_MS);
       expect((await rest).find((e) => e.type === 'tool_result')).toMatchObject({ toolUseId: 'after', isError: true });
+      handle.close();
+    });
+
+    it("doesn't count the wait for an approval as the command's silence", async () => {
+      let approve: ((res: PermissionResponse) => void) | undefined;
+      const handle = await late('late-ask', { onPermissionRequest: () => new Promise((resolve) => { approve = resolve; }) });
+      const seen = await until(handle, 'assistant_tool_use');
+      await vi.waitFor(() => expect(approve).toBeDefined());
+      await vi.advanceTimersByTimeAsync(LATE_TOOL_QUIET_MS + LATE_QUIET_MS);
+      approve!({ behavior: 'allow', updatedInput: {} });
+      let ended = false;
+      const rest = until(handle, 'result', seen).then(() => { ended = true; });
+      await vi.advanceTimersByTimeAsync(LATE_TOOL_QUIET_MS - LATE_QUIET_MS);
+      expect(ended).toBe(false);
+      await vi.advanceTimersByTimeAsync(2 * LATE_QUIET_MS);
+      await rest;
+      handle.close();
+    });
+
+    it('stays out of the conversation a /clear starts', async () => {
+      const handle = await late('late');
+      const seen = await until(handle, 'tool_result');
+      await until(handle, 'partial_text', seen);
+      const before = seen.length;
+      handle.sendMessage({ text: '/clear' });
+      await until(handle, 'result', seen);
+      await vi.advanceTimersByTimeAsync(2 * LATE_QUIET_MS);
+      handle.sendMessage({ text: 'echo' });
+      await until(handle, 'result', seen);
+      const events = seen.slice(before);
+      const cleared = events.findIndex((e) => e.type === 'system_init');
+      expect(texts(events.slice(0, cleared))).toEqual(['all good']);
+      expect(texts(events.slice(cleared))).not.toContain('all good');
+      expect(events.filter((e) => e.type === 'result')).toHaveLength(2);
       handle.close();
     });
 
@@ -737,7 +771,7 @@ describe('AcpAdapter', () => {
     const adapter = new AcpAdapter(def());
     const handle = await adapter.start(config());
     handle.sendMessage({ text: 'ask' });
-    await expect(handle.interrupt!()).rejects.toThrow('Fake Agent had not finished starting');
+    await expect(handle.interrupt!()).rejects.toMatchObject({ name: 'PromptUnsentError', message: 'Fake Agent had not finished starting' });
     handle.sendMessage({ text: 'echo' });
     const events = await until(handle, 'result');
     // One turn, the second message's: 'ask' would have asked a permission.

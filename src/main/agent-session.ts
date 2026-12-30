@@ -28,7 +28,7 @@ import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-acco
 import type { AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMessage } from './adapters/types.js';
 import { checkProjectSettings, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
-import { ResumeNotFoundError } from './adapters/types.js';
+import { PromptUnsentError, ResumeNotFoundError } from './adapters/types.js';
 import { hasPendingPrompt, lastScheduledPrompts, resumedPrompts } from './adapters/claude-schedules.js';
 import { lastRunningCost, lastRunningModels, lastRunningTokens } from './adapters/running-cost.js';
 import { getGitIdentity } from './git.js';
@@ -2440,6 +2440,7 @@ class AgentSessionManager {
     if (session.pendingSteers?.size || promptQueued) {
       logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers?.size ?? 0} unread steer(s)${promptQueued ? ' and a prompt behind the turn' : ''}: stopping the process instead`);
       this.returnUnreadSteers(session, true);
+      if (promptQueued) this.returnLinkNote(session);
       return this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
     }
 
@@ -2468,6 +2469,7 @@ class AgentSessionManager {
       unsent = await handle.interrupt() === 'unsent';
     } catch (err) {
       session.interrupting = false;
+      if (err instanceof PromptUnsentError) this.returnLinkNote(session);
       logger.warn(`[interruptQuery] session=${id} interrupt failed, falling back to teardown:`, err);
       // Ended since, by another Stop: the next agent has nothing to stop.
       if (session.queryHandle !== handle) {
@@ -2492,8 +2494,7 @@ class AgentSessionManager {
         emit({ type: 'process_exit' });
         // The next prompt carries what this one would have told the agent.
         session.handoffSentTo = undefined;
-        if (session.turnLinkNote) session.linkNote = `${session.turnLinkNote}${session.linkNote ?? ''}`;
-        session.turnLinkNote = null;
+        this.returnLinkNote(session);
       }
     }
     // Its files too, unless its result (handled in runQuery) listed them already.
@@ -2581,6 +2582,13 @@ class AgentSessionManager {
       }
     }, { killTree: true });
     if (failure) throw failure instanceof Error ? failure : new Error(String(failure));
+  }
+
+  /** A Stop dropped the prompt that carried the note on linked projects
+   *  before the agent had it: the next one says it again. */
+  private returnLinkNote(session: ManagedSession): void {
+    if (session.turnLinkNote) session.linkNote = `${session.turnLinkNote}${session.linkNote ?? ''}`;
+    session.turnLinkNote = null;
   }
 
   /** Take the thread's linked projects as they are now: the prompt is built

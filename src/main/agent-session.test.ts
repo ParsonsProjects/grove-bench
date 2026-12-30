@@ -392,7 +392,7 @@ const { getGitIdentity, isGitRepo } = await import('./git.js');
 const { CheckpointManager } = await import('./checkpoints.js') as unknown as { CheckpointManager: { instances: unknown[] } };
 const { logger } = await import('./logger.js');
 const { markApiKeyRejected } = await import('./credentials.js');
-const { ResumeNotFoundError } = await import('./adapters/types.js');
+const { PromptUnsentError, ResumeNotFoundError } = await import('./adapters/types.js');
 
 beforeEach(() => {
   mockAdapter = new MockAdapter();
@@ -4221,6 +4221,24 @@ describe('AgentSessionManager turn state for a loading history', () => {
       await sessionManager.destroySession('test-stop-dropped');
     });
 
+    it.each([
+      ['an agent that was still starting', new PromptUnsentError('had not finished starting'), 'Note: b is linked.\ngo on'],
+      ["an agent that had it and wouldn't stop", new Error('timed out'), 'go on'],
+    ])("says a linked project's note again only if it was dropped: %s", async (_name, error, next) => {
+      const { session } = await startSession('test-stop-note');
+      session.linkNote = 'Note: b is linked.\n';
+      await sessionManager.sendMessage('test-stop-note', 'oops');
+      vi.mocked(session.queryHandle!.interrupt!).mockRejectedValueOnce(error);
+      const starts = mockAdapter.startCallCount;
+
+      await sessionManager.interruptQuery('test-stop-note');
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+      await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+      await sessionManager.sendMessage('test-stop-note', 'go on');
+      expect(texts().at(-1)).toBe(next);
+      await sessionManager.destroySession('test-stop-note');
+    });
+
     it('still hands it to the new agent when the user switches agents', async () => {
       const other = new MockAdapter();
       (other as { id: string }).id = 'other';
@@ -4828,6 +4846,27 @@ describe('AgentSessionManager sleep and wake', () => {
     expect(session.scheduledPrompts).toEqual([{ id: 'c1', recurring: true }]);
     expect(mockAdapter.lastConfig!.scheduledPrompts).toEqual([{ id: 'c1', recurring: true }]);
     await sessionManager.destroySession('test-scheduled-restart');
+  });
+
+  it("doesn't expect Claude's from the agent the thread switches to", async () => {
+    const { session } = await startSession('test-scheduled-switch');
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [{ id: 'c1', recurring: true }] });
+    await vi.waitFor(() => expect(session.scheduledPrompts).toHaveLength(1));
+    const other = new MockAdapter();
+    (other as { id: string }).id = 'other';
+    extraAdapters = { other };
+    await sessionManager.switchAgent('test-scheduled-switch', 'other', { transcript: false });
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+
+    // It resumes a conversation of its own from here on.
+    session.providerSessionId = 'other-1';
+    await sessionManager.stopQuery('test-scheduled-switch');
+    await vi.waitFor(() => expect(other.startCallCount).toBe(2));
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+
+    expect(session.scheduledPrompts).toEqual([]);
+    expect(await sessionManager.sleepSession('test-scheduled-switch')).toBe(true);
+    await sessionManager.destroySession('test-scheduled-switch');
   });
 
   it('expects none of them in a new conversation', async () => {
@@ -5542,6 +5581,21 @@ describe('AgentSessionManager.steerMessage()', () => {
     );
 
     await sessionManager.destroySession('test-steer-stop');
+  });
+
+  it("says a linked project's note again when the prompt it was in waited behind a turn at a Stop", async () => {
+    steerOn();
+    await running('test-behind-note');
+    const session = sessionManager.getSession('test-behind-note')!;
+    mockAdapter.control!.emitEvent({ type: 'turn_started' });
+    await vi.waitFor(() => expect(session.turnHandle).toBeTruthy());
+    session.linkNote = 'Note: b is linked.\n';
+    await sessionManager.sendMessage('test-behind-note', 'go');
+    expect(session.linkNote).toBeNull();
+
+    await sessionManager.interruptQuery('test-behind-note');
+    expect(session.linkNote).toBe('Note: b is linked.\n');
+    await sessionManager.destroySession('test-behind-note');
   });
 });
 

@@ -28,6 +28,7 @@ import type {
   ApiKeyDescriptor, CliSignInDescriptor, GenerateTextOptions, ModelInfo, PermissionResponse, PreparedText, PrepareTextOptions,
   SignInCheck, TextCallUsage, UserMessage,
 } from '../types.js';
+import { PromptUnsentError } from '../types.js';
 import type { AgentStage, ControlDescriptor, ControlOption, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
 import { CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
 import { cleanEnv } from '../../agent-utils.js';
@@ -1080,14 +1081,14 @@ class AcpQuery {
   }
 
   private async runTurn(message: UserMessage): Promise<void> {
+    this.endLateTurn('', false);
+    this.resetTurn();
     if (message.text.trim() === '/clear' && !message.images?.length && !message.files?.length) {
       await this.clear();
       return;
     }
     const started = Date.now();
     this.turns++;
-    this.endLateTurn('', false);
-    this.resetTurn();
     let stopReason: AcpStopReason | null = null;
     let error: string | null = null;
     /** The error was already shown, as an error the UI offers a fix for. */
@@ -1230,8 +1231,13 @@ class AcpQuery {
     return blocks;
   }
 
-  /** /clear: a new session in the same process. */
+  /** /clear: a new session in the same process. What the agent still wrote in
+   *  the old one while it started stays with that. */
   private async clear(): Promise<void> {
+    const endOld = () => {
+      this.flushText();
+      this.finishOpenTools('');
+    };
     try {
       const setup = await this.rpc!.request<AcpSessionSetup>('session/new', {
         cwd: this.config.cwd,
@@ -1240,12 +1246,14 @@ class AcpQuery {
       });
       if (!setup?.sessionId) throw new Error(`${this.def.displayName} did not start a session`);
       this.sessionId = setup.sessionId;
+      endOld();
       this.takeSetup(setup, true);
       this.pendingInstructions = this.instructions();
       this.turns = 0;
       this.emit({ type: 'system_init', sessionId: this.sessionId, model: this.models?.current ?? this.config.model ?? '', tools: [], slashCommands: this.commands });
       this.emit({ type: 'result', subtype: 'success', isError: false, numTurns: 0 });
     } catch (e) {
+      endOld();
       this.emit({ type: 'result', subtype: 'error_during_execution', isError: true, errors: [e instanceof Error ? e.message : String(e)] });
     }
   }
@@ -1256,7 +1264,10 @@ class AcpQuery {
     this.queue = [];
     // So is an agent that hasn't finished starting, which may never answer:
     // the session manager ends one that fails this, and starts it again.
-    if (!this.started) throw new Error(`${this.def.displayName} had not finished starting`);
+    if (!this.started) {
+      const why = `${this.def.displayName} had not finished starting`;
+      throw dropped ? new PromptUnsentError(why) : new Error(why);
+    }
     if (dropped && !this.promptInFlight) return 'unsent';
     if (!this.sessionId || !this.rpc) return;
     // The protocol asks clients to answer waiting permission requests first.
@@ -1585,6 +1596,9 @@ class AcpQuery {
       return await Promise.race([pending, cancelledByTurn]);
     } finally {
       this.pendingPermissions.delete(settle);
+      // The wait for the answer wasn't the agent's silence: that counts from
+      // here, as an approved command may run a while before it says anything.
+      if (this.late) this.noteLate();
     }
   }
 
