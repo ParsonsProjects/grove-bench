@@ -1223,7 +1223,10 @@
               </div>
             {/if}
             <label class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer select-none" title="Mark this file as viewed (X). Clears automatically if the file changes again.">
-              <input type="checkbox" checked={isViewed(selectedEntry)} onchange={() => toggleViewed(selectedEntry)} aria-keyshortcuts="x" class="accent-green-500" />
+              <!-- Bound, not `checked` alone: ticking it goes on to the next
+                   file, whose answer is the same as this one's was, and Svelte
+                   would then leave the tick there. -->
+              <input type="checkbox" bind:checked={() => isViewed(selectedEntry), () => toggleViewed(selectedEntry)} aria-keyshortcuts="x" class="accent-green-500" />
               Viewed
               {#if changedSinceViewed(selectedEntry)}
                 <span class="text-micro text-amber-500">· changed since</span>
