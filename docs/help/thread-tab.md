@@ -83,14 +83,28 @@ A request or question nobody answers within 30 minutes is closed, so the agent i
 
 ### Project Settings
 
-A project's files can hold settings for Claude Agent that run things on your computer without asking: hooks, MCP servers in `.mcp.json`, plugins, helper commands and environment variables. Before the first thread that would load them starts, the thread lists what they are and asks. Your answer covers every thread in the project:
+A project's files can hold settings for Claude Agent that can run things on your computer without asking:
+
+- hooks, plugins, helper commands, environment variables and scheduled prompts
+- MCP servers in `.mcp.json`, in the project or a folder above it, also ones the project turns off
+- skills, commands and agents with hooks or MCP servers of their own, or that run commands without asking
+- allow rules and extra folders, which let the agent act without asking you
+
+Before the first thread that would load them starts, the thread lists what they are and asks. When the list is cut short, **Show all of it** shows the rest. For a variable you see its value only when that can change what runs, such as `NODE_OPTIONS`; the others are listed by name, as they may be secrets. Your answer covers every thread in the project:
 
 - **Use them**: threads load the project's settings
-- **Start without them**: the project's hooks, MCP servers, skills and agents stay off. Its deny and ask rules still apply, and the agent is told to read its `CLAUDE.md` itself
+- **Start without them**: the project's hooks, MCP servers, skills, agents and allow rules stay off. Its deny and ask rules still apply, and the agent is told to read its `CLAUDE.md` itself
 
 You aren't asked if you already trusted the project's folder in Claude Code itself: what your main folder runs when Grove Bench first looks counts as a yes.
 
-Later you're asked only about something new or changed, such as a hook a branch adds. If that happens while the agent works, the change stays off and Grove Bench asks once the turn ends. If you stop the thread or nobody answers within 30 minutes, it runs without them and the next thread asks. Your own settings, in your user folder, always load. Other agents (Gemini, Copilot, OpenCode) read their project files by their own rules.
+Later you're asked only about something new or changed, such as a hook a branch adds. An update of Grove Bench can also find something it didn't look for before. If a change comes while the agent works, it stays off and Grove Bench asks once the turn ends; until then a new effort or speed waits too. If you stop the thread or nobody answers within 30 minutes, it runs without them and the next thread asks. Your own settings, in your user folder, always load, and the allow rules Claude Code keeps for you in `.claude/settings.local.json` aren't asked about unless they were committed.
+
+Some things a project can run aren't covered by this question, so only work in projects you trust:
+
+- **What a script contains.** You're asked about a hook that runs `node build.js`, but not again when `build.js` changes. A plugin in the project's skills folder is the exception: a change to any of its files is asked about.
+- **Git hooks** the project sets up, such as Husky's. They run when git does, for Grove Bench and the agent as for you.
+- **Install scripts**, when Grove Bench installs a new worktree's dependencies (see **Settings**).
+- **Other agents** (Gemini, Copilot, OpenCode and any you add). They load a project's own settings by their own rules, without this question, and those settings can run programs too.
 
 ### Plan Approval
 
