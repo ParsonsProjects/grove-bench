@@ -187,9 +187,12 @@ describe('commands the main process runs start in the process host', () => {
     expect(commands()).toEqual([{ file: 'ps', args: ['-A', '-o', 'pid=,ppid='], options: { timeout: 10_000, reject: false } }]);
   });
 
+  // In Grove's own folder, with NO_CWD_LOOKUP left out.
+  const editorOptions = { cwd: path.dirname(process.execPath), env: { NoDefaultCurrentDirectoryInExePath: undefined } };
+
   it('the editor CLI, to open a file (launchEditor)', async () => {
     expect(await launchEditor('code', '/repo/src/a.ts', 7)).toBe(true);
-    expect(commands()).toEqual([{ file: 'code', args: ['-g', '/repo/src/a.ts:7'], options: undefined }]);
+    expect(commands()).toEqual([{ file: 'code', args: ['-g', '/repo/src/a.ts:7'], options: editorOptions }]);
   });
 
   it('a command asked for while the process host restarts waits for it, but taskkill runs here at once', async () => {
@@ -219,7 +222,7 @@ describe('commands the main process runs start in the process host', () => {
     }
     await killed;
     expect(await opened).toBe(true);
-    expect(commands()).toEqual([{ file: 'code', args: ['-g', '/repo/src/a.ts:7'], options: undefined }]);
+    expect(commands()).toEqual([{ file: 'code', args: ['-g', '/repo/src/a.ts:7'], options: editorOptions }]);
     // The one launch here this file expects (afterEach checks there are none).
     mockExeca.mockReset();
   });
