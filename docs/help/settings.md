@@ -138,6 +138,7 @@ Control how the agent handles actions that need approval. The mode new threads s
 What every thread has used, removed threads included, over **Today**, **7 days**, **30 days** or **All time**: cost, tokens in and out, agent time and turns, then a chart of cost per day and the same figures **By model** and **By thread**. The message box's **All usage** link (in the Activity popup) opens it as a dialog.
 
 - **Cost** is each agent's own estimate, as the spend limits count it. On a Claude subscription (Pro, Max and others) your plan covers it; see [Claude Code costs](https://code.claude.com/docs/en/costs). An agent that reports no cost shows $0.00
+- **Tokens in** count everything the model read, cached parts included. OpenCode only reports the last request of each turn, so its tokens come out low for a turn with several; its cost covers them all
 - **The chart** has a bar for each day, or for each week or month over a long stretch. It shows tokens instead when no agent has reported a cost, and needs turns on at least two days (or weeks, or months) to show at all
 - **By thread**: click a thread's name to open it. A removed thread can't be opened
 - **Export CSV** saves the turns in the range shown to a file you can open in a spreadsheet, a row for each turn and model: date, time, thread, project, agent, model, cost, tokens in and out, seconds and turns

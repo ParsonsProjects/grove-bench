@@ -128,7 +128,7 @@ export type AcpStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'r
  *  agent reports them (OpenCode does). */
 export interface AcpPromptResponse {
   stopReason: AcpStopReason;
-  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null;
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number; cachedReadTokens?: number | null; cachedWriteTokens?: number | null } | null;
 }
 
 export type AcpPermissionOptionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';

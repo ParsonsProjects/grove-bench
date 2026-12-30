@@ -66,6 +66,9 @@ Code: `src/main/adapters/acp/`.
 - **`/clear`** is a `session/new` in the same process. The model and the
   agent's controls are set again before the thread hears of the new session,
   and the thread says which ones the agent refused.
+- **What only one agent does** is a field of its definition in `presets.ts`:
+  Gemini CLI's plain paths in file links and its mode changes sent as text,
+  OpenCode's cached tokens kept out of `inputTokens`.
 - **Modes**: Grove applies Ask, Edit and Read-safe itself, on the agent's
   permission requests. An agent that edits or runs a command without sending
   one is out of their reach; the thread says so once (`warnIfUnasked`). The agent's own modes and select options (Gemini's

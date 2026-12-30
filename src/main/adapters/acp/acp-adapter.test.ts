@@ -247,6 +247,23 @@ describe('AcpAdapter', () => {
     other.handle.close();
   });
 
+  it('counts cached tokens the agent reports beside its input as read, and leaves the context and cost as they are', async () => {
+    const turn = async (extra: Partial<AcpAgentDefinition>) => {
+      const handle = await new AcpAdapter({ ...def(), ...extra }).start(config());
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'cached-cost' });
+      const events = await until(handle, 'result');
+      handle.close();
+      return { result: events.at(-1), usage: events.filter((e) => e.type === 'usage') };
+    };
+    const outside = await turn({ cacheOutsideInput: true });
+    const inside = await turn({});
+    expect(outside.result).toMatchObject({ turnTokens: { input: 50_500, output: 40 }, totalCostUsd: 0.01, contextWindow: 100_000 });
+    expect(inside.result).toMatchObject({ turnTokens: { input: 500, output: 40 }, totalCostUsd: 0.01 });
+    expect(outside.usage).toEqual(inside.usage);
+    expect(outside.usage.at(-1)).toEqual({ type: 'usage', inputTokens: 50_500, outputTokens: 40 });
+  });
+
   it('shows the cause of an error the agent only calls internal', async () => {
     const handle = await new AcpAdapter(def()).start(config());
     await until(handle, 'system_init');

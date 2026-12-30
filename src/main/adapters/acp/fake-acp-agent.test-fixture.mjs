@@ -19,7 +19,8 @@
 // FAKE_ACP_PIDS: a file for its pid and that of a process it starts, which
 // outlives it unless its whole tree is killed.
 // Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
-// 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'cost'; anything else runs the default turn.
+// 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'mode-text', 'state', 'refuse', 'fail',
+// 'fail-late', 'cost', 'cached-cost'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -103,6 +104,11 @@ async function prompt(params) {
     for (const mode of ['yolo', 'nonsense']) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `[MODE_UPDATE] ${mode}` } });
     setTimeout(() => update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '[MODE_UPDATE] default' } }), 50);
     return { stopReason: 'end_turn' };
+  }
+  if (last === 'cached-cost') {
+    // Like OpenCode: the cached tokens are beside inputTokens, not in it.
+    update(sid, { sessionUpdate: 'usage_update', used: 50500, size: 100000, cost: { amount: 0.01, currency: 'USD' } });
+    return { stopReason: 'end_turn', usage: { inputTokens: 500, outputTokens: 40, cachedReadTokens: 49000, cachedWriteTokens: 1000, totalTokens: 50540 } };
   }
   if (last === 'wait' || text.endsWith('\n\nwait')) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working' } });

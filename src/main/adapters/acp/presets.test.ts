@@ -26,6 +26,18 @@ describe('ACP_PRESETS', () => {
     }
   });
 
+  it('gives an agent the ways of its own its source shows, and no other agent', () => {
+    const own = ACP_PRESETS.map(({ id, plainFileLinks, modeTextPrefix, cacheOutsideInput, keepsUnfinishedPrompts }) =>
+      [id, { plainFileLinks, modeTextPrefix, cacheOutsideInput, keepsUnfinishedPrompts }]);
+    expect(Object.fromEntries(own)).toEqual({
+      'gemini-cli': { plainFileLinks: true, modeTextPrefix: '[MODE_UPDATE] ' },
+      'copilot-cli': {},
+      opencode: { cacheOutsideInput: true, keepsUnfinishedPrompts: true },
+      'kiro-cli': {},
+      'antigravity-cli': {},
+    });
+  });
+
   it('installs on Windows from every shell', () => {
     for (const p of ACP_PRESETS) {
       for (const shell of TERMINAL_SHELLS) expect(commandFor(p.installCommand!, shell), `${p.id} ${shell}`).toBeTruthy();

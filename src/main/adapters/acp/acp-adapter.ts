@@ -120,6 +120,9 @@ export interface AcpAgentDefinition {
   /** What leads the text it sends, in place of the protocol's
    *  current_mode_update, when its mode changes: the mode's id follows. */
   modeTextPrefix?: string;
+  /** Its `inputTokens` leave out the cached tokens it read and wrote, which
+   *  the protocol's usage reports beside them. */
+  cacheOutsideInput?: true;
   /** A prompt it has begun to answer stays in its conversation when the turn
    *  fails or is stopped. Without it, such a prompt counts as forgotten
    *  (promptDropped). */
@@ -214,6 +217,13 @@ class EventQueue<T> implements AsyncIterable<T> {
       },
     };
   }
+}
+
+/** `usage` with everything the agent read in its input tokens, as
+ *  TokenCounts has it. */
+function withCachedInput(def: AcpAgentDefinition, usage: AcpPromptResponse['usage']): AcpPromptResponse['usage'] {
+  if (!def.cacheOutsideInput || typeof usage?.inputTokens !== 'number') return usage;
+  return { ...usage, inputTokens: usage.inputTokens + (usage.cachedReadTokens ?? 0) + (usage.cachedWriteTokens ?? 0) };
 }
 
 /** What a background request used, from session/prompt's usage (null when
@@ -801,7 +811,7 @@ export class AcpAdapter implements AgentAdapter {
             sendOptions?.timeoutMs ?? GENERATE_TIMEOUT_MS,
             `${this.displayName} background request`,
           );
-          usage = res?.usage ?? null;
+          usage = withCachedInput(this.def, res?.usage) ?? null;
           note = undefined;
           return text.trim();
         } catch (e) {
@@ -1266,7 +1276,7 @@ class AcpQuery {
       const out = res?.usage?.outputTokens;
       const turnInput = res?.usage?.inputTokens;
       if (typeof out === 'number' || typeof turnInput === 'number') {
-        turnTokens = { input: typeof turnInput === 'number' ? turnInput : 0, output: typeof out === 'number' ? out : 0 };
+        turnTokens = { input: withCachedInput(this.def, res.usage)?.inputTokens ?? 0, output: typeof out === 'number' ? out : 0 };
       }
       const input = this.contextUsed || (typeof turnInput === 'number' ? turnInput : 0);
       if (typeof out === 'number' && out > 0 && input > 0) this.emit({ type: 'usage', inputTokens: input, outputTokens: out });

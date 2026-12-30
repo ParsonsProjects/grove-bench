@@ -114,6 +114,10 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     verifyApiKey: (key) => verifyOpenRouterKey(key),
     keyMayBeRefused: openRouterMayHaveRefused,
     spawnEnv: openCodeEnv,
+    // OpenCode 1.19.6: buildUsage (packages/opencode/src/acp/usage.ts), and
+    // SessionPrompt.prompt (src/session/prompt.ts), which saves the message
+    // before it asks the model and never takes it back.
+    cacheOutsideInput: true,
     keepsUnfinishedPrompts: true,
     // The npm package stays on version 1; version 2 is a package of its own,
     // @opencode/cli, with the same command (docs/open-model-harnesses-plan.md).
