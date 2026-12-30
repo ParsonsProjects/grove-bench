@@ -247,8 +247,9 @@ async function submoduleClones(dir: string): Promise<string[]> {
 }
 
 /** The commits a clone checked out before anything else was done in it, by
- *  its HEAD reflog: they came from the remote, though no remote branch or
- *  tag may have them (a shallow submodule, or a commit fetched by its id).
+ *  its HEAD reflog: they came from the remote, though no remote branch may
+ *  have them (a tagged release, a shallow submodule, or a commit fetched by
+ *  its id).
  *  None when the log's start is gone, as a later checkout may be of a commit
  *  made here. */
 async function firstCheckouts(gitDir: string): Promise<string[]> {
@@ -264,12 +265,13 @@ async function firstCheckouts(gitDir: string): Promise<string[]> {
 }
 
 /**
- * How many commits a worktree's submodules have that no branch or tag of
- * their remotes does. Each submodule's clone is in the worktree's git dir, so
+ * How many commits a worktree's submodules have that no branch of their
+ * remotes does. Each submodule's clone is in the worktree's git dir, so
  * they go when the worktree does, and the branch it leaves can point at a
  * submodule commit nobody has. The clones are looked for there rather than
- * through .gitmodules, so one the branch no longer lists counts too. Throws
- * when they can't be counted.
+ * through .gitmodules, so one the branch no longer lists counts too. Tags
+ * don't count as pushed: git doesn't say which the remote has, and one made
+ * here goes with the clone. Throws when they can't be counted.
  */
 export async function submoduleCommits(cwd: string, opts?: { timeout?: number }): Promise<number> {
   let total = 0;
@@ -281,7 +283,7 @@ export async function submoduleCommits(cwd: string, opts?: { timeout?: number })
     const count = async (...held: string[]) => {
       // No HEAD in a clone of an empty repository.
       const head = await exits('rev-parse', '--verify', '--quiet', 'HEAD') === 1 ? [] : ['HEAD'];
-      return Number((await git([...at, 'rev-list', '--count', ...head, '--branches', '--not', '--remotes', '--tags', ...held], dir, opts)).trim());
+      return Number((await git([...at, 'rev-list', '--count', ...head, '--branches', '--not', '--remotes', ...held], dir, opts)).trim());
     };
     const own = await count();
     if (own === 0) continue;

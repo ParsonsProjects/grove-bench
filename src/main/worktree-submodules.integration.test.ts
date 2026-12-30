@@ -110,6 +110,28 @@ describe('submoduleCommits', () => {
     expect(await submoduleCommits(wt)).toBe(1);
   });
 
+  it('still counts commits tagged there, as the tag goes with the clone', async () => {
+    update();
+    const sub = path.join(wt, 'vendor', 'lib');
+    commit(sub, 'mine');
+    git(sub, 'tag', 'v2');
+    expect(await submoduleCommits(wt)).toBe(1);
+  });
+
+  it("doesn't count a release only the remote's tag has, checked out or not", async () => {
+    const release = commit(lib, 'release');
+    git(lib, 'tag', 'v1');
+    git(lib, 'reset', '-q', '--hard', 'HEAD~1');
+    update();
+    const sub = path.join(wt, 'vendor', 'lib');
+    expect(git(sub, 'tag')).toBe('v1');
+    expect(await submoduleCommits(wt)).toBe(0);
+
+    git(sub, 'checkout', '-q', 'v1');
+    expect(git(sub, 'rev-parse', 'HEAD')).toBe(release);
+    expect(await submoduleCommits(wt)).toBe(0);
+  });
+
   it('is 0 for a project with no submodules, and throws when git fails', async () => {
     expect(await submoduleCommits(lib)).toBe(0);
     update();
