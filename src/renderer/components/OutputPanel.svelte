@@ -10,6 +10,8 @@
   import ThreadMessage from './ThreadMessage.svelte';
   import ThreadTurn from './ThreadTurn.svelte';
   import MessageSearchBar from './MessageSearchBar.svelte';
+  import MessageQueue from './MessageQueue.svelte';
+  import { queueSummary, steerClock } from '$lib/queue-summary.svelte.js';
   import SelectionMenu from './SelectionMenu.svelte';
   import BookmarkLinks from './BookmarkLinks.svelte';
   import ActivityContextMenu from './ActivityContextMenu.svelte';
@@ -1103,6 +1105,25 @@
     return { destroy: () => rowObserver?.unobserve(node) };
   }
 
+  // ─── The queue, at the end of the thread ───
+  const clock = steerClock(() => sessionId);
+  let waitingToSend = $derived(queueSummary(sessionId, clock.now));
+  let queueHeight = $state(0);
+  /** The queue grows and shrinks without a new message: stay at the bottom
+   *  when following (scrolled up, the Bottom button says what waits). Gone,
+   *  the thread may no longer scroll, so it reads on (fillView). */
+  function watchQueue(node: HTMLElement) {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (!scrollContainer || scrollContainer.clientHeight === 0) return;
+      queueHeight = node.offsetHeight;
+      if (shouldAutoScroll) scrollContainer.scrollTop = scrollContainer.scrollHeight;
+      void fillView();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }
+
   // Thread images (attachments, tool screenshots) load after the scroll
   // above and make the content taller without resizing the container, so
   // the observer doesn't see them. Stay at the bottom when following. A
@@ -1200,7 +1221,7 @@
 
   <!-- Not over history still to read: it isn't a new thread, and it reads on
        by itself (fillView). -->
-  {#if messages.length === 0 && !streamingText && arrival === null && !hasUnloadedEvents}
+  {#if messages.length === 0 && !streamingText && arrival === null && !hasUnloadedEvents && !waitingToSend}
     <div class="flex items-center justify-center h-full text-muted-foreground">
       <div class="text-center relative z-10">
         <p class="text-sm mb-1">Waiting for input...</p>
@@ -1416,6 +1437,13 @@
     {/if}
   {/snippet}
 
+  <!-- `top` holds it at the foot of a thread too short to scroll, less the
+       h-1 under it. In a longer one its place is below that already, so it
+       does nothing. -->
+  <div class="sticky z-10" style:top="calc(100% - {queueHeight + 4}px)" {@attach watchQueue}>
+    <MessageQueue {sessionId} />
+  </div>
+
   <div class="h-1"></div>
 
   {#if composer && scrollContainer}
@@ -1443,7 +1471,7 @@
     class="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 bg-card shadow-xl"
     title="Scroll to bottom"
   >
-    &darr; Bottom
+    &darr; Bottom{#if waitingToSend}{' '}<span class="text-muted-foreground">· {waitingToSend}</span>{/if}
   </Button>
 {/if}
 

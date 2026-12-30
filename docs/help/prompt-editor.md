@@ -28,6 +28,17 @@ Press **Up** in the empty prompt editor to bring back the last message you sent 
 
 Once you edit the message or move the cursor, **Up** and **Down** move through its text as usual. Files that were attached don't come back, but `@` references do, as they are part of the text. Messages still in [the queue](#the-queue) aren't included: **Edit** opens those. Nor are `!` shell commands, which the terminal keeps.
 
+## Put a Message Aside
+
+Halfway through a message and need to send something else first? Press **Alt+S**. The text and its attachments are put aside, and the box is empty for the other message.
+
+- Press **Alt+S** in the empty box to bring back the latest one.
+- The note button beside the expand button shows how many are put aside. Click it for the list, which also has **Put this message aside**.
+- Click any message in the list to put that one back. If you have something typed, the two swap, so nothing is lost.
+- **×** deletes one. You can undo that for 5 seconds.
+
+Each thread has its own list, and it is still there after a restart. Large images and files may not be: a note tells you when they are too big to save.
+
 ## File References
 
 Type `@` followed by a filename to open the file picker. Select a file to reference it in your message — the agent will have that file's content as context.
@@ -68,6 +79,10 @@ The queue pauses when you stop the agent, rewind, the agent hits its plan's usag
 
 ### The queue
 
+Queued messages wait at the end of the thread, under the agent's latest reply, in the order they go. When one is sent, it leaves the queue and joins the thread as usual.
+
+If you scroll up, the **Bottom** button shows how many are queued. If a panel covers the thread, a link above the message box shows it instead, and takes you back. A queue of more than five shows the first five, with **Show all** under them.
+
 Each queued message shows its first line. Click it to see the whole message, and click again to fold it. On each message:
 
 - **Edit** opens it in the message box. It keeps its place in the queue while you edit: **Enter** saves it there, and **Esc** or **Cancel** leaves it as it was. Whatever you had typed in the box comes back afterwards. The message being edited, and the ones behind it, wait until you're done.
@@ -77,7 +92,7 @@ Each queued message shows its first line. Click it to see the whole message, and
 
 With two or more messages queued, **Merge** joins them into one message, in order with a blank line between them, so they go in a single turn. Commands can't be merged. **Clear queue** removes them all.
 
-Remove, Clear queue and Merge can be undone for 5 seconds from the note that appears.
+Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue.
 
 The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it.
 
@@ -85,7 +100,7 @@ The queue is saved, so a restart doesn't lose it. A queue that comes back after 
 
 Steering gives a message to the agent in the turn it is running now, instead of waiting for the turn to end. The agent reads it once its current tool call finishes. Press **Alt+Enter** to steer, or hold **Alt** and click the send button (it shows an arrow turning right). **Send now** on a queued message steers that one.
 
-A steered message waits 5 seconds before it goes, with a pulsing square and **Take back**, which puts it back in the message box. After that it shows **Sent · not read yet** until the agent reads it, and then it appears in the thread where the agent read it, marked **steer**. A steer has no checkpoint of its own, so there is no rewinding to it.
+A steered message waits 5 seconds at the top of the queue before it goes, with a pulsing square and **Take back**, which puts it back in the message box. After that it shows **Sent · not read yet** until the agent reads it, and then it appears in the thread where the agent read it, marked **steer**. A steer has no checkpoint of its own, so there is no rewinding to it.
 
 - If the turn ends before a steer goes, it is sent as the next message instead.
 - If you stop the agent before it reads a steer, the steer goes back to the top of the paused queue, marked **not read**. Stopping then restarts the agent, which takes a moment longer than a normal stop.

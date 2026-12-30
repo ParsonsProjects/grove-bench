@@ -10,6 +10,7 @@ import { store as sessionStore } from './sessions.svelte.js';
 import { pickedProjectStore } from './pickedProject.svelte.js';
 import { boardStore } from './board.svelte.js';
 import { groupStore } from './groups.svelte.js';
+import { promptStash, type StashedPrompt } from './promptStash.svelte.js';
 import { todoStore } from './todo.svelte.js';
 import { messageStore } from './messages.svelte.js';
 import { arrivalScene } from './arrivalScene.svelte.js';
@@ -172,6 +173,9 @@ class DraftStore {
 
   /** Guards against an older agent-info load landing after a newer one. */
   private infoRequest = 0;
+  /** Messages put aside (Alt+S) in threads main then refused: the next one
+   *  the user starts gets them. Not on the draft, which may not come back. */
+  private leftAside: StashedPrompt[] = [];
   /** The agent and project `skills` is being loaded for. */
   private skillsFor = '';
   /** The newest skills load: an older one's answer is dropped. */
@@ -758,6 +762,11 @@ class DraftStore {
       ...(placeholderName ? { displayName: placeholderName } : {}),
       ...(!direct && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
     }, focus);
+    // One started out of sight (a scheduled skill) leaves them for the user's.
+    if (focus && this.leftAside.length > 0) {
+      promptStash.adopt(id, this.leftAside);
+      this.leftAside = [];
+    }
     // The draft's box goes, so the keyboard waits for the thread's.
     if (focus) sessionStore.messageBoxFocus = id;
     const stopsBefore = messageStore.userStopCount(id);
@@ -817,13 +826,18 @@ class DraftStore {
       }
       return id;
     } catch (e) {
-      const message = stripIpcErrorPrefix(errorMessage(e));
+      let message = stripIpcErrorPrefix(errorMessage(e));
       const onScreen = sessionStore.activeSessionId === id;
       // Closed or deleted while main was checking: the user is done with it,
       // so the draft stays gone and nothing is reported.
       const dropped = !this.stillOpen(id);
+      const putAside = promptStash.list(id);
       dropRow(id);
       if (dropped) return null;
+      if (putAside.length > 0) {
+        this.leftAside = [...putAside, ...this.leftAside];
+        message = `${message.replace(/\.$/, '')}. What you put aside in it will be in the next thread you start.`;
+      }
       refused(message, onScreen);
       return null;
     }
@@ -842,6 +856,7 @@ function dropRow(id: string): void {
   sessionStore.removeSession(id);
   todoStore.forget(id); // it can be flagged while it starts
   messageStore.destroySession(id);
+  promptStash.clear(id);
   arrivalScene.end(id);
 }
 
