@@ -192,7 +192,7 @@ describe('prStatus()', () => {
     const result = await prStatus('/repo', 'feat/x');
     expect(mockRun).toHaveBeenCalledWith(
       'gh',
-      ['pr', 'view', 'feat/x', '--json', 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests'],
+      ['pr', 'view', 'feat/x', '--json', 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner'],
       { cwd: '/repo', ...READS },
     );
     expect(result).toEqual({
@@ -347,7 +347,7 @@ describe('prStatus()', () => {
 });
 
 describe('prList()', () => {
-  const FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests';
+  const FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner';
 
   it('lists every PR for the head branch, in any state, with head and base names', async () => {
     mockRun.mockResolvedValue(printed(JSON.stringify([

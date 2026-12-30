@@ -117,7 +117,7 @@ Click the **Branch** button, or press `Alt+6`, to open the Branch tab beside the
 
 At the top is the branch. Click it to [change branch](#switching-branch). Beside it is what there is to push and pull.
 
-Under it is the branch's pull request, once there is one: its number, title and state, with **⋯** for its other actions and ↗ to open it on GitHub. Then the branch it merges into, and how the review stands: who reviewed and how, and whom a review is asked of. A pull request from another branch than the one checked out says which. A line about merging shows only when GitHub says something the next step doesn't: conflicts with the base branch, behind it, or auto-merge on.
+Under it is the branch's pull request, once there is one: its number, title and state, with **⋯** for its other actions and ↗ to open it on GitHub. Then the branch it merges into, and how the review stands: who reviewed and how, and whom a review is asked of. A pull request from another branch than the one checked out says which. One from somebody else's fork, whose branch happens to have the same name as yours, is left out. It counts only when your branch is pushed to that fork, or was checked out from it. A line about merging shows only when GitHub says something the next step doesn't: conflicts with the base branch, behind it, or auto-merge on.
 
 In a thread that works in more than one project, the **Project** switch over all of this picks whose branch the tab is about. See [Linked projects](#linked-projects).
 
@@ -166,7 +166,7 @@ Between them are the checks and the comments. A dot says how each check stands:
 
 Each part offers its own action, in grey, only when it isn't the next step, so nothing is offered twice: with commits to push next, **Checks** still has **Fix with agent**. Leaving the tab clears the **new** marks. When an auto turn gives up and needs you, a note at the foot says so until you dismiss it. Other PRs in this thread are listed under the comments, with **Follow** to follow one of them instead.
 
-If a push fails, from here or from the Changes tab, the error shows in the Branch tab: copy it, or **Dismiss** it, or **Retry push**. It also goes away by itself once nothing is left to push. A push goes to the branch of the same name on `origin`, never to another branch yours happens to track. While no branch is checked out (an older commit is, say), or a rebase is unfinished, nothing is pushed and the error says why. A merge or rebase stopped part way has a line that opens the Changes tab, where you finish or abort it.
+If a push fails, from here or from the Changes tab, the error shows in the Branch tab: copy it, or **Dismiss** it, or **Retry push**. It also goes away by itself once nothing is left to push. A push goes to the branch of the same name on `origin`, never to another branch yours happens to track. When the pull request's branch is in a fork that isn't your `origin`, the tab says which, as commits have to be pushed there from the terminal or by the agent. While no branch is checked out (an older commit is, say), or a rebase is unfinished, nothing is pushed and the error says why. A merge or rebase stopped part way has a line that opens the Changes tab, where you finish or abort it.
 
 ### Switching branch
 

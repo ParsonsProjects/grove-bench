@@ -159,7 +159,7 @@
 
   <!-- A PR action the app takes itself has its own (PrNext), as does a
        merge offered beside another step. -->
-  {#if next && prInfo && next.action && (next.canMerge || PR_ACTIONS.has(next.action))}
+  {#if next && prInfo && (next.canMerge || (next.action && PR_ACTIONS.has(next.action)))}
     <PrNext {id} {next} {prInfo} {tone} {onlost} step={next.canMerge ? nextActions : undefined} />
   {:else if next}
     <NextStep

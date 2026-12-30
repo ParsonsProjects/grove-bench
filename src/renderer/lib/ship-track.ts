@@ -92,7 +92,7 @@ export interface ShipTrackInput {
  *  branch can follow the one it was made from (origin/main), and its first
  *  push makes its own. */
 function pushRefused({ sync, branch, pr }: Pick<ShipTrackInput, 'sync' | 'branch' | 'pr'>): boolean {
-  return sync.ahead > 0 && moreThere(sync) && !!branch && (sync.upstream === `origin/${branch}` || (!sync.upstream && pr?.state === 'OPEN'));
+  return sync.ahead > 0 && moreThere(sync) && !!branch && (sync.upstream === `origin/${branch}` || (pr?.state === 'OPEN' && (!sync.upstream || !!pr.headRepo)));
 }
 
 /** GitHub has commits of the branch it doesn't have here. */
@@ -105,7 +105,7 @@ export function isBranchPr(pr: PrInfo, branch: string | undefined): boolean {
 }
 
 /** Steps a merge can be offered beside, if GitHub would take one. */
-const BEFORE_MERGE = new Set<ShipAction | undefined>(['push', 'retry-push', 'catch-up', 'fix-ci', 'address-reviews', 'open-pr']);
+const BEFORE_MERGE = new Set<ShipAction | undefined>([undefined, 'push', 'retry-push', 'catch-up', 'fix-ci', 'address-reviews', 'open-pr']);
 
 /** GitHub's verdict on the PR lets it be merged. */
 const mergeable = (pr: PrInfo) => !pr.isDraft && (pr.mergeState === 'clean' || pr.mergeState === 'has_hooks' || pr.mergeState === 'unstable');
@@ -244,6 +244,9 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
   }
 
   const checks = pr!.checks;
+  if (here && sync.ahead > 0 && pr!.headRepo) {
+    return { step: 'push', headline: `${plural(sync.ahead, 'commit')} not pushed`, detail: `The PR's branch is in ${pr!.headRepo}, and Grove Bench only pushes to origin. Push there from the terminal, or ask the agent.`, tone: 'act' };
+  }
   if (here && sync.ahead > 0) {
     const push = checks && checks.failed > 0 ? 'The failed checks ran on the last pushed commit. Push to check this one.' : 'Push to run the checks on them.';
     return {

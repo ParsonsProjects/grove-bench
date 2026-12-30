@@ -184,6 +184,15 @@ describe('shipTrack next', () => {
     expect(next({ sync: { upstream: null, ahead: 0, behind: 0, unfetched: true }, branch: 'feat', pr: pr({ state: 'MERGED', baseRefName: 'main' }) }).next).toBe('done: Merged into main [tidy]');
   });
 
+  it("doesn't offer a push to origin for a PR whose branch is in a fork, and says where it goes", () => {
+    const fork = pr({ checks: green, mergeState: 'clean', headRefName: 'feat', headRepo: 'alice/app' });
+    const t = track({ sync: { upstream: null, ahead: 2, behind: 0 }, branch: 'feat', pr: fork });
+    expect(t.next).toMatchObject({ headline: '2 commits not pushed', tone: 'act', canMerge: true });
+    expect(t.next?.action).toBeUndefined();
+    expect(t.next?.detail).toContain('alice/app');
+    expect(next({ sync: { upstream: 'fork/feat', ahead: 2, behind: 1 }, branch: 'feat', pr: fork }).next).toBe("act: GitHub has 1 commit this branch doesn't [catch-up]");
+  });
+
   it('knows of more work since the merge when the branch is gone from GitHub', () => {
     expect(next({ canCreatePr: true, sync: { upstream: null, ahead: 1, behind: 0 }, pr: pr({ state: 'MERGED' }) })).toEqual({ next: 'act: More work since #42 merged [create-pr]', marked: true });
   });

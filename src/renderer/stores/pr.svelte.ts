@@ -461,6 +461,7 @@ class PrStore {
       headSha: pr.headSha!,
       headRefName: branch,
       ...(pr.state === 'MERGED' && pr.baseRefName ? { mergedInto: pr.baseRefName } : {}),
+      ...(pr.headRepo ? { fork: true as const } : {}),
     };
   }
 
@@ -1112,7 +1113,7 @@ class PrStore {
   /** Ask the agent to bring in what origin's copy of the branch has and this
    *  one lacks, so it can be pushed. */
   catchUpWithAgent(id: string): 'sent' | 'queued' | false {
-    return this.ask(id, buildCatchUpPrompt(this.branchOf(id), this.getSync(id)), ['catch-up']);
+    return this.ask(id, buildCatchUpPrompt(this.branchOf(id), this.getSync(id), this.getPr(id)?.headRepo), ['catch-up']);
   }
 
   /** Ask the agent to commit, push and open a PR. */

@@ -3,6 +3,7 @@ import { runInAgentHost } from './process-host-run.js';
 import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewer, PrReviewEvent } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
+import { ownPrs } from './pr-heads.js';
 import { CI_RERUN_UNANSWERED, tailCiLog, type CiLogTail } from '../shared/ci-log.js';
 
 /** obj.a.b... in JSON of unknown shape: undefined where a step isn't an
@@ -189,10 +190,11 @@ export function resetGhLoginCacheForTests(): void {
 }
 
 const PR_BASE_FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author';
-/** What the PR tab shows of merging and reviewing. Fields a gh too
- *  old to know them would refuse the whole call over ("Unknown JSON
- *  field"), so prFields drops them once one has. */
-const PR_MERGE_FIELDS = 'mergeStateStatus,autoMergeRequest,reviewRequests';
+/** What the PR tab shows of merging and reviewing, and which repository the
+ *  PR's branch is in. Fields a gh too old to know them would refuse the
+ *  whole call over ("Unknown JSON field"), so prFields drops them once one
+ *  has. */
+const PR_MERGE_FIELDS = 'mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner';
 let mergeFieldsUnknown = false;
 
 function prFields(): string {
@@ -400,6 +402,16 @@ interface GhPrJson {
   mergeStateStatus?: string;
   autoMergeRequest?: unknown;
   reviewRequests?: unknown;
+  isCrossRepository?: boolean;
+  headRepository?: { name?: string } | null;
+  headRepositoryOwner?: { login?: string } | null;
+}
+
+/** The repository the PR's branch is in, OWNER/NAME; '' when that was a fork
+ *  deleted since, undefined when gh doesn't say. */
+function headRepoOf({ isCrossRepository, headRepository, headRepositoryOwner }: GhPrJson): string | undefined {
+  if (headRepository?.name && headRepositoryOwner?.login) return `${headRepositoryOwner.login}/${headRepository.name}`;
+  return isCrossRepository === true ? '' : undefined;
 }
 
 const MERGE_STATES = new Set<PrMergeState>(['clean', 'behind', 'blocked', 'dirty', 'unstable', 'has_hooks', 'draft', 'unknown']);
@@ -463,6 +475,7 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
   const mergeState = mergeStateOf(data.mergeStateStatus);
   const reviewers = reviewersOf(data.reviews, [data.author?.login, selfLogin]);
   const requestedReviewers = requestedReviewersOf(data.reviewRequests);
+  const headRepo = headRepoOf(data);
   return {
     number: data.number,
     url: data.url,
@@ -478,6 +491,7 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
     commentSignature: commentSignature(data.comments, data.reviews, selfLogin),
     ...(typeof data.headRefName === 'string' && data.headRefName ? { headRefName: data.headRefName } : {}),
     ...(typeof data.baseRefName === 'string' && data.baseRefName ? { baseRefName: data.baseRefName } : {}),
+    ...(headRepo !== undefined ? { headRepo } : {}),
     // Only when both logins are known: an unknown answer must not hide the
     // review options for a PR someone else opened.
     ...(selfLogin && typeof data.author?.login === 'string' ? { viewerIsAuthor: data.author.login === selfLogin } : {}),
@@ -598,13 +612,26 @@ export function sortPrs(prs: PrInfo[]): PrInfo[] {
   });
 }
 
-/** All PRs for a set of head branches (deduplicated by number), sorted with
- *  sortPrs. One gh call per branch, in sequence, so a session with a few
+/** A repository's name now, from GitHub, which answers to its old ones too;
+ *  null when it has none by this one, or won't say. */
+async function repoFullName(repoPath: string, host: string, repo: string): Promise<string | null> {
+  try {
+    const name = at(JSON.parse(await ghOnline(['api', '--hostname', host, `repos/${repo}`], repoPath)), 'full_name');
+    return typeof name === 'string' ? name : null;
+  } catch (e) {
+    if (isNetworkError(e) || isRateLimitError(e)) throw e;
+    return null;
+  }
+}
+
+/** All PRs for a set of head branches (deduplicated by number), those from
+ *  other people's forks left out (ownPrs), sorted with sortPrs. One gh call per branch, in sequence, so a session with a few
  *  branches doesn't fan out into parallel gh processes. */
 export async function prsForBranches(repoPath: string, branches: string[], selfLogin?: string | null): Promise<PrInfo[]> {
   const byNumber = new Map<number, PrInfo>();
   for (const branch of [...new Set(branches.filter(Boolean))]) {
-    for (const pr of await prList(repoPath, branch, selfLogin)) {
+    const listed = await prList(repoPath, branch, selfLogin);
+    for (const pr of await ownPrs(repoPath, branch, listed, (host, repo) => repoFullName(repoPath, host, repo))) {
       if (!byNumber.has(pr.number)) byNumber.set(pr.number, pr);
     }
   }
@@ -781,8 +808,9 @@ export async function prCreate(repoPath: string, branch: string, opts: PrCreateO
     throw new Error(`PR was created but could not be read back — check GitHub (${message ?? e})`, { cause: e });
   }
   if (!created) throw new Error('PR was created but could not be read back — check GitHub');
-  // Opened with the gh account just now, so it's the viewer's own.
-  return { ...created, viewerIsAuthor: true };
+  // Opened with the gh account just now, from the branch pushed to origin.
+  const { headRepo: _origin, ...pr } = created;
+  return { ...pr, viewerIsAuthor: true };
 }
 
 /** A readable reason from a failed `gh api` call. gh prints GitHub's JSON

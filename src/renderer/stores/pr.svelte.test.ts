@@ -356,6 +356,19 @@ describe('where the branch stands against its PR', () => {
     expect(prStore.unpushedCount(SID)).toBe(1);
   });
 
+  it("tells main when the PR's branch is in a fork, and the agent where to push it", async () => {
+    const fork = pr({ headRefName: 'feat/x', headSha: head, headRepo: 'alice/app' });
+    mockGroveBench.getGitSyncStatus.mockResolvedValue({ upstream: null, ahead: 1, behind: 1 });
+    await refreshWith(fork);
+    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', fork: true });
+    const submit = vi.spyOn(messageStore, 'submitAbout').mockReturnValue('sent');
+    prStore.catchUpWithAgent(SID);
+    expect(submit.mock.calls[0][1]).toContain('The branch is in alice/app, not on origin');
+    submit.mockRestore();
+    mockGroveBench.getGitSyncStatus.mockReset();
+    mockGroveBench.getGitSyncStatus.mockResolvedValue({ upstream: null, ahead: 0, behind: 0 });
+  });
+
   it('counts no unpushed commits while that is not known', async () => {
     expect(prStore.unpushedCount('no-such-thread')).toBe(0);
     mockGroveBench.getGitSyncStatus.mockRejectedValueOnce(new Error('git timed out'));

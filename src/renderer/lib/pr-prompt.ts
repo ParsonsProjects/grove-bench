@@ -36,11 +36,13 @@ export function buildConflictsPrompt(pr: Pick<PrInfo, 'number' | 'baseRefName'>,
 /** The turn sent when origin's copy of the branch has commits this one
  *  lacks. Which way round it goes depends on how it got there, and one of the
  *  answers throws commits away, so that one is asked first. */
-export function buildCatchUpPrompt(branch: string, sync: Pick<GitSyncStatus, 'ahead' | 'behind' | 'unfetched'>): string {
+export function buildCatchUpPrompt(branch: string, sync: Pick<GitSyncStatus, 'ahead' | 'behind' | 'unfetched'>, headRepo?: string): string {
+  const where = headRepo ? [`- The branch is in ${headRepo}, not on origin: fetch it from there, and push it nowhere else.`] : [];
   const theirs = sync.unfetched ? 'commits' : `${sync.behind} commit${sync.behind === 1 ? '' : 's'}`;
   if (sync.ahead === 0) {
     return [
       `GitHub has ${theirs} of this branch (${branch}) that this worktree doesn't. Bring them in.`,
+      ...where,
       "- Fetch the branch and fast-forward to it. Keep any uncommitted changes as they are, and don't commit them for this.",
       "- If it can't fast-forward, change nothing and tell me why.",
       '- Then say in a few lines what those commits change.',
@@ -48,6 +50,7 @@ export function buildCatchUpPrompt(branch: string, sync: Pick<GitSyncStatus, 'ah
   }
   return [
     `Git would refuse to push this branch (${branch}): origin's copy has ${theirs} it doesn't, and it has ${sync.ahead} of its own.`,
+    ...where,
     '- Fetch origin and compare the two sides.',
     "- If origin has new work, merge it in, resolve any conflicts, run the relevant tests and push.",
     "- If origin only has older copies of commits that were rewritten here (a rebase or an amend), a force push would replace them. Don't do it yet: tell me which commits would go, and wait for my answer.",

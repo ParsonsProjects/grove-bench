@@ -911,6 +911,9 @@ export interface PrInfo {
   /** Branch the PR merges from. Not always the session's recorded branch: the
    *  agent may open a PR from another branch it checked out in the session. */
   headRefName?: string;
+  /** The repository that branch is in (OWNER/NAME), when it isn't origin,
+   *  where Grove pushes: a fork's PR worked on here. */
+  headRepo?: string;
   /** Branch the PR merges into. Two open PRs from one head differ only here. */
   baseRefName?: string;
   /** Whether the gh account opened this PR. GitHub doesn't let an author
