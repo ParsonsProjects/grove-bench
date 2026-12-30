@@ -24,6 +24,7 @@
   import { keepPanelFocus } from '../lib/panel-focus.svelte.js';
   import { prStore, updateBranchNote } from '../stores/pr.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
+  import { gitRequestStore } from '../stores/gitRequests.svelte.js';
   import { parseCheckoutId } from '../../shared/checkout-id.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -139,6 +140,10 @@
   // A turn starting mid-pick would switch files under the agent.
   $effect(() => {
     if (working) branchPickerOpen = false;
+  });
+  // Asked for from the command palette, which opens this tab for it.
+  $effect(() => {
+    if (!isLinked && gitRequestStore.take(sessionId, 'switch-branch') && !working) branchPickerOpen = true;
   });
 
   /** The PR's state on its badge: neutral while open (green is for acting

@@ -7,12 +7,13 @@
    * thread's own menu: ThreadHeader.) Each part is its own component (StatusBar*.svelte), and
    * every popup in it is
    * a StatusBarPopover, so they all open, close and take Escape the same
-   * way. This file lays the parts out and owns what they share: the model
-   * list and the Alt+M / Alt+T / Alt+E shortcuts.
+   * way. This file lays the parts out and owns what they share: reading the
+   * model list (agentModelsStore) and the Alt+M / Alt+T / Alt+E shortcuts.
    */
   import { onMount, onDestroy } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { agentModelsStore } from '../stores/agentModels.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { controlForKey, controlSpoken, findControl } from '../lib/control-shortcuts.js';
   import { contextUsage } from '../lib/context-usage.js';
@@ -23,27 +24,19 @@
 
   let { sessionId }: { sessionId: string } = $props();
 
-  /** Model list for the agent-settings popover and the context-window fallback. */
-  let modelOptions = $state<Array<{ value: string; label: string; contextWindow?: number }>>([]);
-
   // The model picker lists this conversation's own agent's models; a Codex
   // conversation must not be offered Claude models. Unknown agent type falls
   // back to the default agent, as before.
   let sessionAgentType = $derived(store.sessions.find((s) => s.id === sessionId)?.agentType);
+  /** Model list for the agent-settings popover and the context-window fallback. */
+  let modelOptions = $derived(agentModelsStore.get(sessionAgentType));
   $effect(() => {
     const agentType = sessionAgentType;
-    let cancelled = false;
-    const load = () => {
-      window.groveBench.getModels(agentType).then((models) => {
-        if (!cancelled) modelOptions = models.map((m) => ({ value: m.id, label: m.label, contextWindow: m.contextWindow }));
-      }).catch(() => { /* keep the last list */ });
-    };
-    load();
+    void agentModelsStore.load(agentType);
     // The agent reports its current list when a conversation starts.
-    const unsubscribe = window.groveBench.onModelsChanged((adapterId) => {
-      if (!agentType || adapterId === agentType) load();
+    return window.groveBench.onModelsChanged((adapterId) => {
+      if (!agentType || adapterId === agentType) void agentModelsStore.load(agentType);
     });
-    return () => { cancelled = true; unsubscribe(); };
   });
 
   let model = $derived(messageStore.getModel(sessionId));

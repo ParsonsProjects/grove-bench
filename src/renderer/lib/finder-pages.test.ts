@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { matchPages, type FinderPage } from './finder-pages.js';
 
-const page = (label: string, project?: string): FinderPage => ({ label, project, open: () => {} });
+const page = (label: string, project?: string): FinderPage => ({ id: `${label}:${project}`, label, project, open: () => {} });
 const pages = [
   page('Follow-ups', 'api-service'), page('Memory', 'api-service'), page('Memory', 'web'),
   page('Board'), page('Settings: Git'), page('Settings: General'),

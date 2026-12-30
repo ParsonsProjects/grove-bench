@@ -10,7 +10,7 @@ The sidebar on the left is your inbox: every open thread, with what needs you fi
 
 The list goes through a **view**: a saved way of filtering, grouping and ordering threads. You start with five views. **Open** is the live working set, under a heading for each status: **Needs you** first, then **Error**, **Working**, **Unread** and **Idle**. **Projects** lists each project (a folder, usually a git repository) with all of its threads, closed ones too. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you, with something new, or stopped with an error, and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
 
-Search goes to pages as well as threads: type **memory api** or **settings git** and press `Enter`.
+Search goes to pages as well as threads: type **memory api** or **settings git** and press `Enter`. To do something rather than find it, press `Ctrl+K` for the [command palette](keyboard-shortcuts.md#command-palette).
 
 ## Views
 

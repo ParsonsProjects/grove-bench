@@ -6,7 +6,6 @@
    */
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
-  import { settingsStore } from '../stores/settings.svelte.js';
   import { goalStore } from '../stores/goals.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
@@ -53,15 +52,7 @@
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
   let fileCount = $derived(threadItemsStore.get(sessionId)?.files.length ?? 0);
   let agentName = $derived(agentsStore.get(session?.agentType ?? agentsStore.defaultId)?.displayName ?? null);
-  let goal = $derived(goalStore.get(sessionId));
-  // What the menu offers for the goal: only what its card can't, as with a
-  // goal on show the card has its own buttons.
-  let goalOffer = $derived(
-    !settingsStore.current.showConversationGoal || !goalStore.isLoaded(sessionId) || goalStore.isGenerating(sessionId) ? null
-    : !goal.text ? 'add' as const
-    : goal.hidden ? 'show' as const
-    : null,
-  );
+  let goalOffer = $derived(goalStore.offer(sessionId));
   let replied = $derived(hasAgentReply(messageStore.getMessages(sessionId)));
   let needsInput = $derived(messageStore.needsInput(sessionId));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));

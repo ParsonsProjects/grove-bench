@@ -234,8 +234,8 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 
 ### Configuration
 - [ ] Customizable keybindings (`~/.grove-bench/keybindings.json`)
-- [ ] Command palette (`Ctrl+K`) that runs actions (new thread, switch tab, open a setting, git actions), not just finding threads; `ui/command/command-dialog.svelte` is in the kit but unused. `Ctrl+R` stays as thread search
-- [ ] Keyboard navigation: `Ctrl+1` to `Ctrl+9` to jump to a thread, `F6` to move between areas, arrow keys, `F2` and `Shift+F10` in the sidebar, and back/forward between threads
+- [x] Command palette (`Ctrl+K`) that runs actions by name: the open thread's panels and menu, the agent's mode, model and other settings, git (it only opens the place where you do it), pages, parts of Settings, and new threads. Recent commands come first, and a destructive one never runs on `Enter` unless its name was typed or it was picked (`CommandPalette.svelte`, `lib/command-search.ts`; the list is `lib/app-commands.ts`). `Ctrl+R` stays as thread search
+- [ ] Keyboard navigation, what is left of it: `Ctrl+1` to `Ctrl+9` to jump to a thread, `F2` to rename one in the sidebar, and back/forward between threads. `F6` between areas, and the arrow keys, `Delete` and `Shift+F10` in the sidebar, are done
 - [ ] Project scripts (user-defined scripts bound to keyboard shortcuts, and optionally run when a worktree is created or a thread is closed)
 - [ ] Settings per project: base branch, branch naming, default permission mode, and the files copied to new worktrees (today `DEFAULT_COPY_PATTERNS` in `worktree-manager.ts` is fixed and can't be edited in the app). Settings are global today except `repoColors` (`settings.ts`)
 

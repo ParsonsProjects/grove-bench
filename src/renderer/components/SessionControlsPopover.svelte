@@ -14,6 +14,7 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import { usageStore } from '../stores/usage.svelte.js';
   import { planAlertStore } from '../stores/planAlerts.svelte.js';
+  import { agentModelsStore, type ModelOption } from '../stores/agentModels.svelte.js';
   import type { AgentSummary } from '../../shared/types.js';
   import { controlSummary } from '../lib/control-hint.js';
   import AgentSettingsPanel from './AgentSettingsPanel.svelte';
@@ -22,8 +23,6 @@
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { keepFocus } from '../lib/return-focus.js';
   import { Button } from '$lib/components/ui/button/index.js';
-
-  export interface ModelOption { value: string; label: string; contextWindow?: number }
 
   let { sessionId, modelOptions = [] }: { sessionId: string; modelOptions?: ModelOption[] } = $props();
 
@@ -65,21 +64,6 @@
       open = true;
     }
   });
-
-
-  async function switchModel(modelId: string) {
-    if (modelId === model) return;
-    // Reflect the choice immediately — the live SDK switch is slow (or a
-    // no-op) while the session is idle between turns.
-    const prev = messageStore.getModel(sessionId);
-    messageStore.setModelOverride(sessionId, modelId);
-    try {
-      await window.groveBench.setModel(sessionId, modelId);
-    } catch (e) {
-      messageStore.setModelOverride(sessionId, prev);
-      console.error('Failed to switch model:', e);
-    }
-  }
 
   function choose(controlId: string, value: string) {
     if (messageStore.getControlValue(sessionId, controlId) === value) return;
@@ -183,7 +167,7 @@
       started
       models={modelOptions}
       {model}
-      onmodel={switchModel}
+      onmodel={(id: string) => void agentModelsStore.switchTo(sessionId, id)}
       {controls}
       valueOf={(id: string) => messageStore.getControlValue(sessionId, id)}
       oncontrol={choose}

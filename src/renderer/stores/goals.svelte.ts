@@ -1,6 +1,7 @@
 import type { ConversationGoal } from '../../shared/types.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { backgroundAgentStore } from './background-agent.svelte.js';
+import { settingsStore } from './settings.svelte.js';
 
 const NO_GOAL: ConversationGoal = { text: null, source: null, hidden: false };
 
@@ -42,6 +43,14 @@ class GoalStore {
 
   isGenerating(sessionId: string): boolean {
     return !!this.generating[sessionId];
+  }
+
+  /** What a menu offers for the goal: only what its card can't, as with a
+   *  goal on show the card has its own buttons. */
+  offer(sessionId: string): 'add' | 'show' | null {
+    if (!settingsStore.current.showConversationGoal || !this.isLoaded(sessionId) || this.isGenerating(sessionId)) return null;
+    const goal = this.get(sessionId);
+    return !goal.text ? 'add' : goal.hidden ? 'show' : null;
   }
 
   error(sessionId: string): string | null {

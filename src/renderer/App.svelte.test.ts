@@ -13,6 +13,7 @@ import { pickedProjectStore } from './stores/pickedProject.svelte.js';
 import { boardStore } from './stores/board.svelte.js';
 import { followUpsStore } from './stores/followUps.svelte.js';
 import { agentMonitorStore } from './stores/agentMonitor.svelte.js';
+import { commandPaletteStore } from './stores/commandPalette.svelte.js';
 import { TURN_SETTLE_MS } from './lib/turn-end.js';
 import { mockGroveBench } from './__mocks__/setup.js';
 
@@ -148,6 +149,29 @@ describe('App shortcuts', () => {
     expect(await screen.findByRole('dialog', { name: 'Agent monitor' })).toBeInTheDocument();
     await fireEvent.keyDown(window, { key: 'A', ctrlKey: true, shiftKey: true });
     expect(agentMonitorStore.open).toBe(false);
+  });
+
+  it('opens and closes the command palette with Ctrl+K, but not over another dialog', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    render(App);
+    const ctrl = (key: string) => fireEvent.keyDown(document.activeElement ?? window, { key, ctrlKey: true });
+    try {
+      await ctrl('k');
+      expect(await screen.findByRole('dialog', { name: 'Run a command' })).toBeInTheDocument();
+      // Nor does anything else open over it.
+      await ctrl('r');
+      expect(store.finderOpen).toBe(false);
+      await ctrl('k');
+      expect(screen.queryByRole('dialog', { name: 'Run a command' })).toBeNull();
+
+      await ctrl('r');
+      expect(await screen.findByRole('dialog', { name: 'Find a thread' })).toBeInTheDocument();
+      await ctrl('k');
+      expect(commandPaletteStore.open).toBe(false);
+    } finally {
+      store.finderOpen = false;
+      commandPaletteStore.open = false;
+    }
   });
 
   it('docks Bookmarks beside the landing when no thread is open, and Ctrl+B closes it again', async () => {
