@@ -24,7 +24,7 @@ function thread(o: Partial<ThreadFacts> = {}): ThreadFacts {
   return {
     id: `t${n}`, name: `Thread ${n}`, branch: `claude/b${n}`, repoPath: 'C:/gb', linkedRepos: [],
     status: 'idle', groupId: null, lastActiveAt: NOW - n * MIN, createdAt: NOW - n * HOUR,
-    agent: 'claude-code', pr: null, todo: false, kind: 'worktree', ...o,
+    agent: 'claude-code', pr: null, todo: false, pinned: false, kind: 'worktree', ...o,
   };
 }
 
@@ -209,6 +209,24 @@ describe('layoutView', () => {
     expect(headings(grouped(v, ts))).toEqual(['Needs you 1']);
     const kept = layoutView(v, ts, ctx, 'open');
     expect(kept.kind === 'grouped' && kept.groups.map((g) => [g.label, g.threads.map((t) => t.id)])).toEqual([['Needs you', [ts[0].id]], ['Idle', ['open']]]);
+  });
+
+  it('puts pinned threads first, under a heading of their own and no other', () => {
+    const a = thread({ id: 'a', repoPath: 'C:/api', lastActiveAt: 1, pinned: true });
+    const b = thread({ id: 'b', repoPath: 'C:/api', lastActiveAt: 2 });
+    const flat = layoutView(view({ groupBy: null }), [b, a], ctx);
+    expect(flat.kind === 'flat' && flat.threads.map((t) => t.id)).toEqual(['a', 'b']);
+
+    const v = view({ groupBy: 'project' });
+    expect(headings(grouped(v, [b, a]))).toEqual(['Pinned 1', 'api-service 1']);
+    expect(layoutView(v, [b, a], ctx).total).toBe(2);
+    // Every one pinned: no empty heading after it.
+    expect(headings(grouped(v, [a]))).toEqual(['Pinned 1']);
+  });
+
+  it('leaves out a pinned thread that the filters do', () => {
+    const v = view({ groupBy: 'status', filters: [{ field: 'status', op: 'is', values: ['idle'] }] });
+    expect(headings(grouped(v, [thread({ status: 'closed', pinned: true }), thread({ status: 'idle' })]))).toEqual(['Idle 1']);
   });
 
   it('puts status headings in urgency order and skips empty ones', () => {

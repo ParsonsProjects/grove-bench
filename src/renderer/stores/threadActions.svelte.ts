@@ -1,7 +1,7 @@
 /** One thing a thread's menu does. */
 export interface ThreadAction {
   label: string;
-  icon: 'rename' | 'folder' | 'export' | 'destroy' | 'add' | 'close' | 'ungroup' | 'todo' | 'unread' | 'read' | 'link';
+  icon: 'rename' | 'folder' | 'export' | 'destroy' | 'add' | 'close' | 'ungroup' | 'todo' | 'unread' | 'read' | 'link' | 'pin' | 'snooze';
   action: () => void;
   variant?: 'destructive';
   separator?: boolean;
@@ -23,8 +23,9 @@ interface Provided {
  */
 class ThreadActionsStore {
   private provided = $state.raw<Provided | null>(null);
-  /** The thread last marked done, while Undo is offered (DoneToast). */
-  finished = $state.raw<{ id: string; label: string } | null>(null);
+  /** The thread last marked done or snoozed, while Undo is offered
+   *  (DoneToast). A snoozed one says until when, and whether it was open. */
+  finished = $state.raw<{ id: string; label: string; snoozed?: { until: number; wasOpen: boolean } } | null>(null);
 
   /** Returns what takes them away again. */
   provide(actions: Provided): () => void {

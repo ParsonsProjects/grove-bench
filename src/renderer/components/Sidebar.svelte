@@ -14,6 +14,11 @@
   import { draftStore } from '../stores/draft.svelte.js';
   import { groupStore } from '../stores/groups.svelte.js';
   import { todoStore } from '../stores/todo.svelte.js';
+  import { pinStore } from '../stores/pins.svelte.js';
+  import { snoozeStore } from '../stores/snooze.svelte.js';
+  import { formatSnoozeTime } from '../lib/snooze.js';
+  import SnoozeDialog from './SnoozeDialog.svelte';
+  import PinIcon from '@lucide/svelte/icons/pin';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
   import { nextThread } from '../lib/next-thread.js';
   import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
@@ -44,8 +49,8 @@
   import type { ViewFilter } from '../../shared/sidebar-views.js';
   import GroupNameDialog from './GroupNameDialog.svelte';
   import ReviewRequests from './ReviewRequests.svelte';
-  import { sidebarViewsStore, sessionSortFor, threadFacts, viewContext } from '../stores/sidebarViews.svelte.js';
-  import { layoutView, matchesView, type ThreadFacts, type ViewGroup } from '../lib/thread-views.js';
+  import { sidebarViewsStore, sessionSortFor, threadFacts, viewContext, viewStatus } from '../stores/sidebarViews.svelte.js';
+  import { layoutView, matchesView, type ThreadFacts, type ViewGroup, type ViewLayout } from '../lib/thread-views.js';
   import TodoMark from './TodoMark.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -233,13 +238,24 @@
     return items;
   }
 
-  /** Flags for coming back to a thread. To do stays until it is cleared;
+  /** Pin, and what is for coming back to a thread. To do stays until it is cleared;
    *  unread goes when the thread is next opened (marking the open thread
    *  unread keeps it so until then). */
   function followUpMenuItems(session: (typeof store.sessions)[number]): MenuItem[] {
     const sessionId = session.id;
     const items: MenuItem[] = [];
-    // Until the saved flags are read, changing them could write over them.
+    // Until each is read, changing it could write over what was saved.
+    if (pinStore.ready) {
+      items.push(pinStore.has(sessionId)
+        ? { label: 'Unpin', icon: 'pin', action: () => pinStore.set(sessionId, false) }
+        : { label: 'Pin to Top', icon: 'pin', action: () => pinStore.set(sessionId, true) });
+    }
+    if (snoozeStore.has(sessionId)) {
+      items.push({ label: 'End Snooze', icon: 'snooze', action: () => snoozeStore.end(sessionId) });
+    } else if (snoozeStore.ready && ['idle', 'working', 'unread'].includes(viewStatus(session))) {
+      // Not one that waits for you or failed, which would come straight back.
+      items.push({ label: 'Snooze…', icon: 'snooze', action: () => { snoozeStore.request = sessionId; } });
+    }
     if (todoStore.ready) {
       items.push(todoStore.has(sessionId)
         ? { label: 'Clear To Do', icon: 'todo', action: () => todoStore.set(sessionId, false) }
@@ -382,6 +398,7 @@
   const cleanupSelectedIds = $derived(cleanupCandidates.map((s) => s.id).filter((id) => cleanupSelection[id]));
   const cleanupSelectedDirtyCount = $derived(cleanupSelectedIds.filter((id) => cleanupDirty[id]).length);
   const cleanupSelectedTodoCount = $derived(cleanupSelectedIds.filter((id) => todoStore.has(id)).length);
+  const cleanupSelectedPinnedCount = $derived(cleanupSelectedIds.filter((id) => pinStore.has(id)).length);
   /** Listed candidates known to have uncommitted changes: "Select all" leaves these out. */
   const cleanupSelectedLooseCount = $derived(cleanupSelectedIds.filter(cleanupHasCommits).length);
   const cleanupDirtyCount = $derived(cleanupCandidates.filter((s) => cleanupDirty[s.id]).length);
@@ -389,12 +406,15 @@
   const cleanupLooseCount = $derived(cleanupCandidates.filter((s) => cleanupHasCommits(s.id) && !cleanupDirty[s.id]).length);
   /** Listed candidates marked To do, not counted above: left out too. */
   const cleanupTodoCount = $derived(cleanupCandidates.filter((s) => todoStore.has(s.id) && !cleanupDirty[s.id] && !cleanupHasCommits(s.id)).length);
+  /** Pinned ones, not counted above. */
+  const cleanupPinnedCount = $derived(cleanupCandidates.filter((s) => pinStore.has(s.id) && !todoStore.has(s.id) && !cleanupDirty[s.id] && !cleanupHasCommits(s.id)).length);
   /** Says what it leaves out, so "all" never means less than all. */
   const cleanupSelectAllLabel = $derived.by(() => {
     const left = [
       cleanupDirtyCount > 0 ? `${cleanupDirtyCount} with changes` : '',
       cleanupLooseCount > 0 ? `${cleanupLooseCount} with unsaved commits` : '',
       cleanupTodoCount > 0 ? `${cleanupTodoCount} to do` : '',
+      cleanupPinnedCount > 0 ? `${cleanupPinnedCount} pinned` : '',
     ].filter(Boolean);
     return left.length ? `Select all except ${[left.slice(0, -1).join(', '), left.at(-1)].filter(Boolean).join(' and ')}` : 'Select all';
   });
@@ -411,10 +431,10 @@
 
   /** Whether a candidate is left unticked unless the user ticks it: one
    *  with uncommitted changes, or commits that would go with its worktree
-   *  (removing it loses work), or one marked To do (put aside to come back to). Undefined while
+   *  (removing it loses work), or one marked To do or pinned (kept to come back to). Undefined while
    *  its check still runs. */
   function cleanupKeptBack(id: string): boolean | undefined {
-    return todoStore.has(id) || cleanupHasCommits(id) || cleanupDirty[id];
+    return todoStore.has(id) || pinStore.has(id) || cleanupHasCommits(id) || cleanupDirty[id];
   }
 
   function cleanupPrOf(id: string): PrInfo | null {
@@ -696,12 +716,28 @@
     if (!session) return;
     const label = sessionRowLabel(session);
     requestClose([id], () => {
-      store.activeSessionId = nextThread(projectSessions, id, {
-        waiting: (s) => store.isOpenTab(s) && messageStore.needsInput(s.id),
-        unread: (s) => store.isUnread(s),
-      });
+      openNextThread(id);
       threadActionsStore.finished = { id, label };
     });
+  }
+
+  function openNextThread(from: string) {
+    store.activeSessionId = nextThread(projectSessions, from, {
+      waiting: (s) => store.isOpenTab(s) && messageStore.needsInput(s.id),
+      unread: (s) => store.isUnread(s),
+    });
+  }
+
+  /** Take a thread off the lists until `until`, and move on from it as Done
+   *  does if it is the one on screen. Its agent carries on. */
+  function snoozeThread(id: string, until: number) {
+    const session = store.sessions.find((s) => s.id === id);
+    if (!session) return;
+    const wasOpen = store.activeSessionId === id;
+    store.clearNeedsAttention(id);
+    snoozeStore.set(id, until);
+    if (wasOpen) openNextThread(id);
+    threadActionsStore.finished = { id, label: sessionRowLabel(session), snoozed: { until, wasOpen } };
   }
 
   /** The close confirmation's words: why the threads are still working, and
@@ -1153,7 +1189,7 @@
   let statusHeadings = $derived(sidebarViewsStore.active.groupBy === 'status');
 
   function toggleFilter(f: TriageFilter) {
-    showClosed = false;
+    aside = null;
     triageFilter = triageFilter === f ? 'all' : f;
   }
 
@@ -1205,7 +1241,7 @@
   let facts = $derived(projectSessions.map(threadFacts));
   let sessionById = $derived(new Map(store.sessions.map((s) => [s.id, s])));
   /** The threads the view lists, before a status chip narrows them. */
-  let inView = $derived(projectSessions.filter((s, i) => matchesView(view, facts[i], viewCtx)));
+  let inView = $derived(projectSessions.filter((s, i) => !snoozeStore.has(s.id) && matchesView(view, facts[i], viewCtx)));
 
   /** Counts for the status chips: the threads in the view. To do counts
    *  every flagged thread, as it lists them all (listedView). */
@@ -1280,21 +1316,25 @@
     return triageFilter === 'all' || matchingIds.has(session.id) || session.id === keptRowId;
   }
 
-  /** The closed threads, by day, in place of the view: from the count at the
-   *  foot. For this run only, and picking a view or a chip goes back. */
-  let showClosed = $state(false);
+  /** The closed threads, by day, or the snoozed ones, soonest back first, in
+   *  place of the view: from their counts at the foot. For this run only, and
+   *  picking a view or a chip goes back. */
+  let aside = $state<'closed' | 'snoozed' | null>(null);
   const CLOSED_ONLY: ViewFilter[] = [{ field: 'status', op: 'is', values: ['closed'] }];
   let closedCount = $derived(facts.filter((f) => f.status === 'closed').length);
+  let snoozedFacts = $derived(facts
+    .filter((f) => snoozeStore.has(f.id))
+    .sort((a, b) => (snoozeStore.until(a.id) ?? 0) - (snoozeStore.until(b.id) ?? 0)));
   $effect(() => {
     void view.id;
-    showClosed = false;
+    aside = null;
   });
 
-  function toggleClosed() {
+  function toggleAside(list: 'closed' | 'snoozed') {
     triageFilter = 'all';
-    showClosed = !showClosed;
-    // Back goes with the closed list.
-    void keepFocus(() => sidebar?.querySelector('[data-closed-toggle]'), () => sidebar?.querySelector('[data-view-picker]'));
+    aside = aside === list ? null : list;
+    // Back goes with the list, and the snoozed count with the last of them.
+    void keepFocus(() => sidebar?.querySelector(`[data-${list}-toggle]`), () => sidebar?.querySelector('[data-view-picker]'));
   }
 
   // A thread opened from another project (the finder, a notification, Done)
@@ -1303,7 +1343,7 @@
   $effect(() => {
     const id = store.activeSessionId;
     untrack(() => {
-      if (id) showClosed = false;
+      if (id) aside = null;
       const open = store.sessions.find((s) => s.id === id);
       if (open && !pickedProjectStore.includes(open)) pickedProjectStore.pick(null);
     });
@@ -1313,13 +1353,19 @@
    *  keeping its headings and order: a flagged thread is listed whatever
    *  the view leaves out, closed ones too, so none is out of sight. */
   let listedView = $derived(
-    showClosed ? { ...view, filters: CLOSED_ONLY, match: 'all' as const, groupBy: 'lastActive' as const, thenBy: null, showEmptyGroups: false }
+    aside === 'closed' ? { ...view, filters: CLOSED_ONLY, match: 'all' as const, groupBy: 'lastActive' as const, thenBy: null, showEmptyGroups: false }
     : triageFilter === 'todo' ? { ...view, filters: [] }
     : view);
   /** Not in the closed list: an open thread there would read as closed. */
-  let keptId = $derived(showClosed ? null : viewKeptId);
-  let baseLayout = $derived(layoutView(listedView, facts, viewCtx, keptId));
-  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(listedView, facts.filter((f) => rowVisible(f)), viewCtx, keptId));
+  let keptId = $derived(aside ? null : viewKeptId);
+  /** The threads there are to list: not the snoozed ones, but for the one on
+   *  screen, and under To do, which lists all that are flagged. */
+  let awake = $derived(facts.filter((f) => !snoozeStore.has(f.id) || f.id === store.activeSessionId));
+  let listed = $derived(triageFilter === 'todo' ? facts : awake);
+  let baseLayout = $derived<ViewLayout>(aside === 'snoozed'
+    ? { kind: 'flat', threads: snoozedFacts, total: snoozedFacts.length }
+    : layoutView(listedView, listed, viewCtx, keptId));
+  let layout = $derived(triageFilter === 'all' ? baseLayout : layoutView(listedView, listed.filter((f) => rowVisible(f)), viewCtx, keptId));
   /** Every heading's threads before a chip narrows them, for its attention
    *  counts, which stay put while you filter. */
   let headingThreads = $derived(new Map(
@@ -1349,14 +1395,19 @@
     age: boolean;
     changes: boolean;
     doing: boolean;
+    /** Its pin, unless the heading says it. */
+    pin: boolean;
   }
 
-  /** What a row shows, from the view's Rows show. */
-  function rowOpts(label: string | null = null): RowOpts {
+  /** What a row shows, from the view's Rows show. Under the Pinned heading,
+   *  and in the snoozed list, no heading says its project or group. */
+  function rowOpts(label: string | null = null, underPinned = false): RowOpts {
+    const plain = underPinned || aside === 'snoozed';
     return {
       label,
-      project: view.rows.project && store.repos.length > 1 && !headed('project'),
-      group: view.rows.group && !headed('group'),
+      pin: !underPinned,
+      project: view.rows.project && store.repos.length > 1 && (plain || !headed('project')),
+      group: view.rows.group && (plain || !headed('group')),
       agent: view.rows.agent,
       pr: view.rows.pr,
       age: view.rows.age,
@@ -1733,6 +1784,7 @@
     {@const changedCount = isStopped || !opts.changes ? 0 : gitStatusStore.getStatus(session.id).uncommitted ?? 0}
     {@const linkedNames = (session.linkedRepos ?? []).map((r) => store.repoDisplayName(r)).join(', ')}
     {@const label = opts.label ?? sessionRowLabel(session)}
+    {@const snoozedUntil = snoozeStore.until(session.id)}
     {@const group = opts.group ? groupStore.groupOf(session.id) : null}
     {@const ship = rowShip(session)}
     {@const stage = ship?.track.stage ?? PLAIN_BRANCH}
@@ -1792,7 +1844,17 @@
           {#if todoStore.has(session.id)}
             <span class="shrink-0 flex text-foreground/80" role="img" aria-label="To do" title="To do (right-click to clear)" data-row-todo><TodoMark /></span>
           {/if}
-          {#if ts}
+          {#if opts.pin && pinStore.has(session.id)}
+            <span class="shrink-0 flex text-muted-foreground" role="img" aria-label="Pinned" title="Pinned (right-click to unpin)" data-row-pin><PinIcon class="size-3" aria-hidden="true" /></span>
+          {/if}
+          {#if snoozedUntil}
+            <!-- In the age's place, and out of the way like it. -->
+            <span
+              class="shrink-0 text-micro text-muted-foreground {isDestroying ? '' : hinted ? 'invisible' : 'group-hover/session:invisible group-has-[:focus-visible]/session:invisible'}"
+              title="Snoozed until {new Date(snoozedUntil).toLocaleString()}"
+              data-row-snoozed
+            >until {formatSnoozeTime(snoozedUntil, now)}</span>
+          {:else if ts}
             <!-- Invisible, not hidden, while the quick action or the number sits over it, so the name doesn't reflow. -->
             <span
               class="shrink-0 text-micro text-muted-foreground {isDestroying ? '' : hinted ? 'invisible' : 'group-hover/session:invisible group-has-[:focus-visible]/session:invisible'}"
@@ -2009,7 +2071,7 @@
 
     <!-- Which view, with what changes it in its menu; then find, the board
          (alpha, Settings > General > Views) and New thread. -->
-    <ViewBar store={sidebarViewsStore} {facts} ctx={viewCtx} loadDisplay={loadViewDisplay} displayTitle="Display: headings, order and what rows show">
+    <ViewBar store={sidebarViewsStore} facts={awake} ctx={viewCtx} loadDisplay={loadViewDisplay} displayTitle="Display: headings, order and what rows show">
       {#snippet menuExtra(close: () => void)}
         <button type="button" class={menuItem()} onclick={() => { close(); bookmarkStore.toggleDrawer(); }} title="Messages you bookmarked" data-menu-row>
           <BookmarkIcon /><span class="flex-1">Bookmarks</span><Kbd keys="Ctrl+B" />
@@ -2043,10 +2105,11 @@
         ><PlusIcon />{#if !compact}New{/if}</Button>
       {/snippet}
     </ViewBar>
-    {#if showClosed}
-      <div class="flex items-center gap-1 px-3 pt-1.5 text-caption text-muted-foreground" data-closed-list>
-        <span class="pl-2 mr-auto">Closed threads. Open one to carry on.</span>
-        <Button variant="subtle" size="2xs" onclick={toggleClosed}>Back</Button>
+    {#if aside}
+      {@const list = aside}
+      <div class="flex items-center gap-1 px-3 pt-1.5 text-caption text-muted-foreground" data-aside-list={list}>
+        <span class="pl-2 mr-auto">{list === 'closed' ? 'Closed threads. Open one to carry on.' : 'Snoozed, soonest back first.'}</span>
+        <Button variant="subtle" size="2xs" onclick={() => toggleAside(list)}>Back</Button>
       </div>
     {/if}
   {/if}
@@ -2176,7 +2239,7 @@
               {:else}
                 {#each g.threads as t (t.id)}
                   {@const session = sessionById.get(t.id)}
-                  {#if session}{@render sessionRow(session, rowOpts(), rowKey(g.key, t.id))}{/if}
+                  {#if session}{@render sessionRow(session, rowOpts(null, g.field === 'pinned'), rowKey(g.key, t.id))}{/if}
                 {/each}
               {/if}
               {#if g.threads.length === 0 && g.field === 'project' && store.isMissingProject(g.value)}
@@ -2202,7 +2265,7 @@
         {:else if triageFilter !== 'all'}
           <p class="text-xs text-muted-foreground pl-4 py-1">No threads match "{TRIAGE_FILTER_LABELS[triageFilter]}"</p>
         {:else if store.sessions.length > 0 && (layout.kind === 'flat' || layout.groups.length === 0)}
-          <p class="text-xs text-muted-foreground pl-4 py-1">{pickedProjectStore.path ? `No threads here in ${store.repoDisplayName(pickedProjectStore.path)}` : showClosed ? 'No closed threads' : 'No threads in this view'}</p>
+          <p class="text-xs text-muted-foreground pl-4 py-1">{pickedProjectStore.path ? `No threads here in ${store.repoDisplayName(pickedProjectStore.path)}` : aside === 'closed' ? 'No closed threads' : aside === 'snoozed' ? 'No snoozed threads' : 'No threads in this view'}</p>
         {/if}
       {/if}
 
@@ -2230,19 +2293,32 @@
   </div>
 
   <GroupNameDialog />
+  <SnoozeDialog onsnooze={snoozeThread} />
 
   <!-- Bottom controls -->
   <div class="px-3 py-2 border-t border-sidebar-border {collapsed ? 'hidden' : 'flex'} items-center gap-0.5">
     <Button
       variant="quiet"
       size="xs"
-      class="mr-auto {showClosed ? 'bg-sidebar-accent text-foreground' : ''}"
-      onclick={toggleClosed}
-      disabled={closedCount === 0 && !showClosed}
-      aria-pressed={showClosed}
-      title={showClosed ? 'Back to the view' : 'List the closed threads'}
+      class={aside === 'closed' ? 'bg-sidebar-accent text-foreground' : ''}
+      onclick={() => toggleAside('closed')}
+      disabled={closedCount === 0 && aside !== 'closed'}
+      aria-pressed={aside === 'closed'}
+      title={aside === 'closed' ? 'Back to the view' : 'List the closed threads'}
       data-closed-toggle
     >{closedCount} closed</Button>
+    {#if snoozedFacts.length > 0 || aside === 'snoozed'}
+      <Button
+        variant="quiet"
+        size="xs"
+        class={aside === 'snoozed' ? 'bg-sidebar-accent text-foreground' : ''}
+        onclick={() => toggleAside('snoozed')}
+        aria-pressed={aside === 'snoozed'}
+        title={aside === 'snoozed' ? 'Back to the view' : 'List the snoozed threads'}
+        data-snoozed-toggle
+      >{snoozedFacts.length} snoozed</Button>
+    {/if}
+    <span class="mr-auto"></span>
     {@render cleanupButton()}
     {@render settingsButton()}
     <PanelToggle panel="sidebar" label="sidebar" />
@@ -2334,7 +2410,7 @@
           {#if cleanupStore.run}
             Removing the threads you chose. You can close this: removal carries on, the clean-up button in the sidebar shows it, and you'll be told when it's done.
           {:else}
-            Remove closed threads you no longer need. Removing a thread kills its shell and deletes its worktree. Threads with uncommitted changes or marked To do are flagged and left unselected. Tick them only if you're sure. Each thread's pull request state is shown when the GitHub CLI is available; merged ones are the safest to remove. Branches are kept unless you choose otherwise; if you do, threads with commits that aren't on the base branch yet are flagged. Running threads are never listed.
+            Remove closed threads you no longer need. Removing a thread kills its shell and deletes its worktree. Threads that have uncommitted changes, are marked To do or are pinned are flagged and left unselected. Tick them only if you're sure. Each thread's pull request state is shown when the GitHub CLI is available; merged ones are the safest to remove. Branches are kept unless you choose otherwise; if you do, threads with commits that aren't on the base branch yet are flagged. Running threads are never listed.
           {/if}
         </Dialog.Description>
       </Dialog.Header>
@@ -2427,7 +2503,7 @@
               size="inline"
               onclick={cleanupSelectAllClean}
               class="hover:underline"
-              title="Tick every listed thread that isn't marked To do and has no uncommitted changes or commits that would go with it"
+              title="Tick every listed thread that isn't marked To do or pinned and has no uncommitted changes or commits that would go with it"
             >
               {cleanupSelectAllLabel}
             </Button>
@@ -2440,7 +2516,7 @@
                 onclick={cleanupSelectMerged}
                 disabled={cleanupMergedCount === 0}
                 class="text-purple-400 hover:text-purple-300 disabled:no-underline"
-                title="Tick only threads whose pull request has been merged (and that aren't marked To do and have no uncommitted changes or commits that would go with them)"
+                title="Tick only threads whose pull request has been merged (and that aren't marked To do or pinned and have no uncommitted changes or commits that would go with them)"
               >
                 Select merged ({cleanupMergedCount})
               </Button>
@@ -2472,6 +2548,9 @@
                   {/if}
                   {#if todoStore.has(session.id)}
                     <span class="text-foreground/80 font-medium" title="Marked To do in the sidebar" data-testid="cleanup-todo-{session.id}">· to do</span>
+                  {/if}
+                  {#if pinStore.has(session.id)}
+                    <span class="text-foreground/80 font-medium" title="Pinned in the sidebar" data-testid="cleanup-pinned-{session.id}">· pinned</span>
                   {/if}
                   {#if cleanupStatusUnknown[session.id]}
                     <span class="text-amber-500 font-medium" title="Git couldn't read this worktree's status, so it may have uncommitted changes">· changes unknown</span>
@@ -2548,6 +2627,11 @@
           {#if cleanupSelectedTodoCount > 0}
             <span class="text-foreground font-medium">
               {cleanupSelectedTodoCount} of them {cleanupSelectedTodoCount === 1 ? 'is' : 'are'} marked To do.
+            </span>
+          {/if}
+          {#if cleanupSelectedPinnedCount > 0}
+            <span class="text-foreground font-medium">
+              {cleanupSelectedPinnedCount} of them {cleanupSelectedPinnedCount === 1 ? 'is' : 'are'} pinned.
             </span>
           {/if}
           {#if cleanupDeleteBranches && cleanupSelectedUnmergedCount > 0}

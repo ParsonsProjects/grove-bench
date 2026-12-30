@@ -156,7 +156,7 @@
    *  hides them all (the column says so). */
   const followUpsHidden = $derived(!viewShowsFollowUps(view));
 
-  const openThreadIds = $derived(new Set(store.openConversations.map((s) => s.id)));
+  const openThreadIds = $derived(new Set(store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id)));
 
   const allFollowUps = $derived(boardFollowUps(followUpsStore.list, pickedProjectStore.path ? [pickedProjectStore.path] : store.repos, (id) => openThreadIds.has(id)).map(
     ({ followUp, startedBefore }): FollowUpItem => ({

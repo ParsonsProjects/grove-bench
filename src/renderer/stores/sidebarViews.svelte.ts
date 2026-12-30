@@ -10,6 +10,7 @@ import type { PrStateValue, ReviewValue, ThreadFacts, ViewContext, ViewStatus } 
 import { store as sessionStore } from './sessions.svelte.js';
 import { groupStore } from './groups.svelte.js';
 import { todoStore } from './todo.svelte.js';
+import { pinStore } from './pins.svelte.js';
 import { prStore } from './pr.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { ViewsStore } from './views.svelte.js';
@@ -124,6 +125,7 @@ export function threadFacts(s: Session): ThreadFacts {
     agent: s.agentType ?? agentsStore.defaultId ?? '',
     pr: prFacts(prStore.getPr(s.id)),
     todo: todoStore.has(s.id),
+    pinned: pinStore.has(s.id),
     kind: s.noGit ? 'folder' : s.direct ? 'direct' : 'worktree',
   };
 }

@@ -32,6 +32,7 @@ export interface ThreadFacts {
   /** Its primary pull request, or null for none (or none known). */
   pr: { state: PrStateValue; review: ReviewValue } | null;
   todo: boolean;
+  pinned: boolean;
   kind: 'worktree' | 'direct' | 'folder';
 }
 
@@ -227,8 +228,13 @@ export function orderThreads(view: Pick<SidebarView, 'order' | 'dir'>, threads: 
     compare(a, b) * sign || b.lastActiveAt - a.lastActiveAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
+/** What a heading is for: a value of a field, or the pinned threads. */
+export type HeadingField = ViewField | 'pinned';
+
+const PINNED_KEY = '_pinned';
+
 export interface ViewGroup {
-  field: ViewField;
+  field: HeadingField;
   /** Stable for folds: the value, and for a second level `${parent}\n${value}`. */
   key: string;
   value: string;
@@ -269,15 +275,22 @@ function bucket(field: ViewField, threads: ThreadFacts[], ctx: ViewContext, show
  * fixed list follow it (statuses by urgency, projects as in the sidebar,
  * dates newest first); branches follow their first thread. Empty headings
  * are listed only with showEmptyGroups, and never on the second level.
+ * Pinned threads go first, under a heading of their own when there are
+ * headings, and not under the others.
  * `keep` names a thread listed whatever the filters say (the one open).
  */
 export function layoutView(view: SidebarView, threads: readonly ThreadFacts[], ctx: ViewContext, keep: string | null = null): ViewLayout {
   const listed = orderThreads(view, threads.filter((t) => t.id === keep || matchesView(view, t, ctx)), ctx);
-  if (!view.groupBy) return { kind: 'flat', threads: listed, total: listed.length };
-  const groups = bucket(view.groupBy, listed, ctx, view.showEmptyGroups, null, 1);
+  const pinned = listed.filter((t) => t.pinned);
+  const rest = listed.filter((t) => !t.pinned);
+  if (!view.groupBy) return { kind: 'flat', threads: [...pinned, ...rest], total: listed.length };
+  const groups = bucket(view.groupBy, rest, ctx, view.showEmptyGroups, null, 1);
   const thenBy = view.thenBy && view.thenBy !== view.groupBy ? view.thenBy : null;
   if (thenBy) {
     for (const g of groups) g.subgroups = bucket(thenBy, g.threads, ctx, false, g.key, 2);
+  }
+  if (pinned.length > 0) {
+    groups.unshift({ field: 'pinned', key: PINNED_KEY, value: '', label: 'Pinned', threads: pinned, showHeading: true });
   }
   return { kind: 'grouped', groups, total: listed.length };
 }

@@ -18,6 +18,8 @@ import { promptStash } from '../stores/promptStash.svelte.js';
 import { groupStore } from '../stores/groups.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
 import { todoStore } from '../stores/todo.svelte.js';
+import { pinStore } from '../stores/pins.svelte.js';
+import { snoozeStore } from '../stores/snooze.svelte.js';
 import { linkedStore } from '../stores/linked.svelte.js';
 
 export function forgetConversation(id: string): void {
@@ -36,5 +38,7 @@ export function forgetConversation(id: string): void {
   groupStore.remove(id); // a group it leaves empty goes too
   goalStore.forget(id);
   todoStore.forget(id);
+  pinStore.forget(id);
+  snoozeStore.end(id);
   linkedStore.forget(id);
 }

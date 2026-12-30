@@ -77,6 +77,10 @@ export interface AppState {
    *  or clears one, so ids of threads that didn't load (their project folder
    *  is missing) are kept for when they come back. */
   todoSessionIds?: string[];
+  /** Threads pinned to the top of the sidebar. */
+  pinnedSessionIds?: string[];
+  /** When each snoozed thread is due back (epoch ms), by thread id. */
+  snoozedSessions?: Record<string, number>;
   /** Model lists learned from each agent's own SDK/CLI, keyed by adapter id.
    *  Shown at the next launch until the agent reports its list again. The
    *  shape of `models` belongs to the adapter, which validates it on load. */
@@ -166,6 +170,7 @@ const groupSchema = z.object({
 
 /** A list of thread ids, as the To do flags are saved. */
 const sessionIdsSchema = z.array(z.string());
+const snoozedSchema = z.record(z.string(), z.number());
 
 /** Keeps the well-formed groups and drops the rest, so one bad entry doesn't
  *  lose every group. A conversation listed twice keeps its first place only
@@ -211,6 +216,8 @@ const appStateSchema = z.object({
   }).nullable().optional().catch(null),
   unreadSessionIds: z.array(z.string()).optional().catch(undefined),
   todoSessionIds: sessionIdsSchema.optional().catch(undefined),
+  pinnedSessionIds: sessionIdsSchema.optional().catch(undefined),
+  snoozedSessions: snoozedSchema.optional().catch(undefined),
   modelCatalogs: z.record(z.string(), z.object({
     models: z.array(z.unknown()),
     fetchedAt: z.number(),
@@ -687,6 +694,28 @@ export function loadTodoSessionIds(): string[] | null {
 export function saveTodoSessionIds(ids: unknown): void {
   const parsed = sessionIdsSchema.safeParse(ids);
   if (parsed.success) setSoon('todoSessionIds', parsed.data);
+}
+
+/** The pinned threads, read and saved as the To do flags are. */
+export function loadPinnedSessionIds(): string[] | null {
+  const state = currentState();
+  return state ? [...(state.pinnedSessionIds ?? [])] : null;
+}
+
+export function savePinnedSessionIds(ids: unknown): void {
+  const parsed = sessionIdsSchema.safeParse(ids);
+  if (parsed.success) setSoon('pinnedSessionIds', parsed.data);
+}
+
+/** The snoozed threads and when each is due back, read and saved the same way. */
+export function loadSnoozedSessions(): Record<string, number> | null {
+  const state = currentState();
+  return state ? { ...state.snoozedSessions } : null;
+}
+
+export function saveSnoozedSessions(snoozed: unknown): void {
+  const parsed = snoozedSchema.safeParse(snoozed);
+  if (parsed.success) setSoon('snoozedSessions', parsed.data);
 }
 
 export function loadSkillSuggestionCache(repoPath: string): SkillSuggestionCache | null {

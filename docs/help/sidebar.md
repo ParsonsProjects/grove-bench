@@ -6,7 +6,7 @@ The sidebar on the left is your inbox: every open thread, with what needs you fi
 - **Follow-ups**, **Memory** and **Skills**: what belongs to a project rather than to a thread (see [Follow-ups](follow-ups.md), [Project Memory](memory.md) and [Skills](status-bar.md#skills)). Skills opens on the open thread's skills, or on **Scheduled** when no thread is open. With a project picked, Memory opens on it, its follow-ups come first, and the number counts only its own
 - **The view in use**, then **Search threads** (`Ctrl+R`), the board (when it's on) and **New** (`Ctrl+N`)
 - **The threads**, and under them the pull requests [waiting for my review](#waiting-for-my-review)
-- At the foot, **how many threads are closed**: click it to list them, then clean-up, settings and the button that folds the sidebar
+- At the foot, **how many threads are closed**, and how many are [snoozed](#snoozing-a-thread) when any are: click a count to list them. Then clean-up, settings and the button that folds the sidebar
 
 The list goes through a **view**: a saved way of filtering, grouping and ordering threads. You start with five views. **Open** is the live working set, under a heading for each status: **Needs you** first, then **Error**, **Working**, **Unread** and **Idle**. **Projects** lists each project (a folder, usually a git repository) with all of its threads, closed ones too. **Groups** lists threads that belong to one piece of work, usually in different projects. **Needs me** has the threads waiting on you, with something new, or stopped with an error, and **Pull requests** the threads with an open or draft pull request, by review. See Views below to change them or make your own.
 
@@ -108,6 +108,22 @@ The board has its own views, apart from the sidebar's, picked under its title th
 
 Click the panel button at the bottom right of the sidebar to fold the sidebar down to a thin rail. The rail shows one status dot (or grove character) per open thread, and you can click one to switch to it (click the open one again to deselect it) or right-click it for the context menu. Hover a dot to see its name, and its goal when goals are on. Above them, a **+** starts a new thread (once you have one, it shows as a dashed square for the draft). The rail also keeps search, bookmarks, [follow-ups](follow-ups.md), memory, skills, clean-up and settings. To add a project, open the sidebar. Views and the filters are only in the full sidebar, so the rail always lists every open thread. It lists them in the order of the view you last used, when that view is ordered by **Name** or **Last active**; the landing screen does too. Click the panel button at the top of the rail to open the sidebar again. Grove Bench remembers whether it was collapsed.
 
+## Pinning a thread
+
+Right-click a thread and choose **Pin to Top** to keep it first. In a view with headings, pinned threads go under **Pinned** at the top and not under their usual heading; in a plain list, on the rail and on the landing screen they come first, and in a plain list a pin shows on the row. Among themselves they keep the view's order. A pin only moves a thread up: a view whose filters leave the thread out still leaves it out, so a closed thread that is pinned shows in **Projects** but not in **Open**. The pin stays until you choose **Unpin** or delete the thread. The board keeps its own order.
+
+## Snoozing a thread
+
+Snooze an open thread you can't get on with yet, such as one waiting for a review. Right-click it, choose **Snooze…**, then pick **In an hour**, **This evening** (18:00), **Tomorrow** (09:00), **Next week** (Monday, 09:00) or a time of your own. The thread leaves the list, the chips, the rail, the landing screen and the board until then. If it was the open one, the next thread that needs you opens, as with **Done**. **Undo** shows for a few seconds.
+
+Its agent isn't stopped: one that is working carries on. When the time is up the thread comes back unread, with a desktop notification if Grove Bench isn't in front. If Grove Bench was closed at that time, it comes back the next time you start it. It comes back sooner when:
+
+- its agent needs you, fails or finishes a turn, including a turn you start by opening it and sending a message
+- its pull request has an alert, or you mark it unread
+- you close it, which ends the snooze
+
+The **N snoozed** count at the foot of the sidebar lists the snoozed threads, soonest back first, each with when it is due. Right-click one and choose **End Snooze** to bring it back now. Opening one to read it doesn't end its snooze. A thread that needs you or has failed can't be snoozed: answer it or close it first. A snoozed thread you flagged **To do** still shows under that chip.
+
 ## Status chips
 
 In a view without status headings, chips above the list let you narrow it to what matters right now, without changing the view. (Under status headings, as in **Open**, the headings do that, and only **To do** shows, once you've flagged a thread.) Each shows how many of the view's threads it has. The first four are states, and a thread is in at most one of them:
@@ -137,6 +153,8 @@ To put a thread aside, whether it's done or you'll come back to it later, click 
 
 Right-click a thread, or press `Shift+F10` on it, to access:
 
+- **Pin to Top** or **Unpin**: keep the thread at the top of the list (see Pinning a thread above)
+- **Snooze…** or **End Snooze**: take an open thread off the list until a time you pick (see Snoozing a thread above)
 - **Mark as To Do** or **Clear To Do**: flag the thread to come back to, or clear the flag (see Coming back to a thread above)
 - **Mark as Unread** or **Mark as Read**: show an open thread as unread until you next open it, or clear that
 - **Rename** — Give the thread a custom display name
@@ -169,7 +187,8 @@ A new clone doesn't know the copies (worktrees) your threads worked in, so those
 ## At the foot
 
 - **N closed**: list the closed threads, by day. Open one to carry on with it, which goes back to your view; so does clicking the count again, or **Back**
-- **Clean up old threads** (broom icon) — Review and remove closed threads inactive past a chosen cutoff. Removal deletes the worktree (branches are kept unless you opt in). Threads with uncommitted changes, commits on no branch, or commits in a submodule that aren't pushed, are flagged and left unselected, so nothing with unsaved work is removed unless you explicitly tick it. **Select all** says how many it leaves out for that reason. Threads marked To do show **to do** and are left out the same way, by **Select all** and **Select merged** too. If you tick one yourself, the confirmation says so. When the GitHub CLI is available, each row also shows the state of the pull request on its branch (open, draft, merged, closed or none), and **Select merged** ticks only the threads whose PR has been merged. Running threads are never listed.
+- **N snoozed**, when any are: list the snoozed threads, soonest back first. Click it again, or **Back**, to go back to your view
+- **Clean up old threads** (broom icon) — Review and remove closed threads inactive past a chosen cutoff. Removal deletes the worktree (branches are kept unless you opt in). Threads with uncommitted changes, commits on no branch, or commits in a submodule that aren't pushed, are flagged and left unselected, so nothing with unsaved work is removed unless you explicitly tick it. **Select all** says how many it leaves out for that reason. Threads marked To do show **to do**, pinned ones show **pinned**, and both are left out the same way, by **Select all** and **Select merged** too. If you tick one yourself, the confirmation says so. When the GitHub CLI is available, each row also shows the state of the pull request on its branch (open, draft, merged, closed or none), and **Select merged** ticks only the threads whose PR has been merged. Running threads are never listed.
 - **Settings** (gear icon, or `Ctrl+,`): open application settings
 - **Fold** (panel icon): fold the sidebar down to its rail
 
