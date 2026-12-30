@@ -201,6 +201,17 @@ describe('shipTrack next', () => {
     expect(t.steps.find((s) => s.id === 'merge')?.state).toBe('todo');
   });
 
+  it('counts skipped checks as skipped, not as passed', () => {
+    const detail = (checks: PrInfo['checks']) => track({ sync: pushed, pr: pr({ checks }) }).steps.find((s) => s.id === 'checks')?.detail;
+    expect(detail({ total: 3, passed: 1, failed: 0, pending: 0, skipped: 2 })).toBe('1 passed, 2 skipped');
+    expect(detail({ total: 2, passed: 0, failed: 0, pending: 0, skipped: 2 })).toBe('2 skipped');
+    expect(detail({ total: 4, passed: 1, failed: 0, pending: 1, skipped: 2 })).toBe('1 of 2 passed, 1 running');
+    expect(detail({ total: 4, passed: 1, failed: 1, pending: 0, skipped: 2 })).toBe('1 of 2 failed');
+    const running = track({ sync: pushed, pr: pr({ checks: { total: 4, passed: 1, failed: 0, pending: 1, skipped: 2 } }) }).next;
+    expect(running?.detail).toBe('1 of 2 passed.');
+    expect(track({ sync: pushed, pr: pr({ checks: { total: 4, passed: 1, failed: 1, pending: 0, skipped: 2 } }) }).next?.headline).toBe('1 of 2 checks failed');
+  });
+
   it('knows of more work since the merge when the branch is gone from GitHub', () => {
     expect(next({ canCreatePr: true, sync: { upstream: null, ahead: 1, behind: 0 }, pr: pr({ state: 'MERGED' }) })).toEqual({ next: 'act: More work since #42 merged [create-pr]', marked: true });
   });

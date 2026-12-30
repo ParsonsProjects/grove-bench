@@ -1,4 +1,4 @@
-import type { GitSyncStatus, PrInfo } from '../../shared/types.js';
+import type { GitSyncStatus, PrChecksSummary, PrInfo } from '../../shared/types.js';
 
 /**
  * A branch's ship track: where a thread's branch is on its way to
@@ -114,6 +114,14 @@ const mergeable = (pr: PrInfo) => !pr.isDraft && (pr.mergeState === 'clean' || p
  *  it: gh reads the first 100 only. */
 const unseenCheck = ({ mergeState, checks }: PrInfo) => mergeState === 'unstable' && !checks?.failed && !checks?.pending;
 
+/** The checks that run: a skipped one is in no count but its own. */
+export const checksRun = (checks: PrChecksSummary) => checks.total - (checks.skipped ?? 0);
+
+/** How finished checks went, none of them failed: "3 passed, 2 skipped". */
+export function passedText({ passed, skipped }: PrChecksSummary): string {
+  return [(passed > 0 || !skipped) && `${passed} passed`, skipped && `${skipped} skipped`].filter(Boolean).join(', ');
+}
+
 /** "1 commit", "2 commits". */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -149,10 +157,10 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
     : !pr || !checks
     ? { id: 'checks', label: 'Checks', state: pr ? 'done' : 'todo', detail: pr ? 'none reported' : '' }
     : checks.failed > 0
-      ? { id: 'checks', label: 'Checks', state: open ? 'failed' : 'closed', detail: `${checks.failed} of ${checks.total} failed${checks.pending > 0 ? `, ${checks.pending} running` : ''}` }
+      ? { id: 'checks', label: 'Checks', state: open ? 'failed' : 'closed', detail: `${checks.failed} of ${checksRun(checks)} failed${checks.pending > 0 ? `, ${checks.pending} running` : ''}` }
       : checks.pending > 0
-        ? { id: 'checks', label: 'Checks', state: open ? 'running' : 'closed', detail: `${checks.passed} of ${checks.total} passed, ${checks.pending} running` }
-        : { id: 'checks', label: 'Checks', state: 'done', detail: `${checks.passed} passed` };
+        ? { id: 'checks', label: 'Checks', state: open ? 'running' : 'closed', detail: `${checks.passed} of ${checksRun(checks)} passed, ${checks.pending} running` }
+        : { id: 'checks', label: 'Checks', state: 'done', detail: passedText(checks) };
 
   const review: ShipStep = !pr
     ? { id: 'review', label: 'Review', state: 'todo', detail: '' }
@@ -264,7 +272,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
     };
   }
   if (checks && checks.failed > 0) {
-    return { step: 'checks', headline: `${checks.failed} of ${plural(checks.total, 'check')} failed`, action: 'fix-ci', tone: 'act' };
+    return { step: 'checks', headline: `${checks.failed} of ${plural(checksRun(checks), 'check')} failed`, action: 'fix-ci', tone: 'act' };
   }
   if (pr!.reviewDecision === 'CHANGES_REQUESTED') {
     const from = (pr!.reviewers ?? []).filter((r) => r.state === 'changes_requested').map((r) => r.login);
@@ -282,7 +290,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
   // met, and an account that may bypass them can merge now (skips).
   const reviewSkip = pr!.reviewDecision === 'REVIEW_REQUIRED' ? ['An approving review (it has none yet)'] : [];
   if (checks && checks.pending > 0) {
-    return { step: 'checks', headline: 'Checks running', detail: `${checks.passed} of ${checks.total} passed.`, action: 'auto-merge', tone: 'wait', skips: [`${plural(checks.pending, 'check')} still running`, ...reviewSkip] };
+    return { step: 'checks', headline: 'Checks running', detail: `${checks.passed} of ${checksRun(checks)} passed.`, action: 'auto-merge', tone: 'wait', skips: [`${plural(checks.pending, 'check')} still running`, ...reviewSkip] };
   }
   if (pr!.reviewDecision === 'REVIEW_REQUIRED') {
     const asked = pr!.requestedReviewers ?? [];

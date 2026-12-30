@@ -819,6 +819,9 @@ export interface PrChecksSummary {
   passed: number;
   failed: number;
   pending: number;
+  /** Didn't run (their conditions weren't met): neither passed nor in the
+   *  way. Absent when none. */
+  skipped?: number;
 }
 
 /** An open pull request, as listed for picking one to review. */
@@ -942,7 +945,7 @@ export interface PrPassedCheck {
   name: string;
   /** How long it ran, when GitHub says. */
   seconds?: number;
-  /** It didn't run (its conditions weren't met), which counts as passing. */
+  /** It didn't run (its conditions weren't met), which doesn't hold it up. */
   skipped?: true;
 }
 

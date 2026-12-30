@@ -188,6 +188,13 @@ describe('The Branch button and tab', () => {
     await waitFor(() => expect(names()).toEqual(['Show the 8 that passed']));
     await fireEvent.click(within(row('checks')).getByRole('button', { name: 'Show the 8 that passed' }));
     expect(names()).toHaveLength(9);
+
+    // Skipped ones among them are said to be.
+    const mixed = [...Array.from({ length: 6 }, (_, i) => ({ name: `job ${i}` })), { name: 'deploy', skipped: true as const }];
+    vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ checks: { total: 7, passed: 6, failed: 0, pending: 0, skipped: 1 }, passedChecks: mixed })]);
+    await prStore.refresh(ACTIVE, true);
+    expect(await within(row('checks')).findByRole('button', { name: 'Hide the 6 that passed and the 1 skipped' })).toBeInTheDocument();
+    expect(row('checks')).toHaveTextContent('6 passed, 1 skipped');
   });
 
   it('says each check and review once, on its step', async () => {

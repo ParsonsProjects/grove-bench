@@ -157,14 +157,14 @@ describe('summarizeChecks()', () => {
     expect(summarizeChecks([])).toBeNull();
   });
 
-  it('counts CheckRun conclusions', () => {
+  it('counts CheckRun conclusions, and a skipped check as skipped', () => {
     const rollup = [
       { conclusion: 'SUCCESS', status: 'COMPLETED' },
       { conclusion: 'FAILURE', status: 'COMPLETED' },
       { conclusion: 'SKIPPED', status: 'COMPLETED' },
       { conclusion: '', status: 'IN_PROGRESS' },
     ];
-    expect(summarizeChecks(rollup)).toEqual({ total: 4, passed: 2, failed: 1, pending: 1 });
+    expect(summarizeChecks(rollup)).toEqual({ total: 4, passed: 1, failed: 1, pending: 1, skipped: 1 });
   });
 
   it('counts StatusContext states', () => {

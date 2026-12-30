@@ -11,7 +11,7 @@
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import type { FailingJob, FailingRun, PrInfo } from '../../shared/types.js';
-  import type { ShipStepState } from '../lib/ship-track.js';
+  import { checksRun, passedText, type ShipStepState } from '../lib/ship-track.js';
   import { errorMessage } from '../../shared/error-message.js';
   import ShipDot from './ShipDot.svelte';
   import AgentAsk from './AgentAsk.svelte';
@@ -45,13 +45,18 @@
    *  came for. */
   const FEW = 5;
   let showPassed = $state(false);
+  let restText = $derived.by(() => {
+    const skipped = passed.filter((check) => check.skipped).length;
+    const ran = passed.length - skipped;
+    return [ran > 0 && `the ${ran} that passed`, skipped > 0 && `the ${skipped} skipped`].filter(Boolean).join(' and ');
+  });
 
   let standingText = $derived(
     prOpen && prInfo.mergeState === 'unstable' && !checks?.failed && !checks?.pending ? "some haven't passed"
       : !checks ? 'none reported'
-      : checks.failed > 0 ? `${checks.failed} of ${checks.total} failed`
-      : checks.pending > 0 ? `${checks.pending} of ${checks.total} running`
-      : `${checks.passed} passed`,
+      : checks.failed > 0 ? `${checks.failed} of ${checksRun(checks)} failed`
+      : checks.pending > 0 ? `${checks.pending} of ${checksRun(checks)} running`
+      : passedText(checks),
   );
 
   let error = $state<string | null>(null);
@@ -156,7 +161,7 @@
       {#if passed.length > FEW}
         <li>
           <Button variant="link" size="inline" onclick={() => { showPassed = !showPassed; }} aria-expanded={showPassed}>
-            {showPassed ? 'Hide' : 'Show'} the {passed.length} that passed
+            {showPassed ? 'Hide' : 'Show'} {restText}
           </Button>
         </li>
       {/if}

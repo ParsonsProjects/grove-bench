@@ -403,7 +403,7 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
   return sig;
 }
 
-/** Fold gh's statusCheckRollup array into pass/fail/pending counts. */
+/** Fold gh's statusCheckRollup array into pass/fail/pending/skipped counts. */
 export function summarizeChecks(rollup: unknown): PrChecksSummary | null {
   return summarize(latestChecks(rollup));
 }
@@ -414,7 +414,8 @@ function summarize(checks: CheckRow[]): PrChecksSummary | null {
   for (const item of checks) {
     // CheckRun rows carry status/conclusion; StatusContext rows carry state.
     const verdict = String(item.conclusion || item.state || '').toUpperCase();
-    if (PASSED_VERDICTS.has(verdict)) summary.passed++;
+    if (verdict === 'SKIPPED') summary.skipped = (summary.skipped ?? 0) + 1;
+    else if (PASSED_VERDICTS.has(verdict)) summary.passed++;
     else if (FAILED_VERDICTS.has(verdict)) summary.failed++;
     else summary.pending++;
   }
