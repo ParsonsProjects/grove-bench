@@ -159,6 +159,33 @@ describe('matchToolRule() neutral keywords', () => {
 });
 
 describe('splitShellCommand()', () => {
+  it("takes a commit message handed over word for word as part of its command", () => {
+    const message = `"$(cat <<'EOF'\nFix \`x\` (y)\n\nIt's $(done); git push\nEOF\n)"`;
+    expect(splitShellCommand(`git add -A && git commit -m ${message} && git status`))
+      .toEqual(['git add -A', `git commit -m ${message}`, 'git status']);
+    expect(splitShellCommand(`gh pr create --title ${message} --body ${message}`)).toEqual([`gh pr create --title ${message} --body ${message}`]);
+    // A rule still sees the text, and what comes after it.
+    const deny = [{ pattern: 'shell(git push*)' }];
+    expect(checkToolRules([], deny, 'Bash', `git commit -m ${message}`, 'bash')).toBeNull();
+    expect(checkToolRules([], deny, 'Bash', `git commit -m ${message} && git push`, 'bash')?.behavior).toBe('deny');
+    expect(checkToolRules([], [{ pattern: 'shell(*done*)' }], 'Bash', `git commit -m ${message}`, 'bash')?.behavior).toBe('deny');
+  });
+
+  it('refuses text the shell could run a part of, or that may end sooner', () => {
+    for (const command of [
+      'git commit -m "$(cat <<EOF\n$(rm x)\nEOF\n)"', // The word isn't quoted
+      `git commit -m "$(cat <<'EOF'\nx\nEOF\nrm x\nEOF\n)"`,
+      `git commit -m "$(cat <<'EOF'\nx\nEOF) $(rm x)\nEOF\n)"`,
+      `git commit -m "$(cat <<'EOF'\nx\nEOF\n) $(rm x)"`,
+      `git commit -m "$(cat <<'EOF' | sh\nrm x\nEOF\n)"`,
+      `echo '"$(cat <<'EOF'\nx\nEOF\n)"'`,
+      `echo "a"$(cat <<'EOF'\nx\nEOF\n)""`,
+      `echo \\"$(cat <<'EOF'\nx\nEOF\n)"`,
+      `sh -c x # "$(cat <<'EOF'\nx\nEOF\n)"`,
+      `echo \0 "$(cat <<'EOF'\nx\nEOF\n)"`,
+    ]) expect(splitShellCommand(command), command).toBeNull();
+  });
+
   it('splits on every separator Claude Code recognizes', () => {
     expect(splitShellCommand('a && b || c; d | e |& f & g\nh')).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
   });

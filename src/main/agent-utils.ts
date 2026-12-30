@@ -167,6 +167,28 @@ const BINARY_SHELL_OPERATORS = new Set(['&&', '||', '|', '|&']);
 /** The text before each separator, and the separator (null for the last). */
 type ShellPart = { text: string; op: string | null };
 
+/** Text handed over word for word, the way Claude writes commit messages:
+ *  `"$(cat <<'EOF'`, the text, `EOF` and `)"` on lines of their own. The shell
+ *  runs nothing in it, as the word is quoted. No line of the text may start
+ *  with the word: bash can end the text there. */
+const LITERAL_TEXT = /"(\$\(cat <<'([A-Za-z_]\w*)'\n(?:(?!\2).*\n)*\2\n[ \t]*\))"/;
+
+/** The command with each such text swapped for a mark, and the function that
+ *  puts them back. One that isn't plainly a double-quoted word of its own is
+ *  left, for splitShellCommand to refuse. */
+function setAsideLiteralText(command: string): { rest: string; putBack: (part: string) => string } {
+  const texts: string[] = [];
+  let rest = command;
+  for (let found = LITERAL_TEXT.exec(rest); found && !command.includes('\0'); found = LITERAL_TEXT.exec(rest)) {
+    const before = `${rest.slice(0, found.index)}"\0${texts.length}\0"`;
+    // Null when the quote is inside other quotes, or closes some.
+    if (splitShellCommand(before) === null) break;
+    texts.push(found[1]);
+    rest = before + rest.slice(found.index + found[0].length);
+  }
+  return { rest, putBack: (part) => part.replace(/\0(\d+)\0/g, (_all, n: string) => texts[Number(n)]) };
+}
+
 /**
  * Split a shell command into the commands it chains, on the separators
  * Claude Code's own permission rules split on: `&&`, `||`, `;`, `|`, `|&`,
@@ -176,12 +198,17 @@ type ShellPart = { text: string; op: string | null };
  *
  * Returns null when the command can't be split with confidence: command or
  * process substitution, backticks, `${...}`, parentheses outside quotes,
- * here-docs (their bodies aren't shell syntax), comments, unbalanced quotes,
+ * here-docs (their bodies aren't shell syntax; but see LITERAL_TEXT), comments, unbalanced quotes,
  * a word such as `if`, `then` or `{` that the command itself comes after,
  * or an operator with nothing around it (`npm test &&`, `; ls`). Callers
  * must treat null as "no allow rule matches".
  */
 export function splitShellCommand(command: string): string[] | null {
+  const { rest, putBack } = setAsideLiteralText(command);
+  return splitPlainCommand(rest)?.map(putBack) ?? null;
+}
+
+function splitPlainCommand(command: string): string[] | null {
   // Substitutions, plus ${...} and $[...] whose insides bash parses with
   // its own quoting rules. Rejected even inside single quotes, where they'd
   // be harmless: simpler to fail closed than to track where they are live.
