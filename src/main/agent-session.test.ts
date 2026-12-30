@@ -241,6 +241,8 @@ class MockAdapter implements AgentAdapter {
 
   control: MockQueryControl | null = null;
   startCallCount = 0;
+  /** The session its handles report. */
+  sessionId = 'mock-session-id';
   lastConfig: AdapterConfig | null = null;
   /** One-shot gate: when set, the next start() blocks on it (used to simulate
    *  a stop arriving while a query is still starting up). */
@@ -323,7 +325,7 @@ class MockAdapter implements AgentAdapter {
       }
     }
 
-    const sessionId = 'mock-session-id';
+    const { sessionId } = this;
     const abortController = new AbortController();
 
     const handle: AgentQueryHandle = {
@@ -7598,6 +7600,154 @@ describe('AgentSessionManager.switchAgent', () => {
     expect(history.filter((e) => e.type === 'agent_changed')).toEqual([expect.objectContaining({ to: 'other', transcript: false })]);
     expect(session.adapter).toBe(other);
     await sessionManager.destroySession('sw-6');
+  });
+
+  describe('back to an agent the thread had before', () => {
+    const sentTo = (adapter: MockAdapter) => vi.mocked(adapter.lastHandle!.sendMessage).mock.calls.map(([m]) => m.text);
+    const eventCount = (id: string) => sessionManager.getEventHistory(id).length;
+    /** An event the agent sends, once the thread has it. */
+    async function says(adapter: MockAdapter, id: string, event: AdapterEvent) {
+      const before = eventCount(id);
+      adapter.control!.emitEvent(event);
+      await vi.waitFor(() => expect(eventCount(id)).toBeGreaterThan(before));
+    }
+    async function switchTo(id: string, adapterId: string, adapter: MockAdapter, transcript = true) {
+      const starts = adapter.startCallCount;
+      await sessionManager.switchAgent(id, adapterId, { transcript });
+      await vi.waitFor(() => expect(adapter.startCallCount).toBe(starts + 1));
+      await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBe(adapter.lastHandle));
+    }
+    /** On Mock Agent (mock-lite), to Other Agent, and back. */
+    async function thereAndBack(id: string, transcript = true) {
+      const other = otherAgent();
+      mockAdapter.sessionId = 'mock-1';
+      other.sessionId = 'other-1';
+      await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', model: 'mock-lite' });
+      await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+      await says(mockAdapter, id, { type: 'system_init', sessionId: 'mock-1', model: 'mock-lite', tools: [] });
+      await sessionManager.sendMessage(id, 'plan it');
+      await says(mockAdapter, id, { type: 'assistant_text', text: 'Planned.', uuid: 'm1' });
+      await says(mockAdapter, id, { type: 'result', subtype: 'success', isError: false, totalCostUsd: 1, sessionCostUsd: 1 });
+
+      await switchTo(id, 'other', other);
+      await says(other, id, { type: 'system_init', sessionId: 'other-1', model: 'mock-model', tools: [] });
+      await sessionManager.sendMessage(id, 'build it');
+      await says(other, id, { type: 'assistant_text', text: 'Built.', uuid: 'o1' });
+      await says(other, id, { type: 'result', subtype: 'success', isError: false, totalCostUsd: 7, sessionCostUsd: 7 });
+
+      expect(sessionManager.canReturnToAgent(id, 'mock')).toBe(true);
+      await switchTo(id, 'mock', mockAdapter, transcript);
+      return { session: sessionManager.getSession(id)!, other };
+    }
+    const messageUuid = (id: string, text: string) =>
+      (sessionManager.getEventHistory(id).find((e) => e.type === 'user_message' && e.text === text) as { uuid: string }).uuid;
+
+    it('carries on in the session it had, on its model, and hears only what was said since', async () => {
+      const { worktreeManager } = await import('./worktree-manager.js');
+      const { session } = await thereAndBack('sw-back');
+
+      expect(mockAdapter.lastConfig).toMatchObject({ resumeSessionId: 'mock-1', model: 'mock-lite', priorCostUsd: 1 });
+      expect(session.providerSessionId).toBe('mock-1');
+      expect(worktreeManager.saveProviderSessionId).toHaveBeenLastCalledWith('sw-back', 'mock-1');
+      const last = sessionManager.getEventHistory('sw-back').findLast((e) => e.type === 'agent_changed');
+      expect(last).toMatchObject({ to: 'mock', returned: true, fromSession: 'other-1', fromModel: 'mock-model' });
+      expect(sessionManager.canReturnToAgent('sw-back', 'other')).toBe(true);
+
+      await sessionManager.sendMessage('sw-back', 'check it');
+      const [sent] = sentTo(mockAdapter);
+      expect(sent).toMatch(/while you were away[\s\S]*User: build it[\s\S]*Other Agent: Built\.[\s\S]*\ncheck it$/);
+      expect(sent).not.toContain('plan it');
+      // What came before is there to read.
+      expect(mockAdapter.lastConfig?.threadOperations?.read({ from: 1, to: 1 })).toBe('[1] User: plan it');
+      await sessionManager.destroySession('sw-back');
+    });
+
+    it('hears nothing, and can read nothing, when the user said no', async () => {
+      await thereAndBack('sw-back-no', false);
+      expect(mockAdapter.lastConfig).toMatchObject({ resumeSessionId: 'mock-1', threadOperations: null });
+      await sessionManager.sendMessage('sw-back-no', 'check it');
+      expect(sentTo(mockAdapter)).toEqual(['check it']);
+      await sessionManager.destroySession('sw-back-no');
+    });
+
+    it('gets the whole transcript when its session is gone', async () => {
+      await thereAndBack('sw-back-gone');
+      await sessionManager.sendMessage('sw-back-gone', 'check it');
+      const starts = mockAdapter.startCallCount;
+      mockAdapter.control!.error(new ResumeNotFoundError('No conversation found with session ID: mock-1'));
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+      await vi.waitFor(() => expect(sentTo(mockAdapter)).toHaveLength(1));
+
+      expect(mockAdapter.lastConfig?.resumeSessionId).toBeNull();
+      expect(sentTo(mockAdapter)[0]).toMatch(/User: plan it[\s\S]*User: build it[\s\S]*\ncheck it$/);
+      // Once: not again with the next message.
+      await sessionManager.sendMessage('sw-back-gone', 'and this');
+      expect(sentTo(mockAdapter)[1]).toBe('and this');
+      await sessionManager.destroySession('sw-back-gone');
+    });
+
+    it('forks where it had left off when rewound to the first message after', async () => {
+      await thereAndBack('sw-back-fork');
+      await sessionManager.sendMessage('sw-back-fork', 'check it');
+      await says(mockAdapter, 'sw-back-fork', { type: 'assistant_text', text: 'Fine.', uuid: 'm2' });
+
+      await sessionManager.rewindFiles('sw-back-fork', messageUuid('sw-back-fork', 'check it'), { conversationOnly: true });
+
+      await vi.waitFor(() => expect(mockAdapter.lastConfig).toMatchObject({ resumeSessionId: 'mock-1', resumeAtUuid: 'm1' }));
+      await sessionManager.destroySession('sw-back-fork');
+    });
+
+    it('gets the whole transcript when that fork fails to start', async () => {
+      await thereAndBack('sw-back-nofork');
+      await sessionManager.sendMessage('sw-back-nofork', 'check it');
+      const start = mockAdapter.start.bind(mockAdapter);
+      mockAdapter.start = async (config) => {
+        if (config.resumeAtUuid) throw new Error('cannot fork');
+        return start(config);
+      };
+      const starts = mockAdapter.startCallCount;
+      await sessionManager.rewindFiles('sw-back-nofork', messageUuid('sw-back-nofork', 'check it'), { conversationOnly: true });
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+
+      await sessionManager.sendMessage('sw-back-nofork', 'check it again');
+      expect(sentTo(mockAdapter)[0]).toMatch(/User: plan it[\s\S]*User: build it[\s\S]*\ncheck it again$/);
+      expect(sessionManager.getEventHistory('sw-back-nofork')).toContainEqual(expect.objectContaining({ type: 'status', newConversation: true, message: expect.stringContaining("couldn't go back to this point") }));
+      await sessionManager.destroySession('sw-back-nofork');
+    });
+
+    it("says so to an agent told its instructions only once, and doesn't go back to one that can't reopen a session", async () => {
+      const { other } = await thereAndBack('sw-back-told');
+      expect(mockAdapter.lastConfig?.repeatInstructions).toBe(true);
+      (other as AgentAdapter).reopensSessions = () => false;
+      expect(sessionManager.canReturnToAgent('sw-back-told', 'other')).toBe(false);
+      await switchTo('sw-back-told', 'other', other);
+      expect(other.lastConfig).toMatchObject({ resumeSessionId: null, repeatInstructions: false });
+      await sessionManager.destroySession('sw-back-told');
+    });
+
+    it("starts afresh when rewound into the other agent's turns, with no way back to sessions that hold what was cut", async () => {
+      const { session } = await thereAndBack('sw-back-cut');
+      await sessionManager.sendMessage('sw-back-cut', 'check it');
+      await says(mockAdapter, 'sw-back-cut', { type: 'assistant_text', text: 'Fine.', uuid: 'm2' });
+
+      await sessionManager.rewindFiles('sw-back-cut', messageUuid('sw-back-cut', 'build it'), { conversationOnly: true });
+
+      expect(session.providerSessionId).toBeNull();
+      await vi.waitFor(() => expect(mockAdapter.lastConfig?.resumeSessionId).toBeNull());
+      const history = sessionManager.getEventHistory('sw-back-cut');
+      expect(history.some((e) => e.type === 'agent_changed' && (e.fromSession ?? e.returned))).toBe(false);
+      const lastSwitch = history.findLastIndex((e) => e.type === 'agent_changed');
+      expect(history.slice(lastSwitch).some((e) => e.type === 'status' && e.newConversation)).toBe(true);
+      expect(sessionManager.canReturnToAgent('sw-back-cut', 'other')).toBe(false);
+      await sessionManager.destroySession('sw-back-cut');
+    });
+
+    it('has no session to go back to after /clear', async () => {
+      await thereAndBack('sw-back-clear');
+      sessionManager.clearEventHistory('sw-back-clear');
+      expect(sessionManager.canReturnToAgent('sw-back-clear', 'other')).toBe(false);
+      await sessionManager.destroySession('sw-back-clear');
+    });
   });
 
   it('refuses an agent it doesn\'t know', async () => {

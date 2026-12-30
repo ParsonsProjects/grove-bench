@@ -989,6 +989,7 @@ const api: Record<string, unknown> = {
   showAttachedFileInFolder: async () => true,
   showWorktreeFileInFolder: async () => true,
   switchAgent: async () => {},
+  canReturnToAgent: async () => false,
   // Mirrors the Claude Code adapter's declared controls (for Opus 5.6, the
   // default model) so the status bar
   // renders its badges in the browser demo.

@@ -4,12 +4,14 @@
  * (memory-mcp-server.ts, preview-mcp-server.ts), and agents that can only
  * connect to MCP servers by address get them from grove-mcp-http.ts.
  *
- * Three servers: `grove-memory` (project memory, MemoryOperations),
- * `grove-preview` (the conversation's Preview browser, PreviewOperations)
- * and `grove-followups` (work for later threads, FollowUpOperations).
+ * Four servers: `grove-memory` (project memory, MemoryOperations),
+ * `grove-preview` (the conversation's Preview browser, PreviewOperations),
+ * `grove-followups` (work for later threads, FollowUpOperations) and
+ * `grove-thread` (what was said before the thread's agent had it,
+ * ThreadOperations).
  */
 import { z } from 'zod';
-import type { FollowUpOperations, MemoryOperations, PreviewOperations } from './types.js';
+import type { FollowUpOperations, MemoryOperations, PreviewOperations, ThreadOperations } from './types.js';
 import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, type ArchivedScope as MemorySearchScope, type MemorySearchResult } from '../memory-search.js';
 import { groveToolOf, type GroveServerName } from '../../shared/grove-tools.js';
 import { ALL_PROJECTS, FOLLOW_UP_LIMITS, followUpEndedBranch, followUpOriginDetail, followUpPriority, isFollowUpOpen, projectName, toFollowUpPriority, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
@@ -51,6 +53,7 @@ export interface GroveServer {
 
 /** Grove's tools that run without a prompt in every mode: all of
  *  grove-memory and grove-followups (they only change Grove's own lists),
+ *  grove-thread (it only reads what the user agreed to send the agent),
  *  and grove-preview's looking tools: hovering and the device settings only
  *  change what the agent's own page shows. Clicking, typing, pressing keys
  *  and running scripts in the page ask like other actions, since they can
@@ -59,6 +62,7 @@ const AUTO_ALLOWED: Readonly<Record<GroveServerName, readonly string[]>> = {
   'grove-memory': ['memory_list', 'memory_read', 'memory_search', 'memory_write', 'memory_delete'],
   'grove-preview': ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs', 'preview_network', 'preview_hover', 'preview_emulate'],
   'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
+  'grove-thread': ['thread_read'],
 };
 
 /** Whether a call is one of Grove's own tools that need no prompt
@@ -434,6 +438,32 @@ export function previewToolHandlers(ops: PreviewOperations) {
 
     emulate: ({ colorScheme, reducedMotion, network, cpuSlowdown }: { colorScheme?: 'light' | 'dark' | 'default'; reducedMotion?: boolean; network?: 'none' | 'fast-4g' | 'slow-4g' | '3g' | 'offline'; cpuSlowdown?: number }) =>
       guarded(async () => text(await ops.emulate({ colorScheme, reducedMotion, network, cpuSlowdown }))),
+  };
+}
+
+// ─── grove-thread ───
+
+export function threadServer(ops: ThreadOperations): GroveServer {
+  return {
+    name: 'grove-thread',
+    // The transcript names the tool, so have it there rather than behind
+    // tool search. It is one small one, and only after a switch.
+    alwaysLoad: true,
+    tools: [
+      {
+        name: 'thread_read',
+        description: 'Read messages of this conversation from before the user switched it to you: theirs, and the replies of the agent that had it. '
+          + 'You were given a transcript of them, which leaves out the oldest when it is long. Use this for those, by the numbers in the transcript.',
+        shape: {
+          from: z.number().int().min(1).optional().describe('The first message to read, by its number. Leave it out to start at the first.'),
+          to: z.number().int().min(1).optional().describe('The last message to read. Leave it out for as many as fit.'),
+          offset: z.number().int().min(0).optional().describe('Where to go on inside message `from`, in characters, when it was too long for one call.'),
+        },
+        run: (args: { from?: number; to?: number; offset?: number }) => guarded(async () => text(ops.read(args))),
+        searchHint: 'earlier messages conversation history transcript before switch',
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+    ],
   };
 }
 

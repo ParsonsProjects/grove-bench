@@ -2903,6 +2903,12 @@ class MessageStore {
           // agent's arrive with its controls_sync.
           delete this.controlsBySession[sessionId];
           delete this.modelBySession[sessionId];
+          // So does its context, until this one replies.
+          if (event.returned) {
+            this.noteContextChange(sessionId);
+            delete this.usageBySession[sessionId];
+            delete this.contextWindowBySession[sessionId];
+          }
         }
         break;
       }

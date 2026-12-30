@@ -44,7 +44,7 @@ import { isReadOnlyToolCall } from '../../read-only-tools.js';
 import { loadAgentSignIn, loadModelCatalog, saveAgentSignIn, saveModelCatalog } from '../../app-state.js';
 import { catalogs, installFor } from '../../catalogs.js';
 import { AUDIO_INLINE_BUDGET_BYTES, inlineAudioType } from '../file-attachments.js';
-import { followUpsServer, memoryServer, previewServer, type GroveServer } from '../grove-tools.js';
+import { followUpsServer, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
 import { startGroveMcpHttp, type GroveMcpHttp } from '../grove-mcp-http.js';
 import { stdioBridgeLaunch } from '../mcp-bridge/launch.js';
 import { listSkills as listSkillsIn, writeSkill, SHARED_SKILL_DIRS, type SkillDirs } from '../../skills.js';
@@ -133,6 +133,8 @@ const MODE_OPTIONS: ControlOption[] = [
 interface LearnedAgent {
   models: AcpModelList['models'];
   controls: ControlDescriptor[];
+  /** It can't reopen a session. Left out when it can, or hasn't said. */
+  reopens?: false;
 }
 
 /** A push-based async iterable: the adapter pushes events as they arrive. */
@@ -482,6 +484,13 @@ export class AcpAdapter implements AgentAdapter {
     return this.learned;
   }
 
+  /** Whether the agent said, as it last started, that it can reopen a session. */
+  private canReopen: boolean | undefined;
+
+  reopensSessions(): boolean {
+    return this.canReopen ?? this.learnedAgent()?.reopens !== false;
+  }
+
   /** Record what a session reported. Listeners hear only real changes.
    *  A control's default is the value a new session starts with, and only a
    *  new session (`fresh`) shows it: later reports carry what someone chose
@@ -499,6 +508,7 @@ export class AcpAdapter implements AgentAdapter {
     const next: LearnedAgent = {
       models: modelList(configOptions, models)?.models ?? prev?.models ?? [],
       controls,
+      ...(!this.reopensSessions() && { reopens: false as const }),
     };
     if (JSON.stringify(next) === JSON.stringify(this.learnedAgent())) return;
     this.learned = next;
@@ -711,6 +721,7 @@ export class AcpAdapter implements AgentAdapter {
   async start(config: AdapterConfig): Promise<AgentQueryHandle> {
     return new AcpQuery(this, this.def, config, {
       learn: (c, m, models, fresh) => this.learn(c, m, models, fresh),
+      setReopens: (can) => { this.canReopen = can; },
       setTitle: (sessionId, title) => { this.titles.set(sessionId, title); },
       currentModels: () => this.learnedAgent()?.models ?? [],
     }).handle();
@@ -719,6 +730,7 @@ export class AcpAdapter implements AgentAdapter {
 
 interface AdapterHooks {
   learn(configOptions: AcpConfigOption[] | null | undefined, modes: AcpModeState | null | undefined, models: AcpModelState | null | undefined, fresh: boolean): void;
+  setReopens(can: boolean): void;
   setTitle(sessionId: string, title: string): void;
   currentModels(): AcpModelList['models'];
 }
@@ -746,8 +758,10 @@ class AcpQuery {
   private groveMode: PermissionMode;
   /** Grove's instructions (path rules, project memory, the user's own),
    *  sent ahead of the first prompt of a new session: ACP has no system
-   *  prompt. A resumed session already has them. */
+   *  prompt. A resumed session already has them (but see repeatInstructions). */
   private pendingInstructions: string | null = null;
+  /** The session it was to resume couldn't be reopened, so it began a new one. */
+  private startedAfresh = false;
 
   private readonly ready: Promise<boolean>;
   /** `ready` has come true. */
@@ -864,7 +878,7 @@ class AcpQuery {
     });
   }
 
-  /** Grove's memory, Preview and follow-up tools. They are served over HTTP on this
+  /** Grove's memory, Preview, follow-up and thread tools. They are served over HTTP on this
    *  computer; an agent that can connect by address (the optional
    *  mcpCapabilities.http) gets the address, and any other starts Grove's
    *  stdio bridge to it (stdio is the one transport every agent supports). */
@@ -873,6 +887,7 @@ class AcpQuery {
     if (this.config.memoryOperations) servers.push(memoryServer(this.config.memoryOperations));
     if (this.config.previewOperations) servers.push(previewServer(this.config.previewOperations));
     if (this.config.followUpOperations) servers.push(followUpsServer(this.config.followUpOperations));
+    if (this.config.threadOperations) servers.push(threadServer(this.config.threadOperations));
     if (servers.length === 0) return [];
     this.mcp = await startGroveMcpHttp(servers);
     // Closed while it started: shutdown() had nothing to close yet.
@@ -900,7 +915,9 @@ class AcpQuery {
     const caps = this.init?.agentCapabilities;
     const roots = this.rootsParams();
     this.warnUnusedRoots();
+    this.hooks.setReopens(!!caps?.sessionCapabilities?.resume || caps?.loadSession === true);
     if (resumeSessionId) {
+      if (this.config.repeatInstructions) this.pendingInstructions = this.instructions();
       try {
         if (caps?.sessionCapabilities?.resume) {
           this.takeSetup(await this.signedIn(() => rpc.request<AcpSessionSetup>('session/resume', { sessionId: resumeSessionId, cwd, mcpServers, ...roots })), false);
@@ -925,6 +942,7 @@ class AcpQuery {
         logger.warn(`[${this.def.id}] resume failed:`, e);
         this.emit({ type: 'status', level: 'warning', newConversation: true, message: `${this.def.displayName} couldn't reopen this thread, so it starts afresh. The thread above stays, but the agent won't remember it.` });
       }
+      this.startedAfresh = true;
     }
     const setup = await this.signedIn(() => rpc.request<AcpSessionSetup>('session/new', { cwd, mcpServers, ...roots }));
     if (!setup?.sessionId) throw new Error(`${this.def.displayName} did not start a session`);
@@ -1075,7 +1093,9 @@ class AcpQuery {
     if (!(await this.ready) || this.promptInFlight) return;
     const next = this.queue.shift();
     if (!next) return;
-    this.promptInFlight = this.runTurn(next).finally(() => {
+    // Written before it was known that the agent doesn't have its session.
+    const message = this.startedAfresh && next.handoff ? { ...next, text: next.handoff.ifNew } : next;
+    this.promptInFlight = this.runTurn(message).finally(() => {
       this.promptInFlight = null;
       void this.drain();
     });

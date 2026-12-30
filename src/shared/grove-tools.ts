@@ -10,6 +10,7 @@ export const GROVE_TOOL_NAMES = {
     'preview_press_key', 'preview_hover', 'preview_network', 'preview_eval', 'preview_emulate',
   ],
   'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
+  'grove-thread': ['thread_read'],
 } as const;
 
 export type GroveServerName = keyof typeof GROVE_TOOL_NAMES;

@@ -8,7 +8,7 @@ import { isRunning } from '../../__mocks__/process-trees.js';
 import { HostedProcess } from '../../process-host-spawn.js';
 import { startGroveMcpHttp } from '../grove-mcp-http.js';
 import { AUDIO_INLINE_BUDGET_BYTES, AUDIO_INLINE_MAX_BYTES } from '../file-attachments.js';
-import type { AdapterConfig, AdapterEvent, AgentQueryHandle, MessageFile, PermissionRequest, PermissionResponse } from '../types.js';
+import type { AdapterConfig, AdapterEvent, AgentQueryHandle, MessageFile, PermissionRequest, PermissionResponse, UserMessage } from '../types.js';
 
 vi.mock('../../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
 const savedKeys = vi.hoisted(() => new Map<string, string>());
@@ -466,6 +466,47 @@ describe('AcpAdapter', () => {
     const turn = await until(handle, 'result');
     expect((turn.at(-1) as { totalCostUsd: number }).totalCostUsd).toBeCloseTo(0.01, 10);
     handle.close();
+  });
+
+  describe('back to a thread it had before', () => {
+    const appendSystemPrompt = 'Linked: project B.';
+    /** What the agent was sent for the message, as its echo. */
+    async function sent(conf: Partial<AdapterConfig>, message: UserMessage) {
+      const handle = await new AcpAdapter(def()).start(config({ appendSystemPrompt, ...conf }));
+      // Before it has said whether it has the session.
+      handle.sendMessage(message);
+      const events = await until(handle, 'result');
+      handle.close();
+      return (events.findLast((e) => e.type === 'assistant_text') as { text: string }).text;
+    }
+
+    it("gets the whole transcript when it can't reopen its session", async () => {
+      expect(await sent({ resumeSessionId: 'gone-session' }, { text: 'since you left', handoff: { ifNew: 'echo' } })).toMatch(/\|echo$/);
+      expect(await sent({ resumeSessionId: 'old-session' }, { text: 'echo', handoff: { ifNew: 'all of it' } })).toBe('echo');
+    });
+
+    it('is told the instructions again, which may have changed, only when it was away', async () => {
+      const resumeSessionId = 'old-session';
+      expect(await sent({ resumeSessionId, repeatInstructions: true }, { text: 'echo' })).toContain('Linked: project B.|echo');
+      expect(await sent({ resumeSessionId }, { text: 'echo' })).toBe('echo');
+    });
+
+    it("isn't offered once it has said it can't reopen sessions, also after a restart", async () => {
+      const adapter = new AcpAdapter(def('noload'));
+      expect(adapter.reopensSessions()).toBe(true);
+      const handle = await adapter.start(config());
+      await until(handle, 'system_init');
+      handle.close();
+      expect(adapter.reopensSessions()).toBe(false);
+      expect(new AcpAdapter(def('noload')).reopensSessions()).toBe(false);
+      // An update that can is offered again.
+      const updated = new AcpAdapter(def());
+      const h = await updated.start(config());
+      await until(h, 'system_init');
+      h.close();
+      expect(updated.reopensSessions()).toBe(true);
+      expect(new AcpAdapter(def()).reopensSessions()).toBe(true);
+    });
   });
 
   it('resumes a conversation with session/load without replaying it into the thread', async () => {

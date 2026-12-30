@@ -1439,6 +1439,10 @@ export function registerHandlers() {
     return sessionManager.switchAgent(sessionId, adapterId, { transcript: transcript === true });
   });
 
+  ipcMain.handle(IPC.AGENT_CAN_RETURN, (_event, sessionId: string, adapterId: string) => {
+    return sessionManager.canReturnToAgent(sessionId, adapterId);
+  });
+
   ipcMain.handle(IPC.AGENT_GET_CACHED_USAGE, (_event, adapterId: string) => {
     return typeof adapterId === 'string' ? loadUsageSnapshot(adapterId) : null;
   });
