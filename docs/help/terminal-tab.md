@@ -12,7 +12,7 @@ Closing a thread or deleting it closes its terminal and ends everything started 
 
 - **Full terminal emulation** — Supports colors, cursor movement, and interactive programs
 - **10,000 line scrollback** — Scroll up to see previous command output, or press `Shift+PageUp` and `Shift+PageDown`
-- **Clickable links** — URLs in terminal output are clickable
+- **Clickable links** — URLs in terminal output are clickable. Some programs print a link under other text: click one and the terminal shows where it goes, then **Open** opens it
 - **Copy/paste** — `Ctrl+C` copies what you selected with the mouse, and interrupts the running command when nothing is selected. `Ctrl+V` pastes. **To prompt** adds the selected text, or the last 200 lines, to your message
 
 ## Keys
