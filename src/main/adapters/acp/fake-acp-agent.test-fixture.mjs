@@ -208,11 +208,12 @@ async function prompt(params) {
   }
   if (text.startsWith('steps ')) {
     // Each step asks about a call ({ ask: toolCall }), calls one of Grove's
-    // tools without another word ({ call: name, args }), or both. Replies with
-    // what each came to.
+    // tools without another word ({ call: name, args }), or both, or waits to
+    // be stopped ({ wait: true }) and goes on. Replies with what each came to.
     const out = [];
     for (const step of JSON.parse(text.slice('steps '.length))) {
       if (step.show) update(sid, { sessionUpdate: 'tool_call', status: 'pending', ...step.show });
+      if (step.wait) await new Promise((resolve) => { cancelRequested = resolve; });
       if (step.ask) {
         const answer = await request('session/request_permission', {
           sessionId: sid, toolCall: step.ask,

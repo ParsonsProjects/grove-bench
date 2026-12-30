@@ -280,6 +280,38 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it('allows nothing more once the turn is stopped, also what the mode would allow', async () => {
+    const edit = { toolCallId: 'e1', kind: 'edit', title: 'Edit', locations: [{ path: path.join(cwd, 'a.txt') }] };
+    const handle = await new AcpAdapter(def()).start(config({ permissionMode: 'acceptEdits' }));
+    await until(handle, 'system_init');
+    const said = (events: AdapterEvent[]) => (events.find((e) => e.type === 'assistant_text') as { text: string }).text;
+    handle.sendMessage({ text: `steps ${JSON.stringify([{ show: edit, wait: true, ask: edit }])}` });
+    await until(handle, 'assistant_tool_use');
+    const stopped = until(handle, 'result');
+    await handle.interrupt!();
+    expect(said(await stopped)).toBe('["cancelled"]');
+    // The next turn is as before.
+    handle.sendMessage({ text: `steps ${JSON.stringify([{ ask: edit }])}` });
+    expect(said(await until(handle, 'result'))).toBe('["ok"]');
+    handle.close();
+  });
+
+  it('asks when the agent can only take a yes for good, though a rule allows this one', async () => {
+    const asked: PermissionRequest[] = [];
+    const handle = await new AcpAdapter(def()).start(config({
+      toolAllowRules: [{ pattern: 'shell(npm test)' }],
+      onPermissionRequest: async (req) => { asked.push(req); return { behavior: 'allow', updatedInput: {} }; },
+    }));
+    await until(handle, 'system_init');
+    const options = [{ optionId: 'always', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }];
+    const ask = { toolCallId: 'c1', kind: 'execute', title: 'Test', rawInput: { command: 'npm test' } };
+    handle.sendMessage({ text: `steps ${JSON.stringify([{ ask, options }])}` });
+    const events = await until(handle, 'result');
+    expect(asked).toMatchObject([{ mustAsk: true, decisionReason: expect.stringContaining('no way to allow this once') }]);
+    expect(events.find((e) => e.type === 'assistant_text')).toMatchObject({ text: '["always"]' });
+    handle.close();
+  });
+
   it('cancels a running turn and finishes its open tool calls', async () => {
     const adapter = new AcpAdapter(def());
     const handle = await adapter.start(config());

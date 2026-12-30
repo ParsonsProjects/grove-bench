@@ -1658,6 +1658,8 @@ class AcpQuery {
     const d = this.describe(call);
     const decision = this.autoDecision(d);
     if (decision === 'deny') return answer(decision);
+    // A yes would hold for good with this agent, so it has to be the user's.
+    const standing = pickPermissionOption(options, 'allow')?.kind === 'allow_always';
 
     const { toolName, toolInput, toolCategory, toolView } = d;
     const { config } = this;
@@ -1667,7 +1669,7 @@ class AcpQuery {
       const go = await this.unlessTurnEnds(config.beforeToolUse({ toolName, toolUseId: call.toolCallId }));
       if (go !== 'continue') return go === 'stop' ? answer('deny') : go;
     }
-    if (decision === 'allow') return answer(decision);
+    if (decision === 'allow' && !standing) return answer(decision);
 
     const isPlan = call.kind === 'switch_mode';
     const asked = config.onPermissionRequest({
@@ -1677,6 +1679,10 @@ class AcpQuery {
       toolInput: (toolInput && typeof toolInput === 'object' ? toolInput : { value: toolInput }) as Record<string, unknown>,
       toolCategory,
       toolView,
+      ...(standing ? {
+        mustAsk: true,
+        decisionReason: `${this.def.displayName} offers no way to allow this once. If you allow it, ${this.def.displayName} may stop asking about calls like it.`,
+      } : {}),
       ...(isPlan ? { isPlanExecution: true, planText: firstText(call.content) ?? call.title ?? '' } : {}),
     });
     return this.unlessTurnEnds(asked.then((res: PermissionResponse) => answer(res.behavior === 'allow' ? 'allow' : 'deny')));

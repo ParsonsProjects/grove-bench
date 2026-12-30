@@ -98,7 +98,8 @@ export interface PermissionRequest {
   /** Plan text extracted by the adapter for plan execution permissions. */
   planText?: string;
   /** The user's or the project's own settings ask for a prompt here (an
-   *  `ask` rule or a hook), so Read-safe mode doesn't answer for the user. */
+   *  `ask` rule or a hook), or a yes would hold beyond this call, so
+   *  Read-safe mode doesn't answer for the user. */
   mustAsk?: boolean;
 }
 
