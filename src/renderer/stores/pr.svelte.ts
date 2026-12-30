@@ -373,11 +373,14 @@ class PrStore {
     return linkedRepo ?? sessionStore.sessions.find((s) => s.id === threadId)?.repoPath ?? '';
   }
 
-  /** Files changed there and not committed. */
-  uncommittedIn(id: string): number {
-    return parseCheckoutId(id).linkedRepo === null
-      ? gitStatusStore.getStatus(id).entries.length
-      : this.linkedStatus(id)?.uncommitted ?? 0;
+  /** Files changed there and not committed. Null while that isn't known. */
+  uncommittedIn(id: string): number | null {
+    if (parseCheckoutId(id).linkedRepo !== null) return this.linkedStatus(id)?.uncommitted ?? null;
+    if (!gitStatusStore.hasStatus(id)) return null;
+    const status = gitStatusStore.getStatus(id);
+    if (status.error || status.scopeError) return null;
+    // Compared with a base, the entries are all the branch changed.
+    return status.uncommitted ?? status.entries.length;
   }
 
   private linkedStatus(id: string) {

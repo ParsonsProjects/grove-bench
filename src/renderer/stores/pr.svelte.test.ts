@@ -5,7 +5,9 @@ import { prStore, prActionError, updateBranchNote } from './pr.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { messageStore } from './messages.svelte.js';
 import { settingsStore } from './settings.svelte.js';
-import type { PrInfo, SessionStatus } from '../../shared/types.js';
+import { gitStatusStore } from './gitStatus.svelte.js';
+import { checkoutId } from '../../shared/checkout-id.js';
+import type { GitStatusResult, PrInfo, SessionStatus } from '../../shared/types.js';
 import { CI_RERUN_UNANSWERED } from '../../shared/ci-log.js';
 
 const SID = 'pr-test-session';
@@ -261,6 +263,30 @@ describe('branchShip: the branch icon and its words, for the status bar and the 
     prStore.fetchFailedBySession = { [SID]: true };
     prStore.alertsBySession = { [SID]: [{ kind: 'new_comments', count: 1, id: 1, prNumber: 7 }] };
     expect(prStore.branchShip(SID)).toMatchObject({ stale: true, alert: true });
+  });
+});
+
+describe('uncommittedIn', () => {
+  const file = (filePath: string) => ({ status: 'modified' as const, staged: false, filePath });
+  afterEach(() => gitStatusStore.clear(SID));
+
+  it('counts the files not committed, not all the branch changed', () => {
+    const read = (status: GitStatusResult) => {
+      gitStatusStore.statusBySession = { [SID]: status };
+      return prStore.uncommittedIn(SID);
+    };
+    expect(read({ entries: [file('a.ts'), file('b.ts'), file('c.ts')], baseRef: 'main', uncommitted: 1 })).toBe(1);
+    expect(read({ entries: [file('a.ts'), file('b.ts')] })).toBe(2);
+  });
+
+  it("doesn't take a status that couldn't be read, or wasn't yet, for none", () => {
+    expect(prStore.uncommittedIn(SID)).toBeNull();
+    gitStatusStore.statusBySession = { [SID]: { entries: [], error: 'git timed out' } };
+    expect(prStore.uncommittedIn(SID)).toBeNull();
+    gitStatusStore.statusBySession = { [SID]: { entries: [], scopeError: 'No merge base with dev' } };
+    expect(prStore.uncommittedIn(SID)).toBeNull();
+    // A linked project main couldn't read.
+    expect(prStore.uncommittedIn(checkoutId(SID, '/api'))).toBeNull();
   });
 });
 

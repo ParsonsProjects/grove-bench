@@ -80,7 +80,7 @@
   let otherHead = $derived(prInfo?.headRefName && prInfo.headRefName !== branch ? prInfo.headRefName : null);
   /** A PR can be made. After a merge, only once there is something to put in
    *  a new one. */
-  let showCreatePr = $derived(prStore.canCreatePr(id) && (prInfo?.state !== 'MERGED' || gitSync.ahead > 0 || prStore.uncommittedIn(id) > 0));
+  let showCreatePr = $derived(prStore.canCreatePr(id) && (prInfo?.state !== 'MERGED' || gitSync.ahead > 0 || (prStore.uncommittedIn(id) ?? 0) > 0));
   let track = $derived(prStore.branchShip(id).track);
   /** gh isn't there, so no PR can be found or made: said rather than left out. */
   let noGh = $derived(!prInfo && store.prerequisites?.gh?.available === false);

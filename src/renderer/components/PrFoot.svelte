@@ -78,7 +78,7 @@
   let fetchFailed = $derived(prStore.fetchFailedBySession[id] ?? false);
   let humanAlert = $derived(prStore.getAlerts(id).find((a) => a.kind === 'needs_human'));
 
-  let uncommitted = $derived(prStore.uncommittedIn(id));
+  let uncommitted = $derived(prStore.uncommittedIn(id) ?? 0);
   let createState = $derived(prStore.askState(id, 'create-pr'));
 
   function openPr() {
