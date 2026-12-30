@@ -3740,6 +3740,58 @@ describe('AgentSessionManager turn state for a loading history', () => {
     ]);
   });
 
+  describe('Windows ending its session', () => {
+    /** What was appended to the thread's log at once, not in the background. */
+    const written = (id: string) => vi.mocked(fs.appendFileSync).mock.calls
+      .filter(([file]) => String(file).includes(id)).flatMap(([, data]) => String(data).trimEnd().split('\n').map((l) => JSON.parse(l) as AgentEvent));
+    const cutOff = { type: 'turn_cut_off', reason: 'windows', at: expect.any(Number) };
+
+    it('has the turns it cuts off in their logs before it returns, once, even if a quit follows', async () => {
+      const { session: busy } = await startSession('test-end-busy');
+      await sessionManager.sendMessage('test-end-busy', 'run the tests');
+      const { session: agents } = await startSession('test-end-agents');
+      mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [{ taskId: 'a1', taskType: 'local_agent', description: '' }] });
+      await vi.waitFor(() => expect(sessionManager.isWorking('test-end-agents')).toBe(true));
+      const { session: idle } = await startSession('test-end-idle');
+      vi.mocked(fs.appendFileSync).mockClear();
+
+      sessionManager.noteWorking();
+      expect(fs.appendFileSync).not.toHaveBeenCalled();
+      sessionManager.endWithWindows();
+
+      expect(written('test-end-busy').slice(-2)).toEqual([cutOff, { type: 'process_exit' }]);
+      expect(written('test-end-agents').slice(-2)).toEqual([cutOff, { type: 'process_exit' }]);
+      expect(written('test-end-idle').map((e) => e.type)).not.toContain('turn_cut_off');
+      for (const s of [busy, agents, idle]) expect(s.logBuffer).toEqual([]);
+
+      sessionManager.endWithWindows();
+      await sessionManager.closeAll('windows');
+      for (const s of [busy, agents]) expect(s.eventHistory.filter((e) => e.type === 'turn_cut_off')).toHaveLength(1);
+      expect(openCutOff(busy.eventHistory)).toEqual({ reason: 'windows', at: expect.any(Number) });
+    });
+
+    it('counts a turn whose agent Windows ended first, but not one that finished', async () => {
+      const { session: killed } = await startSession('test-end-killed');
+      await sessionManager.sendMessage('test-end-killed', 'run the tests');
+      const killedAgent = mockAdapter.control!;
+      const { session: finished } = await startSession('test-end-finished');
+      await sessionManager.sendMessage('test-end-finished', 'what changed?');
+      const finishedAgent = mockAdapter.control!;
+
+      sessionManager.noteWorking();
+      finishedAgent.emitEvent({ type: 'result', subtype: 'success', isError: false });
+      await vi.waitFor(() => expect(finished.eventHistory.at(-1)?.type).toBe('result'));
+      killedAgent.error(new Error('Claude Code process exited with code 1'));
+      finishedAgent.error(new Error('Claude Code process exited with code 1'));
+      await vi.waitFor(() => { for (const s of [killed, finished]) expect(s.agentEnded).toBe(true); });
+      sessionManager.endWithWindows();
+
+      expect(openCutOff(killed.eventHistory)).toEqual({ reason: 'windows', at: expect.any(Number) });
+      expect(openCutOff(finished.eventHistory)).toBeNull();
+      await sessionManager.closeAll('windows');
+    });
+  });
+
   it("doesn't call a turn cut off when the user closes its thread", async () => {
     const { session } = await startSession('test-turn-close-one');
     await sessionManager.sendMessage('test-turn-close-one', 'run the tests');

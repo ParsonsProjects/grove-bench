@@ -153,10 +153,17 @@ function createWindow() {
   // it when the setting says so, or first offers that.
   mainWindow.on('close', (event) => closeToTray.onClose(event));
   mainWindow.on('show', () => closeToTray.onShow());
-  // Windows is logging off or shutting down: it closes for real.
+  // Windows is logging off or shutting down: it closes for real. Electron
+  // emits no before-quit then ("will not be emitted if the app is closed due
+  // to a shutdown/restart of the system or a user logout"), so what a quit
+  // saves is saved here, synchronously. The turns cut off go first: app-state
+  // is at most half a second behind, and each write leaves its file whole.
+  mainWindow.on('query-session-end', () => sessionManager.noteWorking());
   mainWindow.on('session-end', () => {
     quitReason = 'windows';
     closeToTray.markQuitting();
+    sessionManager.endWithWindows();
+    flushPendingSaves();
   });
 
   mainWindow.on('closed', () => {

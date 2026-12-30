@@ -2,7 +2,8 @@
  * Turns cut off when Grove Bench stopped: quit, closed to install an update,
  * ended with the Windows session, or crashed. Quitting writes a turn_cut_off
  * (with why) into each running thread's history before its process_exit
- * (agent-session.ts shutDown). A crash writes nothing, and the history just
+ * (agent-session.ts shutDown; endWithWindows when Windows ends its session,
+ * as no quit follows). A crash writes nothing, and the history just
  * ends mid-turn: the next start finds that (inferred) and writes one with
  * reason 'unknown' when the thread's agent starts again.
  *

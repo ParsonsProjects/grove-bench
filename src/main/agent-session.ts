@@ -91,6 +91,10 @@ type RunError = {
   code?: number | string;
 };
 
+/** How long endWithWindows goes on writing logs of threads that weren't
+ *  working. Windows gives an app about 5 s before it calls it unresponsive. */
+const SESSION_END_WRITE_MS = 2_000;
+
 /** A steer's uuid, as the renderer makes it (crypto.randomUUID). */
 const STEER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -2915,7 +2919,7 @@ class AgentSessionManager {
     // run's tail leaves the turn as it is for this). Background agents that
     // worked on after a turn are cut off as much. Before the caller flushes
     // the log.
-    if (turnInFlight(session) || agentsRunning) {
+    if ((turnInFlight(session) || agentsRunning) && !session.cutOffLogged) {
       // Grove Bench quitting cut it off: the next start offers to continue it.
       if (cutOff) session.emit?.({ type: 'turn_cut_off', reason: cutOff, at: Date.now() });
       session.emit?.({ type: 'process_exit' });
@@ -2943,6 +2947,44 @@ class AgentSessionManager {
   async closeAll(cutOff: CutOffReason = 'quit'): Promise<void> {
     for (const id of [...this.sessions.keys()]) void this.closeSession(id, cutOff);
     await this.waitForCloses();
+  }
+
+  /** The threads working when Windows last asked whether its session can end,
+   *  with how long their history was. */
+  private workingAtSessionQuery = new Map<string, number>();
+
+  /** Windows asks whether its session can end (query-session-end). It may
+   *  end the agents before it tells Grove Bench that it does, so which were
+   *  working is noted here. Nothing is logged yet: another app, or the user,
+   *  can still call it off. */
+  noteWorking(): void {
+    this.workingAtSessionQuery = new Map([...this.sessions.values()].filter(working).map((s) => [s.id, s.eventHistory.length]));
+  }
+
+  /**
+   * Windows is ending its session (session-end), and may kill Grove Bench
+   * as soon as this returns: no quit follows to close the threads. Log the
+   * turns this cuts off and write what the logs still wait for, all before
+   * returning: the working threads first, then the others while there is
+   * time. The agents go with the session.
+   */
+  endWithWindows(): void {
+    const started = Date.now();
+    const sessions = [...this.sessions.values()].filter((s) => !s.destroying);
+    for (const session of sessions) {
+      const asked = this.workingAtSessionQuery.get(session.id);
+      const endedSince = session.agentEnded && asked !== undefined
+        && !session.eventHistory.slice(asked).some((e) => e.type === 'result' && subagentParent(e) === undefined);
+      if (session.cutOffLogged || !(working(session) || endedSince)) continue;
+      session.cutOffLogged = true;
+      this.events.append(session, { type: 'turn_cut_off', reason: 'windows', at: started });
+      this.events.append(session, { type: 'process_exit' });
+      this.events.flushSync(session);
+    }
+    for (const session of sessions) {
+      if (Date.now() - started > SESSION_END_WRITE_MS) break;
+      this.events.flushSync(session);
+    }
   }
 
   /** Dismiss the turn this thread had cut off (cut-off.ts): logged, so it

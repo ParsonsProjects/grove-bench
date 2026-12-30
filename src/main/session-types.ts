@@ -88,6 +88,9 @@ export interface ManagedSession {
    *  is skipped. The session is going away, and on destroy its worktree is
    *  about to be removed, so nothing may spawn inside it. */
   destroying: boolean;
+  /** Its turn is logged as cut off already (endWithWindows): a close that
+   *  still follows doesn't log it again. */
+  cutOffLogged?: boolean;
   /** Last result data for completion callback */
   lastResult: { isError: boolean; totalCostUsd?: number; durationMs?: number } | null;
   /** Permission mode for the SDK query. */

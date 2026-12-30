@@ -157,6 +157,26 @@ export class SessionEventStore {
     return append;
   }
 
+  /**
+   * flush, but done when it returns, on the main process: for Windows ending
+   * its session, which may kill the app before a write in the background is
+   * done. In one append of whole lines, so a kill leaves the log readable.
+   * An append already under way isn't waited for, and may land after this
+   * one. A failed write keeps the lines queued.
+   */
+  flushSync(session: LoggedSession): void {
+    this.stopFlushTimer(session);
+    if (session.logBuffer.length === 0) return;
+    try {
+      fs.appendFileSync(session.eventLogPath, session.logBuffer.join(''));
+    } catch (e) {
+      logger.warn(`Could not write the event log of ${session.id}:`, e);
+      return;
+    }
+    session.logBuffer = [];
+    session.logBufferBytes = 0;
+  }
+
   /** Write what is queued, then close the log: the session is going. A line
    *  it gets after is appended on its own (opened, written and closed). */
   closeLog(session: LoggedSession): Promise<void> {
