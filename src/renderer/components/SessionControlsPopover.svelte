@@ -151,12 +151,12 @@
       <p id="{uid}-what" class="text-muted-foreground">
         The thread, its files and checkpoints stay.
         {#if returning}
-          {target.displayName} had this thread before and still remembers its own part. It can get a transcript of what was said since with your next message:
-          your messages, the replies and the files changed.
+          {target.displayName} had this thread before and still remembers its own part. It can get a transcript of what was said since with your next message that isn't a slash command:
         {:else}
-          {target.displayName} can get a transcript with your next message, to carry on where {agentName} left off: your messages, the replies and the files changed.
-          It can look up the messages a long one leaves out.
+          {target.displayName} can get a transcript with your next message that isn't a slash command, to carry on where {agentName} left off:
         {/if}
+        your messages with the text files attached to them, the replies, the names of the files changed, and where your other attached files are saved, so it can read them.
+        It can look up what a long one leaves out.
         That transcript goes to {target.displayName}'s provider.
         {#if running}The turn that is running now stops{agentsRunning ? ', and so do its background agents' : ''}.
         {:else if agentsRunning}The background agents still running stop.{/if}

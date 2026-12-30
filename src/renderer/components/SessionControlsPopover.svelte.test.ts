@@ -145,6 +145,8 @@ describe('SessionControlsPopover', () => {
     await pickCodex();
     const ask = screen.getByRole('group', { name: 'Switch agent' });
     expect(ask).toHaveTextContent('Switch this thread to Codex?');
+    expect(ask).toHaveTextContent("with your next message that isn't a slash command, to carry on");
+    expect(ask).toHaveTextContent('where your other attached files are saved, so it can read them');
     expect(ask).toHaveTextContent("That transcript goes to Codex's provider.");
     expect(mockGroveBench.switchAgent).not.toHaveBeenCalled();
 
@@ -179,6 +181,7 @@ describe('SessionControlsPopover', () => {
     await vi.waitFor(() => expect(ask).toHaveTextContent('Switch this thread back to Codex?'));
     expect(mockGroveBench.canReturnToAgent).toHaveBeenCalledWith(SID, 'codex');
     expect(ask).toHaveTextContent('It can get a transcript of what was said since');
+    expect(ask).toHaveTextContent('where your other attached files are saved, so it can read them');
     expect(ask).toHaveTextContent("That transcript goes to Codex's provider.");
   });
 
