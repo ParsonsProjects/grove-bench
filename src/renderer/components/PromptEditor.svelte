@@ -13,7 +13,6 @@
   import type FilePickerPopup from './FilePickerPopup.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
   import { canCompact } from '../lib/agent-commands.js';
-  import MessageQueue from './MessageQueue.svelte';
   import SlashMenu from './SlashMenu.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
@@ -21,7 +20,6 @@
   import CheckIcon from '@lucide/svelte/icons/check';
   import CornerDownRightIcon from '@lucide/svelte/icons/corner-down-right';
   import ListPlusIcon from '@lucide/svelte/icons/list-plus';
-  import StickyNoteIcon from '@lucide/svelte/icons/sticky-note';
   import PaperclipIcon from '@lucide/svelte/icons/paperclip';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import SquareIcon from '@lucide/svelte/icons/square';
@@ -35,7 +33,7 @@
   } from '$lib/file-attachments.js';
   import AttachmentChips from './AttachmentChips.svelte';
   import ThreadCommentsBar from './ThreadCommentsBar.svelte';
-  import PromptStashBar from './PromptStashBar.svelte';
+  import PutAside from './PutAside.svelte';
   import { promptStash, type Saved } from '../stores/promptStash.svelte.js';
   import { matchesKey } from '../lib/keyboard-shortcuts.js';
   import { threadCommentStore } from '../stores/threadComments.svelte.js';
@@ -234,7 +232,8 @@
   // straight to main, where it waits in the SDK's input stream until the
   // agent connects. Anything submitted while the agent is busy (connecting
   // or mid-turn) is queued in the store and sent when the turn finishes; the
-  // queue is shown above the input so items can be removed before they go.
+  // queue is shown at the end of the thread (MessageQueue), where items can
+  // be changed or removed before they go.
   let willQueue = $derived(!messageStore.canSendNow(sessionId));
   // A queued message open in the box: Enter saves it in its place.
   let queuedEdit = $derived(messageStore.getQueuedEdit(sessionId));
@@ -516,8 +515,7 @@
   function warnUnsaved(saved: Saved) {
     if (saved === 'text') showDropMessage("Put aside. The files put aside in this thread are too big to save, so they won't be there after a restart.", false, 6000);
     else if (saved === 'part') showDropMessage("Put aside, but there isn't room to save every message put aside in this thread, so a restart would lose some.", true, 6000);
-    // The larger editor covers the list of them.
-    else if (expanded) showDropMessage('Put aside. Alt+S in the empty box brings it back.', false);
+    else showDropMessage('Put aside. Alt+S in the empty box brings it back.', false);
   }
 
   function putAside() {
@@ -927,12 +925,6 @@
     <ThreadCommentsBar {sessionId} {comments} />
   {/if}
 
-  <!-- Messages put aside for later -->
-  <PromptStashBar {sessionId} onpick={bringBack} />
-
-  <!-- Queued messages (waiting for the agent to be free) -->
-  <MessageQueue {sessionId} />
-
   {@render above?.()}
 
   {#if queuedEdit}
@@ -954,8 +946,8 @@
   />
 
   <!-- One box: what you type, and under it what it goes to and how. It
-       grows when the resize handle is dragged. In a small window the lists
-       above it shrink and scroll, down to a row each, before it does. -->
+       grows when the resize handle is dragged. In a small window the
+       comments above it shrink and scroll before it does. -->
   <div class="mx-4 mb-3 mt-2 min-h-20 grow flex flex-col bg-card border border-input focus-within:border-ring" data-message-box>
     <div class="relative grow min-h-0 flex flex-col">
     <textarea
@@ -1007,16 +999,7 @@
       >
         <Maximize2Icon />
       </Button>
-      <Button
-        variant="quiet"
-        size="icon-xs"
-        onclick={putAside}
-        disabled={!canPutAside}
-        title="Put this message aside for later (Alt+S)"
-        aria-label="Put the message aside"
-      >
-        <StickyNoteIcon />
-      </Button>
+      <PutAside {sessionId} {canPutAside} onputaside={putAside} onpick={bringBack} />
       <div class="flex-1 min-w-0">{@render foot?.()}</div>
       <Button
         variant="default"

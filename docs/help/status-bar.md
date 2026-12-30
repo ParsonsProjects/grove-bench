@@ -113,7 +113,7 @@ In a thread that works in more than one project, the **Project** switch over all
 
 At the foot, always in view, is the one thing to do now, and why, with the tab's one main button: **Push N commits**, **Create PR with agent** (or **Create PR manually…**), **Fix with agent**, **Send comments to agent**, **Retry push**, or one of the PR actions below. When GitHub has commits your branch doesn't as well as the other way round, git would refuse a push, so it says so in an amber box, with **Sort it out with agent** instead. The agent merges GitHub's commits in and pushes, and asks you first if it would take a force push. Without the GitHub CLI (`gh`), the tab says it needs it.
 
-What you send the agent from here works like a message of your own: if it's busy, the turn waits in the queue over the message box, where you can edit it or take it out. The button says **Queued** while it waits, then **The agent is on it**. It's greyed out only when the agent isn't running.
+What you send the agent from here works like a message of your own: if it's busy, the turn waits in the queue at the end of the thread, where you can edit it or take it out. The button says **Queued** while it waits, then **The agent is on it**. It's greyed out only when the agent isn't running.
 
 The PR actions run on GitHub with your `gh` sign-in, in the PR's own repository, and the tab only offers what GitHub says your account may do there. Where it can't offer the next step, it has **Open on GitHub** instead.
 

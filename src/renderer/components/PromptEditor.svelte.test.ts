@@ -4,6 +4,7 @@ import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-li
 import { tick } from 'svelte';
 
 import PromptEditor from './PromptEditor.svelte';
+import MessageQueue from './MessageQueue.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { store as sessionStore } from '../stores/sessions.svelte.js';
@@ -127,6 +128,7 @@ describe('PromptEditor: editing a queued prompt', () => {
   it('queues the prompt as typed', async () => {
     messageStore.setIsRunning(SID, true);
     const { container } = render(PromptEditor, { sessionId: SID });
+    render(MessageQueue, { sessionId: SID });
     const el = container.querySelector('textarea')!;
     await fireEvent.input(el, { target: { value: 'fix the tests' } });
     await fireEvent.keyDown(el, { key: 'Enter' });
@@ -142,6 +144,7 @@ describe('PromptEditor: editing a queued prompt', () => {
       typed: { text: 'read this', attachments: [{ type: 'text', name: 'notes.txt', content: 'hello' }] },
     });
     const { container, getByText } = render(PromptEditor, { sessionId: SID });
+    render(MessageQueue, { sessionId: SID });
 
     await fireEvent.click(getByText('Edit'));
     await tick();
@@ -158,6 +161,7 @@ describe('PromptEditor: editing a queued prompt', () => {
     messageStore.submitMessage(SID, { displayText: 'first', outgoing: 'first', typed: { text: 'first', attachments: [] } });
     messageStore.submitMessage(SID, { displayText: 'second', outgoing: 'second', typed: { text: 'second', attachments: [] } });
     const { container, getAllByText, getByLabelText } = render(PromptEditor, { sessionId: SID });
+    render(MessageQueue, { sessionId: SID });
     const el = container.querySelector('textarea')!;
 
     await fireEvent.click(getAllByText('Edit')[0]);
@@ -176,6 +180,7 @@ describe('PromptEditor: editing a queued prompt', () => {
     messageStore.setIsRunning(SID, true);
     messageStore.submitMessage(SID, { displayText: 'first', outgoing: 'first', typed: { text: 'first', attachments: [] } });
     const { container, getByText } = render(PromptEditor, { sessionId: SID });
+    render(MessageQueue, { sessionId: SID });
     const el = container.querySelector('textarea')!;
 
     await fireEvent.click(getByText('Edit'));
@@ -197,6 +202,7 @@ describe('PromptEditor: editing a queued prompt', () => {
       typed: { text: '', attachments: [{ type: 'image', name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' }] },
     });
     const { container, getByText } = render(PromptEditor, { sessionId: SID });
+    render(MessageQueue, { sessionId: SID });
     const el = container.querySelector('textarea')!;
     await fireEvent.input(el, { target: { value: 'hello' } });
 
@@ -1070,6 +1076,11 @@ describe('PromptEditor: messages put aside', () => {
   const box = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
   const type = (text: string) => fireEvent.input(box(), { target: { value: text } });
   const aside = () => promptStash.list(SID).map((p) => p.text);
+  /** The note button's list, opened. */
+  async function openList() {
+    await fireEvent.click(screen.getByRole('button', { name: /[Pp]ut aside$/ }));
+    return within(screen.getByRole('dialog', { name: 'Put aside' }));
+  }
 
   beforeEach(() => {
     messageStore.destroyAllSessions();
@@ -1086,15 +1097,17 @@ describe('PromptEditor: messages put aside', () => {
 
     expect(box().value).toBe('');
     expect(screen.queryByRole('button', { name: /Remove shot\.png/ })).not.toBeInTheDocument();
-    const list = screen.getByTestId('prompt-stash');
-    expect(within(list).getByText('half a')).toBeInTheDocument();
-    expect(within(list).getByText('+1 line')).toBeInTheDocument();
-    expect(within(list).getByText('1 file')).toBeInTheDocument();
+    expect(screen.getByText(/^Put aside\. Alt\+S in the empty box brings it back/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1 message put aside' })).toHaveTextContent('1');
+    const list = await openList();
+    expect(list.getByText('half a')).toBeInTheDocument();
+    expect(list.getByText('+1 line')).toBeInTheDocument();
+    expect(list.getByText('1 file')).toBeInTheDocument();
 
     await fireEvent.keyDown(box(), altS);
     expect(box().value).toBe('half a\nmessage');
     expect(messageStore.getAttachments(SID)).toEqual([image]);
-    expect(screen.queryByTestId('prompt-stash')).not.toBeInTheDocument();
+    expect(aside()).toEqual([]);
   });
 
   it('works on a Russian layout, once while held, and not with Ctrl (AltGr)', async () => {
@@ -1113,27 +1126,32 @@ describe('PromptEditor: messages put aside', () => {
     promptStash.add(SID, 'newer', []);
     render(PromptEditor, { sessionId: SID });
     await type('typed');
-    await fireEvent.click(screen.getByRole('button', { name: 'older' }));
+    await fireEvent.click((await openList()).getByRole('button', { name: 'older' }));
 
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(box().value).toBe('older');
+    await waitFor(() => expect(box()).toHaveFocus());
     expect(aside()).toEqual(['newer', 'typed']);
   });
 
-  it('has a button too, off with nothing to put aside', async () => {
+  it('has a button in its list too, off with nothing to put aside', async () => {
     render(PromptEditor, { sessionId: SID });
-    const button = screen.getByRole('button', { name: 'Put the message aside' });
+    const list = await openList();
+    const button = list.getByRole('button', { name: /^Put this message aside/ });
     expect(button).toBeDisabled();
+    expect(list.getByText('Messages you put aside in this thread wait here.')).toBeInTheDocument();
     await type('later');
     await fireEvent.click(button);
     expect(aside()).toEqual(['later']);
-    expect(box()).toHaveFocus();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(box()).toHaveFocus());
   });
 
   it('deletes one, with Undo', async () => {
     promptStash.add(SID, 'older', []);
     promptStash.add(SID, 'newer', []);
     render(PromptEditor, { sessionId: SID });
-    const [first] = screen.getAllByRole('button', { name: 'Delete message put aside' });
+    const [first] = (await openList()).getAllByRole('button', { name: 'Delete message put aside' });
     first.focus();
     await fireEvent.click(first);
     expect(aside()).toEqual(['older']);
@@ -1152,7 +1170,7 @@ describe('PromptEditor: messages put aside', () => {
     const el = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Queued message' });
     await waitFor(() => expect(el.value).toBe('queued'));
     await fireEvent.keyDown(el, altS);
-    await fireEvent.click(screen.getByRole('button', { name: 'later' }));
+    await fireEvent.click((await openList()).getByRole('button', { name: 'later' }));
 
     expect(el.value).toBe('queued');
     expect(aside()).toEqual(['later']);

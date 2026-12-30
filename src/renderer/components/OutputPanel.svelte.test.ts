@@ -2344,3 +2344,77 @@ describe('OutputPanel: comments and bookmarks on passages', () => {
     await vi.waitFor(() => expect(painted.has('grove-bookmark')).toBe(false));
   });
 });
+
+describe('OutputPanel: the queue at the end of the thread', () => {
+  beforeEach(() => {
+    messageStore.destroyAllSessions();
+    store.activeSessionId = SID;
+    messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }, { kind: 'text', id: 't1', text: 'On it', uuid: '' }] };
+    messageStore.setIsRunning(SID, true);
+  });
+  afterEach(() => messageStore.destroyAllSessions());
+  const queue = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+
+  it.each(['detailed', 'summary', 'focus'] as const)('comes after the thread in %s', (mode) => {
+    messageStore.setViewMode(SID, mode);
+    messageStore.streamingText = { [SID]: 'Writing this now' };
+    queue('and the docs');
+    const { getByText, getByTestId, container } = render(OutputPanel, { sessionId: SID });
+    const list = getByTestId('message-queue');
+    expect(within(list).getByText('and the docs')).toBeInTheDocument();
+    const last = [...container.querySelectorAll('[data-msg-id]')].at(-1)!;
+    expect(last.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(getByText(/Writing this now/).compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('stays in view as it grows, but leaves a reader who scrolled up in place', async () => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private cb: () => void) {}
+      observe(node: Element) { observed.set(node, this.cb); }
+      unobserve() {}
+      disconnect() {}
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    queue('one');
+    const { container, getByTestId, findByTitle } = render(OutputPanel, { sessionId: SID });
+    const el = container.querySelector<HTMLElement>('[aria-label="Messages"]')!;
+    let height = 3000;
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => height });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, value: 500 });
+    await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+    const resized = [...observed].find(([node]) => node !== el && node.contains(getByTestId('message-queue')))![1];
+
+    height = 3040;
+    resized();
+    expect(el.scrollTop).toBe(3040);
+
+    el.scrollTop = 1000;
+    await fireEvent.scroll(el);
+    await findByTitle('Scroll to bottom');
+    height = 3080;
+    resized();
+    expect(el.scrollTop).toBe(1000);
+  });
+
+  it('is named on the Bottom button when scrolled up, which queuing leaves where it is', async () => {
+    queue('one');
+    const { container, findByTitle } = render(OutputPanel, { sessionId: SID });
+    const el = container.querySelector<HTMLElement>('[aria-label="Messages"]')!;
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 3000 });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, value: 500 });
+    await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+    el.scrollTop = 1000;
+    await fireEvent.scroll(el);
+    const button = await findByTitle('Scroll to bottom');
+    expect(button).toHaveTextContent('1 queued');
+
+    queue('two');
+    await tick();
+    expect(button).toHaveTextContent('2 queued');
+    expect(el.scrollTop).toBe(1000);
+    messageStore.markSessionStopped(SID);
+    await tick();
+    expect(button).toHaveTextContent('2 queued, paused');
+  });
+});

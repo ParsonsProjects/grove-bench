@@ -85,6 +85,28 @@ describe('MessageQueue', () => {
     expect(screen.queryByText('Clear queue')).not.toBeInTheDocument();
   });
 
+  it('shows five of a long queue, the rest on Show all, and one moved past the fifth', async () => {
+    messageStore.setIsRunning(SID, true);
+    for (let i = 1; i <= 7; i++) messageStore.submitMessage(SID, { displayText: `m${i}`, outgoing: `m${i}` });
+    render(MessageQueue, { props: { sessionId: SID } });
+    const shown = () => screen.getAllByText(/^m\d$/).map((el) => el.textContent);
+    expect(shown()).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
+
+    await fireEvent.click(screen.getByText('Show all 7'));
+    expect(shown()).toHaveLength(7);
+    await fireEvent.click(screen.getByText('Show the first 5'));
+    await fireEvent.click(screen.getAllByLabelText('Move down')[4]);
+    expect(shown()).toEqual(['m1', 'm2', 'm3', 'm4', 'm6', 'm5', 'm7']);
+  });
+
+  it('shows the message being edited, wherever it is in a long queue', () => {
+    messageStore.setIsRunning(SID, true);
+    for (let i = 1; i <= 7; i++) messageStore.submitMessage(SID, { displayText: `m${i}`, outgoing: `m${i}` });
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[6].id);
+    render(MessageQueue, { props: { sessionId: SID } });
+    expect(within(screen.getByText('m7').closest('li')!).getByText('editing')).toBeInTheDocument();
+  });
+
   it("can't merge a queue with a command in it, and says why", () => {
     queueTwo();
     render(MessageQueue, { props: { sessionId: SID } });
