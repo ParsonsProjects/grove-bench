@@ -198,6 +198,10 @@ export interface AgentPrerequisiteStatus {
   /** Conversations run the installed program, so a saved key alone isn't
    *  enough (ACP agents; Claude Code runs on the SDK's own copy). */
   installRequired?: boolean;
+  /** The version Grove is tested with, for an agent whose next major version
+   *  may work differently, and the one installed, when it says. */
+  testedVersion?: string;
+  version?: string;
   /** Present when the provider accepts an API key entered in the app. The
    *  key itself never reaches the renderer. */
   apiKey?: {

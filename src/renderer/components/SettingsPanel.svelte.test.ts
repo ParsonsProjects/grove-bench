@@ -758,6 +758,26 @@ describe('SettingsPanel alpha agents', () => {
     await waitFor(() => expect(lastSaved().enabledAlphaAgents).toEqual([]));
   });
 
+  it('says which version an agent is tested with, and when a newer major one is installed', async () => {
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), enabledAlphaAgents: ['opencode'] });
+    agentsStore.list = [claude, opencode];
+    const withVersion = (version?: string) => {
+      store.prerequisites = { git: { available: true }, agents: { opencode: { available: true, authenticated: true, authUnchecked: true, testedVersion: '1.18.33', ...(version ? { version } : {}) } } };
+    };
+    const before = store.prerequisites;
+    try {
+      withVersion('1.19.6');
+      await openAgentSection();
+      expect(await screen.findByText('Tested with OpenCode 1.18.33. You have 1.19.6.')).toBeInTheDocument();
+      withVersion('2.7.0');
+      expect(await screen.findByText(/OpenCode 2\.7\.0 is installed\. Grove Bench is tested with 1\.18\.33, not with version 2/)).toBeInTheDocument();
+      withVersion();
+      expect(await screen.findByText('Tested with OpenCode 1.18.33.')).toBeInTheDocument();
+    } finally {
+      store.prerequisites = before;
+    }
+  });
+
   it('is found by searching, but only when an agent is in alpha', async () => {
     agentsStore.list = [claude];
     await renderPanel();

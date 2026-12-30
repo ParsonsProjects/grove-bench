@@ -505,6 +505,10 @@ export interface AdapterPrerequisiteStatus {
   authMessage?: string;
   /** Conversations need the installed program even with a saved key. */
   installRequired?: boolean;
+  /** The version Grove is tested with, for an agent whose next major version
+   *  may work differently, and the one installed, when it says. */
+  testedVersion?: string;
+  version?: string;
 }
 
 /** What a sign-in check found: signed in, turned down (with the agent's

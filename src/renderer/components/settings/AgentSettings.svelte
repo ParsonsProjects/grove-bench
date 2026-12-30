@@ -368,6 +368,16 @@
       <!-- Credentials: asked for when a thread starts, changed here -->
       <AgentSignIn adapterId={agent.id} displayName={agent.displayName} />
 
+      {#if status?.testedVersion}
+        {#if status.version && parseInt(status.version) > parseInt(status.testedVersion)}
+          <Notice tone="warning">
+            <p>{agent.displayName} {status.version} is installed. Grove Bench is tested with {status.testedVersion}, not with version {parseInt(status.version)}, so threads may fail, or act without asking you first. Version {parseInt(status.testedVersion)} is the one to use for now.</p>
+          </Notice>
+        {:else}
+          <p class="text-xs text-muted-foreground">Tested with {agent.displayName} {status.testedVersion}{status.version ? `. You have ${status.version}` : ''}.</p>
+        {/if}
+      {/if}
+
       <SettingRow
         setting="default-model"
         label="Default model"

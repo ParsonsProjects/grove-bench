@@ -21,6 +21,13 @@ vi.mock('../../credentials.js', () => ({
   getApiKey: (id: string) => savedKeys.get(id) ?? null,
   openSecret: (stored: string) => (stored.startsWith('enc:') ? stored.slice(4) : null),
 }));
+/** The real call, which a test can count or make fail. */
+const agentHost = vi.hoisted((): { run: typeof import('../../process-host-run.js').runInAgentHost } => ({ run: () => { throw new Error('not set'); } }));
+vi.mock('../../process-host-run.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../process-host-run.js')>();
+  agentHost.run = actual.runInAgentHost;
+  return { ...actual, runInAgentHost: (...args: Parameters<typeof actual.runInAgentHost>) => agentHost.run(...args) };
+});
 const refreshPath = vi.hoisted(() => vi.fn(() => Promise.resolve(false)));
 vi.mock('../../windows-path.js', () => ({ refreshWindowsPath: refreshPath }));
 const catalog = new Map<string, unknown[]>();
@@ -725,6 +732,26 @@ describe('AcpAdapter', () => {
     await until(handle, 'system_init');
     expect(signIn.get('fake-acp')?.signedIn).toBe(true);
     handle.close();
+  }, SPAWNS_TIMEOUT_MS);
+
+  it('reads the installed version of an agent whose version matters, once', async () => {
+    const plain = await new AcpAdapter({ ...def(), command: 'node' }).checkPrerequisites();
+    expect(plain).not.toHaveProperty('testedVersion');
+    expect(plain).not.toHaveProperty('version');
+
+    const run = vi.spyOn(agentHost, 'run');
+    const adapter = new AcpAdapter({ ...def(), command: 'node', testedVersion: '1.2.3' });
+    const wanted = { available: true, testedVersion: '1.2.3', version: process.versions.node };
+    expect(await adapter.checkPrerequisites()).toMatchObject(wanted);
+    expect(await adapter.checkPrerequisites()).toMatchObject(wanted);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    // One that can't say still counts as installed.
+    run.mockRejectedValueOnce(new Error('timed out'));
+    const silent = await new AcpAdapter({ ...def(), command: 'node', testedVersion: '1.2.3' }).checkPrerequisites();
+    expect(silent).toMatchObject({ available: true, testedVersion: '1.2.3' });
+    expect(silent).not.toHaveProperty('version');
+    run.mockRestore();
   }, SPAWNS_TIMEOUT_MS);
 
   it('uses the saved key when the agent is set to another sign-in that works, and asks only then', async () => {

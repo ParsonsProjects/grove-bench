@@ -109,7 +109,10 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     verifyApiKey: (key) => verifyOpenRouterKey(key),
     keyMayBeRefused: openRouterMayHaveRefused,
     spawnEnv: openCodeEnv,
+    // The npm package stays on version 1; version 2 is a package of its own,
+    // @opencode/cli, with the same command (docs/open-model-harnesses-plan.md).
     installCommand: 'npm install -g opencode-ai',
+    testedVersion: '1.18.33',
     // https://opencode.ai/docs/skills/: its own folders win over the
     // Claude- and agent-compatible ones.
     skillDirs: {

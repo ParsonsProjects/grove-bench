@@ -59,6 +59,10 @@
   binaries (`npm view opencode-ai`). The spike pins 1.18.32, the newest
   release at least 7 days old under the repo's npm rule; 1.18.33 passed the
   same checks.
+- OpenCode 2 is another package, `@opencode/cli`, with the same `opencode`
+  command. Grove hasn't been run with it: the preset names the version it was
+  tested with (`testedVersion`), and Settings says so when a newer major
+  version is installed. Moving to it is a job of its own.
 - `opencode acp` runs OpenCode as an ACP agent over stdio [10].
 - OpenRouter is a built-in provider; model ids are written
   `openrouter/<slug>` [11].

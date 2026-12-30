@@ -104,6 +104,8 @@ function buildAgentStatus(agentStatus: AdapterPrerequisiteStatus, adapter: Agent
     ...(agentStatus.authMessage ? { authMessage: agentStatus.authMessage } : {}),
     ...(!agentStatus.available && agentStatus.installCommand ? { installCommand: agentStatus.installCommand } : {}),
     ...(agentStatus.installRequired ? { installRequired: true } : {}),
+    ...(agentStatus.testedVersion ? { testedVersion: agentStatus.testedVersion } : {}),
+    ...(agentStatus.version ? { version: agentStatus.version } : {}),
     ...(adapter.checkSignIn ? { signInCheckable: true } : {}),
     apiKey: apiKeyState(adapter),
     ...(adapter.cliSignIn ? { cliSignIn: { ...adapter.cliSignIn } } : {}),

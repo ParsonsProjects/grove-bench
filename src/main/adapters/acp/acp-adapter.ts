@@ -36,6 +36,7 @@ import { cleanEnv, withEnv } from '../../agent-utils.js';
 import { decideToolCall, groveServersOf } from '../../tool-policy.js';
 import { RunningCost } from '../running-cost.js';
 import { runProcess, spawnProcess } from '../../process-host.js';
+import { runInAgentHost } from '../../process-host-run.js';
 import type { HostedProcess } from '../../process-host-spawn.js';
 import { getApiKey, openSecret } from '../../credentials.js';
 import { refreshWindowsPath } from '../../windows-path.js';
@@ -96,6 +97,10 @@ export interface AcpAgentDefinition {
   /** The command that installs the program, shown with a copy button when
    *  it isn't found. The ACP Registry's, when it has one, comes first. */
   installCommand?: ShellCommand;
+  /** The version Grove was last run with, for an agent whose next major
+   *  version may work differently. The installed one is then looked up
+   *  (`<command> --version`), and Settings says when it is newer. */
+  testedVersion?: string;
   /** The agent's id in the ACP Registry (catalogs.ts), for its current
    *  install command and version. */
   registryId?: string;
@@ -115,6 +120,8 @@ const STARTUP_TIMEOUT_MS = 60_000;
 /** How long the agent gets to take the thread's saved model and controls,
  *  all of them together, before it goes on without the rest. */
 export const CHOICES_TIMEOUT_MS = 20_000;
+/** How long the agent gets to say its version. */
+const VERSION_TIMEOUT_MS = 5_000;
 /** How long a turn gets to end after a cancel. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
 /** A turn the agent went on with outside a prompt (AcpQuery.late) ends after
@@ -249,11 +256,7 @@ function openEnv(def: AcpAgentDefinition): Record<string, string> {
  *  like git, so the lookup never holds up the window. It only reads, so it
  *  runs again if the host dies under it. */
 async function findProgram(def: AcpAgentDefinition): Promise<string | null> {
-  const own = Object.entries(def.sealedEnv ?? {}).flatMap(([name, sealed]) => {
-    const value = /^path(ext)?$/i.test(name) ? openSecret(sealed) : null;
-    return value === null ? [] : [[name, value]];
-  });
-  const env = withEnv(cleanEnv(process.env) as Record<string, string>, Object.fromEntries(own) as Record<string, string>);
+  const env = lookupEnv(def);
   // By its full path: the user's PATH may not have Windows' own folders.
   const lookup = process.platform !== 'win32' ? 'which'
     : process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'where.exe') : 'where.exe';
@@ -263,6 +266,15 @@ async function findProgram(def: AcpAgentDefinition): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** Grove's environment, with the PATH the user gave the agent, if any. */
+function lookupEnv(def: AcpAgentDefinition): Record<string, string> {
+  const own = Object.entries(def.sealedEnv ?? {}).flatMap(([name, sealed]) => {
+    const value = /^path(ext)?$/i.test(name) ? openSecret(sealed) : null;
+    return value === null ? [] : [[name, value]];
+  });
+  return withEnv(cleanEnv(process.env) as Record<string, string>, Object.fromEntries(own) as Record<string, string>);
 }
 
 function spawnAgent(def: AcpAgentDefinition, cwd: string, extraEnv?: Record<string, string> | null): HostedProcess {
@@ -622,7 +634,7 @@ export class AcpAdapter implements AgentAdapter {
     // Signing in happens in the agent's own CLI and is only reported when a
     // session starts (an auth_required error), so it isn't checked here: the
     // answer is what the last start (or Check sign-in) found.
-    if (found) return { available: true, path: found, installRequired: true, ...this.knownSignIn() };
+    if (found) return { available: true, path: found, installRequired: true, ...this.knownSignIn(), ...await this.versions(found) };
     return {
       available: false,
       installRequired: true,
@@ -630,6 +642,31 @@ export class AcpAdapter implements AgentAdapter {
       errorMessage: `${this.displayName} not found (looked for "${this.def.command}")`,
       ...(this.installCommand() ? { installCommand: this.installCommand() } : {}),
     };
+  }
+
+  /** The installed version, asked once for each program file found. */
+  private installed: { file: string; version: string | null } | null = null;
+
+  /** The version Grove is tested with and the one installed, for an agent
+   *  where that matters (testedVersion). */
+  private async versions(program: string): Promise<Pick<AdapterPrerequisiteStatus, 'testedVersion' | 'version'>> {
+    const { testedVersion } = this.def;
+    if (!testedVersion) return {};
+    // An update writes the file again.
+    const file = `${program} ${fs.statSync(program, { throwIfNoEntry: false })?.mtimeMs ?? ''}`;
+    if (this.installed?.file !== file) {
+      let version: string | null = null;
+      try {
+        const { stdout } = await runInAgentHost(this.def.command, ['--version'], {
+          env: lookupEnv(this.def), extendEnv: false, timeout: VERSION_TIMEOUT_MS, idempotent: true, findCommand: true,
+        });
+        version = /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? null;
+      } catch (e) {
+        logger.debug(`[${this.id}] could not read its version:`, e);
+      }
+      this.installed = { file, version };
+    }
+    return { testedVersion, ...(this.installed.version ? { version: this.installed.version } : {}) };
   }
 
   /** Sign-in as last found out: turned down, let in by the last check, or
