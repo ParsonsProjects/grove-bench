@@ -98,8 +98,16 @@ export interface AcpAgentDefinition {
 
 /** How long the agent gets to answer `initialize` and set up a session. */
 const STARTUP_TIMEOUT_MS = 60_000;
+/** How long the agent gets to take the thread's saved model and controls,
+ *  all of them together, before it goes on without the rest. */
+export const CHOICES_TIMEOUT_MS = 20_000;
 /** How long a turn gets to end after a cancel. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
+/** A turn the agent went on with outside a prompt (AcpQuery.late) ends after
+ *  this long with nothing more from it. */
+export const LATE_QUIET_MS = 3_000;
+/** The same while a tool call in it is still open. */
+export const LATE_TOOL_QUIET_MS = 120_000;
 /** How long to wait for the agent's slash commands, which agents send just
  *  after the session starts, before telling Grove the session is ready. */
 const COMMANDS_WAIT_MS = 300;
@@ -228,6 +236,18 @@ export function onAgentEnd(proc: HostedProcess, onEnd: (exitCode: number | undef
   proc.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
     onEnd(code ?? undefined, failure ?? (code === null && signal ? `was stopped (${signal})` : undefined));
   });
+}
+
+/** End an agent program with everything it started. On Windows it runs under
+ *  npm's .cmd shim: kill() would stop only cmd.exe, and leave the agent
+ *  running in the folder. A tree kill that fails still stops cmd.exe
+ *  (createSpawnRunner), so it is only logged. */
+async function endAgent(proc: HostedProcess, agentId: string): Promise<void> {
+  try {
+    await proc.killTree();
+  } catch (e) {
+    logger.warn(`[${agentId}] could not end everything the agent started:`, e);
+  }
 }
 
 /** Keep the last STDERR_TAIL_CHARS of the agent's stderr for error messages. */
@@ -436,10 +456,7 @@ export class AcpAdapter implements AgentAdapter {
       return { signedIn: null, message };
     } finally {
       rpc.close();
-      // On Windows the agent runs under npm's .cmd shim: kill() would stop
-      // only cmd.exe and leave the agent running in the folder. A tree kill
-      // that fails still stops cmd.exe (createSpawnRunner).
-      await proc.killTree().catch(() => { /* the check's answer stands */ });
+      await endAgent(proc, this.id);
       try {
         fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
       } catch (e) {
@@ -607,7 +624,7 @@ export class AcpAdapter implements AgentAdapter {
     });
     const end = () => {
       rpc.close();
-      if (proc.exitCode === null) proc.kill();
+      void endAgent(proc, this.id);
     };
 
     // The session, and the model its replies come from: the one asked for
@@ -641,7 +658,7 @@ export class AcpAdapter implements AgentAdapter {
         state = 'sent';
         const abort = () => {
           rpc.close(new Error('Aborted'));
-          proc.kill();
+          void endAgent(proc, this.id);
         };
         sendOptions?.abortSignal?.addEventListener('abort', abort, { once: true });
         if (sendOptions?.abortSignal?.aborted) abort();
@@ -731,8 +748,15 @@ class AcpQuery {
   private pendingInstructions: string | null = null;
 
   private readonly ready: Promise<boolean>;
+  /** `ready` has come true. */
+  private started = false;
   private queue: UserMessage[] = [];
   private promptInFlight: Promise<void> | null = null;
+  /** A turn no prompt of Grove's started: text or tool calls the agent sent
+   *  after it answered the last one, or by itself. The protocol gives such a
+   *  turn no end, so it ends once the agent has gone quiet (LATE_QUIET_MS):
+   *  the thread would otherwise count as working for good. */
+  private late: { timer: ReturnType<typeof setTimeout>; from: number; last: number } | null = null;
   private turns = 0;
 
   // Per turn
@@ -766,7 +790,10 @@ class AcpQuery {
   ) {
     this.groveMode = config.permissionMode;
     this.ready = this.setUp().then(
-      () => true,
+      () => {
+        this.started = true;
+        return true;
+      },
       (e) => {
         this.fail(e);
         return false;
@@ -964,16 +991,33 @@ class AcpQuery {
   }
 
   /** Apply the conversation's model and control values where they differ
-   *  from what the agent started with. */
+   *  from what the agent started with. One it refuses, or doesn't answer in
+   *  time, is named in the thread, which goes on without it. */
   private async applyStartingChoices(): Promise<void> {
     const { model, controls } = this.config;
-    if (model && this.models && model !== this.models.current && this.models.models.some((m) => m.id === model)) {
-      await this.setModel(model).catch((e) => logger.warn(`[${this.def.id}] could not set model ${model}:`, e));
-    }
+    const until = Date.now() + CHOICES_TIMEOUT_MS;
+    const notTaken: string[] = [];
+    const apply = async (set: Promise<void>, name: string, value: string) => {
+      try {
+        await withTimeout(set, Math.max(0, until - Date.now()), `Setting ${name}`);
+      } catch (e) {
+        logger.warn(`[${this.def.id}] could not set ${name} to ${value}:`, e);
+        notTaken.push(`${name} (${value})`);
+      }
+    };
+    const wanted = model && model !== this.models?.current ? this.models?.models.find((m) => m.id === model) : undefined;
+    if (wanted) await apply(this.setModel(wanted.id), 'model', wanted.label);
     for (const [id, value] of Object.entries(controls ?? {})) {
       if (id === CONTROL_IDS.permissionMode) continue;
-      await this.setControl(id, value).catch((e) => logger.warn(`[${this.def.id}] could not set ${id}=${value}:`, e));
+      const control = agentControls(this.configOptions, this.modes).find((c) => c.id === id);
+      await apply(this.setControl(id, value), control?.label ?? id, control?.options.find((o) => o.value === value)?.label ?? value);
     }
+    if (notTaken.length === 0 || this.closing) return;
+    this.emit({
+      type: 'status',
+      level: 'warning',
+      message: `${this.def.displayName} didn't take this thread's saved ${notTaken.join(' or ')}, so it goes on with its own. Choose it again to retry.`,
+    });
   }
 
   private fail(e: unknown): void {
@@ -1010,7 +1054,8 @@ class AcpQuery {
     for (const answer of this.pendingPermissions) answer({ outcome: { outcome: 'cancelled' } });
     this.pendingPermissions.clear();
     this.rpc?.close();
-    if (this.proc && this.proc.exitCode === null) this.proc.kill();
+    if (this.late) clearTimeout(this.late.timer);
+    if (this.proc) void endAgent(this.proc, this.def.id);
     await this.mcp?.close().catch(() => {});
     this.events.end();
   }
@@ -1041,6 +1086,7 @@ class AcpQuery {
     }
     const started = Date.now();
     this.turns++;
+    this.endLateTurn('', false);
     this.resetTurn();
     let stopReason: AcpStopReason | null = null;
     let error: string | null = null;
@@ -1085,23 +1131,63 @@ class AcpQuery {
         : stopReason === 'max_tokens' ? `${this.def.displayName} hit its output token limit.`
           : stopReason === 'max_turn_requests' ? `${this.def.displayName} hit its limit of model requests for one turn.`
             : null);
-    // usage_update's cost covers the whole session: this turn's is the rise.
-    const turnCostUsd = this.sessionCost !== undefined ? this.runningCost.turnCost(this.sessionCost, failed) : undefined;
-    // ACP reports one model per session: the whole turn is the one chosen
-    // when it ended (a switch mid-turn is rare).
-    const model = this.models?.current || this.config.model || '';
     this.emit({
       type: 'result',
       subtype: stopReason === 'max_turn_requests' ? 'error_max_turns' : failed ? 'error_during_execution' : 'success',
       isError: failed,
       ...(reason && !shown ? { errors: [reason] } : {}),
       durationMs: Date.now() - started,
+      ...this.turnFigures(turnTokens, failed),
+    });
+  }
+
+  /** What a turn that ends now used, for its result. */
+  private turnFigures(turnTokens: TokenCounts | null, failed: boolean) {
+    // usage_update's cost covers the whole session: this turn's is the rise.
+    const turnCostUsd = this.sessionCost !== undefined ? this.runningCost.turnCost(this.sessionCost, failed) : undefined;
+    // ACP reports one model per session: the whole turn is the one chosen
+    // when it ended (a switch mid-turn is rare).
+    const model = this.models?.current || this.config.model || '';
+    return {
       numTurns: this.turns,
       ...(this.contextSize ? { contextWindow: this.contextSize } : {}),
       ...(turnCostUsd !== undefined ? { totalCostUsd: turnCostUsd, sessionCostUsd: this.sessionCost } : {}),
       ...(turnTokens ? { turnTokens } : {}),
       ...(model ? { models: [{ model, input: turnTokens?.input ?? 0, output: turnTokens?.output ?? 0, ...(turnCostUsd !== undefined ? { costUsd: turnCostUsd } : {}) }] } : {}),
-    });
+    };
+  }
+
+  /** The agent sent something for the thread: outside a prompt, it starts a
+   *  late turn or keeps the one under way going. */
+  private noteLate(): void {
+    if (this.promptInFlight || this.replaying || this.closing) return;
+    const now = Date.now();
+    if (this.late) clearTimeout(this.late.timer);
+    this.late = { from: this.late?.from ?? now, last: now, timer: setTimeout(() => this.lateTurnQuiet(), LATE_QUIET_MS) };
+  }
+
+  private lateTurnQuiet(): void {
+    if (!this.late) return;
+    // A question waits for the user, and a command can run on in silence.
+    const working = [...this.openTools].some((id) => id !== this.planCallId);
+    if (this.pendingPermissions.size > 0 || (working && Date.now() - this.late.last < LATE_TOOL_QUIET_MS)) {
+      this.late.timer = setTimeout(() => this.lateTurnQuiet(), LATE_QUIET_MS);
+      return;
+    }
+    this.endLateTurn('');
+  }
+
+  /** End the late turn, if there is one, with what it wrote in the history.
+   *  `report`: with a result of its own; the prompt that follows it brings
+   *  one for both. */
+  private endLateTurn(reason: string, report = true): void {
+    if (!this.late) return;
+    clearTimeout(this.late.timer);
+    const durationMs = this.late.last - this.late.from;
+    this.late = null;
+    this.flushText();
+    this.finishOpenTools(reason);
+    if (report) this.emit({ type: 'result', subtype: 'success', isError: false, durationMs, ...this.turnFigures(null, false) });
   }
 
   /** The prompt for `message`, Grove's instructions first while they are
@@ -1168,12 +1254,16 @@ class AcpQuery {
     // Prompts waiting for the agent to connect are part of what is stopped.
     const dropped = this.queue.length > 0;
     this.queue = [];
+    // So is an agent that hasn't finished starting, which may never answer:
+    // the session manager ends one that fails this, and starts it again.
+    if (!this.started) throw new Error(`${this.def.displayName} had not finished starting`);
     if (dropped && !this.promptInFlight) return 'unsent';
     if (!this.sessionId || !this.rpc) return;
     // The protocol asks clients to answer waiting permission requests first.
     for (const answer of this.pendingPermissions) answer({ outcome: { outcome: 'cancelled' } });
     this.pendingPermissions.clear();
     this.rpc.notify('session/cancel', { sessionId: this.sessionId });
+    this.endLateTurn('Cancelled');
     const inFlight = this.promptInFlight;
     // An agent that ignores the cancel fails this, and the session manager ends
     // it: the turn would otherwise run on, with every later prompt behind it.
@@ -1255,6 +1345,7 @@ class AcpQuery {
         if (update.content?.type !== 'text' || !update.content.text) return;
         const kind = update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thinking';
         const messageId = update.messageId ?? null;
+        this.noteLate();
         if (this.text.kind !== kind || (messageId && this.text.messageId && messageId !== this.text.messageId)) {
           this.flushText();
           this.text = { kind, buffer: '', messageId };
@@ -1340,6 +1431,7 @@ class AcpQuery {
     this.tools.set(id, call);
     // A late update to a call that already ended changes nothing shown.
     if (prev && !this.openTools.has(id)) return;
+    this.noteLate();
     if (!prev) {
       this.reportToolStart(call);
     } else {
@@ -1422,6 +1514,9 @@ class AcpQuery {
   private onPlan(entries: AcpPlanEntry[]): void {
     const input = { entries };
     const toolView = { kind: 'other' as const, summary: planSummary(entries) };
+    this.noteLate();
+    // A plan sent after the turn that had one ended is a new turn's.
+    if (this.planCallId && !this.openTools.has(this.planCallId)) this.planCallId = null;
     const isNew = !this.planCallId;
     const id = this.planCallId ?? `plan-${crypto.randomUUID()}`;
     this.planCallId = id;

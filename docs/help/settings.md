@@ -76,6 +76,8 @@ OpenCode (`opencode acp`) is built in too, for open models such as DeepSeek. It 
 With ACP agents:
 
 - Grove Bench's memory and Preview browser tools are offered to every ACP agent. They are served on this computer only, with a key for each thread. Agents that can't connect to a server by address start a small bridge program that comes with Grove Bench
+- If an agent doesn't take a thread's saved model or another of its settings within 20 seconds of starting, the thread says which and goes on with the agent's own
+- An agent can go on writing after it has answered. That stays in the thread, which shows as working until the agent has been quiet for 3 seconds (up to 2 minutes while a tool is still running)
 - Rewinding a thread starts the agent on a new session from that point, since ACP agents can't forget part of one
 - Your mode and tool rules work on the requests an agent sends before it acts. If an agent edits a file or runs a command without asking, the thread says so once, since nothing Grove Bench does can stop it. Set the agent to ask first (for Gemini CLI, leave YOLO off)
 - They load a project's own settings by their own rules, and those can run programs on your computer (hooks and MCP servers, for example). Grove Bench doesn't ask first, as it does for Claude Agent (see **Project Settings** in [The thread](thread-tab.md)), so only use them in projects you trust

@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { AcpAdapter, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
+import { AcpAdapter, CHOICES_TIMEOUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
+import { isRunning } from '../../__mocks__/process-trees.js';
 import { HostedProcess } from '../../process-host-spawn.js';
 import { startGroveMcpHttp } from '../grove-mcp-http.js';
 import { AUDIO_INLINE_BUDGET_BYTES, AUDIO_INLINE_MAX_BYTES } from '../file-attachments.js';
@@ -281,6 +282,114 @@ describe('AcpAdapter', () => {
     expect(rest.find((e) => e.type === 'tool_result' && e.toolUseId === 'slow')).toMatchObject({ isError: true, content: 'Cancelled' });
     expect(rest.at(-1)).toMatchObject({ type: 'result', isError: false });
     handle.close();
+  });
+
+  describe('what the agent sends after its turn ended', () => {
+    const texts = (events: AdapterEvent[]) => events.flatMap((e) => (e.type === 'assistant_text' ? [e.text] : []));
+    async function late(prompt: string) {
+      const handle = await new AcpAdapter(def()).start(config());
+      await until(handle, 'system_init');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      handle.sendMessage({ text: prompt });
+      expect(texts(await until(handle, 'result'))).toEqual(['Done']);
+      return handle;
+    }
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('stays in the thread, in a turn that ends once the agent is quiet', async () => {
+      const handle = await late('late');
+      const seen = await until(handle, 'tool_result');
+      await until(handle, 'partial_text', seen);
+      const rest = until(handle, 'result', seen);
+      await vi.advanceTimersByTimeAsync(LATE_QUIET_MS);
+      const events = await rest;
+      expect(texts(events)).toEqual(['By the way', 'all good']);
+      expect(events.find((e) => e.type === 'tool_result')).toMatchObject({ toolUseId: 'after', isError: false });
+      expect(events.at(-1)).toMatchObject({ isError: false, durationMs: 0, numTurns: 1 });
+      handle.close();
+    });
+
+    it('waits longer for a call under way, but not for good', async () => {
+      const handle = await late('late-tool');
+      const seen = await until(handle, 'assistant_tool_use');
+      let ended = false;
+      const rest = until(handle, 'result', seen).then((events) => { ended = true; return events; });
+      await vi.advanceTimersByTimeAsync(LATE_TOOL_QUIET_MS - LATE_QUIET_MS);
+      expect(ended).toBe(false);
+      await vi.advanceTimersByTimeAsync(2 * LATE_QUIET_MS);
+      expect((await rest).find((e) => e.type === 'tool_result')).toMatchObject({ toolUseId: 'after', isError: true });
+      handle.close();
+    });
+
+    it('ends at once on a stop, and joins the next prompt when one comes', async () => {
+      const stopped = await late('late-tool');
+      const before = await until(stopped, 'assistant_tool_use');
+      await stopped.interrupt!();
+      expect((await until(stopped, 'result', before)).at(-2)).toMatchObject({ type: 'tool_result', content: 'Cancelled' });
+      stopped.close();
+      vi.useRealTimers();
+
+      const handle = await late('late');
+      const seen = await until(handle, 'tool_result');
+      await until(handle, 'partial_text', seen);
+      handle.sendMessage({ text: 'echo' });
+      const events = await until(handle, 'result', seen);
+      expect(texts(events).slice(0, 2)).toEqual(['By the way', 'all good']);
+      expect(events.filter((e) => e.type === 'result')).toHaveLength(1);
+      handle.close();
+    });
+  });
+
+  describe('ending the agent', () => {
+    /** An agent that has started a process of its own, and both their pids. */
+    function withChild(scenario = 'default') {
+      const file = path.join(cwd, 'pids.json');
+      const agent = { ...def(scenario), env: { FAKE_ACP_SCENARIO: scenario, FAKE_ACP_PIDS: file } };
+      const pids = () => vi.waitFor(() => JSON.parse(fs.readFileSync(file, 'utf-8')) as number[], { timeout: 10_000 });
+      return { adapter: new AcpAdapter(agent), pids };
+    }
+    const allGone = (pids: number[]) => vi.waitFor(() => expect(pids.filter(isRunning)).toEqual([]), { timeout: 10_000 });
+
+    it('takes what it started with it, on a close, a failed start and a failed sign-in', async () => {
+      for (const scenario of ['default', 'auth']) {
+        const { adapter, pids } = withChild(scenario);
+        const handle = await adapter.start(config());
+        await until(handle, scenario === 'auth' ? 'error' : 'system_init');
+        const started = await pids();
+        if (scenario === 'default') handle.close();
+        await allGone(started);
+        fs.rmSync(path.join(cwd, 'pids.json'));
+      }
+      const { adapter, pids } = withChild('mute');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const handle = await adapter.start(config());
+        const failed = until(handle, 'error');
+        // It has started for real before its time is up.
+        while (!fs.existsSync(path.join(cwd, 'pids.json'))) await new Promise((resolve) => { setImmediate(resolve); });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await failed;
+      } finally {
+        vi.useRealTimers();
+      }
+      await allGone(await pids());
+    }, SPAWNS_TIMEOUT_MS);
+
+    it('takes what it started with it after a background request, and one that is aborted', async () => {
+      const done = withChild();
+      await done.adapter.generateText('You write commit messages', 'diff');
+      await allGone(await done.pids());
+      fs.rmSync(path.join(cwd, 'pids.json'));
+
+      const { adapter, pids } = withChild();
+      const prepared = adapter.prepareText('wait');
+      const started = await pids();
+      const abort = new AbortController();
+      const sent = expect(prepared.send('', { abortSignal: abort.signal })).rejects.toThrow('Aborted');
+      abort.abort();
+      await sent;
+      await allGone(started);
+    }, SPAWNS_TIMEOUT_MS);
   });
 
   it("fails the interrupt of a turn that won't stop, so its agent is ended", async () => {
@@ -624,11 +733,11 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
-  it('drops a message stopped before the agent connected, and runs the next', async () => {
+  it('fails a stop before the agent has started, so it is ended, and drops the message', async () => {
     const adapter = new AcpAdapter(def());
     const handle = await adapter.start(config());
     handle.sendMessage({ text: 'ask' });
-    expect(await handle.interrupt!()).toBe('unsent');
+    await expect(handle.interrupt!()).rejects.toThrow('Fake Agent had not finished starting');
     handle.sendMessage({ text: 'echo' });
     const events = await until(handle, 'result');
     // One turn, the second message's: 'ask' would have asked a permission.
@@ -637,6 +746,27 @@ describe('AcpAdapter', () => {
     expect(events.at(-1)).toMatchObject({ isError: false, numTurns: 1 });
     handle.close();
   });
+
+  it('goes on without a saved choice the agent never answers, and says which', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const adapter = new AcpAdapter(def('deaf'));
+      const handle = await adapter.start(config({ model: 'm2', controls: { 'acp:effort': 'high', 'acp:mode': 'yolo' } }));
+      const starting = until(handle, 'system_init');
+      // The fake agent opens the session in real time.
+      while (handle.getSessionId() === null) await new Promise((resolve) => { setImmediate(resolve); });
+      await vi.advanceTimersByTimeAsync(CHOICES_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const events = await starting;
+      expect(events.find((e) => e.type === 'status' && e.level === 'warning')).toMatchObject({
+        message: "Fake Agent didn't take this thread's saved model (Model 2) or Effort (High) or Agent mode (YOLO), so it goes on with its own. Choose it again to retry.",
+      });
+      expect(events.at(-1)).toMatchObject({ model: 'm1' });
+      handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, SPAWNS_TIMEOUT_MS);
 
   it("runs Grove's memory tools and reads of attached files without asking, as for Claude Code", async () => {
     const attachmentsDir = path.join(cwd, '..', 'attachments-s1');
