@@ -29,7 +29,7 @@
   import { lazyComponent } from '$lib/lazy-component.js';
   import { keepFocus, moveFocus } from '../../lib/return-focus.js';
   import { joinArgs, splitArgs } from '$lib/split-args.js';
-  import { CUSTOM_ACP_PREFIX } from '../../../shared/acp-agents.js';
+  import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import XIcon from '@lucide/svelte/icons/x';
   import PlusIcon from '@lucide/svelte/icons/plus';
@@ -277,7 +277,7 @@
     void moveFocus(() => [...(list?.isConnected ? list.querySelectorAll<HTMLElement>('[data-remove-agent]') : [])].at(Math.min(index, last)), () => acpNameInput);
   }
   async function addAcpAgent() {
-    const command = acpCommand.trim();
+    const command = unquoted(acpCommand);
     if (!command || addingAcp) return;
     const name = acpName.trim() || command;
     acpError = acpNameTaken(name) ? `There is already an agent called ${name}. Give this one another name, so you can tell them apart.` : '';

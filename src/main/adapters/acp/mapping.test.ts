@@ -182,6 +182,12 @@ describe('customAcpAgents', () => {
     ]);
   });
 
+  it('takes the quotes off a path saved with them', () => {
+    const commands = ['"C:\\My Files\\agent.exe"', " 'agent' ", '"a" "b"', '"half'];
+    const defs = customAcpAgents(commands.map((command, i) => ({ id: `a${i}`, name: '', command, args: [] })));
+    expect(defs.map((d) => d.command)).toEqual(['C:\\My Files\\agent.exe', 'agent', '"a" "b"', '"half']);
+  });
+
   it('passes on the variables an agent has', () => {
     const agent = { id: '', name: 'Kiro', command: 'kiro-cli', args: ['acp'] };
     const [withKey] = customAcpAgents([{ ...agent, env: { KIRO_API_KEY: 'enc:abc' } }]);

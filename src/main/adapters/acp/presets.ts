@@ -25,7 +25,7 @@ import type { AcpAgentSetting } from '../../../shared/types.js';
 import { powershellCommand } from '../../../shared/shell-command.js';
 import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
-import { CUSTOM_ACP_PREFIX } from '../../../shared/acp-agents.js';
+import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
 import { withAgentIds } from './agent-ids.js';
 import { openCodeEnv, verifyOpenRouterKey } from './opencode.js';
 import { verifyGeminiKey } from './gemini.js';
@@ -172,7 +172,7 @@ export function customAcpAgents(settings: readonly AcpAgentSetting[] | undefined
   const out: AcpAgentDefinition[] = [];
   const names = new Map<string, number>();
   for (const s of withAgentIds(settings ?? [])) {
-    const command = s.command.trim();
+    const command = unquoted(s.command);
     if (!command) continue;
     const name = s.name.trim() || command;
     const nth = (names.get(name.toLowerCase()) ?? 0) + 1;

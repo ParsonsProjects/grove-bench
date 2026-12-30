@@ -11,3 +11,11 @@ export function freeAgentId(id: string, taken: ReadonlySet<string>): string {
   for (let n = 2; taken.has(free); n++) free = `${id}-${n}`;
   return free;
 }
+
+/** A command without the quotes around it, as File Explorer's Copy as path
+ *  gives a path. */
+export function unquoted(command: string): string {
+  const text = command.trim();
+  const inner = /^"([^"]*)"$|^'([^']*)'$/.exec(text);
+  return inner ? (inner[1] ?? inner[2]).trim() : text;
+}

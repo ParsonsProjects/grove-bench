@@ -686,9 +686,9 @@ describe('SettingsPanel other agents (ACP)', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Edit agent Kiro' }));
     expect(screen.getByLabelText('Agent command')).toHaveValue('kiro-cli');
     await type('Agent name', 'Work');
-    await type('Agent command', 'kiro-two');
+    await type('Agent command', '"C:\\My Files\\kiro.exe"');
     await fireEvent.click(screen.getByRole('button', { name: 'Save agent' }));
-    const changed = { ...saved, name: 'Work', command: 'kiro-two' };
+    const changed = { ...saved, name: 'Work', command: 'C:\\My Files\\kiro.exe' };
     await waitFor(() => expect(lastSaved().acpAgents).toEqual([changed]));
 
     // The name is free again, its id isn't.
