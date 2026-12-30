@@ -637,6 +637,14 @@ export interface ProjectRuns {
   entries: ProjectRun[];
   /** Changes whenever what they run does. */
   fingerprint: string;
+  /** The question's own words, for an agent whose settings work in another
+   *  way than Claude Code's (projectSettingsQuestion). */
+  words?: {
+    /** Before the list. */
+    intro: string;
+    /** What starting without them means. */
+    without: string;
+  };
 }
 
 export interface ProjectRun {

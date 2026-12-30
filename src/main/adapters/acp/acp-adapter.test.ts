@@ -728,6 +728,64 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it('says a server of Grove\'s is connected once the agent has come to it, and not before', async () => {
+    const handle = await new AcpAdapter(def()).start(config({ memoryOperations: memoryOperations() }));
+    const init = (await until(handle, 'system_init')).at(-1);
+    expect(init).toMatchObject({ mcpServers: [{ name: 'grove-memory', status: 'pending' }] });
+    handle.sendMessage({ text: `steps ${JSON.stringify([{ server: 'grove-memory', call: 'memory_list', args: {} }])}` });
+    await until(handle, 'result');
+    expect(await handle.listMcpServers!()).toEqual([{ name: 'grove-memory', status: 'connected' }]);
+    handle.close();
+  });
+
+  it('says so when the agent never comes to it', async () => {
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const handle = await new AcpAdapter(def()).start(config({ memoryOperations: memoryOperations() }));
+      await until(handle, 'system_init');
+      const later = performance.timeOrigin + performance.now() + 60_000;
+      now.mockImplementation(() => later);
+      expect(await handle.listMcpServers!()).toEqual([{ name: 'grove-memory', status: 'failed', error: expect.stringContaining("hasn't connected") }]);
+      handle.close();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('tells an agent with trust of its own the user\'s answer, and the user once what a no turns off', async () => {
+    const start = vi.fn((_env: object, _cwd: string, skip: boolean): { env: Record<string, string>; mcpOff?: string } => (skip ? { env: {}, mcpOff: 'Not trusted.' } : { env: { FAKE_SPAWN: 'trusted' } }));
+    const projectTrust = { runs: async () => null, start };
+    const adapter = new AcpAdapter({ ...def(), projectTrust });
+    expect(await adapter.projectRuns!(cwd)).toBeNull();
+    expect(new AcpAdapter(def()).projectRuns).toBeUndefined();
+
+    const yes = await adapter.start(config({ memoryOperations: memoryOperations() }));
+    await until(yes, 'system_init');
+    yes.sendMessage({ text: 'env' });
+    expect((await until(yes, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: expect.stringContaining('"trusted"') });
+    yes.close();
+
+    const warnings: AdapterEvent[] = [];
+    for (let i = 0; i < 2; i++) {
+      const no = await adapter.start(config({ memoryOperations: memoryOperations(), skipProjectSettings: true }));
+      await until(no, 'system_init');
+      expect(await no.listMcpServers!()).toEqual([{ name: 'grove-memory', status: 'disabled', error: 'Not trusted.' }]);
+      no.sendMessage({ text: 'env' });
+      warnings.push(...(await until(no, 'result')).filter((e) => e.type === 'status'));
+      no.close();
+    }
+    expect(warnings).toEqual([expect.objectContaining({ level: 'warning', message: expect.stringContaining('Not trusted.') })]);
+  });
+
+  it("doesn't clear a thread onto project settings the user hasn't answered about", async () => {
+    const adapter = new AcpAdapter({ ...def(), projectTrust: { runs: async () => null, start: () => ({ env: {} }) } });
+    const handle = await adapter.start(config({ onProjectSettingsChange: async () => false }));
+    await until(handle, 'system_init');
+    handle.sendMessage({ text: '/clear' });
+    expect((await until(handle, 'result')).at(-1)).toMatchObject({ isError: true, errors: [expect.stringContaining('settings changed')] });
+    handle.close();
+  });
+
   describe('a call to a Preview tool that acts', () => {
     const evalCall = (script: string) => ({ call: 'preview_eval', args: { script } });
     /** An agent's request about it, named the way OpenCode does. */

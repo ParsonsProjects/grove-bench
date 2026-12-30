@@ -50,6 +50,8 @@ export interface GroveCall {
 export interface GroveMcpOptions {
   /** Whether a call may run: null, or what to tell the agent if not. */
   gate?: (call: GroveCall) => Promise<string | null>;
+  /** An agent reached this server. */
+  onContact?: (server: GroveServerName) => void;
   /** How often a waiting call tells the agent it still is. */
   keepAliveMs?: number;
 }
@@ -121,6 +123,7 @@ export async function startGroveMcpHttp(servers: GroveServer[], options: GroveMc
       res.writeHead(404).end();
       return;
     }
+    options.onContact?.(def.name);
     let body: unknown;
     if (req.method === 'POST') {
       const chunks: Buffer[] = [];

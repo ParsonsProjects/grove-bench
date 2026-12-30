@@ -209,6 +209,7 @@ vi.mock('./app-state.js', async (importOriginal) => {
     ...(await importOriginal<object>()),
     loadProjectTrust: (key: string) => saved[key] ?? {},
     saveProjectTrust: (key: string, answers: Record<string, 'use' | 'without'>) => { if (!('unsaved' in answers)) saved[key] = { ...saved[key], ...answers }; },
+    forgetProjectTrust: (key: string, ids: string[]) => { for (const id of ids) delete saved[key]?.[id]; },
   };
 });
 
@@ -2493,6 +2494,25 @@ describe("a project's own agent settings", () => {
     open('trust-stop-2');
     await asked('trust-stop-2');
     await sessionManager.destroySession('trust-stop-2');
+  });
+
+  it('are asked about again when the user wants to change the answer', async () => {
+    setRuns(runs('again-1'));
+    open('trust-again');
+    await answer('trust-again', 'Start without them');
+    await vi.waitFor(() => expect(sessionManager.getSession('trust-again')?.queryHandle).toBeTruthy());
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(true);
+
+    expect(await sessionManager.askProjectSettingsAgain('trust-again')).toBe(true);
+    await answer('trust-again', 'Use them');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    expect(mockAdapter.lastConfig!.skipProjectSettings).toBe(false);
+
+    // Nothing to ask about: the agent goes on.
+    setRuns(null);
+    expect(await sessionManager.askProjectSettingsAgain('trust-again')).toBe(false);
+    expect(mockAdapter.startCallCount).toBe(2);
+    await sessionManager.destroySession('trust-again');
   });
 
   it('do not hold up closing a thread that waits for the answer', async () => {

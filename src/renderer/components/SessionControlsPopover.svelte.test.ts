@@ -72,6 +72,25 @@ async function pickCodex() {
 }
 
 describe('SessionControlsPopover', () => {
+  it("asks again about the project's settings, for an agent Grove asks that about", async () => {
+    mockGroveBench.listAdapters.mockResolvedValue([{ id: 'claude-code', displayName: 'Claude Agent', capabilities: { asksProjectSettings: true } }]);
+    mockGroveBench.askProjectSettingsAgain.mockResolvedValueOnce(false);
+    await openPopover();
+    await unfold('Agent');
+    await fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    expect(mockGroveBench.askProjectSettingsAgain).toHaveBeenCalledWith(SID);
+    expect(await screen.findByText('This project has nothing to ask about.')).toBeInTheDocument();
+    // The question comes in the thread, so the popup goes.
+    await fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Agent settings' })).not.toBeInTheDocument());
+  });
+
+  it("doesn't offer that for an agent it isn't asked about", async () => {
+    await openPopover();
+    await unfold('Agent');
+    expect(screen.queryByRole('button', { name: 'Ask again' })).not.toBeInTheDocument();
+  });
+
   it('opens when the plan usage alert asks to show this thread\'s usage, and only for this thread', async () => {
     render(SessionControlsPopover, { props: { sessionId: SID, modelOptions: MODELS } });
     planAlertStore.usageRequest = 'another-thread';

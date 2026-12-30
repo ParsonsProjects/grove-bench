@@ -1530,6 +1530,10 @@ export function registerHandlers() {
     return sessionManager.getMcpContextCost(sessionId);
   });
 
+  ipcMain.handle(IPC.AGENT_ASK_PROJECT_SETTINGS, (_event, sessionId: string) => {
+    return sessionManager.askProjectSettingsAgain(sessionId);
+  });
+
   ipcMain.handle(IPC.AGENT_MCP_RECONNECT, (_event, sessionId: string, serverName: string) => {
     return sessionManager.reconnectMcpServer(sessionId, serverName);
   });

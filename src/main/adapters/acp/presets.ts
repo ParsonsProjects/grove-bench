@@ -28,7 +28,7 @@ import { slugify } from '../../../shared/slug.js';
 import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
 import { openCodeEnv, openCodeModeNote, verifyOpenRouterKey } from './opencode.js';
-import { noSubagentsArgs } from './gemini-settings.js';
+import { geminiProjectRuns, geminiTrustStart, noSubagentsArgs } from './gemini-settings.js';
 import { geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
 
 export const ACP_PRESETS: AcpAgentDefinition[] = [
@@ -56,6 +56,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     },
     verifyApiKey: (key) => verifyGeminiKey(key),
     spawnArgs: noSubagentsArgs,
+    projectTrust: { runs: (cwd) => geminiProjectRuns(cwd), start: geminiTrustStart },
     readCall: readGeminiCall,
     titleShowsArguments: geminiTitleShows,
     installCommand: 'npm install -g @google/gemini-cli',

@@ -210,6 +210,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.AGENT_MCP_LIST, sessionId),
   getMcpContextCost: (sessionId: string) =>
     ipcRenderer.invoke(IPC.AGENT_MCP_CONTEXT_COST, sessionId),
+  askProjectSettingsAgain: (sessionId: string) =>
+    ipcRenderer.invoke(IPC.AGENT_ASK_PROJECT_SETTINGS, sessionId),
   reconnectMcpServer: (sessionId: string, serverName: string) =>
     ipcRenderer.invoke(IPC.AGENT_MCP_RECONNECT, sessionId, serverName),
   setMcpServerEnabled: (sessionId: string, serverName: string, enabled: boolean) =>

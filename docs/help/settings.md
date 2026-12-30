@@ -85,12 +85,13 @@ Gemini CLI's subagents are turned off too: they start without asking and run too
 
 With ACP agents:
 
-- Grove Bench's memory and Preview browser tools are offered to every ACP agent. They are served on this computer only, with a key for each thread. Agents that can't connect to a server by address start a small bridge program that comes with Grove Bench. Clicking, typing, pressing keys and running JavaScript in the Preview ask you even when the agent itself doesn't
+- Grove Bench's memory and Preview browser tools are offered to every ACP agent. They are served on this computer only, with a key for each thread. Agents that can't connect to a server by address start a small bridge program that comes with Grove Bench. Clicking, typing, pressing keys and running JavaScript in the Preview ask you even when the agent itself doesn't. The thread's **MCP servers** list shows these servers as connected once the agent has reached them, and says so if it hasn't. It doesn't list the agent's other servers
 - If an agent doesn't take a thread's saved model or another of its settings within 20 seconds of starting, the thread says which and goes on with the agent's own
 - An agent can go on writing after it has answered. That stays in the thread, which shows as working until the agent has been quiet for 3 seconds (up to 2 minutes while a tool is still running)
 - Rewinding a thread starts the agent on a new session from that point, since ACP agents can't forget part of one
 - Your mode and tool rules work on the requests an agent sends before it acts. If an agent edits a file or runs a command without asking, the thread says so once, since nothing Grove Bench does can stop it. Set the agent to ask first (for Gemini CLI, leave YOLO off). When an agent doesn't say which command or address a request is for, rules that name some can't be checked: you are asked, also after **Always allow** if a deny rule names some. Gemini CLI 0.40 to 0.74 shows the command, so your rules and Read-safe work on it there
-- They load a project's own settings by their own rules, and those can run programs on your computer (hooks and MCP servers, for example). Grove Bench doesn't ask first, as it does for Claude Agent (see **Project Settings** in [The thread](thread-tab.md)), so only use them in projects you trust
+- Gemini CLI uses a project's own settings, and any MCP server, only in a folder it trusts. Grove Bench asks you about that once per project (see **Project Settings** in [The thread](thread-tab.md))
+- The others load a project's own settings by their own rules, and those can run programs on your computer (hooks and MCP servers, for example). Grove Bench doesn't ask first, so only use them in projects you trust
 - Their skills can be run, scheduled and added, but not turned off or suggested. Plugins and plan usage are not managed for them
 
 ## The gate (Permissions)

@@ -12,13 +12,14 @@
   import AlphaBadge from './AlphaBadge.svelte';
   import PopupRow from './PopupRow.svelte';
   import UsageSection from './UsageSection.svelte';
+  import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import { menuItem, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { cn } from '$lib/utils.js';
 
-  let { agentId, agentName, agents, onagent, started = false, models, model, onmodel, controls, valueOf, oncontrol, initial = 'model' }: {
+  let { agentId, agentName, agents, onagent, started = false, models, model, onmodel, controls, valueOf, oncontrol, onaskproject, initial = 'model' }: {
     agentId: string;
     agentName: string;
     agents: { id: string; displayName: string; stage?: string; capabilities?: Record<string, boolean> }[];
@@ -31,11 +32,23 @@
     controls: readonly ControlDescriptor[];
     valueOf: (controlId: string) => string | undefined;
     oncontrol: (controlId: string, value: string) => void;
+    /** Asks again whether the agent may use the project's own settings, for
+     *  an agent Grove asks that about. Resolves to what to say about it. */
+    onaskproject?: () => Promise<string>;
     /** The line that starts open: 'model', 'usage', 'agent' or a control. */
     initial?: string;
   } = $props();
 
   const uid = $props.id();
+  let askedProject = $state('');
+  async function askProject() {
+    askedProject = '';
+    try {
+      askedProject = await onaskproject!();
+    } catch {
+      askedProject = "That didn't work. Try again.";
+    }
+  }
   // svelte-ignore state_referenced_locally
   let openRow = $state<string | null>(initial);
   const toggle = (row: string) => { openRow = openRow === row ? null : row; };
@@ -126,6 +139,13 @@
   {/each}
   {#if agentChoices.find((a) => a.id === agentId)?.capabilities?.asksProjectSettings === false}
     <p class="px-3 py-1 text-caption text-muted-foreground">{agentName} loads a project's own settings without asking you first. They can run programs.</p>
+  {/if}
+  {#if onaskproject}
+    <div class="flex items-center gap-2 px-3 py-1 text-caption text-muted-foreground">
+      <span>Grove Bench asks before {agentName} uses this project's settings.</span>
+      <Button variant="subtle" size="2xs" class="ml-auto" onclick={askProject} title="Forget your answer for this project and ask again. The agent restarts for it">Ask again</Button>
+    </div>
+    <p class="px-3 text-caption text-muted-foreground" role="status">{askedProject}</p>
   {/if}
 </PopupRow>
 <UsageSection providerId={agentId} {agentName} open={openRow === 'usage'} ontoggle={() => toggle('usage')} />
