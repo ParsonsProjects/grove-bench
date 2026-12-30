@@ -24,6 +24,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   memoryAutoSave: false,
   memoryCompactTimeoutSeconds: 300,
   backgroundModels: {},
+  plainModel: { provider: '', baseUrl: '', model: '', jobs: [] },
   autoInstallDeps: false,
   submoduleSetup: 'off',
   worktreeFolder: '',
@@ -65,6 +66,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
  *  than on every key; everything else saves as soon as it changes. */
 const TEXT_SETTINGS: ReadonlySet<string> = new Set<keyof GroveBenchSettings>([
   'defaultSystemPromptAppend', 'defaultBaseBranch', 'branchNamingRule',
+  'plainModel', // its model's name is typed
 ]);
 const TEXT_SAVE_DELAY_MS = 500;
 

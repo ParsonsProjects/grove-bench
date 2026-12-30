@@ -10,7 +10,7 @@ Its header has the thread's name and project, then:
 
 ## Thread Goal
 
-A box at the top of the thread says what the thread is trying to get done. The agent writes it once, after its first reply, using its background model. A long goal is cut off after two lines; click it to see all of it. Hovering the thread in the sidebar shows the goal too.
+A box at the top of the thread says what the thread is trying to get done. The agent writes it once, after its first reply, using its background model (or a [model API](settings.md#model-api) does, if you gave it the job). A long goal is cut off after two lines; click it to see all of it. Hovering the thread in the sidebar shows the goal too.
 
 - **Edit** (pencil): type your own goal and press `Enter` (`Esc` cancels). A goal you typed is never replaced automatically. Clear the text to remove it, and the box goes with it.
 - **Refresh**: write a new goal from the thread so far, for when the work has moved on. This replaces the current goal, including one you typed, and costs one model call.

@@ -1,5 +1,5 @@
 import { git, validateBranchName, branchExistsAnywhere } from './git.js';
-import type { AgentAdapter } from './adapters/types.js';
+import type { TextSource } from './plain-model.js';
 import { assertTextGeneration, generateBackgroundText, unwrapFence } from './background-text.js';
 import { isTempBranch } from '../shared/temp-branch.js';
 
@@ -146,7 +146,7 @@ export async function uniqueBranchName(repoPath: string, name: string): Promise<
  *  Returns a valid name that doesn't exist yet. */
 export async function generateBranchName(
   opts: { repoPath: string; cwd: string; task: string; title?: string | null; rule?: string | null },
-  adapter: AgentAdapter,
+  adapter: TextSource,
 ): Promise<string> {
   assertTextGeneration(adapter);
   const recentBranches = await recentBranchNames(opts.repoPath);

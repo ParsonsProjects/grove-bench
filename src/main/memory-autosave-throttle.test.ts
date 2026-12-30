@@ -27,7 +27,9 @@ const mockMemory = vi.hoisted(() => ({
   FULL_CONVENTIONS_BYTES: 6 * 1024,
 }));
 
-const appSettings = vi.hoisted(() => ({ memoryAutoSave: true, backgroundModels: {} }));
+const appSettings = vi.hoisted(() => ({ memoryAutoSave: true, backgroundModels: {} }))
+const plainModel = vi.hoisted((): { source: unknown } => ({ source: null }));
+vi.mock('./plain-model.js', () => ({ plainModelFor: () => plainModel.source }));;
 vi.mock('./settings.js', () => ({ getSettings: () => appSettings }));
 vi.mock('./memory.js', () => mockMemory);
 vi.mock('./memory-compact.js', () => ({ expireSessionNotes: vi.fn(() => []) }));
@@ -150,6 +152,19 @@ describe('triggerTurnAutoSave throttling', () => {
     await triggerTurnAutoSave({ ...opts(makeEvents(3)).o, adapterType: 'custom-adapter' });
 
     expect(own.generateText).toHaveBeenCalledTimes(1);
+    expect(adapter.generateText).not.toHaveBeenCalled();
+  });
+
+  it('runs extraction on the model API the user gave the job to, even when the agent is gone', async () => {
+    const generateText = vi.fn(async () => EMPTY_RESULT);
+    adapterRegistry.get.mockReturnValue(undefined);
+    plainModel.source = { id: 'plain-model', displayName: 'Ollama', generateText };
+    try {
+      await triggerTurnAutoSave({ ...opts(makeEvents(3)).o, adapterType: 'gone' });
+    } finally {
+      plainModel.source = null;
+    }
+    expect(generateText).toHaveBeenCalledTimes(1);
     expect(adapter.generateText).not.toHaveBeenCalled();
   });
 

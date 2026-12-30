@@ -10,13 +10,14 @@ import { worktreeManager } from './worktree-manager.js';
  * commit messages and skill suggestions. Each task runs on the agent of the
  * conversation it belongs to, so a conversation's content only goes to the
  * provider the user chose for it, and uses that agent's cheap background
- * model rather than its conversation model. After a switch to another agent
+ * model rather than its conversation model. The user can give some of these
+ * jobs to a model API instead (plain-model.ts). After a switch to another agent
  * the tasks read only what came after it (agent-handoff.ts).
  */
 
 /** The user's pick in Settings > Agents, else the adapter's own cheap default,
  *  else undefined (the agent's default model). */
-export function backgroundModelFor(adapter: AgentAdapter): string | undefined {
+export function backgroundModelFor(adapter: Pick<AgentAdapter, 'id' | 'backgroundModel'>): string | undefined {
   return getSettings().backgroundModels?.[adapter.id] || adapter.backgroundModel || undefined;
 }
 

@@ -139,6 +139,7 @@ const SETTINGS = {
   memoryAutoSave: false,
   memoryCompactTimeoutSeconds: 300,
   backgroundModels: {},
+  plainModel: { provider: '', baseUrl: '', model: '', jobs: [] },
   autoInstallDeps: false,
   worktreeFolder: '',
   previewAgentTools: true,
@@ -896,6 +897,11 @@ const api: Record<string, unknown> = {
     ? { ok: true as const, configDir: `C:\\Users\\demo\\.claude-${name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')}` }
     : { ok: false as const, error: 'Enter a name for the account, such as Work.' },
   sealSecret: async () => 'enc:demo',
+  plainModelKeyState: async () => ({ saved: false, canStore: true }),
+  savePlainModelKey: async () => ({ saved: true, canStore: true }),
+  clearPlainModelKey: async () => ({ saved: false, canStore: true }),
+  listPlainModels: async () => ['gemma3:12b', 'llama3.2:3b', 'qwen3:8b'],
+  testPlainModel: async () => 840,
   addClaudeAccount: async (): Promise<never> => { throw new Error('Adding accounts is not available in the demo.'); },
   getAdapterControls: async (adapterType?: string) => adapterType === 'codex' ? [
     { id: 'permissionMode', label: 'Mode', default: 'default', options: [

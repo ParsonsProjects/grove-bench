@@ -4,6 +4,11 @@ vi.mock('./background-tasks.js', () => ({ backgroundModelFor: () => 'small-model
 vi.mock('./logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 const settingsMock = vi.hoisted(() => ({ promptSuggestions: true, backgroundPromptSuggestions: true }));
 vi.mock('./settings.js', () => ({ getSettings: () => settingsMock }));
+const plainModel = vi.hoisted((): { source: unknown } => ({ source: null }));
+vi.mock('./plain-model.js', () => ({
+  plainModelFor: () => plainModel.source,
+  plainModelAttemptKey: () => (plainModel.source ? 'plain' : ''),
+}));
 const goal = vi.hoisted(() => ({ text: null as string | null }));
 vi.mock('./worktree-manager.js', () => ({
   worktreeManager: { getGoal: vi.fn(async () => ({ text: goal.text, source: goal.text ? 'auto' : null, hidden: false })) },
@@ -162,6 +167,20 @@ describe('SessionPromptSuggestions', () => {
     new SessionPromptSuggestions().afterTurn(makeSession(generateText), result(), emit, () => true);
     await settle();
     expect(generateText).toHaveBeenCalledWith(SUGGESTION_SYSTEM_PROMPT, expect.stringContaining('Also Excel'), expect.objectContaining({ cwd: '/wt', model: 'small-model', brief: true, instructionFiles: false }));
+    expect(emit).toHaveBeenCalledWith({ type: 'prompt_suggestion', suggestion: 'Run the tests' });
+  });
+
+  it('asks the model API the user gave the job to instead', async () => {
+    const own = vi.fn(async () => 'Own');
+    const emit = vi.fn();
+    plainModel.source = { id: 'plain-model', displayName: 'Ollama', generateText: async () => 'Run the tests' };
+    try {
+      new SessionPromptSuggestions().afterTurn(makeSession(own), result(), emit, () => true);
+      await settle();
+    } finally {
+      plainModel.source = null;
+    }
+    expect(own).not.toHaveBeenCalled();
     expect(emit).toHaveBeenCalledWith({ type: 'prompt_suggestion', suggestion: 'Run the tests' });
   });
 

@@ -7,6 +7,7 @@ import { subagentParent, type AgentEvent, type MemoryEntry } from '../shared/typ
 import { stampUpdatedAt } from '../shared/memory-file.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { backgroundAgentFor, backgroundModelFor } from './background-tasks.js';
+import { plainModelFor, type TextSource } from './plain-model.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
 import { extractJsonObject } from './extract-json.js';
 
@@ -450,7 +451,7 @@ async function runExtraction(
   sessionNotePath: string,
   cancelled: AbortSignal,
 ): Promise<Extraction | null> {
-  const adapter = backgroundAgentFor(adapterType);
+  const adapter: TextSource | null | undefined = plainModelFor('memoryNotes') ?? backgroundAgentFor(adapterType);
   if (!adapter) {
     logger.info(`[memory-autosave] The agent "${adapterType}" is gone, so extraction is skipped`);
     return null;
@@ -478,7 +479,7 @@ async function runExtraction(
         // and Windows can't delete a folder a process runs in.
         cwd: repoPath,
         purpose: 'memory save',
-        abortSignal: AbortSignal.any([cancelled, AbortSignal.timeout(EXTRACTION_TIMEOUT_MS)]),
+        abortSignal: AbortSignal.any([cancelled, AbortSignal.timeout(Math.max(EXTRACTION_TIMEOUT_MS, adapter.textTimeoutMs ?? 0))]),
         model: backgroundModelFor(adapter),
         // Most of the request otherwise, and none of it is worth saving again.
         instructionFiles: false,

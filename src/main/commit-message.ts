@@ -1,5 +1,5 @@
 import { git, gitPatch } from './git.js';
-import type { AgentAdapter } from './adapters/types.js';
+import type { TextSource } from './plain-model.js';
 import { assertTextGeneration, generateBackgroundText, unwrapFence } from './background-text.js';
 
 /** Cap on the staged patch included in the prompt. The --stat summary goes in
@@ -154,7 +154,7 @@ export function cleanCommitMessage(raw: string): string {
 }
 
 /** Generate a commit message for the staged changes via the adapter's text generation. */
-export async function generateCommitMessage(worktreePath: string, adapter: AgentAdapter): Promise<string> {
+export async function generateCommitMessage(worktreePath: string, adapter: TextSource): Promise<string> {
   assertTextGeneration(adapter);
 
   // Together: when nothing is staged, the diff is empty and quick.

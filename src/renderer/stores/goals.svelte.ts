@@ -120,7 +120,7 @@ class GoalStore {
     this.generating[sessionId] = true;
     try {
       // A thread whose agent is gone asks which agent to use first.
-      const substitute = await backgroundAgentStore.substituteFor(sessionId, 'write a goal');
+      const substitute = await backgroundAgentStore.substituteFor(sessionId, 'write a goal', 'goals');
       if (substitute === null) return;
       this.set(sessionId, await window.groveBench.refreshConversationGoal(sessionId, substitute));
     } catch (e) {

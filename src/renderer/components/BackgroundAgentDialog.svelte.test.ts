@@ -27,7 +27,7 @@ afterEach(() => {
 describe('BackgroundAgentDialog', () => {
   it('names the missing agent, offers the default, and answers with it', async () => {
     render(BackgroundAgentDialog);
-    const answer = backgroundAgentStore.substituteFor('gone', 'write a commit message');
+    const answer = backgroundAgentStore.substituteFor('gone', 'write a commit message', 'commitMessages');
     await waitFor(() => expect(screen.getByText('my-agent')).toBeInTheDocument());
     expect(screen.getByText(/To write a commit message/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Use Claude Agent' }));
@@ -36,7 +36,7 @@ describe('BackgroundAgentDialog', () => {
 
   it('sends nothing on Cancel', async () => {
     render(BackgroundAgentDialog);
-    const answer = backgroundAgentStore.substituteFor('gone', 'write a goal');
+    const answer = backgroundAgentStore.substituteFor('gone', 'write a goal', 'goals');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument());
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(await answer).toBeNull();

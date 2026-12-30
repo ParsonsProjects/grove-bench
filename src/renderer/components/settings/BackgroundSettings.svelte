@@ -5,6 +5,7 @@
   import type { SettingsSectionId } from '$lib/settings-search.js';
   import CheckboxSetting from './CheckboxSetting.svelte';
   import NumberSetting from './NumberSetting.svelte';
+  import PlainModelSettings from './PlainModelSettings.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
 
   let { ongoto }: { ongoto: (section: SettingsSectionId) => void } = $props();
@@ -12,7 +13,8 @@
 
 <p class="text-xs text-muted-foreground leading-relaxed">
   Memory, skill suggestions and thread goals run on each thread's own agent, using its background model, set under
-  <Button variant="link" size="inline" onclick={() => ongoto('agents')}>Grovekeepers (Agents)</Button>.
+  <Button variant="link" size="inline" onclick={() => ongoto('agents')}>Grovekeepers (Agents)</Button>,
+  unless you give them to a model API below.
 </p>
 
 <SettingsGroup title="Project memory">
@@ -70,3 +72,5 @@
     description="Stops a thread's agent to save memory and CPU. It wakes when you open it or send it a message, with the same mode and &quot;always allow&quot; choices. 0 turns this off."
   />
 </SettingsGroup>
+
+<PlainModelSettings />

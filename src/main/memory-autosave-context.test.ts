@@ -14,7 +14,7 @@ const adapter = vi.hoisted(() => ({
 }));
 
 vi.mock('./settings.js', () => ({
-  getSettings: () => ({ memoryAutoSave: true, backgroundModels: {} }),
+  getSettings: () => ({ memoryAutoSave: true, backgroundModels: {}, plainModel: { provider: '', baseUrl: '', model: '', jobs: [] } }),
 }));
 vi.mock('./memory-compact.js', () => ({ expireSessionNotes: vi.fn(() => []) }));
 vi.mock('./logger.js', () => ({

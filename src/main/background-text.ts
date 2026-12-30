@@ -1,32 +1,34 @@
 import type { AgentAdapter } from './adapters/types.js';
+import type { TextSource } from './plain-model.js';
 import { backgroundModelFor } from './background-tasks.js';
 
 /**
  * One-reply background requests (branch names, commit messages, conversation
- * goals): the conversation's agent, its background model, and a time limit.
+ * goals): the conversation's agent on its background model, or the model API
+ * the user gave the job to (plain-model.ts), and a time limit.
  */
 
 /** How long a background request may take before it is given up. */
 export const BACKGROUND_TEXT_TIMEOUT_MS = 60_000;
 
-type TextAgent = AgentAdapter & { generateText: NonNullable<AgentAdapter['generateText']> };
+type TextAgent = TextSource & { generateText: NonNullable<AgentAdapter['generateText']> };
 
 /** Throw unless the agent can generate text. Callers run it before any slow
  *  work (reading a diff, say), so an agent without it fails fast. */
-export function assertTextGeneration(adapter: AgentAdapter): asserts adapter is TextAgent {
+export function assertTextGeneration(adapter: TextSource): asserts adapter is TextAgent {
   if (!adapter.generateText) {
     throw new Error(`The ${adapter.displayName} agent does not support text generation`);
   }
 }
 
 /** Ask the agent for one short reply on its background model, with as little
- *  reasoning as the model allows (`brief`), giving up after `timeoutMs` or
- *  when `signal` aborts. `purpose` names the request in the token log
+ *  reasoning as the model allows (`brief`), giving up after `timeoutMs` (or
+ *  the source's own limit, when that is longer) or when `signal` aborts. `purpose` names the request in the token log
  *  (token-usage-log.ts). `instructionFiles: false` leaves the project's
  *  instruction files out, for a reply that doesn't follow its rules. Throws
  *  when the agent can't generate text. */
 export async function generateBackgroundText(
-  adapter: AgentAdapter,
+  adapter: TextSource,
   systemPrompt: string,
   userMessage: string,
   cwd: string,
@@ -35,7 +37,7 @@ export async function generateBackgroundText(
   assertTextGeneration(adapter);
   signal?.throwIfAborted();
   const abortController = new AbortController();
-  const timeout = setTimeout(() => abortController.abort(), timeoutMs);
+  const timeout = setTimeout(() => abortController.abort(), Math.max(timeoutMs, adapter.textTimeoutMs ?? 0));
   const abort = () => abortController.abort();
   signal?.addEventListener('abort', abort, { once: true });
   try {

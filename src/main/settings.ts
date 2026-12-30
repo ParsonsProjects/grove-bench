@@ -7,6 +7,7 @@ import { effectiveCompactTimeoutSeconds } from '../shared/compact-timeout.js';
 import { migrateRaw, stampSchemaVersion, type Migration } from './persisted-state.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
+import { PLAIN_MODEL_JOBS, PLAIN_MODEL_PROVIDERS } from '../shared/plain-model.js';
 
 const DEFAULT_SETTINGS: GroveBenchSettings = {
   // Permission & Security
@@ -34,6 +35,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   memoryAutoSave: false, // off: each save is a model call the user pays for
   memoryCompactTimeoutSeconds: 300,
   backgroundModels: {},
+  plainModel: { provider: '', baseUrl: '', model: '', jobs: [] },
 
   // Worktree
   autoInstallDeps: false,
@@ -274,6 +276,12 @@ const settingsSchema = z.object({
   memoryCompactTimeoutSeconds: z.number().transform(effectiveCompactTimeoutSeconds)
     .catch(DEFAULT_SETTINGS.memoryCompactTimeoutSeconds),
   backgroundModels: z.record(z.string(), z.string()).catch(DEFAULT_SETTINGS.backgroundModels),
+  plainModel: z.object({
+    provider: z.enum(['', ...PLAIN_MODEL_PROVIDERS]),
+    baseUrl: z.string().catch(''),
+    model: z.string().catch(''),
+    jobs: z.array(z.enum(PLAIN_MODEL_JOBS)).catch([]),
+  }).catch(DEFAULT_SETTINGS.plainModel),
 
   autoInstallDeps: z.boolean().catch(DEFAULT_SETTINGS.autoInstallDeps),
   submoduleSetup: z.enum(SUBMODULE_SETUPS).catch(DEFAULT_SETTINGS.submoduleSetup),

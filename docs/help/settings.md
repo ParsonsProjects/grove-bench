@@ -31,7 +31,7 @@ There is one group per agent, each with:
 
   Once the agent is signed in, the ways in fold under **Switch account or use an API key**
 - **Default model**: Pick the model new threads with this agent start on. The list comes from the agent itself and updates after a thread starts, so new models appear without an app update. **Default** follows the agent's own default model (shown in brackets). A model ID typed in an older version stays in the list, marked "custom"
-- **Background model**: The model used for this agent's background tasks: memory notes, memory compaction, commit messages, skill suggestions and thread goals. **Default** is the agent's own cheap model (Haiku 4.5 for Claude Agent). Each task runs on the agent of the thread it belongs to, so a thread's content only goes to the provider you chose for it. If that agent is no longer set up, Grove Bench asks which agent to use before writing a commit message or goal for the thread, and skips its memory notes
+- **Background model**: The model used for this agent's background tasks: memory notes, memory compaction, commit messages, skill suggestions and thread goals. **Default** is the agent's own cheap model (Haiku 4.5 for Claude Agent). Each task runs on the agent of the thread it belongs to, so a thread's content only goes to the provider you chose for it. If that agent is no longer set up, Grove Bench asks which agent to use before writing a commit message or goal for the thread, and skips its memory notes. To give some of these to a model API or a local model instead, see [Model API](#model-api)
 - **Default permission mode**: The mode new threads with this agent start in. Only the modes the agent offers on its default model are listed. See [Mode](status-bar.md#mode) for what each mode allows. For Claude Agent:
   - **Ask**: checks with you before each edit or command; reading files and read-only commands run without asking
   - **Plan**: explores and plans without editing files
@@ -145,7 +145,7 @@ What every thread has used, removed threads included, over **Today**, **7 days**
 
 ## Tending (Background work)
 
-Memory, skill suggestions and thread goals run on each thread's own agent, using its background model (see [Grovekeepers (Agents)](#grovekeepers-agents)).
+Memory, skill suggestions and thread goals run on each thread's own agent, using its background model (see [Grovekeepers (Agents)](#grovekeepers-agents)), unless you give them to a [model API](#model-api).
 
 - **Auto-save project memory**: see [Project memory](memory.md)
 - **Compaction timeout**: Stop a compaction step (planning, or merging one group) that runs longer than this many seconds, from 30 to 3600 (an hour). A value saved outside that range is moved into it. Default 300 (5 minutes)
@@ -154,6 +154,29 @@ Memory, skill suggestions and thread goals run on each thread's own agent, using
 - **Suggest skills automatically**: After each finished turn, look for requests and commands you repeat and suggest skills for them. Each run is a model call. Off by default; the **Suggest** button in the Skills drawer (**Skills** in the sidebar, or in the thread's **⋯** menu) does the same on demand
 - **Show the thread goal**: Pin a line at the top of the thread saying what the thread is for, written after its first reply. Hovering the thread in the sidebar shows it too. Each goal is one model call, plus one each time you press **Refresh**. Off by default; see [The thread](thread-tab.md)
 - **Sleep idle threads after**: Once this many minutes have passed since a thread last did anything (you sent it a message, or it finished a turn), its agent is shut down to save memory and CPU. Opening a thread just to read it doesn't restart the count, but a thread you've just left always gets 5 more minutes (or this many, if fewer): one you leave after its count has run out sleeps 5 or 6 minutes later, so going back to it soon after doesn't have to wake it again. A thread never sleeps while it's open, working, waiting on you or running a background task, or while Claude has a prompt scheduled for itself: a check it repeats ("check the deploy every hour"), a one-time reminder, or the next round of a loop. Those run only while the thread's agent does, so closing the thread or quitting Grove Bench stops them. Opening the thread again brings back the repeating ones (Claude Code ends them after 30 days) and one-time ones still to come, but not a loop's next round, nor anything from before a `/clear`; what was missed in between isn't run, except a one-time prompt Claude saved in the project. The thread stays in the **Open** view with its mode and "always allow" choices, and wakes when you open it or send it a message. Its terminal keeps running; the agent's page in the Preview tab closes. 0 turns it off. Default 30 minutes
+
+### Model API
+
+Small jobs normally start the thread's own agent for one short reply. A model API can do them instead, and with Ollama or LM Studio that can be a model on your own computer. Off by default.
+
+1. Pick a **Provider**: Anthropic, OpenAI, OpenRouter, Ollama, LM Studio, or **Another server** with an OpenAI-compatible API, whose **Address** you type (it usually ends in `/v1`)
+2. Save an **API key** if it needs one. It's stored encrypted on this computer and tied to that server's address, so it's never sent to another one
+3. Pick or type a **Model**, and click **Try it** to send it one short request
+4. Tick the jobs it should do:
+   - **Commit messages**: sends the staged changes and the last 10 commit titles
+   - **Branch names**: sends the thread's first message and recent branch names
+   - **Thread goals**: sends your messages and the end of the agent's last reply
+   - **Memory notes**: sends what's new in the thread and the project's memory, when **Auto-save project memory** is on
+   - **Next prompt suggestions**: sends your messages and the agent's last reply, when **Also suggest with other agents** is on. Claude Code still makes its own
+
+- A ticked job sends its text to that provider whichever agent the thread is on. Everything else stays on the thread's agent, memory compaction and skill suggestions included
+- If the model API fails, or has no model picked, the job fails: nothing is sent to the agent instead. A commit message or a refreshed goal shows the error; the others are in the app log
+- Changing the provider or the address clears the model and the ticks, so you choose again what the new one gets
+- Your project's instruction files (such as `CLAUDE.md`) aren't sent, so rules you keep there for commit messages or branch names don't apply. The **Branch naming rule** in Settings does
+- A local model needs room: give it at least 32,000 tokens of context. Ollama gives 4,000 on a graphics card with less than 24 GB of memory unless you raise it ([Ollama: context length](https://docs.ollama.com/context-length)), and then only sees part of a large commit
+- A job gets up to a minute, or five on Ollama, LM Studio or another server
+- Branch names, thread goals and suggestions stop being tried in a thread after a few failures. **Try it** working starts them again
+- It isn't counted in the Usage dialog or the spend limits. Each request's tokens are in the app log
 
 ## Tool shed (MCP servers)
 

@@ -84,6 +84,8 @@ const sharing = vi.hoisted(() => ({ skillSharing: vi.fn(), linkSkills: vi.fn(), 
 vi.mock('./skill-sharing.js', () => sharing);
 const skillFiles = vi.hoisted(() => ({ readSkillFile: vi.fn(), saveSkillFile: vi.fn() }));
 vi.mock('./skills.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./skills.js')>()), ...skillFiles }));
+const plainModel = vi.hoisted(() => ({ plainModelFor: vi.fn((): unknown => null), plainModelAttemptKey: () => '' }));
+vi.mock('./plain-model.js', () => plainModel);
 vi.mock('./background-tasks.js', () => ({ agentForProject: vi.fn(), recordedAgent: vi.fn(), backgroundModelFor: vi.fn(), namedBackgroundModel: vi.fn() }));
 vi.mock('./editor-launch.js', () => ({ launchEditor: vi.fn() }));
 vi.mock('./deps-install.js', () => ({ detectPackageManager: vi.fn(), installDependencies: vi.fn() }));
@@ -1313,6 +1315,18 @@ describe('GIT_GENERATE_COMMIT_MESSAGE', () => {
     expect(await invoke(IPC.GIT_GENERATE_COMMIT_MESSAGE, 's1', 'gemini-cli')).toBe('feat: x');
     expect(recordedAgent).toHaveBeenCalledWith('s1', 'gemini-cli');
     expect(generateCommitMessage).toHaveBeenCalledWith('/wt', { id: 'gemini-cli' });
+  });
+
+  it('goes to the model API the user gave the job to, not to any agent', async () => {
+    m.worktreeManager.getWorktree.mockReturnValue({ path: '/wt' });
+    vi.mocked(recordedAgent).mockClear();
+    vi.mocked(generateCommitMessage).mockResolvedValue('feat: x');
+    plainModel.plainModelFor.mockReturnValueOnce({ id: 'plain-model' });
+
+    await invoke(IPC.GIT_GENERATE_COMMIT_MESSAGE, 's1');
+    expect(plainModel.plainModelFor).toHaveBeenCalledWith('commitMessages');
+    expect(generateCommitMessage).toHaveBeenLastCalledWith('/wt', { id: 'plain-model' });
+    expect(recordedAgent).not.toHaveBeenCalled();
   });
 });
 

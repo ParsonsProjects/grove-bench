@@ -9,6 +9,7 @@ import type { PreviewEmulation } from './preview-emulation.js';
 import type { SidebarViewFolds, SidebarViewsState } from './sidebar-views.js';
 import type { BoardViewsState } from './board-views.js';
 import type { ShellCommand } from './shell-command.js';
+import type { PlainModelServer, PlainModelSettings } from './plain-model.js';
 
 // ─── Worktree ───
 
@@ -2083,6 +2084,14 @@ export interface GroveBenchAPI {
   /** Encrypt a value to keep in the settings (AcpAgentSetting.env). Rejects
    *  with a user-facing message when it can't be. */
   sealSecret(value: string): Promise<string>;
+  /** The model API for background jobs (main's plain-model.ts): its key, the
+   *  models it offers, and one short request to try it, which gives how long
+   *  it took in ms. */
+  plainModelKeyState(server: PlainModelServer): Promise<PlainModelKeyState>;
+  savePlainModelKey(server: PlainModelServer, key: string): Promise<PlainModelKeyState>;
+  clearPlainModelKey(server: PlainModelServer): Promise<PlainModelKeyState>;
+  listPlainModels(server: PlainModelServer): Promise<string[]>;
+  testPlainModel(server: PlainModelServer, model: string): Promise<number>;
   /** Start an agent briefly to find out whether it is signed in
    *  (signInCheckable agents). Resolves with the updated status. */
   checkAgentSignIn(adapterId: string): Promise<PrerequisiteStatus>;
@@ -2609,6 +2618,14 @@ export const TERMINAL_SHELL_LABELS: Record<TerminalShell, string> = {
 export type SubmoduleSetup = 'all' | 'top' | 'off';
 export const SUBMODULE_SETUPS: readonly SubmoduleSetup[] = ['all', 'top', 'off'];
 
+/** The model API's key (main's plain-model.ts). The key itself never reaches
+ *  the window. */
+export interface PlainModelKeyState {
+  saved: boolean;
+  /** False when this computer has no secure storage to keep one in. */
+  canStore: boolean;
+}
+
 export interface GroveBenchSettings {
   // Permission & Security
   toolAllowRules: ToolRule[];
@@ -2678,6 +2695,10 @@ export interface GroveBenchSettings {
    *  messages, skill suggestions), keyed by adapter id. Missing or empty
    *  means the adapter's own cheap default (Haiku for Claude). */
   backgroundModels: Record<string, string>;
+  /** A model API that does some background jobs in place of the thread's
+   *  agent (shared/plain-model.ts). Off by default. Its key is in main's
+   *  credentials.ts, not here. */
+  plainModel: PlainModelSettings;
 
   // Worktree
   /** Install dependencies in new worktrees, with the package manager the
@@ -3185,6 +3206,11 @@ export const IPC = {
   CREDENTIALS_SET_API_KEY: 'credentials:setApiKey',
   CREDENTIALS_CLEAR_API_KEY: 'credentials:clearApiKey',
   CREDENTIALS_SEAL: 'credentials:seal',
+  PLAIN_MODEL_KEY_STATE: 'plainModel:keyState',
+  PLAIN_MODEL_SAVE_KEY: 'plainModel:saveKey',
+  PLAIN_MODEL_CLEAR_KEY: 'plainModel:clearKey',
+  PLAIN_MODEL_LIST: 'plainModel:list',
+  PLAIN_MODEL_TEST: 'plainModel:test',
   /** Renderer → main: session restore finished; deferred background work may start. */
   APP_RESTORE_COMPLETE: 'app:restoreComplete',
   AGENT_EVENT: 'agent:event',          // agent:event:{sessionId}

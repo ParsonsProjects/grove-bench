@@ -35,6 +35,8 @@ import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
 import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showAttachedFileInFolder, showImageInFolder } from './attachments.js';
 import { locateChangedFile, openWorktreeFile, showWorktreeFileInFolder } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
+import { JobAttempts } from './job-attempts.js';
+import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
@@ -112,7 +114,7 @@ function sanitizeControls(value: unknown): Record<string, string> | undefined {
  *  attempts have been made. Bounded so a failing agent isn't asked again on
  *  every turn. */
 const branchAutoNameInFlight = new Set<string>();
-const branchAutoNameAttempts = new Map<string, number>();
+const branchAutoNameAttempts = new JobAttempts('branchNames');
 /** Names generated but not applied because a turn had started; used on the
  *  next try instead of asking the agent again. */
 const branchAutoNamePending = new Map<string, string>();
@@ -122,7 +124,7 @@ const MAX_BRANCH_AUTO_NAME_ATTEMPTS = 2;
  *  tries each has had this run. Bounded like branch names, so a failing
  *  agent isn't asked again after every turn. */
 const goalInFlight = new Set<string>();
-const goalAutoAttempts = new Map<string, number>();
+const goalAutoAttempts = new JobAttempts('goals');
 const MAX_GOAL_AUTO_ATTEMPTS = 2;
 
 /** Longest idle sleep loop line written to the app log (APP_LOG_IDLE). */
@@ -134,7 +136,7 @@ export const IDLE_LOG_MAX_CHARS = 500;
  *  picked for a conversation whose agent is gone (recordedAgent). */
 async function generateAndSaveGoal(sessionId: string, current: ConversationGoal, input: GoalInput, substitute?: string): Promise<ConversationGoal | null> {
   const live = sessionManager.getSession(sessionId);
-  const adapter = live?.adapter ?? await recordedAgent(sessionId, substitute);
+  const adapter = plainModelFor('goals') ?? live?.adapter ?? await recordedAgent(sessionId, substitute);
   const cwd = live?.worktreePath ?? (await worktreeManager.getWorktreeOrManifest(sessionId))?.path;
   if (!cwd) throw new Error('The thread\'s folder could not be found');
   const text = await generateGoal(input, adapter, cwd);
@@ -1140,7 +1142,7 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.SESSION_GOAL_AUTO, async (_event, sessionId: string): Promise<ConversationGoal | null> => {
     if (!settings.getSettings().showConversationGoal || goalInFlight.has(sessionId)) return null;
-    const attempts = goalAutoAttempts.get(sessionId) ?? 0;
+    const attempts = goalAutoAttempts.get(sessionId);
     if (attempts >= MAX_GOAL_AUTO_ATTEMPTS) return null;
     // Marked before the first await, so a second call can't pass the checks.
     goalInFlight.add(sessionId);
@@ -1211,7 +1213,7 @@ export function registerHandlers() {
     // command it is running (a push of the old name, say). The
     // renderer asks again after the next turn ends.
     if (sessionManager.isWorking(sessionId)) return null;
-    const attempts = branchAutoNameAttempts.get(sessionId) ?? 0;
+    const attempts = branchAutoNameAttempts.get(sessionId);
     if (attempts >= MAX_BRANCH_AUTO_NAME_ATTEMPTS) return null;
     // As the chat showed it: attached files as a name label, not their content,
     // which would otherwise crowd the typed task out of the prompt.
@@ -1229,7 +1231,7 @@ export function registerHandlers() {
         task,
         title,
         rule: settings.getSettings().branchNamingRule || null,
-      }, live.adapter);
+      }, plainModelFor('branchNames') ?? live.adapter);
       branchAutoNamePending.delete(sessionId);
       // The user may have renamed it while the name was being generated.
       if (sessionManager.getSession(sessionId)?.branch !== tempBranchName(sessionId)) return null;
@@ -1394,6 +1396,13 @@ export function registerHandlers() {
     clearApiKey(adapter.id);
     return withFreshApiKeyState(adapter);
   });
+
+  // A model API for small background jobs (plain-model.ts)
+  ipcMain.handle(IPC.PLAIN_MODEL_KEY_STATE, (_event, server: unknown) => plainModelKeyState(parsePlainModelServer(server)));
+  ipcMain.handle(IPC.PLAIN_MODEL_SAVE_KEY, (_event, server: unknown, key: unknown) => savePlainModelKey(parsePlainModelServer(server), key));
+  ipcMain.handle(IPC.PLAIN_MODEL_CLEAR_KEY, (_event, server: unknown) => clearPlainModelKey(parsePlainModelServer(server)));
+  ipcMain.handle(IPC.PLAIN_MODEL_LIST, (_event, server: unknown) => listPlainModels(parsePlainModelServer(server)));
+  ipcMain.handle(IPC.PLAIN_MODEL_TEST, (_event, server: unknown, model: unknown) => testPlainModel(parsePlainModelServer(server), model));
 
   ipcMain.handle(IPC.CREDENTIALS_SEAL, (_event, value: unknown): string => sealSecret(value));
 
@@ -2085,8 +2094,10 @@ export function registerHandlers() {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     // The conversation's own agent, recorded in the manifest when it isn't
-    // running, or the one the user picked when that agent is gone.
-    const adapter = sessionManager.getSession(sessionId)?.adapter
+    // running, or the one the user picked when that agent is gone, unless
+    // they gave the job to a model API.
+    const adapter = plainModelFor('commitMessages')
+      ?? sessionManager.getSession(sessionId)?.adapter
       ?? await recordedAgent(sessionId, typeof substitute === 'string' ? substitute : undefined);
     return generateCommitMessage(worktree.path, adapter);
   });
