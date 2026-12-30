@@ -46,7 +46,7 @@ const m = vi.hoisted(() => {
       'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache',
     ),
     prerequisites: fns('apiKeyState', 'checkCorePrerequisites', 'checkGh'),
-    credentials: fns('canStoreApiKey', 'clearApiKey', 'parseApiKey', 'saveApiKey'),
+    credentials: fns('canStoreApiKey', 'clearApiKey', 'parseApiKey', 'saveApiKey', 'sealSecret'),
     bookmarks: fns('getBookmarks', 'addBookmark', 'removeBookmark', 'updateBookmark', 'removeBookmarksForSession'),
     memoryCompact: fns('compactMemory', 'cancelCompaction', 'onCompactionEvent', 'listBackups', 'restoreBackup', 'undoCompaction', 'getCompactionInfo', 'previewBackup', 'readBackupFile'),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -2475,6 +2475,12 @@ describe('prerequisites and API keys', () => {
     await expect(invoke(IPC.CREDENTIALS_SET_API_KEY, 'claude', 'sk-test')).rejects.toThrow('no secure storage');
     expect(verifyApiKey).not.toHaveBeenCalled();
     expect(m.credentials.saveApiKey).not.toHaveBeenCalled();
+  });
+
+  it('encrypts a value for the settings to keep', async () => {
+    m.credentials.sealSecret.mockReturnValue('enc:abc');
+    expect(await invoke(IPC.CREDENTIALS_SEAL, 'secret')).toBe('enc:abc');
+    expect(m.credentials.sealSecret).toHaveBeenCalledWith('secret');
   });
 
   it('refuses an unknown agent or one that takes no key', async () => {

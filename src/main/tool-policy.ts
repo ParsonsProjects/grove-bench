@@ -235,10 +235,12 @@ const plainPath = (rel: string) =>
 const GIT_FOLDER = /(?:^|\/)(?:\.git|git~\d+)(?:\/|$)/;
 
 /** Files the agents read settings from that can name programs to run (MCP
- *  servers, hooks, plugins): Claude Code's, Gemini CLI's, OpenCode's, and
- *  the ones Copilot CLI has besides Claude Code's. */
+ *  servers, hooks, plugins): Claude Code's, Gemini CLI's, OpenCode's, Kiro's,
+ *  Antigravity's (`.agents`, whose skills every agent shares and may edit),
+ *  and the ones Copilot CLI has besides Claude Code's. */
 const AGENT_SETTINGS = new RegExp('(?:^|/)(?:'
-  + '\\.(?:claude|gemini|opencode|vscode)(?:/|$)'
+  + '\\.(?:claude|gemini|opencode|kiro|vscode)(?:/|$)'
+  + '|\\.agents(?:$|/(?!skills(?:/|$)))'
   + '|\\.mcp\\.json$|opencode\\.jsonc?$'
   + '|\\.github/(?:copilot|hooks|extensions|agents)(?:/|$)|\\.github/(?:mcp|lsp)\\.json$'
   + ')');

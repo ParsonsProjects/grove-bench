@@ -18,9 +18,7 @@ const config = (env: Record<string, string>) => JSON.parse(env.OPENCODE_CONFIG_C
 const FLASH = 'openrouter/deepseek/deepseek-v4.1-flash';
 
 describe('the OpenCode preset', () => {
-  it('is built in as an alpha agent, unlike Gemini CLI and Copilot CLI', () => {
-    const stages = Object.fromEntries(ACP_PRESETS.map((p) => [p.id, p.stage ?? null]));
-    expect(stages).toEqual({ 'gemini-cli': null, 'copilot-cli': null, opencode: 'alpha' });
+  it('is built in as an alpha agent', () => {
     expect(new AcpAdapter(ACP_PRESETS.find((p) => p.id === 'opencode')!).stage).toBe('alpha');
   });
 });

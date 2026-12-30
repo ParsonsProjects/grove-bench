@@ -19,6 +19,14 @@ One ACP client reaches many agents:
   ([registry](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/get-started/registry.mdx))
 - OpenCode: `opencode acp`, built in for open models such as DeepSeek through
   OpenRouter; its settings and why are in `docs/open-model-harnesses-plan.md`
+- Kiro CLI: `kiro-cli acp`, built in as alpha
+  ([docs](https://kiro.dev/docs/cli/acp/))
+- Antigravity CLI: `agy acp`, built in as alpha
+  ([docs](https://antigravity.google/docs/ide/extensions/acp/))
+
+fx (`fx acp`) isn't built in: it
+[runs on macOS and Linux only](https://github.com/vercel-labs/fx), and Grove
+Bench is a Windows app.
 
 The trade-off: ACP is the common ground, so Claude-only features (plan usage,
 MCP server management, truncating rewind, per-model effort and thinking) stay
@@ -89,6 +97,9 @@ Code: `src/main/adapters/acp/`.
 - **Background tasks** (commit messages, branch names, memory notes) run as
   a one-off session with every tool request turned down.
 - **Custom agents**: Settings → Agent → Other Agents (ACP). Read at launch.
+  Their environment variables (`AcpAgentSetting.env`) can be keys, so main
+  encrypts each value as it is typed (`sealSecret`): settings.json and the
+  window only hold it encrypted, and it is decrypted when the agent starts.
 
 ## Not done yet
 
@@ -100,7 +111,9 @@ Code: `src/main/adapters/acp/`.
 - Tested against a fake agent in `acp-adapter.test.ts`, not yet against real
   Gemini CLI or Copilot CLI on Windows. OpenCode has been run for real, on
   Linux with a fake OpenRouter (`scripts/acp-spike/`); a Windows run with a
-  real key is still to come.
+  real key is still to come. Kiro CLI and Antigravity CLI were added from their
+  docs and haven't been run at all: check their sign-in, that they ask before
+  edits and commands, and that a thread reopens.
 
 ## Names
 

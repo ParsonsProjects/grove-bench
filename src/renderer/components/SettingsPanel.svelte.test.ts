@@ -636,6 +636,53 @@ describe('SettingsPanel Claude accounts', () => {
   });
 });
 
+describe('SettingsPanel other agents (ACP)', () => {
+  const type = (name: string, value: string) => fireEvent.input(screen.getByLabelText(name), { target: { value } });
+  async function openForm() {
+    agentsStore.list = [claude];
+    await openAgentSection();
+    await fireEvent.click((await screen.findByText('Other agents (ACP)', { selector: 'h4' })).closest('summary')!);
+    await type('Agent name', 'Kiro');
+    await type('Agent command', 'kiro-cli');
+    await type('Agent arguments', 'acp');
+  }
+
+  it('saves an agent with its variables encrypted, a half-added one included, and shows only their names', async () => {
+    mockGroveBench.sealSecret.mockImplementation((v: string) => Promise.resolve(`enc:${v.length}`));
+    await openForm();
+    await type('Variable name', 'KIRO_API_KEY');
+    await type('Variable value', 'first');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    expect(await screen.findByRole('button', { name: 'Remove variable KIRO_API_KEY' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Variable value')).toHaveValue('');
+
+    // The same name in another case replaces it, as Windows reads them alike.
+    await type('Variable name', 'kiro_api_key');
+    await type('Variable value', 'ksk-secret');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+
+    await waitFor(() => expect(lastSaved().acpAgents).toEqual([{ id: '', name: 'Kiro', command: 'kiro-cli', args: ['acp'], env: { kiro_api_key: 'enc:10' } }]));
+    expect(JSON.stringify(mockGroveBench.saveSettings.mock.calls)).not.toContain('ksk-secret');
+    expect(screen.getByRole('list', { name: 'Other agents' })).toHaveTextContent('kiro-cli acp with kiro_api_key');
+    expect(screen.queryByRole('list', { name: 'Variables to add' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the agent in the form while a variable is not right, and says why', async () => {
+    await openForm();
+    await type('Variable name', 'MY-KEY');
+    await type('Variable value', 'x');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('only letters, digits and _');
+
+    await type('Variable name', 'MY_KEY');
+    mockGroveBench.sealSecret.mockRejectedValueOnce(new Error("Error invoking remote method 'credentials:seal': Error: This computer has no secure storage, so the value can't be saved."));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('no secure storage'));
+    expect(screen.getByLabelText('Agent command')).toHaveValue('kiro-cli');
+    expect(mockGroveBench.saveSettings).not.toHaveBeenCalled();
+  });
+});
+
 describe('SettingsPanel alpha agents', () => {
   const opencode = { id: 'opencode', displayName: 'OpenCode', capabilities: {}, stage: 'alpha' as const };
 

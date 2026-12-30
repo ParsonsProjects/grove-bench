@@ -1,0 +1,36 @@
+import { describe, it, expect, vi } from 'vitest';
+import { ACP_PRESETS } from './presets.js';
+import { TERMINAL_SHELLS } from '../../../shared/types.js';
+import { commandFor } from '../../../shared/shell-command.js';
+import { SHARED_SKILLS_DIR } from '../../skills.js';
+
+vi.mock('../../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
+
+const preset = (id: string) => ACP_PRESETS.find((p) => p.id === id)!;
+
+describe('ACP_PRESETS', () => {
+  it('starts each agent with its own ACP command, and keeps the ones not yet run on Windows in alpha', () => {
+    expect(Object.fromEntries(ACP_PRESETS.map((p) => [p.id, [p.command, ...p.args, p.stage ?? 'ready'].join(' ')]))).toEqual({
+      'gemini-cli': 'gemini --acp ready',
+      'copilot-cli': 'copilot --acp ready',
+      opencode: 'opencode acp alpha',
+      'kiro-cli': 'kiro-cli acp alpha',
+      'antigravity-cli': 'agy acp alpha',
+    });
+  });
+
+  it('reads the shared skills for every agent, so the Skills drawer needs no links for them', () => {
+    for (const p of ACP_PRESETS) {
+      expect(p.skillDirs!.project, p.id).toContain(SHARED_SKILLS_DIR);
+      expect(p.skillDirs!.user, p.id).toContain(SHARED_SKILLS_DIR);
+    }
+  });
+
+  it('installs on Windows from every shell', () => {
+    for (const p of ACP_PRESETS) {
+      for (const shell of TERMINAL_SHELLS) expect(commandFor(p.installCommand!, shell), `${p.id} ${shell}`).toBeTruthy();
+    }
+    expect(commandFor(preset('kiro-cli').installCommand!, 'cmd')).toBe('powershell.exe -NoProfile -Command "irm https://cli.kiro.dev/install.ps1 | iex"');
+    expect(commandFor(preset('antigravity-cli').installCommand!, 'pwsh')).toBe('irm https://antigravity.google/cli/install.ps1 | iex');
+  });
+});

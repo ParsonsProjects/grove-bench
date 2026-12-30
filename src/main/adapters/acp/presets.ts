@@ -9,13 +9,21 @@
  *   (github/copilot-cli#3161)
  * - OpenCode: `opencode acp` (opencode.ai/docs/acp); its settings and the
  *   OpenRouter key are in opencode.ts
+ * - Kiro CLI: `kiro-cli acp` (kiro.dev/docs/cli/acp)
+ * - Antigravity CLI: `agy acp`, from version 1.5.0
+ *   (antigravity.google/docs/ide/extensions/acp)
  * Install commands are the npm packages that provide each command
- * (@google/gemini-cli, @github/copilot and opencode-ai on npm).
+ * (@google/gemini-cli, @github/copilot and opencode-ai on npm), or the
+ * agent's own Windows installer (kiro.dev/downloads,
+ * github.com/google-antigravity/antigravity-cli).
+ * fx (github.com/vercel-labs/fx, `fx acp`) isn't here: it runs on macOS and
+ * Linux only.
  * Agents that need a separate ACP wrapper (Codex through codex-acp, for
  * example) are added as custom agents.
  */
 import crypto from 'node:crypto';
 import type { AcpAgentSetting } from '../../../shared/types.js';
+import { powershellCommand } from '../../../shared/shell-command.js';
 import { slugify } from '../../../shared/slug.js';
 import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
@@ -104,6 +112,58 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
       user: [path.join('.config', 'opencode', 'skills'), path.join('.claude', 'skills'), path.join('.agents', 'skills')],
     },
   },
+  {
+    id: 'kiro-cli',
+    displayName: 'Kiro CLI',
+    command: 'kiro-cli',
+    args: ['acp'],
+    registryId: 'kiro',
+    // Not yet run on Windows with a real account.
+    stage: 'alpha',
+    // No key field: KIRO_API_KEY is only documented for `kiro-cli chat`
+    // (kiro.dev/docs/cli/headless), and a browser sign-in wins over it.
+    cliSignIn: {
+      accountLabel: 'Kiro account',
+      cliName: 'Kiro CLI',
+      command: 'kiro-cli login',
+      setupUrl: 'https://kiro.dev/docs/getting-started/installation/',
+    },
+    installCommand: powershellCommand('irm https://cli.kiro.dev/install.ps1 | iex'),
+    // https://kiro.dev/docs/skills/ (.agents from CLI 3.7.1)
+    skillDirs: {
+      project: [path.join('.kiro', 'skills'), path.join('.agents', 'skills')],
+      user: [path.join('.kiro', 'skills'), path.join('.agents', 'skills')],
+    },
+  },
+  {
+    id: 'antigravity-cli',
+    displayName: 'Antigravity CLI',
+    command: 'agy',
+    args: ['acp'],
+    registryId: 'antigravity-acp',
+    // Not yet run on Windows with a real account.
+    stage: 'alpha',
+    // No key field: a Gemini API key also needs a line in the CLI's own
+    // settings.json (antigravity.google/docs/cli/install).
+    cliSignIn: {
+      accountLabel: 'Google account',
+      cliName: 'Antigravity CLI',
+      command: 'agy',
+      setupUrl: 'https://antigravity.google/docs/cli/install/',
+    },
+    installCommand: powershellCommand(
+      'irm https://antigravity.google/cli/install.ps1 | iex',
+      'curl -fsSL https://antigravity.google/cli/install.cmd -o install.cmd && install.cmd && del install.cmd',
+    ),
+    // https://antigravity.google/docs/skills
+    skillDirs: {
+      project: [path.join('.agents', 'skills')],
+      user: [
+        path.join('.gemini', 'antigravity-cli', 'skills'), path.join('.gemini', 'skills'),
+        path.join('.gemini', 'config', 'skills'), path.join('.agents', 'skills'),
+      ],
+    },
+  },
 ];
 
 /** Adapter ids of the user's own ACP agents carry this prefix, so they can't
@@ -125,7 +185,10 @@ export function customAcpAgents(settings: readonly AcpAgentSetting[] | undefined
     const id = `${CUSTOM_ACP_PREFIX}${slug}`;
     if (seen.has(id)) continue;
     seen.add(id);
-    out.push({ id, displayName: s.name?.trim() || command, command, args: s.args ?? [] });
+    out.push({
+      id, displayName: s.name?.trim() || command, command, args: s.args ?? [],
+      ...(s.env && Object.keys(s.env).length > 0 ? { sealedEnv: s.env } : {}),
+    });
   }
   return out;
 }

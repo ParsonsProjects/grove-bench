@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { commandFor } from './shell-command.js';
+import { commandFor, powershellCommand } from './shell-command.js';
 import { TERMINAL_SHELLS } from './types.js';
 
 describe('commandFor', () => {
@@ -12,5 +12,13 @@ describe('commandFor', () => {
   it("gives each shell its own line, PowerShell 7 taking Windows PowerShell's", () => {
     const lines = { cmd: 'c', powershell: 'p', 'git-bash': 'b', wsl: 'w' };
     expect(TERMINAL_SHELLS.map((s) => commandFor(lines, s))).toEqual(['c', 'p', 'p', 'b', 'w']);
+  });
+});
+
+describe('powershellCommand', () => {
+  it('runs a PowerShell line from every shell, or the installer\'s own in Command Prompt', () => {
+    const run = 'powershell.exe -NoProfile -Command "irm https://x.dev/i.ps1 | iex"';
+    expect(powershellCommand('irm https://x.dev/i.ps1 | iex')).toEqual({ cmd: run, powershell: 'irm https://x.dev/i.ps1 | iex', 'git-bash': run, wsl: run });
+    expect(powershellCommand('irm https://x.dev/i.ps1 | iex', 'i.cmd')).toMatchObject({ cmd: 'i.cmd', wsl: run });
   });
 });

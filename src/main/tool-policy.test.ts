@@ -254,11 +254,12 @@ describe('edits Edit and Read-safe ask about', () => {
   it.each([
     '.claude/settings.json', '.mcp.json', '.gemini/settings.json', 'opencode.json', 'packages/a/opencode.jsonc', '.opencode/plugins/a.ts',
     '.github/copilot/settings.json', '.github/hooks/a.json', '.github/mcp.json', '.vscode/mcp.json', '.GEMINI/settings.json', '.mcp.json.',
+    '.kiro/hooks/a.json', '.kiro/settings/mcp.json', '.agents/hooks.json', 'packages/a/.agents/mcp_config.json', '.agents/plugins/a/hooks.json', '.agents/skills-x/a', '.agents',
   ])("are the agents' own settings: %s", (file) => {
     expect(decide(file)).toBe('ask');
   });
 
-  it.each(['.github/workflows/ci.yml', '.github/copilot-instructions.md', 'docs/opencode.json.md', 'src/claude/a.ts', 'CLAUDE.md', 'mcp.json'])('are not %s', (file) => {
+  it.each(['.github/workflows/ci.yml', '.github/copilot-instructions.md', 'docs/opencode.json.md', 'src/claude/a.ts', 'CLAUDE.md', 'mcp.json', '.agents/skills/a/SKILL.md', 'src/kiro/a.ts', 'src/agents/hooks.json'])('are not %s', (file) => {
     expect(decide(file)).toBe('allow');
   });
 

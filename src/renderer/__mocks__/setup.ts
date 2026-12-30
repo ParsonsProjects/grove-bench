@@ -203,6 +203,7 @@ const mockGroveBench = {
   checkGhPrerequisite: vi.fn(() => Promise.resolve({ available: false })),
   checkAgentSignIn: vi.fn(() => Promise.resolve({ git: { available: true }, agents: {} })),
   setApiKey: vi.fn((adapterId: string, _key: string) => Promise.resolve({ git: { available: true, meetsMinimum: true }, agents: { [adapterId]: { available: true, authenticated: false, apiKey: { label: 'API key', helpUrl: 'https://example.com', saved: true, canStore: true } } } } as import('../../shared/types.js').PrerequisiteStatus)),
+  sealSecret: vi.fn((value: string) => Promise.resolve(`enc:${value.length}`)),
   clearApiKey: vi.fn((adapterId: string) => Promise.resolve({ git: { available: true, meetsMinimum: true }, agents: { [adapterId]: { available: true, authenticated: false, apiKey: { label: 'API key', helpUrl: 'https://example.com', saved: false, canStore: true } } } } as import('../../shared/types.js').PrerequisiteStatus)),
   notifyRestoreComplete: vi.fn(),
   listWorktrees: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').WorktreeInfo[])),

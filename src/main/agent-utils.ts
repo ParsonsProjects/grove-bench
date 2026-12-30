@@ -62,6 +62,15 @@ export function cleanEnv(env: Record<string, string | undefined> = process.env):
   );
 }
 
+/** `env` with `values` set. Windows takes names in any case, and Node starts
+ *  a program with only one of `Path` and `PATH`, so there a value replaces
+ *  the variable whatever its case. */
+export function withEnv(env: Record<string, string>, values: Record<string, string>, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  const names = new Set(Object.keys(values).map((name) => name.toLowerCase()));
+  const kept = platform === 'win32' ? Object.entries(env).filter(([name]) => !names.has(name.toLowerCase())) : Object.entries(env);
+  return { ...Object.fromEntries(kept), ...values };
+}
+
 function globToRegExp(glob: string, ignoreCase = false): RegExp | null {
   const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
   try {

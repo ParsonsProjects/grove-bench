@@ -7,6 +7,14 @@ export type ShellLines = Record<Exclude<TerminalShell, 'pwsh'>, string>;
  *  Windows shell takes, or a line for each kind. */
 export type ShellCommand = string | ShellLines;
 
+/** A line for Windows PowerShell, such as an installer's `irm ... | iex`, for
+ *  every shell: the others run PowerShell with it. `cmd`: the installer's own
+ *  line for Command Prompt, when it has one. No double quotes in `line`. */
+export function powershellCommand(line: string, cmd?: string): ShellLines {
+  const run = `powershell.exe -NoProfile -Command "${line}"`;
+  return { cmd: cmd ?? run, powershell: line, 'git-bash': run, wsl: run };
+}
+
 /** `command` as typed in `shell`, always to run on Windows, where Grove
  *  Bench and its agents are: in WSL a plain one would install, sign in or
  *  configure the Linux side instead. */
