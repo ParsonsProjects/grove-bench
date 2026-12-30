@@ -243,6 +243,18 @@ describe('checkpoints with real git', () => {
     expect(exists('notes.md')).toBe(false);
   });
 
+  it('still brings them back after the thread is cleared and another turn', async () => {
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('a.ts', 'two\n');
+    const copy = await mgr.restore('s1', wt, 'u1');
+    await mgr.markCleared('s1', wt);
+    await mgr.capture('s1', wt, 'u2');
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('a.ts')).toBe('two\n');
+  });
+
   // The rewind puts the older .gitignore back, under which these files no
   // longer count as ignored. The copy leaves them out, so nothing else has them.
   it('leaves files alone that only the .gitignore since the checkpoint ignores', async () => {

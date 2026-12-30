@@ -104,6 +104,10 @@ function turnInFlight(session: ManagedSession): boolean {
   return !!session.turnHandle && session.turnHandle === session.queryHandle;
 }
 
+/** The offers to bring files back (Bring them back) among `events`: what a
+ *  cut in the history keeps. */
+const keptFileOffers = (events: readonly AgentEvent[]) => events.filter((e) => e.type === 'files_kept');
+
 /** Whether a user message is still in the thread. Only then can a rewind to
  *  its checkpoint take the thread back too; otherwise just its files can be
  *  restored. rewindFiles and listCheckpoints both decide by this. */
@@ -3188,7 +3192,7 @@ class AgentSessionManager {
     // After the cut, so the offer to bring the files back stays in the thread.
     // So do the ones from earlier restores that the cut took out: git still
     // has their copies, and nothing else in the app leads to them.
-    for (const e of cutEvents) if (e.type === 'files_kept') session.emit?.(e);
+    for (const e of keptFileOffers(cutEvents)) session.emit?.(e);
     if (copy) session.emit?.({ type: 'files_kept', reason: 'rewind', copy, at: Date.now() });
 
     if (forkPoint && canFork) {
@@ -3328,7 +3332,9 @@ class AgentSessionManager {
 
   /** Clear event history (in-memory and on disk) for a session.
    *  Called after /clear so replays don't resurrect old messages.
-   *  Triggers memory auto-save before wiping so context isn't lost. */
+   *  Triggers memory auto-save before wiping so context isn't lost.
+   *  The offers to bring files back stay, as in a rewind: git keeps their
+   *  copies with the thread, and nothing else in the app leads to them. */
   clearEventHistory(id: string): void {
     const session = this.sessions.get(id);
     if (session) {
@@ -3337,7 +3343,10 @@ class AgentSessionManager {
         memoryAutosave.triggerAutoSave(this.autoSaveOptions(session));
       }
       this.saveThreadLimitsBeforeCut(session);
+      const offers = keptFileOffers(session.eventHistory);
       void this.events.replace(session, []);
+      // Sent again, as the window has emptied the thread by now.
+      for (const e of offers) session.emit?.(e);
       // The cleared context is gone: the meter waits for the next reply.
       session.contextUsage = null;
       session.savedContextUsage = null;
@@ -3350,7 +3359,7 @@ class AgentSessionManager {
       });
     } else {
       // Session not running — clear disk log directly
-      this.events.clearStored(id);
+      this.events.clearStored(id, keptFileOffers(this.events.load(id)));
     }
     worktreeManager.saveContextUsage(id, null).catch((e) => {
       logger.warn(`Failed to forget the context usage of ${id}:`, e);

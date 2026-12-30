@@ -5086,6 +5086,32 @@ describe('AgentSessionManager.rewindFiles()', () => {
     await sessionManager.destroySession(id);
   });
 
+  it('still offers the files after /clear, in the window and in the log', async () => {
+    const id = 'test-clear-kept';
+    const win = makeMockWindow();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    await sessionManager.sendMessage(id, 'First');
+    const first = session.eventHistory.find((e) => e.type === 'user_message') as { uuid: string };
+    await sessionManager.rewindFiles(id, first.uuid);
+    await sessionManager.bringBackFiles(id, 'kept-copy');
+    await sessionManager.sendMessage(id, 'Again');
+    const offers = session.eventHistory.filter((e) => e.type === 'files_kept');
+    expect(offers.map((e) => e.reason)).toEqual(['rewind', 'bring_back']);
+
+    // The window has emptied the thread by the time it asks for this.
+    vi.mocked(win.webContents.send).mockClear();
+    sessionManager.clearEventHistory(id);
+    expect(session.eventHistory).toEqual(offers);
+    await vi.waitFor(() => expect(JSON.stringify(vi.mocked(win.webContents.send).mock.calls).match(/"files_kept"/g)).toHaveLength(2));
+
+    // Still each once when the thread is cleared again.
+    sessionManager.clearEventHistory(id);
+    expect(session.eventHistory).toEqual(offers);
+    await sessionManager.destroySession(id);
+  });
+
   it('stops a running turn before restoring files', async () => {
     await sessionManager.createSession({
       id: 'test-rewind-midturn', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',

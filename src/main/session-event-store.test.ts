@@ -398,6 +398,9 @@ describe('SessionEventStore', () => {
     store.clearStored('e');
 
     expect(store.load('e')).toEqual([]);
+
+    store.clearStored('e', [text('kept'), text('too')]);
+    expect(store.load('e')).toEqual([text('kept'), text('too')]);
   });
 
   it('searches a live history and a stopped conversation\'s log', () => {

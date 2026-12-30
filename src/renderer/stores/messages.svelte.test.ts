@@ -634,6 +634,16 @@ describe('ingestEvent: files_kept', () => {
     expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 }]);
   });
 
+  it('shows it again, once, when main sends it after /clear', () => {
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'First', uuid: 'u1' });
+    messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 });
+    messageStore.pendingClear[SID] = true;
+    messageStore.ingestEvent(SID, { type: 'system_init', sessionId: SID, model: 'opus', tools: [] });
+    messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 });
+
+    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'system' }, { kind: 'files_kept', copy: 'c1', at: 5 }]);
+  });
+
   // The files on disk changed: the Changes list and the checkpoint diffs follow.
   it('refreshes the changes after files are brought back', () => {
     const refresh = vi.spyOn(gitStatusStore, 'refresh').mockResolvedValue(undefined);

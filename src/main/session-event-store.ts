@@ -58,6 +58,9 @@ export const eventLogPath = (id: string) => path.join(getEventsDir(), `${id}.jso
  *  folder named after it can't reach outside its folder. */
 export const isThreadId = (id: unknown): id is string => typeof id === 'string' && /^[\w-]+$/.test(id);
 
+/** Events as they stand in a log: a line of JSON each. */
+const logLines = (events: readonly AgentEvent[]) => events.map((e) => `${JSON.stringify(e)}\n`).join('');
+
 /** The parts of a live session the store reads and writes. */
 type LoggedSession = Pick<ManagedSession, 'id' | 'eventHistory' | 'eventLogPath' | 'logBuffer' | 'logBufferBytes' | 'logFlushTimer'>;
 
@@ -175,7 +178,7 @@ export class SessionEventStore {
     session.logBufferBytes = 0;
     this.waitingAppends.delete(session);
     const file = session.eventLogPath;
-    const data = events.length > 0 ? events.map((e) => JSON.stringify(e)).join('\n') + '\n' : '';
+    const data = logLines(events);
     return this.write(file, async (label) => {
       label(`event log rewrite, ${events.length} events`);
       // Closed first, so the rewrite starts the file afresh rather than
@@ -244,9 +247,9 @@ export class SessionEventStore {
     return next;
   }
 
-  /** Empty a stopped conversation's log on disk. */
-  clearStored(id: string): void {
-    try { fs.writeFileSync(eventLogPath(id), ''); } catch { /* non-fatal */ }
+  /** Empty a stopped conversation's log on disk, but for the events in `keep`. */
+  clearStored(id: string, keep: readonly AgentEvent[] = []): void {
+    try { fs.writeFileSync(eventLogPath(id), logLines(keep)); } catch { /* non-fatal */ }
     this.forget(id);
   }
 
