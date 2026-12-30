@@ -521,7 +521,10 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
     state: data.state,
     isDraft: data.isDraft === true,
     title: data.title,
-    reviewDecision: data.reviewDecision ?? '',
+    // GitHub's API docs say only that the decision may be null, and it goes by
+    // the base branch's rules: a reviewer's own request for changes stands
+    // whatever they say. Whether the PR can merge is mergeState's to say.
+    reviewDecision: reviewers.some((r) => r.state === 'changes_requested') ? 'CHANGES_REQUESTED' : (data.reviewDecision ?? ''),
     checks: summarize(checks),
     headSha: data.headRefOid,
     failingChecks: checks.filter((item) => FAILED_VERDICTS.has(checkVerdict(item))).map(checkName),

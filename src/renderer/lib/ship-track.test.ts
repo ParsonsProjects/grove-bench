@@ -212,6 +212,13 @@ describe('shipTrack next', () => {
     expect(track({ sync: pushed, pr: pr({ checks: { total: 4, passed: 1, failed: 1, pending: 0, skipped: 2 } }) }).next?.headline).toBe('1 of 2 checks failed');
   });
 
+  it('puts changes requested before a merge GitHub would take, which stays beside it', () => {
+    const asked = pr({ checks: green, reviewDecision: 'CHANGES_REQUESTED', mergeState: 'clean', reviewers: [{ login: 'alice', state: 'changes_requested' }] });
+    expect(track({ sync: pushed, pr: asked }).next).toMatchObject({ headline: 'Changes requested', detail: 'From alice.', action: 'address-reviews', canMerge: true });
+    // The branch's rules stop it: no merge to offer.
+    expect(track({ sync: pushed, pr: { ...asked, mergeState: 'blocked' } }).next?.canMerge).toBeUndefined();
+  });
+
   it('knows of more work since the merge when the branch is gone from GitHub', () => {
     expect(next({ canCreatePr: true, sync: { upstream: null, ahead: 1, behind: 0 }, pr: pr({ state: 'MERGED' }) })).toEqual({ next: 'act: More work since #42 merged [create-pr]', marked: true });
   });

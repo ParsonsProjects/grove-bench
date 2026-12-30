@@ -893,7 +893,8 @@ export interface PrInfo {
   state?: 'OPEN' | 'MERGED' | 'CLOSED';
   isDraft?: boolean;
   title?: string;
-  /** APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | '' (no reviews requested). */
+  /** APPROVED | CHANGES_REQUESTED (by GitHub's decision, or by a reviewer
+   *  while GitHub has none or another) | REVIEW_REQUIRED | '' (none). */
   reviewDecision?: string;
   checks?: PrChecksSummary | null;
   /** Head commit the checks ran against. */

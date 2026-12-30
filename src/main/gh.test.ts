@@ -257,6 +257,24 @@ describe('prStatus()', () => {
     expect(result?.otherFailingChecks).toEqual(['codecov/patch']);
   });
 
+  it("takes a reviewer's standing request for changes, whatever GitHub decides by the branch's rules", async () => {
+    const decision = async (reviewDecision: string | null, ...reviews: [string, string][]) => {
+      mockRun.mockResolvedValue(printed(JSON.stringify({
+        number: 7, url: 'https://github.com/o/r/pull/7', author: { login: 'me' }, reviewDecision,
+        reviews: reviews.map(([login, state], i) => ({ id: `R${i}`, author: { login }, state })),
+      })));
+      return (await prStatus('/repo', 'feat'))?.reviewDecision;
+    };
+    // No review is required: GitHub decides nothing.
+    expect(await decision('', ['alice', 'CHANGES_REQUESTED'])).toBe('CHANGES_REQUESTED');
+    expect(await decision(null, ['alice', 'CHANGES_REQUESTED'], ['alice', 'COMMENTED'], ['bob', 'APPROVED'])).toBe('CHANGES_REQUESTED');
+    // Approved by one who may, and not by another.
+    expect(await decision('APPROVED', ['alice', 'CHANGES_REQUESTED'], ['bob', 'APPROVED'])).toBe('CHANGES_REQUESTED');
+    // Taken back, by an approval or a dismissal.
+    expect(await decision('', ['alice', 'CHANGES_REQUESTED'], ['alice', 'APPROVED'])).toBe('');
+    expect(await decision('', ['alice', 'DISMISSED'])).toBe('');
+  });
+
   it('carries GitHub\'s merge verdict, auto-merge, reviewers, requested reviewers and running checks', async () => {
     mockRun.mockResolvedValue(printed(JSON.stringify({
         number: 45,
