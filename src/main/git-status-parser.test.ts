@@ -187,23 +187,7 @@ describe('parseNumstat', () => {
   });
 });
 
-import { parseNameStatus, parseHashObjectOutput, parseDiffRaw } from './git-status-parser.js';
-
-describe('parseNameStatus', () => {
-  it('parses modified, added, deleted, and renamed records', () => {
-    const raw = ['M', 'src/a.ts', 'A', 'src/new.ts', 'D', 'gone.ts', 'R100', 'old.ts', 'renamed.ts', ''].join('\0');
-    expect(parseNameStatus(raw)).toEqual([
-      { filePath: 'src/a.ts', status: 'modified', staged: false },
-      { filePath: 'src/new.ts', status: 'added', staged: false },
-      { filePath: 'gone.ts', status: 'deleted', staged: false },
-      { filePath: 'renamed.ts', status: 'renamed', staged: false, origPath: 'old.ts' },
-    ]);
-  });
-
-  it('returns nothing for empty output', () => {
-    expect(parseNameStatus('')).toEqual([]);
-  });
-});
+import { parseHashObjectOutput, parseDiffRaw } from './git-status-parser.js';
 
 describe('parseHashObjectOutput', () => {
   it('maps hashes to paths in order', () => {

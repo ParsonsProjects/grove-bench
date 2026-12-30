@@ -1730,9 +1730,7 @@
     {@const pr = opts.pr ? prStore.getPr(session.id) : null}
     <!-- Shells and monitors its agent left running: their words, worked out once for the badge and the tooltip. -->
     {@const shells = describeShells(backgroundShells(session))}
-    <!-- Changed in the worktree: the Changes tab may be listing the whole branch. -->
-    {@const gitState = gitStatusStore.getStatus(session.id)}
-    {@const changedCount = isStopped || !opts.changes ? 0 : (gitState.uncommitted ?? gitState.entries.length)}
+    {@const changedCount = isStopped || !opts.changes ? 0 : gitStatusStore.getStatus(session.id).uncommitted ?? 0}
     {@const linkedNames = (session.linkedRepos ?? []).map((r) => store.repoDisplayName(r)).join(', ')}
     {@const label = opts.label ?? sessionRowLabel(session)}
     {@const group = opts.group ? groupStore.groupOf(session.id) : null}

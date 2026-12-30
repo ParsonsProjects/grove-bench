@@ -77,6 +77,75 @@ afterEach(() => {
   fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
+describe('Committed', () => {
+  it('lists the commits only, with counts and content from HEAD', async () => {
+    commit({ 'done.ts': 'one\ntwo\n', 'both.txt': 'committed\n' });
+    write('done.ts', 'one\ntwo\nnot committed\n');
+    write('both.txt', 'edited since\n');
+    write('new.ts', 'new\n');
+
+    const { entries, scopeError } = await committed();
+    expect(scopeError).toBeUndefined();
+    expect(entries).toEqual([
+      { filePath: 'both.txt', status: 'modified', staged: false, additions: 1, deletions: 1, contentHash: run('rev-parse', 'HEAD:both.txt') },
+      { filePath: 'done.ts', status: 'added', staged: false, additions: 2, deletions: 0, contentHash: run('rev-parse', 'HEAD:done.ts') },
+    ]);
+    expect(await changes('both.txt', false, { base: 'main' })).toEqual(['-both', '+committed']);
+    expect(await changes('done.ts', false, { base: 'main' })).toEqual(['+one', '+two']);
+    expect(await invoke(IPC.FILE_LINES, 'done.ts', false, { base: 'main' }) as FileLinesResult).toEqual({ lines: ['one', 'two'] });
+  });
+
+  it('shows only what changed in a renamed file', async () => {
+    write('moved.txt', lines(30).replace('line 5\n', 'five\n'));
+    fs.rmSync(path.join(repo, 'base.txt'));
+    commit({});
+    expect((await committed()).entries).toMatchObject([{ filePath: 'moved.txt', status: 'renamed', origPath: 'base.txt', additions: 1, deletions: 1 }]);
+    expect(await changes('moved.txt', false, { base: 'main', renamedFrom: 'base.txt' })).toEqual(['-line 5', '+five']);
+  });
+
+  it("lists every commit in an open pull request, also those the local base has", async () => {
+    run('update-ref', 'refs/remotes/origin/main', 'main');
+    commit({ 'one.ts': '1\n' });
+    run('branch', '-f', 'main', 'feat');
+    commit({ 'two.ts': '2\n' });
+
+    const files = async (opts?: GitStatusOptions) => (await committed(opts)).entries.map((e) => e.filePath);
+    expect(await files()).toEqual(['two.ts']);
+    expect(await files({ asPr: true })).toEqual(['one.ts', 'two.ts']);
+    expect(await changes('one.ts', false, { base: 'main', asPr: true })).toEqual(['+1']);
+  });
+
+  it('lists a submodule moved to another commit, whatever git is set to ignore', async () => {
+    const first = run('rev-parse', 'HEAD');
+    write('.gitmodules', '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n');
+    fs.mkdirSync(path.join(repo, 'lib'));
+    run('add', '.gitmodules');
+    run('update-index', '--add', '--cacheinfo', `160000,${first},lib`);
+    run('commit', '-qm', 'lib');
+    run('branch', '-f', 'main', 'feat');
+    const second = commit({ 'x.ts': 'x\n' });
+    run('update-index', '--cacheinfo', `160000,${second},lib`);
+    run('commit', '-qm', 'move lib');
+
+    expect((await committed()).entries.map((e) => e.filePath)).toEqual(['lib', 'x.ts']);
+    expect(await changes('lib', false, { base: 'main' })).toEqual([`-Subproject commit ${first}`, `+Subproject commit ${second}`]);
+  });
+
+  it('says there is no merge base only when there is none', async () => {
+    expect(await committed({ base: 'gone' })).toMatchObject({ entries: [], scopeError: 'No merge base with gone' });
+    run('checkout', '-q', '--orphan', 'other');
+    run('commit', '-qm', 'unrelated');
+    expect(await committed()).toMatchObject({ entries: [], scopeError: 'No merge base with main' });
+
+    // Git failing for any other reason says nothing about the base.
+    run('checkout', '-q', 'feat');
+    fs.writeFileSync(path.join(repo, '.git', 'config'), '[broken');
+    const broken = await committed();
+    expect(broken.scopeError).toBeUndefined();
+    expect(broken.error).toBeTruthy();
+  });
+});
+
 describe('Uncommitted', () => {
   it("compares a staged row by the index's content and the others by the file's", async () => {
     write('both.txt', 'staged\n');
@@ -110,4 +179,70 @@ describe('Uncommitted', () => {
     expect(after['many/7.txt']).toBe(before['many/7.txt']);
     expect(after['both.txt']).not.toBe(before['both.txt']);
   });
+
+  it('shows only what changed in a renamed and edited file', async () => {
+    run('mv', 'base.txt', 'moved.txt');
+    write('moved.txt', lines(30).replace('line 5\n', 'five\n'));
+    run('add', '.');
+    expect((await status()).entries).toMatchObject([{ filePath: 'moved.txt', origPath: 'base.txt', staged: true, additions: 1, deletions: 1 }]);
+    expect(await changes('moved.txt', true, { renamedFrom: 'base.txt' })).toEqual(['-line 5', '+five']);
+  });
+
+  it('gives a file taken out of git but kept no line counts of its own', async () => {
+    run('rm', '-q', '--cached', 'both.txt');
+    const { entries } = await status();
+    expect(entries).toMatchObject([{ status: 'deleted', staged: true, deletions: 1 }, { status: 'untracked', staged: false }]);
+    expect(entries[1].deletions).toBeUndefined();
+  });
+});
+
+describe('the files changed on the branch', () => {
+  it('counts each file once, and says which tab lists it', async () => {
+    commit({ 'done.ts': 'done\n', 'edited.ts': 'one\n', 'old-name.ts': lines(20), 'dropped.ts': 'x\n' });
+    write('edited.ts', 'two\n');
+    run('add', 'edited.ts');
+    write('edited.ts', 'three\n');
+    run('mv', 'old-name.ts', 'new-name.ts');
+    fs.rmSync(path.join(repo, 'dropped.ts'));
+    run('rm', '-q', '--cached', 'both.txt');
+
+    const files = [
+      { filePath: 'both.txt', uncommitted: true },
+      { filePath: 'done.ts', committed: true },
+      { filePath: 'dropped.ts', committed: true, uncommitted: true, gone: true },
+      { filePath: 'edited.ts', committed: true, uncommitted: true },
+      { filePath: 'new-name.ts', origPath: 'old-name.ts', committed: true, uncommitted: true },
+    ];
+    for (const scope of ['working', 'branch'] as const) {
+      const result = await status({ scope, base: 'main' });
+      expect(result.changed!.sort((a, b) => a.filePath.localeCompare(b.filePath))).toEqual(files);
+      expect(result).toMatchObject({ committed: 4, uncommitted: 4 });
+      expect(result.conflicts).toBeUndefined();
+    }
+  });
+
+  it('are the uncommitted ones without a base, and says a count it has no base for is unknown', async () => {
+    write('both.txt', 'edited\n');
+    const result = await status({ base: 'gone' });
+    expect(result).toMatchObject({ entries: [{ filePath: 'both.txt' }], changed: [{ filePath: 'both.txt', uncommitted: true }], uncommitted: 1 });
+    expect(result.committed).toBeUndefined();
+    expect(result.scopeError).toBeUndefined();
+  });
+
+  it('counts the files in conflict, whichever tab is shown', async () => {
+    commit({ 'both.txt': 'mine\n' });
+    run('checkout', '-q', 'main');
+    commit({ 'both.txt': 'theirs\n' });
+    run('checkout', '-q', 'feat');
+    expect(() => run('merge', 'main')).toThrow();
+    expect(await status()).toMatchObject({ conflicts: 1, entries: [{ status: 'conflicted' }] });
+    const result = await committed();
+    expect(result.conflicts).toBe(1);
+    expect(result.entries.map((e) => [e.filePath, e.status])).toEqual([['both.txt', 'modified']]);
+  });
+});
+
+it('a text file that mentions a binary patch is still text', async () => {
+  write('both.txt', 'both\nGIT binary patch\n');
+  expect(await changes('both.txt')).toEqual(['+GIT binary patch']);
 });

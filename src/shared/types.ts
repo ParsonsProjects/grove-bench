@@ -667,15 +667,20 @@ export interface GitStatusEntry {
   contentHash?: string;
 }
 
-/** What the Changes tab compares against: the uncommitted working tree
- *  (staged / unstaged / untracked, like a git client) or everything on the
- *  branch since it diverged from the base (like a pull request). */
+/** What the Changes tab shows. `working`: Uncommitted, the working tree
+ *  (staged / unstaged / untracked, like a git client). `branch`: Committed,
+ *  the branch's commits since it diverged from the base (like a pull
+ *  request), from HEAD and never the working files. */
 export type DiffScope = 'working' | 'branch';
 
 export interface GitStatusOptions {
   scope?: DiffScope;
-  /** Base branch for `scope: 'branch'` (merge-base with HEAD is the comparison point). */
+  /** Base branch (merge-base with HEAD is the comparison point). The
+   *  `working` scope takes it to count what is committed. */
   base?: string;
+  /** `base` is an open pull request's: compare with origin's copy of it, as
+   *  GitHub does. */
+  asPr?: boolean;
   /** Kill each git command after this many ms, answering with `error`: for
    *  a check the user waits on (the delete and remove-project dialogs). */
   timeout?: number;
@@ -715,17 +720,36 @@ export interface GitOperation {
   byHand?: true;
 }
 
+/** A file changed on the branch, committed or not. */
+export interface ChangedFile {
+  filePath: string;
+  /** The name it was renamed from. */
+  origPath?: string;
+  /** Committed lists it, Uncommitted lists it, or both. */
+  committed?: true;
+  uncommitted?: true;
+  /** Not in the working tree any more. */
+  gone?: true;
+}
+
 export interface GitStatusResult {
+  /** The rows of the scope asked for. */
   entries: GitStatusEntry[];
+  /** Every file changed on the branch, each once, whichever scope was asked
+   *  for. */
+  changed?: ChangedFile[];
+  /** How many files each scope lists, each file once. `committed` is absent
+   *  when there is no base to compare with, or it couldn't be read. */
+  committed?: number;
+  uncommitted?: number;
+  /** Uncommitted files in conflict. */
+  conflicts?: number;
   /** A merge, rebase, cherry-pick or revert in progress. */
   operation?: GitOperation;
-  /** The ref the branch scope resolved (`main` or `origin/main`). */
+  /** The ref `base` resolved to (`main` or `origin/main`). */
   baseRef?: string;
   /** Set when the branch scope could not find a merge base with `base`. */
   scopeError?: string;
-  /** Branch scope: how many entries the uncommitted view would list, so
-   *  places that mean "changed in the worktree" can still say so. */
-  uncommitted?: number;
   /** Commits made with HEAD detached that no branch, tag or remote has, when
    *  asked for: they go with the worktree, even if its branch is kept. */
   loose?: number;
@@ -738,15 +762,20 @@ export interface GitStatusResult {
 }
 
 export interface FileDiffOptions {
-  /** Diff against the merge-base with this branch instead of HEAD/index. */
+  /** Diff the commits, from the merge-base with this branch to HEAD, instead
+   *  of the uncommitted files. */
   base?: string;
+  /** As in GitStatusOptions. */
+  asPr?: boolean;
+  /** A renamed file's old name, else its diff shows all of it as new. */
+  renamedFrom?: string;
   /** Read the thread's worktree of this linked project instead of its own
    *  (read only: docs/linked-projects-plan.md). */
   linkedRepo?: string;
 }
 
-/** Lines of the "new side" of a file (working tree, or the index for a staged
- *  diff), used to expand context around hunks. Null when unreadable / binary. */
+/** Lines of the "new side" of a file (working tree, the index for a staged
+ *  diff, HEAD for a committed one), used to expand context around hunks. Null when unreadable / binary. */
 export type FileLinesResult = { lines: string[] } | null;
 
 /** Which checkpoint comparison to show: what one turn changed, everything
@@ -1031,7 +1060,7 @@ export interface PrUpdateResult {
 export type PrReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
 
 /** A line comment from the Changes tab, to post with a PR review. Lines are
- *  numbered as in the Branch view's diff: `old` is the base side. */
+ *  numbered as in Committed's diff: `old` is the base side. */
 export interface PrReviewLineComment {
   filePath: string;
   side: 'old' | 'new';
@@ -2110,7 +2139,7 @@ export interface GroveBenchAPI {
   // `shownDeleted`: the list showed the file as deleted.
   revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void>;
   getFileDiff(sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult>;
-  getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: { linkedRepo?: string }): Promise<FileLinesResult>;
+  getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'linkedRepo'>): Promise<FileLinesResult>;
   getImageDiffContent(sessionId: string, filePath: string, opts?: { linkedRepo?: string }): Promise<ImageDiffContent>;
   stageFile(sessionId: string, filePath: string): Promise<void>;
   unstageFile(sessionId: string, filePath: string): Promise<void>;

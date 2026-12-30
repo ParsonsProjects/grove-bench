@@ -198,11 +198,11 @@ describe('WorkspacePane tabs', () => {
     gitStatusStore.statusBySession = { [SID]: { entries: [] } };
     messageStore.messagesBySession = { [SID]: [] };
     render(WorkspacePane, { sessionId: SID });
-    expect(screen.queryByText(/No changes on this branch/)).toBeNull();
+    expect(screen.queryByText(/Working tree clean/)).toBeNull();
 
     messageStore.setActiveTab(SID, 'changes');
 
-    expect(await screen.findByText(/No changes on this branch/)).toBeInTheDocument();
+    expect(await screen.findByText(/Working tree clean/)).toBeInTheDocument();
   });
 });
 
@@ -234,7 +234,7 @@ describe('WorkspacePane with room for both', () => {
     render(WorkspacePane, { sessionId: SID });
     resize!(1100);
     await fireEvent.click(screen.getByRole('button', { name: 'Changes' }));
-    await screen.findByText(/No changes on this branch/);
+    await screen.findByText(/Working tree clean/);
     expect(dock()).toHaveAttribute('data-dock', 'work');
     expect(thread()).not.toHaveClass('hidden');
     expect(messageStore.isThreadShown(SID)).toBe(true);

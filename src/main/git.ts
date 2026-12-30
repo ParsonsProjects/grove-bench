@@ -522,12 +522,9 @@ export function fileDiffArgs(refs: string[], relPath: string, renamedFrom?: stri
 export async function fileDiff(
   cwd: string,
   relPath: string,
-  opts: { staged?: boolean } = {},
+  opts: { staged?: boolean; renamedFrom?: string } = {},
 ): Promise<string | null> {
-  const args = opts.staged
-    ? fileDiffArgs(['--cached'], relPath)
-    : fileDiffArgs([], relPath);
-  const patch = await gitPatch(args, cwd);
+  const patch = await gitPatch(fileDiffArgs(opts.staged ? ['--cached'] : [], relPath, opts.renamedFrom), cwd);
   // A file in conflict has a copy per side in the index rather than one to
   // diff against: show it as it is now, conflict markers and all, against
   // HEAD.
@@ -543,10 +540,10 @@ export async function isTracked(cwd: string, relPath: string): Promise<boolean> 
   throw new Error(stderr.trim() || 'git ls-files failed');
 }
 
-/** Diff a single file against an arbitrary ref (working tree vs `ref`), or
- *  null when it's too large to show (gitPatch). */
-export async function fileDiffAgainst(cwd: string, relPath: string, ref: string): Promise<string | null> {
-  return gitPatch(fileDiffArgs([ref], relPath), cwd);
+/** Diff a single file from one commit or tree to another, or null when it's
+ *  too large to show (gitPatch). */
+export async function fileDiffBetween(cwd: string, from: string, to: string, relPath: string, renamedFrom?: string): Promise<string | null> {
+  return gitPatch(fileDiffArgs([from, to], relPath, renamedFrom), cwd);
 }
 
 /**
@@ -721,7 +718,7 @@ const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\
 
 /** A path for a pathspec, read as it is: `[id].tsx` or `*.ts` names that
  *  one file, never others it would match as a pattern. */
-const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
+export const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
 
 /** What is on disk where git would write `rel` (with forward slashes): `rel`
  *  itself, or a file or link that is where one of its folders goes. Null

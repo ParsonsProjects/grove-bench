@@ -18,7 +18,7 @@ beforeEach(() => {
   store.sessions = [{ id: ID, branch: 'feat', repoPath: '/repo', status: 'running' }] as never;
   store.activeSessionId = ID;
   messageStore.messagesBySession = { [ID]: [reply] } as never;
-  gitStatusStore.statusBySession = { [ID]: { entries: [{ path: 'a.ts' }, { path: 'b.ts' }] } } as never;
+  gitStatusStore.statusBySession = { [ID]: { entries: [], changed: [{ filePath: 'a.ts', committed: true }, { filePath: 'b.ts', uncommitted: true }] } } as never;
 });
 
 afterEach(() => {

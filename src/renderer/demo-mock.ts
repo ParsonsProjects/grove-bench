@@ -779,11 +779,19 @@ const api: Record<string, unknown> = {
   trashedThreadsShown: async () => [],
   // Read by the delete dialogs and Create PR; the Proxy's undefined isn't a result.
   getBranchCommits: async () => ({ commits: [] }),
-  // The Branch view (the default) names its base; Uncommitted doesn't.
-  getGitStatus: async (id: string, opts?: { scope?: string }) => ({
-    ...(GIT_STATUS[id] ?? { entries: [] }),
-    ...(opts?.scope === 'branch' ? { baseRef: 'main' } : {}),
-  }),
+  // The last file is uncommitted, the ones before it committed.
+  getGitStatus: async (id: string, opts?: { scope?: string }) => {
+    const files = GIT_STATUS[id]?.entries ?? [];
+    const committed = files.slice(0, -1);
+    const uncommitted = files.slice(-1);
+    return {
+      entries: opts?.scope === 'branch' ? committed : uncommitted,
+      changed: [...committed.map((f) => ({ filePath: f.filePath, committed: true })), ...uncommitted.map((f) => ({ filePath: f.filePath, uncommitted: true }))],
+      committed: committed.length,
+      uncommitted: uncommitted.length,
+      baseRef: 'main',
+    };
+  },
   getFileDiff: async (_id: string, filePath: string) => ({
     kind: 'text',
     patch: [

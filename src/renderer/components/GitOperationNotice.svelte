@@ -16,7 +16,7 @@
 
   // The agent may be the one running it, or editing what it touches.
   let running = $derived(messageStore.getIsRunning(sessionId));
-  let inBranchView = $derived(gitStatusStore.getScope(sessionId).scope === 'branch');
+  let inCommitted = $derived(gitStatusStore.getScope(sessionId).scope === 'branch');
   let busy = $state<'continue' | 'abort' | null>(null);
   let confirming = $state(false);
   let error = $state('');
@@ -86,7 +86,7 @@
   />
 {:else}
   <Notice tone="warning" class="shrink-0 border-b border-b-border" {actions}>
-    <p><span class="text-foreground">{operationTitle(operation)}</span>. {operationNext(operation, conflicts, inBranchView)}</p>
+    <p><span class="text-foreground">{operationTitle(operation)}</span>. {operationNext(operation, conflicts, inCommitted)}</p>
     {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
   </Notice>
 {/if}

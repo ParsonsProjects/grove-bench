@@ -4,6 +4,7 @@ import { render, cleanup, screen } from '@testing-library/svelte';
 
 import FilePickerPopup from './FilePickerPopup.svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
+import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const scrollIntoView = vi.fn();
@@ -32,6 +33,22 @@ const key = (k: string, shiftKey = false) => new KeyboardEvent('keydown', { key:
 const selected = () => screen.getAllByRole('option').find((o) => o.getAttribute('aria-selected') === 'true');
 
 describe('FilePickerPopup', () => {
+  it('lists every file changed on the branch first, whichever Changes shows, but for one that is gone', async () => {
+    const id = `picker-${sessionCounter}`;
+    mockGroveBench.getGitStatus.mockResolvedValue({
+      entries: [{ filePath: 'f20.ts', status: 'modified', staged: false }],
+      changed: [{ filePath: 'f10.ts', committed: true }, { filePath: 'f11.ts', committed: true, uncommitted: true, gone: true }, { filePath: 'f20.ts', uncommitted: true }],
+    });
+    try {
+      await renderPicker();
+      await flush();
+      expect(screen.getAllByRole('option').slice(0, 3).map((o) => o.textContent?.match(/f\d+\.ts/)?.[0])).toEqual(['f10.ts', 'f20.ts', 'f00.ts']);
+    } finally {
+      gitStatusStore.clear(id);
+      mockGroveBench.getGitStatus.mockReset();
+    }
+  });
+
   it('moves the selection with the arrow keys and scrolls it into view', async () => {
     const { component } = await renderPicker();
     for (let i = 0; i < 14; i++) component.handleKeydown(key('ArrowDown'));
