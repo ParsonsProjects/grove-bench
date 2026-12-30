@@ -24,7 +24,7 @@ export interface FinderPage {
   label: string;
   /** The project it is about, when there is more than one. */
   project?: string;
-  /** Beside the thread already, so opening it would do nothing. */
+  /** In the main pane already, so opening it would do nothing. */
   showing?: boolean;
   open: () => void;
 }
@@ -33,21 +33,20 @@ export interface FinderPage {
  *  in the sidebar's tiles, as picking it there first would. */
 export function allPages(): FinderPage[] {
   const many = store.repos.length > 1;
-  const inProject = (id: string, repo: string, label: string, openPage: () => void, showing = false): FinderPage => ({
+  const inProject = (id: string, repo: string, label: string, openPage: () => void): FinderPage => ({
     id: `${id}:${repo}`,
     label,
     project: many ? store.repoDisplayName(repo) : undefined,
-    showing: showing && (!many || pickedProjectStore.path === repo),
     open: () => { if (many) pickedProjectStore.pick(repo); openPage(); },
   });
   return [
     ...store.repos.flatMap((repo) => [
-      inProject('follow-ups', repo, 'Follow-ups', () => followUpsStore.toggleDrawer(true), followUpsStore.drawerOpen),
+      inProject('follow-ups', repo, 'Follow-ups', () => followUpsStore.showDrawer()),
       inProject('memory', repo, 'Memory', () => { memoryStore.panelOpen = true; }),
       inProject('skills', repo, 'Skills', () => skillsPanelStore.showScheduled(repo)),
     ]),
     ...(settingsStore.current.boardView ? [{ id: 'board', label: 'Board', showing: boardStore.open, open: () => boardStore.show() }] : []),
-    { id: 'bookmarks', label: 'Bookmarks', showing: bookmarkStore.drawerOpen, open: () => { if (!bookmarkStore.drawerOpen) bookmarkStore.toggleDrawer(); } },
+    { id: 'bookmarks', label: 'Bookmarks', open: () => bookmarkStore.showDrawer() },
     { id: 'help', label: 'Help', open: () => helpStore.show() },
     ...SETTINGS_SECTIONS.map((s) => ({ id: `settings:${s.id}`, label: `Settings: ${s.label}`, open: () => settingsStore.openAt(s.id) })),
   ];

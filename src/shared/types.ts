@@ -1185,6 +1185,9 @@ export const CONTROL_IDS = {
   speed: 'speed',
 } as const;
 
+/** An ACP agent's own modes, beside Grove's: some skip asking altogether. */
+export const AGENT_MODE_CONTROL = 'acp:mode';
+
 /** App-level shortcuts bound to well-known control ids. */
 export const CONTROL_SHORTCUTS: Record<string, string> = {
   [CONTROL_IDS.permissionMode]: 'Alt+M',

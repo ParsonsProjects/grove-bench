@@ -34,7 +34,7 @@ import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
 import { threadItemsStore } from '../stores/threadItems.svelte.js';
 import { usageReportStore } from '../stores/usageReport.svelte.js';
-import { ACTIVITY_VIEW_MODES, CONTROL_IDS, type ControlDescriptor, type GroveBenchSettings } from '../../shared/types.js';
+import { ACTIVITY_VIEW_MODES, AGENT_MODE_CONTROL, CONTROL_IDS, type ControlDescriptor, type GroveBenchSettings } from '../../shared/types.js';
 
 type Thread = NonNullable<typeof store.activeSession>;
 
@@ -196,7 +196,7 @@ function settingCommands({ controls, valueOf, setControl, models, model, setMode
       group,
       keywords: c.id === CONTROL_IDS.permissionMode ? 'permission' : undefined,
       current: valueOf(c.id) === o.value,
-      careful: c.id === CONTROL_IDS.permissionMode && valueOf(c.id) !== o.value,
+      careful: valueOf(c.id) !== o.value && (c.id === CONTROL_IDS.permissionMode || c.id === AGENT_MODE_CONTROL || o.tone === 'danger'),
       run: () => { if (valueOf(c.id) !== o.value) setControl(c.id, o.value); },
     })))),
     ...inUseFirst(models.map((m): Command => ({
@@ -268,7 +268,8 @@ function appCommands(): Command[] {
   return [
     // With no project there is nowhere to start one.
     ...(here ? [
-      { id: 'app:new-thread', shortcut: 'Ctrl+N', ...newThread(here) },
+      // As Ctrl+N: with no project asked for, a draft set aside keeps its group.
+      { id: 'app:new-thread', shortcut: 'Ctrl+N', ...newThread(here), run: () => draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? '') },
       ...store.repos.filter((r) => r !== here).map((r) => ({ id: `app:new-thread:${r}`, ...newThread(r) })),
     ] : []),
     { id: 'app:settings', label: 'Settings', group, keywords: 'preferences options', shortcut: 'Ctrl+,', run: () => { settingsStore.panelOpen = true; } },

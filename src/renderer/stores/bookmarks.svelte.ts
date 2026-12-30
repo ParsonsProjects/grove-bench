@@ -71,6 +71,12 @@ class BookmarkStore {
     if (this.drawerOpen && !wasOpen) this.opening = nextOpening();
   }
 
+  /** Open it, or bring it over a panel opened since that covers it. */
+  showDrawer(): void {
+    this.toggleDrawer(true);
+    this.opening = nextOpening();
+  }
+
   /** Group by repo → session, preserving the list's newest-first ordering within
    *  each group (and the order in which repos/sessions first appear). */
   get grouped(): BookmarkRepoGroup[] {

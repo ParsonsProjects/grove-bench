@@ -26,7 +26,7 @@ import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
 import { threadItemsStore } from '../stores/threadItems.svelte.js';
 import { usageReportStore } from '../stores/usageReport.svelte.js';
-import type { ControlDescriptor } from '../../shared/types.js';
+import { AGENT_MODE_CONTROL, type ControlDescriptor } from '../../shared/types.js';
 
 const ID = 's1';
 const MODE: ControlDescriptor = {
@@ -179,16 +179,19 @@ describe('what is listed', () => {
     expect(labels('Git')).not.toContain('Switch branch…');
   });
 
-  it('leaves out a drawer that is open already', () => {
-    expect(labels('Go to')).toEqual(expect.arrayContaining(['Bookmarks', 'Follow-ups']));
-    bookmarkStore.drawerOpen = true;
-    followUpsStore.drawerOpen = true;
-    expect(labels('Go to')).not.toContain('Bookmarks');
-    expect(labels('Go to')).not.toContain('Follow-ups');
-    // Another project's comes first in the drawer once picked.
-    store.repos = ['/code/api', '/code/web'];
-    pickedProjectStore.pick('/code/api');
-    expect(allCommands().filter((c) => c.label === 'Follow-ups').map((c) => c.project)).toEqual(['web']);
+  it('brings a drawer covered by another panel back over it', () => {
+    openThread();
+    const drawers = { bookmarks: bookmarkStore, 'follow-ups:/code/api': followUpsStore };
+    for (const [page, drawer] of Object.entries(drawers)) {
+      command(`go:${page}`).run();
+      expect(drawer.drawerOpen).toBe(true);
+      messageStore.setActiveTab(ID, 'changes');
+      expect(messageStore.getTabOpening(ID)).toBeGreaterThan(drawer.opening);
+      command(`go:${page}`).run();
+      expect(drawer.drawerOpen).toBe(true);
+      expect(drawer.opening).toBeGreaterThan(messageStore.getTabOpening(ID));
+      messageStore.setActiveTab(ID, 'activity');
+    }
   });
 
   it('starts with one that changes nothing, as Enter runs it with nothing typed', async () => {
@@ -229,6 +232,18 @@ describe('what is listed', () => {
     messageStore.setIsRunning(ID, true);
     expect(allCommands().filter((c) => c.careful || c.destructive).map((c) => c.label))
       .toEqual(['Done', 'Close Thread', 'Delete Thread…', 'Stop the agent', 'Mode: Plan']);
+  });
+
+  it("marks an ACP agent's own modes the same, and any option that skips asking", () => {
+    const own: ControlDescriptor = {
+      id: AGENT_MODE_CONTROL, label: 'Agent mode', default: 'default', options: [{ value: 'default', label: 'Default' }, { value: 'autoEdit', label: 'Auto Edit' }],
+    };
+    const access: ControlDescriptor = {
+      id: 'acp:access', label: 'Access', default: 'ask', options: [{ value: 'ask', label: 'Ask' }, { value: 'full', label: 'Full', tone: 'danger' }],
+    };
+    messageStore.controlsBySession = { [ID]: { descriptors: [own, access], values: {} } };
+    openThread();
+    expect(allCommands().filter((c) => c.group === 'Agent' && c.careful).map((c) => c.label)).toEqual(['Agent mode: Auto Edit', 'Access: Full']);
   });
 
   it('finds the Branch tab first by "pr"', () => {
@@ -455,6 +470,15 @@ describe('Go to and App', () => {
     expect(draftStore.draft?.repoPath).toBe('/code/web');
     command('app:new-thread:/code/api').run();
     expect(draftStore.draft?.repoPath).toBe('/code/api');
+    await settle();
+  });
+
+  it('goes back to a draft in a group without taking it out, as Ctrl+N does', async () => {
+    draftStore.open('/code/api', { group: { newGroupName: 'Checkout' } });
+    draftStore.aside = true;
+    command('app:new-thread').run();
+    expect(draftStore.visible).toBe(true);
+    expect(draftStore.draft?.newGroupName).toBe('Checkout');
     await settle();
   });
 
