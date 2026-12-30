@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { startGroveMcpHttp, type GroveMcpHttp } from './grove-mcp-http.js';
+import { startGroveMcpHttp, type GroveCall, type GroveMcpHttp } from './grove-mcp-http.js';
 import { memoryServer } from './grove-tools.js';
 import type { MemoryOperations } from './types.js';
 
@@ -49,6 +49,49 @@ describe('startGroveMcpHttp', () => {
     const result = await client.callTool({ name: 'memory_read', arguments: { path: 'repo/overview.md' } });
     expect(result.content).toEqual([{ type: 'text', text: '# Overview' }]);
     await client.close();
+  });
+
+  it('asks the gate before a call, with its checked arguments, and hands the agent a refusal', async () => {
+    const gate = vi.fn(async ({ args }: GroveCall) => (args.path === 'repo/overview.md' ? null : 'Not that one'));
+    running = await startGroveMcpHttp([memoryServer(fakeMemory())], { gate });
+    const client = await connect(running.endpoints[0]);
+    expect(await client.callTool({ name: 'memory_read', arguments: { path: 'repo/overview.md', extra: 1 } })).toMatchObject({ content: [{ text: '# Overview' }] });
+    expect(gate).toHaveBeenCalledWith(expect.objectContaining({ server: 'grove-memory', tool: 'memory_read', args: { path: 'repo/overview.md' } }));
+    expect(await client.callTool({ name: 'memory_read', arguments: { path: 'b.md' } })).toMatchObject({ isError: true, content: [{ text: 'Not that one' }] });
+    await client.close();
+  });
+
+  it('tells a client that a call is still waiting', async () => {
+    let allow!: (answer: null) => void;
+    running = await startGroveMcpHttp([memoryServer(fakeMemory())], { keepAliveMs: 5, gate: () => new Promise((resolve) => { allow = resolve; }) });
+    const client = await connect(running.endpoints[0]);
+    // Answered only once the client has heard of it.
+    const onprogress = vi.fn(() => allow(null));
+    const result = await client.callTool({ name: 'memory_read', arguments: { path: 'repo/overview.md' } }, undefined, { onprogress });
+    expect(result).toMatchObject({ content: [{ text: '# Overview' }] });
+    expect(onprogress).toHaveBeenCalled();
+    await client.close();
+  });
+
+  it('doesn\'t run a call the client gave up on, whatever the answer', async () => {
+    const memory = fakeMemory();
+    const write = vi.spyOn(memory, 'write');
+    const abort = new AbortController();
+    const given = new Promise<void>((done) => {
+      void startGroveMcpHttp([memoryServer(memory)], {
+        gate: ({ signal }) => new Promise((resolve) => {
+          signal.addEventListener('abort', () => { resolve(null); done(); });
+          abort.abort();
+        }),
+      }).then(async (server) => {
+        running = server;
+        const client = await connect(server.endpoints[0]);
+        await client.callTool({ name: 'memory_write', arguments: { path: 'a.md', content: 'x' } }, undefined, { signal: abort.signal }).catch(() => {});
+      });
+    });
+    await given;
+    await running!.close();
+    expect(write).not.toHaveBeenCalled();
   });
 
   it('serves memory_search with its options', async () => {

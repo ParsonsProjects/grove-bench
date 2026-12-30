@@ -101,6 +101,8 @@ export interface AcpToolCall {
   locations?: Array<{ path: string; line?: number | null }> | null;
   rawInput?: unknown;
   rawOutput?: unknown;
+  /** What the agent adds of its own. */
+  _meta?: Record<string, unknown> | null;
 }
 
 export interface AcpPlanEntry {

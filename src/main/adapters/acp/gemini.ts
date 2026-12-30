@@ -1,5 +1,7 @@
 /**
- * Gemini CLI's API key. Google stopped serving Gemini CLI to personal Google
+ * What is Gemini CLI's alone: its API key, and how it describes tool calls.
+ *
+ * The key: Google stopped serving Gemini CLI to personal Google
  * accounts on 18 June 2026 ("This client is no longer supported for Gemini
  * Code Assist for individuals"); API keys, Vertex AI and Code Assist
  * Standard or Enterprise still work, so a key saved in Grove is the way in
@@ -12,7 +14,9 @@
  * `authenticate` in its ACP client). Gemini CLI then saves that choice in its
  * own settings.
  */
+import { groveToolOf } from '../../../shared/grove-tools.js';
 import { checkKeyWithGet, type KeyCheckFetch } from '../key-check.js';
+import type { AcpToolCall } from './protocol.js';
 
 /** Lists models, which any working key may do (Gemini API, models.list). */
 const GEMINI_KEY_CHECK_URL = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1';
@@ -25,4 +29,45 @@ export async function verifyGeminiKey(
   { fetchFn }: { fetchFn?: KeyCheckFetch } = {},
 ): Promise<boolean | null> {
   return checkKeyWithGet(GEMINI_KEY_CHECK_URL, { 'x-goog-api-key': key }, { refused: [400, 401, 403], label: 'gemini', fetchFn });
+}
+
+/**
+ * A call with what Gemini CLI says outside the protocol's fields. It sends
+ * no name and no input, only a title; a request about an MCP tool names the
+ * server and the tool in `_meta` (acpSession.ts, 0.74.1).
+ */
+export function readGeminiCall(call: AcpToolCall): AcpToolCall {
+  const meta = call._meta?.['gemini-cli'] as { mcp?: { server_name?: unknown; tool_name?: unknown } } | undefined;
+  const { server_name: server, tool_name: tool } = meta?.mcp ?? {};
+  return typeof server === 'string' && typeof tool === 'string' ? { ...call, name: `mcp__${server}__${tool}` } : call;
+}
+
+/** A value as Gemini CLI writes it in a title (formatParamValue in
+ *  mcp-tool.ts, 0.74.1). */
+function titleValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(titleValue).join(', ')}]`;
+  if (value && typeof value === 'object') {
+    return `(${Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${titleValue(v)}`).join(', ')})`;
+  }
+  return String(value);
+}
+
+/**
+ * Whether `title` is how Gemini CLI writes a call of `tool` with `args`:
+ * `tool(key: value, key: value)`, uncut and in the order the model gave them
+ * (formatToolDescription in mcp-tool.ts, 0.74.1), or the tool's display name
+ * without any. A value that itself reads like another argument could be two
+ * different calls, so it doesn't count. Nor does any other way of writing it.
+ */
+export function geminiTitleShows(title: string, tool: string, args: Record<string, unknown>, fields: readonly string[]): boolean {
+  const given = Object.entries(args).filter(([, v]) => v !== undefined);
+  if (given.length === 0) return groveToolOf(title)?.tool === tool;
+  if (!title.startsWith(`${tool}(`) || !title.endsWith(')')) return false;
+  const parts = given.map(([key, value]) => ({ text: `${key}: ${titleValue(value)}`, value: titleValue(value) }));
+  if (parts.some((p) => fields.some((f) => p.value.includes(`, ${f}: `)))) return false;
+  const inOrder = (rest: string, left: typeof parts): boolean => left.some((p) => {
+    const others = left.filter((o) => o !== p);
+    return others.length === 0 ? rest === p.text : rest.startsWith(`${p.text}, `) && inOrder(rest.slice(p.text.length + 2), others);
+  });
+  return inOrder(title.slice(tool.length + 1, -1), parts);
 }

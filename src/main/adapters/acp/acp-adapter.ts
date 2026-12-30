@@ -45,11 +45,12 @@ import { isReadOnlyToolCall } from '../../read-only-tools.js';
 import { loadAgentSignIn, loadModelCatalog, saveAgentSignIn, saveModelCatalog } from '../../app-state.js';
 import { catalogs, installFor } from '../../catalogs.js';
 import { AUDIO_INLINE_BUDGET_BYTES, inlineAudioType } from '../file-attachments.js';
-import type { GroveServerName } from '../../../shared/grove-tools.js';
-import { followUpsServer, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
-import { startGroveMcpHttp, type GroveMcpHttp } from '../grove-mcp-http.js';
+import { groveToolOf, type GroveServerName } from '../../../shared/grove-tools.js';
+import { followUpsServer, isAutoAllowedGroveTool, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
+import { startGroveMcpHttp, type GroveCall, type GroveMcpHttp } from '../grove-mcp-http.js';
 import { stdioBridgeLaunch } from '../mcp-bridge/launch.js';
 import { listSkills as listSkillsIn, writeSkill, SHARED_SKILL_DIRS, type SkillDirs } from '../../skills.js';
+import { GroveApprovals, type TitleShowsArguments } from './grove-approvals.js';
 import { JsonRpcConnection, JsonRpcError, RPC_ERRORS } from './rpc.js';
 import {
   ACP_PROTOCOL_VERSION,
@@ -88,6 +89,12 @@ export interface AcpAgentDefinition {
   /** What the thread says when it goes to a mode of the agent's that may
    *  act without asking though Grove set the agent to ask, or null. */
   modeNote?(mode: { id: string; name: string }): string | null;
+  /** A call as the protocol has fields for it, from an agent that says what
+   *  it is in a way of its own. `version` is what the agent calls itself. */
+  readCall?(call: AcpToolCall, version: string | undefined): AcpToolCall;
+  /** For an agent that asks about MCP calls with a title only: whether it
+   *  shows all of a call's arguments, so a yes to it can count for the call. */
+  titleShowsArguments?: TitleShowsArguments;
   /** How the user signs in with the agent's own CLI, when it has one. */
   cliSignIn?: CliSignInDescriptor;
   /** The command that installs the program, shown with a copy button when
@@ -781,6 +788,11 @@ class AcpQuery {
   private proc: HostedProcess | null = null;
   private rpc: JsonRpcConnection | null = null;
   private mcp: GroveMcpHttp | null = null;
+  private groveServers: GroveServer[] = [];
+  /** The user's yeses to Grove's tools, until the calls they were for come. */
+  private readonly approvals: GroveApprovals;
+  /** The user stopped the turn: until the next, nothing more is allowed. */
+  private stopped = false;
   /** Grove's tool servers as the agent is told about them (also for /clear). */
   private mcpServers: AcpMcpServer[] = [];
   private init: AcpInitializeResponse | null = null;
@@ -845,6 +857,7 @@ class AcpQuery {
     private readonly hooks: AdapterHooks,
   ) {
     this.groveMode = config.permissionMode;
+    this.approvals = new GroveApprovals(def.titleShowsArguments);
     this.ready = this.setUp().then(
       () => {
         this.started = true;
@@ -933,7 +946,8 @@ class AcpQuery {
     if (this.config.followUpOperations) servers.push(followUpsServer(this.config.followUpOperations));
     if (this.config.threadOperations) servers.push(threadServer(this.config.threadOperations));
     if (servers.length === 0) return [];
-    this.mcp = await startGroveMcpHttp(servers);
+    this.groveServers = servers;
+    this.mcp = await startGroveMcpHttp(servers, { gate: (call) => this.groveToolGate(call) });
     // Closed while it started: shutdown() had nothing to close yet.
     if (this.closing) {
       await this.mcp.close();
@@ -1335,6 +1349,7 @@ class AcpQuery {
     }
     if (dropped && !this.promptInFlight) return 'unsent';
     if (!this.sessionId || !this.rpc) return;
+    this.stopped = true;
     // The protocol asks clients to answer waiting permission requests first.
     for (const answer of this.pendingPermissions) answer({ outcome: { outcome: 'cancelled' } });
     this.pendingPermissions.clear();
@@ -1498,6 +1513,8 @@ class AcpQuery {
     this.tools.clear();
     this.openTools.clear();
     this.askedCalls.clear();
+    this.approvals.clear();
+    this.stopped = false;
     this.text = { kind: null, buffer: '', messageId: null };
     this.planCallId = null;
   }
@@ -1516,7 +1533,7 @@ class AcpQuery {
     if (!update?.toolCallId) return;
     const id = update.toolCallId;
     const prev = this.tools.get(id);
-    const call = mergeToolCall(prev, update);
+    const call = mergeToolCall(prev, this.def.readCall?.(update, this.init?.agentInfo?.version ?? undefined) ?? update);
     this.tools.set(id, call);
     // A late update to a call that already ended changes nothing shown.
     if (prev && !this.openTools.has(id)) return;
@@ -1626,11 +1643,12 @@ class AcpQuery {
 
   private async onPermission(req: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
     const cancelled: AcpPermissionOutcome = { outcome: { outcome: 'cancelled' } };
-    if (!req?.toolCall?.toolCallId || (this.sessionId && req.sessionId !== this.sessionId) || this.closing) return cancelled;
+    if (!req?.toolCall?.toolCallId || (this.sessionId && req.sessionId !== this.sessionId) || this.closing || this.stopped) return cancelled;
     this.askedCalls.add(req.toolCall.toolCallId);
     const options = Array.isArray(req.options) ? req.options : [];
-    const answer = (decision: 'allow' | 'allowAlways' | 'deny'): AcpPermissionOutcome => {
+    const answer = (decision: 'allow' | 'deny'): AcpPermissionOutcome => {
       const option = pickPermissionOption(options, decision);
+      if (option && decision === 'allow') this.approvals.add(d.toolName, call, this.groveServers);
       return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : cancelled;
     };
 
@@ -1664,6 +1682,40 @@ class AcpQuery {
     return this.unlessTurnEnds(asked.then((res: PermissionResponse) => answer(res.behavior === 'allow' ? 'allow' : 'deny')));
   }
 
+  /**
+   * Whether a call to one of Grove's own tools may run, asked by the server
+   * the agent calls (null: yes). Agents may call without asking first, and
+   * custom ones do as they like, so a call no yes covers is decided here as
+   * a request of the agent's would be.
+   */
+  private async groveToolGate({ server, tool, args, signal }: GroveCall): Promise<string | null> {
+    const stopped = 'The turn was stopped, so this call did not run.';
+    if (this.approvals.use(server, tool, args)) return null;
+    if (this.closing || this.stopped) return stopped;
+    const toolName = `mcp__${server}__${tool}`;
+    const isThis = (id: string) => {
+      const of = groveToolOf(toolNameFor(this.tools.get(id)!));
+      return of?.server === server && of.tool === tool;
+    };
+    const toolUseId = [...this.openTools].reverse().find(isThis) ?? crypto.randomUUID();
+    const d = this.describe({ toolCallId: toolUseId, kind: 'other', name: toolName, rawInput: args });
+    const decision = this.autoDecision(d);
+    if (decision === 'deny') return 'The user\'s settings in Grove Bench don\'t allow this tool.';
+    if (isAutoAllowedGroveTool(toolName, new Set([server]))) return null;
+
+    const { config } = this;
+    if (config.beforeToolUse) {
+      const go = await this.unlessTurnEnds(config.beforeToolUse({ toolName, toolUseId }, signal));
+      if (go !== 'continue') return stopped;
+    }
+    if (decision === 'allow') return null;
+    const res = await this.unlessTurnEnds(config.onPermissionRequest({
+      requestId: '', toolName, toolUseId, toolInput: args, toolCategory: d.toolCategory, toolView: d.toolView,
+    }, signal));
+    if ('outcome' in res) return stopped;
+    return res.behavior === 'allow' ? null : res.message || 'The user said no to this call.';
+  }
+
   /** `pending`, unless the turn ends first: an interrupt or shutdown
    *  answers every waiting permission request "cancelled". */
   private async unlessTurnEnds<T>(pending: Promise<T>): Promise<T | AcpPermissionOutcome> {
@@ -1685,8 +1737,26 @@ class AcpQuery {
    *  files, Grove's own tools, always-allow, then the Edit and Read-safe
    *  modes, which approve edits inside the worktree. Shell commands are
    *  matched as both bash and PowerShell, since Grove can't tell which shell
-   *  the agent uses: a deny in either denies, an allow needs both. */
-  private autoDecision({ toolName, toolCategory, toolView }: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
+   *  the agent uses: a deny in either denies, an allow needs both. Grove's
+   *  own tools have a name of the agent's and one of Grove's
+   *  (groveToolGate), and what the user said of either counts. */
+  private autoDecision(call: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
+    const { config } = this;
+    const grove = groveToolOf(call.toolName);
+    if (!grove || !groveServersOf(config).has(grove.server)) return this.decide(call);
+    const same = (name: string) => {
+      const other = groveToolOf(name);
+      return other?.server === grove.server && other.tool === grove.tool;
+    };
+    const names = new Set([call.toolName, `mcp__${grove.server}__${grove.tool}`, `${grove.server}_${grove.tool}`,
+      ...[...config.alwaysAllowedTools, ...config.allowedTools ?? []].filter(same)]);
+    const decisions = [...names].filter((name) => !config.allowedTools || config.allowedTools.has(name))
+      .map((toolName) => this.decide({ ...call, toolName }));
+    if (decisions.length === 0 || decisions.includes('deny')) return 'deny';
+    return decisions.includes('allow') ? 'allow' : 'ask';
+  }
+
+  private decide({ toolName, toolCategory, toolView }: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
     const { config } = this;
     // Without a command (an agent that sends only a title) the specifier is
     // empty: rules with a glob can't match it, tool-wide ones still apply.

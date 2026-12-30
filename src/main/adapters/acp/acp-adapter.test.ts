@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AcpAdapter, CHOICES_TIMEOUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
 import { isRunning } from '../../__mocks__/process-trees.js';
+import { ACP_PRESETS } from './presets.js';
 import { HostedProcess } from '../../process-host-spawn.js';
 import { startGroveMcpHttp } from '../grove-mcp-http.js';
 import { AUDIO_INLINE_BUDGET_BYTES, AUDIO_INLINE_MAX_BYTES } from '../file-attachments.js';
@@ -693,6 +694,122 @@ describe('AcpAdapter', () => {
     const called = await until(handle, 'result');
     expect((called.find((e) => e.type === 'assistant_text') as { text: string }).text).toBe('# Overview');
     handle.close();
+  });
+
+  describe('a call to a Preview tool that acts', () => {
+    const evalCall = (script: string) => ({ call: 'preview_eval', args: { script } });
+    /** An agent's request about it, named the way OpenCode does. */
+    const evalAsk = (script: string, id = 'e1') => ({ toolCallId: id, kind: 'other', title: 'grove-preview_preview_eval', rawInput: { script } });
+
+    /** Run `steps` in one turn. `ran` is what reached the page. */
+    async function run(steps: object[], overrides: Partial<AdapterConfig> = {}, over: Partial<AcpAgentDefinition> = {}, scenario = 'default') {
+      const ran: string[] = [];
+      const previewOperations = {
+        evaluate: async (script: string) => { ran.push(script); return `ran ${script}`; },
+        click: async () => { ran.push('click'); return 'clicked'; },
+        read: async () => 'the page',
+      } as unknown as NonNullable<AdapterConfig['previewOperations']>;
+      const asked: PermissionRequest[] = [];
+      const onPermissionRequest = async (req: PermissionRequest): Promise<PermissionResponse> => {
+        asked.push(req);
+        return { behavior: 'allow', updatedInput: {} };
+      };
+      const handle = await new AcpAdapter({ ...def(scenario), ...over }).start(config({ previewOperations, onPermissionRequest, ...overrides }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: `steps ${JSON.stringify(steps)}` });
+      const events = await until(handle, 'result');
+      handle.close();
+      const said = events.find((e) => e.type === 'assistant_text') as { text: string } | undefined;
+      return { ran, asked, said: said ? JSON.parse(said.text) as string[] : null };
+    }
+
+    it('is asked about by itself when the agent calls it without asking', async () => {
+      const { ran, asked } = await run([evalCall('1')]);
+      expect(asked).toMatchObject([{ toolName: 'mcp__grove-preview__preview_eval', toolInput: { script: '1' }, toolView: { mcp: { server: 'grove-preview', tool: 'preview_eval' } } }]);
+      expect(ran).toEqual(['1']);
+    });
+
+    it('is asked about through the stdio bridge too, and doesn\'t run after a no', async () => {
+      const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'Not now' }));
+      const { ran, said } = await run([evalCall('1')], { onPermissionRequest }, {}, 'nohttp');
+      expect(onPermissionRequest).toHaveBeenCalledTimes(1);
+      expect(said).toEqual(['Not now']);
+      expect(ran).toEqual([]);
+    }, SPAWNS_TIMEOUT_MS);
+
+    it('isn\'t asked about twice when the agent asked', async () => {
+      const { ran, asked } = await run([{ ask: evalAsk('1'), ...evalCall('1') }]);
+      expect(asked).toHaveLength(1);
+      expect(ran).toEqual(['1']);
+    });
+
+    it('is asked about again when it isn\'t what the yes was for, or comes a second time', async () => {
+      const { asked } = await run([{ ask: evalAsk('1'), ...evalCall('2') }, evalCall('1'), evalCall('1')]);
+      expect(asked.map((r) => r.toolInput)).toEqual([{ script: '1' }, { script: '2' }, { script: '1' }]);
+    });
+
+    it('keeps the input of a call whose request comes with an empty one', async () => {
+      const show = evalAsk('1');
+      const { asked } = await run([{ show, ask: { ...show, rawInput: {} }, ...evalCall('1') }]);
+      expect(asked.map((r) => r.toolInput)).toEqual([{ script: '1' }]);
+    });
+
+    it('is refused by a deny rule, and runs under "always allow" whatever name that was given for', async () => {
+      const denied = await run([evalCall('1')], { toolDenyRules: [{ pattern: 'mcp(grove-preview__preview_eval)' }] });
+      expect(denied).toMatchObject({ ran: [], asked: [] });
+      const always = await run([evalCall('1')], { alwaysAllowedTools: new Set(['grove-preview_preview_eval']) });
+      expect(always).toMatchObject({ ran: ['1'], asked: [] });
+    });
+
+    it('is held by the thread\'s limits once', async () => {
+      const beforeToolUse = vi.fn(async (): Promise<'continue' | 'stop'> => 'continue');
+      await run([{ ask: evalAsk('1'), ...evalCall('1') }], { beforeToolUse });
+      expect(beforeToolUse).toHaveBeenCalledTimes(1);
+      const stopped = await run([evalCall('1')], { beforeToolUse: async () => 'stop' });
+      expect(stopped).toMatchObject({ ran: [], asked: [] });
+    });
+
+    it('leaves the tools that only look alone, unless a rule denies them', async () => {
+      const look = { call: 'preview_read', args: {} };
+      expect(await run([look])).toMatchObject({ asked: [], said: ['the page'] });
+      expect((await run([look], { toolDenyRules: [{ pattern: 'mcp(grove-preview__*)' }] })).said).not.toEqual(['the page']);
+    });
+
+    it('counts a yes to a title that shows every argument', async () => {
+      const ask = (title: string) => ({
+        toolCallId: 'g1', kind: 'other', title, _meta: { 'gemini-cli': { mcp: { server_name: 'grove-preview', tool_name: 'preview_eval' } } },
+      });
+      const gemini = ACP_PRESETS.find((p) => p.id === 'gemini-cli')!;
+      const over = { readCall: gemini.readCall, titleShowsArguments: gemini.titleShowsArguments };
+      expect((await run([{ ask: ask('preview_eval(script: 1)'), ...evalCall('1') }], {}, over)).asked).toHaveLength(1);
+      expect((await run([{ ask: ask('preview_eval(script: 1)'), ...evalCall('2') }], {}, over)).asked).toHaveLength(2);
+    });
+
+    it.each(['interrupt', 'close'] as const)('is answered no by %s while it waits', async (how) => {
+      const evaluate = vi.fn(async () => 'ran');
+      let ask!: () => void;
+      const asked = new Promise<void>((resolve) => { ask = resolve; });
+      const handle = await new AcpAdapter(def()).start(config({
+        previewOperations: { evaluate } as unknown as NonNullable<AdapterConfig['previewOperations']>,
+        onPermissionRequest: () => { ask(); return new Promise<PermissionResponse>(() => {}); },
+      }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: `steps ${JSON.stringify([evalCall('1'), evalCall('2')])}` });
+      await asked;
+      if (how === 'close') {
+        handle.close();
+      } else {
+        const events = until(handle, 'result');
+        await handle.interrupt!();
+        // The one after it is refused too, without asking.
+        const said = (await events).find((e) => e.type === 'assistant_text') as { text: string };
+        const refused = 'The turn was stopped, so this call did not run.';
+        expect(JSON.parse(said.text)).toEqual([refused, refused]);
+        handle.close();
+      }
+      for await (const event of handle.events) void event;
+      expect(evaluate).not.toHaveBeenCalled();
+    });
   });
 
   it('says how to sign in when the agent needs it, and remembers it is signed out', async () => {

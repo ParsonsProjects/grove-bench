@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { verifyGeminiKey } from './gemini.js';
+import { geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
 
 vi.mock('electron', () => ({ net: { fetch: vi.fn() } }));
 vi.mock('../../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
@@ -19,5 +19,39 @@ describe('verifyGeminiKey', () => {
     for (const status of [400, 401, 403]) await expect(verifyGeminiKey('k', { fetchFn: answering(status) })).resolves.toBe(false);
     await expect(verifyGeminiKey('k', { fetchFn: answering(503) })).resolves.toBeNull();
     await expect(verifyGeminiKey('k', { fetchFn: vi.fn(async () => { throw new Error('offline'); }) })).resolves.toBeNull();
+  });
+});
+
+describe('readGeminiCall', () => {
+  it('names an MCP tool from the request\'s _meta', () => {
+    const call = { toolCallId: '1', kind: 'other' as const, title: 'memory_read(path: a.md)' };
+    expect(readGeminiCall({ ...call, _meta: { 'gemini-cli': { mcp: { server_name: 'grove-memory', tool_name: 'memory_read' } } } }).name)
+      .toBe('mcp__grove-memory__memory_read');
+    expect(readGeminiCall(call)).toBe(call);
+  });
+});
+
+describe('geminiTitleShows', () => {
+  const fields = ['selector', 'text', 'dialogs'];
+  const shows = (title: string, args: Record<string, unknown>) => geminiTitleShows(title, 'preview_click', args, fields);
+
+  it('takes a title that writes out every argument, in any order', () => {
+    expect(shows('preview_click(text: Save, dialogs: accept)', { dialogs: 'accept', text: 'Save' })).toBe(true);
+    expect(shows('preview_click(text: Save, then close)', { text: 'Save, then close' })).toBe(true);
+    expect(shows('preview_click (grove-preview MCP Server)', {})).toBe(true);
+  });
+
+  it('takes nothing else: other values, missing or extra arguments, a cut title', () => {
+    expect(shows('preview_click(text: Save)', { text: 'Delete' })).toBe(false);
+    expect(shows('preview_click(text: Save)', { text: 'Save', dialogs: 'accept' })).toBe(false);
+    expect(shows('preview_click(text: Save, dialogs: accept)', { text: 'Save' })).toBe(false);
+    expect(shows('preview_click(text: Sav...', { text: 'Save' })).toBe(false);
+    expect(shows('Click Save', { text: 'Save' })).toBe(false);
+    expect(shows('preview_click(text: Save)', {})).toBe(false);
+  });
+
+  it('doubts a value that reads like another argument', () => {
+    expect(shows('preview_click(text: Save, selector: a)', { text: 'Save, selector: a' })).toBe(false);
+    expect(shows('preview_click(text: Save, selector: a)', { text: 'Save', selector: 'a' })).toBe(true);
   });
 });
