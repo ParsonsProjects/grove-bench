@@ -3,7 +3,7 @@ import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus } from '../shared/types.js';
-import { porcelainRecords } from './git-status-parser.js';
+import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
 import { copyIndex } from './index-copy.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
@@ -368,7 +368,12 @@ export async function squashSince(cwd: string, base: string, message: string): P
   if (!message.trim()) return { success: false, error: 'A commit message is required.' };
   const notReady = await requireReadyTree(cwd);
   if (notReady) return notReady;
-  const resolved = await resolveMergeBase(cwd, base);
+  let resolved: Awaited<ReturnType<typeof resolveMergeBase>>;
+  try {
+    resolved = await resolveMergeBase(cwd, base);
+  } catch (e) {
+    return { success: false, error: e instanceof Error ? e.message : String(e) };
+  }
   if (!resolved) return { success: false, error: `Cannot find a merge base with ${base}.` };
   const { mergeBase } = resolved;
   const count = parseInt((await git(['rev-list', '--count', `${mergeBase}..HEAD`], cwd)).trim(), 10);
@@ -495,10 +500,11 @@ export async function checkoutBranch(
  *  side deleted it. */
 const UNMERGED_DIFF = /^(diff --cc |\* Unmerged path )/;
 
-/** Options for every diff the app draws, so the user's git config can't
- *  change what comes out: colour codes, another diff program or a text
- *  conversion would leave nothing to draw. */
-const DRAWN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
+/** Options for every diff the app draws or lists, so the user's git config
+ *  can't change what comes out: colour codes, another diff program or a text
+ *  conversion would leave nothing to draw, and an ignored submodule would be
+ *  left out. */
+export const DRAWN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--find-renames', '--submodule=short', '--ignore-submodules=untracked'];
 
 /** The arguments to diff one file, with `refs` saying what against what
  *  (`--cached` included). The names are taken as they are: git would read
@@ -517,12 +523,9 @@ export function fileDiffArgs(refs: string[], relPath: string, renamedFrom?: stri
 export async function fileDiff(
   cwd: string,
   relPath: string,
-  opts: { staged?: boolean } = {},
+  opts: { staged?: boolean; renamedFrom?: string } = {},
 ): Promise<string | null> {
-  const args = opts.staged
-    ? fileDiffArgs(['--cached'], relPath)
-    : fileDiffArgs([], relPath);
-  const patch = await gitPatch(args, cwd);
+  const patch = await gitPatch(fileDiffArgs(opts.staged ? ['--cached'] : [], relPath, opts.renamedFrom), cwd);
   // A file in conflict has a copy per side in the index rather than one to
   // diff against: show it as it is now, conflict markers and all, against
   // HEAD.
@@ -530,20 +533,18 @@ export async function fileDiff(
   return patch;
 }
 
-/** Whether git tracks a path (it is in the index), unlike a new or ignored file. */
+/** Whether git tracks a path (it is in the index), unlike a new or ignored
+ *  file. Throws when git can't say. */
 export async function isTracked(cwd: string, relPath: string): Promise<boolean> {
-  try {
-    await git(['ls-files', '--error-unmatch', '--', relPath], cwd);
-    return true;
-  } catch {
-    return false;
-  }
+  const { exitCode, stderr } = await gitExit(['ls-files', '--error-unmatch', '--', literal(relPath)], cwd);
+  if (exitCode === 0 || exitCode === 1) return exitCode === 0;
+  throw new Error(stderr.trim() || 'git ls-files failed');
 }
 
-/** Diff a single file against an arbitrary ref (working tree vs `ref`), or
- *  null when it's too large to show (gitPatch). */
-export async function fileDiffAgainst(cwd: string, relPath: string, ref: string): Promise<string | null> {
-  return gitPatch(fileDiffArgs([ref], relPath), cwd);
+/** Diff a single file from one commit or tree to another, or null when it's
+ *  too large to show (gitPatch). */
+export async function fileDiffBetween(cwd: string, from: string, to: string, relPath: string, renamedFrom?: string): Promise<string | null> {
+  return gitPatch(fileDiffArgs([from, to], relPath, renamedFrom), cwd);
 }
 
 /**
@@ -554,32 +555,52 @@ export async function fileDiffAgainst(cwd: string, relPath: string, ref: string)
  * started from as its own: in the branch diff, and in what a squash folds in.
  * When they have diverged, the local branch wins. A base that is neither (a
  * tag, a commit) is looked up as it is.
+ *
+ * `asPr`: as GitHub compares a pull request into `base`, with origin's copy
+ * when there is one. A commit that is only on the local base is in the pull
+ * request too.
+ *
+ * Null when there is no such base, or nothing in common with it. Any other
+ * failure throws: it says nothing about the base.
  */
-export async function resolveMergeBase(cwd: string, base: string, opts?: Pick<GitOptions, 'timeout'>, tip = 'HEAD'): Promise<{ ref: string; mergeBase: string } | null> {
+export async function resolveMergeBase(cwd: string, base: string, { asPr, ...opts }: Pick<GitOptions, 'timeout'> & { asPr?: boolean } = {}, tip = 'HEAD'): Promise<{ ref: string; mergeBase: string } | null> {
   if (!isRefArg(base)) return null;
+  const local = localRef(base);
+  const remote = `origin/${base}`;
   let best: { ref: string; mergeBase: string } | null = null;
-  for (const ref of [localRef(base), `origin/${base}`, base]) {
-    if (ref === base && best) break;
-    let mergeBase: string;
-    try {
-      mergeBase = (await git(['merge-base', ref, tip], cwd, opts)).trim();
-    } catch { continue; /* ref missing */ }
+  for (const ref of asPr ? [remote, local, base] : [local, remote, base]) {
+    if (best && (asPr || ref === base)) break;
+    const mergeBase = await mergeBaseOf(cwd, ref, tip, opts);
     if (!mergeBase) continue;
-    if (!best) {
-      best = { ref, mergeBase };
-    } else if (mergeBase !== best.mergeBase && (await isAncestor(cwd, best.mergeBase, mergeBase, opts))) {
-      best = { ref, mergeBase };
-    }
+    if (!best || (mergeBase !== best.mergeBase && (await isAncestor(cwd, best.mergeBase, mergeBase, opts)))) best = { ref, mergeBase };
   }
   return best;
+}
+
+/** The merge base of two refs, or null when one of them doesn't exist or
+ *  they have none. */
+async function mergeBaseOf(cwd: string, ref: string, tip: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string | null> {
+  try {
+    return (await git(['merge-base', ref, tip], cwd, opts)).trim() || null;
+  } catch (e) {
+    // 1 is git's answer for none in common. A ref it doesn't have is a fatal
+    // error like any other, so ask about the ref.
+    if ((e as { exitCode?: number }).exitCode === 1) return null;
+    if (isSkipped(e)) throw e;
+    for (const name of [ref, tip]) {
+      if ((await gitExit(['rev-parse', '--verify', '--quiet', `${name}^{commit}`], cwd, opts)).exitCode === 1) return null;
+    }
+    throw e;
+  }
 }
 
 async function isAncestor(cwd: string, ancestor: string, descendant: string, opts?: Pick<GitOptions, 'timeout'>): Promise<boolean> {
   try {
     await git(['merge-base', '--is-ancestor', ancestor, descendant], cwd, opts);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    if ((e as { exitCode?: number }).exitCode === 1) return false;
+    throw e;
   }
 }
 
@@ -603,14 +624,27 @@ export async function blobLines(cwd: string, rev: string, relPath: string): Prom
   return textLines(Buffer.from(stdout));
 }
 
-/** Blob hashes of the working-tree content of `relPaths`, in one git call,
- *  one line per path in input order. Git fails the whole call on a path it
- *  cannot open, so callers pass only files that exist and treat a failure as
- *  "hashes unavailable this round". */
-export async function hashWorkingFiles(cwd: string, relPaths: string[], opts?: Pick<GitOptions, 'timeout'>): Promise<string> {
-  if (relPaths.length === 0) return '';
-  const result = await runProcess('git', ['hash-object', '--stdin-paths'], { cwd, input: relPaths.join('\n') + '\n', ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
-  return result.stdout;
+/** How many files git may refuse to read before hashWorkingFiles gives up:
+ *  each one costs another git call. */
+const MAX_UNREADABLE = 5;
+
+/** Blob hashes of the working-tree content of `relPaths`, by path. Git stops
+ *  at a file it can't read (deleted since, or locked): that one goes without
+ *  a hash, and the rest are read on from there. Names git can't take a line
+ *  each go without one too. */
+export async function hashWorkingFiles(cwd: string, relPaths: string[], opts?: Pick<GitOptions, 'timeout'>): Promise<Map<string, string>> {
+  const hashes = new Map<string, string>();
+  let left = relPaths.filter((p) => !/^"|[\r\n]/.test(p));
+  for (let failures = 0; left.length > 0 && failures < MAX_UNREADABLE; failures++) {
+    const { stdout, failed, timedOut } = await runProcess('git', ['hash-object', '--stdin-paths'], {
+      cwd, input: left.join('\n') + '\n', reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+    });
+    const read = parseHashObjectOutput(stdout, left);
+    for (const [file, hash] of read) hashes.set(file, hash);
+    if (!failed || timedOut) break;
+    left = left.slice(read.size + 1);
+  }
+  return hashes;
 }
 
 /** Larger files aren't read whole to show in a diff or expand its context,
@@ -648,7 +682,8 @@ export function patchOverLimit(): FileDiffResult {
 
 /** True when a git diff describes a binary change rather than a text patch. */
 export function detectBinaryDiff(diffOutput: string): boolean {
-  return /^Binary files .* differ$/m.test(diffOutput) || diffOutput.includes('GIT binary patch');
+  // At the start of a line: a text file's own lines come after a space, + or -.
+  return /^(Binary files .* differ|GIT binary patch)$/m.test(diffOutput);
 }
 
 /** Image extensions previewed as before/after thumbnails. SVG is excluded — it diffs as XML text. */
@@ -684,7 +719,7 @@ const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\
 
 /** A path for a pathspec, read as it is: `[id].tsx` or `*.ts` names that
  *  one file, never others it would match as a pattern. */
-const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
+export const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
 
 /** What is on disk where git would write `rel` (with forward slashes): `rel`
  *  itself, or a file or link that is where one of its folders goes. Null
@@ -1145,8 +1180,10 @@ export class MissingBaseError extends Error {
  *
  *  `branch` is the one the checkout belongs to: with HEAD detached (an older
  *  commit checked out, a bisect), its commits are listed and not HEAD's,
- *  which could hold none of them. */
-export async function branchCommits(cwd: string, base: string, { merged = [], branch, ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[]; branch?: string } = {}): Promise<BranchCommit[]> {
+ *  which could hold none of them.
+ *
+ *  `asPr`: the commits a pull request into `base` holds (resolveMergeBase). */
+export async function branchCommits(cwd: string, base: string, { merged = [], branch, asPr, ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[]; branch?: string; asPr?: boolean } = {}): Promise<BranchCommit[]> {
   if (!isRefArg(base)) throw new Error('Not a branch name');
   // The local base or origin/<base>, whichever is further ahead (see resolveMergeBase).
   let tip = 'HEAD';
@@ -1154,7 +1191,7 @@ export async function branchCommits(cwd: string, base: string, { merged = [], br
     const { exitCode } = await gitExit(['rev-parse', '--verify', '--quiet', `${localRef(branch)}^{commit}`], cwd, opts);
     if (exitCode === 0) tip = localRef(branch);
   }
-  const resolved = await resolveMergeBase(cwd, base, opts, tip);
+  const resolved = await resolveMergeBase(cwd, base, { ...opts, asPr }, tip);
   if (!resolved) {
     // rev-parse exits 1 for a ref the repository doesn't have; 128 (or no
     // exit code) means git couldn't read the repository at all.
@@ -1209,6 +1246,40 @@ export function mimeForImageExt(ext: string): string {
     case 'ico': return 'image/x-icon';
     case 'avif': return 'image/avif';
     default: return 'application/octet-stream';
+  }
+}
+
+/** Larger images aren't sent to the window. */
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+/** An image's content as `rev` (a tree or commit, or '' for the index) holds
+ *  it, or null when it has no such file. Through git's filters, so one kept
+ *  in Git LFS is the image and not its pointer. */
+export async function imageAt(cwd: string, rev: string, relPath: string): Promise<Buffer | null> {
+  const object = `${rev}:${gitPath(relPath)}`;
+  try {
+    const { stdout } = await runProcess('git', ['cat-file', '--filters', object], { cwd, encoding: 'buffer', stripFinalNewline: false, maxBuffer: MAX_IMAGE_BYTES });
+    return Buffer.from(stdout);
+  } catch (e) {
+    if (isSkipped(e) || (e as { isMaxBuffer?: unknown }).isMaxBuffer === true) throw e;
+    if ((await gitExit(['rev-parse', '--verify', '--quiet', object], cwd)).exitCode === 1) return null;
+    throw e;
+  }
+}
+
+/** An image before and after a change, to show side by side: null on the
+ *  side that doesn't have it. */
+export async function imageDiff(relPath: string, before: Promise<Buffer | null>, after: Promise<Buffer | null>): Promise<FileDiffResult> {
+  const mime = mimeForImageExt(imageExtFor(relPath) ?? '');
+  try {
+    const sides = await Promise.all([before, after]);
+    const bytes = Math.max(...sides.map((side) => side?.length ?? 0));
+    if (bytes > MAX_IMAGE_BYTES) return { kind: 'tooLarge', bytes };
+    const [from, to] = sides.map((side) => side && `data:${mime};base64,${side.toString('base64')}`);
+    return { kind: 'image', before: from, after: to };
+  } catch (e) {
+    if ((e as { isMaxBuffer?: unknown } | null)?.isMaxBuffer === true) return { kind: 'tooLarge', bytes: MAX_IMAGE_BYTES, atLeast: true };
+    throw e;
   }
 }
 

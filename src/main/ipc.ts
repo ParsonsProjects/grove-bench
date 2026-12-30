@@ -24,7 +24,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
+import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
 import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
@@ -37,10 +37,10 @@ import { generateCommitMessage } from './commit-message.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ImageDiffContent, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult } from '../shared/types.js';
+import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
-import { parseGitStatusPorcelain, parseNumstat, parseNameStatus, parseHashObjectOutput } from './git-status-parser.js';
+import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 import { logger } from './logger.js';
 import { terminalManager } from './terminal.js';
 import { previewManager } from './preview.js';
@@ -190,11 +190,24 @@ function requestedTimeout(ms: unknown): number | undefined {
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : undefined;
 }
 
-/** Attach per-file line counts (`git diff <base> --numstat`) as a sidebar hint.
+/** Put `git diff --numstat -z` line counts on the rows they are about. */
+function addLineCounts(entries: GitStatusEntry[], numstat: string): void {
+  const stats = new Map(parseNumstat(numstat).map(s => [s.path, s]));
+  for (const entry of entries) {
+    const stat = stats.get(entry.filePath);
+    // A new file has none: git counts one taken out of the index as deleted.
+    if (stat && !stat.binary && entry.status !== 'untracked') {
+      entry.additions = stat.additions;
+      entry.deletions = stat.deletions;
+    }
+  }
+}
+
+/** Attach per-file line counts since HEAD as a sidebar hint.
  *  Scoped to the changed paths so this doesn't walk the whole tree after every
  *  agent edit; falls back to the full diff when the path list would be
  *  unreasonably long for a command line. Best-effort (e.g. no HEAD yet). */
-async function attachNumstat(cwd: string, entries: GitStatusEntry[], base: string, timeout?: number): Promise<void> {
+async function attachNumstat(cwd: string, entries: GitStatusEntry[], timeout?: number): Promise<void> {
   try {
     const paths = new Set<string>();
     for (const e of entries) {
@@ -203,39 +216,68 @@ async function attachNumstat(cwd: string, entries: GitStatusEntry[], base: strin
     }
     // -z: names as the -z status entries have them, a rename under its new
     // name rather than "a => b", and a name outside ASCII unquoted.
-    const numstatArgs = ['diff', base, '--numstat', '-z'];
-    if (paths.size <= 200) numstatArgs.push('--', ...paths);
-    const numstatRaw = await git(numstatArgs, cwd, { timeout });
-    const stats = new Map(parseNumstat(numstatRaw).map(s => [s.path, s]));
-    for (const entry of entries) {
-      const stat = stats.get(entry.filePath);
-      if (stat && !stat.binary) {
-        entry.additions = stat.additions;
-        entry.deletions = stat.deletions;
-      }
-    }
+    const numstatArgs = ['diff', ...DRAWN_DIFF, '--numstat', '-z', 'HEAD'];
+    if (paths.size <= 200) numstatArgs.push('--', ...[...paths].map(literal));
+    addLineCounts(entries, await git(numstatArgs, cwd, { timeout }));
   } catch { /* numstat is best-effort */ }
 }
 
-/** Attach working-tree blob hashes so the UI can tell a file changed since the
- *  user marked it viewed. One `git hash-object --stdin-paths` call; deleted
- *  files get a fixed marker. Best-effort. */
+/** With more files than this to hash on every refresh, their size and time
+ *  stand in for their content. */
+const MAX_HASHED_FILES = 2000;
+
+/** Attach what each uncommitted row's diff leads to, so the UI can tell a file
+ *  changed since the user marked it viewed: the index's blob for a staged
+ *  row, the working file's for any other. Deleted files get a fixed marker.
+ *  Best-effort. */
 async function attachContentHashes(cwd: string, entries: GitStatusEntry[], timeout?: number): Promise<void> {
   try {
-    // A file in conflict can be gone (both sides deleted it, or someone did
-    // since), and one missing path fails the whole call.
-    const missing = new Set<string>();
-    for (const e of entries) {
-      if (e.status === 'conflicted' && !(await fs.access(path.join(cwd, e.filePath)).then(() => true, () => false))) missing.add(e.filePath);
+    const staged = entries.some(e => e.staged) ? parseDiffRaw(await git(['diff', ...DRAWN_DIFF, '--cached', '--raw', '-z', '--no-abbrev'], cwd, { timeout })) : [];
+    const index = new Map(staged.map(e => [e.filePath, e.contentHash]));
+
+    const working = new Map<string, string>();
+    const files: string[] = [];
+    await Promise.all([...new Set(entries.filter(e => !e.staged).map(e => e.filePath))].map(async (file) => {
+      const stat = await fs.lstat(path.join(cwd, file)).catch(() => null);
+      if (stat?.isFile()) files.push(file);
+      // Not a folder (a submodule): its time says nothing about its content.
+      if (!stat) working.set(file, 'deleted');
+      else if (!stat.isDirectory()) working.set(file, `${stat.size}-${stat.mtimeMs}`);
+    }));
+    if (files.length <= MAX_HASHED_FILES) {
+      for (const [file, hash] of await hashWorkingFiles(cwd, files, { timeout })) working.set(file, hash);
     }
-    const gone = (e: GitStatusEntry) => e.status === 'deleted' || missing.has(e.filePath);
-    const present = [...new Set(entries.filter(e => !gone(e)).map(e => e.filePath))];
-    if (present.length > 200) return;
-    const hashes = parseHashObjectOutput(await hashWorkingFiles(cwd, present, { timeout }), present);
+
     for (const entry of entries) {
-      entry.contentHash = gone(entry) ? 'deleted' : hashes.get(entry.filePath);
+      const inIndex = index.get(entry.filePath);
+      const inFolder = working.get(entry.filePath);
+      // Partly staged: staging more of it changes both rows' diffs.
+      entry.contentHash = entry.staged ? inIndex : inIndex && inFolder ? `${inIndex}-${inFolder}` : inFolder;
     }
   } catch { /* hashes are best-effort */ }
+}
+
+/** Every file changed on the branch once, from what Committed and Uncommitted
+ *  list. */
+function changedFiles(committed: GitStatusEntry[], uncommitted: GitStatusEntry[]): ChangedFile[] {
+  const files = new Map<string, ChangedFile>();
+  for (const e of committed) {
+    files.set(e.filePath, { filePath: e.filePath, ...(e.origPath ? { origPath: e.origPath } : {}), committed: true, ...(e.status === 'deleted' ? { gone: true } : {}) });
+  }
+  for (const e of uncommitted) {
+    const before = e.origPath ? files.get(e.origPath) : files.get(e.filePath);
+    if (e.origPath) files.delete(e.origPath);
+    const origPath = e.origPath ?? before?.origPath;
+    // A file's unstaged row comes after its staged one, and says what is on disk.
+    files.set(e.filePath, {
+      filePath: e.filePath,
+      ...(origPath ? { origPath } : {}),
+      ...(before?.committed ? { committed: true } : {}),
+      uncommitted: true,
+      ...(e.status === 'deleted' ? { gone: true } : {}),
+    });
+  }
+  return [...files.values()];
 }
 
 const ID_IN_USE = 'The new thread\'s id is already in use. Try starting it again.';
@@ -1887,28 +1929,43 @@ export function registerHandlers() {
     await revertFile(worktree.path, relPath, staged === true, oldPath, shownDeleted === true);
   });
 
-  ipcMain.handle(IPC.FILE_DIFF, async (_event, sessionId: string, filePath: string, staged?: boolean, opts?: { base?: string; linkedRepo?: unknown }): Promise<FileDiffResult> => {
+  ipcMain.handle(IPC.FILE_DIFF, async (_event, sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult> => {
     const worktree = readCheckout(sessionId, opts?.linkedRepo);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     const { relPath, resolved } = sanitizeWorktreeRelPath(worktree.path, filePath);
 
+    const renamedFrom = typeof opts?.renamedFrom === 'string' && opts.renamedFrom ? sanitizeWorktreeRelPath(worktree.path, opts.renamedFrom).relPath : undefined;
+    const oldPath = renamedFrom ?? relPath;
     // Images get a before/after thumbnail view rather than a text diff.
-    const imgExt = imageExtFor(relPath);
-    if (imgExt) return { kind: 'image', ext: imgExt };
+    const isImage = !!imageExtFor(relPath);
 
-    // Branch scope: working tree vs the merge base with the base branch, so
-    // commits the agent already made on the branch stay in the diff.
+    // Committed: the merge base with the base branch vs HEAD, whatever the
+    // working files hold.
+    if (opts?.base) {
+      const mb = await resolveMergeBase(worktree.path, opts.base, { asPr: opts.asPr === true });
+      if (!mb) throw new Error(`No merge base with ${opts.base}`);
+      if (isImage) return imageDiff(relPath, imageAt(worktree.path, mb.mergeBase, oldPath), imageAt(worktree.path, 'HEAD', relPath));
+      const diff = await fileDiffBetween(worktree.path, mb.mergeBase, 'HEAD', relPath, renamedFrom);
+      if (diff === null) return patchOverLimit();
+      return detectBinaryDiff(diff) ? { kind: 'binary' } : patchResult(diff);
+    }
+
     // Otherwise staged diff = index vs HEAD; unstaged diff = working tree vs index.
+    if (isImage) {
+      if (staged) return imageDiff(relPath, imageAt(worktree.path, 'HEAD', oldPath), imageAt(worktree.path, '', relPath));
+      // The index holds a file in conflict only as its sides: 2 is this branch's.
+      const before = imageAt(worktree.path, '', oldPath).then((image) => image ?? imageAt(worktree.path, ':2', oldPath));
+      const after = fs.readFile(resolved).catch((e) => {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw e;
+      });
+      return imageDiff(relPath, before, after);
+    }
+
     let diff: string | null = '';
     let diffError: Error | undefined;
     try {
-      if (opts?.base) {
-        const mb = await resolveMergeBase(worktree.path, opts.base);
-        if (!mb) throw new Error(`no merge base with ${opts.base}`);
-        diff = await fileDiffAgainst(worktree.path, relPath, mb.mergeBase);
-      } else {
-        diff = await fileDiff(worktree.path, relPath, { staged });
-      }
+      diff = await fileDiff(worktree.path, relPath, { staged, renamedFrom });
     } catch (e) {
       diffError = e instanceof Error ? e : new Error(String(e));
     }
@@ -1936,16 +1993,16 @@ export function registerHandlers() {
     }
   });
 
-  // Lines of the new side of a file, for expanding context around hunks.
-  // Staged diffs compare against the index, so serve the index version there.
-  ipcMain.handle(IPC.FILE_LINES, async (_event, sessionId: string, filePath: string, staged?: boolean, opts?: { linkedRepo?: unknown }): Promise<FileLinesResult> => {
+  // Lines of the new side of a file, for expanding context around hunks:
+  // HEAD's for a committed diff (`base`), the index's for a staged one.
+  ipcMain.handle(IPC.FILE_LINES, async (_event, sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'linkedRepo'>): Promise<FileLinesResult> => {
     const worktree = readCheckout(sessionId, opts?.linkedRepo);
     if (!worktree) return null;
     const { relPath, resolved } = sanitizeWorktreeRelPath(worktree.path, filePath);
     try {
-      // The index's copy for a staged diff, under the same limits.
-      if (staged) {
-        const lines = await blobLines(worktree.path, '', relPath);
+      // Git's copy, under the same limits.
+      if (staged || opts?.base) {
+        const lines = await blobLines(worktree.path, opts?.base ? 'HEAD' : '', relPath);
         return lines ? { lines } : null;
       }
       if ((await fs.stat(resolved)).size > MAX_TEXT_FILE_BYTES) return null;
@@ -1954,28 +2011,6 @@ export function registerHandlers() {
     } catch {
       return null;
     }
-  });
-
-  ipcMain.handle(IPC.FILE_CONTENT_DATA_URL, async (_event, sessionId: string, filePath: string, opts?: { linkedRepo?: unknown }): Promise<ImageDiffContent> => {
-    const worktree = readCheckout(sessionId, opts?.linkedRepo);
-    if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
-    const { relPath, resolved } = sanitizeWorktreeRelPath(worktree.path, filePath);
-    const mime = mimeForImageExt(imageExtFor(relPath) ?? '');
-
-    let working: string | null = null;
-    try {
-      const buf = await fs.readFile(resolved);
-      working = `data:${mime};base64,${buf.toString('base64')}`;
-    } catch { /* file may have been deleted */ }
-
-    let head: string | null = null;
-    try {
-      const posix = relPath.replace(/\\/g, '/');
-      const { stdout } = await runProcess('git', ['show', `HEAD:${posix}`], { cwd: worktree.path, encoding: 'buffer' });
-      head = `data:${mime};base64,${Buffer.from(stdout).toString('base64')}`;
-    } catch { /* not present in HEAD (newly added) */ }
-
-    return { working, head };
   });
 
   ipcMain.handle(IPC.FILE_STAGE, async (_event, sessionId: string, filePath: string) => {
@@ -2153,12 +2188,12 @@ export function registerHandlers() {
     return squashSince(worktree.path, base.trim(), typeof message === 'string' ? message : '');
   });
 
-  ipcMain.handle(IPC.GIT_BRANCH_COMMITS, async (_event, sessionId: string, base: string, opts?: { timeout?: unknown; merged?: unknown }): Promise<BranchCommitsResult> => {
+  ipcMain.handle(IPC.GIT_BRANCH_COMMITS, async (_event, sessionId: string, base: string, opts?: { timeout?: unknown; merged?: unknown; asPr?: unknown }): Promise<BranchCommitsResult> => {
     const worktree = checkoutOf(sessionId);
     if (!worktree) return { commits: [] };
     try {
       const merged = Array.isArray(opts?.merged) ? opts.merged.filter((sha) => typeof sha === 'string') : [];
-      return { commits: await branchCommits(worktree.path, base, { timeout: requestedTimeout(opts?.timeout), branch: worktree.branch, ...(merged.length > 0 ? { merged } : {}) }) };
+      return { commits: await branchCommits(worktree.path, base, { timeout: requestedTimeout(opts?.timeout), branch: worktree.branch, ...(merged.length > 0 ? { merged } : {}), ...(opts?.asPr === true ? { asPr: true } : {}) }) };
     } catch (e) {
       // Answered, not thrown: the delete dialogs say they couldn't check.
       if (e instanceof MissingBaseError) return { commits: [], error: e.message, missingBase: true };
@@ -2231,41 +2266,51 @@ export function registerHandlers() {
     };
 
     try {
-      let result: GitStatusResult;
-      let numstatBase = 'HEAD';
-      if (opts?.scope === 'branch') {
-        const base = opts.base?.trim();
-        const mb = base ? await resolveMergeBase(cwd, base, { timeout }) : null;
-        if (!mb) {
-          return withOperation({ entries: [], scopeError: base ? `No merge base with ${base}` : 'No base branch' });
+      const branch = opts?.scope === 'branch';
+      const base = opts?.base?.trim();
+      // Read first: anything staged between the two makes a commit refuse
+      // (git.ts, commit), rather than take a file the list doesn't show.
+      const stagedAs = branch || timeout || opts?.linkedRepo !== undefined ? undefined : await readStaged(cwd);
+      const status = parseGitStatusPorcelain(await statusGit(cwd, timeout, opts?.loose));
+      const conflicts = status.entries.filter(e => e.status === 'conflicted').length;
+      const result: GitStatusResult = {
+        entries: branch ? [] : status.entries,
+        uncommitted: new Set(status.entries.map(e => e.filePath)).size,
+        ...(conflicts > 0 ? { conflicts } : {}),
+        ...(stagedAs !== undefined ? { stagedAs } : {}),
+      };
+
+      let committed: GitStatusEntry[] = [];
+      try {
+        const mb = base ? await resolveMergeBase(cwd, base, { timeout, asPr: opts?.asPr === true }) : null;
+        if (mb) {
+          // The numstat records come after the raw ones, and neither reads as the other.
+          const diff = await git(['diff', ...DRAWN_DIFF, '--raw', '--no-abbrev', ...(branch ? ['--numstat'] : []), '-z', mb.mergeBase, 'HEAD'], cwd, { timeout });
+          committed = parseDiffRaw(diff);
+          result.baseRef = mb.ref;
+          result.committed = committed.length;
+          if (branch) {
+            addLineCounts(committed, diff);
+            result.entries = committed;
+          }
+        } else if (branch) {
+          result.scopeError = base ? `No merge base with ${base}` : 'No base branch';
         }
-        numstatBase = mb.mergeBase;
-        // Tracked changes (committed or not) since the merge base, plus untracked files.
-        const tracked = parseNameStatus(await git(['diff', '--name-status', '-z', mb.mergeBase], cwd, { timeout }));
-        const status = parseGitStatusPorcelain(await statusGit(cwd, timeout));
-        const untracked = status.entries.filter(e => e.status === 'untracked');
-        // The diff from the base lists a file in conflict as an ordinary change.
-        const conflicted = status.entries.filter(e => e.status === 'conflicted');
-        const conflictPaths = new Set(conflicted.map(e => e.filePath));
-        result = {
-          entries: [...conflicted, ...tracked.filter(e => !conflictPaths.has(e.filePath)), ...untracked],
-          baseRef: mb.ref,
-          uncommitted: status.entries.length,
-        };
-      } else {
-        // Read first: anything staged between the two makes a commit refuse
-        // (git.ts, commit), rather than take a file the list doesn't show.
-        const stagedAs = timeout || opts?.linkedRepo !== undefined ? undefined : await readStaged(cwd);
-        const raw = await statusGit(cwd, timeout, opts?.loose);
-        result = { ...parseGitStatusPorcelain(raw), ...(stagedAs !== undefined && { stagedAs }) };
-        if (opts?.loose) {
-          result.loose = await looseCommits(cwd, { timeout });
-          result.submoduleCommits = await submoduleCommits(cwd, { timeout });
-        }
+      } catch (e) {
+        // Uncommitted still has its rows, only not how many are committed.
+        if (branch || isSkipped(e)) throw e;
+        logger.warn(`could not read the commits of session ${sessionId}:`, e);
       }
-      if (result.entries.length === 0) return withOperation(result);
-      await attachNumstat(cwd, result.entries, numstatBase, timeout);
-      await attachContentHashes(cwd, result.entries, timeout);
+      result.changed = changedFiles(committed, status.entries);
+
+      if (opts?.loose) {
+        result.loose = await looseCommits(cwd, { timeout });
+        result.submoduleCommits = await submoduleCommits(cwd, { timeout });
+      }
+      if (!branch && result.entries.length > 0) {
+        await attachNumstat(cwd, result.entries, timeout);
+        await attachContentHashes(cwd, result.entries, timeout);
+      }
       return withOperation(result);
     } catch (e) {
       // Skipped (the process host down): the renderer keeps the last status.

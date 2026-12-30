@@ -1278,7 +1278,7 @@
       <!-- Diff content -->
       <div class="flex-1 overflow-y-auto px-4 py-2" bind:this={diffContainer}>
         {#if diffResult?.kind === 'image'}
-          <ImageDiffView {sessionId} filePath={selectedEntry.filePath} {linkedRepo} />
+          <ImageDiffView before={diffResult.before} after={diffResult.after} />
         {:else if diffResult?.kind === 'binary'}
           <Notice tone="neutral"><p>Binary file — no text diff to display.</p></Notice>
         {:else if diffResult?.kind === 'tooLarge'}

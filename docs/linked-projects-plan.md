@@ -354,7 +354,7 @@ All four phases, with these differences from the plan above:
   its refresh triggers are left as they were. It reads on show, every 5 s
   while the agent works, at the end of a turn and on focus. `readCheckout`
   in `ipc.ts` resolves `linkedRepo` for `GIT_STATUS`, `FILE_DIFF`,
-  `FILE_LINES`, `FILE_CONTENT_DATA_URL` and `FILE_OPEN_IN_EDITOR`; the
+  `FILE_LINES` and `FILE_OPEN_IN_EDITOR`; the
   write handlers don't take it. A stopped git operation in a linked
   worktree isn't reported. `ReviewDiffPanel` takes `reviewKey` (viewed
   marks and comments, `linkedReviewKey`) and `linkedRepo` (opens files

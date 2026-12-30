@@ -73,8 +73,8 @@ describe('GitOperationNotice', () => {
     expect(screen.getByRole('button', { name: 'Abort' })).toBeEnabled();
     cleanup();
 
-    // Branch, the tab's first view, has no commit box.
-    gitStatusStore.scopeBySession = {};
+    // Committed has no commit box.
+    gitStatusStore.scopeBySession = { [SID]: { scope: 'branch' } };
     render(GitOperationNotice, { sessionId: SID, operation: merge, conflicts: 0 });
     expect(screen.getByRole('status')).toHaveTextContent('All conflicts resolved: commit in Uncommitted to finish the merge.');
   });

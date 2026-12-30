@@ -29,15 +29,16 @@ export function operationShort(op: GitOperation): string {
   }
 }
 
-/** What to do next: resolve what's left, then finish it (a merge with a
- *  commit, in Uncommitted, the others with Continue). Between two of several
+/** What to do next: resolve what's left, in Uncommitted, then finish it (a
+ *  merge with a commit there, the others with Continue). Between two of several
  *  picks, what Continue and Abort will do there. */
-export function operationNext(op: GitOperation, conflicts: number, inBranchView = false): string {
+export function operationNext(op: GitOperation, conflicts: number, inCommitted = false): string {
   const finish = op.kind === 'merge' ? 'commit' : 'continue';
-  if (conflicts > 0) return `Resolve ${conflicts} conflict${conflicts === 1 ? '' : 's'}, then ${finish}.`;
+  const where = inCommitted ? ' in Uncommitted' : '';
+  if (conflicts > 0) return `Resolve ${conflicts} conflict${conflicts === 1 ? '' : 's'}${where}, then ${finish}.`;
   const [verb, done] = op.kind === 'revert' ? ['revert', 'reverted'] : ['pick', 'picked'];
   if (op.byHand) return `A commit was made by hand part way: continue to ${verb} the rest, or run git ${op.kind} --quit in the terminal to stop here.`;
   if (op.passesOver) return `git hasn't ${done} ${op.passesOver}, and continuing skips it. To ${verb} it, abort and start again.`;
-  if (op.kind === 'merge') return `All conflicts resolved: commit${inBranchView ? ' in Uncommitted' : ''} to finish the merge.`;
+  if (op.kind === 'merge') return `All conflicts resolved: commit${where} to finish the merge.`;
   return `All conflicts resolved: continue the ${op.kind}.`;
 }

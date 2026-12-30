@@ -373,6 +373,11 @@ class PrStore {
     return linkedRepo ?? sessionStore.sessions.find((s) => s.id === threadId)?.repoPath ?? '';
   }
 
+  /** Commits there not on GitHub yet, 0 when that isn't known. */
+  unpushedCount(id: string): number {
+    return this.getSync(id).ahead;
+  }
+
   /** Files changed there and not committed. */
   uncommittedIn(id: string): number {
     return parseCheckoutId(id).linkedRepo === null

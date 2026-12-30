@@ -1,7 +1,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, fileDiffArgs, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit } from './git.js';
+import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, fileDiffArgs, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit, imageAt, imageDiff } from './git.js';
 import { copyIndex } from './index-copy.js';
 import { parseDiffRaw, parseNumstat as parseNumstatRows } from './git-status-parser.js';
 import { logger } from './logger.js';
@@ -824,10 +824,9 @@ export class CheckpointManager {
   /** Unified diff of one file across a checkpoint comparison; `renamedFrom`
    *  is the path a renamed one had before. */
   async fileDiff(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string, renamedFrom?: string): Promise<FileDiffResult> {
-    const imgExt = imageExtFor(relPath);
-    if (imgExt) return { kind: 'image', ext: imgExt };
     const range = await this.range(sessionId, cwd, uuid, scope);
     if (!range) return { kind: 'text', patch: '' };
+    if (imageExtFor(relPath)) return imageDiff(relPath, imageAt(cwd, range.from, renamedFrom ?? relPath), imageAt(cwd, range.to, relPath));
     const diff = await gitPatch(fileDiffArgs([range.from, range.to], relPath, renamedFrom), cwd);
     if (diff === null) return patchOverLimit();
     if (detectBinaryDiff(diff)) return { kind: 'binary' };

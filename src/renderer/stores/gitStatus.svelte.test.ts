@@ -23,7 +23,7 @@ describe('gitStatusStore — per-session refresh suppression', () => {
 
     // A different session is unaffected by A's suppression.
     await gitStatusStore.refresh('B');
-    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('B', { scope: 'branch', base: 'main' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('B', { scope: 'working', base: 'main' });
     expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(1);
   });
 
@@ -42,7 +42,7 @@ describe('gitStatusStore — per-session refresh suppression', () => {
     gitStatusStore.unsuppressRefresh('C');
 
     await gitStatusStore.refresh('C');
-    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('C', { scope: 'branch', base: 'main' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('C', { scope: 'working', base: 'main' });
   });
 
   it('concurrent suppression of one session does not leak to another', async () => {
@@ -56,7 +56,7 @@ describe('gitStatusStore — per-session refresh suppression', () => {
     expect(mockGroveBench.getGitStatus).not.toHaveBeenCalled(); // E still suppressed
 
     await gitStatusStore.refresh('D');
-    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('D', { scope: 'branch', base: 'main' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('D', { scope: 'working', base: 'main' });
   });
 
   it('clear() drops a session from the suppression set', async () => {
@@ -64,7 +64,7 @@ describe('gitStatusStore — per-session refresh suppression', () => {
     gitStatusStore.clear('F');
 
     await gitStatusStore.refresh('F');
-    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('F', { scope: 'branch', base: 'main' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('F', { scope: 'working', base: 'main' });
   });
 });
 
@@ -82,7 +82,8 @@ describe('gitStatusStore — overlapping refreshes', () => {
       .mockReturnValueOnce(slowBranch.promise)
       .mockResolvedValueOnce(entry('uncommitted.ts'));
 
-    const branch = gitStatusStore.setScope('race', 'branch', 'main');
+    const branch = gitStatusStore.setScope('race', 'branch');
+    await vi.waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(1));
     await gitStatusStore.setScope('race', 'working');
     expect(gitStatusStore.getStatus('race').entries[0].filePath).toBe('uncommitted.ts');
     expect(gitStatusStore.isLoading('race')).toBe(false);
@@ -97,8 +98,8 @@ describe('gitStatusStore — overlapping refreshes', () => {
     const slow = deferred<GitStatusResult>();
     mockGroveBench.getGitStatus.mockReturnValueOnce(slow.promise);
     const pending = gitStatusStore.refresh('gone');
-    // The default view looks up its base first: clear once the fetch is out.
-    await vi.waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('gone', { scope: 'branch', base: 'main' }));
+    // It looks up its base first: clear once the fetch is out.
+    await vi.waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('gone', { scope: 'working', base: 'main' }));
     gitStatusStore.clear('gone');
     slow.resolve(entry('x.ts'));
     await pending;
@@ -107,7 +108,7 @@ describe('gitStatusStore — overlapping refreshes', () => {
   });
 });
 
-describe('gitStatusStore — default branch view', () => {
+describe('gitStatusStore: what it compares with, and which tab it shows', () => {
   function deferred<T>() {
     let resolve!: (v: T) => void;
     const promise = new Promise<T>((r) => { resolve = r; });
@@ -132,10 +133,10 @@ describe('gitStatusStore — default branch view', () => {
     settingsStore.current = { ...settingsStore.current, defaultBaseBranch: savedBase };
     gitStatusStore.setPrBaseSource(() => undefined);
     sessionStore.sessions = [];
-    for (const id of ['fresh', 'picked', 'empty', 'pr', 'setting', 'chosen']) gitStatusStore.clear(id);
+    for (const id of ['fresh', 'picked', 'empty', 'pr', 'setting', 'chosen', 'open']) gitStatusStore.clear(id);
   });
 
-  it('opens on the branch view, looking up the repo\'s default branch once', async () => {
+  it("looks up the repo's default branch once", async () => {
     listed('fresh');
     const lookup = deferred<string>();
     mockGroveBench.getDefaultBranch.mockReturnValueOnce(lookup.promise);
@@ -148,70 +149,104 @@ describe('gitStatusStore — default branch view', () => {
 
     expect(mockGroveBench.getDefaultBranch).toHaveBeenCalledTimes(1);
     expect(mockGroveBench.getDefaultBranch).toHaveBeenCalledWith('/repo');
-    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('fresh', { scope: 'branch', base: 'develop' });
-    expect(gitStatusStore.getScope('fresh')).toEqual({ scope: 'branch', base: 'develop', auto: true });
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('fresh', { scope: 'working', base: 'develop' });
+    expect(gitStatusStore.getStatus('fresh')).toMatchObject({ scope: 'working', base: 'develop' });
   });
 
-  it('keeps a scope chosen while the base was being looked up', async () => {
+  it('keeps a tab picked while the base was being looked up', async () => {
     listed('picked');
     const lookup = deferred<string>();
     mockGroveBench.getDefaultBranch.mockReturnValueOnce(lookup.promise);
-    const first = gitStatusStore.refresh('picked');
-    await gitStatusStore.setScope('picked', 'working');
+    gitStatusStore.opened('picked');
+    const pick = gitStatusStore.setScope('picked', 'branch');
     lookup.resolve('main');
-    await first;
+    await pick;
 
-    expect(gitStatusStore.getScope('picked')).toEqual({ scope: 'working', base: undefined });
-    expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(1);
-    expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('picked');
+    expect(gitStatusStore.getScope('picked')).toEqual({ scope: 'branch' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledExactlyOnceWith('picked', { scope: 'branch', base: 'main' });
   });
 
-  it('shows the uncommitted changes when there is no branch view to draw', async () => {
-    mockGroveBench.getGitStatus
-      .mockResolvedValueOnce({ entries: [], scopeError: 'No merge base with main' })
-      .mockResolvedValueOnce({ entries: [{ filePath: 'new.ts', status: 'untracked', staged: false }] })
-      .mockResolvedValueOnce({ entries: [{ filePath: 'new.ts', status: 'untracked', staged: false }] });
-    await gitStatusStore.refresh('empty');
+  describe('opened', () => {
+    /** How many files each tab has; each lists one named after it. */
+    const counts = (committed: number, uncommitted: number) => mockGroveBench.getGitStatus.mockImplementation((async (_id: string, opts?: { scope?: string }) => ({
+      entries: [{ filePath: `${opts?.scope}.ts`, status: 'modified', staged: false }], committed, uncommitted,
+    })) as never);
+    const shown = () => gitStatusStore.getEntries('open')?.map((e) => e.filePath);
 
-    expect(gitStatusStore.getScope('empty')).toEqual({ scope: 'working', base: 'main', auto: true });
-    expect(gitStatusStore.getStatus('empty').entries.map((e) => e.filePath)).toEqual(['new.ts']);
+    it('shows the tab with something in it, before a status was read or after', async () => {
+      counts(2, 0);
+      gitStatusStore.opened('open');
+      await vi.waitFor(() => expect(shown()).toEqual(['branch.ts']));
+      expect(gitStatusStore.getScope('open')).toEqual({ scope: 'branch', auto: true });
 
-    // The same base again: it stays on the uncommitted view without retrying.
-    gitStatusStore.scheduleRefresh('empty', 0);
-    await new Promise((r) => setTimeout(r, 5));
-    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('empty');
+      // Edited again, and the tab opened again.
+      counts(2, 1);
+      await gitStatusStore.reload('open');
+      expect(shown()).toEqual(['branch.ts']);
+      gitStatusStore.opened('open');
+      expect(gitStatusStore.getScope('open').scope).toBe('working');
+      expect(shown()).toBeUndefined();
+      await vi.waitFor(() => expect(shown()).toEqual(['working.ts']));
+
+      // An open pull request is what Committed shows.
+      prBase.open = 'main';
+      gitStatusStore.opened('open');
+      expect(gitStatusStore.getScope('open').scope).toBe('branch');
+    });
+
+    it('never moves once open, but for a tab that turns out empty when read', async () => {
+      counts(0, 1);
+      await gitStatusStore.refresh('open');
+      counts(1, 0);
+      // Committed since, which the read on opening finds.
+      await new Promise((r) => setTimeout(r, 510));
+      gitStatusStore.opened('open');
+      expect(gitStatusStore.getScope('open').scope).toBe('working');
+      await vi.waitFor(() => expect(shown()).toEqual(['branch.ts']));
+
+      counts(0, 3);
+      await gitStatusStore.reload('open');
+      expect(gitStatusStore.getScope('open').scope).toBe('branch');
+    });
+
+    it('leaves a tab the user picked', async () => {
+      counts(0, 1);
+      await gitStatusStore.setScope('open', 'branch');
+      gitStatusStore.opened('open');
+      await gitStatusStore.reload('open');
+      expect(gitStatusStore.getScope('open')).toEqual({ scope: 'branch' });
+    });
   });
 
   it('compares against the open PR\'s base, and follows it when it changes', async () => {
     prBase.pr = 'release/1.2';
     await gitStatusStore.refresh('pr');
-    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('pr', { scope: 'branch', base: 'release/1.2' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('pr', { scope: 'working', base: 'release/1.2', asPr: true });
 
     prBase.pr = 'main';
     gitStatusStore.prBaseChanged('pr');
     await new Promise((r) => setTimeout(r, 350));
-    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('pr', { scope: 'branch', base: 'main' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('pr', { scope: 'working', base: 'main', asPr: true });
   });
 
   it('picks up a new default base from Settings', async () => {
     await gitStatusStore.refresh('setting');
-    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('setting', { scope: 'branch', base: 'main' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('setting', { scope: 'working', base: 'main' });
 
     settingsStore.current = { ...settingsStore.current, defaultBaseBranch: 'develop' };
     gitStatusStore.scheduleRefresh('setting', 0);
     await new Promise((r) => setTimeout(r, 5));
-    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('setting', { scope: 'branch', base: 'develop' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('setting', { scope: 'working', base: 'develop' });
   });
 
-  it('leaves a scope the user picked alone', async () => {
-    await gitStatusStore.setScope('chosen', 'branch', 'main');
+  it("follows the open PR's base in a tab the user picked too, and stays on it when that can't be read", async () => {
+    await gitStatusStore.setScope('chosen', 'branch');
     prBase.chosen = 'release/1.2';
-    mockGroveBench.getGitStatus.mockResolvedValueOnce({ entries: [], scopeError: 'No merge base with main' });
-    gitStatusStore.scheduleRefresh('chosen', 0);
-    await new Promise((r) => setTimeout(r, 5));
+    mockGroveBench.getGitStatus.mockResolvedValueOnce({ entries: [], scopeError: 'No merge base with release/1.2' });
+    await gitStatusStore.reload('chosen');
 
-    expect(gitStatusStore.getScope('chosen')).toEqual({ scope: 'branch', base: 'main' });
-    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('chosen', { scope: 'branch', base: 'main' });
+    expect(gitStatusStore.getScope('chosen')).toEqual({ scope: 'branch' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('chosen', { scope: 'branch', base: 'release/1.2', asPr: true });
   });
 });
 
@@ -240,6 +275,7 @@ describe('gitStatusStore — clear', () => {
     const stale = deferred<GitStatusResult>();
     mockGroveBench.getGitStatus.mockReturnValueOnce(stale.promise);
     const first = gitStatusStore.refresh(id);
+    await vi.waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(1));
 
     gitStatusStore.clear(id);
     working();
@@ -325,34 +361,47 @@ describe('gitStatusStore: a refresh soon after another', () => {
 describe('gitStatusStore: threads in one folder', () => {
   const now: GitStatusResult = { entries: [{ filePath: 'new.ts', status: 'untracked', staged: false }] };
   const direct = { branch: 'main', repoPath: '/repo', status: 'running' as const, direct: true };
-  const ids = ['one', 'two', 'other-base', 'unread', 'own'];
+  const ids = ['one', 'two', 'committed', 'other-base', 'unread', 'own'];
   beforeEach(() => {
     sessionStore.sessions = [
-      ...ids.slice(0, 4).map((id) => ({ ...direct, id })),
+      ...ids.slice(0, 5).map((id) => ({ ...direct, id })),
       { ...direct, id: 'own', direct: false },
     ];
     gitStatusStore.scopeBySession = {
-      one: { scope: 'working' }, two: { scope: 'working' }, 'other-base': { scope: 'branch', base: 'release' }, own: { scope: 'working' },
+      one: { scope: 'working' }, two: { scope: 'working' }, committed: { scope: 'branch' }, 'other-base': { scope: 'working' }, own: { scope: 'working' },
     };
-    gitStatusStore.statusBySession = { one: { entries: [] }, two: { entries: [] }, 'other-base': { entries: [] }, own: { entries: [] } };
-    mockGroveBench.getCheckoutSharers.mockResolvedValue(ids.slice(0, 4));
+    const read = { entries: [], base: 'main', scope: 'working' as const };
+    gitStatusStore.statusBySession = {
+      one: read, two: read, committed: { ...read, scope: 'branch' }, 'other-base': { ...read, base: 'release', asPr: true }, own: read,
+    };
+    gitStatusStore.setPrBaseSource((id) => (id === 'other-base' ? 'release' : undefined));
+    mockGroveBench.getCheckoutSharers.mockResolvedValue(ids.slice(0, 5));
     mockGroveBench.getGitStatus.mockResolvedValue(now);
   });
   afterEach(() => {
     ids.forEach((id) => gitStatusStore.clear(id));
+    gitStatusStore.setPrBaseSource(() => undefined);
     sessionStore.sessions = [];
     mockGroveBench.getCheckoutSharers.mockImplementation((id: string) => Promise.resolve([id]));
   });
 
   it('refresh together, with one read for those that show the same', async () => {
     await gitStatusStore.refresh('one');
-    await vi.waitFor(() => expect(gitStatusStore.getStatus('other-base')).toEqual(now));
-    expect(gitStatusStore.getStatus('two')).toEqual(now);
+    const main = { base: 'main' };
+    await vi.waitFor(() => expect(gitStatusStore.getStatus('other-base')).toEqual({ ...now, scope: 'working', base: 'release', asPr: true }));
+    await vi.waitFor(() => expect(gitStatusStore.getStatus('committed')).toEqual({ ...now, scope: 'branch', ...main }));
+    expect(gitStatusStore.getStatus('two')).toEqual({ ...now, scope: 'working', ...main });
     // It has a worktree of its own, and one not shown yet reads when it is.
-    expect(gitStatusStore.getStatus('own')).toEqual({ entries: [] });
+    expect(gitStatusStore.getStatus('own').entries).toEqual([]);
     expect(gitStatusStore.hasStatus('unread')).toBe(false);
     await new Promise((r) => setTimeout(r, 20));
-    expect(mockGroveBench.getGitStatus.mock.calls).toEqual([['one'], ['other-base', { scope: 'branch', base: 'release' }]]);
+    // In any order, but each once.
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(3);
+    expect(mockGroveBench.getGitStatus.mock.calls).toEqual(expect.arrayContaining([
+      ['one', { scope: 'working', ...main }],
+      ['committed', { scope: 'branch', ...main }],
+      ['other-base', { scope: 'working', base: 'release', asPr: true }],
+    ]));
   });
 });
 
@@ -365,13 +414,20 @@ describe('gitStatusStore: a read that fails', () => {
 
     mockGroveBench.getGitStatus.mockRejectedValueOnce(new Error('host down'));
     await gitStatusStore.refresh('failing');
-    expect(gitStatusStore.getStatus('failing')).toEqual({ entries: [], error: 'host down' });
+    expect(gitStatusStore.getStatus('failing')).toEqual({ entries: [], error: 'host down', scope: 'working' });
 
     const ok: GitStatusResult = { entries: [{ filePath: 'a.ts', status: 'modified', staged: false }] };
     mockGroveBench.getGitStatus.mockResolvedValueOnce(ok);
     await gitStatusStore.reload('failing');
     mockGroveBench.getGitStatus.mockRejectedValueOnce(new Error('host down'));
     await gitStatusStore.reload('failing');
-    expect(gitStatusStore.getStatus('failing')).toEqual(ok);
+    expect(gitStatusStore.getStatus('failing')).toMatchObject(ok);
+    expect(gitStatusStore.getStatus('failing').error).toBeUndefined();
+
+    // The other tab has no last list to keep.
+    mockGroveBench.getGitStatus.mockRejectedValueOnce(new Error('host down'));
+    await gitStatusStore.setScope('failing', 'branch');
+    expect(gitStatusStore.getEntries('failing')).toEqual([]);
+    expect(gitStatusStore.getStatus('failing').error).toBe('host down');
   });
 });

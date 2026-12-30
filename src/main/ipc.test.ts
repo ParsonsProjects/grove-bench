@@ -103,7 +103,7 @@ vi.mock('./git.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./git.js')>();
   const runsGit = [
     'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'fileDiff',
-    'fileDiffAgainst', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
+    'fileDiffBetween', 'imageAt', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
     'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
     'squashSince', 'currentBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
     'gitOperation', 'continueGitOperation', 'abortGitOperation',
@@ -1743,7 +1743,7 @@ describe('file handlers', () => {
       fs.writeFileSync(path.join(linkWt(), 'pay.ts'), 'one\ntwo\n');
       vi.mocked(git.fileDiff).mockResolvedValue('--- a/pay.ts\n+++ b/pay.ts\n@@ -1 +1 @@\n-old\n+one\n');
       expect(await invoke(IPC.FILE_DIFF, 's1', 'pay.ts', false, { linkedRepo: '/b' })).toMatchObject({ kind: 'text' });
-      expect(git.fileDiff).toHaveBeenCalledWith(linkWt(), 'pay.ts', { staged: false });
+      expect(git.fileDiff).toHaveBeenCalledWith(linkWt(), 'pay.ts', { staged: false, renamedFrom: undefined });
       expect(await invoke(IPC.FILE_LINES, 's1', 'pay.ts', false, { linkedRepo: '/b' })).toEqual({ lines: ['one', 'two'] });
       await expect(invoke(IPC.FILE_DIFF, 's1', '../wt/secret.ts', false, { linkedRepo: '/b' })).rejects.toThrow();
       await expect(invoke(IPC.FILE_DIFF, 's1', 'pay.ts', false, { linkedRepo: '/elsewhere' })).rejects.toThrow('Worktree not found');
@@ -1755,7 +1755,12 @@ describe('file handlers', () => {
   });
 
   it('FILE_DIFF: images get a thumbnail view, untracked files a synthesized diff', async () => {
-    expect(await invoke(IPC.FILE_DIFF, 's1', 'img/logo.png')).toEqual({ kind: 'image', ext: 'png' });
+    write('img/logo.png', Buffer.from([1, 2, 3]));
+    vi.mocked(git.imageAt).mockResolvedValue(Buffer.from([4, 5]));
+    expect(await invoke(IPC.FILE_DIFF, 's1', 'img/logo.png')).toEqual({
+      kind: 'image', before: 'data:image/png;base64,BAU=', after: 'data:image/png;base64,AQID',
+    });
+    expect(git.imageAt).toHaveBeenCalledWith(wt, '', 'img/logo.png');
 
     write('new.ts', 'hi\n');
     vi.mocked(git.fileDiff).mockResolvedValue('');
@@ -1807,14 +1812,19 @@ describe('file handlers', () => {
     expect(await invoke(IPC.FILE_DIFF, 's1', 'lines.txt')).toMatchObject({ kind: 'tooLarge' });
   });
 
-  it('FILE_DIFF diffs against the merge base in branch scope', async () => {
+  it('FILE_DIFF diffs the commits since the merge base in branch scope', async () => {
     vi.mocked(git.resolveMergeBase).mockResolvedValue({ ref: 'main', mergeBase: 'abc123' });
-    vi.mocked(git.fileDiffAgainst).mockResolvedValue('@@ -1 +1 @@\n-a\n+b\n');
+    vi.mocked(git.fileDiffBetween).mockResolvedValue('@@ -1 +1 @@\n-a\n+b\n');
 
     expect(await invoke(IPC.FILE_DIFF, 's1', 'src/a.ts', false, { base: 'main' })).toEqual({
       kind: 'text', patch: '@@ -1 +1 @@\n-a\n+b\n',
     });
-    expect(git.fileDiffAgainst).toHaveBeenCalledWith(wt, 'src/a.ts', 'abc123');
+    expect(git.fileDiffBetween).toHaveBeenCalledWith(wt, 'abc123', 'HEAD', 'src/a.ts', undefined);
+
+    // Never drawn from the working file: a failed diff is an error.
+    write('src/a.ts', 'all of the file\n');
+    vi.mocked(git.fileDiffBetween).mockRejectedValue(new Error('fatal'));
+    await expect(invoke(IPC.FILE_DIFF, 's1', 'src/a.ts', false, { base: 'main' })).rejects.toThrow('fatal');
   });
 
   it('FILE_REVERT strips container and host prefixes and passes staged as a boolean', async () => {
@@ -1876,16 +1886,6 @@ describe('file handlers', () => {
     expect(shell.openPath).not.toHaveBeenCalled();
   });
 
-  it('FILE_CONTENT_DATA_URL returns the working copy and the HEAD version', async () => {
-    write('img/logo.png', Buffer.from([1, 2, 3]));
-    vi.mocked(execa).mockResolvedValue({ stdout: Uint8Array.from([4, 5]) } as never);
-
-    expect(await invoke(IPC.FILE_CONTENT_DATA_URL, 's1', 'img/logo.png')).toEqual({
-      working: 'data:image/png;base64,AQID', head: 'data:image/png;base64,BAU=',
-    });
-    expect(execa).toHaveBeenCalledWith('git', ['show', 'HEAD:img/logo.png'], { cwd: wt, encoding: 'buffer' });
-  });
-
   it('refuses file requests for an unknown conversation', async () => {
     await expect(invoke(IPC.FILE_READ, 'nope', 'a.ts')).rejects.toThrow('Worktree not found');
     await expect(invoke(IPC.FILE_LIST, 'nope')).rejects.toThrow('Worktree not found');
@@ -1896,6 +1896,9 @@ describe('file handlers', () => {
 // ─── Git ───
 
 describe('git handlers', () => {
+  /** GIT_STATUS with nothing changed. */
+  const clean = { entries: [], changed: [], uncommitted: 0 };
+
   it('refuse refs git would read as options', async () => {
     expect(await invoke(IPC.GIT_LOG_COMMITS, 's1', '--output=x', 'main')).toEqual([]);
     expect(await invoke(IPC.GIT_LOG_COMMITS, 's1', 'feat', '-p')).toEqual([]);
@@ -1907,61 +1910,57 @@ describe('git handlers', () => {
   });
 
   it('GIT_STATUS branch scope explains a missing base or merge base', async () => {
-    expect(await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch' })).toEqual({ entries: [], scopeError: 'No base branch' });
+    vi.mocked(git.git).mockResolvedValue('');
+    expect(await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch' })).toEqual({ ...clean, scopeError: 'No base branch' });
 
     vi.mocked(git.resolveMergeBase).mockResolvedValue(null);
     expect(await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch', base: 'main' }))
-      .toEqual({ entries: [], scopeError: 'No merge base with main' });
+      .toEqual({ ...clean, scopeError: 'No merge base with main' });
   });
 
-  it('GIT_STATUS branch scope lists changes since the merge base plus untracked files, with line counts', async () => {
+  it('GIT_STATUS branch scope reads the commits in one call, and the status beside it', async () => {
     vi.mocked(git.resolveMergeBase).mockResolvedValue({ ref: 'origin/main', mergeBase: 'mb' });
+    const [from, to] = ['a'.repeat(40), 'b'.repeat(40)];
     vi.mocked(git.git).mockImplementation(async (args: string[]) => {
-      if (args[0] === 'diff' && args[1] === '--name-status') return 'M\0src/a.ts\0';
+      if (args[0] === 'diff') return `:100644 100644 ${from} ${to} M\0src/a.ts\x003\t1\tsrc/a.ts\0`;
       if (args[0] === 'status') return '?? new.ts\0';
-      if (args[0] === 'diff' && args.includes('--numstat')) return '3\t1\tsrc/a.ts\0';
       return '';
     });
-    vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\nh2\n');
 
-    const result = await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch', base: 'main' });
+    const result = await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch', base: 'main', asPr: true });
 
-    expect(result.baseRef).toBe('origin/main');
-    expect(result.entries).toEqual([
-      expect.objectContaining({ filePath: 'src/a.ts', status: 'modified', additions: 3, deletions: 1, contentHash: 'h1' }),
-      expect.objectContaining({ filePath: 'new.ts', status: 'untracked', contentHash: 'h2' }),
-    ]);
-    expect(git.git).toHaveBeenCalledWith(
-      ['diff', 'mb', '--numstat', '-z', '--', 'src/a.ts', 'new.ts'], wt, { timeout: undefined },
-    );
+    expect(git.resolveMergeBase).toHaveBeenCalledWith(wt, 'main', { timeout: undefined, asPr: true });
+    expect(result).toEqual({
+      entries: [{ filePath: 'src/a.ts', status: 'modified', staged: false, additions: 3, deletions: 1, contentHash: to }],
+      changed: [{ filePath: 'src/a.ts', committed: true }, { filePath: 'new.ts', uncommitted: true }],
+      committed: 1, uncommitted: 1, baseRef: 'origin/main',
+    });
+    expect(git.git).toHaveBeenCalledTimes(2);
+    expect(git.git).toHaveBeenCalledWith(['diff', ...git.DRAWN_DIFF, '--raw', '--no-abbrev', '--numstat', '-z', 'mb', 'HEAD'], wt, { timeout: undefined });
     // Without the index lock, so a git command run in the terminal meanwhile
     // can't fail on it.
     expect(git.git).toHaveBeenCalledWith(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=untracked'], wt, { optionalLocks: false });
   });
 
-  it('GIT_STATUS branch scope lists a file in conflict once, as one, not as the change the diff from the base calls it', async () => {
-    vi.mocked(git.resolveMergeBase).mockResolvedValue({ ref: 'origin/main', mergeBase: 'mb' });
-    vi.mocked(git.git).mockImplementation(async (args: string[]) => {
-      if (args[0] === 'diff' && args[1] === '--name-status') return 'M\0both.txt\0M\0src/a.ts\0';
-      if (args[0] === 'status') return 'UU both.txt\0';
-      return '';
-    });
-    vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\nh2\n');
+  it("GIT_STATUS lists what is uncommitted when the commits can't be read, but keeps the last status when git was skipped", async () => {
+    vi.mocked(git.git).mockImplementation(async (args: string[]) => (args[0] === 'status' ? '?? new.ts\0' : ''));
+    vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map());
+    vi.mocked(git.resolveMergeBase).mockRejectedValue(new Error('timed out'));
+    const result = await invoke(IPC.GIT_STATUS, 's1', { base: 'main' });
+    expect(result).toMatchObject({ entries: [{ filePath: 'new.ts' }], uncommitted: 1 });
+    expect(result).not.toHaveProperty('committed');
+    // Committed has nothing to show without them.
+    expect(await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch', base: 'main' })).toEqual({ entries: [], error: 'timed out' });
 
-    const result = await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch', base: 'main' });
-
-    expect(result.entries).toEqual([
-      expect.objectContaining({ filePath: 'both.txt', status: 'conflicted', conflict: 'UU', staged: false }),
-      expect.objectContaining({ filePath: 'src/a.ts', status: 'modified' }),
-    ]);
-    expect(result.uncommitted).toBe(1);
+    vi.mocked(git.resolveMergeBase).mockRejectedValue(Object.assign(new Error('Skipped'), { skipped: true }));
+    await expect(invoke(IPC.GIT_STATUS, 's1', { base: 'main' })).rejects.toThrow('Skipped');
   });
 
   it('GIT_STATUS hashes the files beside a conflicted one that is gone, rather than none', async () => {
-    fs.writeFileSync(path.join(wt, 'kept.txt'), 'x');
+    for (const file of ['kept.txt', 'a.ts']) fs.writeFileSync(path.join(wt, file), 'x');
     try {
       vi.mocked(git.git).mockImplementation(async (args: string[]) => (args[0] === 'status' ? 'DD gone.txt\0UU kept.txt\0 M a.ts\0' : ''));
-      vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\nh2\n');
+      vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map([['kept.txt', 'h1'], ['a.ts', 'h2']]));
 
       const result = await invoke(IPC.GIT_STATUS, 's1');
 
@@ -1971,7 +1970,7 @@ describe('git handlers', () => {
         ['gone.txt', 'deleted'], ['kept.txt', 'h1'], ['a.ts', 'h2'],
       ]);
     } finally {
-      fs.rmSync(path.join(wt, 'kept.txt'));
+      for (const file of ['kept.txt', 'a.ts']) fs.rmSync(path.join(wt, file));
     }
   });
 
@@ -1979,7 +1978,7 @@ describe('git handlers', () => {
     const order: string[] = [];
     vi.mocked(git.readStaged).mockImplementation(async () => { order.push('staged'); return ':staged a.ts'; });
     vi.mocked(git.git).mockImplementation(async (args: string[]) => { order.push(args[0]); return ''; });
-    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [], stagedAs: ':staged a.ts' });
+    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [], changed: [], uncommitted: 0, stagedAs: ':staged a.ts' });
     expect(order).toEqual(['staged', 'status']);
 
     await invoke(IPC.GIT_COMMIT, 's1', 'Fix it', ':staged a.ts');
@@ -1996,20 +1995,21 @@ describe('git handlers', () => {
     const rebase = { kind: 'rebase' as const, branch: 'feat', incoming: 'main', step: 1, total: 2 };
     vi.mocked(git.gitOperation).mockResolvedValue(rebase);
     vi.mocked(git.git).mockImplementation((args: string[]) => Promise.resolve(args[0] === 'status' ? 'UU a.ts\0' : ''));
-    vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\n');
+    vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map([['a.ts', 'h1']]));
 
     expect(await invoke(IPC.GIT_STATUS, 's1')).toMatchObject({ operation: rebase });
-    expect(await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch' })).toEqual({ entries: [], scopeError: 'No base branch', operation: rebase });
+    expect(await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch' })).toMatchObject({ entries: [], scopeError: 'No base branch', operation: rebase, conflicts: 1 });
   });
 
   it('GIT_STATUS gives a timeout to each git command, and skips the merge or rebase check', async () => {
     vi.mocked(git.git).mockImplementation(async (args: string[]) => (args[0] === 'status' ? ' M a.ts\0' : ''));
-    vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\n');
+    vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map([['a.ts', 'h1']]));
+    fs.writeFileSync(path.join(wt, 'a.ts'), 'a');
 
     await invoke(IPC.GIT_STATUS, 's1', { timeout: 15_000 });
 
     expect(git.git).toHaveBeenCalledWith(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=untracked'], wt, { optionalLocks: false, timeout: 15_000 });
-    expect(git.git).toHaveBeenCalledWith(['diff', 'HEAD', '--numstat', '-z', '--', 'a.ts'], wt, { timeout: 15_000 });
+    expect(git.git).toHaveBeenCalledWith(['diff', ...git.DRAWN_DIFF, '--numstat', '-z', 'HEAD', '--', ':(literal)a.ts'], wt, { timeout: 15_000 });
     expect(git.hashWorkingFiles).toHaveBeenCalledWith(wt, ['a.ts'], { timeout: 15_000 });
     // It runs git with no time limit, and the delete checks don't read it.
     expect(git.gitOperation).not.toHaveBeenCalled();
@@ -2042,9 +2042,9 @@ describe('git handlers', () => {
     vi.mocked(git.git).mockResolvedValue('');
     vi.mocked(git.looseCommits).mockResolvedValueOnce(2);
     vi.mocked(submoduleCommits).mockResolvedValueOnce(3);
-    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [] });
+    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual(clean);
     expect(git.looseCommits).not.toHaveBeenCalled();
-    expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true, timeout: 15_000 })).toEqual({ entries: [], loose: 2, submoduleCommits: 3 });
+    expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true, timeout: 15_000 })).toEqual({ ...clean, loose: 2, submoduleCommits: 3 });
     expect(submoduleCommits).toHaveBeenCalledWith(wt, { timeout: 15_000 });
     // New files in a submodule go with it too: they show as a change to it.
     const statusArgs = vi.mocked(git.git).mock.calls.map(([args]) => args.at(-1));
@@ -2058,7 +2058,7 @@ describe('git handlers', () => {
   it('GIT_STATUS reads as no operation when checking for one fails', async () => {
     vi.mocked(git.gitOperation).mockRejectedValue(new Error('boom'));
     vi.mocked(git.git).mockResolvedValue('');
-    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [] });
+    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual(clean);
   });
 
   it('continues or aborts an operation in the thread\'s worktree, but not while the agent works', async () => {

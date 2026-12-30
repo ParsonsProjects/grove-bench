@@ -26,7 +26,7 @@
       && !messageStore.needsInput(sessionId)
       && hasAgentReply(messageStore.getMessages(sessionId)),
   );
-  let files = $derived(gitStatusStore.getStatus(sessionId).entries.length);
+  let files = $derived(gitStatusStore.getChanged(sessionId).length);
   let looking = $derived(['changes', 'checkpoints'].includes(messageStore.getActiveTab(sessionId)));
   let next = $derived(nextBranchStep(sessionId));
 </script>

@@ -272,12 +272,10 @@ const api: GroveBenchAPI = {
   // File revert & diff (for changes review)
   revertFile: (sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean) =>
     ipcRenderer.invoke(IPC.FILE_REVERT, sessionId, filePath, staged, renamedFrom, shownDeleted),
-  getFileDiff: (sessionId: string, filePath: string, staged?: boolean, opts?: { base?: string; linkedRepo?: string }) =>
+  getFileDiff: (sessionId: string, filePath: string, staged?: boolean, opts?: import('../shared/types.js').FileDiffOptions) =>
     ipcRenderer.invoke(IPC.FILE_DIFF, sessionId, filePath, staged, opts),
-  getFileLines: (sessionId: string, filePath: string, staged?: boolean, opts?: { linkedRepo?: string }) =>
+  getFileLines: (sessionId: string, filePath: string, staged?: boolean, opts?: { base?: string; linkedRepo?: string }) =>
     ipcRenderer.invoke(IPC.FILE_LINES, sessionId, filePath, staged, opts),
-  getImageDiffContent: (sessionId: string, filePath: string, opts?: { linkedRepo?: string }) =>
-    ipcRenderer.invoke(IPC.FILE_CONTENT_DATA_URL, sessionId, filePath, opts),
   stageFile: (sessionId: string, filePath: string) =>
     ipcRenderer.invoke(IPC.FILE_STAGE, sessionId, filePath),
   unstageFile: (sessionId: string, filePath: string) =>
@@ -295,7 +293,7 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.GIT_SYNC_STATUS, sessionId),
   getLinkedStatus: (sessionId: string, opts?: { timeout?: number; loose?: boolean }) =>
     ipcRenderer.invoke(IPC.GIT_LINKED_STATUS, sessionId, opts),
-  getBranchCommits: (sessionId: string, base: string, opts?: { timeout?: number; merged?: string[] }) =>
+  getBranchCommits: (sessionId: string, base: string, opts?: { timeout?: number; merged?: string[]; asPr?: boolean }) =>
     ipcRenderer.invoke(IPC.GIT_BRANCH_COMMITS, sessionId, base, opts),
 
   // Branch operations
@@ -328,7 +326,7 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.AGENT_CHECKPOINT_FILE_LINES, sessionId, uuid, scope, filePath),
 
   // Git status
-  getGitStatus: (sessionId: string, opts?: { scope?: 'working' | 'branch'; base?: string; timeout?: number; linkedRepo?: string; loose?: boolean }) =>
+  getGitStatus: (sessionId: string, opts?: import('../shared/types.js').GitStatusOptions) =>
     ipcRenderer.invoke(IPC.GIT_STATUS, sessionId, opts),
 
   // PR info

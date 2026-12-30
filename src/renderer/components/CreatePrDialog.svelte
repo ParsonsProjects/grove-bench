@@ -48,7 +48,7 @@
     try {
       // Commits it can't list (an error, such as no base) leave the list
       // empty: the title comes from the branch name.
-      const { commits } = await window.groveBench.getBranchCommits(id, base);
+      const { commits } = await window.groveBench.getBranchCommits(id, base, { asPr: true });
       if (title.trim() || body.trim()) return; // user already typed something
       if (commits.length === 1) {
         title = commits[0].subject;
