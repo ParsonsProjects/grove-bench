@@ -1148,7 +1148,14 @@ class AcpQuery {
    *  time, is named in the thread, which goes on without it. */
   private async applyStartingChoices(): Promise<void> {
     const notTaken = await this.applyChoices(this.config.model, this.config.controls);
-    if (!this.closing) this.sayNotTaken(notTaken);
+    if (this.closing) return;
+    this.sayNotTaken(notTaken);
+    // The badge shows what the agent is on, not what was asked of it: one in
+    // Plan that can edit is worse than having to pick Plan again.
+    const saved = this.config.controls ?? {};
+    const now = this.controlValues();
+    const other = Object.keys(saved).filter((id) => now[id] !== undefined && now[id] !== saved[id]);
+    if (other.length > 0) this.emit({ type: 'agent_controls', values: Object.fromEntries(other.map((id) => [id, now[id]])) });
   }
 
   /** Returns what the agent didn't take, by name. */
@@ -1299,7 +1306,7 @@ class AcpQuery {
     // protocol says so). One that ran into a limit has read it.
     const dropped = stopReason === 'refusal'
       || ((error !== null || stopReason === 'cancelled') && !(this.def.keepsUnfinishedPrompts && this.replied));
-    if (!dropped && !isSlashCommand(message.text)) this.pendingInstructions = null;
+    if (!dropped && !isSlashCommand(message.text, this.commands)) this.pendingInstructions = null;
     this.flushText();
     this.finishOpenTools(stopReason === 'cancelled' ? 'Cancelled' : error ? 'The turn ended with an error' : '');
     const failed = error !== null || stopReason === 'refusal' || stopReason === 'max_tokens' || stopReason === 'max_turn_requests';
@@ -1410,7 +1417,7 @@ class AcpQuery {
       }
     }
     if (blocks.length === 0) return null;
-    if (this.pendingInstructions && !isSlashCommand(message.text)) blocks.unshift({ type: 'text', text: this.pendingInstructions });
+    if (this.pendingInstructions && !isSlashCommand(message.text, this.commands)) blocks.unshift({ type: 'text', text: this.pendingInstructions });
     return blocks;
   }
 

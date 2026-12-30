@@ -12,6 +12,7 @@
 //   media    - takes audio and embedded resources in prompts too
 //   noimage  - takes nothing beyond the baseline (no images)
 //   noload   - can't reopen a session
+//   unwilling - turns down every choice of model, option and mode
 //   stubborn - turns down every choice of model, option and mode from its
 //              second session on
 //   roots    - takes additionalDirectories; the 'roots' turn replies with
@@ -287,7 +288,7 @@ async function handle(msg) {
   const { id, method, params } = msg;
   const reply = (result) => send({ id, result });
   const fail = (code, message, data) => send({ id, error: { code, message, data } });
-  const refuses = scenario === 'stubborn' && sessions > 1;
+  const refuses = scenario === 'unwilling' || (scenario === 'stubborn' && sessions > 1);
   switch (method) {
     case 'initialize':
       if (scenario === 'mute') return;

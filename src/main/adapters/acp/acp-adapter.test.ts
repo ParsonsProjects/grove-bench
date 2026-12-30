@@ -831,8 +831,14 @@ describe('AcpAdapter', () => {
 
     it('keeps them for the message after a slash command, which has to lead', async () => {
       const { handle, turn } = await open();
-      expect((await turn('/review the diff')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: '/review the diff' });
+      expect((await turn('/compress all')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: '/compress all' });
       expect(told(await turn('echo'))).toBe(true);
+      handle.close();
+    });
+
+    it("sends them with text that only looks like one of the agent's commands", async () => {
+      const { handle, turn } = await open();
+      expect(told(await turn('/etc/hosts is wrong'))).toBe(true);
       handle.close();
     });
   });
@@ -1086,6 +1092,15 @@ describe('AcpAdapter', () => {
     expect(events.some((e) => e.type === 'assistant_text' && e.text.includes('echo'))).toBe(true);
     expect(events.at(-1)).toMatchObject({ isError: false, numTurns: 1 });
     handle.close();
+  });
+
+  it('shows what the agent is on when it refuses a saved choice as it starts', async () => {
+    const handle = await new AcpAdapter(def('unwilling')).start(config({ controls: { 'acp:effort': 'high', 'acp:mode': 'yolo' } }));
+    const events = await until(handle, 'system_init');
+    handle.close();
+    expect(events.filter((e) => e.type === 'agent_controls')).toEqual([
+      { type: 'agent_controls', values: { 'acp:effort': 'low', 'acp:mode': 'default' } },
+    ]);
   });
 
   it('goes on without a saved choice the agent never answers, and says which', async () => {
