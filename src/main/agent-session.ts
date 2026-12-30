@@ -1,8 +1,8 @@
 import path from 'node:path';
 import type { BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import type { AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageRecord, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage } from '../shared/types.js';
-import { CONTROL_IDS, MCP_SIGN_IN_TIMEOUT_MS, isMcpServerDown, isPermissionMode, subagentParent } from '../shared/types.js';
+import type { AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageRecord, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage, LiveBackgroundTask } from '../shared/types.js';
+import { AGENT_TASK_TYPES, CONTROL_IDS, MCP_SIGN_IN_TIMEOUT_MS, isMcpServerDown, isPermissionMode, subagentParent } from '../shared/types.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { errorMessage } from '../shared/error-message.js';
@@ -28,7 +28,8 @@ import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-acco
 import type { AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMessage } from './adapters/types.js';
 import { checkProjectSettings, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
-import { ResumeNotFoundError } from './adapters/types.js';
+import { PromptUnsentError, ResumeNotFoundError } from './adapters/types.js';
+import { hasPendingPrompt, lastScheduledPrompts, resumedPrompts } from './adapters/claude-schedules.js';
 import { lastRunningCost, lastRunningModels, lastRunningTokens } from './adapters/running-cost.js';
 import { getGitIdentity } from './git.js';
 import { capToolResult, findRewindForkPoint, isAuthFailure, lastTurnUuid } from './agent-utils.js';
@@ -38,6 +39,7 @@ import type { EventSearchHit, EventSearchOptions } from './event-search.js';
 import { noGitCheckpoints } from './no-git-checkpoints.js';
 import { within } from './within.js';
 import { previewManager } from './preview.js';
+import { SETUP_QUIT } from './session-types.js';
 import type { Emit, ManagedSession, SessionCompletionResult } from './session-types.js';
 import { SessionEventStore, TRANSIENT_EVENT_TYPES, eventLogPath, getEventsDir } from './session-event-store.js';
 import { UsageLedger, eventLogSources, recordOf, summarize, usageLedgerPath, type ThreadLabel } from './usage-ledger.js';
@@ -50,8 +52,8 @@ import {
 import { missingSkill, missingSkillWarning, SessionSkills } from './session-skills.js';
 import { SessionPromptSuggestions } from './session-prompt-suggestions.js';
 import {
-  beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit as answerLimit,
-  savedThreadLimits, toolCallSeen, turnActive, turnEnded, turnStopped, whileWaiting,
+  addSpend, backgroundAgents, beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit as answerLimit,
+  savedThreadLimits, toolCallSeen, turnActive, turnElapsedMs, turnEnded, turnStopped, whileAsleep, whileWaiting,
   type LimitDecision, type LimitGateContext, type SavedThreadLimits,
 } from './session-limits.js';
 import { nextContextUsage, sameContextUsage } from './session-context-usage.js';
@@ -91,6 +93,10 @@ type RunError = {
   code?: number | string;
 };
 
+/** How long endWithWindows goes on writing logs of threads that weren't
+ *  working. Windows gives an app about 5 s before it calls it unresponsive. */
+const SESSION_END_WRITE_MS = 2_000;
+
 /** A steer's uuid, as the renderer makes it (crypto.randomUUID). */
 const STEER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -104,6 +110,28 @@ function turnInFlight(session: ManagedSession): boolean {
   return !!session.turnHandle && session.turnHandle === session.queryHandle;
 }
 
+/** The background agents still running for `session` (subagents, workflows),
+ *  by task id. Not its background shells and monitors: a dev server never
+ *  ends. */
+function runningAgents(session: ManagedSession): string[] {
+  if (!session.queryHandle || session.agentEnded) return [];
+  return [...session.backgroundTasks ?? []].filter(([, type]) => !!type && AGENT_TASK_TYPES.has(type)).map(([id]) => id);
+}
+
+/** Whether `session` is working: in a turn, or with a background agent still
+ *  running after one. Stopping its agent, or changing its files or branch,
+ *  would cut that work off. The renderer's is threadWorking. */
+function working(session: ManagedSession): boolean {
+  return turnInFlight(session) || runningAgents(session).length > 0;
+}
+
+/** Take `tasks` as all the background tasks the agent has running. */
+function setBackgroundTasks(session: ManagedSession, tasks: LiveBackgroundTask[]): void {
+  session.backgroundTasks = new Map(tasks.map((t) => [t.taskId, t.taskType]));
+  session.liveBackgroundTasks = tasks;
+  backgroundAgents(session.limits, runningAgents(session).length > 0);
+}
+
 /** The offers to bring files back (Bring them back) among `events`: what a
  *  cut in the history keeps. */
 const keptFileOffers = (events: readonly AgentEvent[]) => events.filter((e) => e.type === 'files_kept');
@@ -114,6 +142,13 @@ const keptFileOffers = (events: readonly AgentEvent[]) => events.filter((e) => e
 function messageInThread(session: ManagedSession, uuid: string): boolean {
   return session.eventHistory.some((e) => e.type === 'user_message' && e.uuid === uuid);
 }
+
+/** How long a Stop that ends the agent waits to hear what the turn had cost. */
+const STOP_USAGE_WAIT_MS = 100;
+
+/** How long idle sleep waits once a thread's last background task has ended,
+ *  for the agent to start its turn about it. */
+const TASKS_ENDED_HOLD_MS = 30_000;
 
 /** Why idle sleep must leave `session` awake for now, or null when it can
  *  sleep. Checked here rather than trusting the renderer's view alone. */
@@ -131,6 +166,8 @@ function sleepRefusal(session: ManagedSession): string | null {
     const types = [...new Set(tasks.values())].filter((t): t is string => !!t && /^\w{1,40}$/.test(t));
     return `${tasks.size} background task${tasks.size > 1 ? 's' : ''} running${types.length > 0 ? ` (${types.join(', ')})` : ''}`;
   }
+  if (session.backgroundTasksEndedAt !== undefined && Date.now() - session.backgroundTasksEndedAt < TASKS_ENDED_HOLD_MS) return 'a background task has only just ended';
+  if (hasPendingPrompt(session.scheduledPrompts)) return 'the agent has a prompt scheduled';
   return null;
 }
 
@@ -190,6 +227,9 @@ class AgentSessionManager {
   /** How long a close or delete waits for an agent that is still starting.
    *  Tests shorten it. */
   agentStartWaitMs = 10_000;
+  /** How long a restart held for background agents gives the agent to start
+   *  a turn on what they found. Tests shorten it. */
+  reportWaitMs = 30_000;
   private sessions = new Map<string, ManagedSession>();
   private completionCallbacks = new Map<string, (result: SessionCompletionResult) => void>();
   /** Session setups (worktree, dependency install, adapter start) still in
@@ -197,8 +237,11 @@ class AgentSessionManager {
    *  the pane and its input the moment it has an id, so sendMessage() waits
    *  on these instead of bouncing a prompt typed before the session exists. */
   private pendingSetups = new Map<string, Promise<void>>();
-  /** Cancels a pending setup, for setups that can stop part-way. */
+  /** Cancels a pending setup, for setups that can stop part-way: a new
+   *  thread's (a resume is only a moment). */
   private pendingSetupAborts = new Map<string, AbortController>();
+  /** closeAll() is running: no agent starts. */
+  private quitting = false;
   /** Sessions closeSession() is still shutting down, keyed by id. They are
    *  already out of `sessions`; reopening or destroying one waits on this. */
   private closing = new Map<string, Promise<void>>();
@@ -423,6 +466,7 @@ class AgentSessionManager {
     // Reopened while still closing: let the old agent process finish shutting
     // down before a new one resumes the same transcript.
     await this.closing.get(id);
+    if (this.quitting) throw SETUP_QUIT;
 
     // Look up the adapter (fall back to the registry default)
     const adapterType = opts.adapterType ?? adapterRegistry.getDefault().id;
@@ -726,6 +770,11 @@ class AgentSessionManager {
       logger.warn(`[runQuery] ${id}: ${session.adapter.id} has no structured output; the output format is ignored`);
     }
 
+    // An agent that can't resume starts a new conversation each time.
+    const freshConversation = !(caps.resume && session.providerSessionId);
+    // Those the last agent had scheduled for itself that this one brings back.
+    const scheduledPrompts = freshConversation ? [] : await resumedPrompts(lastScheduledPrompts(session.eventHistory), session.worktreePath, projectSettings.use);
+
     // Git identity, skills and the baseline above.
     perfSteps.step(id, 'agent setup');
     // Closed or deleted while those ran: start no agent for it.
@@ -740,8 +789,6 @@ class AgentSessionManager {
       return;
     }
     let handle: AgentQueryHandle;
-    // An agent that can't resume starts a new conversation each time.
-    const freshConversation = !(caps.resume && session.providerSessionId);
     try {
     const folders = agentFolders(session.worktreePath, currentSettings.workingDirectories, session.linked);
     handle = await session.adapter.start({
@@ -786,6 +833,7 @@ class AgentSessionManager {
       controls: session.controls,
       thinkingSummaries: currentSettings.showThinkingSummaries,
       promptSuggestions: currentSettings.promptSuggestions,
+      scheduledPrompts,
       // An agent that can't resume starts a new conversation each time; the
       // thread still shows the earlier turns from Grove's own event log.
       resumeSessionId: caps.resume ? session.providerSessionId : null,
@@ -800,8 +848,12 @@ class AgentSessionManager {
       alwaysAllowedTools: session.alwaysAllowedTools,
       // Time spent waiting on the user doesn't count toward a turn's minutes.
       onElicitation: (request, signal) => whileWaiting(session.limits, awaitElicitation(session, request, signal)),
-      onPermissionRequest: (request) => whileWaiting(session.limits, requestPermission(session, request, emit)),
-      beforeToolUse: ({ toolUseId }) => beforeToolUse(this.limitGate(session), toolUseId),
+      onPermissionRequest: (request, signal) => whileWaiting(session.limits, requestPermission(session, request, emit, signal)),
+      // Ending an agent takes a moment, in which it works on: it gets no
+      // further than its next tool call.
+      beforeToolUse: ({ toolUseId }, signal) => (this.stoppedRuns.has(handle) || session.destroying
+        ? Promise.resolve('stop')
+        : beforeToolUse(this.limitGate(session), toolUseId, signal)),
     });
 
     } catch (startErr) {
@@ -877,8 +929,9 @@ class AgentSessionManager {
     // told too, or tasks the old process was running would show as running
     // for good (after a rewind, or reopening a closed thread). Kept in the
     // history, so a replay ends with them gone as well.
-    session.backgroundTasks = new Map();
-    session.liveBackgroundTasks = [];
+    setBackgroundTasks(session, []);
+    session.backgroundTasksEndedAt = undefined;
+    session.scheduledPrompts = scheduledPrompts;
     if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [] });
     // Only a resumed conversation can turn out to be missing.
     session.promptsBeforeInit = resumingProviderSession ? { handle, prompts: [] } : null;
@@ -908,6 +961,13 @@ class AgentSessionManager {
           // Not from a run that was stopped or replaced: its steers went
           // back to the window already (returnUnreadSteers).
           if (session.queryHandle === handle) this.settleSteer(session, adapterEvent);
+          continue;
+        }
+        // So are these (AdapterEvent).
+        if (adapterEvent.type === 'turn_started' || adapterEvent.type === 'turn_empty') {
+          if (abortController.signal.aborted) break;
+          if (adapterEvent.type === 'turn_started') this.turnUnderWay(session, handle);
+          else this.endEmptyTurn(session, handle, emit);
           continue;
         }
         if (!TRANSIENT_EVENT_TYPES.has(adapterEvent.type)) {
@@ -961,22 +1021,26 @@ class AgentSessionManager {
         }
 
         // A reply means a turn is running, including ones the agent starts
-        // itself (e.g. when a background task finishes). A subagent's work
-        // doesn't: a background one carries on after the turn ends.
+        // itself (e.g. when a background task finishes), for an agent that
+        // doesn't say so sooner (turn_started). A subagent's work doesn't: a
+        // background one carries on after the turn ends.
         if ((event.type === 'assistant_text' || event.type === 'assistant_tool_use'
           || event.type === 'thinking' || event.type === 'partial_text') && !subagentParent(event)) {
-          session.turnHandle = handle;
-          turnActive(session.limits);
-          this.watchTurnFiles(session);
+          this.turnUnderWay(session, handle);
         }
         // The agent's whole set of running background tasks, for idle sleep.
         // Taken as is each time rather than paired from task_started and
         // task_notification, which can go missing and would keep a finished
         // task running for good.
         if (event.type === 'background_tasks_changed' && session.queryHandle === handle) {
-          session.backgroundTasks = new Map(event.tasks.map((t) => [t.taskId, t.taskType]));
-          session.liveBackgroundTasks = event.tasks;
+          if (session.backgroundTasks?.size && event.tasks.length === 0) session.backgroundTasksEndedAt = Date.now();
+          setBackgroundTasks(session, event.tasks);
+          event.at = Date.now();
+          // A turn that reports on the agents comes next, and its end runs a
+          // held restart. For when none does.
+          if (session.restartAfterTurn && !working(session)) setTimeout(() => this.runHeldRestart(session), this.reportWaitMs).unref();
         }
+        if (event.type === 'scheduled_prompts' && session.queryHandle === handle) session.scheduledPrompts = event.prompts;
         if (event.type === 'assistant_tool_use') {
           toolCallSeen(session.limits, event.toolUseId);
           const view = toolViewOf(event);
@@ -1056,7 +1120,7 @@ class AgentSessionManager {
           const ownPlanFiles = planFiles.filter(f => touched?.has(memory.memoryPathKey(f.relativePath)));
           if (ownPlanFiles.length > 0) {
             const fileList = ownPlanFiles.map(f => f.relativePath).join(', ');
-            void this.sendMessage(session.id,
+            this.steerNote(session, handle,
               `[System] Context was just compacted. You have active plan/todo files in memory: ${fileList}. Use memory_read to restore your progress before continuing.`
             );
           }
@@ -1072,6 +1136,11 @@ class AgentSessionManager {
         emit(event);
       }
       logger.debug(`[runQuery] session=${id} event loop ended normally`);
+      // The agent went mid-turn without an error of its own: say why the
+      // turn ended. Not one that a stop, a sleep or a close ended.
+      if (session.turnHandle === handle && session.queryHandle === handle && !session.interrupting && !session.destroying && !this.stoppedRuns.has(handle)) {
+        emit({ type: 'error', message: 'The agent stopped before it finished.' });
+      }
     } catch (err) {
       const e = err as RunError | null;
       // Abort errors are expected when the user stops a query — don't surface them.
@@ -1134,6 +1203,11 @@ class AgentSessionManager {
       return;
     }
 
+    // Nobody waits for these answers any more.
+    denyPendingPermissions(session, 'The agent ended', emit);
+    cancelElicitations(session);
+    cancelLimit(session.limits);
+
     // Query finished
     session.agentEnded = true;
     session.status = 'stopped';
@@ -1170,6 +1244,23 @@ class AgentSessionManager {
     };
   }
 
+  /** `handle`'s agent is in a turn, whoever started it. */
+  private turnUnderWay(session: ManagedSession, handle: AgentQueryHandle): void {
+    session.turnHandle = handle;
+    turnActive(session.limits);
+    this.watchTurnFiles(session);
+  }
+
+  /** The turn under way did nothing and nobody asked for it (turn_empty):
+   *  over without a result, which would read as a finished turn. */
+  private endEmptyTurn(session: ManagedSession, handle: AgentQueryHandle, emit: Emit): void {
+    if (session.turnHandle === handle) session.turnHandle = null;
+    turnStopped(session.limits);
+    void this.endTurnFiles(session, emit);
+    this.runHeldMcpReconnects(session);
+    this.runHeldRestart(session);
+  }
+
   /** A turn's result from `handle`'s run: list the files the turn made, count
    *  what it cost and log the result. The turn counts as in flight until the
    *  result is in the history (see turnInFlight), so a history page read
@@ -1188,22 +1279,16 @@ class AgentSessionManager {
     session.resultLogging = logging;
     // A prompt sent from here on starts the next turn.
     if (session.turnHandle === handle) session.turnHandle = null;
+    session.promptBehindTurn = null;
     try {
       // A finished turn is activity too, as much as a prompt sent.
       worktreeManager.updateLastActive(id).catch((e) => {
         logger.warn(`Failed to persist last activity for ${id}:`, e);
       });
+      this.denyEndedTurnPermissions(session, emit);
       // The files the turn made go just ahead of its result.
       await this.endTurnFiles(session, emit);
-      // Adds the turn's cost to the thread's and today's spend and its
-      // tokens to the thread's, and saves the thread's, which its history
-      // won't keep through a rewind.
-      const { threadSpendUsd: spent, threadTokens: { input, output } } = session.limits;
-      turnEnded(session.limits, event);
-      const { threadSpendUsd, threadTokens } = session.limits;
-      if (threadSpendUsd !== spent || threadTokens.input !== input || threadTokens.output !== output) this.saveThreadLimits(session);
-      const record = recordOf(event, { id, agent: session.adapter.id, repoPath: session.repoPath, title: session.displayName || session.branch });
-      if (record) this.usage.record(record);
+      void this.countUsage(session, event);
       // After a new conversation's first turn: what its context holds
       // before it grows (the token log).
       if (handle.getContextBreakdown && this.freshRuns.delete(handle)) {
@@ -1246,6 +1331,46 @@ class AgentSessionManager {
     }
     this.runHeldMcpReconnects(session);
     this.runHeldRestart(session);
+  }
+
+  /** An agent can end its turn without waiting for the answer to a
+   *  permission request: nothing is left to approve. Only the turn's own
+   *  calls, which are in the history by now. A background subagent's
+   *  request still waits, and so does one from a turn that has already
+   *  begun behind this one. */
+  private denyEndedTurnPermissions(session: ManagedSession, emit: Emit): void {
+    if (session.pendingPermissions.size === 0) return;
+    const calls = session.eventHistory.flatMap((e) => (e.type === 'assistant_tool_use' && !subagentParent(e) ? [e.toolUseId] : []));
+    denyPendingPermissions(session, 'The turn ended before this was answered', emit, new Set(calls));
+  }
+
+  /** Add what `event` cost to the thread's and today's spend and its tokens
+   *  to the thread's, save the thread's, which its history won't keep through
+   *  a rewind, and record it in the usage ledger. */
+  private countUsage(session: ManagedSession, event: Extract<AgentEvent, { type: 'result' }>, cutShort?: { betweenTurns: boolean }): Promise<void> {
+    const { threadSpendUsd: spent, threadTokens: { input, output } } = session.limits;
+    (cutShort ? addSpend : turnEnded)(session.limits, event);
+    const { threadSpendUsd, threadTokens } = session.limits;
+    if (threadSpendUsd !== spent || threadTokens.input !== input || threadTokens.output !== output) this.saveThreadLimits(session);
+    const record = recordOf(event, { id: session.id, agent: session.adapter.id, repoPath: session.repoPath, title: session.displayName || session.branch });
+    return record ? this.usage.record(cutShort?.betweenTurns ? { ...record, betweenTurns: true } : record) : Promise.resolve();
+  }
+
+  /** Before `handle`'s agent is ended: count what it has used that no result
+   *  told of, a turn cut short or a suggestion made after the last one. The
+   *  agent keeps no trace of it once killed. Undefined when there is nothing
+   *  to ask, so a stop goes on at once. */
+  private countUnreported(session: ManagedSession, handle: AgentQueryHandle): Promise<void> | undefined {
+    const asked = handle.unreportedUsage?.();
+    if (!asked) return undefined;
+    const inTurn = turnInFlight(session);
+    const { turn } = session.limits;
+    const at = Date.now();
+    return asked.then(async (used) => {
+      if (!used || (!used.totalCostUsd && !used.turnTokens?.input && !used.turnTokens?.output)) return;
+      const durationMs = inTurn && turn ? turnElapsedMs(turn, at) : 0;
+      await this.countUsage(session, { type: 'result', subtype: 'cut_short', isError: false, ...used, durationMs, at }, { betweenTurns: !inTurn });
+    }).catch((e: unknown) => logger.warn(`Couldn't read what the agent of ${session.id} had used before it ended:`, e));
   }
 
   /** The context meter's size comes with each reply, so a turn that compacted
@@ -1466,6 +1591,20 @@ class AgentSessionManager {
     return 'steered';
   }
 
+  /** Send the agent a note of Grove's own in the turn that is running.
+   *  Tracked like a steer: one sent as a prompt would wait in the agent's
+   *  queue, and run as a turn of its own after a Stop. */
+  private steerNote(session: ManagedSession, handle: AgentQueryHandle, text: string): void {
+    if (session.queryHandle !== handle || typeof handle.steer !== 'function') return;
+    const uuid = crypto.randomUUID();
+    try {
+      handle.steer({ text }, uuid);
+      (session.pendingSteers ??= new Map()).set(uuid, { text, sentAt: Date.now(), handle, own: true });
+    } catch (e) {
+      logger.warn(`[steerNote] session=${session.id} steer failed:`, e);
+    }
+  }
+
   /** The agent read a steer, or let it go unread. */
   private settleSteer(session: ManagedSession, event: { type: 'steer_read' | 'steer_dropped'; uuid: string }) {
     if (event.type === 'steer_dropped') {
@@ -1473,6 +1612,7 @@ class AgentSessionManager {
       if (!steer) return;
       session.pendingSteers!.delete(event.uuid);
       (session.returnedSteers ??= new Map()).set(event.uuid, { text: steer.text, sentAt: steer.sentAt });
+      if (steer.own) return;
       session.emit?.({ type: 'steer_returned', steers: [{ uuid: event.uuid, text: steer.text }] });
       return;
     }
@@ -1496,7 +1636,7 @@ class AgentSessionManager {
       if (handle && steer.handle !== handle) continue;
       pending.delete(uuid);
       (session.returnedSteers ??= new Map()).set(uuid, { text: steer.text, sentAt: steer.sentAt });
-      back.push({ uuid, text: steer.text });
+      if (!steer.own) back.push({ uuid, text: steer.text });
     }
     if (back.length === 0) return;
     logger.debug(`[steers] session=${session.id} ${back.length} unread steer(s) back to the queue${stopped ? ' (stopped)' : ''}`);
@@ -1698,6 +1838,7 @@ class AgentSessionManager {
         };
         if (withNote) session.handoffSentTo = queryHandle;
         queryHandle.sendMessage(message);
+        if (turnRunning) session.promptBehindTurn = queryHandle;
         session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
         if (linkNote) session.linkNote = null;
         if (session.promptsBeforeInit?.handle === queryHandle) session.promptsBeforeInit.prompts.push(message);
@@ -1763,9 +1904,22 @@ class AgentSessionManager {
         }
       },
       stopTurn: () => {
-        this.interruptQuery(session.id).catch((e) => logger.warn(`[limits] could not stop ${session.id}:`, e));
+        this.stopAtLimit(session).catch((e) => logger.warn(`[limits] could not stop ${session.id}:`, e));
       },
     };
+  }
+
+  /** Stop the turn at a limit, and its background agents, which an interrupt
+   *  leaves running. */
+  private async stopAtLimit(session: ManagedSession): Promise<void> {
+    const { id, queryHandle: handle } = session;
+    for (const taskId of runningAgents(session)) {
+      handle?.stopTask?.(taskId).catch((e: unknown) => logger.warn(`[limits] could not stop a background agent of ${id}:`, e));
+    }
+    if (turnInFlight(session)) await this.interruptQuery(id);
+    // Only its background agents were at work. An interrupt ends with this
+    // too, so the window takes prompts from the thread again.
+    else session.emit?.({ type: 'mode_sync', mode: session.permissionMode, source: 'session' });
   }
 
   private saveMode(id: string, mode: PermissionMode): void {
@@ -2204,6 +2358,12 @@ class AgentSessionManager {
     return !!session && (session.isStartingQuery || turnInFlight(session));
   }
 
+  /** Whether the thread is working (see `working`), or its agent starting. */
+  isWorking(id: string): boolean {
+    const session = this.sessions.get(id);
+    return !!session && (session.isStartingQuery || working(session));
+  }
+
   /** Where `id`'s turn stands, for a pane loading its history: an agent
    *  starting up counts as idle here (unlike isMidTurn), as it has nothing
    *  to show as working on until a prompt goes to it. A thread without a
@@ -2274,10 +2434,13 @@ class AgentSessionManager {
     // leaves queued messages to run as the next turn (the SDK's interrupt
     // receipt lists them as still_queued). The SDK offers no way to cancel
     // one, so Stop ends the agent process instead; the steer goes back to
-    // the paused queue in the window.
-    if (session.pendingSteers?.size) {
-      logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers.size} unread steer(s): stopping the process instead`);
+    // the paused queue in the window. A prompt that went out behind a turn
+    // (one Claude had just started itself, say) waits there too.
+    const promptQueued = session.adapter.capabilities.steering && session.promptBehindTurn === handle;
+    if (session.pendingSteers?.size || promptQueued) {
+      logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers?.size ?? 0} unread steer(s)${promptQueued ? ' and a prompt behind the turn' : ''}: stopping the process instead`);
       this.returnUnreadSteers(session, true);
+      if (promptQueued) this.returnLinkNote(session);
       return this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
     }
 
@@ -2306,6 +2469,7 @@ class AgentSessionManager {
       unsent = await handle.interrupt() === 'unsent';
     } catch (err) {
       session.interrupting = false;
+      if (err instanceof PromptUnsentError) this.returnLinkNote(session);
       logger.warn(`[interruptQuery] session=${id} interrupt failed, falling back to teardown:`, err);
       // Ended since, by another Stop: the next agent has nothing to stop.
       if (session.queryHandle !== handle) {
@@ -2330,8 +2494,7 @@ class AgentSessionManager {
         emit({ type: 'process_exit' });
         // The next prompt carries what this one would have told the agent.
         session.handoffSentTo = undefined;
-        if (session.turnLinkNote) session.linkNote = `${session.turnLinkNote}${session.linkNote ?? ''}`;
-        session.turnLinkNote = null;
+        this.returnLinkNote(session);
       }
     }
     // Its files too, unless its result (handled in runQuery) listed them already.
@@ -2375,15 +2538,16 @@ class AgentSessionManager {
    * is restarted on the same conversation, as no agent takes new folders
    * mid-session (runQuery reads the folders at each start). One asleep, or
    * not running, gets them when it next starts. The caller refuses a link
-   * mid-turn, but its setup takes a while: a turn that started meanwhile
-   * (a PR fix, a goal carrying on) runs to its end first.
+   * while it works, but its setup takes a while: a turn that started meanwhile
+   * (a PR fix, a goal carrying on) runs to its end first, its background
+   * agents too.
    */
   async setLinked(id: string, linked: LinkedCheckout[], note: string): Promise<void> {
     const session = this.sessions.get(id);
     if (!session || session.destroying) return;
     this.applyLinks(session, linked, note);
     if (session.status === 'stopped' || session.status === 'error') return;
-    if (this.isMidTurn(id)) {
+    if (this.isWorking(id)) {
       session.restartAfterTurn = true;
       return;
     }
@@ -2418,6 +2582,13 @@ class AgentSessionManager {
       }
     }, { killTree: true });
     if (failure) throw failure instanceof Error ? failure : new Error(String(failure));
+  }
+
+  /** A Stop dropped the prompt that carried the note on linked projects
+   *  before the agent had it: the next one says it again. */
+  private returnLinkNote(session: ManagedSession): void {
+    if (session.turnLinkNote) session.linkNote = `${session.turnLinkNote}${session.linkNote ?? ''}`;
+    session.turnLinkNote = null;
   }
 
   /** Take the thread's linked projects as they are now: the prompt is built
@@ -2484,18 +2655,19 @@ class AgentSessionManager {
       if (!held && !session.destroying) {
         held = true;
         session.restartAfterTurn = true;
-        const midTurn = this.isMidTurn(session.id);
-        emit({ type: 'status', level: 'warning', message: `This project's settings for ${session.adapter.displayName} changed. The new ones are off until you say to use them${midTurn ? ', which Grove Bench asks when this turn ends' : ''}.` });
+        const busy = this.isWorking(session.id);
+        emit({ type: 'status', level: 'warning', message: `This project's settings for ${session.adapter.displayName} changed. The new ones are off until you say to use them${busy ? ', which Grove Bench asks when the agent finishes' : ''}.` });
         // Once the agent has its answer.
-        if (!midTurn) setImmediate(() => this.runHeldRestart(session));
+        if (!busy) setImmediate(() => this.runHeldRestart(session));
       }
       return false;
     };
   }
 
-  /** A restart that waited for the turn to end (restartAfterTurn). */
+  /** A restart that waited for the turn, and its background agents, to end
+   *  (restartAfterTurn). */
   private runHeldRestart(session: ManagedSession): void {
-    if (!session.restartAfterTurn || this.isMidTurn(session.id) || session.destroying) return;
+    if (!session.restartAfterTurn || this.isWorking(session.id) || session.destroying) return;
     session.restartAfterTurn = false;
     void this.stopQuery(session.id);
   }
@@ -2562,6 +2734,15 @@ class AgentSessionManager {
     const stopping = session.queryHandle;
     // Tell runQuery not to emit process_exit / SESSION_STATUS 'stopped'
     if (stopping) this.stoppedRuns.add(stopping);
+    const counted = stopping && this.countUnreported(session, stopping);
+    if (counted) {
+      session.queryHandle = null;
+      // A Stop doesn't wait long for it: the agent could read a message the
+      // user has just taken back. An answer that comes during the kill still
+      // counts.
+      if (opts.killTree) await within(counted, STOP_USAGE_WAIT_MS);
+      else await counted;
+    }
     if (opts.killTree && stopping) {
       session.queryHandle = null;
       await killAgentTree(stopping, id);
@@ -2643,6 +2824,7 @@ class AgentSessionManager {
     this.sendStatus(session, 'sleeping');
 
     const settled = (async () => {
+      await this.countUnreported(session, handle);
       // Kill the tree while the agent is still running, as shutDown() does.
       await killAgentTree(handle, id);
       try { handle.close(); } catch { /* may already be closed */ }
@@ -2832,6 +3014,8 @@ class AgentSessionManager {
     }
     await session.abandonedStart;
 
+    const agentsRunning = runningAgents(session).length > 0;
+    if (session.queryHandle) await this.countUnreported(session, session.queryHandle);
     if (session.queryHandle) await killAgentTree(session.queryHandle, id);
 
     // Close the query and input stream before aborting so the SDK tidies up its side
@@ -2863,9 +3047,10 @@ class AgentSessionManager {
     // process_exit for a close or a delete (see there). Without one the
     // history ends mid-turn, as if the turn were still running. Decided only
     // now, with the agent dead: a turn can end or start during the kill (the
-    // run's tail leaves the turn as it is for this). Before the caller
-    // flushes the log.
-    if (turnInFlight(session)) {
+    // run's tail leaves the turn as it is for this). Background agents that
+    // worked on after a turn are cut off as much. Before the caller flushes
+    // the log.
+    if ((turnInFlight(session) || agentsRunning) && !session.cutOffLogged) {
       // Grove Bench quitting cut it off: the next start offers to continue it.
       if (cutOff) session.emit?.({ type: 'turn_cut_off', reason: cutOff, at: Date.now() });
       session.emit?.({ type: 'process_exit' });
@@ -2891,8 +3076,72 @@ class AgentSessionManager {
   /** Close every thread, as Grove Bench quits: `cutOff` says why, for the
    *  turns this cuts off. */
   async closeAll(cutOff: CutOffReason = 'quit'): Promise<void> {
-    for (const id of [...this.sessions.keys()]) void this.closeSession(id, cutOff);
-    await this.waitForCloses();
+    this.quitting = true;
+    try {
+      const closeSessions = () => { for (const id of [...this.sessions.keys()]) void this.closeSession(id, cutOff); };
+      closeSessions();
+      // New threads still being set up stop where they can, once their
+      // worktree is made: from then on the thread is there at the next start.
+      // One step follows another (setupSettled), so until none is left.
+      while (this.pendingSetups.size > 0) {
+        for (const abort of this.pendingSetupAborts.values()) abort.abort(SETUP_QUIT);
+        await Promise.all(this.pendingSetups.values());
+      }
+      // One whose agent was already starting.
+      closeSessions();
+      await this.waitForCloses();
+    } finally {
+      this.quitting = false;
+    }
+  }
+
+  /** Say in a new thread's history that a quit stopped its setup: nothing
+   *  picks it up again, and its worktree may lack what was still to come. */
+  noteSetupCutOff(id: string): void {
+    const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
+    this.events.append(log, {
+      type: 'status', level: 'warning',
+      message: "Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules or dependencies.",
+    });
+    this.events.flushSync(log);
+  }
+
+  /** The threads working when Windows last asked whether its session can end,
+   *  with how long their history was. */
+  private workingAtSessionQuery = new Map<string, number>();
+
+  /** Windows asks whether its session can end (query-session-end). It may
+   *  end the agents before it tells Grove Bench that it does, so which were
+   *  working is noted here. Nothing is logged yet: another app, or the user,
+   *  can still call it off. */
+  noteWorking(): void {
+    this.workingAtSessionQuery = new Map([...this.sessions.values()].filter(working).map((s) => [s.id, s.eventHistory.length]));
+  }
+
+  /**
+   * Windows is ending its session (session-end), and may kill Grove Bench
+   * as soon as this returns: no quit follows to close the threads. Log the
+   * turns this cuts off and write what the logs still wait for, all before
+   * returning: the working threads first, then the others while there is
+   * time. The agents go with the session.
+   */
+  endWithWindows(): void {
+    const started = Date.now();
+    const sessions = [...this.sessions.values()].filter((s) => !s.destroying);
+    for (const session of sessions) {
+      const asked = this.workingAtSessionQuery.get(session.id);
+      const endedSince = session.agentEnded && asked !== undefined
+        && !session.eventHistory.slice(asked).some((e) => e.type === 'result' && subagentParent(e) === undefined);
+      if (session.cutOffLogged || !(working(session) || endedSince)) continue;
+      session.cutOffLogged = true;
+      this.events.append(session, { type: 'turn_cut_off', reason: 'windows', at: started });
+      this.events.append(session, { type: 'process_exit' });
+      this.events.flushSync(session);
+    }
+    for (const session of sessions) {
+      if (Date.now() - started > SESSION_END_WRITE_MS) break;
+      this.events.flushSync(session);
+    }
   }
 
   /** Dismiss the turn this thread had cut off (cut-off.ts): logged, so it
@@ -3437,14 +3686,24 @@ class AgentSessionManager {
    *  'suspend' so that on 'resume' we can bring back exactly the tabs that were
    *  live before sleep (their SDK queries usually die during suspend). */
   private runningAtSuspend = new Set<string>();
+  /** Start each turn's clock again after the PC slept (whileAsleep). */
+  private wakeClocks: (() => void)[] = [];
 
-  /** Snapshot the running sessions at suspend so wake-from-sleep can resume them. */
+  /** Snapshot the running sessions at suspend so wake-from-sleep can resume
+   *  them, and stop their turns' clocks until then. */
   captureSuspendState(): void {
+    // Windows can say it twice.
+    this.startClocks();
     const ids = new Set<string>();
     for (const [id, session] of this.sessions) {
+      this.wakeClocks.push(whileAsleep(session.limits));
       if (session.status === 'running') ids.add(id);
     }
     this.runningAtSuspend = ids;
+  }
+
+  private startClocks(): void {
+    for (const wake of this.wakeClocks.splice(0)) wake();
   }
 
   /**
@@ -3455,6 +3714,7 @@ class AgentSessionManager {
    * should resume so they don't silently close.
    */
   healthCheckAll(): string[] {
+    this.startClocks();
     for (const [id, session] of this.sessions) {
       if (session.status !== 'running') continue;
 
@@ -3495,11 +3755,17 @@ class AgentSessionManager {
     return this.closing.size;
   }
 
-  /** Threads in a turn now (turnInFlight): what closing the window would
-   *  stop, and what the tray menu counts. */
+  /** Setups still in flight: threads about to have an agent. */
+  get pendingSetupCount(): number {
+    return this.pendingSetups.size;
+  }
+
+  /** Threads working now, new ones still being set up too: what closing the
+   *  window would stop, and what the tray menu counts. */
   get workingCount(): number {
     let n = 0;
-    for (const session of this.sessions.values()) if (turnInFlight(session)) n++;
+    for (const id of this.pendingSetupAborts.keys()) if (!this.sessions.has(id)) n++;
+    for (const session of this.sessions.values()) if (working(session)) n++;
     return n;
   }
 }

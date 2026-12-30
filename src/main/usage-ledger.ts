@@ -36,12 +36,12 @@ export interface ThreadLabel {
 
 const emptyTotals = (): UsageTotals => ({ usd: 0, input: 0, output: 0, ms: 0, turns: 0 });
 
-function add(to: UsageTotals, r: { usd: number; tokens: { input: number; output: number }; ms: number }): void {
+function add(to: UsageTotals, r: UsageRecord): void {
   to.usd += r.usd;
   to.input += r.tokens.input;
   to.output += r.tokens.output;
   to.ms += r.ms;
-  to.turns++;
+  if (!r.betweenTurns) to.turns++;
 }
 
 const biggestFirst = (a: UsageTotals, b: UsageTotals) => b.usd - a.usd || (b.input + b.output) - (a.input + a.output) || b.ms - a.ms;
@@ -144,7 +144,7 @@ export function summarize(
       // listed first.
       if (i === 0) {
         row.ms += r.ms;
-        row.turns++;
+        if (!r.betweenTurns) row.turns++;
       }
       byModel.set(key, row);
     });
@@ -277,7 +277,41 @@ function cleanRecord(raw: unknown): UsageRecord | null {
     ms: nonNegative(r.ms),
     ...(models.length > 0 ? { models } : {}),
     ...(r.backfilled === true ? { backfilled: true as const } : {}),
+    ...(r.betweenTurns === true ? { betweenTurns: true as const } : {}),
   };
+}
+
+/** Whether what is next added to `file` starts a line: it is empty, missing
+ *  or ends in a line break. */
+async function endsInLineBreak(file: string): Promise<boolean> {
+  let handle: fs.promises.FileHandle;
+  try {
+    handle = await fs.promises.open(file, 'r');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw e;
+  }
+  try {
+    const { size } = await handle.stat();
+    if (size === 0) return true;
+    const { buffer } = await handle.read(Buffer.alloc(1), 0, 1, size - 1);
+    return buffer[0] === 0x0a;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** A ledger line parsed. One cut short used to have the next record written
+ *  straight after it, on the same line: that record is still good. Undefined
+ *  when there is nothing to read in it. */
+function parseLine(line: string): unknown {
+  for (const start of [0, line.lastIndexOf('{"at":')]) {
+    if (start < 0) continue;
+    try {
+      return JSON.parse(line.slice(start));
+    } catch { /* try the record after it */ }
+  }
+  return undefined;
 }
 
 const yieldToMain = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -289,6 +323,8 @@ export class UsageLedger {
   private backfilled = false;
   /** The ledger's folder exists (made on the first append). */
   private madeDir = false;
+  /** The file ends in a whole line, so the next one can follow it. */
+  private atLineStart = false;
   private backfill: Promise<void> | null = null;
   /** Appends and the first read, in order, so a turn is never in memory
    *  twice or not at all. */
@@ -301,9 +337,9 @@ export class UsageLedger {
     private readonly sources: () => Promise<BackfillSource[]>,
   ) {}
 
-  /** Add a turn. */
-  record(record: UsageRecord): void {
-    this.enqueue(async () => {
+  /** Add a turn. Resolves once it is written, or couldn't be. */
+  record(record: UsageRecord): Promise<void> {
+    return this.enqueue(async () => {
       await this.append(JSON.stringify(record) + '\n');
       this.records?.push(record);
     }).catch(() => { /* logged by the queue */ });
@@ -341,7 +377,12 @@ export class UsageLedger {
       await fs.promises.mkdir(path.dirname(this.file()), { recursive: true });
       this.madeDir = true;
     }
-    await fs.promises.appendFile(this.file(), text, 'utf-8');
+    // A line cut short (a crash or a full disk) has no line break: without
+    // one of its own, the next line would be lost with it.
+    const lineBreak = this.atLineStart || await endsInLineBreak(this.file()) ? '' : '\n';
+    this.atLineStart = false;
+    await fs.promises.appendFile(this.file(), lineBreak + text, 'utf-8');
+    this.atLineStart = true;
   }
 
   private async load(): Promise<void> {
@@ -360,10 +401,8 @@ export class UsageLedger {
       if (i > 0 && i % PARSE_CHUNK === 0) await yieldToMain();
       const line = lines[i];
       if (!line) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
+      const parsed = parseLine(line);
+      if (parsed === undefined) {
         logger.warn('[usage-ledger] skipping a corrupt line');
         continue;
       }

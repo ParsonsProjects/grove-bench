@@ -2,6 +2,7 @@ import type { ControlDescriptor, CreateSessionOpts, SkillInfo } from '../../shar
 import { CONTROL_IDS } from '../../shared/types.js';
 import { deriveSessionName } from '../../shared/session-name.js';
 import { tempBranchName } from '../../shared/temp-branch.js';
+import { withAttachmentLabel } from '../../shared/prompt-text.js';
 import { withSkill } from '../../shared/skill-line.js';
 import { errorMessage } from '../../shared/error-message.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
@@ -16,6 +17,7 @@ import { arrivalScene } from './arrivalScene.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
+import { saveFirstMessage } from '../lib/queue-storage.js';
 import { findControl } from '../lib/control-shortcuts.js';
 import { attachmentPayload, type AttachedFile } from '../lib/file-attachments.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
@@ -772,6 +774,10 @@ class DraftStore {
       // The chat shows the agent walking to its bench until the first reply.
       arrivalScene.begin(id);
       messageStore.addSentMessage(id, sent);
+      // Main has it in the history only once the thread is set up.
+      saveFirstMessage(id, {
+        ...sent, displayText: withAttachmentLabel(d.attachments.map((a) => a.name), text), typed: { text, attachments: d.attachments },
+      });
       sessionStore.updateLastActive(id);
     }
     try {

@@ -48,7 +48,8 @@ export interface SkillRun {
 export interface SkillScheduleFields extends SkillRun {
   timing: ScheduleTiming;
   /** No run starts while this many threads the schedule started are still
-   *  open (not closed or deleted). */
+   *  open (not closed or deleted). Failed ones have their own limit
+   *  (MAX_FAILED_OPEN). */
   maxOpen: number;
   paused: boolean;
 }
@@ -70,6 +71,10 @@ export type SkillScheduleInput = SkillScheduleFields & { id?: string };
 
 export const MAX_SCHEDULE_SESSIONS = 20;
 export const MAX_OPEN_LIMIT = 10;
+/** Threads that failed don't count for `maxOpen`, so one failure
+ *  doesn't hold up the runs after it. This many still open do: something is
+ *  wrong, and each further run would leave one more thread behind. */
+export const MAX_FAILED_OPEN = 3;
 export const MAX_NOTE_LENGTH = 2_000;
 /** A scheduled time found this late (Grove was closed, the computer was
  *  asleep) is skipped rather than run. */

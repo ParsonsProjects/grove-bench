@@ -27,6 +27,7 @@
     resolved,
     decision,
     timedOut = false,
+    unanswered = false,
     decisionReason,
     isPlanExecution = false,
     toolCategory,
@@ -41,6 +42,8 @@
     decision?: 'allow' | 'deny';
     /** Denied because nobody answered in time. */
     timedOut?: boolean;
+    /** Its call failed with no answer logged. */
+    unanswered?: boolean;
     decisionReason?: string;
     isPlanExecution?: boolean;
     toolCategory?: import('../../shared/types.js').ToolCategory;
@@ -418,6 +421,8 @@
     <div class="text-xs mt-1 {effectiveDecision === 'allow' ? 'text-green-400' : 'text-destructive'}">
       {#if timedOut}
         <span class="text-muted-foreground">no answer after {PERMISSION_TIMEOUT_MINUTES} minutes, so it was denied</span>
+      {:else if unanswered}
+        <span class="text-muted-foreground">not answered</span>
       {:else if isExitPlanMode}
         {effectiveDecision === 'allow' ? 'plan approved' : 'kept planning'}
       {:else}

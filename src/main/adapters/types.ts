@@ -9,7 +9,7 @@ import type { SkillDirs } from '../skills.js';
 import type { MemorySearchOptions, MemorySearchResult } from '../memory-search.js';
 import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
 import type { PreviewEmulation } from '../../shared/preview-emulation.js';
-import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
+import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, ScheduledPrompt, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
 import type { ShellCommand } from '../../shared/shell-command.js';
 
 // ─── Capability Flags ───
@@ -110,7 +110,9 @@ export type PermissionResponse =
   | { behavior: 'allow'; updatedInput: Record<string, unknown>; updatedPermissions?: unknown[] }
   | { behavior: 'deny'; message: string };
 
-export type PermissionHandler = (request: PermissionRequest) => Promise<PermissionResponse>;
+/** `signal` aborts when the agent stops waiting for the answer (it stopped
+ *  the subagent that asked), for an agent that says so. */
+export type PermissionHandler = (request: PermissionRequest, signal?: AbortSignal) => Promise<PermissionResponse>;
 
 /** Ask the user to answer an MCP elicitation. `signal` aborts when the agent
  *  stops waiting (the server gave up or the query ended). */
@@ -295,20 +297,25 @@ export interface AdapterConfig {
   resumeAtUuid?: string | null;
   /** When resuming: the running cost total the conversation last reached
    *  (lastRunningCost), for an agent that reports cost that way, so the
-   *  first result after resuming isn't charged for the turns before it. */
+   *  first result after resuming isn't charged for the turns before it. Used
+   *  for Claude Code only when the CLI can't say itself what it resumed from
+   *  (askStartingTotals). */
   priorCostUsd?: number | null;
   /** The running token totals it had reached, for the same reason. */
   priorTokens?: TokenCounts | null;
   /** And each model's running totals (lastRunningModels), so the first
    *  turn after resuming splits by what it did rather than by the totals. */
   priorModels?: Record<string, ModelTotals> | null;
+  /** When resuming: the prompts the agent had scheduled for itself that it
+   *  brings back, for an adapter that reports them (scheduled_prompts). */
+  scheduledPrompts?: ScheduledPrompt[] | null;
   onPermissionRequest: PermissionHandler;
   /** Called before a tool call runs, wherever the adapter can hold one:
    *  every call for Claude Code (a PreToolUse hook), the calls the agent
    *  asks about for ACP agents. It waits while a reached limit is put to the
    *  user (session-limits.ts); 'stop' means refuse the call, as the turn is
    *  being stopped. Without it every call goes ahead. */
-  beforeToolUse?: (call: { toolName: string; toolUseId: string }) => Promise<'continue' | 'stop'>;
+  beforeToolUse?: (call: { toolName: string; toolUseId: string }, signal?: AbortSignal) => Promise<'continue' | 'stop'>;
   /** Answers MCP elicitations. Without it the adapter declines them. */
   onElicitation?: ElicitationHandler;
   /** The user's rules as they are now: read them for each call rather than
@@ -336,7 +343,13 @@ export type AdapterEvent =
   // A steer (AgentQueryHandle.steer) the agent has read, or let go of
   // unread. Only the session manager sees these (claude-steers.ts).
   | { type: 'steer_read'; uuid: string }
-  | { type: 'steer_dropped'; uuid: string };
+  | { type: 'steer_dropped'; uuid: string }
+  // A turn the agent starts, whoever asked for it: sent as it starts, ahead
+  // of any reply, by an adapter whose agent always ends one with a result.
+  // `turn_empty` stands in for the result of one that did nothing and that
+  // nobody asked for. Only the session manager sees these.
+  | { type: 'turn_started' }
+  | { type: 'turn_empty' };
 
 /** Thrown by a handle's `events` when the agent no longer has the conversation
  *  it was asked to resume (e.g. its transcript was deleted). The session
@@ -347,6 +360,19 @@ export class ResumeNotFoundError extends Error {
     this.name = 'ResumeNotFoundError';
   }
 }
+
+/** Thrown by a handle's `interrupt` when it can't stop the agent in place, and
+ *  the prompt that is stopped never reached the agent. */
+export class PromptUnsentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PromptUnsentError';
+  }
+}
+
+/** What a turn used, as its result event carries it. */
+export type TurnFigures = Pick<Extract<AgentEvent, { type: 'result' }>,
+  'totalCostUsd' | 'sessionCostUsd' | 'turnTokens' | 'sessionTokens' | 'models' | 'sessionModels'>;
 
 /** Represents a running agent query. Returned by adapter.start(). */
 export interface AgentQueryHandle {
@@ -369,8 +395,9 @@ export interface AgentQueryHandle {
    *  via close()/abort() and a fresh query instead.
    *  Drops prompts that sendMessage() took but the agent hasn't been given
    *  yet (it is still starting). 'unsent' when that was the whole turn, so no
-   *  result will follow for it. Rejects when the turn wouldn't stop: the
-   *  agent is then ended, and started again. */
+   *  result will follow for it. Rejects when the turn wouldn't stop, or the
+   *  agent hasn't got as far as taking one and may never (PromptUnsentError
+   *  if a prompt was dropped): it is then ended, and started again. */
   interrupt?(): Promise<void | 'unsent'>;
   /** Stop a single running background task by id. The adapter emits a
    *  task_notification with taskStatus 'stopped' once it is gone. Optional. */
@@ -405,6 +432,12 @@ export interface AgentQueryHandle {
    *  effort params, flag settings, ...). Values are pre-validated against
    *  the descriptors from getControls(). */
   setControl?(controlId: string, value: string): Promise<void>;
+
+  /** What the agent has used since its last result, asked just before its
+   *  process is killed or closed: a turn cut short has no result to say so,
+   *  and a suggestion made after one is in no turn. Null when there is
+   *  nothing to ask, or it can't say; never keeps the caller long. */
+  unreportedUsage?(): Promise<TurnFigures | null> | null;
 
   /** Current plan usage for the account behind this query. Returns null when
    *  the provider has no such data. Check capabilities.usage first. */

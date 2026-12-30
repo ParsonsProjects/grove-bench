@@ -2,7 +2,8 @@
  * Turns cut off when Grove Bench stopped: quit, closed to install an update,
  * ended with the Windows session, or crashed. Quitting writes a turn_cut_off
  * (with why) into each running thread's history before its process_exit
- * (agent-session.ts shutDown). A crash writes nothing, and the history just
+ * (agent-session.ts shutDown; endWithWindows when Windows ends its session,
+ * as no quit follows). A crash writes nothing, and the history just
  * ends mid-turn: the next start finds that (inferred) and writes one with
  * reason 'unknown' when the thread's agent starts again.
  *
@@ -11,7 +12,7 @@
  * any prompt, answers it. Meanwhile it counts as needing the user: amber in
  * the sidebar, and in the taskbar badge and the tray menu.
  */
-import { subagentParent, type AgentEvent, type CutOff, type CutOffReason } from './types.js';
+import { AGENT_TASK_TYPES, subagentParent, type AgentEvent, type CutOff, type CutOffReason } from './types.js';
 
 /** What Continue sends. It says the last step may not have finished, so the
  *  agent checks before it repeats or builds on it. */
@@ -25,31 +26,53 @@ export const CONTINUE_PROMPT = 'Grove Bench closed before you finished your last
  * its own, doesn't. Subagents' events are skipped.
  *
  * `inferTail`: the thread has no agent running (it was stopped, or is only
- * now starting again), so a turn that started and never ended (a prompt with
- * no result or exit after it, as a crash leaves it) was cut off too. Those
- * come back `inferred`, with reason 'unknown' and no time.
+ * now starting again), so work that started and never ended, as a crash
+ * leaves it, was cut off too: a prompt with no result or exit after it, a
+ * turn the agent started itself (it says something after its last result),
+ * or background agents still listed as running. Those come back `inferred`,
+ * with reason 'unknown' and no time. The last two go by events only newer
+ * versions date (`at`): older ones left some threads that way when they were
+ * closed.
  */
 export function openCutOff(events: readonly AgentEvent[], inferTail = false): (CutOff & { inferred?: true }) | null {
   // A result or an exit since: the turn of a prompt before it ended.
   let ended = false;
-  for (let i = events.length - 1; i >= 0; i--) {
+  let exited = false;
+  // The main agent said something after both.
+  let replied = false;
+  let tasksListed = false;
+  let unfinished = false;
+  walk: for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if (subagentParent(e) !== undefined) continue;
     switch (e.type) {
       case 'turn_cut_off':
         return { reason: e.reason, ...(e.at !== undefined ? { at: e.at } : {}) };
       case 'turn_cut_off_dismissed':
-        return null;
+        break walk;
+      case 'assistant_text':
+      case 'assistant_tool_use':
+      case 'thinking':
+        if (!ended) replied = true;
+        break;
+      case 'background_tasks_changed':
+        if (!tasksListed && !exited && e.at !== undefined && e.tasks.some((t) => !!t.taskType && AGENT_TASK_TYPES.has(t.taskType))) unfinished = true;
+        tasksListed = true;
+        break;
       case 'result':
-      case 'process_exit':
+        if (!ended && replied && e.at !== undefined) unfinished = true;
         ended = true;
+        break;
+      case 'process_exit':
+        ended = exited = true;
         break;
       case 'user_message':
         if (e.steer) continue;
-        return inferTail && !ended ? { reason: 'unknown', inferred: true } : null;
+        if (!ended) unfinished = true;
+        break walk;
     }
   }
-  return null;
+  return inferTail && unfinished ? { reason: 'unknown', inferred: true } : null;
 }
 
 /** When, for the notice: the time, with the day too if it wasn't today

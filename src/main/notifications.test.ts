@@ -127,6 +127,19 @@ describe('showOsNotification()', () => {
   });
 });
 
+describe("a scheduled run's notification, which has no thread", () => {
+  it('goes by the turn setting, and a click only brings the window back', () => {
+    const req = { kind: 'schedule_failed' as const, title: 't', body: 'b' };
+    expect(kindEnabled(makeSettings({ notifyOnTurnComplete: false }), 'schedule_failed')).toBe(false);
+    const win = makeWin();
+    expect(showOsNotification(win, req, makeSettings())).toBe(true);
+    const instance = mockNotification.mock.instances[0] as unknown as { on: ReturnType<typeof vi.fn> };
+    (instance.on.mock.calls.find((c: unknown[]) => c[0] === 'click')?.[1] as () => void)();
+    expect(win.focus).toHaveBeenCalled();
+    expect(win.webContents.send).not.toHaveBeenCalled();
+  });
+});
+
 describe('showTestNotification()', () => {
   type Instance = { show: ReturnType<typeof vi.fn>; on: ReturnType<typeof vi.fn> };
   const handler = (instance: Instance, event: string) =>

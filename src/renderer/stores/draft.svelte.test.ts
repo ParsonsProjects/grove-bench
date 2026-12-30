@@ -4,6 +4,7 @@ import { draftStore } from './draft.svelte.js';
 import { store } from './sessions.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { messageStore } from './messages.svelte.js';
+import { loadQueues } from '../lib/queue-storage.js';
 import { arrivalScene } from './arrivalScene.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { groupStore } from './groups.svelte.js';
@@ -492,6 +493,10 @@ describe('draftStore.start', () => {
     expect(createSessionMock()).toHaveBeenCalledWith(expect.objectContaining({ repoPath: '/repo/one', branchName: '', baseBranch: 'main' }));
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
     expect(addUserMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
+    // Kept for the next run until main has it in the thread's history.
+    expect(loadQueues().new1).toMatchObject([{ outgoing: 'Fix API-12 login crash', typed: { text: 'Fix API-12 login crash' } }]);
+    messageStore.ingestEvent('new1', { type: 'user_message', text: 'Fix API-12 login crash', uuid: 'u1' });
+    expect(loadQueues().new1).toBeUndefined();
     expect(store.activeSessionId).toBe('new1');
     // The keyboard goes to the thread's message box, as the draft's is gone.
     expect(store.messageBoxFocus).toBe('new1');

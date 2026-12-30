@@ -9,8 +9,8 @@ vi.mock('./app-state.js', () => ({
 }));
 
 import {
-  beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit, savedThreadLimits, todaySpend,
-  turnActive, turnElapsedMs, turnEnded, turnSpend, whileWaiting, type LimitGateContext, type SessionLimits,
+  addSpend, backgroundAgents, beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit, savedThreadLimits, todaySpend, toolCallSeen,
+  turnActive, turnElapsedMs, turnEnded, turnSpend, turnStopped, whileAsleep, whileWaiting, type LimitGateContext, type SessionLimits,
 } from './session-limits.js';
 
 const MIN = 60_000;
@@ -101,6 +101,17 @@ describe('spend', () => {
     expect(todaySpend().usd).toBeCloseTo(0.75);
   });
 
+  it('counts a turn cut short toward spend, and leaves the turn to whoever ends the agent', () => {
+    const limits = limitsFromHistory([]);
+    promptSent(limits);
+    toolCallSeen(limits, 't1');
+    backgroundAgents(limits, true);
+    const before = { ...limits, turn: { ...limits.turn } };
+    addSpend(limits, result(0.5));
+    expect(limits).toEqual({ ...before, threadSpendUsd: 0.5 });
+    expect(todaySpend().usd).toBeCloseTo(0.5);
+  });
+
   it('starts today\'s spend again at local midnight', () => {
     turnEnded(limitsFromHistory([]), result(2));
     vi.setSystemTime(new Date(2026, 9, 12, 0, 5));
@@ -117,6 +128,27 @@ describe('turn time', () => {
     const waiting = whileWaiting(limits, new Promise<void>((r) => { answer = r; }));
     vi.advanceTimersByTime(10 * MIN);
     expect(turnElapsedMs(limits.turn!)).toBe(2 * MIN);
+    answer();
+    await waiting;
+    vi.advanceTimersByTime(MIN);
+    expect(turnElapsedMs(limits.turn!)).toBe(3 * MIN);
+  });
+
+  it('leaves out time the PC was asleep, a permission waiting through it or not', async () => {
+    const limits = limitsFromHistory([]);
+    promptSent(limits);
+    vi.advanceTimersByTime(2 * MIN);
+    let wake = whileAsleep(limits);
+    vi.advanceTimersByTime(9 * 60 * MIN);
+    wake();
+    expect(turnElapsedMs(limits.turn!)).toBe(2 * MIN);
+
+    let answer!: () => void;
+    const waiting = whileWaiting(limits, new Promise<void>((r) => { answer = r; }));
+    wake = whileAsleep(limits);
+    vi.advanceTimersByTime(60 * MIN);
+    wake();
+    vi.advanceTimersByTime(5 * MIN);
     answer();
     await waiting;
     vi.advanceTimersByTime(MIN);
@@ -161,6 +193,30 @@ describe('beforeToolUse', () => {
     respondToLimit(limits, (events[0] as { requestId: string }).requestId, 'stop');
     await expect(a).resolves.toBe('stop');
     await expect(b).resolves.toBe('stop');
+  });
+
+  it('takes the question back once the agent waits for none of the calls it held', async () => {
+    const limits = limitsFromHistory([]);
+    promptSent(limits);
+    const { ctx, events, stopTurn } = gate(limits, { turnToolCallLimit: 1 });
+    await beforeToolUse(ctx, 't1');
+    // Two subagents' calls, stopped one after the other.
+    const [first, second] = [new AbortController(), new AbortController()];
+    const a = beforeToolUse(ctx, 't2', first.signal);
+    const b = beforeToolUse(ctx, 't3', second.signal);
+    first.abort();
+    await expect(a).resolves.toBe('stop');
+    expect(events.map((e) => e.type)).toEqual(['limit_request']);
+    second.abort();
+    await expect(b).resolves.toBe('stop');
+    expect(events[1]).toMatchObject({ type: 'limit_resolved', decision: 'stop', reason: 'withdrawn' });
+    // The thread goes on: its next call asks again, whatever stops late.
+    expect(stopTurn).not.toHaveBeenCalled();
+    expect(limits.stopped).toBe(false);
+    const next = beforeToolUse(ctx, 't4');
+    expect(events[2]).toMatchObject({ type: 'limit_request' });
+    respondToLimit(limits, (events[2] as { requestId: string }).requestId, 'continue');
+    await expect(next).resolves.toBe('continue');
   });
 
   it('stops the turn when the user stops, and refuses its later calls', async () => {
@@ -261,5 +317,96 @@ describe('beforeToolUse', () => {
     promptSent(limits);
     await expect(beforeToolUse(ctx, 't2')).resolves.toBe('continue');
     expect(events).toEqual([]);
+  });
+});
+
+describe("a turn's background agents", () => {
+  /** A turn that made one tool call and left a background agent running. */
+  function agentLeftRunning(over: Partial<GroveBenchSettings>) {
+    const limits = limitsFromHistory([]);
+    promptSent(limits);
+    toolCallSeen(limits, 'agent');
+    backgroundAgents(limits, true);
+    turnEnded(limits, result(0.1));
+    return { limits, ...gate(limits, over) };
+  }
+
+  it('count their tool calls toward the turn once it has ended', async () => {
+    const { ctx, events } = agentLeftRunning({ turnToolCallLimit: 2 });
+    await expect(beforeToolUse(ctx, 's1')).resolves.toBe('continue');
+    void beforeToolUse(ctx, 's2');
+    expect(events[0]).toMatchObject({ type: 'limit_request', limit: 'turnToolCalls', used: 2 });
+  });
+
+  it('keep its clock going, and a turn that reports on them carries both on', async () => {
+    const { ctx, events, limits } = agentLeftRunning({ turnMinutesLimit: 10, turnToolCallLimit: 3 });
+    vi.advanceTimersByTime(6 * MIN);
+    await beforeToolUse(ctx, 's1');
+    // Finished: until the agent takes it up, nothing is at work.
+    backgroundAgents(limits, false);
+    vi.advanceTimersByTime(60 * MIN);
+    turnActive(limits);
+    expect(turnElapsedMs(limits.turn!)).toBe(6 * MIN);
+    await beforeToolUse(ctx, 'm1');
+    void beforeToolUse(ctx, 'm2');
+    expect(events[0]).toMatchObject({ limit: 'turnToolCalls', used: 3 });
+    respondToLimit(limits, (events[0] as { requestId: string }).requestId, 'continue');
+    // The user's next prompt starts from nothing.
+    turnEnded(limits, result(0.1));
+    promptSent(limits);
+    expect(limits.turn!.toolIds.size).toBe(0);
+  });
+
+  it('carry on with one that finished as the turn did', () => {
+    const { limits } = agentLeftRunning({});
+    turnActive(limits);
+    backgroundAgents(limits, false);
+    turnEnded(limits, result(0.1));
+    vi.advanceTimersByTime(MIN);
+    turnActive(limits);
+    expect(limits.turn).toMatchObject({ ended: false, toolIds: new Set(['agent']) });
+    expect(turnElapsedMs(limits.turn!)).toBe(0);
+    // None ran in that one: nothing is left to report on.
+    turnEnded(limits, result(0.1));
+    expect(limits.turn).toBeNull();
+  });
+
+  it('count toward the new turn once the user sends a prompt', async () => {
+    const { ctx, events, limits } = agentLeftRunning({ turnMinutesLimit: 10, turnToolCallLimit: 1 });
+    vi.advanceTimersByTime(9 * MIN);
+    promptSent(limits);
+    vi.advanceTimersByTime(5 * MIN);
+    await expect(beforeToolUse(ctx, 's1')).resolves.toBe('continue');
+    void beforeToolUse(ctx, 's2');
+    expect(events[0]).toMatchObject({ limit: 'turnToolCalls', used: 1 });
+    // A prompt doesn't answer the question about them.
+    turnEnded(limits, result(0.1));
+    promptSent(limits);
+    expect(limits.turn!.toolIds.size).toBe(2);
+  });
+
+  it('stay refused after a stop, with the turn that reports on them, until the next prompt', async () => {
+    const { ctx, events, limits, stopTurn } = agentLeftRunning({ turnToolCallLimit: 1 });
+    const held = beforeToolUse(ctx, 's1');
+    vi.advanceTimersByTime(30 * MIN);
+    await expect(held).resolves.toBe('stop');
+    expect(events[1]).toMatchObject({ type: 'limit_resolved', reason: 'timeout' });
+    expect(stopTurn).toHaveBeenCalledOnce();
+    await expect(beforeToolUse(ctx, 's2')).resolves.toBe('stop');
+    backgroundAgents(limits, false);
+    turnActive(limits);
+    await expect(beforeToolUse(ctx, 'm1')).resolves.toBe('stop');
+    promptSent(limits);
+    expect(limits.stopped).toBe(false);
+  });
+
+  it('count on after Stop, which leaves them running', async () => {
+    const { ctx, events, limits } = agentLeftRunning({ turnToolCallLimit: 2 });
+    turnActive(limits);
+    turnStopped(limits);
+    turnEnded(limits, result(0.1));
+    await beforeToolUse(ctx, 's1');
+    void beforeToolUse(ctx, 's2');
+    expect(events[0]).toMatchObject({ limit: 'turnToolCalls', used: 2 });
   });
 });

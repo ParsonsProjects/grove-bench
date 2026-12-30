@@ -16,6 +16,8 @@ import { agentMonitorStore } from './stores/agentMonitor.svelte.js';
 import { commandPaletteStore } from './stores/commandPalette.svelte.js';
 import { previewStore } from './stores/preview.svelte.js';
 import { TURN_SETTLE_MS } from './lib/turn-end.js';
+import { AGENTS_ENDED_MS } from './lib/os-notify.js';
+import { sessionSpriteState } from './lib/session-sprite-state.js';
 import { mockGroveBench } from './__mocks__/setup.js';
 
 // Bridge calls the whole app makes that the shared mock doesn't define.
@@ -453,7 +455,6 @@ describe('App unread flag', () => {
 
     store.sessions = [
       { id: 'open', branch: 'feat-a', repoPath: '/repo', status: 'running' },
-      // Its agent stopped by itself after the turn that flagged it.
       { id: 'closed', branch: 'feat-b', repoPath: '/repo', status: 'stopped' },
     ] as any;
     store.needsAttention = { open: true, closed: true };
@@ -558,6 +559,165 @@ describe('App auto-resume', () => {
     onStatus('s', 'stopped');
     flushSync();
     expect(mockGroveBench.resumeSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts an agent that dies each time only once more, and leaves the thread to type in', async () => {
+    const onStatus = await openStoppedConversation();
+    onStatus('s', 'running');
+    onStatus('s', 'stopped');
+    flushSync();
+    await vi.waitFor(() => expect(store.sessions[0].status).toBe('running'));
+
+    onStatus('s', 'running');
+    onStatus('s', 'stopped');
+    flushSync();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockGroveBench.resumeSession).toHaveBeenCalledTimes(2);
+    // Its pane stays, and shows it as failed: a message starts the agent.
+    expect(store.sessions[0].status).toBe('error');
+    expect(messageStore.canSendNow('s')).toBe(true);
+
+    // The message did, and the agent died again.
+    onStatus('s', 'running');
+    onStatus('s', 'stopped');
+    flushSync();
+    expect(mockGroveBench.resumeSession).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('App: an agent that ends by itself', () => {
+  type OnStatus = (id: string, status: string) => void;
+  let threads: string[] = [];
+  const tabs = mockGroveBench as unknown as { setOpenTabs: ReturnType<typeof vi.fn> };
+
+  /** Threads in the background, each in a turn unless `idle`. Each test has
+   *  its own: a turn's end counts a moment later (TURN_SETTLE_MS). */
+  async function renderThreads(ids: string[], idle = false): Promise<OnStatus> {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue([]);
+    getOpenTabs.mockResolvedValue([]);
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    render(App);
+    await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+    const [onStatus] = mockGroveBench.onSessionStatus.mock.calls.at(-1) as unknown as [OnStatus];
+    threads = ids;
+    store.sessions = ids.map((id) => ({ id, branch: `feat-${id}`, repoPath: '/repo', status: 'running' })) as any;
+    flushSync();
+    await vi.waitFor(() => { for (const id of ids) expect(messageStore.isHistoryLoaded(id)).toBe(true); });
+    for (const id of ids) {
+      messageStore.setIsReady(id, true);
+      if (!idle) messageStore.submitMessage(id, { displayText: 'Go', outgoing: 'Go' });
+    }
+    flushSync();
+    mockGroveBench.notify.mockClear();
+    mockGroveBench.resumeSession.mockClear();
+    return onStatus;
+  }
+
+  /** What main sends when an agent's process goes. */
+  function die(onStatus: OnStatus, id: string) {
+    messageStore.ingestEvent(id, { type: 'error', message: 'Claude Code process exited with code 1' });
+    messageStore.ingestEvent(id, { type: 'process_exit' });
+    onStatus(id, 'stopped');
+    flushSync();
+  }
+  const noticesSent = () => new Promise((r) => setTimeout(r, AGENTS_ENDED_MS + 50));
+
+  afterEach(() => {
+    for (const id of threads) messageStore.destroySession(id);
+    threads = [];
+  });
+
+  it('keeps the thread open, failed and unread, and says so once', async () => {
+    const onStatus = await renderThreads(['cut']);
+    messageStore.submitMessage('cut', { displayText: 'Next', outgoing: 'Next' });
+
+    die(onStatus, 'cut');
+    await noticesSent();
+
+    expect(store.isOpenTab(store.sessions[0])).toBe(true);
+    expect(sessionSpriteState(store.sessions[0])).toBe('error');
+    expect(store.isUnread(store.sessions[0])).toBe(true);
+    // Open again after a restart.
+    expect(tabs.setOpenTabs).toHaveBeenLastCalledWith(['cut']);
+    expect(messageStore.isQueuePaused('cut')).toBe(true);
+    expect(mockGroveBench.notify.mock.calls).toEqual([[expect.objectContaining({ kind: 'turn_complete', sessionId: 'cut', body: 'The agent stopped before it finished' })]]);
+    // Not started again behind the user's back; opening it does.
+    expect(mockGroveBench.resumeSession).not.toHaveBeenCalled();
+    store.activeSessionId = 'cut';
+    flushSync();
+    expect(mockGroveBench.resumeSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an idle thread open without a word', async () => {
+    const onStatus = await renderThreads(['idle'], true);
+
+    die(onStatus, 'idle');
+    await noticesSent();
+
+    expect(store.isOpenTab(store.sessions[0])).toBe(true);
+    expect(sessionSpriteState(store.sessions[0])).toBe('sleeping');
+    expect(store.isUnread(store.sessions[0])).toBe(false);
+    expect(mockGroveBench.notify).not.toHaveBeenCalled();
+  });
+
+  it('sends one notification for agents that go together', async () => {
+    const onStatus = await renderThreads(['x', 'y', 'z']);
+
+    for (const id of ['x', 'y', 'z']) die(onStatus, id);
+    await noticesSent();
+
+    expect(store.sessions.every((s) => store.isUnread(s))).toBe(true);
+    expect(mockGroveBench.notify.mock.calls).toEqual([[expect.objectContaining({ sessionId: 'x', body: 'The agent stopped before it finished, and so did 2 other threads' })]]);
+  });
+
+  it('leaves a thread the user closed closed', async () => {
+    const onStatus = await renderThreads(['closed']);
+
+    // What Close Thread does, then what main sends back.
+    store.updateStatus('closed', 'stopped');
+    messageStore.ingestEvent('closed', { type: 'process_exit' });
+    onStatus('closed', 'stopped');
+    flushSync();
+    await noticesSent();
+
+    expect(store.isOpenTab(store.sessions[0])).toBe(false);
+    expect(store.needsAttention.closed).toBeUndefined();
+    expect(mockGroveBench.notify).not.toHaveBeenCalled();
+  });
+
+  it('says nothing and starts nothing as Grove Bench quits, and keeps the tabs', async () => {
+    const onStatus = await renderThreads(['quit', 'quit-open']);
+    store.activeSessionId = 'quit-open';
+    flushSync();
+    const [closing] = mockGroveBench.onAppClosing.mock.calls.at(-1) as unknown as [() => void];
+
+    closing();
+    for (const id of ['quit', 'quit-open']) {
+      messageStore.ingestEvent(id, { type: 'process_exit' });
+      onStatus(id, 'stopped');
+    }
+    flushSync();
+    await noticesSent();
+
+    expect(tabs.setOpenTabs).toHaveBeenLastCalledWith(['quit', 'quit-open']);
+    expect(store.needsAttention).toEqual({});
+    expect(mockGroveBench.notify).not.toHaveBeenCalled();
+    expect(mockGroveBench.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it("says when an agent couldn't start, and lets a new message go ahead of the queue", async () => {
+    const onStatus = await renderThreads(['nostart']);
+    messageStore.submitMessage('nostart', { displayText: 'Next', outgoing: 'Next' });
+
+    messageStore.ingestEvent('nostart', { type: 'error', message: 'spawn failed' });
+    onStatus('nostart', 'error');
+    onStatus('nostart', 'error');
+    flushSync();
+
+    expect(mockGroveBench.notify.mock.calls).toEqual([[expect.objectContaining({ sessionId: 'nostart', body: "The agent couldn't start" })]]);
+    expect(messageStore.isQueuePaused('nostart')).toBe(true);
+    expect(messageStore.submitMessage('nostart', { displayText: 'Again', outgoing: 'Again' })).toBe('sent');
   });
 });
 

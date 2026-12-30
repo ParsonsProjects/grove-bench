@@ -63,6 +63,7 @@ src/
       registry.ts      # Adapter registry
       claude-code.ts   # Claude Code adapter implementation
       claude-steers.ts # Steers: messages sent into a running Claude turn, and when Claude reads them
+      claude-schedules.ts # Prompts Claude schedules for itself (CronCreate, ScheduleWakeup), which idle sleep waits for
       claude-project-runs.ts # What a project's Claude Code files run without asking (hooks, MCP servers, plugins, helper commands), and whether the user trusts the folder in Claude Code
       claude-accounts.ts # Other Claude accounts: one adapter each, with its own CLAUDE_CONFIG_DIR
       acp/             # Agent Client Protocol adapter (Gemini CLI, Copilot CLI, OpenCode, custom agents)

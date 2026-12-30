@@ -9,6 +9,7 @@ import { errorMessage } from '../shared/error-message.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { linkChangeNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
+import { SETUP_QUIT } from './session-types.js';
 import { todaySpend } from './session-limits.js';
 import { deletePrBranch, isCommitSha, isMergeMethod, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prTarget, prUpdateBranch, type PrTarget } from './pr-actions.js';
 import { searchEvents, togetherFirst, findEventIndexByUuid, extractSessionPreview, firstUserPrompt, type EventSearchOptions } from './event-search.js';
@@ -442,6 +443,9 @@ export function registerHandlers() {
   ) {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) throw new Error('No window found');
+    // A quit doesn't stop the checks: they are quick, and it waits for the
+    // thread to be made, so it is there with its message at the next start.
+    const stopIfDeleted = () => { if (deleted.reason !== SETUP_QUIT) deleted.throwIfAborted(); };
     // Any other mode is dropped so the agent's saved default applies.
     const permissionMode = isPermissionMode(opts.permissionMode) ? opts.permissionMode : undefined;
     const model = typeof opts.model === 'string' && opts.model ? opts.model : undefined;
@@ -471,7 +475,7 @@ export function registerHandlers() {
         : opts.branchName || (await git(['rev-parse', '--symbolic-full-name', 'HEAD'], opts.repoPath)).trim().replace(/^refs\/heads\//, '');
       logger.info(`Creating direct session: branch=${branch || '(no git)'}, repo=${opts.repoPath}`);
 
-      deleted.throwIfAborted();
+      stopIfDeleted();
       const entry = await worktreeManager.registerDirect(opts.repoPath, branch, { noGit, id });
       perfSteps.begin(entry.id, 'new conversation', startedAt);
       perfSteps.step(entry.id, 'checks');
@@ -492,6 +496,8 @@ export function registerHandlers() {
         });
       } catch (err) {
         perfSteps.fail(entry.id, 'setup failed');
+        // The thread is made, and stays: refused, its row would go.
+        if (err === SETUP_QUIT) return { id: entry.id, branch: entry.branch, agentType: opts.adapterType ?? adapterRegistry.getDefault().id, ...(noGit ? { noGit: true } : {}) };
         throw err;
       }
 
@@ -559,7 +565,7 @@ export function registerHandlers() {
     // Other projects it also works in, checked now so the draft gets the reason.
     const links = await planLinks(opts.repoPath, opts.linkedRepos, branch);
 
-    deleted.throwIfAborted();
+    stopIfDeleted();
     logger.info(`Creating session: branch=${branch}, repo=${opts.repoPath}, useExisting=${useExisting}${links.length > 0 ? `, linked=${links.map((l) => l.repoPath).join(', ')}` : ''}`);
     perfSteps.begin(id, 'new conversation', startedAt);
     perfSteps.step(id, 'checks');
@@ -724,6 +730,12 @@ export function registerHandlers() {
 
         logger.info(`Session created: id=${worktree.id}`);
       } catch (err) {
+        if (signal.reason === SETUP_QUIT) {
+          perfSteps.fail(id, 'quit');
+          logger.info(`Session setup stopped for ${id}: Grove Bench is closing`);
+          sessionManager.noteSetupCutOff(id);
+          return;
+        }
         if (signal.aborted) {
           perfSteps.fail(id, 'deleted');
           logger.info(`Session setup stopped for ${id}: the conversation was deleted`);
@@ -874,8 +886,8 @@ export function registerHandlers() {
     // message: an agent that resumes later wouldn't hear of it.
     const live = sessionManager.getSession(sessionId);
     if (!live || live.status === 'stopped' || live.status === 'error') throw new Error(`Open the thread first, so its agent is told. Then ${verb.toLowerCase()} the project.`);
-    // Its agent restarts to take the change, which would end the turn.
-    if (sessionManager.isMidTurn(sessionId)) throw new Error(`${verb} the project once the agent finishes this turn.`);
+    // Its agent restarts to take the change, which would end its work.
+    if (sessionManager.isWorking(sessionId)) throw new Error(`${verb} the project once the agent finishes.`);
     return worktree;
   }
 
@@ -1135,10 +1147,10 @@ export function registerHandlers() {
     // to the same worktree has another id, and follows via BRANCH_SYNC.
     if (!live || live.branch !== tempBranchName(sessionId) || !isTempBranch(live.branch)) return null;
     if (branchAutoNameInFlight.has(sessionId)) return null;
-    // Renaming the checked-out branch under a running turn could break a git
-    // command the agent is running (a push of the old name, say). The
+    // Renaming the checked-out branch while the agent works could break a git
+    // command it is running (a push of the old name, say). The
     // renderer asks again after the next turn ends.
-    if (sessionManager.isMidTurn(sessionId)) return null;
+    if (sessionManager.isWorking(sessionId)) return null;
     const attempts = branchAutoNameAttempts.get(sessionId) ?? 0;
     if (attempts >= MAX_BRANCH_AUTO_NAME_ATTEMPTS) return null;
     // As the chat showed it: attached files as a name label, not their content,
@@ -1163,7 +1175,7 @@ export function registerHandlers() {
       if (sessionManager.getSession(sessionId)?.branch !== tempBranchName(sessionId)) return null;
       // A queued message may have started a turn meanwhile: try again after
       // it, without using up an attempt.
-      if (sessionManager.isMidTurn(sessionId)) {
+      if (sessionManager.isWorking(sessionId)) {
         branchAutoNameAttempts.set(sessionId, attempts);
         branchAutoNamePending.set(sessionId, name);
         return null;
@@ -1993,7 +2005,7 @@ export function registerHandlers() {
    *  the one running the operation. */
   async function refuseWhileOthersWork(sessionId: string): Promise<void> {
     const sharers = await worktreeManager.checkoutSharers(sessionId);
-    if (sharers.some((id) => id !== sessionId && sessionManager.isMidTurn(id))) {
+    if (sharers.some((id) => id !== sessionId && sessionManager.isWorking(id))) {
       throw new Error('Another thread in this folder is working. Wait for it to finish, then try again.');
     }
   }
@@ -2004,7 +2016,7 @@ export function registerHandlers() {
       const worktree = worktreeManager.getWorktree(sessionId);
       if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
       // The agent may be the one running it, or editing the files it touches.
-      if (sessionManager.isMidTurn(sessionId)) throw new Error('Wait for the agent to finish its turn.');
+      if (sessionManager.isWorking(sessionId)) throw new Error('Wait for the agent to finish.');
       await refuseWhileOthersWork(sessionId);
       await act(worktree.path, kind);
     });
@@ -2468,7 +2480,7 @@ export function registerHandlers() {
     const busy = new Set(Array.isArray(busySessionIds) ? busySessionIds.filter((s): s is string => typeof s === 'string') : []);
     return worktreeManager.catchUpWithRemote(sessionId, {
       branch, from, rebase: rebase === true,
-      isBusy: (id) => busy.has(id) || sessionManager.isMidTurn(id),
+      isBusy: (id) => busy.has(id) || sessionManager.isWorking(id),
     });
   });
 

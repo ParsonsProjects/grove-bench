@@ -1,7 +1,7 @@
 /**
  * Claude Code adapter — wraps the @anthropic-ai/claude-agent-sdk.
  */
-import type { ControlDescriptor, ControlOption, McpServerInfo, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpServerContextCost, McpServerManager, McpSupport, PermissionMode, ProviderUsage, SkillDefinition, ThinkingLevel, UsageWindow } from '../../shared/types.js';
+import type { ControlDescriptor, ControlOption, McpServerInfo, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpServerContextCost, McpServerManager, McpSupport, PermissionMode, ProviderUsage, SkillDefinition, ThinkingLevel, TokenCounts, UsageWindow } from '../../shared/types.js';
 import { CONTROL_IDS, PERMISSION_TIMEOUT_MINUTES, THINKING_LEVELS, isImageMediaType, isPermissionMode } from '../../shared/types.js';
 import type { ShellCommand } from '../../shared/shell-command.js';
 import { isRecord } from '../persisted-state.js';
@@ -21,6 +21,7 @@ import type {
   PrepareTextOptions,
   TextCallUsage,
   ToolImageData,
+  TurnFigures,
   UserMessage,
 } from './types.js';
 import { ResumeNotFoundError } from './types.js';
@@ -36,6 +37,7 @@ import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
 import { nonNegative } from '../../shared/limits.js';
 import { attachedFilesNote } from './file-attachments.js';
 import { SteerTracker, STEER_HOLD_MS, type SteerObservation } from './claude-steers.js';
+import { ScheduleTracker } from './claude-schedules.js';
 import { checkKeyWithGet, type KeyCheckFetch } from './key-check.js';
 import { createMemoryMcpServer } from './memory-mcp-server.js';
 import { createPreviewMcpServer } from './preview-mcp-server.js';
@@ -49,6 +51,7 @@ import { writeFileAtomic } from '../fs-utils.js';
 import { RunningCost, RunningModels, RunningTokens, type RunningModel } from './running-cost.js';
 import { runProcess, spawnProcess, type HostedOptions, type HostedProcess, type ProcessResult } from '../process-host.js';
 import { runInAgentHost, type AgentHostRunOptions } from '../process-host-run.js';
+import { within } from '../within.js';
 import { windowsExeName } from '../process-memory.js';
 import { extractJsonObject } from '../extract-json.js';
 import { existsSync } from 'node:fs';
@@ -233,9 +236,105 @@ interface MessageContext {
   tokens?: RunningTokens;
   /** Splits each turn's tokens and cost by model. */
   models?: RunningModels;
+  /** Set until the first result of a resumed conversation when the CLI
+   *  hasn't said what totals it resumed from (askStartingTotals): where the
+   *  thread's history says they were. `unusable`: that can't stand in for
+   *  them, as in a rewind's fork. */
+  start?: { costUsd: number; tokens: TokenCounts; unusable: boolean };
   /** Shown when the API refuses the sign-in. CLAUDE_AUTH_ERROR_MESSAGE when
    *  unset; an account agent names its own. */
   authErrorMessage?: string;
+}
+
+/** Claude Code's running totals by model (the SDK's modelUsage). */
+type ClaudeModelUsage = Record<string, {
+  contextWindow?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  costUSD?: number;
+  canonicalModel?: string;
+}>;
+
+/** `modelUsage` as running totals: each model's, and all of them together.
+ *  Input counts what the model read from cache. Each model is shown under
+ *  the id its price was looked up by, which leaves off provider prefixes and
+ *  aliases. */
+function runningTotals(modelUsage: ClaudeModelUsage): { tokens: TokenCounts; models: RunningModel[] } {
+  const models = Object.entries(modelUsage).map(([key, u]) => ({
+    key,
+    model: u.canonicalModel || key,
+    input: (u.inputTokens ?? 0) + (u.cacheReadInputTokens ?? 0) + (u.cacheCreationInputTokens ?? 0),
+    output: u.outputTokens ?? 0,
+    costUsd: nonNegative(u.costUSD),
+  }));
+  return {
+    tokens: models.reduce((sum, m) => ({ input: sum.input + m.input, output: sum.output + m.output }), { input: 0, output: 0 }),
+    models,
+  };
+}
+
+/** Count `ctx`'s next turn on from these running totals. */
+function countFrom(ctx: MessageContext, costUsd: number, modelUsage: ClaudeModelUsage): void {
+  const { tokens, models } = runningTotals(modelUsage);
+  ctx.start = undefined;
+  ctx.cost = new RunningCost(costUsd);
+  ctx.tokens = new RunningTokens(tokens);
+  ctx.models = new RunningModels(Object.fromEntries(
+    models.map((m) => [m.key, { input: m.input, output: m.output, costUsd: m.costUsd }]),
+  ));
+}
+
+/** What a turn cost, from the running totals it ended on, with those totals.
+ *  Both run over the whole query and every model it used, subagents and
+ *  compaction included. */
+function turnFigures(ctx: MessageContext, totalCostUsd: number | undefined, modelUsage: ClaudeModelUsage | undefined, isError: boolean): TurnFigures {
+  const runningCost = typeof totalCostUsd === 'number' && Number.isFinite(totalCostUsd) ? totalCostUsd : undefined;
+  const running = modelUsage ? runningTotals(modelUsage) : undefined;
+  const { input = 0, output = 0 } = running?.tokens ?? {};
+  // A failed start or crash can report zeroed totals, which say nothing
+  // about where the conversation was: the next result decides.
+  const zeroed = isError && !runningCost && input === 0 && output === 0;
+  if (ctx.start && !zeroed) {
+    // How much of the totals is this turn's can't be told: count nothing,
+    // cost and tokens alike, rather than charge the earlier turns again.
+    const { costUsd, tokens, unusable } = ctx.start;
+    if (unusable || (runningCost ?? 0) < costUsd || input < tokens.input || output < tokens.output) {
+      logger.warn(`[ClaudeCodeAdapter] couldn't tell what the resumed conversation had cost before this turn, so the turn counts as $0 (total now $${runningCost ?? 0}, last known $${costUsd})`);
+      countFrom(ctx, runningCost ?? 0, modelUsage ?? {});
+    }
+    ctx.start = undefined;
+  }
+  // The session totals are the trackers' rather than the result's, which
+  // a failed start or crash can report zeroed: saved as the totals to
+  // resume from, those would count the earlier turns again.
+  const cost = ctx.cost ?? new RunningCost();
+  const tokens = ctx.tokens ?? new RunningTokens();
+  const models = ctx.models ?? new RunningModels();
+  const turnCostUsd = runningCost !== undefined ? cost.turnCost(runningCost, isError) : undefined;
+  const turnTokens = running ? tokens.turnTokens(running.tokens, isError) : undefined;
+  const turnModels = models.turnModels(running?.models ?? [], { ...(turnTokens ?? { input: 0, output: 0 }), ...(turnCostUsd !== undefined ? { costUsd: turnCostUsd } : {}) }, isError);
+  return {
+    ...(turnCostUsd !== undefined ? { totalCostUsd: turnCostUsd, sessionCostUsd: cost.total } : {}),
+    ...(turnTokens ? { turnTokens, sessionTokens: tokens.total } : {}),
+    ...(running?.models.length ? {
+      ...(turnModels.length > 0 ? { models: turnModels } : {}),
+      sessionModels: models.totals,
+    } : {}),
+  };
+}
+
+/** The running totals Claude Code has now, as its next result would give
+ *  them, or null when it can't say: the SDK marks the call as experimental
+ *  and says its name will change. */
+async function askTotals(q: Query): Promise<{ costUsd: number; modelUsage: ClaudeModelUsage } | null> {
+  const ask = (q as Partial<Query>).usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+  if (typeof ask !== 'function') return null;
+  // Without skipBehaviors it reads every transcript of the last seven days.
+  const session = (await ask.call(q, { skipBehaviors: true }) as Partial<Awaited<ReturnType<typeof ask>>> | undefined)?.session;
+  if (!session || !Number.isFinite(session.total_cost_usd) || !isRecord(session.model_usage)) return null;
+  return { costUsd: session.total_cost_usd, modelUsage: session.model_usage };
 }
 
 /** Strip ANSI escape sequences from provider-authored text before it is
@@ -246,9 +345,9 @@ export function stripAnsi(text: string): string {
   return text.replace(ANSI_RE, '');
 }
 
-/** Told to the model when a tool call is refused because the user stopped
- *  at a limit; the turn is being stopped too. */
-export const LIMIT_STOP_REASON = 'The user stopped this turn at a limit they set in Grove Bench (spend, tool calls or time). Do not retry.';
+/** Told to the model when a tool call is refused because the turn is being
+ *  stopped: the user stopped at a limit, or its agent is being ended. */
+export const TURN_STOPPED_REASON = 'This turn is being stopped, by the user or at a limit they set in Grove Bench (spend, tool calls or time). Do not retry.';
 
 /**
  * A Claude Code deny rule that stops its file-editing tools in `root` and
@@ -279,18 +378,35 @@ export function editDenyRule(root: string): string | null {
  * decision leaves the call to the normal permission flow.
  */
 export function limitHook(beforeToolUse: NonNullable<AdapterConfig['beforeToolUse']>): HookCallback {
-  return async (input, toolUseID) => {
+  return async (input, toolUseID, { signal }) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
-    const decision = await beforeToolUse({ toolName: input.tool_name, toolUseId: input.tool_use_id || toolUseID || '' });
+    const decision = await beforeToolUse({ toolName: input.tool_name, toolUseId: input.tool_use_id || toolUseID || '' }, signal);
     if (decision === 'continue') return {};
     return {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: LIMIT_STOP_REASON,
+        permissionDecisionReason: TURN_STOPPED_REASON,
       },
     };
   };
+}
+
+/** A Stop hook that passes on the prompts Claude Code says it still has to
+ *  run (claude-schedules.ts). It never holds the turn open. */
+function schedulesHook(turnEnding: ScheduleTracker['turnEnding']): HookCallback {
+  return (input) => {
+    if (input.hook_event_name === 'Stop') turnEnding(input.session_crons);
+    return Promise.resolve({});
+  };
+}
+
+/** The result of a turn that did nothing: as it resumes a conversation,
+ *  Claude Code first reports the background commands that ended with the
+ *  last process, as a turn of its own that never reaches the model. */
+function isEmptyNotificationTurn(message: SDKMessage): boolean {
+  return message.type === 'result' && message.subtype === 'success' && !message.is_error
+    && message.num_turns === 0 && !message.result && message.origin?.kind === 'task-notification';
 }
 
 /**
@@ -662,15 +778,7 @@ export function transformMessage(
       // Pick the entry that did the bulk of the token work — the first key is
       // not reliably the conversation model, and helper entries would report
       // the wrong context window (e.g. Haiku's 200k for an Opus session).
-      const modelUsage = message.modelUsage as Record<string, {
-        contextWindow?: number;
-        inputTokens?: number;
-        outputTokens?: number;
-        cacheReadInputTokens?: number;
-        cacheCreationInputTokens?: number;
-        costUSD?: number;
-        canonicalModel?: string;
-      }> | undefined;
+      const modelUsage = message.modelUsage as ClaudeModelUsage | undefined;
       const mainUsage = modelUsage
         ? Object.values(modelUsage).reduce<(typeof modelUsage)[string] | undefined>((best, u) => {
             const total = (u.inputTokens ?? 0) + (u.outputTokens ?? 0)
@@ -683,53 +791,12 @@ export function transformMessage(
           }, undefined)
         : undefined;
       const contextWindow = mainUsage?.contextWindow;
-      // total_cost_usd is the query's running total, not this turn's.
-      const runningCost = typeof message.total_cost_usd === 'number' && Number.isFinite(message.total_cost_usd)
-        ? message.total_cost_usd
-        : undefined;
-      // modelUsage is a running total too (the SDK's field for token
-      // accounting), over every model the query used: subagents and
-      // compaction included. Input counts what the model read from cache.
-      const runningTokens = modelUsage ? Object.values(modelUsage).reduce((sum, u) => ({
-        input: sum.input + (u.inputTokens ?? 0) + (u.cacheReadInputTokens ?? 0) + (u.cacheCreationInputTokens ?? 0),
-        output: sum.output + (u.outputTokens ?? 0),
-      }), { input: 0, output: 0 }) : undefined;
-      // Each model's running totals, for the turn's split by model. Shown
-      // under the id its price was looked up by, which leaves off provider
-      // prefixes and aliases.
-      const runningModels: RunningModel[] = modelUsage ? Object.entries(modelUsage).map(([key, u]) => ({
-        key,
-        model: u.canonicalModel || key,
-        input: (u.inputTokens ?? 0) + (u.cacheReadInputTokens ?? 0) + (u.cacheCreationInputTokens ?? 0),
-        output: u.outputTokens ?? 0,
-        costUsd: nonNegative(u.costUSD),
-      })) : [];
-      // The session totals are the trackers' rather than the result's, which
-      // a failed start or crash can report zeroed: saved as the totals to
-      // resume from, those would count the earlier turns again.
-      const cost = ctx.cost ?? new RunningCost();
-      const tokens = ctx.tokens ?? new RunningTokens();
-      const models = ctx.models ?? new RunningModels();
-      const turnCostUsd = runningCost !== undefined ? cost.turnCost(runningCost, message.is_error) : undefined;
-      const turnTokens = runningTokens ? tokens.turnTokens(runningTokens, message.is_error) : undefined;
-      const turnModels = models.turnModels(runningModels, { ...(turnTokens ?? { input: 0, output: 0 }), ...(turnCostUsd !== undefined ? { costUsd: turnCostUsd } : {}) }, message.is_error);
       events.push({
         type: 'result',
         subtype: message.subtype,
         result: 'result' in message ? message.result : undefined,
         structured_output: 'structured_output' in message ? message.structured_output : undefined,
-        ...(turnCostUsd !== undefined ? {
-          totalCostUsd: turnCostUsd,
-          sessionCostUsd: cost.total,
-        } : {}),
-        ...(turnTokens ? {
-          turnTokens,
-          sessionTokens: tokens.total,
-        } : {}),
-        ...(runningModels.length > 0 ? {
-          ...(turnModels.length > 0 ? { models: turnModels } : {}),
-          sessionModels: models.totals,
-        } : {}),
+        ...turnFigures(ctx, message.total_cost_usd, modelUsage, message.is_error),
         durationMs: message.duration_ms,
         isError: message.is_error,
         errors: 'errors' in message ? message.errors : undefined,
@@ -824,6 +891,7 @@ export function transformMessage(
       // RunningCost looks for may not come. Other resets aren't documented
       // to start them again, so those are left to that check.
       if (message.trigger === 'clear') {
+        ctx.start = undefined;
         ctx.cost = new RunningCost();
         ctx.tokens = new RunningTokens();
         ctx.models = new RunningModels();
@@ -1157,6 +1225,12 @@ const MODEL_LIST_TIMEOUT_MS = 30_000;
 /** How long a thread's first message waits for Default effort to be applied
  *  (start) before it goes anyway. */
 const EFFORT_RESET_TIMEOUT_MS = 15_000;
+
+/** The same for what a resumed conversation had cost (askStartingTotals). */
+const STARTING_TOTALS_TIMEOUT_MS = 15_000;
+
+/** How long ending the agent waits to hear what its last turn cost. */
+const UNREPORTED_USAGE_TIMEOUT_MS = 1_000;
 
 /** The 1M context Grove asks for with CONTEXT_1M_BETA. */
 const LARGE_CONTEXT_WINDOW = 1_000_000;
@@ -2472,7 +2546,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const canUseTool = async (
       toolName: string,
       input: Record<string, unknown>,
-      options: { toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] },
+      options: { signal?: AbortSignal; toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] },
     ) => {
       // Grove's shared policy (tool-policy.ts): allowed tools, the user's
       // rules (neutral shell(...), edit(...), ... or Claude's tool names; a
@@ -2519,7 +2593,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         toolCategory: category,
         planText: toolName === 'ExitPlanMode' && typeof input.plan === 'string' ? input.plan : undefined,
         mustAsk,
-      });
+      }, options.signal);
       // updatedPermissions are the SDK's own suggestions above, handed back
       // when the user picks Always allow.
       return response.behavior === 'allow'
@@ -2551,6 +2625,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const inputOpen = new Promise<void>((resolve) => { openInput = resolve; });
     // Prompts taken before then: out of the stream, so a Stop can drop them.
     let held: SDKUserMessage[] | null = [];
+    let prompted = false;
     const releaseHeld = () => {
       const messages = held ?? [];
       held = null;
@@ -2584,6 +2659,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ...(Object.keys(permissions).length > 0 ? { permissions } : {}),
       ...(projectLimits?.attribution !== undefined ? { attribution: projectLimits.attribution as Settings['attribution'] } : {}),
     };
+
+    // The prompts Claude has scheduled for itself (claude-schedules.ts).
+    const schedules = new ScheduleTracker(config.resumeSessionId ? config.scheduledPrompts ?? [] : []);
 
     const q: Query = queryFn({
       prompt: afterGate(readableStreamToAsyncIterable(inputStream), inputOpen),
@@ -2631,6 +2709,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // Code goes ahead with a call whose hook ran out of time.
             timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
           }],
+          Stop: [{ hooks: [schedulesHook((crons) => schedules.turnEnding(crons))] }],
           ...(config.onProjectSettingsChange ? { ConfigChange: [{ hooks: [projectSettingsHook(config.onProjectSettingsChange)] }] } : {}),
         },
         // Without a handler the SDK declines every elicitation.
@@ -2662,13 +2741,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       },
     });
 
+    const beforeInput: Promise<unknown>[] = [];
     if (clearEffort && typeof q.applyFlagSettings === 'function') {
-      const timer = setTimeout(openInput, EFFORT_RESET_TIMEOUT_MS);
-      q.applyFlagSettings({ effortLevel: null })
-        .catch((err: unknown) => { logger.debug('[ClaudeCodeAdapter] could not apply Default effort:', err); })
-        .finally(() => { clearTimeout(timer); openInput(); });
-    } else {
-      openInput();
+      beforeInput.push(within(
+        q.applyFlagSettings({ effortLevel: null })
+          .catch((err: unknown) => { logger.debug('[ClaudeCodeAdapter] could not apply Default effort:', err); }),
+        EFFORT_RESET_TIMEOUT_MS,
+      ));
     }
 
     // Learn the current model list from the CLI (once per run).
@@ -2686,19 +2765,62 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       cost: new RunningCost(config.resumeSessionId ? (config.priorCostUsd ?? null) : null),
       tokens: new RunningTokens(config.resumeSessionId ? (config.priorTokens ?? null) : null),
       models: new RunningModels(config.resumeSessionId ? (config.priorModels ?? null) : null),
+      ...(config.resumeSessionId ? {
+        start: {
+          costUsd: config.priorCostUsd ?? 0,
+          tokens: config.priorTokens ?? { input: 0, output: 0 },
+          unusable: !!config.resumeAtUuid || typeof config.priorCostUsd !== 'number' || !config.priorTokens,
+        },
+      } : {}),
       authErrorMessage: this.authErrorMessage,
     };
+
+    // What a resumed conversation counts on from is what its transcript kept,
+    // and the CLI only writes that as it exits by itself. After a sleep, a
+    // close or anything else that killed it, that is an older total or none,
+    // and a rewind's fork starts from the total before the rewind. So ask,
+    // ahead of the first prompt. An answer that comes once Claude has begun
+    // to reply may count part of the turn, and isn't used.
+    let replying = false;
+    const askStartingTotals = async () => {
+      let refused = false;
+      const answered = await within(askTotals(q).then((totals) => {
+        if (totals && ctx.start && !replying) countFrom(ctx, totals.costUsd, totals.modelUsage);
+        else refused = !totals;
+      }, (err: unknown) => {
+        refused = true;
+        logger.debug('[ClaudeCodeAdapter] could not read the running totals:', err);
+      }), STARTING_TOTALS_TIMEOUT_MS);
+      // A CLI that can't say is taken to have kept the thread's own totals.
+      // One that could, and hasn't yet, may hold any.
+      if (!answered && !refused && ctx.start) ctx.start.unusable = true;
+    };
+    if (ctx.start) beforeInput.push(askStartingTotals());
+    if (beforeInput.length > 0) void Promise.all(beforeInput).then(openInput);
+    else openInput();
 
     // Create the async event generator
     // Steers sent into the running turn, and the result held while one is
     // unread (claude-steers.ts).
     const steers = new SteerTracker();
+    // A prompt was sent that no result has answered yet.
+    let promptWaiting = false;
 
     function* handleMessage(message: SDKMessage): Generator<AdapterEvent> {
       // Capture session ID from system_init
       if (message.type === 'system' && message.subtype === 'init') {
         sessionId = message.session_id;
+        // One opens every turn, a slash command's and one Claude starts by
+        // itself included, and none comes without a turn.
+        yield { type: 'turn_started' };
       }
+      // Its result isn't the prompt's: the prompt's own turn comes next. What
+      // it cost, if anything, is in the running totals of that turn's result.
+      if (isEmptyNotificationTurn(message)) {
+        if (!promptWaiting) yield { type: 'turn_empty' };
+        return;
+      }
+      if (message.type === 'result') promptWaiting = false;
       if (message.type === 'result' && message.modelUsage) learnContextWindows(message.modelUsage);
 
       // The conversation to resume is gone. Say so instead of passing on
@@ -2706,6 +2828,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       const missing = config.resumeSessionId ? missingConversationError(message) : null;
       if (missing) throw new ResumeNotFoundError(missing);
 
+      schedules.observe(message, ctx.toolUseMap);
+      const scheduled = schedules.takeChange();
+      if (scheduled) yield { type: 'scheduled_prompts', prompts: scheduled };
+
+      if (message.type === 'assistant' || message.type === 'stream_event') replying = true;
       yield* transformMessage(message, ctx);
     }
 
@@ -2791,6 +2918,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           message: { role: 'user', content: userMessageContent(message) },
           parent_tool_use_id: null,
         } as SDKUserMessage;
+        promptWaiting = true;
+        prompted = true;
         if (held) held.push(input);
         else inputController.enqueue(input);
       },
@@ -2823,6 +2952,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // only starting.
         if (held?.length) {
           held = [];
+          promptWaiting = false;
           return 'unsent';
         }
         // Cancels the in-flight turn via a control request but leaves the
@@ -2922,6 +3052,20 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           default:
             throw new Error(`Unknown control "${controlId}" for Claude Code`);
         }
+      },
+
+      unreportedUsage() {
+        // Nothing was asked of it, or it has exited: nothing to hear.
+        if (held?.length || !prompted || runningPid() === undefined) return null;
+        return (async () => {
+          let figures: TurnFigures | null = null;
+          const answered = await within(askTotals(q).then((totals) => {
+            // Where the count starts isn't known, so neither is the turn's.
+            if (totals && !ctx.start) figures = turnFigures(ctx, totals.costUsd, totals.modelUsage, true);
+          }), UNREPORTED_USAGE_TIMEOUT_MS);
+          if (!answered) logger.warn("[ClaudeCodeAdapter] the agent didn't say in time what it had used since its last turn ended");
+          return figures;
+        })();
       },
 
       async getUsage(): Promise<ProviderUsage | null> {

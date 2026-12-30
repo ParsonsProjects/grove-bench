@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { requestPermission } from './session-permissions.js';
+import { requestPermission, respondToPermission } from './session-permissions.js';
 import type { ManagedSession } from './session-types.js';
 
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
@@ -29,6 +29,43 @@ describe('requestPermission ids', () => {
 
     expect(ids).toHaveLength(2);
     expect(ids[0]).not.toBe(ids[1]);
+  });
+});
+
+describe('requestPermission when the agent stops waiting', () => {
+  const request = { requestId: '', toolName: 'Write', toolUseId: 't1', toolInput: { file_path: 'a.txt' } };
+
+  it('settles the prompt as denied, once', async () => {
+    const session = freshSession();
+    const emit = vi.fn();
+    const agent = new AbortController();
+    const answer = requestPermission(session, request, emit, agent.signal);
+    const [requestId] = session.pendingPermissions.keys();
+
+    agent.abort();
+
+    await expect(answer).resolves.toMatchObject({ behavior: 'deny' });
+    expect(session.pendingPermissions.size).toBe(0);
+    expect(emit.mock.calls.slice(1)).toEqual([[{ type: 'permission_resolved', requestId, toolUseId: 't1', decision: 'deny' }]]);
+    expect(respondToPermission(session, { requestId, behavior: 'allow' })).toBe(false);
+  });
+
+  it('settles one asked after it had stopped already', async () => {
+    const session = freshSession();
+    await expect(requestPermission(session, request, vi.fn(), AbortSignal.abort())).resolves.toMatchObject({ behavior: 'deny' });
+    expect(session.pendingPermissions.size).toBe(0);
+  });
+
+  it('says nothing more about a prompt that was answered', async () => {
+    const session = freshSession();
+    const emit = vi.fn();
+    const agent = new AbortController();
+    const answer = requestPermission(session, request, emit, agent.signal);
+    const [requestId] = session.pendingPermissions.keys();
+    respondToPermission(session, { requestId, behavior: 'allow' });
+    agent.abort();
+    await expect(answer).resolves.toMatchObject({ behavior: 'allow' });
+    expect(emit).toHaveBeenCalledOnce();
   });
 });
 

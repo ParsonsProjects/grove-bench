@@ -4,7 +4,7 @@ import { IDLE_TURN, mockGroveBench } from '../__mocks__/setup.js';
 
 import { messageStore, settlePrompts, TAKE_BACK_MS, type ChatUserMessage } from './messages.svelte.js';
 import { userMessageLabel } from '../lib/message-label.js';
-import { loadQueues } from '../lib/queue-storage.js';
+import { loadQueues, saveFirstMessage } from '../lib/queue-storage.js';
 import { MAX_TOTAL_SIZE } from '../lib/file-attachments.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { checkpointStore } from './checkpoints.svelte.js';
@@ -1188,6 +1188,16 @@ describe('ingestEvent — limits', () => {
     expect(messageStore.isQueuePaused(SID)).toBe(true);
   });
 
+  it('closes one withdrawn with its subagent, and the turn goes on', () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.queuedBySession = { [SID]: [{ id: 'q1', displayText: 'next', outgoing: 'next' }] };
+    messageStore.ingestEvent(SID, request('lim-5'));
+    messageStore.ingestEvent(SID, { type: 'limit_resolved', requestId: 'lim-5', limit: 'turnToolCalls', decision: 'stop', reason: 'withdrawn' });
+    expect(messageStore.needsInput(SID)).toBe(false);
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+    expect(messageStore.isQueuePaused(SID)).toBe(false);
+  });
+
   it('closes the question when main says it already ended', async () => {
     messageStore.ingestEvent(SID, request('lim-4'));
     mockGroveBench.respondToLimit.mockResolvedValueOnce(false);
@@ -1973,6 +1983,89 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
     seedSubagents();
     messageStore.markSessionStopped(SID);
     expect(pendingById()['bg-child']).toBe(false);
+  });
+
+  describe('what asks while a stop is under way', () => {
+    const ask = (toolUseId: string) => ev({ type: 'permission_request', requestId: `perm-${toolUseId}`, toolUseId, toolName: 'Bash', toolInput: { command: 'npm test' } });
+    const modeSync = ev({ type: 'mode_sync', mode: 'default', source: 'session' });
+    const waiting = () => messageStore.getMessages(SID).flatMap((m) => ('requestId' in m && !m.resolved ? [m.requestId] : []));
+
+    it("shows a background subagent's permission prompt, and drops the stopped turn's own", () => {
+      sessionStore.sessions = [{ id: SID, branch: 'b', repoPath: '/repo', status: 'running' }] as never;
+      seedSubagents();
+      // A subagent the background one started.
+      messageStore.messagesBySession[SID] = [
+        ...messageStore.getMessages(SID),
+        { kind: 'tool_call', id: 'nested', uuid: 'nested', toolUseId: 'nested', toolName: 'Agent', toolInput: {}, pending: true, parentToolUseId: 'bg' },
+        { kind: 'tool_call', id: 'nested-child', uuid: 'nested-child', toolUseId: 'nested-child', toolName: 'Bash', toolInput: {}, pending: true, parentToolUseId: 'nested' },
+      ];
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+
+      for (const id of ['own', 'fg-child', 'bg-child', 'nested-child']) messageStore.ingestEvent(SID, ask(id));
+
+      expect(waiting()).toEqual(['perm-bg-child', 'perm-nested-child']);
+      expect(messageStore.needsInput(SID)).toBe(true);
+      expect(mockGroveBench.notify).toHaveBeenCalledTimes(2);
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual(['perm-bg-child', 'perm-nested-child']);
+    });
+
+    it("drops a background subagent's too when the agent itself is stopping", () => {
+      seedSubagents();
+      messageStore.markSessionStopped(SID);
+      messageStore.ingestEvent(SID, ask('bg-child'));
+      expect(waiting()).toEqual([]);
+    });
+
+    it('shows MCP and limit questions still open once the stop is over', () => {
+      seedSubagents();
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      const mcp = (requestId: string) => ev({ type: 'elicitation_request', requestId, request: { serverName: 'jira', message: 'Which one?' } });
+      messageStore.ingestEvent(SID, mcp('ended'));
+      messageStore.ingestEvent(SID, mcp('open'));
+      messageStore.ingestEvent(SID, ev({ type: 'limit_request', requestId: 'limit', limit: 'dailySpend', used: 5, reachedAt: 5, nextAllowance: 10 }));
+      messageStore.ingestEvent(SID, ev({ type: 'elicitation_resolved', requestId: 'ended', action: 'cancel' }));
+      expect(waiting()).toEqual([]);
+
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual(['open', 'limit']);
+    });
+
+    it('drops them when no background subagent could be asking', () => {
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      messageStore.ingestEvent(SID, ev({ type: 'elicitation_request', requestId: 'late', request: { serverName: 'jira', message: 'Which one?' } }));
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual([]);
+    });
+  });
+
+  describe('a tool result for a permission with no answer logged', () => {
+    const events = (isError: boolean) => [
+      ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: { command: 'npm test' }, toolUseId: 'tu', uuid: 'u' }),
+      ev({ type: 'permission_request', requestId: 'r', toolUseId: 'tu', toolName: 'Bash', toolInput: { command: 'npm test' } }),
+      ev({ type: 'tool_result', toolUseId: 'tu', content: 'x', isError }),
+    ];
+    const permission = () => messageStore.getMessages(SID).find((m) => m.kind === 'permission');
+
+    it.each(['live', 'replayed'])('is no consent when the call failed (%s)', (how) => {
+      if (how === 'live') for (const e of events(true)) messageStore.ingestEvent(SID, e);
+      else messageStore.replayEvents(SID, events(true));
+      expect(permission()).toMatchObject({ resolved: true, decision: 'deny', unanswered: true });
+    });
+
+    it.each(['live', 'replayed'])('still reads as allowed when the call worked (%s)', (how) => {
+      if (how === 'live') for (const e of events(false)) messageStore.ingestEvent(SID, e);
+      else messageStore.replayEvents(SID, events(false));
+      expect(permission()).toMatchObject({ resolved: true, decision: 'allow' });
+      expect(permission()).not.toHaveProperty('unanswered');
+    });
+
+    it('keeps an answer given, whatever the call came to', () => {
+      const [call, request, failed] = events(true);
+      for (const e of [call, request, ev({ type: 'permission_resolved', requestId: 'r', toolUseId: 'tu', decision: 'allow' }), failed]) messageStore.ingestEvent(SID, e);
+      expect(permission()).toMatchObject({ resolved: true, decision: 'allow' });
+      expect(permission()).not.toHaveProperty('unanswered');
+    });
   });
 });
 
@@ -3594,6 +3687,41 @@ describe('outgoing message queue', () => {
     expect(loadQueues()[SID]).toBeUndefined();
   });
 
+  describe("a new thread's first message, back from a run that closed first", () => {
+    const first = { id: `first-${SID}`, displayText: 'fix it', outgoing: 'fix it', first: true };
+    beforeEach(() => {
+      saveFirstMessage(SID, { displayText: 'fix it', outgoing: 'fix it' });
+      messageStore.queuedBySession = { [SID]: [first] };
+      messageStore.queuePausedBySession = { [SID]: true };
+    });
+
+    it('goes once: Resume sends it, and the next run has it nowhere', () => {
+      messageStore.resumeQueue(SID);
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith(SID, 'fix it', undefined, undefined);
+      expect(loadQueues()[SID]).toBeUndefined();
+    });
+
+    it('waits on when another message goes ahead of it, also after a restart', () => {
+      messageStore.submitMessage(SID, { displayText: 'use pnpm', outgoing: 'use pnpm' });
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith(SID, 'use pnpm', undefined, undefined);
+      messageStore.ingestEvent(SID, { type: 'user_message', text: 'use pnpm', uuid: 'u1' });
+      expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['fix it']);
+
+      messageStore.queuedBySession = loadQueues();
+      messageStore.replayEvents(SID, [{ type: 'user_message', text: 'use pnpm', uuid: 'u1' }]);
+      expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['fix it']);
+      expect(loadQueues()[SID]?.map((m) => m.outgoing)).toEqual(['fix it']);
+    });
+
+    it('leaves the queue when the history shows main had it after all', () => {
+      messageStore.submitMessage(SID, { displayText: 'and this', outgoing: 'and this' });
+      messageStore.queuedBySession = { [SID]: [first, { id: '2', displayText: 'later', outgoing: 'later' }] };
+      messageStore.replayEvents(SID, [{ type: 'user_message', text: 'fix it', uuid: 'u1' }]);
+      expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['later']);
+      expect(loadQueues()[SID]?.map((m) => m.outgoing)).toEqual(['later']);
+    });
+  });
+
   it('editQueuedMessage hands back the prompt as typed, with its attachments', () => {
     messageStore.draftBySession = {};
     messageStore.setIsRunning(SID, true);
@@ -3986,9 +4114,70 @@ describe('outgoing message queue', () => {
 
     expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
     expect(messageStore.getQueue(SID)).toHaveLength(1);
-    // ...but the item is sent once the resumed query connects idle
+    // ...and it waits for Resume, also once an agent is up again
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
     messageStore.ingestEvent(SID, init);
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+    messageStore.resumeQueue(SID);
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'second', undefined, undefined);
+  });
+
+  it('after a message that never reached the agent, a new one goes ahead of the queue', () => {
+    messageStore.submitMessage(SID, { displayText: 'first', outgoing: 'first' });
+    messageStore.submitMessage(SID, { displayText: 'second', outgoing: 'second' });
+    messageStore.ingestEvent(SID, { type: 'error', message: 'Message not delivered', undelivered: true });
+    messageStore.ingestEvent(SID, { type: 'process_exit' });
+    mockGroveBench.sendMessage.mockClear();
+
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+    expect(messageStore.submitMessage(SID, { displayText: 'again', outgoing: 'again' })).toBe('sent');
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'again', undefined, undefined);
+    expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['second']);
+  });
+
+  it('tells an agent that ended at work from an idle one, once', () => {
+    messageStore.ingestEvent(SID, { type: 'process_exit' });
+    expect(messageStore.takeEndedAtWork(SID)).toBe(false);
+
+    // Idle itself, with a background agent still working.
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'bg', toolUseId: 'bg', description: 'Check', taskType: 'local_agent' });
+    messageStore.ingestEvent(SID, { type: 'process_exit' });
+    expect(messageStore.takeEndedAtWork(SID)).toBe(true);
+    expect(messageStore.takeEndedAtWork(SID)).toBe(false);
+  });
+
+  describe('a turn that fails', () => {
+    const failed: AgentEvent = { type: 'result', subtype: 'success', isError: true, result: 'Invalid API key' };
+
+    it('holds the rest of the queue until the user resumes it', () => {
+      for (const text of ['one', 'two', 'three']) messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+      mockGroveBench.sendMessage.mockClear();
+
+      messageStore.ingestEvent(SID, failed);
+      expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      expect(messageStore.isQueuePaused(SID)).toBe(true);
+      expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['two', 'three']);
+
+      // Resume tries the next one, and holds again if that fails too.
+      messageStore.resumeQueue(SID);
+      messageStore.ingestEvent(SID, failed);
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledTimes(1);
+      expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['three']);
+    });
+
+    it("leaves the queue as it is for a replayed one, or the end of the user's own Stop", () => {
+      messageStore.setIsRunning(SID, true);
+      messageStore.submitMessage(SID, { displayText: 'next', outgoing: 'next' });
+      messageStore.replayEvents(SID, [failed]);
+      expect(messageStore.isQueuePaused(SID)).toBe(false);
+
+      mockGroveBench.sendMessage.mockClear();
+      messageStore.setIsRunning(SID, true);
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      delete messageStore.queuePausedBySession[SID];
+      messageStore.ingestEvent(SID, failed);
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'next', undefined, undefined);
+    });
   });
 
   it('destroySession drops the queue and pause state', () => {
