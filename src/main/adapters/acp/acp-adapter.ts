@@ -124,6 +124,9 @@ export const CHOICES_TIMEOUT_MS = 20_000;
 const VERSION_TIMEOUT_MS = 5_000;
 /** How long a turn gets to end after a cancel. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
+/** How long an agent that has exited gets to finish its output, which
+ *  something it started can hold open for good. */
+export const EXIT_OUTPUT_MS = 1_000;
 /** A turn the agent went on with outside a prompt (AcpQuery.late) ends after
  *  this long with nothing more from it. */
 export const LATE_QUIET_MS = 3_000;
@@ -290,13 +293,24 @@ function spawnAgent(def: AcpAgentDefinition, cwd: string, extraEnv?: Record<stri
 }
 
 /** Call `onEnd` once the agent program has gone, with its exit code and, when
- *  it never started or was stopped by a signal, why. */
+ *  it never started or was stopped by a signal, why. It waits for the last of
+ *  the output ('close'), but not for long: a program the agent left running
+ *  keeps that open, and the turn would never end. */
 export function onAgentEnd(proc: HostedProcess, onEnd: (exitCode: number | undefined, failure?: string) => void): void {
   let failure: string | undefined;
   proc.on('error', (e: Error) => { failure ??= e.message; });
-  proc.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
+  let ended = false;
+  let waiting: ReturnType<typeof setTimeout> | undefined;
+  const end = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (ended) return;
+    ended = true;
+    clearTimeout(waiting);
     onEnd(code ?? undefined, failure ?? (code === null && signal ? `was stopped (${signal})` : undefined));
+  };
+  proc.once('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+    waiting = setTimeout(() => end(code, signal), EXIT_OUTPUT_MS);
   });
+  proc.once('close', end);
 }
 
 /** End an agent program with everything it started. On Windows it runs under

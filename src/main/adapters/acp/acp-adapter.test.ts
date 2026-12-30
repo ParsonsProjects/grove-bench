@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { AcpAdapter, CHOICES_TIMEOUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
+import { AcpAdapter, CHOICES_TIMEOUT_MS, EXIT_OUTPUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
 import { isRunning } from '../../__mocks__/process-trees.js';
 import { HostedProcess } from '../../process-host-spawn.js';
 import { startGroveMcpHttp } from '../grove-mcp-http.js';
@@ -1259,6 +1259,24 @@ describe('onAgentEnd', () => {
 
   it('says when the agent was stopped by a signal, not just that it exited', () => {
     expect(ended([{ type: 'exit', code: null, signal: 'SIGKILL' }])).toEqual([[undefined, 'was stopped (SIGKILL)']]);
+  });
+
+  it('waits only so long for the output of an agent that has exited, as what it left running can hold it open', () => {
+    vi.useFakeTimers();
+    try {
+      const proc = new HostedProcess('agent');
+      const onEnd = vi.fn();
+      onAgentEnd(proc, onEnd);
+      proc.receive({ type: 'exit', id: 1, code: 3, signal: null });
+      vi.advanceTimersByTime(EXIT_OUTPUT_MS - 1);
+      expect(onEnd).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onEnd.mock.calls).toEqual([[3, undefined]]);
+      proc.receive({ type: 'close', id: 1 });
+      expect(onEnd).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('says why the program never started', () => {
