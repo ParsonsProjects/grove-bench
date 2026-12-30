@@ -104,7 +104,7 @@ vi.mock('./git.js', async (importOriginal) => {
   const runsGit = [
     'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'fileDiff',
     'fileDiffAgainst', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
-    'stageFile', 'unstageFile', 'commit', 'push', 'syncStatus', 'branchCommits', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
+    'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
     'squashSince', 'currentBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
     'gitOperation', 'continueGitOperation', 'abortGitOperation',
   ];
@@ -1973,6 +1973,17 @@ describe('git handlers', () => {
     } finally {
       fs.rmSync(path.join(wt, 'kept.txt'));
     }
+  });
+
+  it('GIT_STATUS says what is staged, read before the list, and GIT_COMMIT takes it back', async () => {
+    const order: string[] = [];
+    vi.mocked(git.readStaged).mockImplementation(async () => { order.push('staged'); return ':staged a.ts'; });
+    vi.mocked(git.git).mockImplementation(async (args: string[]) => { order.push(args[0]); return ''; });
+    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [], stagedAs: ':staged a.ts' });
+    expect(order).toEqual(['staged', 'status']);
+
+    await invoke(IPC.GIT_COMMIT, 's1', 'Fix it', ':staged a.ts');
+    expect(git.commit).toHaveBeenCalledWith(wt, 'Fix it', ':staged a.ts');
   });
 
   it('GIT_STATUS reports a merge or rebase stopped part way, in either scope', async () => {

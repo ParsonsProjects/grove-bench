@@ -2,6 +2,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit } from './git.js';
+import { copyIndex } from './index-copy.js';
 import { parseDiffRaw, parseNumstat as parseNumstatRows } from './git-status-parser.js';
 import { logger } from './logger.js';
 import type { CheckpointDiffScope, DiffHistoryEntry, DiffHistoryResult, DiffStats, FileDiffResult, FileLinesResult, GitStatusResult } from '../shared/types.js';
@@ -422,16 +423,7 @@ export class CheckpointManager {
     s.snapshotSeed = null;
     await removeTemp(`${paths.index}.lock`);
     try {
-      const { mtimeMs } = await fs.promises.stat(paths.realIndex);
-      await fs.promises.copyFile(paths.realIndex, paths.index);
-      // The copy keeps the index's time, a second early so rounding can only
-      // make git check more files. Git re-reads a file changed in the same
-      // second as its index was written ("racily clean") rather than trust
-      // its size and time; timed now, as copyFile leaves it on Linux, the
-      // copy hid those, and an edit of the same size made in the second of a
-      // commit was snapshotted as the committed file.
-      const earlier = new Date(mtimeMs - 1000);
-      await fs.promises.utimes(paths.index, earlier, earlier);
+      await copyIndex(paths.realIndex, paths.index);
       const env = { GIT_INDEX_FILE: paths.index };
       const assumed = await assumedUnchanged(cwd, env);
       if (assumed.length > 0) {

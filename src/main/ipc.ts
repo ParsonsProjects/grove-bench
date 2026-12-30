@@ -24,7 +24,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
+import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
 import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
@@ -1992,10 +1992,10 @@ export function registerHandlers() {
     await unstageFile(worktree.path, relPath);
   });
 
-  ipcMain.handle(IPC.GIT_COMMIT, async (_event, sessionId: string, message: string) => {
+  ipcMain.handle(IPC.GIT_COMMIT, async (_event, sessionId: string, message: string, shown: string) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
-    await commit(worktree.path, message);
+    await commit(worktree.path, message, shown);
   });
 
   /** Throw while another thread in `sessionId`'s folder is working: its
@@ -2252,8 +2252,11 @@ export function registerHandlers() {
           uncommitted: status.entries.length,
         };
       } else {
+        // Read first: anything staged between the two makes a commit refuse
+        // (git.ts, commit), rather than take a file the list doesn't show.
+        const stagedAs = timeout || opts?.linkedRepo !== undefined ? undefined : await readStaged(cwd);
         const raw = await statusGit(cwd, timeout, opts?.loose);
-        result = parseGitStatusPorcelain(raw);
+        result = { ...parseGitStatusPorcelain(raw), ...(stagedAs !== undefined && { stagedAs }) };
         if (opts?.loose) {
           result.loose = await looseCommits(cwd, { timeout });
           result.submoduleCommits = await submoduleCommits(cwd, { timeout });

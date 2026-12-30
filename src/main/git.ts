@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus } from '../shared/types.js';
 import { porcelainRecords } from './git-status-parser.js';
+import { copyIndex } from './index-copy.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
@@ -799,10 +800,84 @@ export async function unstageFile(cwd: string, relPath: string): Promise<void> {
   await git(['reset', '-q', 'HEAD', '--', literal(relPath), ...(renamedFrom ? [literal(renamedFrom)] : [])], cwd);
 }
 
-/** Commit the staged changes with the given message. Rejects an empty message. */
-export async function commit(cwd: string, message: string): Promise<void> {
+/** What is staged: a record per file with its old and new content's ids, to
+ *  tell later whether anything else has been staged. Takes no lock, and reads
+ *  the same whatever the user's git config. */
+const STAGED = ['-c', 'diff.relative=false', 'diff', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--ignore-submodules=none'];
+
+export function readStaged(cwd: string): Promise<string> {
+  return git(STAGED, cwd, { optionalLocks: false });
+}
+
+/** A record's path to the rest of it (`:oldmode newmode oldid newid status`). */
+function rawRecords(raw: string): Map<string, string> {
+  const parts = raw.split('\0');
+  const records = new Map<string, string>();
+  for (let i = 0; i + 1 < parts.length; i += 2) records.set(parts[i + 1], parts[i]);
+  return records;
+}
+
+/** Why a commit was refused: how `now` differs from what the list showed. */
+function stagedChanged(shown: string, now: string): string {
+  const before = rawRecords(shown);
+  const after = rawRecords(now);
+  const names = (label: string, records: Map<string, string>, include: (file: string, record: string) => boolean) => {
+    const files = [...records].filter(([file, record]) => include(file, record)).map(([file, record]) => (record.endsWith(' D') ? `${file} (deleted)` : file));
+    if (files.length === 0) return '';
+    const more = files.length > 3 ? ` and ${files.length - 3} more` : '';
+    return ` ${label}: ${files.slice(0, 3).join(', ')}${more}.`;
+  };
+  return 'What is staged has changed since the list was read, so nothing was committed.'
+    + names('Now staged too', after, (file) => !before.has(file))
+    + names('No longer staged', before, (file) => !after.has(file))
+    + names('Staged with other changes', after, (file, record) => before.has(file) && before.get(file) !== record)
+    + ' Check the list, then commit again.';
+}
+
+/**
+ * Commit exactly what the list showed as staged (`shown`, from readStaged).
+ * When something else is staged by now, by the agent or another thread in the
+ * folder, nothing is committed and the error says what changed. Rejects an
+ * empty message.
+ *
+ * Checked and committed from a copy of the index, as anything staged between
+ * a check and the commit, or while a pre-commit hook runs, would go in too.
+ * That stays staged instead. Hooks get the copy, as git gives them one for
+ * `git commit <file>`.
+ */
+export async function commit(cwd: string, message: string, shown: string): Promise<void> {
   if (!message.trim()) throw new Error('Commit message cannot be empty');
-  await git(['commit', '-m', message], cwd);
+  const index = path.join(await worktreeGitDir(cwd), 'index');
+  const copy = `${index}.grove-commit-${Date.now()}`;
+  const env = { GIT_INDEX_FILE: copy };
+  try {
+    await copyIndex(index, copy);
+    const now = await gitEnv(STAGED, cwd, env);
+    if (now !== shown) throw new Error(stagedChanged(shown, now));
+    // Fails with conflicts left, and so does the commit, which says so better.
+    const tree = await gitEnv(['write-tree'], cwd, env).catch(() => null);
+    await gitEnv(['commit', '-m', message], cwd, env);
+    // The commit is made: failing here mustn't say it wasn't.
+    if (tree) await stageHookChanges(cwd, tree.trim()).catch(() => {});
+  } finally {
+    await fs.rm(copy, { force: true });
+    await fs.rm(`${copy}.lock`, { force: true });
+  }
+}
+
+/** Files a pre-commit hook changed and staged (a formatter's, say) went into
+ *  the commit from the copy. Give the real index the same, or it would have
+ *  them staged as they were before (`tree`), undoing the hook's changes. One
+ *  staged again meanwhile is left as it is. */
+async function stageHookChanges(cwd: string, tree: string): Promise<void> {
+  const changed = rawRecords(await git(['diff-tree', '-r', '-z', '--no-renames', tree, 'HEAD'], cwd));
+  if (changed.size === 0) return;
+  const stagedSince = rawRecords(await git(['diff-index', '--cached', '-z', '--no-renames', tree], cwd));
+  const entries = [...changed].filter(([file]) => !stagedSince.has(file)).map(([file, record]) => {
+    const [, mode, , id] = record.split(' ');
+    return `${Number(mode) === 0 ? '0' : mode} ${id}\t${file}\0`;
+  });
+  await git(['update-index', '-z', '--index-info'], cwd, { input: entries.join('') });
 }
 
 /** Push the branch to the one of the same name on origin, and make that its

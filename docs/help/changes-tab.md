@@ -79,6 +79,10 @@ Line comments you wrote in the **All changes** view go with the review, each on 
 
 GitHub doesn't let you approve or request changes on your own PR, so for a PR your `gh` account opened, only **Comment** is offered.
 
+## Committing
+
+**Commit** takes exactly the files listed under **Staged**, as they were when the list was read. If something else has been staged since, by the agent, another thread in the same folder or another program, nothing is committed: the list is read again, and a line says what changed. Files staged while a commit hook runs wait for the next commit.
+
 ## Reverting Changes
 
 Each modified file has a **Revert** button that resets it to its last committed state. Use this if the agent made an unwanted change to a specific file. New (untracked) files show **Discard** instead, which deletes the file. Both ask you to confirm first. Reverting a file that is new to git (staged as new, or added with `git add -N`) deletes it too, and the confirmation says so.

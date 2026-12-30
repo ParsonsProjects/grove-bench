@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push, readStaged, commit as commitStaged } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
@@ -1035,5 +1035,113 @@ describe('a merge, rebase, cherry-pick or revert stopped part way', () => {
   it('says so when there is nothing of that kind to continue or abort', async () => {
     await expect(continueGitOperation(repo, 'rebase')).rejects.toThrow('There is no rebase to continue: it may have finished already.');
     await expect(abortGitOperation(repo, 'merge')).rejects.toThrow('There is no merge to abort: it may have finished already.');
+  });
+});
+
+describe('commit', () => {
+  const write = (file: string, content: string) => fs.writeFileSync(path.join(repo, file), content);
+  const committed = () => run('show', '--name-status', '--format=', '-M', 'HEAD');
+  const hook = (body: string) => {
+    fs.mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  };
+  const leftOvers = () => fs.readdirSync(path.join(repo, '.git')).filter((f) => f.startsWith('index.'));
+
+  it('commits what was shown as staged, and keeps edits since', async () => {
+    write('base.txt', 'staged\n');
+    run('add', '.');
+    const shown = await readStaged(repo);
+    write('base.txt', 'staged\nand more\n');
+    await commitStaged(repo, 'Part of it', shown);
+    expect(run('show', 'HEAD:base.txt')).toBe('staged');
+    expect(run('status', '--porcelain')).toBe('M base.txt');
+    expect(leftOvers()).toEqual([]);
+  });
+
+  it('commits nothing when something else is staged by now, and says what', async () => {
+    commit('kept.txt', 'kept');
+    write('base.txt', 'mine\n');
+    write('kept.txt', 'mine\n');
+    run('add', '.');
+    const shown = await readStaged(repo);
+    const head = run('rev-parse', 'HEAD');
+    write('secret.env', 'KEY=1\n');
+    write('kept.txt', 'other\n');
+    run('add', 'secret.env', 'kept.txt');
+    run('restore', '--staged', 'base.txt');
+    const before = run('status', '--porcelain');
+
+    await expect(commitStaged(repo, 'Mine', shown)).rejects.toThrow('What is staged has changed since the list was read, so nothing was committed. Now staged too: secret.env. No longer staged: base.txt. Staged with other changes: kept.txt. Check the list, then commit again.');
+    expect(run('rev-parse', 'HEAD')).toBe(head);
+    expect(run('status', '--porcelain')).toBe(before);
+    expect(leftOvers()).toEqual([]);
+  });
+
+  it('leaves out what another program stages while a pre-commit hook runs', async () => {
+    write('base.txt', 'mine\n');
+    run('add', '.');
+    const shown = await readStaged(repo);
+    write('late.txt', 'late\n');
+    hook('env -u GIT_INDEX_FILE git add late.txt');
+    await commitStaged(repo, 'Mine', shown);
+    expect(committed()).toBe('M\tbase.txt');
+    expect(run('status', '--porcelain')).toBe('A  late.txt');
+  });
+
+  it('commits what a pre-commit hook stages, and leaves nothing staged after', async () => {
+    write('base.txt', 'unformatted\n');
+    run('add', '.');
+    hook('echo formatted > base.txt && echo made > made.txt && git add base.txt made.txt');
+    await commitStaged(repo, 'Formatted', await readStaged(repo));
+    expect(run('show', 'HEAD:base.txt')).toBe('formatted');
+    expect(run('status', '--porcelain')).toBe('');
+  });
+
+  it('commits nothing when a pre-commit hook refuses, with the same still staged', async () => {
+    write('base.txt', 'mine\n');
+    run('add', '.');
+    const shown = await readStaged(repo);
+    hook('echo not today >&2; exit 1');
+    await expect(commitStaged(repo, 'Mine', shown)).rejects.toThrow(/not today/);
+    expect(await readStaged(repo)).toBe(shown);
+    expect(leftOvers()).toEqual([]);
+  });
+
+  it('commits a rename whole', async () => {
+    run('mv', 'base.txt', 'moved.txt');
+    await commitStaged(repo, 'Move', await readStaged(repo));
+    expect(committed()).toBe('R100\tbase.txt\tmoved.txt');
+    expect(run('status', '--porcelain')).toBe('');
+  });
+
+  it('finishes a merge, with nothing staged too', async () => {
+    run('checkout', '-q', '-b', 'side');
+    commit('base.txt', 'side');
+    run('checkout', '-q', 'main');
+    commit('base.txt', 'main');
+    try { run('merge', 'side'); } catch { /* conflict */ }
+    await expect(commitStaged(repo, 'Merge', await readStaged(repo))).rejects.toThrow(/unmerged|conflict/i);
+    run('checkout', '--ours', 'base.txt');
+    run('add', 'base.txt');
+    expect(await readStaged(repo)).toBe('');
+    await commitStaged(repo, 'Merge side', '');
+    expect(run('rev-list', '--parents', '-1', 'HEAD').split(' ')).toHaveLength(3);
+    expect(await gitOperation(repo)).toBeNull();
+  });
+
+  it('makes the first commit, and commits in a linked worktree', async () => {
+    const wt = `${repo}-wt`;
+    run('worktree', 'add', '-q', '-b', 'feat', wt);
+    try {
+      fs.writeFileSync(path.join(wt, 'new.txt'), 'new\n');
+      execFileSync('git', ['add', '.'], { cwd: wt });
+      await commitStaged(wt, 'In a worktree', await readStaged(wt));
+      expect(run('log', '-1', '--format=%s', 'feat')).toBe('In a worktree');
+    } finally {
+      fs.rmSync(wt, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+    run('checkout', '-q', '--orphan', 'fresh');
+    await commitStaged(repo, 'First', await readStaged(repo));
+    expect(run('rev-list', '--count', 'HEAD')).toBe('1');
   });
 });

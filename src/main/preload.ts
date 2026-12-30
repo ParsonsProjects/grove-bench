@@ -282,8 +282,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.FILE_STAGE, sessionId, filePath),
   unstageFile: (sessionId: string, filePath: string) =>
     ipcRenderer.invoke(IPC.FILE_UNSTAGE, sessionId, filePath),
-  commit: (sessionId: string, message: string) =>
-    ipcRenderer.invoke(IPC.GIT_COMMIT, sessionId, message),
+  commit: (sessionId: string, message: string, shown: string) =>
+    ipcRenderer.invoke(IPC.GIT_COMMIT, sessionId, message, shown),
   continueGitOperation: (sessionId: string, kind: import('../shared/types.js').GitOperation['kind']) =>
     ipcRenderer.invoke(IPC.GIT_OPERATION_CONTINUE, sessionId, kind),
   abortGitOperation: (sessionId: string, kind: import('../shared/types.js').GitOperation['kind']) =>

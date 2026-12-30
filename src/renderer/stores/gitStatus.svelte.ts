@@ -219,9 +219,15 @@ class GitStatusStore {
     this.scheduleRefresh(sessionId, 100);
   }
 
-  /** Commit staged changes */
+  /** Commit what the list shows as staged. Main commits nothing when that
+   *  has changed since; the list is read again before the error says how. */
   async commit(sessionId: string, message: string): Promise<void> {
-    await window.groveBench.commit(sessionId, message);
+    try {
+      await window.groveBench.commit(sessionId, message, this.getStatus(sessionId).stagedAs ?? '');
+    } catch (e) {
+      await this.reload(sessionId);
+      throw e;
+    }
     this.scheduleRefresh(sessionId, 100);
   }
 

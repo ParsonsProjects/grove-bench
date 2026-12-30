@@ -725,6 +725,9 @@ export interface GitStatusResult {
   /** Branch scope: how many entries the uncommitted view would list, so
    *  places that mean "changed in the worktree" can still say so. */
   uncommitted?: number;
+  /** Uncommitted scope: what is staged, as git names its content. Given back
+   *  on commit, which goes ahead only if it is still that. */
+  stagedAs?: string;
   /** Commits made with HEAD detached that no branch, tag or remote has, when
    *  asked for: they go with the worktree, even if its branch is kept. */
   loose?: number;
@@ -2113,7 +2116,9 @@ export interface GroveBenchAPI {
   getImageDiffContent(sessionId: string, filePath: string, opts?: { linkedRepo?: string }): Promise<ImageDiffContent>;
   stageFile(sessionId: string, filePath: string): Promise<void>;
   unstageFile(sessionId: string, filePath: string): Promise<void>;
-  commit(sessionId: string, message: string): Promise<void>;
+  /** Commit what the list showed as staged (`shown`, its `stagedAs`), or
+   *  nothing when something else is staged by now: the error says what. */
+  commit(sessionId: string, message: string, shown: string): Promise<void>;
   /** Continue a rebase, cherry-pick or revert whose conflicts are resolved (GitStatusResult.operation). */
   continueGitOperation(sessionId: string, kind: GitOperation['kind']): Promise<void>;
   /** Abort a merge, rebase, cherry-pick or revert, back to how the branch was before it. */

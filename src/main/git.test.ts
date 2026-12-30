@@ -463,14 +463,8 @@ describe('unstageFile()', () => {
 });
 
 describe('commit()', () => {
-  it('calls git commit with the message', async () => {
-    mockExeca.mockResolvedValue(printed(''));
-    await commit('/repo', 'my message');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['commit', '-m', 'my message'], { cwd: '/repo' });
-  });
-
   it('rejects an empty or whitespace-only message without calling git', async () => {
-    await expect(commit('/repo', '   ')).rejects.toThrow();
+    await expect(commit('/repo', '   ', '')).rejects.toThrow();
     expect(mockExeca).not.toHaveBeenCalled();
   });
 });

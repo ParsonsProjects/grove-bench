@@ -745,9 +745,26 @@ describe('ChangesReviewPanel — commit and push errors', () => {
   afterEach(() => prStore.clear(SID));
 
   function renderStaged() {
-    gitStatusStore.statusBySession = { [SID]: { entries: [entry('src/a.ts', { staged: true })] } };
+    gitStatusStore.statusBySession = { [SID]: { entries: [entry('src/a.ts', { staged: true })], stagedAs: ':staged a.ts' } };
     return render(ChangesReviewPanel, { sessionId: SID });
   }
+
+  it.each([
+    ['with the box still there', [entry('src/a.ts', { staged: true }), entry('src/b.ts', { staged: true })], 'Commit 2 files'],
+    ['when nothing is staged any more', [], null],
+  ])('says what changed when main refuses a commit, and shows the list as it is now, %s', async (_name, now, button) => {
+    mockGroveBench.commit.mockRejectedValueOnce(new Error("Error invoking remote method 'git:commit': Error: What is staged has changed."));
+    mockGroveBench.getGitStatus.mockResolvedValue({ entries: now });
+    const { getByPlaceholderText, getByRole, findByText, queryByRole } = renderStaged();
+
+    await fireEvent.input(getByPlaceholderText('Commit message…'), { target: { value: 'Fix it' } });
+    await fireEvent.click(getByRole('button', { name: 'Commit 1 file' }));
+    expect(await findByText('What is staged has changed.')).toBeInTheDocument();
+    if (button) expect(getByRole('button', { name: button })).toBeInTheDocument();
+    else expect(queryByRole('button', { name: /^Commit/ })).toBeNull();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await findByText('What is staged has changed.')).toBeInTheDocument();
+  });
 
   it('hands a push that fails after a good commit to the status bar, not the commit box', async () => {
     mockGroveBench.push.mockRejectedValueOnce(new Error('! [rejected] feat -> feat (fetch first)'));
@@ -757,7 +774,7 @@ describe('ChangesReviewPanel — commit and push errors', () => {
     await fireEvent.click(getByRole('button', { name: '& Push' }));
 
     await waitFor(() => expect(prStore.getPushError(SID)).toContain('rejected'));
-    expect(mockGroveBench.commit).toHaveBeenCalledWith(SID, 'Fix it');
+    expect(mockGroveBench.commit).toHaveBeenCalledWith(SID, 'Fix it', ':staged a.ts');
     expect(queryByText(/rejected/)).toBeNull();
   });
 
@@ -1190,7 +1207,7 @@ describe('ChangesReviewPanel: a merge or rebase stopped part way', () => {
     const { findByRole } = render(ChangesReviewPanel, { sessionId: SID });
 
     await fireEvent.click(await findByRole('button', { name: 'Commit merge' }));
-    expect(mockGroveBench.commit).toHaveBeenCalledWith(SID, "Merge branch 'main' into feat");
+    expect(mockGroveBench.commit).toHaveBeenCalledWith(SID, "Merge branch 'main' into feat", '');
   });
 
   it('says what a merge commit leaves out, and offers none from Branch or a status that failed', async () => {

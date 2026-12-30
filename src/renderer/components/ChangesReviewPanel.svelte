@@ -299,10 +299,13 @@
     }
   }
 
-  // With nothing to commit the commit box is hidden. Drop any error then, so
-  // it can't come back, out of date, with the next staged file.
+  // The commit box shows and hides with something to commit. Drop an error
+  // from before then, so it can't come back, out of date, with the next
+  // staged file. (A commit refused because nothing is staged any more sets
+  // its own after this, and it shows in place of the box.)
   $effect(() => {
-    if (!canCommit) commitError = '';
+    void canCommit;
+    commitError = '';
   });
 
   // ── Revert / discard (destructive, confirmed first) ──
@@ -437,6 +440,8 @@
         </Button>
       </div>
     </div>
+  {:else if commitError}
+    <Notice tone="danger" class="shrink-0"><p>{commitError}</p></Notice>
   {/if}
 {/snippet}
 
