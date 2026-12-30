@@ -108,12 +108,22 @@ class GitStatusStore {
   async refresh(sessionId: string): Promise<void> {
     if (this.suppressedSessions.has(sessionId)) return;
 
-    // Throttle: skip if called too recently
+    // Throttle: soon after the last one, wait for the end of the throttle,
+    // as whatever asked may have changed something since that one read.
     const now = Date.now();
-    const last = this.lastFetch.get(sessionId) ?? 0;
-    if (now - last < THROTTLE_MS) return;
+    const wait = (this.lastFetch.get(sessionId) ?? 0) + THROTTLE_MS - now;
+    if (wait > 0) {
+      if (!this.pendingTimeout.has(sessionId)) this.scheduleRefresh(sessionId, wait);
+      return;
+    }
+    const result = await this.read(sessionId);
+    if (result) void this.shareStatus(sessionId, result);
+  }
 
-    this.lastFetch.set(sessionId, now);
+  /** Read a thread's status now. Null when it failed, or a newer read has
+   *  started. */
+  private async read(sessionId: string): Promise<GitStatusResult | null> {
+    this.lastFetch.set(sessionId, Date.now());
     const seq = (this.requestSeq.get(sessionId) ?? 0) + 1;
     this.requestSeq.set(sessionId, seq);
     this.loadingBySession = { ...this.loadingBySession, [sessionId]: true };
@@ -125,7 +135,7 @@ class GitStatusStore {
       let { scope, base } = state;
       if (state.auto) {
         const wanted = await this.autoBase(sessionId);
-        if (this.requestSeq.get(sessionId) !== seq) return;
+        if (this.requestSeq.get(sessionId) !== seq) return null;
         // After falling back to the uncommitted view, try the branch view
         // again only once there's a different base to try.
         if (scope === 'branch' || wanted !== base) {
@@ -137,15 +147,16 @@ class GitStatusStore {
       let result = scope === 'branch'
         ? await window.groveBench.getGitStatus(sessionId, { scope, base })
         : await window.groveBench.getGitStatus(sessionId);
-      if (this.requestSeq.get(sessionId) !== seq) return;
+      if (this.requestSeq.get(sessionId) !== seq) return null;
       if (state.auto && scope === 'branch' && result.scopeError) {
         // No branch view here: show the uncommitted changes rather than
         // only an error, as the tab did before the branch view was default.
         this.setAutoScope(sessionId, { scope: 'working', base });
         result = await window.groveBench.getGitStatus(sessionId);
-        if (this.requestSeq.get(sessionId) !== seq) return;
+        if (this.requestSeq.get(sessionId) !== seq) return null;
       }
       this.statusBySession = { ...this.statusBySession, [sessionId]: result };
+      return result;
     } catch (e) {
       console.error('Failed to fetch git status:', e);
       // The last status stays (it was right a moment ago), but with none
@@ -153,10 +164,34 @@ class GitStatusStore {
       if (this.requestSeq.get(sessionId) === seq && !this.hasStatus(sessionId)) {
         this.statusBySession = { ...this.statusBySession, [sessionId]: { entries: [], error: ipcErrorText(e) } };
       }
+      return null;
     } finally {
       if (this.requestSeq.get(sessionId) === seq) {
         this.loadingBySession = { ...this.loadingBySession, [sessionId]: false };
       }
+    }
+  }
+
+  /** Give a status just read to the threads in the same folder that show
+   *  one: it has changed for them too. One that compares against something
+   *  else reads its own, which goes no further. */
+  private async shareStatus(sessionId: string, result: GitStatusResult): Promise<void> {
+    const self = sessionStore.sessions.find((s) => s.id === sessionId);
+    // Only a thread without a worktree of its own shares a folder.
+    const near = sessionStore.sessions.filter((s) => self && s.id !== sessionId && s.repoPath === self.repoPath
+      && (s.direct || self.direct) && this.hasStatus(s.id));
+    if (near.length === 0) return;
+    const seq = this.requestSeq.get(sessionId);
+    const sharers = await window.groveBench.getCheckoutSharers(sessionId).catch((): string[] => []);
+    // A newer read is out, and shares its own.
+    if (this.requestSeq.get(sessionId) !== seq) return;
+    const mine = this.getScope(sessionId);
+    for (const { id } of near) {
+      if (!sharers.includes(id) || !this.hasStatus(id) || this.suppressedSessions.has(id)) continue;
+      const theirs = this.getScope(id);
+      const same = theirs.scope === mine.scope && (mine.scope === 'working' || theirs.base === mine.base);
+      if (same && !this.isLoading(id)) this.statusBySession = { ...this.statusBySession, [id]: result };
+      else void this.read(id);
     }
   }
 
@@ -180,6 +215,13 @@ class GitStatusStore {
   hasGit(sessionId: string): boolean {
     const session = sessionStore.sessions.find((s) => s.id === sessionId);
     return !!session && !session.noGit;
+  }
+
+  /** Read the status again for a thread that comes on screen, as its files
+   *  may have changed since it was last there. Its first is read as its pane
+   *  opens. */
+  refreshShown(sessionId: string | null): void {
+    if (sessionId && this.hasGit(sessionId) && this.hasStatus(sessionId)) void this.refresh(sessionId);
   }
 
   /** Read the status again, for the thread on screen, when the window comes

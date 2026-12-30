@@ -305,6 +305,57 @@ describe('gitStatusStore — back in the window', () => {
   });
 });
 
+describe('gitStatusStore: a refresh soon after another', () => {
+  afterEach(() => gitStatusStore.clear('soon'));
+
+  it('runs once the throttle ends, one for however many asked', async () => {
+    gitStatusStore.scopeBySession = { soon: { scope: 'working' } };
+    mockGroveBench.getGitStatus.mockResolvedValue({ entries: [] });
+    await gitStatusStore.refresh('soon');
+    await gitStatusStore.refresh('soon');
+    await gitStatusStore.refresh('soon');
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(1);
+
+    await vi.waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('gitStatusStore: threads in one folder', () => {
+  const now: GitStatusResult = { entries: [{ filePath: 'new.ts', status: 'untracked', staged: false }] };
+  const direct = { branch: 'main', repoPath: '/repo', status: 'running' as const, direct: true };
+  const ids = ['one', 'two', 'other-base', 'unread', 'own'];
+  beforeEach(() => {
+    sessionStore.sessions = [
+      ...ids.slice(0, 4).map((id) => ({ ...direct, id })),
+      { ...direct, id: 'own', direct: false },
+    ];
+    gitStatusStore.scopeBySession = {
+      one: { scope: 'working' }, two: { scope: 'working' }, 'other-base': { scope: 'branch', base: 'release' }, own: { scope: 'working' },
+    };
+    gitStatusStore.statusBySession = { one: { entries: [] }, two: { entries: [] }, 'other-base': { entries: [] }, own: { entries: [] } };
+    mockGroveBench.getCheckoutSharers.mockResolvedValue(ids.slice(0, 4));
+    mockGroveBench.getGitStatus.mockResolvedValue(now);
+  });
+  afterEach(() => {
+    ids.forEach((id) => gitStatusStore.clear(id));
+    sessionStore.sessions = [];
+    mockGroveBench.getCheckoutSharers.mockImplementation((id: string) => Promise.resolve([id]));
+  });
+
+  it('refresh together, with one read for those that show the same', async () => {
+    await gitStatusStore.refresh('one');
+    await vi.waitFor(() => expect(gitStatusStore.getStatus('other-base')).toEqual(now));
+    expect(gitStatusStore.getStatus('two')).toEqual(now);
+    // It has a worktree of its own, and one not shown yet reads when it is.
+    expect(gitStatusStore.getStatus('own')).toEqual({ entries: [] });
+    expect(gitStatusStore.hasStatus('unread')).toBe(false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockGroveBench.getGitStatus.mock.calls).toEqual([['one'], ['other-base', { scope: 'branch', base: 'release' }]]);
+  });
+});
+
 describe('gitStatusStore: a read that fails', () => {
   afterEach(() => gitStatusStore.clear('failing'));
 

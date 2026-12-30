@@ -2,7 +2,7 @@
 
 The Changes tab (`Alt+2`, or the file button at the top of the thread) opens beside the thread and shows the git status of your thread's worktree, letting you review all file modifications the agent has made.
 
-It keeps up as the agent works, when a command you type in the Terminal tab finishes within two minutes (its output stops for a second), when you open this tab, and when you come back to the window from another app, such as an editor you committed from.
+It keeps up as the agent works, when a command you type in the Terminal tab finishes within two minutes (its output stops for a second), when you open this tab or go to the thread, and when you come back to the window from another app, such as an editor you committed from. Threads that work in the same folder keep up together.
 
 **Overall** and **By turn** at its top switch between the changes as they stand now and what each turn did (see [Checkpoints](checkpoints-tab.md)).
 
