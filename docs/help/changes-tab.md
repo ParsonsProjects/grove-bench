@@ -45,7 +45,7 @@ Click any file to see its diff. An image shows as it was before and after the ch
 
 A line over the diff says what its lines can't show: that only line endings changed (CRLF to LF, or the other way round), that the newline at the end of the file came or went, or that the file can now be run as a program.
 
-Characters that don't show, or that change the order text shows in, are written as codes, such as `<U+202E>`, here and in the edits in the thread. They can make code read as something it isn't. The ones a language or an emoji is written with are left alone. A comment on such a line still sends the agent the line as it is.
+Characters that don't show, or that change the order text shows in, are written as codes, such as `<U+202E>`, here and in the edits in the thread. They can make code read as something it isn't. The ones a language or an emoji (a flag, say) is written with are left alone. A comment on such a line still sends the agent the line as it is.
 
 **open in Changes** on an edit in the [thread](thread-tab.md) opens this tab at that file, in the project it's in: the thread's own, or a linked one. It shows the tab that has the file: **Uncommitted** when both do, or **Committed** when you came from a comment on the pull request. If neither has it (the edit was undone, or git ignores the file), the line above the list says so, and nothing switches. **Back to the thread**, at the right of that line, closes the panel and takes you back to the thread; it goes once you leave the tab another way.
 
