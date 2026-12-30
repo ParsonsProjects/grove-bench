@@ -668,15 +668,15 @@ class PrStore {
   }
 
   /** Read again what is here that a merge would leave out: where the branch
-   *  stands, and the files not committed. False when the first couldn't be
-   *  read; uncommittedIn says so of the second. */
-  async readHere(id: string): Promise<boolean> {
+   *  stands, and the files not committed. Says which could be read: of
+   *  one that couldn't, the stores still have what was read before. */
+  async readHere(id: string): Promise<{ commits: boolean; files: boolean }> {
     const { threadId, linkedRepo } = parseCheckoutId(id);
-    const [read] = await Promise.all([
+    const [commits, files] = await Promise.all([
       this.readPosition(id),
-      linkedRepo === null ? gitStatusStore.reload(threadId) : linkedStore.refresh(threadId),
+      linkedRepo === null ? gitStatusStore.reload(threadId).then((status) => status !== null) : linkedStore.refresh(threadId),
     ]);
-    return read;
+    return { commits, files };
   }
 
   /** The conversation the user now has on screen (null for none). It is

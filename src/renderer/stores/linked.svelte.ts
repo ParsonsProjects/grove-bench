@@ -16,7 +16,7 @@ const POLL_MS = 60_000;
 class LinkedStore {
   private bySession = $state<Record<string, LinkedProjectStatus[]>>({});
   /** Reads under way, so a burst of triggers runs one. */
-  private inFlight = new Map<string, Promise<void>>();
+  private inFlight = new Map<string, Promise<boolean>>();
 
   get(sessionId: string): LinkedProjectStatus[] {
     return this.bySession[sessionId] ?? [];
@@ -26,21 +26,24 @@ class LinkedStore {
    *  started before says nothing about them now. */
   private epochs = new Map<string, number>();
 
-  /** Read the thread's linked projects again. A read that fails keeps what was shown. */
-  refresh(sessionId: string): Promise<void> {
+  /** Read the thread's linked projects again. A read that fails keeps what was shown,
+   *  and settles with false. */
+  refresh(sessionId: string): Promise<boolean> {
     const running = this.inFlight.get(sessionId);
     if (running) return running;
     const epoch = this.epochs.get(sessionId) ?? 0;
     // Its own entry: a newer read may have taken the slot by the time it ends.
-    const mine: { read?: Promise<void> } = {};
+    const mine: { read?: Promise<boolean> } = {};
     const read = mine.read = (async () => {
       try {
         const statuses = await window.groveBench.getLinkedStatus(sessionId);
-        if ((this.epochs.get(sessionId) ?? 0) !== epoch) return;
+        if ((this.epochs.get(sessionId) ?? 0) !== epoch) return false;
         this.bySession[sessionId] = statuses;
         this.reconcile(sessionId, statuses);
+        return true;
       } catch {
         // Kept: the next poll tries again.
+        return false;
       } finally {
         if (this.inFlight.get(sessionId) === mine.read) this.inFlight.delete(sessionId);
       }

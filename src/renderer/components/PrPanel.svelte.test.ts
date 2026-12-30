@@ -737,6 +737,21 @@ describe('The Branch button and tab', () => {
     expect(within(nextNotice()).getByRole('button', { name: 'Squash and merge' })).toBeEnabled();
   });
 
+  it("doesn't give the files read before as those here now when they couldn't be read", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    gitStatusStore.statusBySession = { ...gitStatusStore.statusBySession, [ACTIVE]: { entries: [], uncommitted: 2 } };
+    const getGitStatus = vi.spyOn(window.groveBench, 'getGitStatus').mockRejectedValue(new Error('git timed out'));
+    await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
+    await openBranch();
+    await within(nextNotice()).findByText('Ready to merge');
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    await waitFor(() => expect(nextNotice()).toHaveTextContent("Couldn't read whether files here are not committed."));
+    expect(nextNotice()).not.toHaveTextContent('2 files not committed');
+    getGitStatus.mockRestore();
+    gitStatusStore.clear(ACTIVE);
+  });
+
   it('shows a commit made since the last poll as the tab opens', async () => {
     const sync = vi.mocked(window.groveBench.getGitSyncStatus);
     sync.mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });

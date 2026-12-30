@@ -65,8 +65,9 @@
   /** Asking before a merge: a plain one, or one that bypasses the rules,
    *  of the head commit shown when it opened. */
   let confirm = $state<null | { admin: boolean; headSha: string }>(null);
-  /** Reading what is here for the confirm (prStore.readHere), or that failed. */
-  let here = $state<'reading' | 'read' | 'failed'>('read');
+  /** What of what is here could be read for the confirm (prStore.readHere). */
+  const ALL_READ = { commits: true, files: true };
+  let here = $state<'reading' | typeof ALL_READ>(ALL_READ);
   let reads = 0;
   /** The action under way and what the last one came to, kept in prStore:
    *  the tab can close and open again while GitHub works. */
@@ -182,11 +183,11 @@
   /** Something may have been committed since the last read, in a terminal say. */
   async function readHere() {
     const mine = ++reads;
-    here = 'read';
+    here = ALL_READ;
     if (!isBranchPr(prInfo, prStore.branchOf(id))) return;
     here = 'reading';
-    const read = await prStore.readHere(id).catch(() => false);
-    if (mine === reads) here = read ? 'read' : 'failed';
+    const read = await prStore.readHere(id).catch(() => ({ commits: false, files: false }));
+    if (mine === reads) here = read;
   }
 
   // The confirm is for what it showed. New commits close it (the merge
@@ -237,15 +238,15 @@
     if (!isBranchPr(prInfo, prStore.branchOf(id))) return open;
     if (here === 'reading') return [...open, "Reading what is here that isn't in it…"];
     const sync = prStore.getSync(id);
-    const files = prStore.uncommittedIn(id);
+    const files = here.files ? prStore.uncommittedIn(id) : null;
     const out = [
       files ? `${plural(files, 'file')} not committed` : '',
-      sync.ahead > 0 ? `${plural(sync.ahead, 'commit')} not pushed` : '',
+      here.commits && sync.ahead > 0 ? `${plural(sync.ahead, 'commit')} not pushed` : '',
     ].filter(Boolean).join(' and ');
     return [
       ...open,
       out ? `Not in it: ${out}.` : '',
-      here === 'failed' ? "Couldn't read whether commits here are not pushed." : '',
+      !here.commits ? "Couldn't read whether commits here are not pushed." : '',
       files === null ? "Couldn't read whether files here are not committed." : '',
       sync.unfetched ? "It has commits this thread doesn't." : sync.behind > 0 ? `It has ${plural(sync.behind, 'commit')} this thread doesn't.` : '',
     ].filter(Boolean);
