@@ -464,6 +464,7 @@ class PrStore {
     return pr && {
       headSha: pr.headSha!,
       headRefName: branch,
+      ...(pr.state === 'MERGED' || pr.state === 'CLOSED' ? { over: true as const } : {}),
       ...(pr.state === 'MERGED' && pr.baseRefName ? { mergedInto: pr.baseRefName } : {}),
       ...(pr.headRepo ? { fork: true as const } : {}),
     };

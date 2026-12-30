@@ -680,12 +680,13 @@ describe('syncStatus()', () => {
     expect(mockExeca).toHaveBeenNthCalledWith(2, 'git', ['rev-list', '--left-right', '--count', '@{u}...HEAD'], { cwd: '/repo' });
   });
 
-  it('falls back to zero counts when rev-list fails', async () => {
+  it('throws when the commits cannot be counted, rather than say there are none', async () => {
     mockExeca
       .mockResolvedValueOnce(printed('origin/feat/x'))
       .mockRejectedValueOnce(new Error('bad revision'));
-    expect(await syncStatus('/repo')).toEqual({ upstream: 'origin/feat/x', ahead: 0, behind: 0 });
+    await expect(syncStatus('/repo')).rejects.toThrow('bad revision');
   });
+
   it('passes on a background command skipped with its host down, rather than read it as no upstream or no counts', async () => {
     const skipped = () => Object.assign(new Error('git rev-parse was skipped rather than run in the main process'), { skipped: true });
     mockExeca.mockRejectedValueOnce(skipped());

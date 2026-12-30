@@ -2111,10 +2111,9 @@ export function registerHandlers() {
       const known = pr && COMMIT_ID.test(pr.headSha) && isRefArg(pr.headRefName) && (pr.mergedInto === undefined || isRefArg(pr.mergedInto));
       return await syncStatus(worktree.path, known ? { pr } : undefined);
     } catch (e) {
-      // Skipped (the process host down): the renderer keeps the last one.
-      if (isSkipped(e)) throw e;
-      logger.warn(`git sync status failed for session ${sessionId}:`, e);
-      return { upstream: null, ahead: 0, behind: 0 };
+      // The renderer keeps the last one, and a merge says it couldn't be read.
+      if (!isSkipped(e)) logger.warn(`git sync status failed for session ${sessionId}:`, e);
+      throw e;
     }
   }));
 

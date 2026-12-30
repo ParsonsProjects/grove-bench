@@ -1163,6 +1163,8 @@ export interface GitSyncStatus {
 export interface SyncPr {
   headSha: string;
   headRefName: string;
+  /** Merged or closed: its head no longer says where GitHub has the branch. */
+  over?: true;
   /** Its base, once merged. */
   mergedInto?: string;
   /** Its branch is in another repository than origin. */

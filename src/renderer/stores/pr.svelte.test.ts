@@ -352,7 +352,7 @@ describe('where the branch stands against its PR', () => {
     mockGroveBench.getGitSyncStatus.mockClear();
     mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: null, ahead: 5, behind: 0 }).mockResolvedValueOnce({ upstream: null, ahead: 1, behind: 0 });
     await refreshWith(pr({ headRefName: 'feat/x', headSha: head, state: 'MERGED', baseRefName: 'main' }));
-    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', mergedInto: 'main' });
+    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', over: true, mergedInto: 'main' });
     expect(prStore.unpushedCount(SID)).toBe(1);
   });
 

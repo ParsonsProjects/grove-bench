@@ -784,6 +784,72 @@ describe('syncStatus: where the branch stands against GitHub', () => {
     expect(await syncStatus(repo, pr('a'.repeat(40)))).toEqual({ upstream: null, ahead: 0, behind: 0, unfetched: true });
   });
 
+  it('has nothing to pull for a PR that is over, whether or not its last commits were fetched', async () => {
+    await push(repo, 'feat');
+    // As Update branch on GitHub does, just before the merge.
+    const head = pushFromOther('theirs.txt');
+    const over = pr(head, { over: true, mergedInto: 'main' });
+    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+    commit('b.txt', 'b');
+    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+    expect(await syncStatus(repo, pr(head, { over: true }))).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+    run('update-ref', '-d', 'refs/remotes/origin/feat');
+    expect(await syncStatus(repo, over)).toEqual({ upstream: null, ahead: 0, behind: 0 });
+  });
+
+  it('counts new work started from the base after a merge, with the old commits left behind', async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    run('reset', '-q', '--hard', 'origin/main');
+    commit('new.txt', 'new');
+    const over = pr(head, { over: true, mergedInto: 'main' });
+    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+    // Pushed to since the merge: that is there to pull.
+    pushFromOther('later.txt');
+    run('fetch', '-q', 'origin');
+    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 1 });
+    run('update-ref', '-d', 'refs/remotes/origin/feat');
+    expect(await syncStatus(repo, over)).toEqual({ upstream: null, ahead: 1, behind: 0 });
+    expect(await syncStatus(repo, pr(head, { over: true }))).toEqual({ upstream: null, ahead: 1, behind: 0 });
+  });
+
+  it("counts the PR's branch, not HEAD, while a rebase is stopped or an older commit is checked out", async () => {
+    commit('b.txt', 'b');
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    const level = { upstream: 'origin/feat', ahead: 0, behind: 0 };
+    run('checkout', '-q', '--detach', 'HEAD~1');
+    expect(await syncStatus(repo, pr(head))).toEqual(level);
+    expect(await syncStatus(repo)).toEqual({ upstream: null, ahead: 0, behind: 0 });
+
+    run('checkout', '-q', 'main');
+    commit('b.txt', 'in the way');
+    run('checkout', '-q', 'feat');
+    expect(() => execFileSync('git', ['rebase', 'main'], { cwd: repo, stdio: 'ignore' })).toThrow();
+    expect(await currentBranch(repo)).toBeNull();
+    expect(await syncStatus(repo, pr(head))).toEqual(level);
+    // One not pushed when it began still isn't.
+    run('rebase', '--abort');
+    commit('c.txt', 'c');
+    run('checkout', '-q', '--detach', 'HEAD~2');
+    expect(await syncStatus(repo, pr(head))).toEqual({ ...level, ahead: 1 });
+  });
+
+  it('takes nothing from the PR of another branch than the one checked out', async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    run('checkout', '-q', '-b', 'other', 'main');
+    commit('o.txt', 'o');
+    expect(await syncStatus(repo, pr(head))).toEqual({ upstream: null, ahead: 0, behind: 0 });
+  });
+
+  it("throws when git can't read the repository, rather than say there is nothing to push or pull", async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    fs.renameSync(path.join(repo, '.git', 'objects'), path.join(repo, '.git', 'gone'));
+    await expect(syncStatus(repo, pr(head))).rejects.toThrow();
+  });
+
   it('counts against the PR when it has been fetched past the copy kept here', async () => {
     await push(repo, 'feat');
     const head = pushFromOther('theirs.txt');

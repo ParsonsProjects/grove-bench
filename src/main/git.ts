@@ -1149,19 +1149,23 @@ export function parseCheckoutBranches(raw: string, sinceMs: number): string[] {
  * the one it was made from. `pr`, the PR of the branch, says where GitHub has
  * it now. That tells what is not pushed once the copy here was pruned (its
  * branch deleted after a merge), and that GitHub has commits never fetched.
+ * One that is over says no more than where the branch was when it ended.
+ *
+ * Throws when git can't count: no answer isn't nothing to push.
  */
 export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 'timeout'> & { pr?: SyncPr } = {}): Promise<GitSyncStatus> {
+  const current = pr ? await currentBranch(cwd, opts) : null;
+  // Another branch is checked out: the PR says nothing of that one.
+  if (current && current !== pr?.headRefName) pr = undefined;
+  // With no branch checked out (an older commit is, or a rebase stopped part
+  // way), HEAD isn't where the PR's branch is.
+  const tip = pr ? localRef(pr.headRefName) : 'HEAD';
   const count = async (ref: string) => {
-    try {
-      const counts = await git(['rev-list', '--left-right', '--count', `${ref}...HEAD`], cwd, opts);
-      const [behind, ahead] = counts.trim().split(/\s+/).map((n) => parseInt(n, 10));
-      return { ahead: ahead || 0, behind: behind || 0 };
-    } catch (e) {
-      if (isSkipped(e)) throw e;
-      return { ahead: 0, behind: 0 };
-    }
+    const counts = await git(['rev-list', '--left-right', '--count', `${ref}...${tip}`], cwd, opts);
+    const [behind, ahead] = counts.trim().split(/\s+/).map((n) => parseInt(n, 10));
+    return { ahead: ahead || 0, behind: behind || 0 };
   };
-  let copy = '@{u}';
+  let copy = pr ? `${pr.headRefName}@{u}` : '@{u}';
   let upstream: string | null = null;
   try {
     upstream = (await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', copy], cwd, opts)).trim() || null;
@@ -1174,7 +1178,7 @@ export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 
   if (pr?.fork && onOrigin) upstream = null;
   let position = upstream ? await count(copy) : { ahead: 0, behind: 0 };
   if (!pr?.fork && (!upstream || (onOrigin && position.ahead > 0))) {
-    const branch = await currentBranch(cwd, opts);
+    const branch = pr?.headRefName ?? await currentBranch(cwd, opts);
     const ref = `refs/remotes/origin/${branch}`;
     if (branch && upstream !== `origin/${branch}` && (await gitExit(['rev-parse', '--verify', '--quiet', ref], cwd, opts)).exitCode === 0) {
       copy = ref;
@@ -1184,24 +1188,36 @@ export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 
   }
   if (!pr) return { upstream, ...position };
 
+  const { headSha } = pr;
+  const fetched = async () => {
+    const { exitCode, stderr } = await gitExit(['cat-file', '-e', headSha], cwd, opts);
+    if (exitCode !== 0 && exitCode !== 1) throw new Error(stderr.trim() || 'git cat-file failed');
+    return exitCode === 0;
+  };
+  /** The copy has commits from after the PR's head. */
+  let newer = false;
   // One it follows by another name is the branch it was made from.
   if (!upstream?.endsWith(`/${pr.headRefName}`)) {
-    if ((await gitExit(['cat-file', '-e', `${pr.headSha}^{commit}`], cwd, opts)).exitCode !== 0) return { upstream: null, ahead: 0, behind: 0, unfetched: true };
-    copy = pr.headSha;
+    if (!(await fetched())) return { upstream: null, ahead: 0, behind: 0, ...(pr.over ? {} : { unfetched: true }) };
+    copy = headSha;
     upstream = null;
     position = await count(copy);
   } else {
     // 0: the PR's head has all the copy has, so it is where GitHub is. 1: the
     // copy is newer, as after a push GitHub hasn't put on the PR yet.
-    const { exitCode } = await gitExit(['merge-base', '--is-ancestor', copy, pr.headSha], cwd, opts);
-    if (exitCode === 0) position = await count(pr.headSha);
-    else if (exitCode !== 1) return { upstream, ...position, unfetched: true };
+    const { exitCode, stderr } = await gitExit(['merge-base', '--is-ancestor', copy, headSha], cwd, opts);
+    if (exitCode === 0) position = await count(headSha);
+    else if (exitCode === 1) newer = true;
+    else if (await fetched()) throw new Error(stderr.trim() || 'git merge-base failed');
+    else if (!pr.over) return { upstream, ...position, unfetched: true };
   }
-  if (pr.mergedInto && position.ahead > 0) {
-    // The base's own commits, brought in since the merge, are no new work.
-    const since = await git(['rev-list', '--count', '--no-merges', '--ignore-missing', 'HEAD', '--not', pr.headSha, copy, `refs/remotes/origin/${pr.mergedInto}`], cwd, opts);
-    position.ahead = Number(since.trim());
-  }
+  const beyond = async (from: string, ...has: string[]) =>
+    Number((await git(['rev-list', '--count', '--no-merges', '--ignore-missing', from, '--not', headSha, ...has], cwd, opts)).trim());
+  // The base's own commits, brought in since the merge, are no new work.
+  if (pr.mergedInto && position.ahead > 0) position.ahead = await beyond(tip, copy, `refs/remotes/origin/${pr.mergedInto}`);
+  // What was merged is in the base, and a branch that is gone has nothing to
+  // give: only what was pushed since is there to pull.
+  if (position.behind > 0 && (pr.mergedInto || (pr.over && !upstream))) position.behind = newer ? await beyond(copy, tip) : 0;
   return { upstream, ...position };
 }
 
