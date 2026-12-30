@@ -5,13 +5,14 @@ import { render, cleanup, waitFor, fireEvent } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import CheckpointsPanel from './CheckpointsPanel.svelte';
 import { checkpointStore } from '../stores/checkpoints.svelte.js';
+import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { reviewStore } from '../stores/review.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { panelStore } from '../stores/panels.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
-import type { GitStatusResult } from '../../shared/types.js';
+import type { AgentEvent, GitStatusResult } from '../../shared/types.js';
 
 const SID = 'cp-session';
 
@@ -252,6 +253,32 @@ describe('CheckpointsPanel rewinds', () => {
     expect(checkpointStore.getDiffMode(SID)).toBe('since');
   });
 
+  it('reads what a rewind would undo each time it asks, and waits for it', async () => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [{ filePath: 'src/old.ts', status: 'modified', staged: false }] });
+    const { container, getByRole, findByText } = await pick('Add polling');
+    await fireEvent.click(getByRole('radio', { name: 'Since here' }));
+    await waitFor(() => expect(container.querySelector('[data-file-key="src/old.ts:false"]')).not.toBeNull());
+
+    let resolve!: (v: GitStatusResult) => void;
+    mockGroveBench.getCheckpointFiles.mockReturnValueOnce(new Promise<GitStatusResult>((r) => { resolve = r; }));
+    await fireEvent.click(getByRole('button', { name: 'Rewind all' }));
+    expect(container.querySelector('[data-file-key="src/old.ts:false"]')).toBeNull();
+    expect(getByRole('button', { name: 'Rewind' })).toBeDisabled();
+    resolve({ entries: [{ filePath: 'src/new.ts', status: 'untracked', staged: false }] });
+    await waitFor(() => expect(container.querySelector('[data-file-key="src/new.ts:false"]')).not.toBeNull());
+    expect(getByRole('button', { name: 'Rewind' })).toBeEnabled();
+    await fireEvent.click(getByRole('button', { name: 'Cancel' }));
+
+    // It can't be read: said, and the files aren't put back unseen.
+    mockGroveBench.getCheckpointFiles.mockRejectedValueOnce(new Error('git host stopped'));
+    await fireEvent.click(getByRole('button', { name: 'Rewind all' }));
+    expect(await findByText(/Couldn't show what this would change in your files, so they can't be put back yet: git host stopped/)).toBeInTheDocument();
+    expect(getByRole('button', { name: 'Rewind' })).toBeDisabled();
+    await fireEvent.click(getByRole('button', { name: 'Cancel' }));
+    await fireEvent.click(getByRole('button', { name: 'Thread only' }));
+    expect(getByRole('button', { name: 'Rewind thread' })).toBeEnabled();
+  });
+
   it('rewinds nothing on Cancel', async () => {
     const { getByRole, queryByRole } = await pick('Add polling');
     await fireEvent.click(getByRole('button', { name: 'Rewind all' }));
@@ -438,5 +465,68 @@ describe('CheckpointsPanel: the first read', () => {
     const { getByText, queryByText } = render(CheckpointsPanel, { sessionId: SID });
     expect(getByText("Couldn't load the checkpoints")).toBeInTheDocument();
     expect(queryByText('Loading checkpoints…')).toBeNull();
+  });
+});
+
+describe('CheckpointsPanel: keeping up', () => {
+  const file = (filePath: string) => ({ filePath, status: 'modified' as const, staged: false });
+  const key = (container: HTMLElement, path: string) => container.querySelector(`[data-file-key="${path}:false"]`);
+
+  beforeEach(() => {
+    store.sessions = [{ id: SID, branch: 'feat', repoPath: '/r', status: 'running' }] as any;
+    gitStatusStore.clear(SID);
+    gitStatusStore.scopeBySession = { [SID]: { scope: 'working' } };
+    mockGroveBench.listCheckpoints.mockImplementation(async () => checkpointStore.getCheckpoints(SID));
+    mockGroveBench.getCheckpointFileDiff.mockResolvedValue({ kind: 'text', patch: '' });
+  });
+  afterEach(() => {
+    gitStatusStore.clear(SID);
+    checkpointStore.clear(SID);
+    store.sessions = [];
+    mockGroveBench.listCheckpoints.mockResolvedValue([]);
+  });
+
+  it.each<[string, AgentEvent]>([
+    ['a turn ends', { type: 'result', subtype: 'success', result: '', isError: false, totalCostUsd: 0, durationMs: 1, numTurns: 1 }],
+    ['the agent stops', { type: 'process_exit' }],
+  ])('reads the list, the counts and the turn on screen again when %s, and keeps what is picked', async (_name, event) => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [file('a.ts'), file('b.ts')] });
+    const { container, getByText } = render(CheckpointsPanel, { sessionId: SID });
+    await fireEvent.click(getByText('Add polling'));
+    await waitFor(() => expect(key(container, 'b.ts')).not.toBeNull());
+    await fireEvent.click(key(container, 'b.ts')!);
+    const row = key(container, 'b.ts');
+
+    let resolve!: (v: GitStatusResult) => void;
+    mockGroveBench.getCheckpointFiles.mockReturnValueOnce(new Promise<GitStatusResult>((r) => { resolve = r; }));
+    mockGroveBench.getDiffHistory.mockResolvedValueOnce({ entries: [{ uuid: 'u2', turn: 2, filesChanged: 3, additions: 42, deletions: 0 }], total: { filesChanged: 3, additions: 42, deletions: 0 } });
+    messageStore.ingestEvent(SID, event);
+    await waitFor(() => expect(mockGroveBench.getCheckpointFiles).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(key(container, 'b.ts')).toBe(row);
+    resolve({ entries: [file('a.ts'), file('b.ts'), file('c.ts')] });
+    await waitFor(() => expect(key(container, 'c.ts')).not.toBeNull());
+    expect(key(container, 'b.ts')).toBe(row);
+    expect(row).toHaveAttribute('aria-current', 'true');
+    expect(container.textContent).toContain('+42');
+    expect(checkpointStore.getSelected(SID)).toBe('u2');
+  });
+
+  it('reads nothing again while another tab is open', async () => {
+    render(CheckpointsPanel, { sessionId: SID });
+    messageStore.setActiveTab(SID, 'activity');
+    await gitStatusStore.reload(SID);
+    await new Promise((r) => setTimeout(r, 700));
+    expect(mockGroveBench.getDiffHistory).not.toHaveBeenCalled();
+  });
+
+  it('has a Refresh button for a turn with no file changes', async () => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [] });
+    const { container, getByText, findByRole } = render(CheckpointsPanel, { sessionId: SID });
+    await fireEvent.click(getByText('Add polling'));
+    const refresh = await findByRole('button', { name: 'Refresh' });
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [file('late.ts')] });
+    await fireEvent.click(refresh);
+    await waitFor(() => expect(key(container, 'late.ts')).not.toBeNull());
+    expect(mockGroveBench.listCheckpoints).toHaveBeenCalled();
   });
 });

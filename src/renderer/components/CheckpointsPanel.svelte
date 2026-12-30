@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { checkpointStore, FULL_THREAD_UUID, type CheckpointDiffMode } from '../stores/checkpoints.svelte.js';
+  import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
   import ReviewDiffPanel from './ReviewDiffPanel.svelte';
@@ -85,8 +86,14 @@
     if (mode !== 'conversation') void otherThreadsHere(sessionId).then((names) => { others = names; });
     askedFrom = document.activeElement;
     confirming = { mode, uuid: selectedUuid };
-    // Show what it would undo: everything since this checkpoint.
-    if (mode !== 'conversation') void checkpointStore.setDiffMode(sessionId, 'since');
+    // Show what it would undo: everything since this checkpoint, as of now.
+    if (mode !== 'conversation') void checkpointStore.showSinceNow(sessionId);
+  }
+
+  function showMode(mode: CheckpointDiffMode) {
+    // The question is about what Since here lists.
+    if (confirming && confirming.mode !== 'conversation') confirming = null;
+    void checkpointStore.setDiffMode(sessionId, mode);
   }
 
   function cancelAsk() {
@@ -146,6 +153,25 @@
         return { message: `Rewind to ${at}? Files go back to before this turn: ${FILES_REPLACED}.${shared} ${thread}${afresh}`, confirm: 'Rewind' };
     }
   });
+  /** Why the pending question can't show what it would change in the files,
+   *  or null. Until it can, they aren't put back: they'd go unseen. */
+  let filesUnread = $derived(confirming && confirming.mode !== 'conversation' ? files?.error ?? files?.scopeError ?? null : null);
+  let cantConfirm = $derived(!!confirming && confirming.mode !== 'conversation' && (files === null || filesUnread !== null));
+
+  /** By turn is on screen. */
+  let active = $derived(sessionStore.activeSessionId === sessionId && messageStore.getActiveTab(sessionId) === 'checkpoints');
+  // Its git status is read again whenever its files may have changed (a tool
+  // or a turn that ended, a command in the terminal, the window back in
+  // focus, the thread back on screen, another thread in the folder), so this
+  // goes by that. Opening the tab reads everything itself.
+  let gitStatus = $derived(gitStatusStore.statusBySession[sessionId]);
+  let seenStatus = untrack(() => gitStatus);
+  $effect(() => {
+    if (gitStatus === seenStatus) return;
+    seenStatus = gitStatus;
+    if (untrack(() => active)) checkpointStore.scheduleRefresh(sessionId);
+  });
+
   /** What F6 and the tab's shortcut land on while no file is listed: the
    *  turn picked, or the newest. With files, the one selected is marked. */
   let landOn = $derived((files?.entries.length ?? 0) > 0 ? null : selectedUuid ?? taken[0]?.uuid ?? null);
@@ -382,7 +408,7 @@
             {#if !isFullThread}
               <!-- Diff mode toggle -->
               <Segmented.Root
-                bind:value={() => diffMode, (v) => checkpointStore.setDiffMode(sessionId, v as CheckpointDiffMode)}
+                bind:value={() => diffMode, (v) => showMode(v as CheckpointDiffMode)}
                 class="mr-1"
                 aria-label="Diff mode"
               >
@@ -424,6 +450,21 @@
                 </Button>
               {/if}
             {/if}
+            {#if files?.entries.length === 0 && files.error === undefined}
+              <!-- With a file listed, this is in its header. -->
+              <Button
+                size="icon-2xs"
+                variant="quiet"
+                onclick={() => checkpointStore.reload(sessionId)}
+                title="Refresh"
+                aria-label="Refresh"
+                busy={isDiffLoading}
+              >
+                <svg class="size-3.5 {isDiffLoading ? 'animate-spin' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+              </Button>
+            {/if}
           {/snippet}
         </PanelHeader>
 
@@ -432,11 +473,18 @@
             class="shrink-0 border-b border-border px-3 py-2"
             message={prompt.message}
             confirm={prompt.confirm}
+            disabled={cantConfirm}
             busy={rewinding}
             onkeydown={(e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); cancelAsk(); } }}
             oncancel={cancelAsk}
             onconfirm={() => confirming && handleRewind(confirming)}
           />
+        {/if}
+
+        {#if prompt && filesUnread !== null}
+          <Notice tone="danger" class="shrink-0 border-b border-b-border" actions={retry}>
+            <p>Couldn't show what this would change in your files, so they can't be put back yet: {filesUnread}</p>
+          </Notice>
         {/if}
 
         {#if error}
@@ -458,12 +506,12 @@
           {sessionId}
           {sourceKey}
           entries={files?.entries ?? []}
-          active={sessionStore.activeSessionId === sessionId && messageStore.getActiveTab(sessionId) === 'checkpoints'}
+          {active}
           loading={isDiffLoading}
           changesLabel={isFullThread ? 'Changed this thread' : diffMode === 'turn' ? (alsoCovers > 0 ? `Changed in ${alsoCovers + 1} turns` : 'Changed this turn') : 'Changed since checkpoint'}
           {loadDiff}
           {loadFileLines}
-          onRefresh={() => checkpointStore.reloadFiles(sessionId)}
+          onRefresh={() => checkpointStore.reload(sessionId)}
           commentContext={comparisonLabel}
           {emptyTitle}
           emptyError={files?.error}

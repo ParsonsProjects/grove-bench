@@ -165,6 +165,20 @@ describe('refresh()', () => {
   });
 });
 
+describe('a refresh soon after another', () => {
+  it('runs once the throttle ends, with the files of the turn picked', async () => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue(files('a.ts'));
+    await checkpointStore.selectCheckpoint(SID, 'uuid-1');
+    await checkpointStore.refresh(SID);
+    await checkpointStore.refresh(SID);
+    expect(mockGroveBench.listCheckpoints).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.getCheckpointFiles).toHaveBeenCalledTimes(2);
+
+    await vi.waitFor(() => expect(mockGroveBench.listCheckpoints).toHaveBeenCalledTimes(2));
+    expect(mockGroveBench.getCheckpointFiles).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('getHistoryEntry()', () => {
   it('finds the stats entry for a uuid', async () => {
     mockGroveBench.listCheckpoints.mockResolvedValueOnce(MOCK_CHECKPOINTS);
@@ -228,7 +242,7 @@ describe('selectCheckpoint()', () => {
 
     let resolve: ((v: GitStatusResult) => void) | undefined;
     mockGroveBench.getCheckpointFiles.mockReturnValueOnce(new Promise<GitStatusResult>((r) => { resolve = r; }));
-    const reloading = checkpointStore.reloadFiles(SID);
+    const reloading = checkpointStore.reload(SID);
     expect(checkpointStore.getFiles(SID)).toEqual(files('first.ts'));
     resolve!(files('first.ts', 'more.ts'));
     await reloading;
@@ -245,6 +259,17 @@ describe('selectCheckpoint()', () => {
     expect(checkpointStore.getFiles(SID)).toBeNull();
     resolve!(files('since.ts'));
     await switching;
+  });
+
+  it("drops an older, slower read of the same comparison", async () => {
+    let resolveOld: ((v: GitStatusResult) => void) | undefined;
+    mockGroveBench.getCheckpointFiles.mockReturnValueOnce(new Promise<GitStatusResult>((r) => { resolveOld = r; }));
+    const older = checkpointStore.selectCheckpoint(SID, 'uuid-1');
+    mockGroveBench.getCheckpointFiles.mockResolvedValueOnce(files('now.ts'));
+    await checkpointStore.reload(SID);
+    resolveOld!(files('before.ts'));
+    await older;
+    expect(checkpointStore.getFiles(SID)).toEqual(files('now.ts'));
   });
 
   it('discards a stale response after the selection changed', async () => {
