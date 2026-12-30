@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { sentPrompts } from './prompt-history.js';
+import { promptIndex, sentPrompts } from './prompt-history.js';
 import type { ChatMessage } from '../stores/messages.svelte.js';
 
 const user = (id: string, text: string, more = {}): ChatMessage => ({ kind: 'user', id, text, ...more });
@@ -12,9 +12,9 @@ describe('sentPrompts', () => {
       user('2', '/compact'),
       user('3', 'Now the tests', { steer: true }),
     ])).toEqual([
-      { id: '1', text: 'Fix the login' },
-      { id: '2', text: '/compact' },
-      { id: '3', text: 'Now the tests' },
+      { ids: ['1'], text: 'Fix the login' },
+      { ids: ['2'], text: '/compact' },
+      { ids: ['3'], text: 'Now the tests' },
     ]);
   });
 
@@ -22,9 +22,15 @@ describe('sentPrompts', () => {
     expect(sentPrompts([user('1', ''), user('2', ' \n'), user('3', 'Carry on', { continued: true })])).toEqual([]);
   });
 
-  it('counts the same text sent again straight after once, as the newer', () => {
-    expect(sentPrompts([user('1', 'go'), user('2', 'go'), user('3', 'stop'), user('4', 'go')]).map((p) => p.id))
-      .toEqual(['2', '3', '4']);
+  it('counts the same text sent again straight after once', () => {
+    expect(sentPrompts([user('1', 'go'), user('2', 'go'), user('3', 'stop'), user('4', 'go')]).map((p) => p.ids))
+      .toEqual([['1', '2'], ['3'], ['4']]);
+  });
+
+  it('finds a prompt that has been sent again since', () => {
+    const [go] = sentPrompts([user('2', 'go')]);
+    expect(promptIndex(sentPrompts([user('0', 'stop'), user('1', 'go'), user('2', 'go'), user('3', 'go')]), go)).toBe(1);
+    expect(promptIndex(sentPrompts([user('9', 'go')]), go)).toBe(-1);
   });
 
   it('gives line breaks as a text box holds them', () => {

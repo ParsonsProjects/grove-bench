@@ -5,7 +5,7 @@
   import { focusLost, keepFocus } from '../lib/return-focus.js';
   import { comboboxAria, optionId } from '../lib/combobox.js';
   import { interruptTurn } from '../lib/interrupt-turn.js';
-  import { sentPrompts, type SentPrompt } from '../lib/prompt-history.js';
+  import { promptIndex, sentPrompts, type SentPrompt } from '../lib/prompt-history.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
@@ -386,8 +386,16 @@
 
   /** The one Up or Down put in the box. */
   let recalled: SentPrompt | null = null;
-  /** Reading older history for the next one. */
-  let readingBack = false;
+  /** The read of older history for the next one, while it goes on. */
+  let readingBack: object | null = null;
+  // The box used for anything else meanwhile, even if it is empty again, or
+  // another thread opened: what was read no longer goes in it.
+  $effect(() => {
+    void value;
+    void queuedEdit;
+    void onScreen;
+    readingBack = null;
+  });
   /** How far back one press reads: far enough for a long run of tool calls,
    *  not a whole long thread. */
   const READ_BACK_MAX_EVENTS = 2000;
@@ -404,7 +412,8 @@
     value = prompt?.text ?? '';
     void tick().then(() => {
       if (!textarea) return;
-      if (value) autoResize();
+      // The empty box may show a suggestion, which can wrap.
+      if (value || showSuggestion) autoResize();
       else if (!userResized) textarea.style.height = '';
       textarea.setSelectionRange(value.length, value.length);
       textarea.scrollTop = textarea.scrollHeight;
@@ -415,28 +424,28 @@
   function promptBefore(): SentPrompt | undefined {
     const prompts = sentPrompts(messageStore.getMessages(sessionId));
     if (!recalled) return prompts.at(-1);
-    const at = prompts.findIndex((p) => p.id === recalled?.id);
+    const at = promptIndex(prompts, recalled);
     return at > 0 ? prompts[at - 1] : undefined;
   }
 
   /** Read older history until it holds an earlier prompt, and show that
    *  unless the box was used meanwhile. */
   async function readBack() {
-    readingBack = true;
+    const read = {};
+    readingBack = read;
     const from = messageStore.olderEventCount(sessionId);
-    const was = recalled;
     try {
       while (!promptBefore() && messageStore.hasOlderEvents(sessionId)) {
         const before = messageStore.olderEventCount(sessionId);
         if (from - before >= READ_BACK_MAX_EVENTS) break;
         await messageStore.loadOlderEvents(sessionId);
+        if (readingBack !== read || !textarea || (recalled && !isRecalled())) return;
         if (messageStore.olderEventCount(sessionId) >= before) break; // no progress
-        if (!textarea || recalled !== was || (was ? !isRecalled() : value !== '')) return;
       }
       const prompt = promptBefore();
       if (prompt) showRecalled(prompt);
     } catch { /* the next press tries again */ } finally {
-      readingBack = false;
+      if (readingBack === read) readingBack = null;
     }
   }
 
@@ -450,11 +459,15 @@
       if (value || e.key === 'ArrowDown') return false;
       recalled = null;
     }
-    if (e.key === 'ArrowDown') {
+    if (recalled) {
       const prompts = sentPrompts(messageStore.getMessages(sessionId));
-      const at = prompts.findIndex((p) => p.id === recalled?.id);
-      showRecalled(at >= 0 ? prompts[at + 1] ?? null : null);
-      return true;
+      const at = promptIndex(prompts, recalled);
+      // Gone from the thread (cleared, or rewound past): only text now.
+      if (at < 0) return false;
+      if (e.key === 'ArrowDown') {
+        showRecalled(prompts[at + 1] ?? null);
+        return true;
+      }
     }
     const prompt = promptBefore();
     if (prompt) showRecalled(prompt);

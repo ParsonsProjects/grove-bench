@@ -507,6 +507,49 @@ describe('PromptEditor: earlier prompts', () => {
     expect(el.value).toBe('');
   });
 
+  it('goes on from a prompt that was sent again while it is in the box', async () => {
+    const el = box();
+    await press(el, 'ArrowUp');
+    messageStore.messagesBySession[SID] = [...messageStore.getMessages(SID), { kind: 'user', id: 'again', text: 'third' }];
+    await press(el, 'ArrowUp');
+    expect(el.value).toBe('second\nline');
+  });
+
+  it('gives the arrow keys back once the thread no longer has the prompt', async () => {
+    const el = box();
+    await press(el, 'ArrowUp');
+    messageStore.messagesBySession = { [SID]: [] };
+    expect(await press(el, 'ArrowUp')).toBe(false);
+    expect(await press(el, 'ArrowDown')).toBe(false);
+    expect(el.value).toBe('third');
+  });
+
+  it('fits a suggestion that wraps when Down comes back to the empty box', async () => {
+    // jsdom has no layout: 20px a line plus 16px padding, the placeholder
+    // counting in an empty box as Chromium has it.
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'clientWidth', { configurable: true, get: () => 600 });
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLTextAreaElement) { return (this.value || this.placeholder).split('\n').length * 20 + 16; },
+    });
+    try {
+      settingsStore.current.promptSuggestions = true;
+      messageStore.ingestEvent(SID, { type: 'prompt_suggestion', suggestion: 'one\ntwo\nthree' });
+      const el = box();
+      await tick();
+      expect(el.style.height).toBe('76px');
+      await press(el, 'ArrowUp');
+      await tick();
+      expect(el.style.height).toBe('36px');
+      await press(el, 'ArrowDown');
+      await tick();
+      expect(el.style.height).toBe('76px');
+    } finally {
+      Reflect.deleteProperty(HTMLTextAreaElement.prototype, 'clientWidth');
+      Reflect.deleteProperty(HTMLTextAreaElement.prototype, 'scrollHeight');
+    }
+  });
+
   describe('past what has loaded', () => {
     let older: (msgs: ChatMessage[], left: number) => void;
     let load: ReturnType<typeof vi.spyOn>;
@@ -546,6 +589,34 @@ describe('PromptEditor: earlier prompts', () => {
       older(sent('oldest'), 0);
       await new Promise((r) => setTimeout(r, 0));
       expect(el.value).toBe('something else');
+    });
+
+    it('leaves the box alone if you sent something meanwhile, though it is empty again', async () => {
+      messageStore.messagesBySession = { [SID]: [] };
+      vi.spyOn(messageStore, 'submitCommand').mockReturnValue('sent');
+      const el = box();
+      expect(await press(el, 'ArrowUp')).toBe(true);
+      await fireEvent.input(el, { target: { value: '/compact' } });
+      await press(el, 'Enter');
+      expect(el.value).toBe('');
+      older(sent('oldest'), 0);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(el.value).toBe('');
+    });
+
+    it('leaves the box alone if a queued message with no text was opened in it meanwhile', async () => {
+      messageStore.messagesBySession = { [SID]: [] };
+      messageStore.setIsRunning(SID, true);
+      const image = { type: 'image' as const, name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' };
+      messageStore.submitMessage(SID, { displayText: '[shot.png]', outgoing: '', typed: { text: '', attachments: [image] } });
+      const el = box();
+      await press(el, 'ArrowUp');
+      messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+      await tick();
+      older(sent('oldest'), 0);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(messageStore.getQueuedEdit(SID)).not.toBeNull();
+      expect(el.value).toBe('');
     });
 
     it('can be tried again after a read that failed', async () => {
