@@ -210,8 +210,23 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
       expect(await change('project_settings')).toMatchObject({ decision: 'block' });
       onProjectSettingsChange.mockResolvedValueOnce(true);
       expect(await change('project_settings')).toEqual({});
-      // The user's own.
+      // The user's own, which has the CLI read the project's again.
+      expect(await change('user_settings')).toMatchObject({ decision: 'block' });
+      onProjectSettingsChange.mockResolvedValueOnce(true);
       expect(await change('user_settings')).toEqual({});
+    });
+
+    it('stay held back when effort or speed changes, which waits for the restart', async () => {
+      const onProjectSettingsChange = vi.fn(() => Promise.resolve(false));
+      const { handle, fake } = await start({ cwd: dir, onProjectSettingsChange });
+      fake.q.applyFlagSettings.mockClear();
+      await handle.setControl!('effort', 'max');
+      onProjectSettingsChange.mockRejectedValueOnce(new Error('disk'));
+      await handle.setControl!('speed', 'fast');
+      expect(fake.q.applyFlagSettings).not.toHaveBeenCalled();
+      onProjectSettingsChange.mockResolvedValue(true);
+      await handle.setControl!('effort', 'max');
+      expect(fake.q.applyFlagSettings.mock.calls).toEqual([[{ effortLevel: 'max' }]]);
     });
 
     it("are left out of background requests until the user says to use them", async () => {

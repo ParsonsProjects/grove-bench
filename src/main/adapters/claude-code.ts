@@ -1951,10 +1951,12 @@ function oneMessage(text: string): AsyncIterable<SDKUserMessage> {
 
 /** A ConfigChange hook that keeps a running agent from taking on project
  *  settings Grove hasn't cleared: the CLI applies a changed file at once,
- *  hooks included (https://code.claude.com/docs/en/hooks#configchange). */
+ *  hooks included (https://code.claude.com/docs/en/hooks#configchange). A
+ *  change to the user's own settings waits too while the project's do: the
+ *  CLI reads every file again for it. */
 export function projectSettingsHook(mayApply: () => Promise<boolean>): HookCallback {
   return async (input) => {
-    if (input.hook_event_name !== 'ConfigChange' || input.source === 'user_settings' || input.source === 'policy_settings') return {};
+    if (input.hook_event_name !== 'ConfigChange' || input.source === 'policy_settings') return {};
     const ok = await mayApply().catch(() => false);
     return ok ? {} : { decision: 'block', reason: "Grove Bench asks the user before using this project's changed settings." };
   };
@@ -2719,6 +2721,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // lifts it for a model with no Thinking control to do so.
     let thinkingLimited = thinking?.type === 'disabled' || thinking?.type === 'enabled';
     const learnedFor = (model: string) => this.learnedFor(model);
+    // The CLI reads the project's settings again with these, changed ones
+    // Grove holds back included. Then the run is about to restart, which
+    // takes the new value too.
+    const applySettings = async (flags: Parameters<Query['applyFlagSettings']>[0]) => {
+      const mayApply = await (config.onProjectSettingsChange?.() ?? Promise.resolve(true)).catch(() => false);
+      if (mayApply) await q.applyFlagSettings(flags);
+    };
 
     const handle: AgentQueryHandle = {
       events: eventGenerator(),
@@ -2851,10 +2860,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // to Claude Code's own settings files. null goes back to the
             // model's own default effort, as a thread starting on Default
             // gets (start).
-            await q.applyFlagSettings({ effortLevel: value === DEFAULT_EFFORT ? null : value as EffortLevel });
+            await applySettings({ effortLevel: value === DEFAULT_EFFORT ? null : value as EffortLevel });
             return;
           case CONTROL_IDS.speed:
-            await q.applyFlagSettings({ fastMode: value === 'fast' });
+            await applySettings({ fastMode: value === 'fast' });
             return;
           default:
             throw new Error(`Unknown control "${controlId}" for Claude Code`);
