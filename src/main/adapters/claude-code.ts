@@ -1480,13 +1480,15 @@ export function validateConfigScope(scope: unknown): McpConfigScope {
 /**
  * Quote a single argument for a command run with `shell: true` (runClaudeCli:
  * cmd.exe on Windows gets the args joined with spaces, NOT quoted). Values that could
- * defeat double-quoting (`"`, `%`, control chars) are rejected outright.
+ * defeat double-quoting (`"`, `%`, control chars) are rejected outright. The
+ * message calls the argument `what`, as its text may hold a key.
  */
-export function quoteArg(arg: string): string {
+export function quoteArg(arg: string, what = 'An argument'): string {
   if (/["%\r\n\0]/.test(arg)) {
-    throw new Error(`Unsupported characters in argument: ${arg}`);
+    throw new Error(`${what} can't have a double quote, a percent sign or a line break in it.`);
   }
-  return /^[A-Za-z0-9._/:@=+,-]+$/.test(arg) ? arg : `"${arg}"`;
+  // Backslashes just before the closing quote would escape it, unless doubled.
+  return /^[A-Za-z0-9._/:@=+,-]+$/.test(arg) ? arg : `"${arg.replace(/\\+$/, '$&$&')}"`;
 }
 
 /**
@@ -1544,24 +1546,51 @@ interface McpAuthenticateResponse {
   callbackPort?: number;
 }
 
+/** Values shorter than this are left in the CLI's words: hiding every "1" or
+ *  "on" would garble them, and none is a key. */
+const MIN_SECRET_CHARS = 6;
+
+/**
+ * Why `claude mcp add` failed: what the CLI said, or how it ended. Without
+ * the command line, which runInAgentHost's message starts with and which
+ * holds the environment variables and headers, and with their values hidden
+ * where the CLI repeats one.
+ */
+export function mcpAddFailure(e: unknown, opts: McpAddServerOpts): string {
+  const err = e as Partial<ProcessResult> & { message?: string; shortMessage?: string };
+  const how = (err?.shortMessage ?? err?.message ?? String(e)).replace(`: ${err?.command}`, '');
+  const said = String(err?.stderr || err?.stdout || '').trim();
+  const secrets = [
+    ...Object.values(opts.env ?? {}),
+    ...(opts.headers ?? []).flatMap((header) => {
+      const value = header.slice(header.indexOf(':') + 1).trim();
+      // "Bearer <key>": the key by itself too.
+      return [value, value.split(/\s+/).at(-1)!];
+    }),
+  ].filter((s) => s.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length);
+  return secrets.reduce((text, secret) => text.replaceAll(secret, '***'), said && !err.timedOut ? said : how);
+}
+
 /** Build the `claude mcp add ...` argument list for the given options. */
 export function buildMcpAddArgs(opts: McpAddServerOpts): string[] {
   validateMcpName(opts.name);
   if (!MCP_TRANSPORTS.has(opts.transport)) throw new Error(`Invalid transport: ${String(opts.transport).slice(0, 40)}`);
-  const args = ['mcp', 'add', '-s', validateConfigScope(opts.scope), '-t', opts.transport];
+  const args = ['mcp', 'add'];
+  // -e and -H take every word up to the next option, so they come first: just
+  // before the name, they would take that too.
   for (const [key, value] of Object.entries(opts.env ?? {})) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
       throw new Error(`Invalid environment variable name: ${key}`);
     }
-    args.push('-e', quoteArg(`${key}=${value}`));
+    args.push('-e', quoteArg(`${key}=${value}`, `The value of ${key}`));
   }
   for (const header of opts.headers ?? []) {
-    args.push('-H', quoteArg(header));
+    args.push('-H', quoteArg(header, header.includes(':') ? `The header ${header.split(':', 1)[0].trim()}` : 'A header'));
   }
-  args.push(opts.name);
+  args.push('-s', validateConfigScope(opts.scope), '-t', opts.transport, opts.name);
   if (opts.transport === 'stdio') {
     // `--` stops the CLI from parsing the command's own flags
-    args.push('--', quoteArg(opts.commandOrUrl), ...(opts.args ?? []).map(quoteArg));
+    args.push('--', quoteArg(opts.commandOrUrl), ...(opts.args ?? []).map((arg) => quoteArg(arg)));
   } else {
     args.push(quoteArg(opts.commandOrUrl));
   }
@@ -2954,7 +2983,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       timeout: 30_000,
       ...this.cliEnv(),
-    });
+    }).catch((e: unknown) => { throw new Error(mcpAddFailure(e, opts)); });
   }
 
   async removeConfiguredMcpServer(name: string, scope?: McpConfigScope, cwd?: string): Promise<void> {

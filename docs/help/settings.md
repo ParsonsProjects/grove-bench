@@ -157,7 +157,7 @@ View the MCP servers configured for an agent and add new ones without leaving th
   - **User**: available in all projects on this machine
   - **Project**: shared with your team via `.mcp.json` in the chosen project's repository
   - **Local**: only this machine, only the chosen project
-- stdio servers accept arguments and environment variables (one `KEY=value` per line). Put an argument with spaces in double quotes, such as `"C:\My Files"`; HTTP/SSE servers accept request headers (one per line)
+- stdio servers accept arguments and environment variables (one `KEY=value` per line). Put an argument with spaces in double quotes, such as `"C:\My Files"`; HTTP/SSE servers accept request headers (one per line). None of these can have a double quote or a percent sign in them: add such a server in a terminal, with `claude mcp add`
 - **Paste JSON** adds servers from a config you copied, such as a server's README or Claude Desktop's `mcpServers` block. It shows what it found before you add it
 - If adding fails, the error shows in the dialog and what you typed stays, so you can fix it and try again. Once a server is added the dialog closes and the section says what was added
 - New and restarted threads pick up added servers automatically; running threads must be restarted

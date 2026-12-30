@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'node:path';
-import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, textGenerationEnv, textReasoningOptions, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision, DEFAULT_EFFORT, type LearnedModel } from './claude-code.js';
+import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, mcpAddFailure, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, textGenerationEnv, textReasoningOptions, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision, DEFAULT_EFFORT, type LearnedModel } from './claude-code.js';
 import type { AgentEvent } from '../../shared/types.js';
 import { RunningCost, RunningModels, RunningTokens } from './running-cost.js';
 import { limitHook, LIMIT_STOP_REASON, titleListOptions, titleFromSessions } from './claude-code.js';
@@ -556,7 +556,20 @@ describe('buildMcpAddArgs()', () => {
       args: ['-y', 'my-mcp-server'],
       env: { API_KEY: 'xxx' },
       scope: 'local',
-    })).toEqual(['mcp', 'add', '-s', 'local', '-t', 'stdio', '-e', 'API_KEY=xxx', 'my-server', '--', 'npx', '-y', 'my-mcp-server']);
+    })).toEqual(['mcp', 'add', '-e', 'API_KEY=xxx', '-s', 'local', '-t', 'stdio', 'my-server', '--', 'npx', '-y', 'my-mcp-server']);
+  });
+
+  it('never puts the name right after -e or -H, which would take it as another value', () => {
+    const args = buildMcpAddArgs({ name: 's', transport: 'http', commandOrUrl: 'https://x.example/mcp', headers: ['A: 1', 'B: -2'], scope: 'user' });
+    expect(args).toEqual(['mcp', 'add', '-H', '"A: 1"', '-H', '"B: -2"', '-s', 'user', '-t', 'http', 's', 'https://x.example/mcp']);
+  });
+
+  it("refuses a value the shell can't take without repeating it", () => {
+    const add = (opts: object) => () => buildMcpAddArgs({ name: 's', transport: 'http', commandOrUrl: 'https://x', scope: 'user', ...opts });
+    expect(add({ env: { API_KEY: 'sk"fake' } })).toThrow(/^The value of API_KEY can't have a double quote/);
+    expect(add({ headers: ['Authorization: Basic fake%3D'] })).toThrow(/^The header Authorization can't have/);
+    expect(add({ headers: ['fake%3D'] })).toThrow(/^A header can't have/);
+    expect(add({ transport: 'stdio', args: ['--key=fake%3D'] })).toThrow(/^An argument can't have/);
   });
 
   it('quotes header values containing spaces', () => {
@@ -573,6 +586,27 @@ describe('buildMcpAddArgs()', () => {
   it('rejects unsafe server names and env keys', () => {
     expect(() => buildMcpAddArgs({ name: 'bad name', transport: 'http', commandOrUrl: 'https://x', scope: 'user' })).toThrow();
     expect(() => buildMcpAddArgs({ name: 'ok', transport: 'stdio', commandOrUrl: 'npx', env: { 'BAD KEY': 'v' }, scope: 'user' })).toThrow();
+  });
+});
+
+describe('mcpAddFailure()', () => {
+  const opts = { name: 's', transport: 'http' as const, commandOrUrl: 'https://x', headers: ['Authorization: Bearer sk-fake-1234'], env: { KEY: 'sk-fake-5678', DEBUG: '1' }, scope: 'user' as const };
+  const command = 'claude mcp add -e KEY=sk-fake-5678 -H "Authorization: Bearer sk-fake-1234" s https://x';
+  /** As runInAgentHost rejects. */
+  const failed = (shortMessage: string, fields: object) =>
+    Object.assign(new Error(`${shortMessage}: ${command}`), { shortMessage: `${shortMessage}: ${command}`, command, stdout: '', stderr: '', ...fields });
+
+  it("gives the CLI's own words, without the command or a value it repeats", () => {
+    const e = failed('Command failed with exit code 1', { exitCode: 1, stderr: 'Invalid header "Authorization: Bearer sk-fake-1234", 1 of 1 (sk-fake-1234, sk-fake-5678)\n' });
+    expect(mcpAddFailure(e, opts)).toBe('Invalid header "Authorization: ***", 1 of 1 (***, ***)');
+  });
+
+  it('says how it ended when the CLI said nothing, or ran out of time', () => {
+    expect(mcpAddFailure(failed('Command failed with exit code 1', { exitCode: 1 }), opts)).toBe('Command failed with exit code 1');
+    expect(mcpAddFailure(failed('Command timed out after 30000 milliseconds', { timedOut: true, stdout: 'Adding' }), opts)).toBe('Command timed out after 30000 milliseconds');
+    expect(mcpAddFailure(new Error('spawn cmd.exe ENOENT'), opts)).toBe('spawn cmd.exe ENOENT');
+    // The agent host died under it: only the message holds the command.
+    expect(mcpAddFailure(new Error(`The process host stopped: ${command}`), opts)).not.toContain('sk-fake');
   });
 });
 
@@ -611,6 +645,12 @@ describe('quoteArg()', () => {
 
   it('wraps args with spaces in double quotes', () => {
     expect(quoteArg('has space')).toBe('"has space"');
+    expect(quoteArg('a&b|c')).toBe('"a&b|c"');
+  });
+
+  it('doubles backslashes at the end, which would escape the closing quote', () => {
+    expect(quoteArg('C:\\My Files\\')).toBe('"C:\\My Files\\\\"');
+    expect(quoteArg('C:\\My Files')).toBe('"C:\\My Files"');
   });
 
   it('rejects args that could defeat quoting', () => {
