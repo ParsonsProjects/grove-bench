@@ -92,6 +92,7 @@ async function prompt(params) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ model, effort, mode: modes.currentModeId }) } });
     return { stopReason: 'end_turn' };
   }
+  if (last === 'refuse') return { stopReason: 'refusal' };
   if (last === 'fail' || last === 'fail-late') {
     // Like an agent on ACP's TypeScript SDK: the cause is only in the data.
     if (last === 'fail-late') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me see' } });
@@ -219,7 +220,7 @@ async function prompt(params) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(rest) } });
     return { stopReason: 'end_turn' };
   }
-  if (params.prompt.at(-1)?.text === 'echo') {
+  if (last === 'echo' || last?.startsWith('/')) {
     await new Promise((resolve) => setTimeout(resolve, 50));
     const texts = params.prompt.filter((b) => b.type === 'text').map((b) => b.text).join('|');
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: texts } });

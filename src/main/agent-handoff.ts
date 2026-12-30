@@ -113,9 +113,22 @@ export function answering(history: readonly AgentEvent[]): boolean {
   return i !== -1 && !history.slice(i).some((e) => e.type === 'result' || (e.type === 'user_message' && !e.steer));
 }
 
-/** Whether the agent has come back to its own session and not replied yet. */
-export function justReturned(history: readonly AgentEvent[]): boolean {
-  return unansweredSwitch(history)?.event.returned === true;
+/** Whether Grove's instructions are due, for an agent that only gets them
+ *  with a message (AdapterConfig.repeatInstructions): no turn since the
+ *  thread came to it, or its conversation began, shows that it kept a message
+ *  that carried them. One back in its own session is told them again, as they
+ *  may have changed. */
+export function instructionsDue(history: readonly AgentEvent[]): boolean {
+  let kept = false;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const e = history[i];
+    if (e.type === 'agent_changed' || (e.type === 'status' && e.newConversation)) return true;
+    if (e.type === 'result') kept = !e.promptDropped;
+    // The agent went: a message before this with no result was cut off.
+    else if (e.type === 'process_exit') kept = false;
+    else if (e.type === 'user_message' && kept && !isSlashCommand(e.text)) return false;
+  }
+  return true;
 }
 
 function unansweredSwitch(history: readonly AgentEvent[]): { index: number; event: AgentChanged } | null {

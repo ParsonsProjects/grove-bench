@@ -1879,6 +1879,32 @@ describe('AgentSessionManager limits', () => {
     await sessionManager.destroySession('test-tokens-resumed');
   });
 
+  it('says to a resumed agent that its instructions are due until it has kept a message', async () => {
+    const id = 'test-instructions-due';
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    // A new session gets them anyway.
+    expect(mockAdapter.lastConfig?.repeatInstructions).toBe(false);
+
+    /** A turn that ends as `result` says, then a new agent process. */
+    const turnThenRestart = async (more: { promptDropped?: true }) => {
+      const starts = mockAdapter.startCallCount;
+      mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 'mock-session-id', model: 'mock-model', tools: [] });
+      await sessionManager.sendMessage(id, 'go');
+      const results = () => sessionManager.getEventHistory(id).filter((e) => e.type === 'result').length;
+      const before = results();
+      mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false, ...more });
+      await vi.waitFor(() => expect(results()).toBe(before + 1));
+      await sessionManager.stopQuery(id);
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+      return mockAdapter.lastConfig;
+    };
+    expect(await turnThenRestart({ promptDropped: true })).toMatchObject({ resumeSessionId: 'mock-session-id', repeatInstructions: true });
+    expect(await turnThenRestart({})).toMatchObject({ resumeSessionId: 'mock-session-id', repeatInstructions: false });
+
+    await sessionManager.destroySession(id);
+  });
+
   it('tells a resumed conversation the running totals it had reached', async () => {
     const id = 'test-tokens-restart';
     const win = makeMockWindow();

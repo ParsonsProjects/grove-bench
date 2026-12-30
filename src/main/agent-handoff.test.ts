@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
-import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, answering, canReadThread, clearedHistory, eventsAgentMaySee, eventsSinceAgentChange, handoffChars, handoffNote, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, answering, canReadThread, clearedHistory, eventsAgentMaySee, eventsSinceAgentChange, handoffChars, handoffNote, instructionsDue, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { buildContentBlock } from '../shared/prompt-text.js';
 import { goalInputFromEvents } from './session-goal.js';
 
@@ -57,6 +57,36 @@ describe('pendingHandoff', () => {
     expect(isSlashCommand('/ not a command')).toBe(false);
     expect(lastAgentChange([switched(true), { type: 'user_message', text: 'x' }, switched(false)])?.transcript).toBe(false);
     expect(lastAgentChange([])).toBeNull();
+  });
+});
+
+describe('instructionsDue', () => {
+  const said = (text: string): AgentEvent => ({ type: 'user_message', text });
+  const ended = (more: { promptDropped?: true; isError?: boolean } = {}): AgentEvent => ({ type: 'result', subtype: 'success', isError: false, ...more });
+  const dropped = ended({ promptDropped: true });
+  const gone: AgentEvent = { type: 'process_exit' };
+
+  it('is over once the agent has kept a message that carried them', () => {
+    expect(instructionsDue([])).toBe(true);
+    expect(instructionsDue([said('a')])).toBe(true);
+    expect(instructionsDue([said('a'), dropped])).toBe(true);
+    expect(instructionsDue([said('a'), dropped, said('b'), ended()])).toBe(false);
+    expect(instructionsDue([said('a'), ended(), gone, said('b'), dropped])).toBe(false);
+    // Older threads don't say whether a failed message was kept.
+    expect(instructionsDue([said('a'), ended({ isError: true })])).toBe(false);
+  });
+
+  it("isn't over for a command, or a turn cut off, with a good turn after it", () => {
+    expect(instructionsDue([said('/review'), ended()])).toBe(true);
+    expect(instructionsDue([said('a'), gone, said('/review'), ended()])).toBe(true);
+    expect(instructionsDue([said('a'), dropped, said('/review'), ended()])).toBe(true);
+  });
+
+  it('starts again with a new conversation, and when the thread comes to the agent', () => {
+    const before = [said('a'), ended()];
+    expect(instructionsDue([...before, { type: 'status', message: 'afresh', newConversation: true }])).toBe(true);
+    expect(instructionsDue([...before, { ...switched(false), returned: true }, said('b'), dropped])).toBe(true);
+    expect(instructionsDue([...before, { ...switched(false), returned: true }, said('b'), ended()])).toBe(false);
   });
 });
 

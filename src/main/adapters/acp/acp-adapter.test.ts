@@ -748,6 +748,53 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  describe("whether the agent has Grove's instructions", () => {
+    const told = (events: AdapterEvent[]) => events.some((e) => e.type === 'assistant_text' && e.text.includes('Use relative paths.'));
+    async function open(extra: Partial<AcpAgentDefinition> = {}) {
+      const handle = await new AcpAdapter({ ...def(), ...extra }).start(config({ appendSystemPrompt: 'Use relative paths.' }));
+      await until(handle, 'system_init');
+      const turn = async (text: string) => {
+        handle.sendMessage({ text });
+        return until(handle, 'result');
+      };
+      const stopped = async () => {
+        handle.sendMessage({ text: 'wait' });
+        const seen = await until(handle, 'assistant_tool_use');
+        await handle.interrupt!();
+        return until(handle, 'result', seen);
+      };
+      return { handle, turn, stopped };
+    }
+
+    it('sends them again after a prompt that failed, was refused or was stopped', async () => {
+      for (const text of ['fail', 'fail-late', 'refuse', 'wait']) {
+        const { handle, turn, stopped } = await open();
+        const first = text === 'wait' ? await stopped() : await turn(text);
+        expect(first.at(-1), text).toMatchObject({ type: 'result', promptDropped: true });
+        const second = await turn('echo');
+        expect(told(second), text).toBe(true);
+        expect(second.at(-1)).not.toHaveProperty('promptDropped');
+        expect(told(await turn('echo')), text).toBe(false);
+        handle.close();
+      }
+    }, SPAWNS_TIMEOUT_MS);
+
+    it('takes them as read once an agent that keeps such prompts has begun its answer', async () => {
+      const { handle, turn, stopped } = await open({ keepsUnfinishedPrompts: true });
+      expect((await turn('fail')).at(-1)).toMatchObject({ promptDropped: true });
+      expect((await stopped()).at(-1)).not.toHaveProperty('promptDropped');
+      expect(told(await turn('echo'))).toBe(false);
+      handle.close();
+    });
+
+    it('keeps them for the message after a slash command, which has to lead', async () => {
+      const { handle, turn } = await open();
+      expect((await turn('/review the diff')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: '/review the diff' });
+      expect(told(await turn('echo'))).toBe(true);
+      handle.close();
+    });
+  });
+
   it('starts Grove\'s stdio bridge for an agent without HTTP MCP, and its tools work', async () => {
     const adapter = new AcpAdapter(def('nohttp'));
     const memoryOperations = {

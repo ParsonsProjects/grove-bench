@@ -294,9 +294,11 @@ export interface AdapterConfig {
   /** Set when the user switched the thread to this agent and agreed to send
    *  it the transcript (grove-thread). */
   threadOperations?: ThreadOperations | null;
-  /** The agent goes back to a session the thread left for another agent, so
-   *  appendSystemPrompt may have changed since (linked projects). An adapter
-   *  that gives it only to new sessions gives it to this one too. */
+  /** The agent may not have appendSystemPrompt in the session it resumes: no
+   *  turn there kept a message that carried it (promptDropped), or the thread
+   *  left that session for another agent and it may have changed since (linked
+   *  projects). An adapter that gives it only to new sessions gives it to this
+   *  one too. */
   repeatInstructions?: boolean;
   /** Browser operations on the conversation's Preview page. Unset when the
    *  user turned the agent's browser tools off. */

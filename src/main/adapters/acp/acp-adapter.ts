@@ -47,6 +47,7 @@ import { loadAgentSignIn, loadModelCatalog, saveAgentSignIn, saveModelCatalog } 
 import { catalogs, installFor } from '../../catalogs.js';
 import { AUDIO_INLINE_BUDGET_BYTES, inlineAudioType } from '../file-attachments.js';
 import { followUpsServer, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
+import { isSlashCommand } from '../../agent-handoff.js';
 import { startGroveMcpHttp, type GroveMcpHttp } from '../grove-mcp-http.js';
 import { stdioBridgeLaunch } from '../mcp-bridge/launch.js';
 import { listSkills as listSkillsIn, writeSkill, SHARED_SKILL_DIRS, type SkillDirs } from '../../skills.js';
@@ -116,6 +117,10 @@ export interface AcpAgentDefinition {
   /** It takes what follows `file://` in a link as the path itself, so a link
    *  has to carry the path as Windows writes it, not as a URL does. */
   plainFileLinks?: true;
+  /** A prompt it has begun to answer stays in its conversation when the turn
+   *  fails or is stopped. Without it, such a prompt counts as forgotten
+   *  (promptDropped). */
+  keepsUnfinishedPrompts?: true;
 }
 
 /** How long the agent gets to answer `initialize` and set up a session. */
@@ -860,7 +865,9 @@ class AcpQuery {
   private groveMode: PermissionMode;
   /** Grove's instructions (path rules, project memory, the user's own),
    *  sent ahead of the first prompt of a new session: ACP has no system
-   *  prompt. A resumed session already has them (but see repeatInstructions). */
+   *  prompt. Pending until a turn that carried them ends with the agent
+   *  keeping its prompt (promptDropped). A resumed session already has them
+   *  (but see repeatInstructions). */
   private pendingInstructions: string | null = null;
   /** The session it was to resume couldn't be reopened, so it began a new one. */
   private startedAfresh = false;
@@ -886,6 +893,8 @@ class AcpQuery {
   private openTools = new Set<string>();
   private text = { kind: null as 'text' | 'thinking' | null, buffer: '', messageId: null as string | null };
   private planCallId: string | null = null;
+  /** The agent has sent some of its answer to the prompt. */
+  private replied = false;
   private contextSize: number | undefined;
   /** The session's running cost in USD (usage_update), or undefined while
    *  unknown: a new session starts at 0, a resumed one only knows it once
@@ -1273,6 +1282,11 @@ class AcpQuery {
         error = errorText(e);
       }
     }
+    // An agent that refuses takes the prompt out of its conversation (the
+    // protocol says so). One that ran into a limit has read it.
+    const dropped = stopReason === 'refusal'
+      || ((error !== null || stopReason === 'cancelled') && !(this.def.keepsUnfinishedPrompts && this.replied));
+    if (!dropped && !isSlashCommand(message.text)) this.pendingInstructions = null;
     this.flushText();
     this.finishOpenTools(stopReason === 'cancelled' ? 'Cancelled' : error ? 'The turn ended with an error' : '');
     const failed = error !== null || stopReason === 'refusal' || stopReason === 'max_tokens' || stopReason === 'max_turn_requests';
@@ -1286,6 +1300,7 @@ class AcpQuery {
       subtype: stopReason === 'max_turn_requests' ? 'error_max_turns' : failed ? 'error_during_execution' : 'success',
       isError: failed,
       ...(reason && !shown ? { errors: [reason] } : {}),
+      ...(dropped ? { promptDropped: true } : {}),
       durationMs: Date.now() - started,
       ...this.turnFigures(turnTokens, failed),
     });
@@ -1350,9 +1365,9 @@ class AcpQuery {
   }
 
   /** The prompt for `message`, Grove's instructions first while they are
-   *  pending. Null when nothing of the message is left to send (nothing
-   *  typed, and an image the agent can't take); the instructions then wait
-   *  for the next prompt. */
+   *  pending. Not ahead of a slash command, which must lead: they wait for
+   *  the next message. Null when nothing of the message is left to send
+   *  (nothing typed, and an image the agent can't take). */
   private promptBlocks(message: UserMessage): unknown[] | null {
     const blocks: unknown[] = [];
     // Nothing typed (an image sent on its own): no empty text block.
@@ -1382,10 +1397,7 @@ class AcpQuery {
       }
     }
     if (blocks.length === 0) return null;
-    if (this.pendingInstructions) {
-      blocks.unshift({ type: 'text', text: this.pendingInstructions });
-      this.pendingInstructions = null;
-    }
+    if (this.pendingInstructions && !isSlashCommand(message.text)) blocks.unshift({ type: 'text', text: this.pendingInstructions });
     return blocks;
   }
 
@@ -1522,6 +1534,7 @@ class AcpQuery {
       case 'agent_thought_chunk': {
         if (update.content?.type !== 'text' || !update.content.text) return;
         const kind = update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thinking';
+        this.replied = true;
         const messageId = update.messageId ?? null;
         this.noteLate();
         if (this.text.kind !== kind || (messageId && this.text.messageId && messageId !== this.text.messageId)) {
@@ -1589,6 +1602,7 @@ class AcpQuery {
     this.askedCalls.clear();
     this.text = { kind: null, buffer: '', messageId: null };
     this.planCallId = null;
+    this.replied = false;
   }
 
   /** The Grove event fields for a call as known so far. */
@@ -1609,6 +1623,7 @@ class AcpQuery {
     this.tools.set(id, call);
     // A late update to a call that already ended changes nothing shown.
     if (prev && !this.openTools.has(id)) return;
+    this.replied = true;
     this.noteLate();
     if (!prev) {
       this.reportToolStart(call);
