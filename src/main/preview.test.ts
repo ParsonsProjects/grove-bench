@@ -350,17 +350,44 @@ describe('PreviewManager: one store per project', () => {
     expect(internals.ensureEntry('s3', '/elsewhere/wt', '/elsewhere').partition).not.toBe(a.partition);
   });
 
-  it('loads a file only for the page whose worktree holds it', () => {
-    internals.ensureEntry('s1', wt1, repo).user = userPage(1);
-    internals.ensureEntry('s2', wt2, repo).user = userPage(2);
-    const file = pathToFileURL(path.join(wt2, 'index.html')).href;
+  describe('files', () => {
+    let base: string;
+    let file: string;
+    const ask = (details: Record<string, unknown>) =>
+      new Promise((resolve) => ses.handlers.beforeRequest({ resourceType: 'mainFrame', ...details }, resolve));
 
-    expect(request('beforeRequest', { url: file, webContentsId: 2 })).toEqual({ cancel: false });
-    expect(request('beforeRequest', { url: file, webContentsId: 1 })).toEqual({ cancel: true });
-    // A request no open page made has no worktree, so no file loads.
-    expect(request('beforeRequest', { url: file, webContentsId: 99 })).toEqual({ cancel: true });
-    expect(request('beforeRequest', { url: file })).toEqual({ cancel: true });
-    expect(request('beforeRequest', { url: 'https://example.com/', webContentsId: 1 })).toEqual({});
+    beforeEach(() => {
+      base = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-preview-files-'));
+      fs.mkdirSync(path.join(base, 'wt1'));
+      fs.mkdirSync(path.join(base, 'wt2'));
+      fs.writeFileSync(path.join(base, 'wt2', 'index.html'), '');
+      fs.writeFileSync(path.join(base, 'wt2', '.env'), '');
+      file = pathToFileURL(path.join(base, 'wt2', 'index.html')).href;
+    });
+    afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    it('loads a file only for the page whose worktree holds it', async () => {
+      internals.ensureEntry('s1', path.join(base, 'wt1'), repo).user = userPage(1);
+      internals.ensureEntry('s2', path.join(base, 'wt2'), repo).user = userPage(2);
+
+      expect(await ask({ url: file, webContentsId: 2 })).toEqual({ cancel: false });
+      expect(await ask({ url: file, webContentsId: 1 })).toEqual({ cancel: true });
+      // A request no open page made has no worktree, so no file loads.
+      expect(await ask({ url: file, webContentsId: 99 })).toEqual({ cancel: true });
+      expect(await ask({ url: file })).toEqual({ cancel: true });
+      expect(await ask({ url: 'https://example.com/', webContentsId: 1 })).toEqual({});
+    });
+
+    it("says in your page's console why a file it fetched was blocked", async () => {
+      const page = userPage(2);
+      const run = vi.fn((_code: string) => Promise.resolve());
+      Object.assign(page.view.webContents, { mainFrame: { executeJavaScript: run } });
+      internals.ensureEntry('s2', path.join(base, 'wt2'), repo).user = page;
+
+      expect(await ask({ url: file.replace('index.html', '.env'), webContentsId: 2, resourceType: 'xhr' })).toEqual({ cancel: true });
+      expect(run).toHaveBeenCalledOnce();
+      expect(run.mock.calls[0][0]).toMatch(/^console\.warn\("Blocked a file that isn't a web file.*\.env\..*dev server\."\)$/);
+    });
   });
 
   it('sends no cookies from the agent\'s page or a local worker to other sites, and takes none back', () => {

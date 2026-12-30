@@ -6,6 +6,10 @@ describe('loadErrorHint', () => {
     expect(loadErrorHint({ code: -102, description: 'ERR_CONNECTION_REFUSED' })).toContain('dev server running');
   });
 
+  it("says a blocked file doesn't exist or leads out of the worktree", () => {
+    expect(loadErrorHint({ code: -20, description: 'ERR_BLOCKED_BY_CLIENT' })).toContain("doesn't exist");
+  });
+
   it('falls back to the raw description and code', () => {
     expect(loadErrorHint({ code: -999, description: 'ERR_SOMETHING_NEW' })).toBe('ERR_SOMETHING_NEW (-999)');
     expect(loadErrorHint({ code: -1, description: '' })).toBe('Unknown error (-1)');

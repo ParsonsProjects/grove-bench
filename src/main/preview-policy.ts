@@ -12,10 +12,11 @@
  * checkNavigation covers top-level navigations. A local app can still load
  * scripts, fonts and API calls from anywhere, like a normal browser. File
  * loads are the exception (checkFileRequest): a page, frame, image or script
- * from file:// must come from inside the worktree, and the agent's page only
- * loads web file types, so an iframe or script tag can't show it a .env or a
- * key file either.
+ * from file:// must come from inside the worktree, and whatever a page loads
+ * itself must be a web file type, so an HTML file can't read a .env or a key
+ * file and send it off. Your page opens any worktree file you ask for.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isLocalHttpUrl } from '../shared/preview-url.js';
@@ -61,22 +62,49 @@ function worktreeFile(u: URL, worktreePath: string): string | null {
   return filePath;
 }
 
-/** File types a static page needs: markup, styles, scripts, images, fonts, media. */
-const WEB_FILE = /\.(?:html?|css|m?js|png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav)$/i;
+/** File types a static page needs: markup, styles, scripts (with their
+ *  source maps), WebAssembly, images, fonts, media. Not .json, .csv or .txt,
+ *  which hold keys and data as often as anything a page needs. */
+const WEB_FILE = /\.(?:html?|css|m?js|map|wasm|png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav)$/i;
+
+/** Requests whose content the page can't read as text (Electron's
+ *  resourceType). They may follow a link out of the worktree: node_modules
+ *  or dist is often linked to the main checkout's. */
+const FOLLOWS_LINKS: ReadonlySet<string> = new Set(['stylesheet', 'script', 'image', 'font', 'media']);
 
 /**
  * Whether a file:// request (page, frame, image, script, fetch...) may load.
- * Both pages: only files inside the worktree. The agent's page: only web file
- * types too. Non-file URLs are not this check's business and pass.
+ * Only files inside the worktree, and only web file types, except the page
+ * itself in your page. Pages, frames and fetches go by the real file, so a
+ * link with a web name can't stand in for a .env or a file elsewhere.
+ * Non-file URLs are not this check's business and pass. `type` is Electron's
+ * resourceType. The reasons name the URL only, never where a link leads: a
+ * page's console may show them.
  */
-export function checkFileRequest(url: string, audience: PreviewAudience, worktreePath: string): NavigationCheck {
+export async function checkFileRequest(url: string, audience: PreviewAudience, worktreePath: string, type: string): Promise<NavigationCheck> {
   let u: URL;
   try { u = new URL(url); } catch { return { ok: false, reason: `Not a valid URL: ${url}` }; }
   if (u.protocol !== 'file:') return { ok: true };
+  // By name first: a path outside (a UNC share, say) is never touched.
   const filePath = worktreeFile(u, worktreePath);
   if (!filePath) return { ok: false, reason: `Blocked a file outside this thread's worktree: ${url}` };
-  if (audience === 'agent' && !WEB_FILE.test(filePath)) {
-    return { ok: false, reason: `Blocked a non-web file in the agent's browser: ${url}` };
+  const anyType = audience === 'user' && type === 'mainFrame';
+  const notWeb: NavigationCheck = {
+    ok: false,
+    reason: `Blocked a file that isn't a web file (HTML, CSS, scripts, images, fonts, media): ${url}. A page that loads other files, such as .json, needs a dev server.`,
+  };
+  if (!anyType && !WEB_FILE.test(filePath)) return notWeb;
+  if (FOLLOWS_LINKS.has(type)) return { ok: true };
+  let root: string;
+  let real: string;
+  try {
+    [root, real] = await Promise.all([fs.promises.realpath(worktreePath), fs.promises.realpath(filePath)]);
+  } catch {
+    // Not let through for Chromium to report: on Windows it can open names
+    // Node can't find (a folder with a trailing dot).
+    return { ok: false, reason: `Blocked a file that doesn't exist or can't be read: ${url}` };
   }
+  if (!isPathInside(root, real)) return { ok: false, reason: `Blocked a link to a file outside this thread's worktree: ${url}` };
+  if (!anyType && !WEB_FILE.test(real)) return notWeb;
   return { ok: true };
 }

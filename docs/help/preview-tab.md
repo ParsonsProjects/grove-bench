@@ -6,7 +6,7 @@ The Preview tab (`Alt+5`, or the globe at the top of the thread) is a browser in
 
 Each thread has two pages. Switch between them with **Yours** and **Agent's** at the top left of the tab.
 
-- **Yours** is a normal browser page you click around in. It opens any web address, and files inside the thread's worktree, such as a built HTML page.
+- **Yours** is a normal browser page you click around in. It opens any web address, and files inside the thread's worktree, such as a built HTML page. A file you open can load web files (HTML, CSS, scripts, images, fonts, media) from the worktree, but not others, such as `.json`, `.csv` or `.env`, so a page can't read your keys and send them off. A page that fetches a local `.json` needs a dev server. **Developer tools** shows what was blocked in its console
 - **Agent's** is the page the agent drives with its browser tools. You see it update as the agent opens pages, clicks and types. It's view only. **Open in yours** (the person button beside the address) loads the same address in your page.
 
 ## Sign-ins
@@ -62,7 +62,7 @@ Ask for it in plain words, for example "start the dev server and check the signu
 - Opening, screenshots, reading, logs, network requests, hovering and the dark mode and speed settings run without asking. Clicking, typing, pressing keys and running JavaScript ask for permission like other actions, since they can change your app's data. **Always allow** stops asking for that action (for example every click) for the rest of the thread
 - In network requests, sign-in headers, headers that look like they carry a key or token (such as `X-API-Key`) and cookie values are hidden from the agent. Request and response bodies are shown as they are, so a sign-in form's body includes what was typed into it
 - If the page shows an alert or a confirm box, it's answered OK unless the agent asked for Cancel, and the agent is told what it said
-- Files load only from the thread's worktree, and the agent's page only loads web files (HTML, CSS, scripts, images, fonts, media)
+- Files load only from the thread's worktree, and only web files (HTML, CSS, scripts, images, fonts, media). A link to a page outside the worktree doesn't open in either page
 - A dot on the Preview tab means the agent used its browser since you last looked
 - The page is 1280×800 unless the agent picks another size, for example a phone size
 - The agent's page closes when the thread goes to sleep, so it isn't left running. The agent opens it again next time it uses the browser. Your page and the project's sign-ins stay

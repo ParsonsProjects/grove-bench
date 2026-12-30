@@ -323,9 +323,9 @@ export class PreviewManager {
     ses.setPermissionCheckHandler((_wc, permission) => permission === 'clipboard-sanitized-write');
     ses.setDevicePermissionHandler(() => false);
 
-    // Files load only from inside the page's own worktree, and the agent's page
-    // only loads web file types: an iframe or script tag could otherwise show
-    // it any file. A request no open page made (no worktree) loads no file.
+    // Files load only from inside the page's own worktree, and a page only
+    // loads web file types itself: an iframe or a fetch could otherwise read
+    // any file. A request no open page made (no worktree) loads no file.
     // No URL filter: 'file:///*' would miss UNC paths (file://server/share).
     ses.webRequest.onBeforeRequest((details, callback) => {
       if (!details.url.startsWith('file:')) {
@@ -334,12 +334,19 @@ export class PreviewManager {
       }
       const owner = this.ownerOf(details.webContentsId);
       const agent = owner?.kind === 'agent' ? owner.entry.agent : null;
-      const check = checkFileRequest(details.url, owner?.kind ?? 'agent', owner?.entry.worktreePath ?? '');
-      if (!check.ok) {
-        agent?.log.add({ kind: 'page', level: 'warning', text: check.reason });
-        logger.info(`[preview] ${owner?.entry.sessionId ?? 'no page'}: ${check.reason}`);
-      }
-      callback({ cancel: !check.ok });
+      const user = owner?.kind === 'user' ? owner.entry.user : null;
+      void checkFileRequest(details.url, owner?.kind ?? 'agent', owner?.entry.worktreePath ?? '', details.resourceType).then((check) => {
+        if (!check.ok) {
+          agent?.log.add({ kind: 'page', level: 'warning', text: check.reason });
+          // Your page has no log: say it in its console, for Developer tools.
+          const wc = user?.view.webContents;
+          if (wc && !wc.isDestroyed() && details.resourceType !== 'mainFrame') {
+            wc.mainFrame.executeJavaScript(`console.warn(${JSON.stringify(check.reason)})`).catch(() => {});
+          }
+          logger.info(`[preview] ${owner?.entry.sessionId ?? 'no page'}: ${check.reason}`);
+        }
+        callback({ cancel: !check.ok });
+      });
     });
 
     // Cookies to and from other sites, for requests the agent may have
