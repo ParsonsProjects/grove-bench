@@ -87,8 +87,8 @@ describe('Committed', () => {
     const { entries, scopeError } = await committed();
     expect(scopeError).toBeUndefined();
     expect(entries).toEqual([
-      { filePath: 'both.txt', status: 'modified', staged: false, additions: 1, deletions: 1, contentHash: run('rev-parse', 'HEAD:both.txt') },
-      { filePath: 'done.ts', status: 'added', staged: false, additions: 2, deletions: 0, contentHash: run('rev-parse', 'HEAD:done.ts') },
+      { filePath: 'both.txt', status: 'modified', staged: false, additions: 1, deletions: 1, contentHash: `100644 ${run('rev-parse', 'main:both.txt')}-100644 ${run('rev-parse', 'HEAD:both.txt')}` },
+      { filePath: 'done.ts', status: 'added', staged: false, additions: 2, deletions: 0, contentHash: `000000 ${'0'.repeat(40)}-100644 ${run('rev-parse', 'HEAD:done.ts')}` },
     ]);
     expect(await changes('both.txt', false, { base: 'main' })).toEqual(['-both', '+committed']);
     expect(await changes('done.ts', false, { base: 'main' })).toEqual(['+one', '+two']);
@@ -101,6 +101,18 @@ describe('Committed', () => {
     commit({});
     expect((await committed()).entries).toMatchObject([{ filePath: 'moved.txt', status: 'renamed', origPath: 'base.txt', additions: 1, deletions: 1 }]);
     expect(await changes('moved.txt', false, { base: 'main', renamedFrom: 'base.txt' })).toEqual(['-line 5', '+five']);
+  });
+
+  it('tells when the base side of a file changed, though its own content did not', async () => {
+    commit({ 'both.txt': 'mine\n' });
+    const hash = async () => (await committed()).entries.find((e) => e.filePath === 'both.txt')!.contentHash;
+    const before = await hash();
+    run('checkout', '-q', 'main');
+    commit({ 'both.txt': 'theirs\n' });
+    run('checkout', '-q', 'feat');
+    run('merge', '-q', '-s', 'ours', '-m', 'keep mine', 'main');
+    expect(await changes('both.txt', false, { base: 'main' })).toEqual(['-theirs', '+mine']);
+    expect(await hash()).not.toBe(before);
   });
 
   it("lists every commit in an open pull request, also those the local base has", async () => {
@@ -147,11 +159,11 @@ describe('Committed', () => {
 });
 
 describe('Uncommitted', () => {
-  it("compares a staged row by the index's content and the others by the file's", async () => {
+  it("compares a staged row by HEAD's and the index's content, and the others by the index's and the file's", async () => {
     write('both.txt', 'staged\n');
     run('add', 'both.txt');
     const before = await hashes();
-    expect(before).toEqual({ 'staged both.txt': run('rev-parse', ':both.txt') });
+    expect(before).toEqual({ 'staged both.txt': `100644 ${run('rev-parse', 'HEAD:both.txt')}-100644 ${run('rev-parse', ':both.txt')}` });
 
     // Edited after staging: the staged diff is still the same.
     write('both.txt', 'staged\nand edited\n');
@@ -163,8 +175,34 @@ describe('Uncommitted', () => {
     const other = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, input: 'other\n', encoding: 'utf8' }).trim();
     run('update-index', '--cacheinfo', `100644,${other},both.txt`);
     const restaged = await hashes();
-    expect(restaged['staged both.txt']).toBe(other);
+    expect(restaged['staged both.txt']).toContain(other);
+    expect(restaged['staged both.txt']).not.toBe(before['staged both.txt']);
     expect(restaged['both.txt']).not.toBe(edited['both.txt']);
+  });
+
+  it('tells when what a row is compared with changed, and only then', async () => {
+    run('mv', 'base.txt', 'moved.txt');
+    commit({ 'both.txt': 'one\n' }, 'one');
+    commit({ 'both.txt': 'two\n' }, 'two');
+    write('both.txt', 'three\n');
+    const edited = await hashes();
+    // Undoing the commit leaves the file as it is, with more changed in it.
+    run('reset', '-q', 'HEAD~1');
+    const undone = await hashes();
+    expect(undone['both.txt']).not.toBe(edited['both.txt']);
+
+    run('add', 'both.txt');
+    const staged = await hashes();
+    run('reset', '-q', '--soft', 'HEAD~1');
+    const all = await hashes();
+    expect(all['staged both.txt']).not.toBe(staged['staged both.txt']);
+    expect(all['staged moved.txt']).toContain(run('rev-parse', 'HEAD:base.txt'));
+
+    // The rest of a partly staged file is the same diff once that part is committed.
+    write('both.txt', 'four\n');
+    const partly = await hashes();
+    run('commit', '-qm', 'part');
+    expect(await hashes()).toEqual({ 'both.txt': partly['both.txt'] });
   });
 
   it('tells when a file changed with one beside it that has no content to hash, or with hundreds', async () => {
@@ -221,6 +259,18 @@ describe('the files changed on the branch', () => {
     }
   });
 
+  it('keep the file another is a copy of, with git set to find copies', async () => {
+    commit({ 'source.ts': lines(20) });
+    run('config', 'diff.renames', 'copies');
+    write('source.ts', `${lines(20)}more\n`);
+    write('zcopy.ts', lines(20));
+    run('add', '.');
+    const result = await status({ base: 'main' });
+    expect(result.entries).toMatchObject([{ filePath: 'source.ts' }, { filePath: 'zcopy.ts', status: 'copied', origPath: 'source.ts' }]);
+    expect(result.changed).toEqual([{ filePath: 'source.ts', committed: true, uncommitted: true }, { filePath: 'zcopy.ts', uncommitted: true }]);
+    expect(result.uncommitted).toBe(2);
+  });
+
   it('are the uncommitted ones without a base, and says a count it has no base for is unknown', async () => {
     write('both.txt', 'edited\n');
     const result = await status({ base: 'gone' });
@@ -262,6 +312,9 @@ describe('an image', () => {
     expect(await diff('gone.png', false, { base: 'main' })).toEqual(image('gone', null));
     expect(await diff('a.png', true)).toEqual(image('committed', 'staged'));
     expect(await diff('a.png')).toEqual(image('staged', 'on disk'));
+    expect(await diff('new.png')).toEqual(image(null, 'new'));
+    // Git lists it, but has none of its content.
+    run('add', '-N', 'new.png');
     expect(await diff('new.png')).toEqual(image(null, 'new'));
 
     run('add', 'new.png');

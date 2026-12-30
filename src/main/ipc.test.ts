@@ -1932,7 +1932,7 @@ describe('git handlers', () => {
 
     expect(git.resolveMergeBase).toHaveBeenCalledWith(wt, 'main', { timeout: undefined, asPr: true });
     expect(result).toEqual({
-      entries: [{ filePath: 'src/a.ts', status: 'modified', staged: false, additions: 3, deletions: 1, contentHash: to }],
+      entries: [{ filePath: 'src/a.ts', status: 'modified', staged: false, additions: 3, deletions: 1, contentHash: `100644 ${from}-100644 ${to}` }],
       changed: [{ filePath: 'src/a.ts', committed: true }, { filePath: 'new.ts', uncommitted: true }],
       committed: 1, uncommitted: 1, baseRef: 'origin/main',
     });
@@ -1982,8 +1982,17 @@ describe('git handlers', () => {
     expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [], changed: [], uncommitted: 0, stagedAs: ':staged a.ts' });
     expect(order).toEqual(['staged', 'status']);
 
-    await invoke(IPC.GIT_COMMIT, 's1', 'Fix it', ':staged a.ts');
+    vi.mocked(git.commit).mockResolvedValueOnce('The commit was made, but');
+    expect(await invoke(IPC.GIT_COMMIT, 's1', 'Fix it', ':staged a.ts')).toBe('The commit was made, but');
     expect(git.commit).toHaveBeenCalledWith(wt, 'Fix it', ':staged a.ts');
+
+    // What is staged is read once, for the commit and the rows' hashes both.
+    vi.mocked(git.git).mockImplementation(async (args: string[]) => (args[0] === 'status' ? 'M  a.ts\0' : ''));
+    vi.mocked(git.readStaged).mockClear().mockResolvedValue(':100644 100644 aa bb M\0a.ts\0');
+    vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map());
+    expect((await invoke(IPC.GIT_STATUS, 's1')).entries).toMatchObject([{ filePath: 'a.ts', staged: true, contentHash: '100644 aa-100644 bb' }]);
+    expect(git.readStaged).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(git.git).mock.calls.some(([args]) => args.includes('--cached'))).toBe(false);
   });
 
   it('AGENT_CHECKPOINT_FILE_DIFF passes on the name a renamed file had, in the worktree only', async () => {
@@ -2010,7 +2019,7 @@ describe('git handlers', () => {
     await invoke(IPC.GIT_STATUS, 's1', { timeout: 15_000 });
 
     expect(git.git).toHaveBeenCalledWith(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=untracked'], wt, { optionalLocks: false, timeout: 15_000 });
-    expect(git.git).toHaveBeenCalledWith(['diff', ...git.DRAWN_DIFF, '--numstat', '-z', 'HEAD', '--', ':(literal)a.ts'], wt, { timeout: 15_000 });
+    expect(git.git).toHaveBeenCalledWith(['diff', ...git.DRAWN_DIFF, '--raw', '--no-abbrev', '--numstat', '-z', 'HEAD', '--', ':(literal)a.ts'], wt, { timeout: 15_000 });
     expect(git.hashWorkingFiles).toHaveBeenCalledWith(wt, ['a.ts'], { timeout: 15_000 });
     // It runs git with no time limit, and the delete checks don't read it.
     expect(git.gitOperation).not.toHaveBeenCalled();
@@ -2130,7 +2139,7 @@ describe('git handlers', () => {
     it("reads each linked worktree's branch, changes, sync, and unmerged commits", async () => {
       m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? linkedInfo() : undefined));
       vi.mocked(git.currentBranch).mockResolvedValue('feat');
-      vi.mocked(git.git).mockResolvedValue(' M a.ts\0?? b.ts\0');
+      vi.mocked(git.git).mockResolvedValue('MM a.ts\0?? b.ts\0');
       vi.mocked(git.syncStatus).mockResolvedValue({ upstream: 'origin/feat', ahead: 1, behind: 0 });
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockResolvedValue([{ sha: 'a', subject: 'x' }, { sha: 'b', subject: 'y' }] as never);

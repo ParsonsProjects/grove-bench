@@ -298,15 +298,19 @@ class GitStatusStore {
   }
 
   /** Commit what the list shows as staged. Main commits nothing when that
-   *  has changed since; the list is read again before the error says how. */
-  async commit(sessionId: string, message: string): Promise<void> {
+   *  has changed since; the list is read again before the error says how.
+   *  Returns what to say when what is staged couldn't be brought up to date
+   *  after the commit. */
+  async commit(sessionId: string, message: string): Promise<string | undefined> {
+    let note: string | undefined;
     try {
-      await window.groveBench.commit(sessionId, message, this.getStatus(sessionId).stagedAs ?? '');
+      note = await window.groveBench.commit(sessionId, message, this.getStatus(sessionId).stagedAs ?? '');
     } catch (e) {
       await this.reload(sessionId);
       throw e;
     }
     this.scheduleRefresh(sessionId, 100);
+    return note;
   }
 
   /** Continue or abort a rebase, cherry-pick or revert (abort a merge too)

@@ -665,9 +665,9 @@ export interface GitStatusEntry {
   /** Line counts from `git diff --numstat` (combined vs HEAD); absent for untracked files. */
   additions?: number;
   deletions?: number;
-  /** What the row's diff leads to: the blob hash of the content it shows, or
-   *  'deleted'. Lets the UI tell when a file changed since the user last
-   *  viewed it. Only for comparing. */
+  /** What the row's diff goes from and to: the ids git has for both. Lets the
+   *  UI tell when the diff changed since the user last viewed it. Only for
+   *  comparing. */
   contentHash?: string;
 }
 
@@ -2189,8 +2189,10 @@ export interface GroveBenchAPI {
   stageFile(sessionId: string, filePath: string): Promise<void>;
   unstageFile(sessionId: string, filePath: string): Promise<void>;
   /** Commit what the list showed as staged (`shown`, its `stagedAs`), or
-   *  nothing when something else is staged by now: the error says what. */
-  commit(sessionId: string, message: string, shown: string): Promise<void>;
+   *  nothing when something else is staged by now: the error says what.
+   *  Answers with what to tell the user when the commit was made but what is
+   *  staged couldn't be brought up to date. */
+  commit(sessionId: string, message: string, shown: string): Promise<string | undefined>;
   /** Continue a rebase, cherry-pick or revert whose conflicts are resolved (GitStatusResult.operation). */
   continueGitOperation(sessionId: string, kind: GitOperation['kind']): Promise<void>;
   /** Abort a merge, rebase, cherry-pick or revert, back to how the branch was before it. */
