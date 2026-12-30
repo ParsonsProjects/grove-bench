@@ -636,6 +636,20 @@ describe('a tag with the same name as a branch', () => {
     expect(run('for-each-ref', '--format=%(upstream)', 'refs/heads/feat')).toBe('refs/remotes/origin/feat');
   });
 
+  it('goes to the branch of the same name, whatever it tracks and push.default says', async () => {
+    run('push', '-q', 'origin', 'refs/heads/main:refs/heads/main');
+    const main = run('rev-parse', 'refs/heads/main');
+    // As a branch started from origin/main is, made by git's own defaults.
+    run('checkout', '-q', '-b', 'fix', '--track', 'refs/remotes/origin/main');
+    run('config', 'push.default', 'upstream');
+    const fix = commit('fix.txt', 'fix');
+
+    await push(repo, 'fix');
+
+    expect(run('ls-remote', '--heads', 'origin').split('\n').sort()).toEqual([`${fix}\trefs/heads/fix`, `${main}\trefs/heads/main`].sort());
+    expect(run('for-each-ref', '--format=%(upstream)', 'refs/heads/fix')).toBe('refs/remotes/origin/fix');
+  });
+
   it("compares with the base branch, not the tag's commit", async () => {
     expect((await resolveMergeBase(repo, 'main'))?.mergeBase).toBe(latest);
     expect((await branchCommits(repo, 'main')).map((c) => c.subject)).toEqual(['mine 1']);

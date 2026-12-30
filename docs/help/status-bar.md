@@ -153,7 +153,7 @@ Between them are the checks and the comments. A dot says how each check stands:
 
 Each part offers its own action, in grey, only when it isn't the next step, so nothing is offered twice: with commits to push next, **Checks** still has **Fix with agent**. Leaving the tab clears the **new** marks. When an auto turn gives up and needs you, a note at the foot says so until you dismiss it. Other PRs in this thread are listed under the comments, with **Follow** to follow one of them instead.
 
-If a push fails, from here or from the Changes tab, the error shows in the Branch tab: copy it, or **Dismiss** it, or **Retry push**. It also goes away by itself once nothing is left to push. A merge or rebase stopped part way has a line that opens the Changes tab, where you finish or abort it.
+If a push fails, from here or from the Changes tab, the error shows in the Branch tab: copy it, or **Dismiss** it, or **Retry push**. It also goes away by itself once nothing is left to push. A push goes to the branch of the same name on `origin`, never to another branch yours happens to track. While no branch is checked out (an older commit is, say), or a rebase is unfinished, nothing is pushed and the error says why. A merge or rebase stopped part way has a line that opens the Changes tab, where you finish or abort it.
 
 ### Switching branch
 

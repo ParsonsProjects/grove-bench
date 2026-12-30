@@ -763,10 +763,13 @@ export async function commit(cwd: string, message: string): Promise<void> {
   await git(['commit', '-m', message], cwd);
 }
 
-/** Push the branch to origin, setting upstream (idempotent when already set). */
+/** Push the branch to the one of the same name on origin, and make that its
+ *  upstream. The name is given for both sides: with only the local one,
+ *  push.default=upstream sends it to the branch it tracks, which for one
+ *  started from origin/main is main itself. */
 export async function push(cwd: string, branch: string): Promise<void> {
   try {
-    await git(['push', '--set-upstream', 'origin', localRef(branch)], cwd);
+    await git(['push', '--set-upstream', 'origin', `${localRef(branch)}:${localRef(branch)}`], cwd);
   } catch (e) {
     const err = e as GitError | null;
     throw new Error(err?.stderr?.trim() || err?.message || 'git push failed', { cause: e });

@@ -2110,7 +2110,28 @@ describe('pull requests', () => {
     await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow('Bad credentials');
   });
 
+  it('pushes what is checked out now, and refuses while that is no branch', async () => {
+    vi.mocked(git.push).mockClear();
+    vi.mocked(gh.prCreate).mockClear();
+    // The agent switched since the thread's branch was recorded.
+    vi.mocked(git.currentBranch).mockResolvedValue('other');
+    await invoke(IPC.GIT_PUSH, 's1');
+    expect(git.push).toHaveBeenCalledWith(wt, 'other');
+
+    vi.mocked(git.push).mockClear();
+    vi.mocked(git.currentBranch).mockResolvedValue(null);
+    vi.mocked(git.gitOperation).mockResolvedValue(null);
+    await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('No branch is checked out, so nothing was pushed. Commits made like this are on no branch: make a branch to keep them, or switch back to feat.');
+    await expect(invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' })).rejects.toThrow('No branch is checked out');
+    vi.mocked(git.gitOperation).mockResolvedValue({ kind: 'rebase' } as never);
+    await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('A rebase is in progress, so nothing was pushed.');
+    vi.mocked(git.gitOperation).mockResolvedValue(null);
+    expect(git.push).not.toHaveBeenCalled();
+    expect(gh.prCreate).not.toHaveBeenCalled();
+  });
+
   it('PR_CREATE pushes the branch before opening the PR', async () => {
+    vi.mocked(git.currentBranch).mockResolvedValue('feat');
     vi.mocked(gh.prCreate).mockResolvedValue({ number: 7 } as never);
     await invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' });
     expect(git.push).toHaveBeenCalledWith(wt, 'feat');

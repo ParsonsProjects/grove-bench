@@ -110,7 +110,7 @@
   {#if action === 'retry-push'}
     <Button size="xs" onclick={onretrypush} busy={retrying || pushing} data-region-focus class="aria-disabled:cursor-wait">{retrying ? 'Pushing…' : 'Retry push'}</Button>
   {:else if action === 'push'}
-    <Button size="xs" onclick={onpush} busy={pushing} data-region-focus class="aria-disabled:cursor-wait" title="Push this branch's commits to its upstream">
+    <Button size="xs" onclick={onpush} busy={pushing} data-region-focus class="aria-disabled:cursor-wait" title="Push this branch's commits to origin">
       {pushing ? 'Pushing…' : `Push ${plural(sync.ahead, 'commit')}`}
     </Button>
   {:else if action === 'create-pr'}

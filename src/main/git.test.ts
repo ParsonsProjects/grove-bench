@@ -628,7 +628,7 @@ describe('push()', () => {
   it('pushes with --set-upstream to origin', async () => {
     mockExeca.mockResolvedValue(printed(''));
     await push('/repo', 'feat/x');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['push', '--set-upstream', 'origin', 'refs/heads/feat/x'], { cwd: '/repo' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['push', '--set-upstream', 'origin', 'refs/heads/feat/x:refs/heads/feat/x'], { cwd: '/repo' });
   });
 
   it('surfaces stderr on failure', async () => {

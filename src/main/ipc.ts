@@ -1993,19 +1993,23 @@ export function registerHandlers() {
     return link && { path: link.path, branch: link.branch, repoPath: link.repoPath, createdAt: worktree.createdAt };
   }
 
-  /** The branch to push from a checkout. A linked one records only the
-   *  branch it was linked on, so what is checked out now is asked of git. */
-  async function branchToPush(id: string, checkout: Checkout): Promise<string> {
-    if (parseCheckoutId(id).linkedRepo === null) return checkout.branch;
+  /** The branch to push from a checkout: the one checked out now. The
+   *  recorded one can be behind (the agent switched), or not be checked out
+   *  at all, and pushing it then would leave the new commits out unsaid. */
+  async function branchToPush(checkout: Checkout): Promise<string> {
     const branch = await currentBranch(checkout.path);
-    if (!branch) throw new Error('No branch is checked out there, so there is nothing to push');
-    return branch;
+    if (branch) return branch;
+    // Throws what git says when the folder can't be read, which isn't this.
+    const op = await gitOperation(checkout.path);
+    throw new Error(op
+      ? `A ${op.kind} is in progress, so nothing was pushed. Finish or abort it in the Changes tab first.`
+      : `No branch is checked out, so nothing was pushed. Commits made like this are on no branch: make a branch to keep them, or switch back to ${checkout.branch}.`);
   }
 
   ipcMain.handle(IPC.GIT_PUSH, async (_event, id: string) => {
     const checkout = checkoutOf(id);
     if (!checkout) throw new Error(`Worktree not found for session ${id}`);
-    await push(checkout.path, await branchToPush(id, checkout));
+    await push(checkout.path, await branchToPush(checkout));
   });
 
   // Polled to keep what's shown current: background work (background-work.ts).
@@ -2339,7 +2343,7 @@ export function registerHandlers() {
     const worktree = checkoutOf(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     // The branch must exist on origin before gh can open a PR for it.
-    const branch = await branchToPush(sessionId, worktree);
+    const branch = await branchToPush(worktree);
     await push(worktree.path, branch);
     return prCreate(worktree.repoPath, branch, opts);
   });
