@@ -412,6 +412,7 @@
 
   function gapLabel(gap: ContextGap): string {
     const n = gap.toNew - gap.fromNew + 1;
+    if (n === Infinity) return 'More lines below';
     return `${n} hidden line${n === 1 ? '' : 's'}`;
   }
 </script>
@@ -435,9 +436,11 @@
       <button tabindex="-1" onclick={() => expand(gap, 'down')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines below the previous hunk" aria-label="Expand down">
         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
       </button>
-      <button tabindex="-1" onclick={() => expand(gap, 'up')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines above the next hunk" aria-label="Expand up">
-        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
-      </button>
+      {#if n !== Infinity}
+        <button tabindex="-1" onclick={() => expand(gap, 'up')} class="hover:text-cyan-200 px-1" title="Show {EXPAND_STEP} more lines above the next hunk" aria-label="Expand up">
+          <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
+        </button>
+      {/if}
       <span class="ml-1">{gapLabel(gap)}</span>
       <button tabindex="-1" onclick={() => expand(gap, 'all')} class="hover:text-cyan-200 px-1 ml-1" title="Show all hidden lines">all</button>
     {/if}

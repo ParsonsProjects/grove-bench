@@ -15,7 +15,8 @@ export interface HunkRange {
 
 /** A run of hidden lines between (or around) hunks that the user can reveal.
  *  Positions are new-side line numbers (inclusive); `oldOffset` maps a new
- *  line number to the old side (old = new + oldOffset) inside the gap. */
+ *  line number to the old side (old = new + oldOffset) inside the gap.
+ *  `toNew` is Infinity below the last hunk until the file has been read. */
 export interface ContextGap {
   id: string;
   fromNew: number;
@@ -34,6 +35,8 @@ export interface DiffLine {
   hunk?: HunkRange;
   /** Hidden-line gap on expander rows. */
   gap?: ContextGap;
+  /** The file's last line, with no newline after it. */
+  noNewline?: true;
   /** From a replacement shown as its old text, then its new: where a line
    *  sits says nothing about which line it became, so it's never paired
    *  with one for word marks. */
