@@ -61,7 +61,7 @@ To remove an account, click **Remove** in its group. It stops being offered for 
 
 Good to know:
 
-- An account ignores Claude credentials set in your environment (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, the Bedrock and Vertex switches) and `ANTHROPIC_BASE_URL`, so a key or gateway set in your shell can't stand in for it. Your first account still uses them. To send an account through a gateway, set it in that account folder's `settings.json`
+- An account ignores Claude credentials set in your environment (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, the Bedrock and Vertex switches), `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS`, so a key or gateway set in your shell can't stand in for it. Your first account still uses them. To send an account through a gateway, set it in that account folder's `settings.json`
 - **MCP servers** can be managed for any account: pick it under **Agent**. The **Plugins** section manages your first account only; for another account, run `claude plugin` in PowerShell after the `$env:CLAUDE_CONFIG_DIR` part of its sign-in command
 - Threads on another account are named by Grove Bench rather than by Claude
 - Claude Code has been reported to read some files, such as your personal `CLAUDE.md`, from `~/.claude` for every account ([anthropics/claude-code#30230](https://github.com/anthropics/claude-code/issues/30230))

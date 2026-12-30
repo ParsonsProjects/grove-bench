@@ -658,7 +658,7 @@ Accounts are added from the Claude agent's **Add account** button (its adapter d
 An account agent:
 
 - runs Claude Code, `claude auth status`, `claude mcp` and `claude plugin` with `CLAUDE_CONFIG_DIR` set to its folder, and keeps user skills in `<folder>/skills`.
-- drops the credentials, provider switches and `ANTHROPIC_BASE_URL` inherited from Grove's environment (`INHERITED_SIGN_IN_ENV`), which Claude Code would otherwise use over the folder's sign-in ([authentication precedence](https://code.claude.com/docs/en/authentication#authentication-precedence)). Its own saved key still wins, as for the default account, and is checked with Anthropic directly.
+- drops the credentials, provider switches, `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS` inherited from Grove's environment (`INHERITED_SIGN_IN_ENV`), which Claude Code would otherwise use over the folder's sign-in ([authentication precedence](https://code.claude.com/docs/en/authentication#authentication-precedence)). Its own saved key still wins, as for the default account, and is checked with Anthropic directly.
 - signs in with Claude Code's own `claude auth login`, which the user runs in PowerShell with the folder set (the command clears the variable afterwards, and doubles every character PowerShell reads as a single quote, including the typographic ones), so the authentication rules below still hold: Grove never reads the sign-in.
 - has no provider title for its threads: the SDK's `getSessionInfo` reads transcripts in Grove's own process, from Grove's `CLAUDE_CONFIG_DIR`, and takes no folder.
 
