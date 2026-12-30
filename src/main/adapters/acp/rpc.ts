@@ -17,6 +17,21 @@ export class JsonRpcError extends Error {
   }
 }
 
+/** The longest cause errorText adds to a message. */
+const MAX_DETAILS_CHARS = 800;
+
+/** What went wrong, for the thread. An agent built on ACP's TypeScript SDK
+ *  answers an error it didn't expect with just "Internal error" and the
+ *  cause as its data: `details`, or a model API's own error when the cause
+ *  was one as JSON (SDK 2.16.1, core/jsonrpc.js). */
+export function errorText(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  const data = e instanceof JsonRpcError && isRecord(e.data) ? e.data : {};
+  const details = data.details ?? (isRecord(data.error) ? data.error.message : data.message);
+  const cause = typeof details === 'string' ? details.trim() : '';
+  return cause && !message.includes(cause) ? `${message}: ${cause.slice(0, MAX_DETAILS_CHARS)}` : message;
+}
+
 export const RPC_ERRORS = {
   methodNotFound: -32601,
   invalidParams: -32602,

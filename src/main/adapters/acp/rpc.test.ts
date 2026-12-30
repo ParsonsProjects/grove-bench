@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
-import { JsonRpcConnection, JsonRpcError, RPC_ERRORS, type RpcHandlers } from './rpc.js';
+import { JsonRpcConnection, JsonRpcError, RPC_ERRORS, errorText, type RpcHandlers } from './rpc.js';
 
 /** A connection whose agent side is two streams: `send` writes a line as the
  *  agent, `sent` reads what the connection wrote back. */
@@ -24,6 +24,18 @@ function connect(handlers: Partial<RpcHandlers> = {}) {
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+describe('errorText', () => {
+  it('adds the cause an agent keeps in the data, unless the message has it', () => {
+    const text = (message: string, data?: unknown) => errorText(new JsonRpcError(RPC_ERRORS.internal, message, data));
+    expect(text('Internal error', { details: 'No quota left' })).toBe('Internal error: No quota left');
+    expect(text('Internal error', { error: { code: 429, message: 'No quota left' } })).toBe('Internal error: No quota left');
+    expect(text('No quota left', { details: 'No quota left' })).toBe('No quota left');
+    for (const data of [undefined, null, 'x', {}, { details: 5 }, { details: ' ' }]) expect(text('Internal error', data)).toBe('Internal error');
+    expect(errorText(new Error('gone'))).toBe('gone');
+    expect(errorText('gone')).toBe('gone');
+  });
+});
 
 describe('JsonRpcConnection', () => {
   it('matches a response to its request', async () => {

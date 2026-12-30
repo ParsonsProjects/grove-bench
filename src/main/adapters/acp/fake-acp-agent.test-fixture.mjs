@@ -81,7 +81,14 @@ function callStdioTool(server, name, args) {
 async function prompt(params) {
   const sid = params.sessionId;
   const text = params.prompt.find((b) => b.type === 'text')?.text ?? '';
+  // The message itself: Grove's instructions are a block of their own.
+  const last = params.prompt.at(-1)?.text;
   const cwd = process.cwd();
+  if (last === 'fail' || last === 'fail-late') {
+    // Like an agent on ACP's TypeScript SDK: the cause is only in the data.
+    if (last === 'fail-late') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me see' } });
+    throw Object.assign(new Error('Internal error'), { data: { details: 'No quota left' } });
+  }
   if (text === 'wait' || text.endsWith('\n\nwait')) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working' } });
     update(sid, { sessionUpdate: 'tool_call', toolCallId: 'slow', kind: 'execute', title: 'Sleep', status: 'in_progress', rawInput: { command: 'sleep 100' } });
@@ -258,7 +265,7 @@ async function prompt(params) {
 async function handle(msg) {
   const { id, method, params } = msg;
   const reply = (result) => send({ id, result });
-  const fail = (code, message) => send({ id, error: { code, message } });
+  const fail = (code, message, data) => send({ id, error: { code, message, data } });
   switch (method) {
     case 'initialize':
       if (scenario === 'mute') return;
@@ -317,6 +324,8 @@ async function handle(msg) {
         // Like Gemini CLI: the provider's HTTP status as the error's code.
         if (params.prompt.at(-1)?.text === 'http-400') return fail(400, 'API key not valid');
         return reply(await prompt(params));
+      } catch (e) {
+        return fail(-32603, e.message, e.data);
       } finally {
         busy = false;
       }

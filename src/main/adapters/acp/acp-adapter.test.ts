@@ -166,6 +166,14 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it('shows the cause of an error the agent only calls internal', async () => {
+    const handle = await new AcpAdapter(def()).start(config());
+    await until(handle, 'system_init');
+    handle.sendMessage({ text: 'fail' });
+    expect((await until(handle, 'result')).at(-1)).toMatchObject({ isError: true, errors: ['Internal error: No quota left'] });
+    handle.close();
+  });
+
   it('starts a session, streams a turn and asks before an edit', async () => {
     const adapter = new AcpAdapter(def());
     const asked: PermissionRequest[] = [];

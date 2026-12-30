@@ -50,7 +50,7 @@ import { followUpsServer, memoryServer, previewServer, threadServer, type GroveS
 import { startGroveMcpHttp, type GroveMcpHttp } from '../grove-mcp-http.js';
 import { stdioBridgeLaunch } from '../mcp-bridge/launch.js';
 import { listSkills as listSkillsIn, writeSkill, SHARED_SKILL_DIRS, type SkillDirs } from '../../skills.js';
-import { JsonRpcConnection, JsonRpcError, RPC_ERRORS } from './rpc.js';
+import { JsonRpcConnection, JsonRpcError, RPC_ERRORS, errorText } from './rpc.js';
 import {
   ACP_PROTOCOL_VERSION,
   type AcpConfigOption, type AcpInitializeResponse, type AcpMcpServer, type AcpModeState, type AcpModelState,
@@ -780,7 +780,7 @@ export class AcpAdapter implements AgentAdapter {
           note = undefined;
           return text.trim();
         } catch (e) {
-          const message = e instanceof Error ? e.message : String(e);
+          const message = errorText(e);
           throw new Error(stderr.trim() ? `${message}\n${stderr.trim().slice(-800)}` : message, { cause: e });
         } finally {
           sendOptions?.abortSignal?.removeEventListener('abort', abort);
@@ -1138,7 +1138,7 @@ class AcpQuery {
       void this.shutdown();
       return;
     }
-    const message = `${e instanceof Error ? e.message : String(e)}${this.stderrTail.trim() ? `\n${this.stderrTail.trim().slice(-800)}` : ''}`;
+    const message = `${errorText(e)}${this.stderrTail.trim() ? `\n${this.stderrTail.trim().slice(-800)}` : ''}`;
     logger.error(`[${this.def.id}] ${message}`);
     this.events.push({ type: 'error', message });
     void this.shutdown();
@@ -1229,7 +1229,7 @@ class AcpQuery {
         this.emit({ type: 'error', message: error, auth: true, ...(keyRejected ? { keyRejected: true } : {}) });
         shown = true;
       } else {
-        error = e instanceof Error ? e.message : String(e);
+        error = errorText(e);
       }
     }
     this.flushText();
@@ -1371,7 +1371,7 @@ class AcpQuery {
       this.emit({ type: 'result', subtype: 'success', isError: false, numTurns: 0 });
     } catch (e) {
       endOld();
-      this.emit({ type: 'result', subtype: 'error_during_execution', isError: true, errors: [e instanceof Error ? e.message : String(e)] });
+      this.emit({ type: 'result', subtype: 'error_during_execution', isError: true, errors: [errorText(e)] });
     }
   }
 
