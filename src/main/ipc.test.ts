@@ -25,12 +25,13 @@ const m = vi.hoisted(() => {
       'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'usageRecords', 'getSystemInfo', 'setLinked', 'unlinkStopped',
     ),
     worktreeManager: fns(
-      'validateRepo', 'cleanupOrphans', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
+      'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
       'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'listRepos', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote',
       'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'copyProjectFiles', 'unlinkProject',
+      'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
     previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage'),
@@ -89,6 +90,7 @@ vi.mock('./worktree-submodules.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   initSubmodules: vi.fn(),
   readSubmoduleConfig: vi.fn(),
+  submoduleCommits: vi.fn(),
 }));
 vi.mock('./commit-message.js', () => ({ generateCommitMessage: vi.fn() }));
 vi.mock('./notifications.js', () => ({ showOsNotification: vi.fn() }));
@@ -101,7 +103,7 @@ vi.mock('./git.js', async (importOriginal) => {
   const runsGit = [
     'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'fileDiff',
     'fileDiffAgainst', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
-    'stageFile', 'unstageFile', 'commit', 'push', 'syncStatus', 'branchCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
+    'stageFile', 'unstageFile', 'commit', 'push', 'syncStatus', 'branchCommits', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
     'squashSince', 'currentBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
     'gitOperation', 'continueGitOperation', 'abortGitOperation',
   ];
@@ -139,7 +141,7 @@ import { generateBranchName } from './branch-name.js';
 import { generateGoal } from './session-goal.js';
 import { launchEditor } from './editor-launch.js';
 import { detectPackageManager, installDependencies } from './deps-install.js';
-import { initSubmodules, readSubmoduleConfig } from './worktree-submodules.js';
+import { initSubmodules, readSubmoduleConfig, submoduleCommits } from './worktree-submodules.js';
 import { logRendererError } from './crash-handling.js';
 import * as prActions from './pr-actions.js';
 import { applyAttentionBadge } from './attention-badge.js';
@@ -295,6 +297,7 @@ describe('repos', () => {
     m.previewManager.forgetProject.mockRejectedValueOnce(new Error('locked'));
     await invoke(IPC.REPO_REMOVE, '/repo');
     expect(m.previewManager.forgetProject).toHaveBeenCalledWith('/repo');
+    expect(m.worktreeManager.forgetDirectThreads).toHaveBeenCalledWith('/repo');
     expect(m.appState.forgetProject).toHaveBeenCalledWith('/repo');
   });
 });
@@ -1775,20 +1778,23 @@ describe('file handlers', () => {
 
   it('FILE_REVERT strips container and host prefixes and passes staged as a boolean', async () => {
     await invoke(IPC.FILE_REVERT, 's1', '/workspace/src/a.ts');
-    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/a.ts', false, undefined);
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/a.ts', false, undefined, false);
 
     await invoke(IPC.FILE_REVERT, 's1', path.join(wt, 'src', 'b.ts'), 'yes');
-    expect(git.revertFile).toHaveBeenLastCalledWith(wt, path.join('src', 'b.ts'), false, undefined);
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, path.join('src', 'b.ts'), false, undefined, false);
 
     await invoke(IPC.FILE_REVERT, 's1', 'src/c.ts', true);
-    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/c.ts', true, undefined);
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/c.ts', true, undefined, false);
+
+    await invoke(IPC.FILE_REVERT, 's1', 'src/d.ts', false, undefined, true);
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/d.ts', false, undefined, true);
 
     await expect(invoke(IPC.FILE_REVERT, 's1', '../../etc/passwd')).rejects.toThrow('Path traversal');
   });
 
   it("FILE_REVERT checks a rename's old path like the new one", async () => {
     await invoke(IPC.FILE_REVERT, 's1', 'src/new.ts', true, '/workspace/src/old.ts');
-    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/new.ts', true, 'src/old.ts');
+    expect(git.revertFile).toHaveBeenLastCalledWith(wt, 'src/new.ts', true, 'src/old.ts', false);
 
     vi.mocked(git.revertFile).mockClear();
     await expect(invoke(IPC.FILE_REVERT, 's1', 'src/new.ts', true, '../../etc/passwd')).rejects.toThrow('Path traversal');
@@ -1961,17 +1967,34 @@ describe('git handlers', () => {
   it('GIT_BRANCH_COMMITS answers, rather than throws, when it can\'t list them', async () => {
     vi.mocked(git.branchCommits).mockResolvedValueOnce([{ subject: 's', body: '' }]);
     expect(await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'main', { timeout: 15_000 })).toEqual({ commits: [{ subject: 's', body: '' }] });
-    expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000 });
+    expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000, branch: wtInfo().branch });
 
     vi.mocked(git.branchCommits).mockResolvedValueOnce([]);
     await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'main', { merged: ['abc', 7] });
-    expect(git.branchCommits).toHaveBeenLastCalledWith(wt, 'main', { timeout: undefined, merged: ['abc'] });
+    expect(git.branchCommits).toHaveBeenLastCalledWith(wt, 'main', { timeout: undefined, branch: wtInfo().branch, merged: ['abc'] });
 
     vi.mocked(git.branchCommits).mockRejectedValueOnce(new git.MissingBaseError('develop'));
     expect(await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'develop')).toEqual({ commits: [], error: 'No branch named develop', missingBase: true });
 
     vi.mocked(git.branchCommits).mockRejectedValueOnce(new Error('fatal: bad object'));
     expect(await invoke(IPC.GIT_BRANCH_COMMITS, 's1', 'main')).toEqual({ commits: [], error: 'fatal: bad object' });
+  });
+
+  it("GIT_STATUS counts commits on no branch only when asked, and says so when it can't", async () => {
+    vi.mocked(git.git).mockResolvedValue('');
+    vi.mocked(git.looseCommits).mockResolvedValueOnce(2);
+    vi.mocked(submoduleCommits).mockResolvedValueOnce(3);
+    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [] });
+    expect(git.looseCommits).not.toHaveBeenCalled();
+    expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true, timeout: 15_000 })).toEqual({ entries: [], loose: 2, submoduleCommits: 3 });
+    expect(submoduleCommits).toHaveBeenCalledWith(wt, { timeout: 15_000 });
+    // New files in a submodule go with it too: they show as a change to it.
+    const statusArgs = vi.mocked(git.git).mock.calls.map(([args]) => args.at(-1));
+    expect(statusArgs).toEqual(['--ignore-submodules=untracked', '--ignore-submodules=none']);
+    expect(git.looseCommits).toHaveBeenCalledWith(wt, { timeout: 15_000 });
+
+    vi.mocked(git.looseCommits).mockRejectedValueOnce(new Error('timed out'));
+    expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true })).toEqual({ entries: [], error: 'timed out' });
   });
 
   it('GIT_STATUS reads as no operation when checking for one fails', async () => {
@@ -1981,6 +2004,7 @@ describe('git handlers', () => {
   });
 
   it('continues or aborts an operation in the thread\'s worktree, but not while the agent works', async () => {
+    m.worktreeManager.checkoutSharers.mockResolvedValue(['s1']);
     await invoke(IPC.GIT_OPERATION_CONTINUE, 's1', 'rebase');
     expect(git.continueGitOperation).toHaveBeenCalledWith(wt, 'rebase');
     await invoke(IPC.GIT_OPERATION_ABORT, 's1', 'merge');
@@ -1989,6 +2013,29 @@ describe('git handlers', () => {
     m.sessionManager.isMidTurn.mockReturnValue(true);
     await expect(invoke(IPC.GIT_OPERATION_ABORT, 's1', 'merge')).rejects.toThrow('Wait for the agent to finish its turn.');
     expect(git.abortGitOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it('changes no files under another thread working in the same folder', async () => {
+    m.worktreeManager.checkoutSharers.mockResolvedValue(['s1', 's2']);
+    m.sessionManager.isMidTurn.mockImplementation((id: string) => id === 's2');
+    const refused = 'Another thread in this folder is working. Wait for it to finish, then try again.';
+
+    await expect(invoke(IPC.GIT_OPERATION_CONTINUE, 's1', 'rebase')).rejects.toThrow(refused);
+    await expect(invoke(IPC.GIT_OPERATION_ABORT, 's1', 'rebase')).rejects.toThrow(refused);
+    await expect(invoke(IPC.AGENT_REWIND, 's1', 'u1')).rejects.toThrow(refused);
+    await expect(invoke(IPC.AGENT_BRING_BACK_FILES, 's1', 'copy')).rejects.toThrow(refused);
+    expect(git.continueGitOperation).not.toHaveBeenCalled();
+    expect(git.abortGitOperation).not.toHaveBeenCalled();
+    expect(m.sessionManager.rewindFiles).not.toHaveBeenCalled();
+    expect(m.sessionManager.bringBackFiles).not.toHaveBeenCalled();
+
+    // Its files stay as they are.
+    await invoke(IPC.AGENT_REWIND, 's1', 'u1', { conversationOnly: true });
+    expect(m.sessionManager.rewindFiles).toHaveBeenCalledWith('s1', 'u1', { conversationOnly: true });
+    // A turn of its own doesn't stop a rewind, which stops that turn.
+    m.sessionManager.isMidTurn.mockImplementation((id: string) => id === 's1');
+    await invoke(IPC.AGENT_REWIND, 's1', 'u1');
+    expect(m.sessionManager.rewindFiles).toHaveBeenLastCalledWith('s1', 'u1', undefined);
   });
 
   it('GIT_STATUS says so when git fails, rather than reading as a clean tree', async () => {
@@ -2017,12 +2064,13 @@ describe('git handlers', () => {
       vi.mocked(git.syncStatus).mockResolvedValue({ upstream: 'origin/feat', ahead: 1, behind: 0 });
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockResolvedValue([{ sha: 'a', subject: 'x' }, { sha: 'b', subject: 'y' }] as never);
+      vi.mocked(git.looseCommits).mockResolvedValue(1);
 
       const [b, c] = await invoke(IPC.GIT_LINKED_STATUS, 's1');
 
       expect(b).toEqual({
         repoPath: '/b', path: wt, branch: 'feat', uncommitted: 2, sync: { upstream: 'origin/feat', ahead: 1, behind: 0 },
-        base: 'main', unmerged: 2,
+        base: 'main', unmerged: 2, loose: 1,
       });
       // Their PRs are the PR tab's to read (PR_LIST).
       expect(gh.prsForBranches).not.toHaveBeenCalled();
@@ -2037,13 +2085,31 @@ describe('git handlers', () => {
       vi.mocked(git.syncStatus).mockResolvedValue({ upstream: null, ahead: 0, behind: 0 });
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockResolvedValue([]);
+      vi.mocked(git.looseCommits).mockResolvedValue(0);
 
       await invoke(IPC.GIT_LINKED_STATUS, 's1', { timeout: 15_000 });
 
       expect(git.currentBranch).toHaveBeenCalledWith(wt, { timeout: 15_000 });
       expect(git.syncStatus).toHaveBeenCalledWith(wt, { timeout: 15_000 });
-      expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000 });
+      expect(git.branchCommits).toHaveBeenCalledWith(wt, 'main', { timeout: 15_000, branch: 'feat' });
+      expect(git.looseCommits).toHaveBeenCalledWith(wt, { timeout: 15_000 });
       expect(vi.mocked(git.git).mock.calls.some(([args, cwd, o]) => args[0] === 'status' && cwd === wt && (o as { timeout?: number })?.timeout === 15_000)).toBe(true);
+    });
+
+    it("looks into their submodules only for a delete check, and says when it can't", async () => {
+      m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? linkedInfo() : undefined));
+      vi.mocked(git.git).mockResolvedValue('');
+      vi.mocked(git.syncStatus).mockResolvedValue({ upstream: null, ahead: 0, behind: 0 });
+      vi.mocked(git.currentBranch).mockResolvedValue('feat');
+      vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
+      vi.mocked(git.branchCommits).mockResolvedValue([]);
+      vi.mocked(git.looseCommits).mockResolvedValue(0);
+      vi.mocked(submoduleCommits).mockReset().mockResolvedValueOnce(2).mockRejectedValueOnce(new Error('boom'));
+
+      expect((await invoke(IPC.GIT_LINKED_STATUS, 's1'))[0]).not.toHaveProperty('submoduleCommits');
+      expect(submoduleCommits).not.toHaveBeenCalled();
+      expect((await invoke(IPC.GIT_LINKED_STATUS, 's1', { loose: true }))[0]).toMatchObject({ submoduleCommits: 2 });
+      expect((await invoke(IPC.GIT_LINKED_STATUS, 's1', { loose: true }))[0]).toMatchObject({ submoduleCommits: null });
     });
 
     it("reads what git can't as null", async () => {
@@ -2053,10 +2119,11 @@ describe('git handlers', () => {
       vi.mocked(git.syncStatus).mockRejectedValue(new Error('boom'));
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockRejectedValue(new Error('boom'));
+      vi.mocked(git.looseCommits).mockRejectedValue(new Error('boom'));
 
       const [b] = await invoke(IPC.GIT_LINKED_STATUS, 's1');
 
-      expect(b).toMatchObject({ branch: 'feat', uncommitted: null, sync: null, unmerged: null });
+      expect(b).toMatchObject({ branch: 'feat', uncommitted: null, sync: null, unmerged: null, loose: null });
       expect(await invoke(IPC.GIT_LINKED_STATUS, 'unknown')).toEqual([]);
     });
   });
@@ -2107,7 +2174,28 @@ describe('pull requests', () => {
     await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow('Bad credentials');
   });
 
+  it('pushes what is checked out now, and refuses while that is no branch', async () => {
+    vi.mocked(git.push).mockClear();
+    vi.mocked(gh.prCreate).mockClear();
+    // The agent switched since the thread's branch was recorded.
+    vi.mocked(git.currentBranch).mockResolvedValue('other');
+    await invoke(IPC.GIT_PUSH, 's1');
+    expect(git.push).toHaveBeenCalledWith(wt, 'other');
+
+    vi.mocked(git.push).mockClear();
+    vi.mocked(git.currentBranch).mockResolvedValue(null);
+    vi.mocked(git.gitOperation).mockResolvedValue(null);
+    await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('No branch is checked out, so nothing was pushed. Commits made like this are on no branch: make a branch to keep them, or switch back to feat.');
+    await expect(invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' })).rejects.toThrow('No branch is checked out');
+    vi.mocked(git.gitOperation).mockResolvedValue({ kind: 'rebase' } as never);
+    await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('A rebase is in progress, so nothing was pushed.');
+    vi.mocked(git.gitOperation).mockResolvedValue(null);
+    expect(git.push).not.toHaveBeenCalled();
+    expect(gh.prCreate).not.toHaveBeenCalled();
+  });
+
   it('PR_CREATE pushes the branch before opening the PR', async () => {
+    vi.mocked(git.currentBranch).mockResolvedValue('feat');
     vi.mocked(gh.prCreate).mockResolvedValue({ number: 7 } as never);
     await invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' });
     expect(git.push).toHaveBeenCalledWith(wt, 'feat');

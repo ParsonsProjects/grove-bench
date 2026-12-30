@@ -107,6 +107,8 @@ vi.mock('./git.js', () => ({
   isGitRepo: vi.fn().mockResolvedValue(true),
 }));
 
+/** What the next opened threads' checkpoints say of a restore the app quit during. */
+const leftRestore = vi.hoisted(() => ({ value: null as { copy: string; at: number } | null }));
 vi.mock('./checkpoints.js', () => {
   class MockCheckpointManager {
     static instances: MockCheckpointManager[] = [];
@@ -115,6 +117,8 @@ vi.mock('./checkpoints.js', () => {
     captureBaseline = vi.fn().mockResolvedValue(true);
     restore = vi.fn().mockResolvedValue('kept-copy');
     restoreKept = vi.fn().mockResolvedValue('kept-copy-2');
+    restoreNoted = vi.fn().mockResolvedValue(undefined);
+    unfinishedRestore = vi.fn(async () => leftRestore.value);
     pruneAfter = vi.fn().mockResolvedValue(undefined);
     resume = vi.fn().mockResolvedValue(undefined);
     cleanup = vi.fn().mockResolvedValue(undefined);
@@ -5054,6 +5058,54 @@ describe('AgentSessionManager.bringBackFiles()', () => {
   });
 });
 
+describe('a restore Grove Bench quit during', () => {
+  const missing = () => { throw new Error('ENOENT'); };
+  /** Open a thread whose log holds `events`. */
+  async function reopen(id: string, events: AgentEvent[]) {
+    const log = events.map((e) => `${JSON.stringify(e)}\n`).join('');
+    const isLog = (p: unknown) => String(p).endsWith(`${id}.jsonl`);
+    vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => isLog(p) ? { mtimeMs: 1, size: log.length } : missing()) as typeof fs.statSync);
+    vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => isLog(p) ? log : missing());
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    return sessionManager.getSession(id)!;
+  }
+  const offers = (events: AgentEvent[]) => events.filter((e) => e.type === 'files_kept');
+
+  beforeEach(() => { leftRestore.value = { copy: 'left-copy', at: 1234 }; });
+  afterEach(() => {
+    leftRestore.value = null;
+    vi.mocked(fs.statSync).mockImplementation(missing);
+    vi.mocked(fs.readFileSync).mockImplementation(missing);
+  });
+
+  it('is offered back when the thread opens', async () => {
+    const session = await reopen('test-left', [{ type: 'user_message', text: 'hi', uuid: 'u1' }]);
+    await vi.waitFor(() => expect(session.checkpoints.restoreNoted).toHaveBeenCalledWith('test-left', '/repo', 'left-copy'));
+    expect(offers(session.eventHistory)).toEqual([{ type: 'files_kept', reason: 'unfinished', copy: 'left-copy', at: 1234 }]);
+    await sessionManager.destroySession('test-left');
+  });
+
+  it('is not offered twice when the thread has it already', async () => {
+    const offered: AgentEvent = { type: 'files_kept', reason: 'rewind', copy: 'left-copy', at: 1234 };
+    const session = await reopen('test-left-known', [{ type: 'user_message', text: 'hi', uuid: 'u1' }, offered]);
+    await vi.waitFor(() => expect(session.checkpoints.restoreNoted).toHaveBeenCalledWith('test-left-known', '/repo', 'left-copy'));
+    expect(offers(session.eventHistory)).toEqual([offered]);
+    await sessionManager.destroySession('test-left-known');
+  });
+
+  // Git's marker is all that leads to the copy until the offer is on disk.
+  it('forgets a restore only once its offer is written', async () => {
+    leftRestore.value = null;
+    const session = await reopen('test-left-order', []);
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+    await sessionManager.bringBackFiles('test-left-order', 'kept-copy');
+    expect(session.checkpoints.restoreNoted).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(session.checkpoints.restoreNoted).toHaveBeenCalledWith('test-left-order', '/repo', 'kept-copy-2'));
+    expect(session.logBuffer).toEqual([]);
+    await sessionManager.destroySession('test-left-order');
+  });
+});
+
 describe('AgentSessionManager.rewindFiles()', () => {
   it('offers the replaced files back after a rewind of files and thread, but not of the thread only', async () => {
     await sessionManager.createSession({
@@ -5075,6 +5127,61 @@ describe('AgentSessionManager.rewindFiles()', () => {
     expect(keptAt).toBeGreaterThan(rewindAt);
     expect(session.eventHistory[keptAt]).toMatchObject({ type: 'files_kept', reason: 'rewind', copy: 'kept-copy' });
     await sessionManager.destroySession('test-rewind-kept');
+  });
+
+  it('still offers the files from an earlier rewind after one further back, of the thread only too', async () => {
+    const id = 'test-rewind-twice';
+    await sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    for (const text of ['First', 'Second', 'Third']) await sessionManager.sendMessage(id, text);
+    const [first, second, third] = session.eventHistory.filter((e) => e.type === 'user_message') as { uuid: string }[];
+    const offers = () => session.eventHistory.flatMap((e) => (e.type === 'files_kept' ? [{ copy: e.copy, at: e.at }] : []));
+
+    vi.mocked(session.checkpoints.restore).mockResolvedValueOnce('from-third').mockResolvedValueOnce('from-second');
+    await sessionManager.rewindFiles(id, third.uuid);
+    const [fromThird] = offers();
+    expect(fromThird).toEqual({ copy: 'from-third', at: expect.any(Number) });
+
+    // Oldest first, each once, and the earlier one keeps its time.
+    await sessionManager.rewindFiles(id, second.uuid);
+    expect(offers()).toEqual([fromThird, { copy: 'from-second', at: expect.any(Number) }]);
+    const both = offers();
+
+    await sessionManager.rewindFiles(id, first.uuid, { conversationOnly: true });
+    expect(offers()).toEqual(both);
+    // After the rewind's own event: the window cuts the thread on that one.
+    const types = session.eventHistory.map((e) => e.type);
+    expect(types.indexOf('files_kept')).toBeGreaterThan(types.lastIndexOf('rewind'));
+    await sessionManager.destroySession(id);
+  });
+
+  it('still offers the files after /clear, in the window and in the log', async () => {
+    const id = 'test-clear-kept';
+    const win = makeMockWindow();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    await sessionManager.sendMessage(id, 'First');
+    const first = session.eventHistory.find((e) => e.type === 'user_message') as { uuid: string };
+    await sessionManager.rewindFiles(id, first.uuid);
+    await sessionManager.bringBackFiles(id, 'kept-copy');
+    await sessionManager.sendMessage(id, 'Again');
+    const offers = session.eventHistory.filter((e) => e.type === 'files_kept');
+    expect(offers.map((e) => e.reason)).toEqual(['rewind', 'bring_back']);
+
+    // The window has emptied the thread by the time it asks for this.
+    vi.mocked(win.webContents.send).mockClear();
+    sessionManager.clearEventHistory(id);
+    expect(session.eventHistory).toEqual(offers);
+    await vi.waitFor(() => expect(JSON.stringify(vi.mocked(win.webContents.send).mock.calls).match(/"files_kept"/g)).toHaveLength(2));
+
+    // Still each once when the thread is cleared again.
+    sessionManager.clearEventHistory(id);
+    expect(session.eventHistory).toEqual(offers);
+    await sessionManager.destroySession(id);
   });
 
   it('stops a running turn before restoring files', async () => {

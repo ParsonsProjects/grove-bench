@@ -336,7 +336,7 @@
         <span class="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground">
           {syncText}
           {#if gitSync.ahead > 0 && track.next?.step !== 'push'}
-            <Button size="2xs" variant="subtle" onclick={doPush} busy={pushing} title="Push this branch's commits to its upstream">
+            <Button size="2xs" variant="subtle" onclick={doPush} busy={pushing} title="Push this branch's commits to origin">
               {pushing ? 'Pushing…' : 'Push'}
             </Button>
           {/if}

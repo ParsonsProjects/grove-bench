@@ -2,7 +2,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import { z } from 'zod';
 
-import { BOARD_LANES, BOARD_SORTS, COLLAPSIBLE_PANELS, type BoardLayout, type CollapsedPanels, type ConversationGroup, type PrerequisiteStatus, type ProviderUsage, type SessionSortState, type SkillSuggestion } from '../shared/types.js';
+import { BOARD_LANES, BOARD_SORTS, COLLAPSIBLE_PANELS, type BoardLayout, type CollapsedPanels, type ConversationGroup, type PrerequisiteStatus, type ProviderUsage, type SessionSortState, type SkillSuggestion, type TrashedThread } from '../shared/types.js';
 import { migrateRaw, stampSchemaVersion, type Migration } from './persisted-state.js';
 import { readJsonFile, readJsonFileAsync, writeFileAtomic, writeFileAtomicSync, type AtomicWrite, type JsonFileRead } from './json-file.js';
 import { freezeLog } from './freeze-log.js';
@@ -106,6 +106,9 @@ export interface AppState {
   /** What the user said about a project's own agent settings, by repository
    *  and then by the id of each thing they run (project-trust.ts). */
   projectTrust?: Record<string, Record<string, ProjectTrustAnswer>>;
+  /** Threads whose worktrees the sweep put in the trash, until their
+   *  folders are deleted (WorktreeManager.purgeTrash). */
+  trashedThreads?: TrashedThread[];
 }
 
 export type ProjectTrustAnswer = 'use' | 'without';
@@ -239,6 +242,13 @@ const appStateSchema = z.object({
   skillSchedules: skillSchedulesSchema.optional().catch(undefined),
   trayIntroduced: z.boolean().optional().catch(undefined),
   projectTrust: z.record(z.string(), z.record(z.string(), z.enum(['use', 'without'])).catch({})).optional().catch(undefined),
+  trashedThreads: z.array(z.object({
+    name: z.string(),
+    repoPath: z.string(),
+    path: z.string(),
+    shownAt: z.number().finite().optional(),
+    dismissed: z.boolean().optional(),
+  })).optional().catch(undefined),
 }) satisfies z.ZodType<AppState, unknown>;
 
 /** Normalize a raw object into a valid AppState. Never throws. */
@@ -788,6 +798,16 @@ export function loadTrayIntroduced(): boolean {
 /** Saved within SAVE_DELAY_MS; quitting writes what is pending. */
 export function saveTrayIntroduced(): void {
   setSoon('trayIntroduced', true);
+}
+
+/** Threads whose worktrees the sweep put in the trash. */
+export function loadTrashedThreads(): TrashedThread[] {
+  return pick((state) => state.trashedThreads ?? []);
+}
+
+/** Saved within SAVE_DELAY_MS; quitting writes what is pending. */
+export function saveTrashedThreads(threads: TrashedThread[]): void {
+  setSoon('trashedThreads', threads);
 }
 
 /** Saved within SAVE_DELAY_MS: a turn ends in every thread that is running. */

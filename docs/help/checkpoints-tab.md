@@ -30,9 +30,15 @@ When you're ready to rewind, you have two choices. Each asks first, says what it
 
 Either way, this turn and the ones after it leave the thread, and the checkpoints after this one are deleted. That part can't be undone.
 
-The files can be. Before restoring them, Rewind all and Restore files keep a copy of the files as they are, and the thread shows a line saying so, with **Bring them back**. Each line brings back its own copy, and bringing one back keeps a copy of the files it replaces in turn, so you can always swap back. Copies are kept for as long as the thread. Bring them back waits while the agent is working. If the copy can't be made, nothing is restored; if restoring fails partway, the thread says so and offers the copy from just before.
+The files can be. Before restoring them, Rewind all and Restore files keep a copy of the files as they are, and the thread shows a line saying so, with **Bring them back**. Each line brings back its own copy, and bringing one back keeps a copy of the files it replaces in turn, so you can always swap back. What was staged comes back staged, unless the branch has a new commit since the copy was made: then those changes come back unstaged. The lines stay in the thread when a later rewind goes further back, and after a `/clear`, each with the time its copy was made. Copies are kept for as long as the thread. Bring them back waits while the agent is working. If the copy can't be made, nothing is restored; if restoring fails partway, the thread says so and offers the copy from just before. If Grove Bench quits partway, that copy is offered when you next open the thread.
+
+Other threads that work in the same folder share its files, so what they changed goes back too: the question names them. While one of them is working, nothing is restored: wait for it to finish, then try again. **Thread only** still works.
+
+Files inside a submodule are left as they are, whichever commit the project goes back to.
 
 A commit doesn't stop a rewind: Rewind all still takes the files on disk back, so they then show as changes that undo the commit. The commit itself stays in the branch's history.
+
+A merge, rebase, cherry-pick or revert that started after the checkpoint and isn't finished does stop one: going back would leave it open, and finishing it later would drop the changes it was bringing in. Finish or abort it in Changes first, then rewind. **Thread only** still works.
 
 A checkpoint whose message is no longer in the thread (one from before a `/clear`, or the target of an earlier rewind) can only have its files restored; the thread is left untouched. It shows a single **Restore files** button in place of the two above.
 

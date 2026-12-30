@@ -320,7 +320,7 @@ describe('WorkspacePane with room for both', () => {
     store.sessions = store.sessions.map((s) => ({ ...s, linkedRepos: ['/api'] }));
     const linked = checkoutId(SID, '/api');
     mockGroveBench.getPrs.mockImplementation(async (id: string) => (id === linked ? [PR] : []));
-    mockGroveBench.getLinkedStatus.mockResolvedValue([{ repoPath: '/api', path: '/wt/api', branch: 'feat', uncommitted: 0, sync: { upstream: 'origin/feat', ahead: 0, behind: 0 }, base: 'main', unmerged: 1 }]);
+    mockGroveBench.getLinkedStatus.mockResolvedValue([{ repoPath: '/api', path: '/wt/api', branch: 'feat', uncommitted: 0, sync: { upstream: 'origin/feat', ahead: 0, behind: 0 }, base: 'main', unmerged: 1, loose: 0 }]);
     try {
       render(WorkspacePane, { sessionId: SID });
       resize!(1100);

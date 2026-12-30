@@ -243,6 +243,18 @@ describe('checkpoints with real git', () => {
     expect(exists('notes.md')).toBe(false);
   });
 
+  it('still brings them back after the thread is cleared and another turn', async () => {
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('a.ts', 'two\n');
+    const copy = await mgr.restore('s1', wt, 'u1');
+    await mgr.markCleared('s1', wt);
+    await mgr.capture('s1', wt, 'u2');
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('a.ts')).toBe('two\n');
+  });
+
   // The rewind puts the older .gitignore back, under which these files no
   // longer count as ignored. The copy leaves them out, so nothing else has them.
   it('leaves files alone that only the .gitignore since the checkpoint ignores', async () => {
@@ -400,7 +412,7 @@ describe('checkpoints with real git', () => {
     write('a.ts', 'two\n');
     await mgr.restore('s1', wt, 'u1');
     expect(run(['for-each-ref', '--format=%(refname)', 'refs/grove/'], wt).split('\n'))
-      .toEqual(['refs/grove/checkpoints/s1/kept', 'refs/grove/checkpoints/s1/turn/1']);
+      .toEqual(['refs/grove/checkpoints/s1/kept', 'refs/grove/checkpoints/s1/restoring', 'refs/grove/checkpoints/s1/turn/1']);
 
     expect((await mgr.list('s1', wt)).map((c) => c.uuid)).toEqual(['u1']);
     // A new manager, as after a restart, resumes the turns only.
@@ -428,6 +440,93 @@ describe('checkpoints with real git', () => {
     expect(read('a.ts')).toBe('one\n');
   });
 
+  // Claude Code reports in, which is when resume() runs, only after the
+  // prompt: the first checkpoint of a reopened thread comes before it.
+  it('numbers on from the checkpoints a reopened thread already has', async () => {
+    const before = new CheckpointManager();
+    await before.captureBaseline('s1', wt);
+    for (const n of [1, 2]) {
+      await before.capture('s1', wt, `u${n}`);
+      write('a.ts', `after ${n}\n`);
+    }
+    const refs = () => run(['for-each-ref', '--format=%(refname:lstrip=5) %(objectname)', 'refs/grove/checkpoints/s1/turn'], wt).split('\n');
+    const old = refs();
+
+    const reopened = new CheckpointManager();
+    expect(await reopened.capture('s1', wt, 'u3')).toBe(true);
+    await reopened.resume('s1', wt);
+
+    expect(refs().slice(0, 3)).toEqual(old);
+    expect((await reopened.list('s1', wt)).map((c) => c.uuid)).toEqual(['u3', 'u2', 'u1']);
+    // Rewinding to the newest leaves the earlier ones.
+    await reopened.restore('s1', wt, 'u3');
+    await reopened.pruneAfter('s1', wt, 'u3');
+    expect((await reopened.list('s1', wt)).map((c) => c.uuid)).toEqual(['u3', 'u2', 'u1']);
+  });
+
+  describe('with a merge or rebase under way', () => {
+    /** main and feat both change a.ts, and main adds a file. */
+    const diverge = () => {
+      const repo = path.join(tmp, 'repo');
+      fs.writeFileSync(path.join(repo, 'a.ts'), 'main\n');
+      fs.writeFileSync(path.join(repo, 'main-only.ts'), 'from main\n');
+      run(['add', '.'], repo);
+      run(['commit', '-qm', 'main work'], repo);
+      write('a.ts', 'feat\n');
+      run(['commit', '-qam', 'feat work'], wt);
+    };
+    /** Stops on the conflict, which git reports by failing. */
+    const conflict = (...args: string[]) => expect(() => execFileSync('git', args, { cwd: wt, stdio: 'ignore' })).toThrow();
+
+    it.each(['merge', 'rebase'])('refuses to restore to before a %s, and changes nothing', async (kind) => {
+      diverge();
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      conflict(kind, 'main');
+      const was = { status: run(['status', '--porcelain'], wt), a: read('a.ts') };
+
+      await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow(`A ${kind} started since then isn't finished`);
+
+      expect({ status: run(['status', '--porcelain'], wt), a: read('a.ts') }).toEqual(was);
+      // Aborted, as the error says to, it restores.
+      run([kind, '--abort'], wt);
+      await mgr.restore('s1', wt, 'u1');
+      expect(read('a.ts')).toBe('feat\n');
+      expect(run(['branch', '--show-current'], wt)).toBe('feat');
+    });
+
+    it('refuses to bring back files kept before the merge', async () => {
+      diverge();
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      write('a.ts', 'later\n');
+      const copy = await mgr.restore('s1', wt, 'u1');
+      conflict('merge', 'main');
+
+      await expect(mgr.restoreKept('s1', wt, copy)).rejects.toThrow("A merge started since then isn't finished");
+      expect(exists('main-only.ts')).toBe(true);
+    });
+
+    it('restores to a checkpoint taken during the merge, which can then be finished', async () => {
+      diverge();
+      conflict('merge', 'main');
+      const mergeHead = run(['rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD'], wt);
+      const earlier = new Date(Date.now() - 60_000);
+      fs.utimesSync(mergeHead, earlier, earlier);
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      fs.rmSync(path.join(wt, 'main-only.ts'));
+
+      await mgr.restore('s1', wt, 'u1');
+
+      write('a.ts', 'both\n');
+      run(['add', '-A'], wt);
+      run(['commit', '-qm', 'merged'], wt);
+      expect(run(['ls-tree', '--name-only', 'HEAD'], wt)).toContain('main-only.ts');
+      expect(run(['rev-list', '--count', '--merges', 'HEAD'], wt)).toBe('1');
+    });
+  });
+
   it('captures on a branch with no commits yet', async () => {
     const empty = path.join(tmp, 'empty');
     fs.mkdirSync(empty);
@@ -437,5 +536,164 @@ describe('checkpoints with real git', () => {
     const mgr = new CheckpointManager();
     expect(await mgr.capture('s2', empty, 'u1')).toBe(true);
     expect(run(['ls-tree', '--name-only', 'refs/grove/checkpoints/s2/turn/1'], empty)).toBe('first.ts');
+  });
+
+  // Windows doesn't tell `Button.tsx` from `button.tsx`: git writes the first,
+  // then removes the second, which is the same file. (Elsewhere they are two
+  // files, and this passes either way.)
+  it('rewinds a file and a folder renamed only in letter case, and brings them back', async () => {
+    write('Button.tsx', 'button\n');
+    write('Src/deep/x.ts', 'x\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'two'], wt);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    run(['mv', 'Button.tsx', 'button.tsx'], wt);
+    // git mv can't rename a folder to its own name in one step on Windows.
+    run(['mv', 'Src', 'moving'], wt);
+    run(['mv', 'moving', 'src'], wt);
+    run(['commit', '-qm', 'rename'], wt);
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('Button.tsx')).toBe('button\n');
+    expect(read('Src/deep/x.ts')).toBe('x\n');
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('button.tsx')).toBe('button\n');
+    expect(read('src/deep/x.ts')).toBe('x\n');
+    expect(run(['status', '--porcelain'], wt)).toBe('');
+  });
+
+  it('keeps local edits to a file marked assume-unchanged, and the mark', async () => {
+    write('config.json', 'default\n');
+    write('left.json', 'default\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'config'], wt);
+    run(['update-index', '--assume-unchanged', 'config.json', 'left.json'], wt);
+    write('config.json', 'my own settings\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('config.json', 'my own settings, changed since\n');
+    write('a.ts', 'agent\n');
+    expect(await mgr.diff('s1', wt, 'u1')).toContain('my own settings, changed since');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('config.json')).toBe('my own settings\n');
+    expect(read('a.ts')).toBe('one\n');
+    // Without the mark it would show as a change, and go in the next commit.
+    expect(run(['ls-files', '-v', 'config.json', 'left.json'], wt)).toBe('h config.json\nh left.json');
+    expect(run(['status', '--porcelain'], wt)).toBe('');
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('config.json')).toBe('my own settings, changed since\n');
+  });
+
+  it('leaves uncommitted edits in a submodule alone, with submodule.recurse on', async () => {
+    const sub = path.join(tmp, 'sub');
+    fs.mkdirSync(sub);
+    initRepo(sub);
+    fs.writeFileSync(path.join(sub, 'f.txt'), 'v1\n');
+    run(['add', '.'], sub);
+    run(['commit', '-qm', 'sub'], sub);
+    run(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor'], wt);
+    run(['commit', '-qm', 'add vendor'], wt);
+    run(['config', 'submodule.recurse', 'true'], wt);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('vendor/f.txt', 'not committed anywhere\n');
+    write('a.ts', 'agent\n');
+
+    await mgr.restore('s1', wt, 'u1');
+    expect(read('a.ts')).toBe('one\n');
+    expect(read('vendor/f.txt')).toBe('not committed anywhere\n');
+  });
+
+  it('rewinds a project that had no files yet, committed since or not', async () => {
+    const empty = path.join(tmp, 'empty');
+    fs.mkdirSync(empty);
+    initRepo(empty);
+    wt = empty;
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('src/first.ts', 'scaffold\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(exists('src')).toBe(false);
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('src/first.ts')).toBe('scaffold\n');
+
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'first'], wt);
+    await mgr.restore('s1', wt, 'u1');
+    expect(exists('src')).toBe(false);
+  });
+
+  describe('with changes staged', () => {
+    /** a.ts staged as one version and edited since, staged.ts staged alone. */
+    const stageSome = () => {
+      write('a.ts', 'staged version\n');
+      write('staged.ts', 'new\n');
+      run(['add', 'a.ts', 'staged.ts'], wt);
+      write('a.ts', 'edited since\n');
+    };
+
+    it('brings back what was staged, edits since and all', async () => {
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      stageSome();
+
+      const copy = await mgr.restore('s1', wt, 'u1');
+      expect(run(['status', '--porcelain'], wt)).toBe('');
+      run(['reflog', 'expire', '--expire=now', '--all'], wt);
+      run(['gc', '-q', '--prune=now'], wt);
+
+      const rewound = await mgr.restoreKept('s1', wt, copy);
+      expect(run(['show', ':a.ts'], wt)).toBe('staged version');
+      expect(read('a.ts')).toBe('edited since\n');
+      expect(run(['diff', '--cached', '--name-status'], wt)).toBe('M\ta.ts\nA\tstaged.ts');
+
+      // Nothing was staged when these were kept.
+      await mgr.restoreKept('s1', wt, rewound);
+      expect(run(['status', '--porcelain'], wt)).toBe('');
+    });
+
+    // The old index against a new commit would stage undoing that commit.
+    it('stages nothing once the branch has moved on', async () => {
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      stageSome();
+      const copy = await mgr.restore('s1', wt, 'u1');
+      write('later.ts', 'committed since\n');
+      run(['add', '.'], wt);
+      run(['commit', '-qm', 'later'], wt);
+
+      await mgr.restoreKept('s1', wt, copy);
+      expect(run(['diff', '--cached', '--name-only'], wt)).toBe('');
+      expect(read('a.ts')).toBe('edited since\n');
+    });
+  });
+
+  describe('a restore the app quit during', () => {
+    it('leaves its copy to be offered, until it has been', async () => {
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      expect(await mgr.unfinishedRestore('s1', wt)).toBeNull();
+      write('a.ts', 'two\n');
+      const copy = await mgr.restore('s1', wt, 'u1');
+
+      const reopened = new CheckpointManager();
+      const left = await reopened.unfinishedRestore('s1', wt);
+      expect(left?.copy).toBe(copy);
+      expect(Math.abs(Date.now() - (left?.at ?? 0))).toBeLessThan(60_000);
+      await reopened.restoreKept('s1', wt, copy);
+      expect(read('a.ts')).toBe('two\n');
+
+      // The first restore's offer says nothing about the second's.
+      await reopened.restoreNoted('s1', wt, copy);
+      const second = await reopened.unfinishedRestore('s1', wt);
+      expect(second?.copy).not.toBe(copy);
+      await reopened.restoreNoted('s1', wt, second!.copy);
+      expect(await reopened.unfinishedRestore('s1', wt)).toBeNull();
+    });
   });
 });

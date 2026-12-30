@@ -19,7 +19,8 @@ vi.mock('./logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { ThreadBranchMovedError, TRASH_RETENTION_MS, WorktreeManager } from './worktree-manager.js';
+import { ThreadBranchMovedError, WorktreeManager } from './worktree-manager.js';
+import { TRASH_RETENTION_MS } from '../shared/types.js';
 
 // Real git is slow to start on Windows.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -212,6 +213,43 @@ describe('WorktreeManager.unlinkProject', () => {
 
     fs.renameSync(path.join(tmp, 'unplugged'), path.join(tmp, 'usb'));
     expect(git(mine, 'symbolic-ref', '--short', 'HEAD')).toBe('mine');
+  });
+
+  // Git on Windows is reported to delete what a junction points to.
+  it('deletes no files a junction in the worktrees leads to, when they are deleted in place', async () => {
+    const shared = path.join(tmp, 'shared');
+    fs.mkdirSync(shared);
+    fs.writeFileSync(path.join(shared, 'keep.txt'), 'keep');
+    const manager = new WorktreeManager();
+    const { thread, linked } = await linkedThread(manager);
+    // A junction on Windows, a symlink elsewhere.
+    for (const cwd of [thread.path, linked.path]) fs.symlinkSync(shared, path.join(cwd, 'node_modules'), 'junction');
+    // Nothing can be moved aside, as with a file held open on Windows.
+    fs.writeFileSync(path.join(root, '.removing'), '');
+
+    await manager.remove(ID, true);
+
+    expect(fs.existsSync(thread.path)).toBe(false);
+    expect(fs.existsSync(linked.path)).toBe(false);
+    expect(fs.readFileSync(path.join(shared, 'keep.txt'), 'utf8')).toBe('keep');
+    expect(worktreesOf(repoA)).not.toContain(ID);
+    expect(worktreesOf(repoB)).not.toContain(ID);
+    expect(readManifest()).not.toHaveProperty(ID);
+  });
+
+  // Unlocked, a prune while its drive is away would make git forget it.
+  it('leaves a worktree outside the data folder locked when it cannot be removed', async () => {
+    const drive = path.join(tmp, 'dev-drive');
+    fs.mkdirSync(drive);
+    const manager = new WorktreeManager(() => drive);
+    const { linked } = await linkedThread(manager);
+    expect(worktreesOf(repoB)).toMatch(/^locked/m);
+    // Nothing can be moved aside, as with a file held open on Windows.
+    fs.writeFileSync(path.join(drive, '.removing'), '');
+
+    await expect(manager.unlinkProject(ID, repoB, false)).rejects.toThrow('still in use');
+    expect(fs.existsSync(linked.path)).toBe(true);
+    expect(worktreesOf(repoB)).toMatch(/^locked/m);
   });
 
   it('can link the same project again afterwards', async () => {

@@ -23,7 +23,7 @@ src/
     background-work.ts # Marks the app's own polling (git status, PR status) so its git never runs in the main process
     process-host*.ts   # Utility processes git, gh and the agents' programs (claude, ACP agents) launch from, so launches can't freeze the window (3rd Vite entry)
     worktree-manager.ts
-    worktree-submodules.ts # Checks out a new worktree's submodules, which git worktree add leaves empty
+    worktree-submodules.ts # Checks out a new worktree's submodules, which git worktree add leaves empty, and counts the commits only they have before a worktree is deleted
     linked-projects.ts # A thread's other projects, each a worktree on its branch: the folders, protected roots and instruction files the agent gets (docs/linked-projects-plan.md)
     agent-session.ts   # Session lifecycle management
     session-*.ts       # Session types, event log + history, permission prompts, limits, skills, agent config, streamed text merged before IPC, context meter figures saved with the thread

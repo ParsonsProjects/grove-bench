@@ -5,6 +5,7 @@ import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/sv
 import { mockGroveBench } from '../__mocks__/setup.js';
 import FilesKeptBlock from './FilesKeptBlock.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
+import { formatSentTime } from '../lib/message-dates.js';
 
 const SID = 'kept-session';
 
@@ -36,6 +37,12 @@ describe('FilesKeptBlock', () => {
     render(FilesKeptBlock, { sessionId: SID, reason: 'unfinished', copy: 'c3' });
     expect(screen.getByText("Couldn't finish restoring the files, so some may have changed. Kept a copy of them from just before.")).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Bring them back' })).toBeEnabled();
+  });
+
+  it('says when its copy was made, to tell several apart', () => {
+    const at = Date.now();
+    render(FilesKeptBlock, { sessionId: SID, reason: 'rewind', copy: 'c1', at });
+    expect(screen.getByText(formatSentTime(at))).toBeInTheDocument();
   });
 
   it('waits while the agent is working', () => {

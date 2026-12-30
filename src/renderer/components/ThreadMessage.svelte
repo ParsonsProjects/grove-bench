@@ -141,7 +141,7 @@
   <GitIdentityNotice />
 
 {:else if msg.kind === 'files_kept'}
-  <FilesKeptBlock {sessionId} reason={msg.reason} copy={msg.copy} />
+  <FilesKeptBlock {sessionId} reason={msg.reason} copy={msg.copy} at={msg.at} />
 
 {:else if msg.kind === 'cut_off'}
   <CutOffBlock {sessionId} message={msg} />

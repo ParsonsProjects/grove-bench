@@ -23,7 +23,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, commit, push, syncStatus, branchCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
+import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
 import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
@@ -65,7 +65,7 @@ import { perfSteps, logWindowTiming } from './perf-steps.js';
 import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
-import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleEnv } from './worktree-submodules.js';
+import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
 import { applyAttentionBadge } from './attention-badge.js';
 import { closeToTray } from './close-to-tray.js';
 import { replaceMisspelling, addWordToDictionary } from './spellcheck.js';
@@ -179,8 +179,9 @@ function sanitizeWorktreeRelPath(worktreePath: string, filePath: string): { relP
  *  after it still can, once, after files change: diff ignores the setting.
  *  --ignore-submodules=untracked: a checked-out submodule still shows as
  *  changed when a file git tracks in it is, but git doesn't walk each
- *  submodule's folders for new files on every refresh. */
-const statusGit = (cwd: string, timeout?: number) => git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=untracked'], cwd, { optionalLocks: false, timeout });
+ *  submodule's folders for new files on every refresh. `submoduleFiles` has
+ *  it do so, for the checks before a worktree is deleted. */
+const statusGit = (cwd: string, timeout?: number, submoduleFiles = false) => git(['status', '--porcelain=v1', '-z', '--untracked-files=all', `--ignore-submodules=${submoduleFiles ? 'none' : 'untracked'}`], cwd, { optionalLocks: false, timeout });
 
 /** A git timeout the window asked for, in ms: a positive number, or none. */
 function requestedTimeout(ms: unknown): number | undefined {
@@ -340,6 +341,7 @@ export function registerHandlers() {
     await previewManager.forgetProject(repoPath).catch((e: unknown) => {
       logger.warn(`[preview] couldn't clear sign-ins for ${repoPath}:`, e);
     });
+    await worktreeManager.forgetDirectThreads(repoPath);
     // Last, so a failed cleanup leaves the project both shown and remembered.
     forgetProject(repoPath);
   });
@@ -623,8 +625,8 @@ export function registerHandlers() {
         try {
           const config = await worktreeManager.getRepoConfig(opts.repoPath);
           if (config.copyFiles.length > 0) {
-            await worktreeManager.copyUntrackedFiles(worktree.id, config.copyFiles);
-            logger.info(`Copied ${config.copyFiles.length} config file(s) to worktree`);
+            const copied = await worktreeManager.copyUntrackedFiles(worktree.id, config.copyFiles);
+            logger.info(`Copied ${copied} config file(s) to worktree`);
           }
         } catch (e) {
           logger.warn('Failed to copy untracked files:', e);
@@ -1861,12 +1863,12 @@ export function registerHandlers() {
     return link ? { path: link.path } : undefined;
   }
 
-  ipcMain.handle(IPC.FILE_REVERT, async (_event, sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string) => {
+  ipcMain.handle(IPC.FILE_REVERT, async (_event, sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     const { relPath } = sanitizeWorktreeRelPath(worktree.path, filePath);
     const oldPath = typeof renamedFrom === 'string' && renamedFrom ? sanitizeWorktreeRelPath(worktree.path, renamedFrom).relPath : undefined;
-    await revertFile(worktree.path, relPath, staged === true, oldPath);
+    await revertFile(worktree.path, relPath, staged === true, oldPath, shownDeleted === true);
   });
 
   ipcMain.handle(IPC.FILE_DIFF, async (_event, sessionId: string, filePath: string, staged?: boolean, opts?: { base?: string; linkedRepo?: unknown }): Promise<FileDiffResult> => {
@@ -1980,6 +1982,16 @@ export function registerHandlers() {
     await commit(worktree.path, message);
   });
 
+  /** Throw while another thread in `sessionId`'s folder is working: its
+   *  agent would keep editing files that are changing under it, or may be
+   *  the one running the operation. */
+  async function refuseWhileOthersWork(sessionId: string): Promise<void> {
+    const sharers = await worktreeManager.checkoutSharers(sessionId);
+    if (sharers.some((id) => id !== sessionId && sessionManager.isMidTurn(id))) {
+      throw new Error('Another thread in this folder is working. Wait for it to finish, then try again.');
+    }
+  }
+
   // A merge, rebase, cherry-pick or revert stopped part way (GitStatusResult.operation).
   for (const [channel, act] of [[IPC.GIT_OPERATION_CONTINUE, continueGitOperation], [IPC.GIT_OPERATION_ABORT, abortGitOperation]] as const) {
     ipcMain.handle(channel, async (_event, sessionId: string, kind: GitOperation['kind']) => {
@@ -1987,6 +1999,7 @@ export function registerHandlers() {
       if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
       // The agent may be the one running it, or editing the files it touches.
       if (sessionManager.isMidTurn(sessionId)) throw new Error('Wait for the agent to finish its turn.');
+      await refuseWhileOthersWork(sessionId);
       await act(worktree.path, kind);
     });
   }
@@ -2014,19 +2027,23 @@ export function registerHandlers() {
     return link && { path: link.path, branch: link.branch, repoPath: link.repoPath, createdAt: worktree.createdAt };
   }
 
-  /** The branch to push from a checkout. A linked one records only the
-   *  branch it was linked on, so what is checked out now is asked of git. */
-  async function branchToPush(id: string, checkout: Checkout): Promise<string> {
-    if (parseCheckoutId(id).linkedRepo === null) return checkout.branch;
+  /** The branch to push from a checkout: the one checked out now. The
+   *  recorded one can be behind (the agent switched), or not be checked out
+   *  at all, and pushing it then would leave the new commits out unsaid. */
+  async function branchToPush(checkout: Checkout): Promise<string> {
     const branch = await currentBranch(checkout.path);
-    if (!branch) throw new Error('No branch is checked out there, so there is nothing to push');
-    return branch;
+    if (branch) return branch;
+    // Throws what git says when the folder can't be read, which isn't this.
+    const op = await gitOperation(checkout.path);
+    throw new Error(op
+      ? `A ${op.kind} is in progress, so nothing was pushed. Finish or abort it in the Changes tab first.`
+      : `No branch is checked out, so nothing was pushed. Commits made like this are on no branch: make a branch to keep them, or switch back to ${checkout.branch}.`);
   }
 
   ipcMain.handle(IPC.GIT_PUSH, async (_event, id: string) => {
     const checkout = checkoutOf(id);
     if (!checkout) throw new Error(`Worktree not found for session ${id}`);
-    await push(checkout.path, await branchToPush(id, checkout));
+    await push(checkout.path, await branchToPush(checkout));
   });
 
   // Polled to keep what's shown current: background work (background-work.ts).
@@ -2045,24 +2062,28 @@ export function registerHandlers() {
 
   // Polled to keep what's shown current: background work (background-work.ts).
   // Answered, not thrown: each thing that can't be read is null.
-  ipcMain.handle(IPC.GIT_LINKED_STATUS, (_event, sessionId: string, opts?: { timeout?: unknown }) => inBackground(async (): Promise<LinkedProjectStatus[]> => {
+  ipcMain.handle(IPC.GIT_LINKED_STATUS, (_event, sessionId: string, opts?: { timeout?: unknown; loose?: unknown }) => inBackground(async (): Promise<LinkedProjectStatus[]> => {
     const links = worktreeManager.getWorktree(sessionId)?.linked ?? [];
     if (links.length === 0) return [];
     // A check the user waits on (the delete dialogs) kills git after this.
     const timeout = requestedTimeout(opts?.timeout);
     const timed = timeout ? { timeout } : undefined;
+    // Submodules are only looked into for those, not on every poll.
+    const deleting = opts?.loose === true;
     return Promise.all(links.map(async (link): Promise<LinkedProjectStatus> => {
-      const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null };
+      const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null };
       if (!(await pathExists(link.path))) return { ...empty, missing: true };
-      const [branch, porcelain, sync, base] = await Promise.all([
+      const [branch, porcelain, sync, base, loose, inSubmodules] = await Promise.all([
         currentBranch(link.path, timed).catch(() => null),
         // As the Changes tab reads it: every untracked file, and no lock
         // taken that would get in the agent's way.
-        statusGit(link.path, timeout).catch(() => null),
+        statusGit(link.path, timeout, deleting).catch(() => null),
         syncStatus(link.path, timed).catch(() => null),
         getDefaultBranch(link.repoPath).catch(() => null),
+        looseCommits(link.path, timed).catch(() => null),
+        deleting ? submoduleCommits(link.path, timed).catch(() => null) : undefined,
       ]);
-      const unmerged = base ? await branchCommits(link.path, base, timed).then((c) => c.length, () => null) : null;
+      const unmerged = base ? await branchCommits(link.path, base, { ...timed, branch: link.branch }).then((c) => c.length, () => null) : null;
       return {
         ...empty,
         branch,
@@ -2070,6 +2091,8 @@ export function registerHandlers() {
         sync,
         base,
         unmerged,
+        loose,
+        ...(inSubmodules === undefined ? {} : { submoduleCommits: inSubmodules }),
       };
     }));
   }));
@@ -2119,7 +2142,7 @@ export function registerHandlers() {
     if (!worktree) return { commits: [] };
     try {
       const merged = Array.isArray(opts?.merged) ? opts.merged.filter((sha) => typeof sha === 'string') : [];
-      return { commits: await branchCommits(worktree.path, base, { timeout: requestedTimeout(opts?.timeout), ...(merged.length > 0 ? { merged } : {}) }) };
+      return { commits: await branchCommits(worktree.path, base, { timeout: requestedTimeout(opts?.timeout), branch: worktree.branch, ...(merged.length > 0 ? { merged } : {}) }) };
     } catch (e) {
       // Answered, not thrown: the delete dialogs say they couldn't check.
       if (e instanceof MissingBaseError) return { commits: [], error: e.message, missingBase: true };
@@ -2131,10 +2154,12 @@ export function registerHandlers() {
   // ─── Checkpoint rewind ───
 
   ipcMain.handle(IPC.AGENT_REWIND, async (_event, sessionId: string, userMessageId: string, options?: import('../shared/types.js').RewindOptions) => {
+    if (!options?.conversationOnly) await refuseWhileOthersWork(sessionId);
     await sessionManager.rewindFiles(sessionId, userMessageId, options);
   });
 
   ipcMain.handle(IPC.AGENT_BRING_BACK_FILES, async (_event, sessionId: string, copy: string) => {
+    await refuseWhileOthersWork(sessionId);
     await sessionManager.bringBackFiles(sessionId, copy);
   });
 
@@ -2211,8 +2236,12 @@ export function registerHandlers() {
           uncommitted: status.entries.length,
         };
       } else {
-        const raw = await statusGit(cwd, timeout);
+        const raw = await statusGit(cwd, timeout, opts?.loose);
         result = parseGitStatusPorcelain(raw);
+        if (opts?.loose) {
+          result.loose = await looseCommits(cwd, { timeout });
+          result.submoduleCommits = await submoduleCommits(cwd, { timeout });
+        }
       }
       if (result.entries.length === 0) return withOperation(result);
       await attachNumstat(cwd, result.entries, numstatBase, timeout);
@@ -2350,7 +2379,7 @@ export function registerHandlers() {
     const worktree = checkoutOf(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     // The branch must exist on origin before gh can open a PR for it.
-    const branch = await branchToPush(sessionId, worktree);
+    const branch = await branchToPush(worktree);
     await push(worktree.path, branch);
     return prCreate(worktree.repoPath, branch, opts);
   });
@@ -2836,6 +2865,21 @@ export function registerHandlers() {
       if (!w.isDestroyed()) w.webContents.send(IPC.FOLLOW_UPS_CHANGED, change);
     }
   });
+
+  // ─── Threads in the trash (WorktreeManager.trashThreadFolder) ───
+
+  ipcMain.handle(IPC.TRASHED_THREADS_GET, () => worktreeManager.trashedThreads());
+  ipcMain.handle(IPC.TRASHED_THREADS_SHOWN, () => worktreeManager.trashedThreadsShown());
+  ipcMain.handle(IPC.TRASHED_THREADS_DISMISS, () => worktreeManager.dismissTrashedThreads());
+  ipcMain.handle(IPC.TRASHED_THREADS_OPEN, () => {
+    const first = worktreeManager.trashedThreads()[0];
+    if (first) shell.showItemInFolder(first.path);
+  });
+  worktreeManager.onThreadsTrashed = () => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send(IPC.TRASHED_THREADS_CHANGED);
+    }
+  };
 
   // ─── Settings ───
 

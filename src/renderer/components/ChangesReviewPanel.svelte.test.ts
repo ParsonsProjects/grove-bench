@@ -395,13 +395,14 @@ describe('ChangesReviewPanel — revert warnings', () => {
     expect(await view.findByText(/its unstaged edits too/)).toBeInTheDocument();
   });
 
-  it('says reverting a file added with git add -N deletes it', async () => {
-    const view = await openRevertFor([entry('src/new.ts', { staged: false, status: 'added' })]);
+  // 'copied': one like another file, with status.renames=copies.
+  it.each(['added', 'copied'] as const)('says reverting a file added with git add -N deletes it, shown as %s', async (status) => {
+    const view = await openRevertFor([entry('src/new.ts', { staged: false, status })]);
     const dialog = within(await view.findByRole('dialog'));
     expect(dialog.getByText('Discard file?')).toBeInTheDocument();
     expect(dialog.getByText(/was added with/)).toHaveTextContent('src/new.ts was added with git add -N, so git has none of its content, and reverting it deletes it from disk. This cannot be undone.');
     await fireEvent.click(dialog.getByRole('button', { name: 'Discard' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', false, undefined);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', false, undefined, false);
   });
 
   it('says reverting a staged copy deletes it', async () => {
@@ -416,7 +417,7 @@ describe('ChangesReviewPanel — revert warnings', () => {
     const dialog = within(await view.findByRole('dialog'));
     expect(dialog.getByText(/was renamed from/)).toHaveTextContent('src/new.ts was renamed from src/old.ts. Reverting puts src/old.ts back as last committed and deletes src/new.ts, with the changes shown here. This cannot be undone.');
     await fireEvent.click(dialog.getByRole('button', { name: 'Revert' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', true, 'src/old.ts');
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', true, 'src/old.ts', false);
   });
 
   it('shows why a revert failed, next to its button', async () => {
@@ -426,10 +427,16 @@ describe('ChangesReviewPanel — revert warnings', () => {
     expect(await view.findByRole('alert')).toHaveTextContent(/^Can't undo the rename while something is at src\/old\.ts\. Move it, then try again\.$/);
   });
 
+  it('says a deleted file was shown as deleted, so one written again since is kept', async () => {
+    const view = await openRevertFor([entry('src/gone.ts', { staged: false, status: 'deleted' })]);
+    await fireEvent.click(within(await view.findByRole('dialog')).getByRole('button', { name: 'Revert' }));
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/gone.ts', false, undefined, true);
+  });
+
   it("leaves a copy's source alone", async () => {
     const view = await openRevertFor([entry('src/copy.ts', { staged: true, status: 'copied', origPath: 'src/orig.ts' })]);
     await fireEvent.click(within(await view.findByRole('dialog')).getByRole('button', { name: 'Discard' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/copy.ts', true, undefined);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/copy.ts', true, undefined, false);
   });
 
   it('says reverting a staged new file deletes it', async () => {
@@ -1401,7 +1408,7 @@ describe('ChangesReviewPanel with linked projects', () => {
 
     // The branch's PR into develop arrives after the first read.
     mockGroveBench.getLinkedStatus.mockResolvedValue([{
-      repoPath: LINKED, path: '/wt/billing', branch: 'fix-login', uncommitted: 0, sync: null, base: 'main', unmerged: 0,
+      repoPath: LINKED, path: '/wt/billing', branch: 'fix-login', uncommitted: 0, sync: null, base: 'main', unmerged: 0, loose: 0,
     }]);
     await linkedStore.refresh(SID);
     prStore.prsBySession = { [checkoutId(SID, LINKED)]: [{ number: 9, url: 'u', state: 'OPEN', headRefName: 'fix-login', baseRefName: 'develop' }] };

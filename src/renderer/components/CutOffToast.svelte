@@ -9,6 +9,7 @@
   import PlayIcon from '@lucide/svelte/icons/play';
   import XIcon from '@lucide/svelte/icons/x';
   import { toastTimer } from '../lib/toast-timer.js';
+  import { nameList } from '../lib/name-list.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { cutOffReasonText } from '../../shared/cut-off.js';
@@ -22,15 +23,8 @@
     onClose: () => void;
   } = $props();
 
-  const MAX_NAMES = 3;
-
   let one = $derived(threads.length === 1);
-  let names = $derived.by(() => {
-    const shown = threads.slice(0, MAX_NAMES).map((t) => t.name);
-    const more = threads.length - shown.length;
-    if (more > 0) return `${shown.join(', ')} and ${more} more`;
-    return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : (shown[0] ?? '');
-  });
+  let names = $derived(nameList(threads.map((t) => t.name)));
   // Said once when they all stopped the same way, as a quit cuts every one.
   let why = $derived.by(() => {
     const first = threads[0]?.cutOff;

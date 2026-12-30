@@ -28,7 +28,7 @@ If there's no branch to compare against yet (for example, before the first commi
 Files are organized into these groups:
 
 - **Conflicts**: Files a merge, rebase or cherry-pick left in conflict (only when there are some). They come first, marked **U** in amber
-- **Staged**: Files added to the git staging area, ready to be committed
+- **Staged**: Files added to the git staging area, ready to be committed. Unstaging a renamed file unstages both names, so it then shows as the old file deleted and a new one
 - **Changes**: Modified files that haven't been staged yet
 - **Untracked**: New files that git isn't tracking yet
 
@@ -83,7 +83,7 @@ GitHub doesn't let you approve or request changes on your own PR, so for a PR yo
 
 Each modified file has a **Revert** button that resets it to its last committed state. Use this if the agent made an unwanted change to a specific file. New (untracked) files show **Discard** instead, which deletes the file. Both ask you to confirm first. Reverting a file that is new to git (staged as new, or added with `git add -N`) deletes it too, and the confirmation says so.
 
-Reverting a renamed file undoes the rename: the old name comes back and the new one is deleted. If something else is at the old name by then, such as a new file or a folder, Revert stops and says so rather than overwrite it. Move it, then try again.
+Reverting a renamed file undoes the rename: the old name comes back and the new one is deleted. If something else is at the old name by then, such as a new file or a folder, Revert stops and says so rather than overwrite it. Move it, then try again. Reverting a deleted file, which brings it back, works the same way.
 
 A file with a merge conflict has no **Revert**: resolve the conflict, or abort what stopped on it (see below).
 
@@ -98,4 +98,4 @@ Edit the file to keep what you want and remove the markers, or ask the agent to.
 - **A merge** finishes with a commit, in **Uncommitted**. The commit box is filled in with git's message for it ("Merge branch 'main' into feat"), and **Commit** waits until no conflicts are left. If every conflict went your branch's way, so nothing is staged, the box still shows, as **Commit merge**. If files aren't staged, the box says how many the commit leaves out: a resolution you unstaged again would be one. If the merge ends some other way, git's message is taken out of the box again, unless you edited it.
 - **A rebase, cherry-pick or revert** finishes with **Continue** in the strip, which keeps each commit's own message. There's no commit box meanwhile, as a commit would add another one. A rebase may stop again at a later commit's conflicts: the strip then shows the next step. A commit whose resolution leaves no change is dropped, as git's rebase does (with git's apply backend, the default before git 2.26, git asks you to skip it yourself, with `git rebase --skip` in the terminal). A rebase won't continue while files have changes that aren't staged: stage them or undo them first. When picking several commits, if git stopped before it could start the next one (a file in the way, say), git's continue would skip that commit, so the strip says so and its button reads **Skip** and the commit. To pick it instead, abort and start again.
 
-To give up instead, click **Abort** in the strip, which asks first: the branch goes back to how it was before it started, and the conflicts you resolved are lost. If a commit was made by hand part way through picking several, git won't take the branch back, so there's no **Abort**: continue, or stop where it is with `git cherry-pick --quit` (`git revert --quit` for a revert) in the terminal. Continue and Abort wait while the agent is working, since it may be the one running it.
+To give up instead, click **Abort** in the strip, which asks first: the branch goes back to how it was before it started, and the conflicts you resolved are lost. If a commit was made by hand part way through picking several, git won't take the branch back, so there's no **Abort**: continue, or stop where it is with `git cherry-pick --quit` (`git revert --quit` for a revert) in the terminal. Continue and Abort wait while the agent is working, or another thread in the same folder is, since either may be the one running it.

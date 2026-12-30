@@ -31,6 +31,9 @@ class SessionStore {
   repos = $state<string[]>([]);
   /** Projects that are plain folders, not git repositories. */
   folderRepos = $state<string[]>([]);
+  /** Projects whose folder wasn't there at launch (a drive not connected,
+   *  say), so their threads aren't listed. */
+  missingRepos = $state<string[]>([]);
   /** The open thread, or null (the landing, the draft). Moving off a thread
    *  notes the time in lastLeftAt, and opening one puts it in the history. */
   get activeSessionId(): string | null {
@@ -203,6 +206,16 @@ class SessionStore {
   removeRepo(path: string) {
     this.repos = this.repos.filter((r) => r !== path);
     this.setFolderProject(path, false);
+    this.setMissingProject(path, false);
+  }
+
+  isMissingProject(path: string): boolean {
+    return this.missingRepos.includes(path);
+  }
+
+  setMissingProject(path: string, missing: boolean) {
+    if (missing === this.missingRepos.includes(path)) return;
+    this.missingRepos = missing ? [...this.missingRepos, path] : this.missingRepos.filter((r) => r !== path);
   }
 
   isFolderProject(path: string): boolean {

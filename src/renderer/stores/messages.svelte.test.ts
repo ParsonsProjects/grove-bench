@@ -629,9 +629,19 @@ describe('ingestEvent: files_kept', () => {
   it('adds the line offering the replaced files back after the rewind', () => {
     messageStore.ingestEvent(SID, { type: 'user_message', text: 'First', uuid: 'u1' });
     messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'u1' });
-    messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1' });
+    messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 });
 
-    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'files_kept', reason: 'rewind', copy: 'c1' }]);
+    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 }]);
+  });
+
+  it('shows it again, once, when main sends it after /clear', () => {
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'First', uuid: 'u1' });
+    messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 });
+    messageStore.pendingClear[SID] = true;
+    messageStore.ingestEvent(SID, { type: 'system_init', sessionId: SID, model: 'opus', tools: [] });
+    messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 });
+
+    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'system' }, { kind: 'files_kept', copy: 'c1', at: 5 }]);
   });
 
   // The files on disk changed: the Changes list and the checkpoint diffs follow.
@@ -2569,6 +2579,64 @@ describe('executeRewind', () => {
   it('calls rewindSession on the API bridge', async () => {
     await messageStore.executeRewind(SID, 'cp-1');
     expect(mockGroveBench.rewindSession).toHaveBeenCalledWith(SID, 'cp-1', undefined);
+  });
+
+  describe('with messages queued', () => {
+    const stopped = { type: 'result', subtype: 'error_during_execution', isError: true } as unknown as AgentEvent;
+    const queued = () => messageStore.getQueue(SID).map((m) => m.displayText);
+    const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+
+    /** A turn at work on 'first', with one message queued behind it. */
+    function midTurn() {
+      messageStore.isReady[SID] = true;
+      say('first');
+      messageStore.ingestEvent(SID, { type: 'user_message', text: 'first', uuid: 'u1' });
+      expect(say('follow-up')).toBe('queued');
+      mockGroveBench.sendMessage.mockClear();
+    }
+
+    // Main stops the turn first, and its result comes before the rewind does.
+    for (const filesOnly of [false, true]) {
+      it(`holds them when it stops a turn (filesOnly: ${filesOnly})`, async () => {
+        midTurn();
+        mockGroveBench.rewindSession.mockImplementationOnce(async () => {
+          messageStore.ingestEvent(SID, stopped);
+          expect(messageStore.sendQueuedNow(SID, messageStore.getQueue(SID)[0].id)).toBe(false);
+          messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'u1', ...(filesOnly ? { filesOnly } : {}) });
+        });
+        await messageStore.executeRewind(SID, 'u1', { filesOnly });
+        expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+        expect(queued()).toEqual(['follow-up']);
+        expect(messageStore.isQueuePaused(SID)).toBe(true);
+
+        messageStore.resumeQueue(SID);
+        expect(mockGroveBench.sendMessage).toHaveBeenCalledTimes(1);
+        expect(queued()).toEqual([]);
+      });
+    }
+
+    it('holds them when it stopped the turn and then failed', async () => {
+      midTurn();
+      mockGroveBench.rewindSession.mockImplementationOnce(async () => {
+        messageStore.ingestEvent(SID, stopped);
+        throw new Error("A merge started since then isn't finished.");
+      });
+      await expect(messageStore.executeRewind(SID, 'u1')).rejects.toThrow("isn't finished");
+      expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      expect(queued()).toEqual(['follow-up']);
+      expect(messageStore.isQueuePaused(SID)).toBe(true);
+    });
+
+    it('sends one written while files were restored, once they are', async () => {
+      messageStore.isReady[SID] = true;
+      mockGroveBench.rewindSession.mockImplementationOnce(async () => {
+        expect(say('meanwhile')).toBe('queued');
+        expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      });
+      await messageStore.executeRewind(SID, 'u1', { filesOnly: true });
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledTimes(1);
+      expect(queued()).toEqual([]);
+    });
   });
 });
 

@@ -20,6 +20,8 @@ vi.mock('./logger.js', () => ({
 }));
 
 import { WorktreeManager } from './worktree-manager.js';
+import { resetAppStateForTests } from './app-state.js';
+import { TRASH_RETENTION_MS } from '../shared/types.js';
 
 // Real git is slow to start on Windows.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -65,6 +67,89 @@ afterEach(() => {
   vi.mocked(app.getPath).mockImplementation((name: string) => `/mock/${name}`);
   // Retried: on Windows a git process that just exited can still hold the folder.
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
+
+describe('switching branch while an operation is unfinished, with real git', () => {
+  const at = (cwd: string, message: string, text: string) => {
+    fs.writeFileSync(path.join(cwd, 'a.txt'), text);
+    git(cwd, 'add', 'a.txt');
+    git(cwd, 'commit', '-qm', message);
+  };
+  const setUp = async () => {
+    git(repo, 'branch', 'other');
+    const manager = new WorktreeManager();
+    const { path: cwd } = await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1' });
+    at(cwd, 'mine', 'mine\n');
+    at(repo, 'theirs', 'theirs\n');
+    return { manager, cwd };
+  };
+  const inProgress = (kind: string) => ({ success: false, error: `A ${kind} is in progress in this checkout. Finish or abort it in the Changes tab first, then switch.` });
+
+  it('refuses mid-merge, a new branch too, so the commit is still a merge', async () => {
+    const { manager, cwd } = await setUp();
+    // Resolved to its own side: nothing shows as changed.
+    git(cwd, 'merge', '-q', '-s', 'ours', '--no-commit', 'main');
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
+
+    expect(await manager.switchBranch('b1', 'other')).toEqual(inProgress('merge'));
+    expect(await manager.switchBranch('b1', 'n2', { create: true })).toEqual(inProgress('merge'));
+
+    git(cwd, 'commit', '-qm', 'merged');
+    expect(git(cwd, 'log', '-1', '--format=%p').split(' ')).toHaveLength(2);
+    expect(await manager.switchBranch('b1', 'other')).toMatchObject({ success: true, branch: 'other' });
+  });
+
+  it('refuses mid-rebase, so finishing it leaves the branch its own commits', async () => {
+    const { manager, cwd } = await setUp();
+    // Stopped between two steps, with a clean tree.
+    git(cwd, '-c', 'sequence.editor=sed -i.bak s/^pick/edit/', 'rebase', '-q', '-i', 'HEAD~1');
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
+
+    expect(await manager.switchBranch('b1', 'other')).toEqual(inProgress('rebase'));
+    expect(await manager.switchBranch('b1', 'n2', { create: true })).toEqual(inProgress('rebase'));
+
+    git(cwd, '-c', 'core.editor=true', 'rebase', '--continue');
+    expect(git(cwd, 'log', '-1', '--format=%s', 'n1')).toBe('mine');
+  });
+});
+
+describe("copying the project's config files into a new worktree, with real git", () => {
+  const commit = (cwd: string, files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), text);
+    git(cwd, 'add', '-f', ...Object.keys(files));
+    git(cwd, 'commit', '-qm', 'config');
+  };
+  const inWorktree = (name: string) => fs.readFileSync(path.join(wtPath, name), 'utf8');
+
+  it("copies what git doesn't track, and leaves the branch's own files alone", async () => {
+    // The branch moved on from the version the project folder has.
+    commit(repo, { '.nvmrc': '18\n', '.npmrc': 'registry=https://old\n' });
+    commit(wtPath, { '.nvmrc': '22\n', '.npmrc': 'registry=https://new\n' });
+    fs.writeFileSync(path.join(repo, '.env'), 'SECRET=1\n');
+    const m = new WorktreeManager();
+
+    const { copyFiles } = await m.getRepoConfig(repo);
+    expect(copyFiles).toEqual(['.env', '.npmrc', '.nvmrc']);
+    expect(await m.copyProjectFiles(repo, wtPath, [...copyFiles, '.gone'])).toBe(1);
+
+    expect(inWorktree('.env')).toBe('SECRET=1\n');
+    expect(inWorktree('.nvmrc')).toBe('22\n');
+    expect(inWorktree('.npmrc')).toBe('registry=https://new\n');
+    expect(git(wtPath, 'status', '--porcelain', '-uno')).toBe('');
+  });
+
+  it("doesn't bring in a file only the project folder's branch has", async () => {
+    commit(repo, { '.nvmrc': '18\n' });
+    expect(await new WorktreeManager().copyProjectFiles(repo, wtPath, ['.nvmrc'])).toBe(0);
+    expect(fs.existsSync(path.join(wtPath, '.nvmrc'))).toBe(false);
+  });
+
+  it("doesn't write over a file the branch tracks and the project folder doesn't", async () => {
+    commit(wtPath, { '.npmrc': 'registry=https://new\n' });
+    fs.writeFileSync(path.join(repo, '.npmrc'), 'registry=https://mine\n');
+    expect(await new WorktreeManager().copyProjectFiles(repo, wtPath, ['.npmrc'])).toBe(0);
+    expect(inWorktree('.npmrc')).toBe('registry=https://new\n');
+  });
 });
 
 // Git records a worktree under its real path, and Grove by the way it got
@@ -497,5 +582,59 @@ describe('an existing branch that only a remote has, with real git', () => {
     await expect(new WorktreeManager().create({ repoPath: clone, branchName: 'v1', id: 'b1', useExisting: true }))
       .rejects.toThrow('Branch "v1" does not exist');
     expect(git(clone, 'worktree', 'list').split('\n')).toHaveLength(1);
+  });
+});
+
+describe('a project deleted and cloned again', () => {
+  beforeEach(() => {
+    resetAppStateForTests();
+    const manifest = readManifest();
+    manifest[ID].displayName = 'Add polling';
+    fs.writeFileSync(manifestPath(), JSON.stringify(manifest));
+    fs.writeFileSync(path.join(wtPath, 'work.txt'), 'not committed\n');
+    // The new clone knows nothing of the thread's worktree.
+    const clone = path.join(tmp, 'clone');
+    git(tmp, 'clone', '-q', repo, clone);
+    fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    fs.renameSync(clone, repo);
+  });
+  afterEach(() => resetAppStateForTests());
+
+  it('says which threads went and where their files are, until closed', async () => {
+    const manager = new WorktreeManager();
+    const told = vi.fn();
+    manager.onThreadsTrashed = told;
+    expect(await manager.cleanupOrphans(repo)).toBe(1);
+
+    expect(readManifest()).not.toHaveProperty(ID);
+    expect(told).toHaveBeenCalledTimes(1);
+    const [thread, ...more] = manager.trashedThreads();
+    expect(more).toEqual([]);
+    expect(thread).toEqual({ name: 'Add polling', repoPath: repo, path: expect.stringContaining(path.join(root, '.trash')) });
+    expect(fs.readFileSync(path.join(thread.path, 'work.txt'), 'utf8')).toBe('not committed\n');
+
+    // After a restart too.
+    expect(new WorktreeManager().trashedThreads()).toHaveLength(1);
+    manager.dismissTrashedThreads();
+    expect(manager.trashedThreads()).toEqual([]);
+  });
+
+  it('deletes the files a week after the notice was shown, not a week after they moved', async () => {
+    const manager = new WorktreeManager();
+    await manager.cleanupOrphans(repo);
+    const { path: files } = manager.trashedThreads()[0];
+    // Shut for a month: nobody has been told yet.
+    const back = Date.now() + 30 * 86_400_000;
+    expect(await manager.purgeTrash(back)).toBe(0);
+
+    expect(manager.trashedThreadsShown(back)).toEqual([expect.objectContaining({ shownAt: back })]);
+    // Shown again later, it still counts from the first time.
+    expect(manager.trashedThreadsShown(back + 1000)).toEqual([expect.objectContaining({ shownAt: back })]);
+    expect(await manager.purgeTrash(back + TRASH_RETENTION_MS - 1)).toBe(0);
+    expect(fs.existsSync(files)).toBe(true);
+
+    expect(await manager.purgeTrash(back + TRASH_RETENTION_MS)).toBe(1);
+    expect(fs.existsSync(files)).toBe(false);
+    expect(manager.trashedThreads()).toEqual([]);
   });
 });

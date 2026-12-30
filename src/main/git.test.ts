@@ -628,7 +628,7 @@ describe('push()', () => {
   it('pushes with --set-upstream to origin', async () => {
     mockExeca.mockResolvedValue(printed(''));
     await push('/repo', 'feat/x');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['push', '--set-upstream', 'origin', 'refs/heads/feat/x'], { cwd: '/repo' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['push', '--set-upstream', 'origin', 'refs/heads/feat/x:refs/heads/feat/x'], { cwd: '/repo' });
   });
 
   it('surfaces stderr on failure', async () => {
@@ -807,7 +807,7 @@ describe('revertFile()', () => {
     status('M  a.ts');
     ok();
     await revertFile('/repo', 'a.ts', true);
-    expect(gitCalls()[0]).toEqual(['status', '--porcelain=v1', '-z']);
+    expect(gitCalls()[0]).toEqual(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
   });
 
   it('deletes a file staged as new, which isn\'t in HEAD', async () => {

@@ -35,7 +35,7 @@ beforeEach(() => {
   // Main's links, as the status read after a link reports them.
   linkedInMain = ['/code/shared'];
   groveBench().getLinkedStatus.mockImplementation(async () => linkedInMain.map((repoPath) => ({
-    repoPath, path: `/wt/${repoPath}`, branch: 'fix-login', uncommitted: 0, sync: null, base: 'main', unmerged: 0,
+    repoPath, path: `/wt/${repoPath}`, branch: 'fix-login', uncommitted: 0, sync: null, base: 'main', unmerged: 0, loose: 0,
   })));
 });
 

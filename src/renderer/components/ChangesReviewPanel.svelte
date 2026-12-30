@@ -309,7 +309,8 @@
   let confirmEntry = $state<GitStatusEntry | null>(null);
   let revertingFiles = $state<Set<string>>(new Set());
   /** Why the last revert failed, by the entry's key: git refuses, or main
-   *  does (a rename whose old path is taken, or a file that changed since). */
+   *  does (a rename or a deleted file whose path is taken, or a file that
+   *  changed since). */
   let revertError = $state<{ key: string; message: string } | null>(null);
 
   function confirmRevert() {
@@ -324,7 +325,7 @@
     revertError = null;
     try {
       // A rename's old path comes back; a copy's source was never removed.
-      await gitStatusStore.revertFile(sessionId, entry.filePath, entry.staged, entry.status === 'renamed' ? entry.origPath : undefined);
+      await gitStatusStore.revertFile(sessionId, entry.filePath, entry.staged, entry.status === 'renamed' ? entry.origPath : undefined, entry.status === 'deleted');
     } catch (e) {
       revertError = { key, message: stripIpcErrorPrefix(e instanceof Error ? e.message : String(e)) };
     } finally {
@@ -541,13 +542,13 @@
         {@const isUntracked = confirmEntry.status === 'untracked'}
         <!-- Revert on a staged entry runs `git checkout HEAD`, which also
              drops edits not staged yet, and on a new file `git rm -f`, which
-             deletes it: one staged as new or as a copy, or an unstaged add,
-             which is a file added with `git add -N` (revertFile reads both
+             deletes it: one staged as new or as a copy, or an unstaged add or
+             copy, which is a file added with `git add -N` (revertFile reads both
              the same way, and refuses a conflict). Say so, rather than "the
              changes shown here". -->
         {@const entryPath = confirmEntry.filePath}
         {@const isNewStaged = confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
-        {@const isIntentToAdd = !confirmEntry.staged && confirmEntry.status === 'added'}
+        {@const isIntentToAdd = !confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
         {@const alsoUnstaged = confirmEntry.staged && gitStatus.entries.some((e) => !e.staged && e.filePath === entryPath)}
         <Dialog.Header>
           <Dialog.Title>{isUntracked || isNewStaged || isIntentToAdd ? 'Discard file?' : 'Revert file?'}</Dialog.Title>

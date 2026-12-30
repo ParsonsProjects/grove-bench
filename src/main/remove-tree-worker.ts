@@ -16,14 +16,9 @@
  */
 import fs from 'node:fs';
 import { parentPort } from 'node:worker_threads';
-import { handleRemoveRequest, isRemoveRequest } from './remove-tree-protocol.js';
+import { handleRemoveRequest, isRemoveRequest, RM_OPTIONS } from './remove-tree-protocol.js';
 
 (process as { noAsar?: boolean }).noAsar = true;
-
-/** As removeDirectoryWithRetry: a file Windows briefly holds (antivirus,
- *  the indexer) is tried again, a little later each time. Waiting blocks
- *  only this thread. */
-const RM_OPTIONS = { recursive: true, force: true, maxRetries: 3, retryDelay: 200 } as const;
 
 if (parentPort) {
   const port = parentPort;

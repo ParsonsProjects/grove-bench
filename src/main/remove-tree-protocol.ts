@@ -39,3 +39,8 @@ export function handleRemoveRequest(request: RemoveRequest, rm: (path: string) =
     };
   }
 }
+
+/** How the delete thread deletes a folder. As removeDirectoryWithRetry: a
+ *  file Windows briefly holds (antivirus, the indexer) is tried again, a
+ *  little later each time. Waiting blocks only that thread. */
+export const RM_OPTIONS = { recursive: true, force: true, maxRetries: 3, retryDelay: 200 } as const;

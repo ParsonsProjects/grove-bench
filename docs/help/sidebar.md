@@ -33,7 +33,7 @@ In a view grouped by project (such as **Projects**), each project you have added
 
 Threads within a project are listed below the project name. If multiple threads share the same branch, they are listed together under that branch name. Click the branch name to fold them.
 
-To remove a project, hover its heading and click the bin. Grove Bench asks first and says what goes with it: every thread in the project and its copy of the project (worktree). It warns you when any of them is still running (its agent will be stopped) or has uncommitted changes. You can also delete their branches, and it warns you when a branch has commits its base branch doesn't. If it can't check a thread (its copy is broken or gone, or git doesn't answer within 15 seconds), it says how many, and **Remove** waits until you tick **Remove anyway**. If the project has no branch by the base branch's name, it says so: set **Default base branch** in Settings (Git & worktrees) to the one it uses. The project folder itself is never touched. A project that a thread in another project also works in (**Also works in**) can't be removed until that thread is deleted: the dialog names it.
+To remove a project, hover its heading and click the bin. Grove Bench asks first and says what goes with it: every thread in the project and its copy of the project (worktree). It warns you when any of them is still running (its agent will be stopped) or has uncommitted changes, commits on no branch, or commits in a submodule that aren't pushed. You can also delete their branches, and it warns you when a branch has commits its base branch doesn't. If it can't check a thread (its copy is broken or gone, or git doesn't answer within 15 seconds), it says how many, and **Remove** waits until you tick **Remove anyway**. If the project has no branch by the base branch's name, it says so: set **Default base branch** in Settings (Git & worktrees) to the one it uses. The project folder itself is never touched. A project that a thread in another project also works in (**Also works in**) can't be removed until that thread is deleted: the dialog names it.
 
 ## Groups
 
@@ -145,13 +145,21 @@ Right-click a thread, or press `Shift+F10` on it, to access:
 - **Export Thread…**: save the thread to a file. As Markdown it has the messages and a line for each tool call, without tool output, thinking or the contents of attached files; pick JSON in the save dialog for every event the thread saved
 - **Close Thread** — Shut down a live thread's agent and take it out of **Open**, but keep the thread, so you can pick it up again later
 - **New Group…**, **Add to**, **Move to**, **Remove from**: put the thread in a group, or take it out (see Groups above)
-- **Delete Thread**: remove the thread and its copy of the project, and optionally its branch. It warns first when files have uncommitted changes, or, if you also delete the branch, when the branch has commits its base branch doesn't have. Commits in a PR that was merged into the base branch don't count, even if it was squashed: it says which PR has them. A thread that also works in other projects takes its copies of them with it, and it checks those the same way; their branches are deleted too only if the thread made them. If it can't check (the thread's copy is broken or gone, the project has no branch by the base branch's name, or git doesn't answer within 15 seconds), it says so, and **Delete** waits until you tick **Delete anyway**
+- **Delete Thread**: remove the thread and its copy of the project, and optionally its branch. It warns first when files have uncommitted changes, or, if you also delete the branch, when the branch has commits its base branch doesn't have. It also warns when the thread's copy has commits on no branch (made while an older commit was checked out, say), as those can be lost even if you keep the branch. The same goes for commits in its submodules that aren't pushed: a submodule's commits are kept with the thread's copy, not on its branch. Commits in a PR that was merged into the base branch don't count, even if it was squashed: it says which PR has them. A thread that also works in other projects takes its copies of them with it, and it checks those the same way; their branches are deleted too only if the thread made them. If it can't check (the thread's copy is broken or gone, the project has no branch by the base branch's name, or git doesn't answer within 15 seconds), it says so, and **Delete** waits until you tick **Delete anyway**
 
 Hovering a row shows its full name and, when goals are on (see [The thread](thread-tab.md)), what the thread is trying to get done. Hovering it, or moving to it from the keyboard, also shows a quick button (`Delete` presses it): an **✕** to close an open thread (it asks first if the thread is still working), or a bin to delete a closed one (it always asks first).
 
 Closing or deleting the thread you have open takes you back to the landing screen. Only **Done** opens another thread in its place.
 
 Grove Bench also starts on the landing screen. The threads you had open are listed there and in **Open**, and none of them starts its agent until you open it.
+
+### When a project's folder isn't there
+
+If a project's folder isn't found when Grove Bench starts, such as one on a drive that isn't connected, the project stays in the list and says so, and its threads aren't listed. They are kept: connect the drive or put the folder back, then restart Grove Bench. Removing the project meanwhile also deletes its threads that run in the project folder.
+
+### When a project was deleted and cloned again
+
+A new clone doesn't know the copies (worktrees) your threads worked in, so those threads can't go on and leave the list. Their files aren't deleted straight away: a notice names the threads, and **Open folder** shows the files, so you can copy out work you hadn't pushed. They are deleted a week after the notice was first shown. It comes back each time you start Grove Bench until you close it, and closing it doesn't delete the files any sooner.
 
 ## Starting threads and adding projects
 
@@ -161,7 +169,7 @@ Grove Bench also starts on the landing screen. The threads you had open are list
 ## At the foot
 
 - **N closed**: list the closed threads, by day. Open one to carry on with it, which goes back to your view; so does clicking the count again, or **Back**
-- **Clean up old threads** (broom icon) — Review and remove closed threads inactive past a chosen cutoff. Removal deletes the worktree (branches are kept unless you opt in). Threads with uncommitted changes are flagged and left unselected, so nothing with unsaved work is removed unless you explicitly tick it. **Select all** says how many it leaves out for that reason. Threads marked To do show **to do** and are left out the same way, by **Select all** and **Select merged** too. If you tick one yourself, the confirmation says so. When the GitHub CLI is available, each row also shows the state of the pull request on its branch (open, draft, merged, closed or none), and **Select merged** ticks only the threads whose PR has been merged. Running threads are never listed.
+- **Clean up old threads** (broom icon) — Review and remove closed threads inactive past a chosen cutoff. Removal deletes the worktree (branches are kept unless you opt in). Threads with uncommitted changes, commits on no branch, or commits in a submodule that aren't pushed, are flagged and left unselected, so nothing with unsaved work is removed unless you explicitly tick it. **Select all** says how many it leaves out for that reason. Threads marked To do show **to do** and are left out the same way, by **Select all** and **Select merged** too. If you tick one yourself, the confirmation says so. When the GitHub CLI is available, each row also shows the state of the pull request on its branch (open, draft, merged, closed or none), and **Select merged** ticks only the threads whose PR has been merged. Running threads are never listed.
 - **Settings** (gear icon, or `Ctrl+,`): open application settings
 - **Fold** (panel icon): fold the sidebar down to its rail
 

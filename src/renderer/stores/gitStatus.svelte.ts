@@ -194,12 +194,14 @@ class GitStatusStore {
 
   // ── Git write actions (proxy the CLI via IPC, then refresh status) ──
 
-  /** Revert a file via git checkout, or undo a rename (`renamedFrom`, its old path). */
-  async revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string): Promise<void> {
+  /** Revert a file via git checkout, or undo a rename (`renamedFrom`, its old
+   *  path). `shownDeleted`: its row said deleted, so main refuses if it no
+   *  longer is. */
+  async revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void> {
     // Refreshed even when it fails: a rename may be half undone, or the
     // file may have changed under the list.
     try {
-      await window.groveBench.revertFile(sessionId, filePath, staged, renamedFrom);
+      await window.groveBench.revertFile(sessionId, filePath, staged, renamedFrom, shownDeleted);
     } finally {
       this.scheduleRefresh(sessionId, 100);
     }

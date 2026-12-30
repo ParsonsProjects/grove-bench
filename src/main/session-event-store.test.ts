@@ -164,6 +164,26 @@ describe('SessionEventStore', () => {
     expect(fs.readFileSync(s.eventLogPath, 'utf8')).toBe('');
   });
 
+  // Stopped half way, a write over the log would leave part of the thread.
+  it('replace() leaves the whole log as it was when the write fails part way', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('partway');
+    store.append(s, text('one'));
+    store.append(s, text('two'));
+    await store.flush(s);
+    const write = vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (file, data) => {
+      fs.writeFileSync(file as string, (data as string).slice(0, 5));
+      throw new Error('stopped');
+    });
+
+    await store.replace(s, [text('one')]);
+    write.mockRestore();
+
+    expect(logLines('partway')).toEqual([text('one'), text('two')]);
+    expect(fs.readdirSync(getEventsDir()).filter((f) => f.includes('partway'))).toEqual(['partway.jsonl']);
+  });
+
   it('writes to one log in the order they were asked for', async () => {
     const store = new TestStore();
     store.ensureDir();
@@ -398,6 +418,9 @@ describe('SessionEventStore', () => {
     store.clearStored('e');
 
     expect(store.load('e')).toEqual([]);
+
+    store.clearStored('e', [text('kept'), text('too')]);
+    expect(store.load('e')).toEqual([text('kept'), text('too')]);
   });
 
   it('searches a live history and a stopped conversation\'s log', () => {

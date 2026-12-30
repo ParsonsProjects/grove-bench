@@ -104,6 +104,10 @@ function turnInFlight(session: ManagedSession): boolean {
   return !!session.turnHandle && session.turnHandle === session.queryHandle;
 }
 
+/** The offers to bring files back (Bring them back) among `events`: what a
+ *  cut in the history keeps. */
+const keptFileOffers = (events: readonly AgentEvent[]) => events.filter((e) => e.type === 'files_kept');
+
 /** Whether a user message is still in the thread. Only then can a rewind to
  *  its checkpoint take the thread back too; otherwise just its files can be
  *  restored. rewindFiles and listCheckpoints both decide by this. */
@@ -545,6 +549,8 @@ class AgentSessionManager {
     // 'default' until a mode_sync arrives, and adapters don't report the
     // mode a query starts in.
     emit({ type: 'mode_sync', mode: session.permissionMode, source: 'session' });
+
+    if (eventHistory.length > 0) void this.offerUnfinishedRestore(session);
 
     // Let sendMessage() wait for the first queryHandle instead of dropping a
     // prompt that arrives while adapter.start() is still in flight (the
@@ -3142,7 +3148,7 @@ class AgentSessionManager {
       }
       const copy = await this.restoreKeeping(session, () => session.checkpoints.restore(id, session.worktreePath, userMessageId));
       session.emit?.({ type: 'rewind', toMessageId: userMessageId, filesOnly: true });
-      session.emit?.({ type: 'files_kept', reason: 'rewind', copy });
+      this.offerCopy(session, 'rewind', copy);
       return;
     }
 
@@ -3201,7 +3207,10 @@ class AgentSessionManager {
     }
 
     // After the cut, so the offer to bring the files back stays in the thread.
-    if (copy) session.emit?.({ type: 'files_kept', reason: 'rewind', copy });
+    // So do the ones from earlier restores that the cut took out: git still
+    // has their copies, and nothing else in the app leads to them.
+    for (const e of keptFileOffers(cutEvents)) session.emit?.(e);
+    if (copy) this.offerCopy(session, 'rewind', copy);
 
     if (forkPoint && canFork) {
       // True rewind: resume the same conversation truncated at the last kept
@@ -3240,7 +3249,31 @@ class AgentSessionManager {
     // (after a rewind) edits nothing, so it isn't stopped and started again.
     if (turnInFlight(session)) await this.interruptQuery(id);
     const kept = await this.restoreKeeping(session, () => session.checkpoints.restoreKept(id, session.worktreePath, copy));
-    session.emit?.({ type: 'files_kept', reason: 'bring_back', copy: kept });
+    this.offerCopy(session, 'bring_back', kept);
+  }
+
+  /** Offer the copy a restore kept back in the thread. Git's marker for the
+   *  restore goes once the offer is in the log: until then, a crash would
+   *  leave nothing in the thread that leads to the copy. */
+  private offerCopy(session: ManagedSession, reason: 'rewind' | 'bring_back' | 'unfinished', copy: string, at = Date.now()): void {
+    session.emit?.({ type: 'files_kept', reason, copy, at });
+    void this.events.flush(session).then(() => session.checkpoints.restoreNoted(session.id, session.worktreePath, copy));
+  }
+
+  /** Grove Bench quit during the thread's last restore, before it could offer
+   *  the files back: offer them now. */
+  private async offerUnfinishedRestore(session: ManagedSession): Promise<void> {
+    try {
+      const left = await session.checkpoints.unfinishedRestore(session.id, session.worktreePath);
+      if (!left || session.destroying) return;
+      if (session.eventHistory.some((e) => e.type === 'files_kept' && e.copy === left.copy)) {
+        await session.checkpoints.restoreNoted(session.id, session.worktreePath, left.copy);
+      } else {
+        this.offerCopy(session, 'unfinished', left.copy, left.at);
+      }
+    } catch (err) {
+      logger.warn(`Couldn't check ${session.id} for an unfinished restore:`, err);
+    }
   }
 
   /** Run a restore that keeps a copy of the files it replaces. One that fails
@@ -3250,7 +3283,7 @@ class AgentSessionManager {
       return await restore();
     } catch (err) {
       const copy = (err as { copy?: unknown }).copy;
-      if (typeof copy === 'string') session.emit?.({ type: 'files_kept', reason: 'unfinished', copy });
+      if (typeof copy === 'string') this.offerCopy(session, 'unfinished', copy);
       throw err;
     }
   }
@@ -3340,7 +3373,9 @@ class AgentSessionManager {
 
   /** Clear event history (in-memory and on disk) for a session.
    *  Called after /clear so replays don't resurrect old messages.
-   *  Triggers memory auto-save before wiping so context isn't lost. */
+   *  Triggers memory auto-save before wiping so context isn't lost.
+   *  The offers to bring files back stay, as in a rewind: git keeps their
+   *  copies with the thread, and nothing else in the app leads to them. */
   clearEventHistory(id: string): void {
     const session = this.sessions.get(id);
     if (session) {
@@ -3349,7 +3384,10 @@ class AgentSessionManager {
         memoryAutosave.triggerAutoSave(this.autoSaveOptions(session));
       }
       this.saveThreadLimitsBeforeCut(session);
+      const offers = keptFileOffers(session.eventHistory);
       void this.events.replace(session, []);
+      // Sent again, as the window has emptied the thread by now.
+      for (const e of offers) session.emit?.(e);
       // The cleared context is gone: the meter waits for the next reply.
       session.contextUsage = null;
       session.savedContextUsage = null;
@@ -3362,7 +3400,7 @@ class AgentSessionManager {
       });
     } else {
       // Session not running — clear disk log directly
-      this.events.clearStored(id);
+      this.events.clearStored(id, keptFileOffers(this.events.load(id)));
     }
     worktreeManager.saveContextUsage(id, null).catch((e) => {
       logger.warn(`Failed to forget the context usage of ${id}:`, e);

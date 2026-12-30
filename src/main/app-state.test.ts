@@ -60,6 +60,7 @@ import {
   loadTodoSessionIds, saveTodoSessionIds,
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
+  loadTrashedThreads, saveTrashedThreads,
   loadProjectTrust, saveProjectTrust,
   loadBoardViews, saveBoardViews,
   loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds,
@@ -310,6 +311,20 @@ describe('saving', () => {
     await appStateSaved();
     resetAppStateForTests(); // the next launch
     expect(loadTrayIntroduced()).toBe(true);
+  });
+
+  it('remembers the threads whose files are in the trash', async () => {
+    useDisk(undefined);
+    expect(loadTrashedThreads()).toEqual([]);
+    const threads = [
+      { name: 'Fix login', repoPath: '/work/shop', path: '/data/.trash/a', shownAt: 5 },
+      { name: 'Tidy up', repoPath: '/work/shop', path: '/data/.trash/b' },
+    ];
+    saveTrashedThreads(threads);
+    vi.advanceTimersByTime(500);
+    await appStateSaved();
+    resetAppStateForTests(); // the next launch
+    expect(loadTrashedThreads()).toEqual(threads);
   });
 
   it("remembers the answers about each project's own settings, the last 500 for each", () => {

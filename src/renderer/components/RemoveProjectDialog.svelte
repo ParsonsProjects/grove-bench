@@ -17,9 +17,16 @@
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
   import { errorMessage } from '../../shared/error-message.js';
 
-  let { sessionId, status: s, onclose }: { sessionId: string; status: LinkedProjectStatus; onclose: () => void } = $props();
+  /** Main kills each git command the check runs after this, as for Delete. */
+  const CHECK_TIMEOUT_MS = 15_000;
 
-  /** Read again as the dialog opens, so its warnings are current. */
+  let { sessionId, status, onclose }: { sessionId: string; status: LinkedProjectStatus; onclose: () => void } = $props();
+
+  /** Read again as the dialog opens, so its warnings are current, with what
+   *  the header's list leaves out (submodules). One that can't be read again
+   *  may hold changes: it says so. */
+  let checked = $state<LinkedProjectStatus | null>(null);
+  let s = $derived(checked ?? status);
   let checking = $state(true);
   let deleteBranch = $state(false);
   let removing = $state(false);
@@ -28,7 +35,11 @@
   let name = $derived(store.repoDisplayName(s.repoPath));
 
   onMount(() => {
-    void linkedStore.refresh(sessionId).finally(() => { checking = false; });
+    const { repoPath } = status;
+    void window.groveBench.getLinkedStatus(sessionId, { timeout: CHECK_TIMEOUT_MS, loose: true })
+      .then((all) => { checked = all.find((l) => l.repoPath === repoPath) ?? null; })
+      .catch(() => { checked = { ...status, uncommitted: null }; })
+      .finally(() => { checking = false; });
   });
 
   async function remove() {
@@ -58,13 +69,23 @@
       </Dialog.Description>
     </Dialog.Header>
     {#if !checking}
-      {#if !s.missing && s.uncommitted === null}
+      {#if !s.missing && (s.uncommitted === null || s.loose === null || s.submoduleCommits === null)}
         <p class="text-xs text-amber-500 mt-1" role="alert">
           Couldn't check the worktree for uncommitted changes. Any it has will be lost.
         </p>
       {:else if s.uncommitted}
         <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-uncommitted">
           {s.uncommitted} {s.uncommitted === 1 ? 'file has' : 'files have'} uncommitted changes there that will be lost.
+        </p>
+      {/if}
+      {#if s.loose}
+        <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-loose">
+          {s.loose} {s.loose === 1 ? "commit there isn't" : "commits there aren't"} on any branch, so removing the worktree can lose {s.loose === 1 ? 'it' : 'them'}.
+        </p>
+      {/if}
+      {#if s.submoduleCommits}
+        <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-submodule">
+          {s.submoduleCommits} {s.submoduleCommits === 1 ? "commit in its submodules isn't" : "commits in its submodules aren't"} pushed, so removing the worktree can lose {s.submoduleCommits === 1 ? 'it' : 'them'}.
         </p>
       {/if}
     {/if}

@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef } from './git.js';
+import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, isTracked, gitOperation } from './git.js';
 import { logger } from './logger.js';
-import { removeDirectory, removeDirectoryWithRetry, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
+import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
-import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, ThreadContextUsage, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
+import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, ThreadContextUsage, TrashedThread, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
+import { TRASH_RETENTION_MS } from '../shared/types.js';
+import { loadTrashedThreads, saveTrashedThreads } from './app-state.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
 import { adapterRegistry } from './adapters/index.js';
 import type { AutoNameDecision, DisplayNameSource, DisplayNameState } from './session-auto-name.js';
@@ -27,8 +29,6 @@ const TRASH_DIR = '.trash';
  *  its id. Nothing else in a trash is purged: Settings > Git's folder is
  *  the user's, and may hold a .trash of its own. */
 const TRASH_NAME = /^(\d+)-[0-9a-f]{8}-./;
-/** How long a folder stays in the trash before it is deleted. */
-export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60_000;
 /** Where remove() moves a thread's worktree folder while its files are
  *  deleted in the background: in the folder that holds the worktree, so the
  *  move is a rename on the same drive. Unlike the trash, nothing here is
@@ -505,6 +505,16 @@ export class WorktreeManager {
     try {
       await git(['worktree', 'unlock', wtPath], repoPath);
     } catch { /* not locked, or git no longer knows it */ }
+  }
+
+  /** Lock a worktree outside the data folder again, as create made it. */
+  private async lockWorktree(repoPath: string, wtPath: string): Promise<void> {
+    if (isPathInside(this.getWorktreeRoot(), wtPath)) return;
+    try {
+      await git(['worktree', 'lock', wtPath], repoPath);
+    } catch (e) {
+      logger.warn(`Could not lock worktree ${wtPath} again: ${String(e)}`);
+    }
   }
 
   /**
@@ -1157,23 +1167,16 @@ export class WorktreeManager {
           void this.finishRemoval(id, moved, path.dirname(wtPath));
           return;
         }
-        // Retry chain for Windows file locking
+        // Something holds a file open: delete it where it is, trying again
+        // for a while, as a shell or agent may still be letting go of it.
+        // Not with `git worktree remove`: git on Windows is reported to
+        // delete what a junction in it points to (a shared node_modules).
         try {
-          await git(['worktree', 'remove', wtPath], repoPath);
-        } catch {
-          try {
-            await git(['worktree', 'remove', '--force', wtPath], repoPath);
-          } catch {
-            try {
-              // A PTY shell or agent process may still be releasing its cwd;
-              // back off briefly before giving up.
-              await removeDirectoryWithRetry(wtPath);
-              await this.forgetWorktree(repoPath, wtPath);
-            } catch (e) {
-              dirRemoved = false;
-              logger.warn(`Worktree ${id} is still locked; deferring removal to the background sweep: ${e}`);
-            }
-          }
+          await removeTree(wtPath);
+          await this.forgetWorktree(repoPath, wtPath);
+        } catch (e) {
+          dirRemoved = false;
+          logger.warn(`Worktree ${id} is still locked; deferring removal to the background sweep: ${e}`);
         }
       }
 
@@ -1301,14 +1304,13 @@ export class WorktreeManager {
             .catch((e: unknown) => logger.warn(`Could not delete ${moved} yet; the sweep will: ${String(e)}`));
         } else if (!inPlace) {
           // Deleting in place could stop part way and leave a worktree, still
-          // linked, with files missing. Left whole instead.
+          // linked, with files missing. Left whole instead, and locked again,
+          // or a prune while its drive is away would make git forget it.
+          await this.lockWorktree(link.repoPath, link.path);
           throw new Error(`Files in the worktree of ${path.basename(link.repoPath)} are still in use, so it wasn't removed. Close whatever has them open and try again.`);
         } else {
-          try {
-            await git(['worktree', 'remove', '--force', link.path], link.repoPath);
-          } catch {
-            await removeDirectoryWithRetry(link.path);
-          }
+          // Not with git, as in remove().
+          await removeTree(link.path);
         }
       }
       await this.forgetWorktree(link.repoPath, link.path);
@@ -1499,6 +1501,17 @@ export class WorktreeManager {
     }
   }
 
+  /** Drop the direct threads of a project being removed. With its folder not
+   *  found they aren't listed, so the user can't delete them one by one, and
+   *  left behind they would bring the project back at the next launch. */
+  async forgetDirectThreads(repoPath: string): Promise<number> {
+    return this.withManifest((m) => {
+      const ids = Object.keys(m).filter((id) => m[id].direct && m[id].repoPath === repoPath);
+      for (const id of ids) delete m[id];
+      return ids.length;
+    }, (count) => count > 0);
+  }
+
   /** Return all unique repo paths recorded in the manifest. */
   async listRepos(): Promise<string[]> {
     const manifest = await this.loadManifest();
@@ -1510,26 +1523,36 @@ export class WorktreeManager {
     return [...repos];
   }
 
-  async copyUntrackedFiles(worktreeId: string, files: string[]): Promise<void> {
+  async copyUntrackedFiles(worktreeId: string, files: string[]): Promise<number> {
     const info = this.worktrees.get(worktreeId);
-    if (!info) return;
-    await this.copyProjectFiles(info.repoPath, info.path, files);
+    if (!info) return 0;
+    return this.copyProjectFiles(info.repoPath, info.path, files);
   }
 
   /** Copy `files` (paths in the project, such as .env) from the project
-   *  folder into one of its worktrees, skipping those it doesn't have. */
-  async copyProjectFiles(repoPath: string, worktreePath: string, files: string[]): Promise<void> {
+   *  folder into one of its new worktrees, skipping those it doesn't have.
+   *  Returns how many were copied.
+   *
+   *  One git tracks is skipped too, and so is one the worktree already has:
+   *  the worktree's branch has its own version, or none, and the project
+   *  folder may be on another branch. Its version would show as a change,
+   *  and go into the branch with the agent's next commit. */
+  async copyProjectFiles(repoPath: string, worktreePath: string, files: string[]): Promise<number> {
+    let copied = 0;
     for (const file of files) {
       const src = path.join(repoPath, file);
       const dest = path.join(worktreePath, file);
       try {
         await fs.access(src);
+        if (await isTracked(repoPath, file)) continue;
         await fs.mkdir(path.dirname(dest), { recursive: true });
-        await fs.copyFile(src, dest);
+        await fs.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+        copied++;
       } catch {
-        // Source doesn't exist, skip
+        // Not in the project, or in the worktree already: skip
       }
     }
+    return copied;
   }
 
   async renameBranch(id: string, newName: string): Promise<string> {
@@ -1652,6 +1675,12 @@ export class WorktreeManager {
    * uncommitted changes, or when the branch is checked out in another
    * worktree. A new branch at HEAD skips the dirty check: no file changes,
    * so the uncommitted work just comes along.
+   *
+   * Refused for a new branch too while a merge, rebase, cherry-pick or
+   * revert is unfinished, which a clean tree doesn't rule out. git forgets a
+   * merge or pick on a checkout, so the next commit isn't the merge it looks
+   * like; a rebase goes on, and finishing it would move the branch it began
+   * on to the commits of the one switched to.
    */
   async switchBranch(
     id: string,
@@ -1679,6 +1708,8 @@ export class WorktreeManager {
         // Already there (e.g. the agent switched in its own shell): nothing to
         // check out, just bring the recorded branch in line.
         if ((await currentBranch(cwd)) !== name) {
+          const op = await gitOperation(cwd);
+          if (op) return { success: false, error: `A ${op.kind} is in progress in this checkout. Finish or abort it in the Changes tab first, then switch.` };
           const isLocal = await localBranchExists(cwd, name);
           let track: string | undefined;
           if (create) {
@@ -2048,11 +2079,52 @@ export class WorktreeManager {
     return dest;
   }
 
+  /** Told when the sweep puts a thread's files in the trash. */
+  onThreadsTrashed: (() => void) | null = null;
+
+  /** Move a thread's worktree to the trash and note it, so the user is told
+   *  the thread is gone and where its files are. */
+  private async trashThreadFolder(name: string, repoPath: string, dirPath: string): Promise<void> {
+    const moved = await this.moveToTrash(dirPath);
+    saveTrashedThreads([...loadTrashedThreads(), { name, repoPath, path: moved }]);
+    this.onThreadsTrashed?.();
+  }
+
+  /** The threads in the trash the user hasn't closed the notice of. */
+  trashedThreads(): TrashedThread[] {
+    return loadTrashedThreads().filter((t) => !t.dismissed);
+  }
+
+  /** The user can see the notice: the folders' last week starts now, for
+   *  those not shown before. */
+  trashedThreadsShown(now = Date.now()): TrashedThread[] {
+    const all = loadTrashedThreads();
+    if (all.some((t) => t.shownAt === undefined)) saveTrashedThreads(all.map((t) => ({ ...t, shownAt: t.shownAt ?? now })));
+    return this.trashedThreads();
+  }
+
+  dismissTrashedThreads(): void {
+    saveTrashedThreads(loadTrashedThreads().map((t) => ({ ...t, shownAt: t.shownAt ?? Date.now(), dismissed: true })));
+  }
+
+  /** Forget the threads whose folders are no longer in the trash. One whose
+   *  trash isn't there either (a drive not connected) stays. */
+  private async forgetPurged(): Promise<void> {
+    const gone = new Set<string>();
+    for (const t of loadTrashedThreads()) {
+      if (!(await pathExists(t.path)) && await pathExists(path.dirname(t.path))) gone.add(t.path);
+    }
+    if (gone.size > 0) saveTrashedThreads(loadTrashedThreads().filter((t) => !gone.has(t.path)));
+  }
+
   /** Delete trashed folders older than TRASH_RETENTION_MS, from the trash
-   *  of every folder that holds worktrees. Returns how many. */
+   *  of every folder that holds worktrees. A thread's is that old once the
+   *  user was told of it that long ago: with the app closed for a week, it
+   *  would otherwise go before anyone knew. Returns how many. */
   async purgeTrash(now = Date.now()): Promise<number> {
     // A manifest that can't be read still leaves the data folder's trash.
     const manifest = await this.loadManifest().catch((): ReadonlyManifest => ({}));
+    const told = new Map(loadTrashedThreads().map((t) => [pathKey(t.path), t.shownAt ?? Infinity]));
     let purged = 0;
     for (const root of this.worktreeRoots(manifest)) {
       const trash = path.join(root, TRASH_DIR);
@@ -2064,7 +2136,7 @@ export class WorktreeManager {
       }
       for (const name of names) {
         const match = TRASH_NAME.exec(name);
-        if (!match || now - Number(match[1]) < TRASH_RETENTION_MS) continue;
+        if (!match || now - (told.get(pathKey(path.join(trash, name))) ?? Number(match[1])) < TRASH_RETENTION_MS) continue;
         try {
           await removeTree(path.join(trash, name));
           purged++;
@@ -2073,15 +2145,16 @@ export class WorktreeManager {
         }
       }
     }
+    await this.forgetPurged();
     return purged;
   }
 
   /** Put a linked worktree the sweep can't account for in the trash, kept
    *  a while as an orphaned thread's is, and let its project's git forget
-   *  it. */
-  private async trashLink(link: Readonly<LinkedCheckout>): Promise<void> {
+   *  it. `name` is the thread's. */
+  private async trashLink(name: string, link: Readonly<LinkedCheckout>): Promise<void> {
     await this.withRepoLock(link.repoPath, async () => {
-      if (await pathExists(link.path)) await this.moveToTrash(link.path);
+      if (await pathExists(link.path)) await this.trashThreadFolder(name, link.repoPath, link.path);
       await this.unlockWorktree(link.repoPath, link.path);
       try { await this.forgetWorktree(link.repoPath, link.path); } catch { /* the project may be gone */ }
     });
@@ -2124,7 +2197,7 @@ export class WorktreeManager {
         if (!there && await this.linkOutOfReach(link)) continue;
         logger.warn(`Found orphan linked worktree of ${id}: ${link.path}`);
         try {
-          await this.trashLink(link);
+          await this.trashLink(entry.displayName || entry.branch, link);
         } catch (e) {
           logger.error(`Failed to move orphan linked worktree ${link.path} to the trash:`, e);
           continue;
@@ -2214,7 +2287,7 @@ export class WorktreeManager {
           continue;
         }
         try {
-          for (const link of entry.linked ?? []) await this.trashLink(link);
+          for (const link of entry.linked ?? []) await this.trashLink(entry.displayName || entry.branch, link);
         } catch (e) {
           logger.error(`Failed to move orphan ${id}'s linked worktrees to the trash:`, e);
           continue; // keep the entry; retry next sweep
@@ -2222,7 +2295,7 @@ export class WorktreeManager {
         if (dirExists) {
           // git no longer lists it, but the folder may still hold work.
           try {
-            await this.moveToTrash(wtPath);
+            await this.trashThreadFolder(entry.displayName || entry.branch, repoPath, wtPath);
           } catch (e) {
             logger.error(`Failed to move orphan ${wtPath} to the trash:`, e);
             continue; // keep the entry; retry next sweep
@@ -2377,29 +2450,10 @@ export class WorktreeManager {
       logger.warn('Sweep: failed to scan worktree root:', e);
     }
 
-    // Phase 3: clean stale direct entries whose project folder is gone. Only
-    // the folder counts, not whether git opens it: a missing or broken git at
-    // launch must not delete conversations, and a folder project has no
-    // repository to check. Checked first and dropped together, as in
-    // cleanupOrphans.
-    const goneDirect: string[] = [];
-    for (const [id, entry] of Object.entries(await this.loadManifest())) {
-      if (!entry.direct) continue;
-      if (activeIds.has(id)) continue;
-      const valid = await fs.stat(entry.repoPath).then((st) => st.isDirectory(), () => false);
-      if (!valid) goneDirect.push(id);
-    }
-    totalCleaned += await this.withManifest((m) => {
-      let count = 0;
-      for (const id of goneDirect) {
-        const entry = m[id];
-        if (!entry?.direct) continue; // removed meanwhile
-        logger.info(`Sweep: removing stale direct entry ${id} (repo gone: ${entry.repoPath})`);
-        delete m[id];
-        count++;
-      }
-      return count;
-    }, (count) => count > 0);
+    // Direct entries are left alone, even when their project folder isn't
+    // there: it may be on a drive that isn't connected, or is still locked,
+    // and the entry is all that ties the thread to its name and conversation.
+    // They go with the thread, or with the project (forgetDirectThreads).
 
     if (totalCleaned > 0) {
       logger.info(`Sweep: cleaned ${totalCleaned} stale worktree(s)`);

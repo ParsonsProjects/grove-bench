@@ -505,7 +505,7 @@ export async function fileDiffAgainst(cwd: string, relPath: string, ref: string)
 }
 
 /**
- * Resolve the merge base between HEAD and `base`, from whichever of the local
+ * Resolve the merge base between `tip` (HEAD) and `base`, from whichever of the local
  * branch and `origin/<base>` gives the newer one. A local base that is behind
  * origin (a new worktree starts from origin when the local branch can't be
  * fast-forwarded) would otherwise count the upstream commits the branch
@@ -513,14 +513,14 @@ export async function fileDiffAgainst(cwd: string, relPath: string, ref: string)
  * When they have diverged, the local branch wins. A base that is neither (a
  * tag, a commit) is looked up as it is.
  */
-export async function resolveMergeBase(cwd: string, base: string, opts?: Pick<GitOptions, 'timeout'>): Promise<{ ref: string; mergeBase: string } | null> {
+export async function resolveMergeBase(cwd: string, base: string, opts?: Pick<GitOptions, 'timeout'>, tip = 'HEAD'): Promise<{ ref: string; mergeBase: string } | null> {
   if (!isRefArg(base)) return null;
   let best: { ref: string; mergeBase: string } | null = null;
   for (const ref of [localRef(base), `origin/${base}`, base]) {
     if (ref === base && best) break;
     let mergeBase: string;
     try {
-      mergeBase = (await git(['merge-base', ref, 'HEAD'], cwd, opts)).trim();
+      mergeBase = (await git(['merge-base', ref, tip], cwd, opts)).trim();
     } catch { continue; /* ref missing */ }
     if (!mergeBase) continue;
     if (!best) {
@@ -644,6 +644,25 @@ const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\
  *  one file, never others it would match as a pattern. */
 const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
 
+/** What is on disk where git would write `rel` (with forward slashes): `rel`
+ *  itself, or a file or link that is where one of its folders goes. Null
+ *  when nothing is. */
+export async function inTheWay(cwd: string, rel: string): Promise<{ path: string; folder: boolean } | null> {
+  const parts = rel.split('/');
+  for (let i = 1; i <= parts.length; i++) {
+    const at = parts.slice(0, i).join('/');
+    let stat: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      stat = await fs.lstat(path.join(cwd, at));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+    if (!stat.isDirectory()) return { path: at, folder: false };
+  }
+  return { path: rel, folder: true };
+}
+
 /**
  * Throw away one file's changes, by git status as it is now. Untracked files,
  * files added with `git add -N`, and files staged as new or as a copy are
@@ -658,10 +677,16 @@ const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
  * Nor while anything is at the old path, which the restore would overwrite:
  * a new file there, a folder the file was moved into, or on Windows the file
  * itself, when only the letter case changed.
+ *
+ * A deleted file comes back under the same rule: not while anything is at
+ * its path. `shownDeleted` says the caller showed it as deleted, so one
+ * written again since isn't reset as if it were an edit.
  */
-export async function revertFile(cwd: string, relPath: string, staged: boolean, renamedFrom?: string): Promise<void> {
+export async function revertFile(cwd: string, relPath: string, staged: boolean, renamedFrom?: string, shownDeleted = false): Promise<void> {
   // The whole tree: a rename only reads as one with both its paths in view.
-  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z'], cwd)).find((r) => r.path === gitPath(relPath));
+  // And every untracked file, as the list shows them: git's default gives a
+  // new folder as one entry, its files unnamed.
+  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd)).find((r) => r.path === gitPath(relPath));
   if (record && isConflictCode(record.xy)) {
     // Neither side is safe: checkout refuses an unmerged path, and rm would
     // delete a file both branches added, HEAD's copy included.
@@ -669,25 +694,35 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
   }
   const code = record?.xy[staged ? 0 : 1];
   const renamedNow = code === 'R' ? record?.origPath : undefined;
-  if (renamedNow !== (renamedFrom && gitPath(renamedFrom))) {
+  if (renamedNow !== (renamedFrom && gitPath(renamedFrom)) || (shownDeleted && code !== 'D')) {
     throw new Error(`${relPath} has changed since the list was read. Check it and try again.`);
   }
   if (renamedNow) {
-    if (await fs.lstat(path.join(cwd, renamedNow)).then(() => true, () => false)) {
+    const taken = await inTheWay(cwd, renamedNow);
+    if (taken) {
       throw new Error(renamedNow.toLowerCase() === relPath.toLowerCase()
         ? `Can't undo a rename that only changes letter case here. Use git mv in the terminal.`
-        : `Can't undo the rename while something is at ${renamedNow}. Move it, then try again.`);
+        : `Can't undo the rename while something is at ${taken.path}. Move it, then try again.`);
     }
     await git(staged ? ['checkout', 'HEAD', '--', literal(renamedNow)] : ['checkout', '--', literal(renamedNow)], cwd);
     await git(['rm', '-f', '-q', '--', literal(relPath)], cwd);
   } else if (record?.xy === '??') {
     await fs.rm(path.join(cwd, relPath), { force: true, recursive: true });
-  } else if (code === 'A' || (staged && code === 'C')) {
+  } else if (code === 'A' || code === 'C') {
     // `git checkout HEAD -- <path>` fails here: the path isn't in HEAD. And
     // an add in the worktree column is a file added with `git add -N`
-    // (" A", or "DA" after `git rm --cached`), which has no content in the
-    // index, so `git checkout -- <path>` would empty it.
+    // (" A", or "DA" after `git rm --cached`; " C" for one like another file,
+    // with `status.renames=copies`), which has no content in the index, so
+    // `git checkout -- <path>` would empty it.
     await git(['rm', '-f', '-q', '--', literal(relPath)], cwd);
+  } else if (code === 'D') {
+    // checkout makes room for the file: it would delete a folder now at its
+    // path, or a file now where its folder was, untracked files and all.
+    const taken = await inTheWay(cwd, gitPath(relPath));
+    if (taken) {
+      throw new Error(`Can't bring ${relPath} back while something is at ${taken.path}. Move it, then try again${staged ? `, or unstage the deletion to keep what's there` : ''}.`);
+    }
+    await git(['checkout', ...(staged ? ['HEAD'] : []), '--', literal(relPath)], cwd);
   } else if (staged) {
     await git(['checkout', 'HEAD', '--', literal(relPath)], cwd);
   } else {
@@ -714,9 +749,13 @@ async function hasLeftoverConflictMarkers(cwd: string, relPath: string): Promise
   return /: leftover conflict marker$/m.test(stdout);
 }
 
-/** Unstage a single path, leaving working-tree changes intact (git reset HEAD). */
+/** Unstage a single path, leaving working-tree changes intact (git reset
+ *  HEAD). A staged rename is unstaged whole: resetting only the new path
+ *  would leave the old one's deletion staged, for the next commit to take. */
 export async function unstageFile(cwd: string, relPath: string): Promise<void> {
-  await git(['reset', '-q', 'HEAD', '--', literal(relPath)], cwd);
+  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=no'], cwd)).find((r) => r.path === gitPath(relPath));
+  const renamedFrom = record?.xy[0] === 'R' ? record.origPath : undefined;
+  await git(['reset', '-q', 'HEAD', '--', literal(relPath), ...(renamedFrom ? [literal(renamedFrom)] : [])], cwd);
 }
 
 /** Commit the staged changes with the given message. Rejects an empty message. */
@@ -725,10 +764,13 @@ export async function commit(cwd: string, message: string): Promise<void> {
   await git(['commit', '-m', message], cwd);
 }
 
-/** Push the branch to origin, setting upstream (idempotent when already set). */
+/** Push the branch to the one of the same name on origin, and make that its
+ *  upstream. The name is given for both sides: with only the local one,
+ *  push.default=upstream sends it to the branch it tracks, which for one
+ *  started from origin/main is main itself. */
 export async function push(cwd: string, branch: string): Promise<void> {
   try {
-    await git(['push', '--set-upstream', 'origin', localRef(branch)], cwd);
+    await git(['push', '--set-upstream', 'origin', `${localRef(branch)}:${localRef(branch)}`], cwd);
   } catch (e) {
     const err = e as GitError | null;
     throw new Error(err?.stderr?.trim() || err?.message || 'git push failed', { cause: e });
@@ -747,7 +789,7 @@ export async function dotGitDir(cwd: string): Promise<string | null> {
 
 /** Where git keeps the state of a merge or rebase under way. From `.git`
  *  rather than asked of git, as the status asks on every refresh. */
-async function worktreeGitDir(cwd: string): Promise<string> {
+export async function worktreeGitDir(cwd: string): Promise<string> {
   return (await dotGitDir(cwd)) ?? path.resolve(cwd, (await git(['rev-parse', '--git-dir'], cwd)).trim());
 }
 
@@ -803,6 +845,25 @@ export async function gitOperation(cwd: string): Promise<GitOperation | null> {
   const last = await read(path.join(gitDir, 'sequencer', 'abort-safety'));
   if (!last) return { kind };
   return last === (await git(['rev-parse', 'HEAD'], cwd)).trim() ? { kind, passesOver: next } : { kind, byHand: true };
+}
+
+/** When the operation under way in `cwd` started (ms since the epoch), or
+ *  null when git's files for it don't say. Each is written once, as it
+ *  starts, unlike CHERRY_PICK_HEAD, which is written again for each commit
+ *  of several: only a pick of one, which has no sequencer, goes by it. */
+export async function gitOperationStartedAt(cwd: string, kind: GitOperation['kind']): Promise<number | null> {
+  const gitDir = await worktreeGitDir(cwd);
+  const files = {
+    rebase: ['rebase-merge/onto', 'rebase-apply/onto'],
+    merge: ['MERGE_HEAD'],
+    'cherry-pick': ['sequencer/head', 'CHERRY_PICK_HEAD'],
+    revert: ['sequencer/head', 'REVERT_HEAD'],
+  }[kind];
+  for (const file of files) {
+    const stat = await fs.stat(path.join(gitDir, file)).catch(() => null);
+    if (stat) return stat.mtimeMs;
+  }
+  return null;
 }
 
 /** A branch's name for a commit (`main`, `origin/main`), or its short oid. */
@@ -964,11 +1025,20 @@ export class MissingBaseError extends Error {
  *  throws MissingBaseError, so the caller can say why.
  *
  *  `merged` are the head commits of the branch's merged PRs: what they hold
- *  is left out, as a squash merge puts it on the base as another commit. */
-export async function branchCommits(cwd: string, base: string, { merged = [], ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[] } = {}): Promise<BranchCommit[]> {
+ *  is left out, as a squash merge puts it on the base as another commit.
+ *
+ *  `branch` is the one the checkout belongs to: with HEAD detached (an older
+ *  commit checked out, a bisect), its commits are listed and not HEAD's,
+ *  which could hold none of them. */
+export async function branchCommits(cwd: string, base: string, { merged = [], branch, ...opts }: Pick<GitOptions, 'timeout'> & { merged?: string[]; branch?: string } = {}): Promise<BranchCommit[]> {
   if (!isRefArg(base)) throw new Error('Not a branch name');
   // The local base or origin/<base>, whichever is further ahead (see resolveMergeBase).
-  const resolved = await resolveMergeBase(cwd, base, opts);
+  let tip = 'HEAD';
+  if (branch && (await currentBranch(cwd, opts)) === null) {
+    const { exitCode } = await gitExit(['rev-parse', '--verify', '--quiet', `${localRef(branch)}^{commit}`], cwd, opts);
+    if (exitCode === 0) tip = localRef(branch);
+  }
+  const resolved = await resolveMergeBase(cwd, base, opts, tip);
   if (!resolved) {
     // rev-parse exits 1 for a ref the repository doesn't have; 128 (or no
     // exit code) means git couldn't read the repository at all.
@@ -980,7 +1050,20 @@ export async function branchCommits(cwd: string, base: string, { merged = [], ..
   // would fail the log. Without it more is listed, never less.
   const held = await Promise.all(merged.filter((sha) => COMMIT_ID.test(sha)).map(async (sha) =>
     (await gitExit(['cat-file', '-e', `${sha}^{commit}`], cwd, opts)).exitCode === 0 ? [`^${sha}`] : []));
-  return parseBranchCommits(await git(['log', '--format=%s%x1f%b%x1e', `${resolved.ref}..HEAD`, ...held.flat()], cwd, opts));
+  return parseBranchCommits(await git(['log', '--format=%s%x1f%b%x1e', `${resolved.ref}..${tip}`, ...held.flat()], cwd, opts));
+}
+
+/** How many commits HEAD has that no branch or tag does, pushed ones
+ *  included: made with HEAD detached, they go when the worktree does, even
+ *  with its branch kept. 0 on a branch, or before the first commit. Throws
+ *  when they can't be counted. */
+export async function looseCommits(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<number> {
+  try {
+    return Number((await git(['rev-list', '--count', 'HEAD', '--not', '--branches', '--tags', '--remotes'], cwd, opts)).trim());
+  } catch (e) {
+    if ((await gitExit(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd, opts)).exitCode === 1) return 0;
+    throw e;
+  }
 }
 
 /** A full commit id, SHA-1 or SHA-256. */

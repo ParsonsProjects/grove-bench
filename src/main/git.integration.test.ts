@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
@@ -96,6 +96,49 @@ describe('branchCommits after a squash merge', () => {
     expect(await subjects([head])).toEqual(['mine 3']);
     // A commit this copy never fetched, and something that isn't one, change nothing.
     expect(await subjects(['0'.repeat(39) + '1', '--all'])).toEqual(['mine 3', 'mine 2', 'mine 1']);
+  });
+});
+
+describe('with HEAD detached', () => {
+  it("branchCommits lists the branch's commits, not HEAD's", async () => {
+    run('checkout', '-q', '-b', 'grove/feat');
+    commit('m1.txt', 'mine 1');
+    // The agent looks at main, or bisects.
+    run('checkout', '-q', '--detach', 'main');
+    const subjects = async (branch?: string) => (await branchCommits(repo, 'main', { branch })).map((c) => c.subject);
+
+    expect(await subjects('grove/feat')).toEqual(['mine 1']);
+    // Nothing names the branch, or it is gone: HEAD is all there is to read.
+    expect(await subjects()).toEqual([]);
+    expect(await subjects('grove/gone')).toEqual([]);
+  });
+
+  it("branchCommits lists HEAD's while a branch is checked out, whatever branch is recorded", async () => {
+    run('checkout', '-q', '-b', 'grove/feat');
+    run('checkout', '-q', '-b', 'other');
+    commit('m1.txt', 'mine 1');
+    expect((await branchCommits(repo, 'main', { branch: 'grove/feat' })).map((c) => c.subject)).toEqual(['mine 1']);
+  });
+
+  it('looseCommits counts only commits no branch, tag or remote has', async () => {
+    run('checkout', '-q', '-b', 'grove/feat');
+    commit('m1.txt', 'mine 1');
+    expect(await looseCommits(repo)).toBe(0);
+    run('checkout', '-q', '--detach');
+    expect(await looseCommits(repo)).toBe(0);
+    commit('l1.txt', 'loose 1');
+    commit('l2.txt', 'loose 2');
+    expect(await looseCommits(repo)).toBe(2);
+    run('update-ref', 'refs/remotes/origin/pushed', 'HEAD~1');
+    expect(await looseCommits(repo)).toBe(1);
+    run('branch', 'kept');
+    expect(await looseCommits(repo)).toBe(0);
+  });
+
+  it('looseCommits is 0 before the first commit, and throws when git fails', async () => {
+    run('checkout', '-q', '--orphan', 'empty');
+    expect(await looseCommits(repo)).toBe(0);
+    await expect(looseCommits(path.join(repo, 'no-such-folder'))).rejects.toThrow();
   });
 });
 
@@ -225,7 +268,7 @@ describe('line counts', () => {
   });
 });
 
-describe('reverting a rename', () => {
+describe('reverting a rename or a deleted file', () => {
   beforeEach(() => commit('a.txt', 'original'));
   const onDisk = () => fs.readdirSync(repo).filter((f) => f !== '.git').sort();
 
@@ -250,6 +293,74 @@ describe('reverting a rename', () => {
 
     expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('a new file\n');
     expect(run('status', '--porcelain')).toBe('R  a.txt -> b.txt\n?? a.txt');
+  });
+
+  // revertFile's rule for a rename's old path, for a deleted file's own.
+  describe('a deleted file', () => {
+    const at = (rel: string) => path.join(repo, rel);
+
+    it.each([false, true])('comes back (staged: %s)', async (staged) => {
+      fs.rmSync(at('a.txt'));
+      if (staged) run('add', '-A');
+      await revertFile(repo, 'a.txt', staged, undefined, true);
+      expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('original\n');
+      expect(run('status', '--porcelain')).toBe('');
+    });
+
+    it.each([false, true])('stays deleted while a new folder is at its path (staged: %s)', async (staged) => {
+      fs.rmSync(at('a.txt'));
+      if (staged) run('add', '-A');
+      fs.mkdirSync(at('a.txt'));
+      fs.writeFileSync(at('a.txt/new.ts'), 'new work\n');
+
+      await expect(revertFile(repo, 'a.txt', staged, undefined, true)).rejects.toThrow("Can't bring a.txt back while something is at a.txt");
+
+      expect(fs.readFileSync(at('a.txt/new.ts'), 'utf8')).toBe('new work\n');
+    });
+
+    it('stays deleted while a new file is where its folder was', async () => {
+      fs.mkdirSync(at('config'));
+      fs.writeFileSync(at('config/x.ts'), 'old\n');
+      run('add', '-A');
+      run('commit', '-qm', 'config');
+      fs.rmSync(at('config'), { recursive: true });
+      fs.writeFileSync(at('config'), 'new work\n');
+
+      await expect(revertFile(repo, 'config/x.ts', false, undefined, true)).rejects.toThrow('while something is at config.');
+
+      expect(fs.readFileSync(at('config'), 'utf8')).toBe('new work\n');
+    });
+
+    it('keeps the local copy of one only taken out of git', async () => {
+      run('rm', '-q', '--cached', 'a.txt');
+      fs.writeFileSync(at('.gitignore'), 'a.txt\n');
+      fs.writeFileSync(at('a.txt'), 'local\n');
+
+      await expect(revertFile(repo, 'a.txt', true, undefined, true)).rejects.toThrow("or unstage the deletion to keep what's there");
+
+      expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('local\n');
+    });
+
+    it("isn't reset once it has been written again since the list was read", async () => {
+      fs.writeFileSync(at('a.txt'), 'written again\n');
+
+      await expect(revertFile(repo, 'a.txt', false, undefined, true)).rejects.toThrow('has changed since the list was read');
+
+      expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('written again\n');
+    });
+  });
+
+  it('overwrites nothing at the old path: a file where its folder was', async () => {
+    fs.mkdirSync(path.join(repo, 'dir'));
+    run('mv', 'a.txt', 'dir/a.txt');
+    run('commit', '-qm', 'into dir');
+    run('mv', 'dir/a.txt', 'b.txt');
+    fs.rmSync(path.join(repo, 'dir'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(repo, 'dir'), 'new work\n');
+
+    await expect(revertFile(repo, 'b.txt', true, 'dir/a.txt')).rejects.toThrow('while something is at dir.');
+
+    expect(fs.readFileSync(path.join(repo, 'dir'), 'utf8')).toBe('new work\n');
   });
 
   it('overwrites nothing at the old path: a folder the file was moved into', async () => {
@@ -301,6 +412,70 @@ describe('reverting a rename', () => {
   });
 });
 
+describe('discarding a new file in a new folder', () => {
+  it('deletes that file alone, however deep', async () => {
+    fs.mkdirSync(path.join(repo, 'new', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'new', 'a.txt'), 'a\n');
+    fs.writeFileSync(path.join(repo, 'new', 'deep', 'b.txt'), 'b\n');
+
+    await revertFile(repo, path.join('new', 'deep', 'b.txt'), false);
+    expect(run('status', '--porcelain', '--untracked-files=all')).toBe('?? new/a.txt');
+
+    await revertFile(repo, path.join('new', 'a.txt'), false);
+    expect(run('status', '--porcelain')).toBe('');
+  });
+});
+
+describe('unstaging a rename', () => {
+  const lines = (from: number) => Array.from({ length: 30 }, (_, i) => `line ${from + i}\n`).join('');
+  const status = () => execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' }).split('\n').filter(Boolean);
+  beforeEach(() => {
+    // Names with pattern characters, and a neighbour they would match.
+    fs.writeFileSync(path.join(repo, '[a].txt'), lines(0));
+    fs.writeFileSync(path.join(repo, 'a.txt'), lines(100));
+    run('add', '.');
+    run('commit', '-qm', 'files');
+    fs.mkdirSync(path.join(repo, 'sub'));
+  });
+
+  it('unstages both its names, so the next commit deletes nothing', async () => {
+    run('mv', '[a].txt', 'sub/[b].txt');
+    fs.appendFileSync(path.join(repo, 'sub', '[b].txt'), 'edited\n');
+    run('rm', '-q', 'a.txt');
+    expect(status()).toEqual(['D  a.txt', 'RM [a].txt -> sub/[b].txt']);
+
+    await unstageFile(repo, path.join('sub', '[b].txt'));
+
+    // Another file's staged deletion stays, and the edits are still on disk.
+    expect(status()).toEqual([' D [a].txt', 'D  a.txt', '?? sub/[b].txt']);
+    expect(fs.readFileSync(path.join(repo, 'sub', '[b].txt'), 'utf8')).toBe(`${lines(0)}edited\n`);
+  });
+
+  it('leaves a new file at the old name as it is', async () => {
+    run('mv', '[a].txt', 'sub/[b].txt');
+    fs.writeFileSync(path.join(repo, '[a].txt'), 'new\n');
+
+    await unstageFile(repo, path.join('sub', '[b].txt'));
+
+    expect(status()).toEqual([' M [a].txt', '?? sub/[b].txt']);
+    expect(fs.readFileSync(path.join(repo, '[a].txt'), 'utf8')).toBe('new\n');
+  });
+
+  it('leaves nothing staged once every file listed is unstaged, a copy of the same file too', async () => {
+    run('mv', '[a].txt', 'sub/b.txt');
+    fs.copyFileSync(path.join(repo, 'sub', 'b.txt'), path.join(repo, 'c.txt'));
+    run('mv', 'a.txt', 'sub/d.txt');
+    run('add', 'c.txt');
+
+    // As Unstage all does: one after the other, by the list it was shown.
+    const { entries } = parseGitStatusPorcelain(execFileSync('git', ['status', '--porcelain=v1', '-z'], { cwd: repo, encoding: 'utf8' }));
+    expect(entries.map((e) => e.staged)).toEqual([true, true, true]);
+    for (const e of entries) await unstageFile(repo, e.filePath);
+
+    expect(run('diff', '--cached', '--name-only')).toBe('');
+  });
+});
+
 describe('reverting a file added with git add -N', () => {
   it('deletes it, rather than emptying it', async () => {
     fs.writeFileSync(path.join(repo, 'new.txt'), 'new work\n');
@@ -310,6 +485,22 @@ describe('reverting a file added with git add -N', () => {
 
     expect(fs.existsSync(path.join(repo, 'new.txt'))).toBe(false);
     expect(run('status', '--porcelain')).toBe('');
+  });
+
+  // With status.renames=copies, one like another file shows as its copy.
+  it('deletes one that shows as a copy too', async () => {
+    run('config', 'status.renames', 'copies');
+    const body = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
+    commit('long.txt', body);
+    fs.appendFileSync(path.join(repo, 'long.txt'), 'edited\n');
+    fs.writeFileSync(path.join(repo, 'copy.txt'), `${body}\nnew work\n`);
+    run('add', '-N', 'copy.txt');
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' })).toContain(' C long.txt -> copy.txt');
+
+    await revertFile(repo, 'copy.txt', false);
+
+    expect(fs.existsSync(path.join(repo, 'copy.txt'))).toBe(false);
+    expect(fs.readFileSync(path.join(repo, 'long.txt'), 'utf8')).toContain('edited');
   });
 
   it('deletes one put back with git add -N after git rm --cached, leaving the delete staged', async () => {
@@ -459,6 +650,20 @@ describe('a tag with the same name as a branch', () => {
     await push(repo, 'feat');
     expect(run('ls-remote', 'origin')).toBe(`${run('rev-parse', 'HEAD')}\trefs/heads/feat`);
     expect(run('for-each-ref', '--format=%(upstream)', 'refs/heads/feat')).toBe('refs/remotes/origin/feat');
+  });
+
+  it('goes to the branch of the same name, whatever it tracks and push.default says', async () => {
+    run('push', '-q', 'origin', 'refs/heads/main:refs/heads/main');
+    const main = run('rev-parse', 'refs/heads/main');
+    // As a branch started from origin/main is, made by git's own defaults.
+    run('checkout', '-q', '-b', 'fix', '--track', 'refs/remotes/origin/main');
+    run('config', 'push.default', 'upstream');
+    const fix = commit('fix.txt', 'fix');
+
+    await push(repo, 'fix');
+
+    expect(run('ls-remote', '--heads', 'origin').split('\n').sort()).toEqual([`${fix}\trefs/heads/fix`, `${main}\trefs/heads/main`].sort());
+    expect(run('for-each-ref', '--format=%(upstream)', 'refs/heads/fix')).toBe('refs/remotes/origin/fix');
   });
 
   it("compares with the base branch, not the tag's commit", async () => {

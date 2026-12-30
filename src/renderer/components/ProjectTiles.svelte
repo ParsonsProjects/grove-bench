@@ -60,15 +60,16 @@
     {#each store.repos as repo (repo)}
       {@const name = store.repoDisplayName(repo)}
       {@const count = waiting[repo] ?? 0}
+      {@const missing = store.isMissingProject(repo)}
       {@const color = getRepoColor(store.repos, repo, settingsStore.current.repoColors) ?? ''}
       <button
         type="button"
-        class="{tile} w-14 {look(picked === repo)}"
+        class="{tile} w-14 {look(picked === repo)} {missing ? 'opacity-60' : ''}"
         aria-pressed={picked === repo}
-        aria-label={count ? `${name}, ${count} need${count === 1 ? 's' : ''} you` : name}
+        aria-label={missing ? `${name}, folder not found` : count ? `${name}, ${count} need${count === 1 ? 's' : ''} you` : name}
         onclick={() => pickedProjectStore.pick(picked === repo ? null : repo)}
         oncontextmenu={(e) => { if (onmenu) { e.preventDefault(); onmenu(repo, e); } }}
-        title={repo}
+        title={missing ? `${repo}\nFolder not found` : repo}
         data-project-tile={repo}
       >
         <span

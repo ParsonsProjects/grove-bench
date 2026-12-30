@@ -9,6 +9,7 @@ import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
 import { formatBytes, freezeLog } from './freeze-log.js';
+import { writeFileAtomic, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
 import { perfLine } from './perf-log.js';
 import { SearchIndexCache, type EventSearchIndex, type EventSearchHit, type EventSearchOptions } from './event-search.js';
@@ -57,6 +58,9 @@ export const eventLogPath = (id: string) => path.join(getEventsDir(), `${id}.jso
 /** A thread id that is a plain name (thread ids are short ids), so a file or
  *  folder named after it can't reach outside its folder. */
 export const isThreadId = (id: unknown): id is string => typeof id === 'string' && /^[\w-]+$/.test(id);
+
+/** Events as they stand in a log: a line of JSON each. */
+const logLines = (events: readonly AgentEvent[]) => events.map((e) => `${JSON.stringify(e)}\n`).join('');
 
 /** The parts of a live session the store reads and writes. */
 type LoggedSession = Pick<ManagedSession, 'id' | 'eventHistory' | 'eventLogPath' | 'logBuffer' | 'logBufferBytes' | 'logFlushTimer'>;
@@ -175,13 +179,15 @@ export class SessionEventStore {
     session.logBufferBytes = 0;
     this.waitingAppends.delete(session);
     const file = session.eventLogPath;
-    const data = events.length > 0 ? events.map((e) => JSON.stringify(e)).join('\n') + '\n' : '';
+    const data = logLines(events);
     return this.write(file, async (label) => {
       label(`event log rewrite, ${events.length} events`);
       // Closed first, so the rewrite starts the file afresh rather than
       // racing the handle appends go through.
       await this.closeHandle(file);
-      await fs.promises.writeFile(file, data);
+      // Through a temp file: writing over the log would leave the thread
+      // with part of its history if the app stopped half way.
+      await writeFileAtomic(file, data).done;
     });
   }
 
@@ -244,9 +250,9 @@ export class SessionEventStore {
     return next;
   }
 
-  /** Empty a stopped conversation's log on disk. */
-  clearStored(id: string): void {
-    try { fs.writeFileSync(eventLogPath(id), ''); } catch { /* non-fatal */ }
+  /** Empty a stopped conversation's log on disk, but for the events in `keep`. */
+  clearStored(id: string, keep: readonly AgentEvent[] = []): void {
+    try { writeFileAtomicSync(eventLogPath(id), logLines(keep)); } catch { /* non-fatal */ }
     this.forget(id);
   }
 

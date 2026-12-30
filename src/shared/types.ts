@@ -382,8 +382,10 @@ export type AgentEvent =
   | { type: 'files_made'; files: MadeFile[]; more?: number }
   /** Restoring files kept a copy (`copy`, a commit) of the ones it replaced:
    *  after a rewind, after bringing a copy back, or when a restore failed
-   *  partway (`unfinished`). The thread offers it back (bringBackFiles). */
-  | { type: 'files_kept'; reason: 'rewind' | 'bring_back' | 'unfinished'; copy: string }
+   *  partway (`unfinished`). The thread offers it back (bringBackFiles). `at`: when
+   *  the copy was made (absent in older threads), as a rewind past the offer
+   *  sends it again. */
+  | { type: 'files_kept'; reason: 'rewind' | 'bring_back' | 'unfinished'; copy: string; at?: number }
   /** `totalCostUsd`: what this turn cost, in USD as the agent estimates it
    *  (absent when it doesn't say). `sessionCostUsd`: the conversation's
    *  running total the agent reported with it, when it reports one; a turn
@@ -651,6 +653,11 @@ export interface GitStatusOptions {
    *  A git operation stopped part way there isn't reported: the Changes tab
    *  only finishes or aborts the thread's own. */
   linkedRepo?: string;
+  /** Count what else goes with the thread's worktree, for the checks before
+   *  it is deleted: commits no branch has (`loose` in the answer), and those
+   *  only its submodules have (`submoduleCommits`), whose new files are
+   *  listed too, as a change to the submodule. Uncommitted scope only. */
+  loose?: boolean;
 }
 
 /** A git operation stopped part way, waiting on the user: a merge, rebase,
@@ -689,6 +696,12 @@ export interface GitStatusResult {
   /** Branch scope: how many entries the uncommitted view would list, so
    *  places that mean "changed in the worktree" can still say so. */
   uncommitted?: number;
+  /** Commits made with HEAD detached that no branch, tag or remote has, when
+   *  asked for: they go with the worktree, even if its branch is kept. */
+  loose?: number;
+  /** Commits its submodules have that their remotes don't, when `loose` is
+   *  asked for: the submodules' clones go with the worktree. */
+  submoduleCommits?: number;
   /** Set when git could not read the status: `entries` being empty then
    *  does not mean the tree is clean. */
   error?: string;
@@ -1075,6 +1088,13 @@ export interface LinkedProjectStatus {
   base: string | null;
   /** Commits on the branch that `base` doesn't have. */
   unmerged: number | null;
+  /** Commits made there with HEAD detached that no branch, tag or remote
+   *  has: they go with the worktree, even if its branch is kept. */
+  loose: number | null;
+  /** Commits its submodules have that their remotes don't, which go with
+   *  the worktree too. Null when they can't be counted, absent when not
+   *  asked for (`loose`). */
+  submoduleCommits?: number | null;
 }
 
 /** One commit on the session branch that isn't on the base branch. */
@@ -1926,6 +1946,16 @@ export interface GroveBenchAPI {
    *  (applyFollowUpsChange applies it to the list). */
   onFollowUpsChanged(callback: (change: FollowUpsChange) => void): () => void;
 
+  /** Threads removed because git no longer lists their worktrees, whose
+   *  folders are still in the trash. None once dismissed. */
+  getTrashedThreads(): Promise<TrashedThread[]>;
+  /** The user can see the notice: their folders' last week starts, for those
+   *  not shown before. Returns them as they are now. */
+  trashedThreadsShown(): Promise<TrashedThread[]>;
+  dismissTrashedThreads(): Promise<void>;
+  openTrashedThreads(): Promise<void>;
+  onTrashedThreadsChanged(callback: () => void): () => void;
+
   // Prerequisites
   /** Full check of git + agent CLI (spawns processes; excludes gh). */
   checkPrerequisites(): Promise<PrerequisiteStatus>;
@@ -2038,7 +2068,8 @@ export interface GroveBenchAPI {
 
   // File revert (for changes review). `renamedFrom`: a rename's old path,
   // which comes back (not a copy's: its source was never removed).
-  revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string): Promise<void>;
+  // `shownDeleted`: the list showed the file as deleted.
+  revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void>;
   getFileDiff(sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult>;
   getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: { linkedRepo?: string }): Promise<FileLinesResult>;
   getImageDiffContent(sessionId: string, filePath: string, opts?: { linkedRepo?: string }): Promise<ImageDiffContent>;
@@ -2058,7 +2089,7 @@ export interface GroveBenchAPI {
   /** The thread's linked projects as git sees them now, in the order they
    *  were linked. `timeout`: kill each git command after this many ms (a
    *  check the user waits on). */
-  getLinkedStatus(sessionId: string, opts?: { timeout?: number }): Promise<LinkedProjectStatus[]>;
+  getLinkedStatus(sessionId: string, opts?: { timeout?: number; loose?: boolean }): Promise<LinkedProjectStatus[]>;
   /** Commits on the thread's branch that `base` doesn't have. Check `error`
    *  before reading an empty list as none. `timeout`: kill each git command
    *  after this many ms. */
@@ -2950,6 +2981,25 @@ export function isPermissionMode(mode: unknown): mode is PermissionMode {
   return (PERMISSION_MODES as readonly unknown[]).includes(mode);
 }
 
+/** A thread the sweep removed because git no longer lists its worktree (its
+ *  project was deleted and cloned again, say), or one that lost a linked
+ *  project that way. The files, which may hold work, went to the trash. */
+export interface TrashedThread {
+  name: string;
+  /** The project whose git no longer lists the worktree. */
+  repoPath: string;
+  /** Where the files are. */
+  path: string;
+  /** When the user was first told. The files are deleted TRASH_RETENTION_MS
+   *  after that, not before. */
+  shownAt?: number;
+  /** The user closed the notice. */
+  dismissed?: boolean;
+}
+
+/** How long a removed thread's files stay in the trash. */
+export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60_000;
+
 export const IPC = {
   FILE_OPEN_IN_EDITOR: 'file:openInEditor',
   REPO_SELECT: 'repo:select',
@@ -3186,6 +3236,15 @@ export const IPC = {
   FOLLOW_UP_REMOVE: 'followUps:remove',
   /** Main → renderer: what changed in the follow-ups (an agent added one, say). */
   FOLLOW_UPS_CHANGED: 'followUps:changed',
+  /** Threads whose worktrees the sweep put in the trash (TrashedThread). */
+  TRASHED_THREADS_GET: 'trashedThreads:get',
+  /** Renderer → main: the user can see the notice now. */
+  TRASHED_THREADS_SHOWN: 'trashedThreads:shown',
+  TRASHED_THREADS_DISMISS: 'trashedThreads:dismiss',
+  /** Renderer → main: show the first one's folder in File Explorer. */
+  TRASHED_THREADS_OPEN: 'trashedThreads:open',
+  /** Main → renderer: the sweep put more there. */
+  TRASHED_THREADS_CHANGED: 'trashedThreads:changed',
   FIND_EVENT_INDEX_BY_UUID: 'agent:findEventIndexByUuid',
   MEMORY_LIST: 'memory:list',
   MEMORY_READ: 'memory:read',
