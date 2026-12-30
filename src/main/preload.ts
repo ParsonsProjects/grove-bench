@@ -418,6 +418,11 @@ const api: GroveBenchAPI = {
   setApiKey: (adapterId: string, key: string) => ipcRenderer.invoke(IPC.CREDENTIALS_SET_API_KEY, adapterId, key),
   clearApiKey: (adapterId: string) => ipcRenderer.invoke(IPC.CREDENTIALS_CLEAR_API_KEY, adapterId),
   sealSecret: (value: string) => ipcRenderer.invoke(IPC.CREDENTIALS_SEAL, value),
+  plainModelKeyState: (server) => ipcRenderer.invoke(IPC.PLAIN_MODEL_KEY_STATE, server),
+  savePlainModelKey: (server, key) => ipcRenderer.invoke(IPC.PLAIN_MODEL_SAVE_KEY, server, key),
+  clearPlainModelKey: (server) => ipcRenderer.invoke(IPC.PLAIN_MODEL_CLEAR_KEY, server),
+  listPlainModels: (server) => ipcRenderer.invoke(IPC.PLAIN_MODEL_LIST, server),
+  testPlainModel: (server, model) => ipcRenderer.invoke(IPC.PLAIN_MODEL_TEST, server, model),
   notifyRestoreComplete: () => ipcRenderer.send(IPC.APP_RESTORE_COMPLETE),
 
   // Session status updates

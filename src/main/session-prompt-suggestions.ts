@@ -12,6 +12,7 @@ import { worktreeManager } from './worktree-manager.js';
 import type { AgentEvent } from '../shared/types.js';
 import type { Emit, ManagedSession } from './session-types.js';
 import { BACKGROUND_TEXT_TIMEOUT_MS, generateBackgroundText } from './background-text.js';
+import { plainModelFor, type TextSource } from './plain-model.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
 import { latestReply, promptText, truncate, unquote } from './session-goal.js';
 import { AGENT_MODE_CONTROL } from './adapters/acp/mapping.js';
@@ -175,7 +176,8 @@ export class SessionPromptSuggestions {
     // A closing thread's folder may be about to go: nothing may start there.
     if (session.destroying) return;
     // An agent that makes its own needs nothing from here.
-    if (adapter.capabilities.promptSuggestions || !adapter.generateText || !wantsBackgroundSuggestions()) return;
+    const source = plainModelFor('nextPrompt') ?? adapter;
+    if (adapter.capabilities.promptSuggestions || !source.generateText || !wantsBackgroundSuggestions()) return;
     // Held back where Claude Code holds back its own: after an error and in
     // plan mode. And after a stop.
     if (event.isError || this.stopped.has(id) || inPlanMode(session)) return;
@@ -190,13 +192,14 @@ export class SessionPromptSuggestions {
     const goalAllowed = !input.switched;
     const controller = new AbortController();
     this.inFlight.set(id, controller);
-    void this.request(session, input, goalAllowed, lastUserMessage(session.eventHistory), controller, emit, idle);
+    void this.request(session, source, input, goalAllowed, lastUserMessage(session.eventHistory), controller, emit, idle);
   }
 
   /** Ask for the suggestion and emit it if the thread is still where it was
    *  (`askedAfter`, its latest message, when the turn ended). */
   private async request(
     session: ManagedSession,
+    source: TextSource,
     input: SuggestionInput,
     goalAllowed: boolean,
     askedAfter: AgentEvent | null,
@@ -204,13 +207,13 @@ export class SessionPromptSuggestions {
     emit: Emit,
     idle: () => boolean,
   ): Promise<void> {
-    const { id, adapter } = session;
+    const { id } = session;
     try {
       // The goal says in a line what the thread is for, and the user may
       // have written it. Without one the first message stands in.
       const goal = goalAllowed ? (await worktreeManager.getGoal(id).catch(() => undefined))?.text?.trim() || null : null;
       const reply = await generateBackgroundText(
-        adapter, SUGGESTION_SYSTEM_PROMPT, buildSuggestionPrompt(input, goal), session.worktreePath,
+        source, SUGGESTION_SYSTEM_PROMPT, buildSuggestionPrompt(input, goal), session.worktreePath,
         { purpose: 'prompt suggestion', timeoutMs: BACKGROUND_TEXT_TIMEOUT_MS, signal: controller.signal, instructionFiles: false },
       );
       this.failures.delete(id);

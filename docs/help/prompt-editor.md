@@ -18,7 +18,7 @@ After a turn, the empty prompt editor may show a grey guess at your next message
 
 Claude Code makes its own suggestion from the thread's prompt cache, which costs little. Turn it off with **Suggest the next prompt** in **Settings → Background work (Tending)**.
 
-Other agents don't make their own. Tick **Also suggest with other agents** there to ask them once per turn on their background model, which costs a model call each time. They are sent the thread's goal (or your first message, if it has no goal or switched agents), your last three messages and the end of the agent's latest reply: no tool output and no file contents.
+Other agents don't make their own. Tick **Also suggest with other agents** there to ask them once per turn on their background model, which costs a model call each time (a [model API](settings.md#model-api) can do it instead). They are sent the thread's goal (or your first message, if it has no goal or switched agents), your last three messages and the end of the agent's latest reply: no tool output and no file contents.
 
 There is no suggestion after a thread's first turn, in plan mode, after a turn that failed, or one you stopped. Claude Code also holds back while your plan is near its usage limit.
 

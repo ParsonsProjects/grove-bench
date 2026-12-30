@@ -1,5 +1,7 @@
 import { agentsStore } from './agents.svelte.js';
 import { store } from './sessions.svelte.js';
+import { settingsStore } from './settings.svelte.js';
+import { plainModelRuns, type PlainModelJob } from '../../shared/plain-model.js';
 
 /** An open question: which agent should run `task` for a thread whose own
  *  agent (`agentId`) is gone. */
@@ -25,9 +27,11 @@ class BackgroundAgentStore {
   private picked = new Map<string, string>();
 
   /** The agent to run `task` on instead of the thread's own: undefined when
-   *  its own agent is there to do it, an agent id the user picked, or null
+   *  its own agent is there to do it (or a model API does `job`), an agent id the user picked, or null
    *  when they cancelled. */
-  async substituteFor(sessionId: string, task: string): Promise<string | null | undefined> {
+  async substituteFor(sessionId: string, task: string, job: PlainModelJob): Promise<string | null | undefined> {
+    // The user gave this job to a model API, so no agent runs it.
+    if (plainModelRuns(settingsStore.current.plainModel, job)) return undefined;
     await agentsStore.load();
     const agentId = store.sessions.find((s) => s.id === sessionId)?.agentType;
     if (!agentsStore.loaded || !agentId || agentsStore.get(agentId)) return undefined;

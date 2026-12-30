@@ -1,4 +1,4 @@
-import type { AgentAdapter } from './adapters/types.js';
+import type { TextSource } from './plain-model.js';
 import { MAX_USER_GOAL_LENGTH, type AgentEvent } from '../shared/types.js';
 import { assertTextGeneration, generateBackgroundText, unwrapFence } from './background-text.js';
 import { userEventParts, withAttachmentLabel } from '../shared/prompt-text.js';
@@ -197,7 +197,7 @@ export function cleanUserGoal(text: string): string {
 
 /** Generate a goal on the agent's background model. Throws when the agent
  *  can't generate text, there is nothing to summarise, or the reply is empty. */
-export async function generateGoal(input: GoalInput, adapter: AgentAdapter, cwd: string): Promise<string> {
+export async function generateGoal(input: GoalInput, adapter: TextSource, cwd: string): Promise<string> {
   assertTextGeneration(adapter);
   if (input.prompts.length === 0) throw new Error('There are no messages to summarise yet');
   const goal = cleanGoal(await generateBackgroundText(adapter, GOAL_SYSTEM_PROMPT, buildGoalPrompt(input), cwd, { purpose: 'thread goal', instructionFiles: false }));

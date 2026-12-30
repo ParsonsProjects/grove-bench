@@ -7,6 +7,7 @@ import { subagentParent, type AgentEvent, type MemoryEntry } from '../shared/typ
 import { stampUpdatedAt } from '../shared/memory-file.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { backgroundAgentFor, backgroundModelFor } from './background-tasks.js';
+import { plainModelFor } from './plain-model.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
 import { extractJsonObject } from './extract-json.js';
 
@@ -450,7 +451,7 @@ async function runExtraction(
   sessionNotePath: string,
   cancelled: AbortSignal,
 ): Promise<Extraction | null> {
-  const adapter = backgroundAgentFor(adapterType);
+  const adapter = plainModelFor('memoryNotes') ?? backgroundAgentFor(adapterType);
   if (!adapter) {
     logger.info(`[memory-autosave] The agent "${adapterType}" is gone, so extraction is skipped`);
     return null;

@@ -47,6 +47,7 @@ src/
     prerequisites.ts   # Git/Claude detection & version checks
     catalogs.ts        # ACP Registry and models.dev, fetched daily (install commands, model sizes)
     windows-path.ts    # Folders added to PATH since the app started, so an agent just installed is found on Re-check
+    plain-model.ts     # A model API (Anthropic, OpenAI, OpenRouter, Ollama, LM Studio or another) for the small background jobs the user ticks, in place of the thread's agent
     credentials.ts     # Encrypted API key storage (safeStorage), and encrypting values kept in settings.json
     logger.ts          # File-based logging
     rotating-log.ts    # Size-rotated log file (app log and performance.log share it)
@@ -87,6 +88,7 @@ src/
     types.ts           # Shared types between main/renderer
     shell-command.ts   # Commands to copy into a terminal (installs, sign-ins), a line for each shell
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
+    plain-model.ts     # The model API's providers, jobs and address rules, for main and Settings
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)
     cut-off.ts         # Turns cut off when Grove Bench stopped: finding them in a history, the Continue prompt, the notice's words
 docs/                  # Design docs, user stories, ui-kit.md, brand/ (logo files)

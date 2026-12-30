@@ -263,7 +263,7 @@
     commitError = '';
     try {
       // A thread whose agent is gone asks which agent to use first.
-      const substitute = await backgroundAgentStore.substituteFor(sessionId, 'write a commit message');
+      const substitute = await backgroundAgentStore.substituteFor(sessionId, 'write a commit message', 'commitMessages');
       if (substitute === null) return;
       commitMessage = await window.groveBench.generateCommitMessage(sessionId, substitute);
     } catch (e) {

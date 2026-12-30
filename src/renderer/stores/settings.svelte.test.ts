@@ -24,7 +24,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   defaultAgent: '',
   memoryAutoSave: false,
   memoryCompactTimeoutSeconds: 300,
-  backgroundModels: {},
+  backgroundModels: {}, plainModel: { provider: '', baseUrl: '', model: '', jobs: [] },
   autoInstallDeps: false,
   submoduleSetup: 'off',
   worktreeFolder: '',
