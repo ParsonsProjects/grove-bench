@@ -143,6 +143,9 @@ function messageInThread(session: ManagedSession, uuid: string): boolean {
   return session.eventHistory.some((e) => e.type === 'user_message' && e.uuid === uuid);
 }
 
+/** How long a Stop that ends the agent waits to hear what the turn had cost. */
+const STOP_USAGE_WAIT_MS = 100;
+
 /** How long idle sleep waits once a thread's last background task has ended,
  *  for the agent to start its turn about it. */
 const TASKS_ENDED_HOLD_MS = 30_000;
@@ -846,7 +849,11 @@ class AgentSessionManager {
       // Time spent waiting on the user doesn't count toward a turn's minutes.
       onElicitation: (request, signal) => whileWaiting(session.limits, awaitElicitation(session, request, signal)),
       onPermissionRequest: (request, signal) => whileWaiting(session.limits, requestPermission(session, request, emit, signal)),
-      beforeToolUse: ({ toolUseId }, signal) => beforeToolUse(this.limitGate(session), toolUseId, signal),
+      // Ending an agent takes a moment, in which it works on: it gets no
+      // further than its next tool call.
+      beforeToolUse: ({ toolUseId }, signal) => (this.stoppedRuns.has(handle) || session.destroying
+        ? Promise.resolve('stop')
+        : beforeToolUse(this.limitGate(session), toolUseId, signal)),
     });
 
     } catch (startErr) {
@@ -2722,7 +2729,11 @@ class AgentSessionManager {
     const counted = stopping && this.countUnreported(session, stopping);
     if (counted) {
       session.queryHandle = null;
-      await counted;
+      // A Stop doesn't wait long for it: the agent could read a message the
+      // user has just taken back. An answer that comes during the kill still
+      // counts.
+      if (opts.killTree) await within(counted, STOP_USAGE_WAIT_MS);
+      else await counted;
     }
     if (opts.killTree && stopping) {
       session.queryHandle = null;

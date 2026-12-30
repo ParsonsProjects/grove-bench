@@ -333,9 +333,9 @@ export function stripAnsi(text: string): string {
   return text.replace(ANSI_RE, '');
 }
 
-/** Told to the model when a tool call is refused because the user stopped
- *  at a limit; the turn is being stopped too. */
-export const LIMIT_STOP_REASON = 'The user stopped this turn at a limit they set in Grove Bench (spend, tool calls or time). Do not retry.';
+/** Told to the model when a tool call is refused because the turn is being
+ *  stopped: the user stopped at a limit, or its agent is being ended. */
+export const TURN_STOPPED_REASON = 'This turn is being stopped, by the user or at a limit they set in Grove Bench (spend, tool calls or time). Do not retry.';
 
 /**
  * A Claude Code deny rule that stops its file-editing tools in `root` and
@@ -374,7 +374,7 @@ export function limitHook(beforeToolUse: NonNullable<AdapterConfig['beforeToolUs
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: LIMIT_STOP_REASON,
+        permissionDecisionReason: TURN_STOPPED_REASON,
       },
     };
   };

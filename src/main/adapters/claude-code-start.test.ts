@@ -32,7 +32,7 @@ vi.mock('./preview-mcp-server.js', () => ({ createPreviewMcpServer: servers.crea
 const toSdkMcpServer = vi.hoisted(() => vi.fn((server: { name: string }) => Promise.resolve({ server: server.name })));
 vi.mock('./sdk-mcp.js', () => ({ toSdkMcpServer }));
 
-import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, LIMIT_STOP_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests, type LearnedModel } from './claude-code.js';
+import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, TURN_STOPPED_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests, type LearnedModel } from './claude-code.js';
 import { STEER_HOLD_MS } from './claude-steers.js';
 import { logger } from '../logger.js';
 import { ResumeNotFoundError, type AdapterConfig, type AdapterEvent, type AgentQueryHandle, type PermissionRequest, type PermissionResponse } from './types.js';
@@ -445,7 +445,7 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     const { signal } = new AbortController();
     const decision = await matcher.hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'tu1' }, 'tu1', { signal });
     expect(beforeToolUse).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu1' }, signal);
-    expect(decision).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: LIMIT_STOP_REASON } });
+    expect(decision).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: TURN_STOPPED_REASON } });
   });
 
   describe('what Grove refuses, in every mode', () => {

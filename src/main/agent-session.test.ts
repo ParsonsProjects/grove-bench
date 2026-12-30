@@ -1925,6 +1925,35 @@ describe('AgentSessionManager limits', () => {
     }
   });
 
+  it("doesn't wait long on a Stop for what the turn cost, and lets the agent run nothing meanwhile", async () => {
+    const id = 'test-stop-slow-usage';
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    await sessionManager.sendMessage(id, 'go');
+    const before = mockAdapter.lastConfig!.beforeToolUse!;
+    const { queryHandle } = sessionManager.getSession(id)!;
+    const kill = vi.spyOn(queryHandle!, 'killProcessTree');
+    let answer!: (used: { totalCostUsd: number; sessionCostUsd: number }) => void;
+    queryHandle!.unreportedUsage = () => new Promise((resolve) => { answer = resolve; });
+    await expect(before({ toolName: 'Bash', toolUseId: 'tu_1' })).resolves.toBe('continue');
+    usageLedger.records = [];
+
+    const stopped = sessionManager.stopQuery(id, undefined, { killTree: true });
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    expect(kill).not.toHaveBeenCalled();
+    await expect(before({ toolName: 'Bash', toolUseId: 'tu_2' })).resolves.toBe('stop');
+    await stopped;
+    expect(kill).toHaveBeenCalled();
+    // An answer that only just made it still counts.
+    answer({ totalCostUsd: 0.3, sessionCostUsd: 0.5 });
+    await vi.waitFor(() => expect(usageLedger.records).toEqual([expect.objectContaining({ thread: id, usd: 0.3 })]));
+
+    // The agent that took over runs its tools.
+    await vi.waitFor(() => expect(mockAdapter.lastConfig!.beforeToolUse).not.toBe(before));
+    await expect(mockAdapter.lastConfig!.beforeToolUse!({ toolName: 'Bash', toolUseId: 'tu_3' })).resolves.toBe('continue');
+    await sessionManager.destroySession(id);
+  });
+
   it('counts what an idle agent used after its last turn when it sleeps, and sleeps when it can\'t say', async () => {
     const id = 'test-between-turns';
     usageLedger.records = [];
