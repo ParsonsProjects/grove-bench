@@ -545,6 +545,11 @@ export interface LiveBackgroundTask {
   observerOwned?: boolean;
 }
 
+/** Task types that are an agent at work: a subagent, or a workflow run here
+ *  or remotely. Not a background shell ('local_bash'): that can be a dev
+ *  server that never ends. */
+export const AGENT_TASK_TYPES: ReadonlySet<string> = new Set(['local_agent', 'local_workflow', 'remote_agent']);
+
 /** A page of a thread's history. `turn` is read in the same step as the
  *  events, so it fits the end of the history as main had it then: an event
  *  logged later is in neither. */

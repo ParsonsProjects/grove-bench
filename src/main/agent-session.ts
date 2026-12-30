@@ -1,8 +1,8 @@
 import path from 'node:path';
 import type { BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import type { AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageRecord, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage } from '../shared/types.js';
-import { CONTROL_IDS, MCP_SIGN_IN_TIMEOUT_MS, isMcpServerDown, isPermissionMode, subagentParent } from '../shared/types.js';
+import type { AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageRecord, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage, LiveBackgroundTask } from '../shared/types.js';
+import { AGENT_TASK_TYPES, CONTROL_IDS, MCP_SIGN_IN_TIMEOUT_MS, isMcpServerDown, isPermissionMode, subagentParent } from '../shared/types.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { errorMessage } from '../shared/error-message.js';
@@ -50,7 +50,7 @@ import {
 import { missingSkill, missingSkillWarning, SessionSkills } from './session-skills.js';
 import { SessionPromptSuggestions } from './session-prompt-suggestions.js';
 import {
-  beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit as answerLimit,
+  backgroundAgents, beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit as answerLimit,
   savedThreadLimits, toolCallSeen, turnActive, turnEnded, turnStopped, whileWaiting,
   type LimitDecision, type LimitGateContext, type SavedThreadLimits,
 } from './session-limits.js';
@@ -102,6 +102,21 @@ const STEER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 function turnInFlight(session: ManagedSession): boolean {
   if (session.unsentPrompts?.size || session.resultLogging) return true;
   return !!session.turnHandle && session.turnHandle === session.queryHandle;
+}
+
+/** The background agents still running for `session` (subagents, workflows),
+ *  by task id. Not its background shells and monitors: a dev server never
+ *  ends. */
+function runningAgents(session: ManagedSession): string[] {
+  if (!session.queryHandle || session.agentEnded) return [];
+  return [...session.backgroundTasks ?? []].filter(([, type]) => !!type && AGENT_TASK_TYPES.has(type)).map(([id]) => id);
+}
+
+/** Take `tasks` as all the background tasks the agent has running. */
+function setBackgroundTasks(session: ManagedSession, tasks: LiveBackgroundTask[]): void {
+  session.backgroundTasks = new Map(tasks.map((t) => [t.taskId, t.taskType]));
+  session.liveBackgroundTasks = tasks;
+  backgroundAgents(session.limits, runningAgents(session).length > 0);
 }
 
 /** The offers to bring files back (Bring them back) among `events`: what a
@@ -877,8 +892,7 @@ class AgentSessionManager {
     // told too, or tasks the old process was running would show as running
     // for good (after a rewind, or reopening a closed thread). Kept in the
     // history, so a replay ends with them gone as well.
-    session.backgroundTasks = new Map();
-    session.liveBackgroundTasks = [];
+    setBackgroundTasks(session, []);
     if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [] });
     // Only a resumed conversation can turn out to be missing.
     session.promptsBeforeInit = resumingProviderSession ? { handle, prompts: [] } : null;
@@ -974,8 +988,7 @@ class AgentSessionManager {
         // task_notification, which can go missing and would keep a finished
         // task running for good.
         if (event.type === 'background_tasks_changed' && session.queryHandle === handle) {
-          session.backgroundTasks = new Map(event.tasks.map((t) => [t.taskId, t.taskType]));
-          session.liveBackgroundTasks = event.tasks;
+          setBackgroundTasks(session, event.tasks);
         }
         if (event.type === 'assistant_tool_use') {
           toolCallSeen(session.limits, event.toolUseId);
@@ -1763,9 +1776,22 @@ class AgentSessionManager {
         }
       },
       stopTurn: () => {
-        this.interruptQuery(session.id).catch((e) => logger.warn(`[limits] could not stop ${session.id}:`, e));
+        this.stopAtLimit(session).catch((e) => logger.warn(`[limits] could not stop ${session.id}:`, e));
       },
     };
+  }
+
+  /** Stop the turn at a limit, and its background agents, which an interrupt
+   *  leaves running. */
+  private async stopAtLimit(session: ManagedSession): Promise<void> {
+    const { id, queryHandle: handle } = session;
+    for (const taskId of runningAgents(session)) {
+      handle?.stopTask?.(taskId).catch((e: unknown) => logger.warn(`[limits] could not stop a background agent of ${id}:`, e));
+    }
+    if (turnInFlight(session)) await this.interruptQuery(id);
+    // Only its background agents were at work. An interrupt ends with this
+    // too, so the window takes prompts from the thread again.
+    else session.emit?.({ type: 'mode_sync', mode: session.permissionMode, source: 'session' });
   }
 
   private saveMode(id: string, mode: PermissionMode): void {

@@ -9,8 +9,8 @@ vi.mock('./app-state.js', () => ({
 }));
 
 import {
-  beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit, savedThreadLimits, todaySpend,
-  turnActive, turnElapsedMs, turnEnded, turnSpend, whileWaiting, type LimitGateContext, type SessionLimits,
+  backgroundAgents, beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit, savedThreadLimits, todaySpend, toolCallSeen,
+  turnActive, turnElapsedMs, turnEnded, turnSpend, turnStopped, whileWaiting, type LimitGateContext, type SessionLimits,
 } from './session-limits.js';
 
 const MIN = 60_000;
@@ -261,5 +261,96 @@ describe('beforeToolUse', () => {
     promptSent(limits);
     await expect(beforeToolUse(ctx, 't2')).resolves.toBe('continue');
     expect(events).toEqual([]);
+  });
+});
+
+describe("a turn's background agents", () => {
+  /** A turn that made one tool call and left a background agent running. */
+  function agentLeftRunning(over: Partial<GroveBenchSettings>) {
+    const limits = limitsFromHistory([]);
+    promptSent(limits);
+    toolCallSeen(limits, 'agent');
+    backgroundAgents(limits, true);
+    turnEnded(limits, result(0.1));
+    return { limits, ...gate(limits, over) };
+  }
+
+  it('count their tool calls toward the turn once it has ended', async () => {
+    const { ctx, events } = agentLeftRunning({ turnToolCallLimit: 2 });
+    await expect(beforeToolUse(ctx, 's1')).resolves.toBe('continue');
+    void beforeToolUse(ctx, 's2');
+    expect(events[0]).toMatchObject({ type: 'limit_request', limit: 'turnToolCalls', used: 2 });
+  });
+
+  it('keep its clock going, and a turn that reports on them carries both on', async () => {
+    const { ctx, events, limits } = agentLeftRunning({ turnMinutesLimit: 10, turnToolCallLimit: 3 });
+    vi.advanceTimersByTime(6 * MIN);
+    await beforeToolUse(ctx, 's1');
+    // Finished: until the agent takes it up, nothing is at work.
+    backgroundAgents(limits, false);
+    vi.advanceTimersByTime(60 * MIN);
+    turnActive(limits);
+    expect(turnElapsedMs(limits.turn!)).toBe(6 * MIN);
+    await beforeToolUse(ctx, 'm1');
+    void beforeToolUse(ctx, 'm2');
+    expect(events[0]).toMatchObject({ limit: 'turnToolCalls', used: 3 });
+    respondToLimit(limits, (events[0] as { requestId: string }).requestId, 'continue');
+    // The user's next prompt starts from nothing.
+    turnEnded(limits, result(0.1));
+    promptSent(limits);
+    expect(limits.turn!.toolIds.size).toBe(0);
+  });
+
+  it('carry on with one that finished as the turn did', () => {
+    const { limits } = agentLeftRunning({});
+    turnActive(limits);
+    backgroundAgents(limits, false);
+    turnEnded(limits, result(0.1));
+    vi.advanceTimersByTime(MIN);
+    turnActive(limits);
+    expect(limits.turn).toMatchObject({ ended: false, toolIds: new Set(['agent']) });
+    expect(turnElapsedMs(limits.turn!)).toBe(0);
+    // None ran in that one: nothing is left to report on.
+    turnEnded(limits, result(0.1));
+    expect(limits.turn).toBeNull();
+  });
+
+  it('count toward the new turn once the user sends a prompt', async () => {
+    const { ctx, events, limits } = agentLeftRunning({ turnMinutesLimit: 10, turnToolCallLimit: 1 });
+    vi.advanceTimersByTime(9 * MIN);
+    promptSent(limits);
+    vi.advanceTimersByTime(5 * MIN);
+    await expect(beforeToolUse(ctx, 's1')).resolves.toBe('continue');
+    void beforeToolUse(ctx, 's2');
+    expect(events[0]).toMatchObject({ limit: 'turnToolCalls', used: 1 });
+    // A prompt doesn't answer the question about them.
+    turnEnded(limits, result(0.1));
+    promptSent(limits);
+    expect(limits.turn!.toolIds.size).toBe(2);
+  });
+
+  it('stay refused after a stop, with the turn that reports on them, until the next prompt', async () => {
+    const { ctx, events, limits, stopTurn } = agentLeftRunning({ turnToolCallLimit: 1 });
+    const held = beforeToolUse(ctx, 's1');
+    vi.advanceTimersByTime(30 * MIN);
+    await expect(held).resolves.toBe('stop');
+    expect(events[1]).toMatchObject({ type: 'limit_resolved', reason: 'timeout' });
+    expect(stopTurn).toHaveBeenCalledOnce();
+    await expect(beforeToolUse(ctx, 's2')).resolves.toBe('stop');
+    backgroundAgents(limits, false);
+    turnActive(limits);
+    await expect(beforeToolUse(ctx, 'm1')).resolves.toBe('stop');
+    promptSent(limits);
+    expect(limits.stopped).toBe(false);
+  });
+
+  it('count on after Stop, which leaves them running', async () => {
+    const { ctx, events, limits } = agentLeftRunning({ turnToolCallLimit: 2 });
+    turnActive(limits);
+    turnStopped(limits);
+    turnEnded(limits, result(0.1));
+    await beforeToolUse(ctx, 's1');
+    void beforeToolUse(ctx, 's2');
+    expect(events[0]).toMatchObject({ limit: 'turnToolCalls', used: 2 });
   });
 });

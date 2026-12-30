@@ -32,7 +32,7 @@
 
 <SettingsGroup
   title="Limits"
-  description="When a limit is reached, the thread pauses before its next tool call and asks whether to go on. Continue lets it go on for another round of the limit (another $5, another 100 tool calls); Stop ends the turn. 0 turns a limit off."
+  description="When a limit is reached, the thread pauses before its next tool call and asks whether to go on. Continue lets it go on for another round of the limit (another $5, another 100 tool calls); Stop ends the turn and its background subagents. 0 turns a limit off."
 >
   <NumberSetting
     setting="thread-spend-limit"
@@ -62,7 +62,7 @@
     unit="tool calls"
     value={settingsStore.draft.turnToolCallLimit}
     onchange={(v) => { settingsStore.draft.turnToolCallLimit = v; }}
-    description="Catches a turn that keeps going. Subagents' tool calls count toward their turn too."
+    description="Catches a turn that keeps going. Subagents' tool calls count toward their turn too, and so does what background ones do after it ends, until you send another message."
   />
   <NumberSetting
     setting="turn-minutes-limit"

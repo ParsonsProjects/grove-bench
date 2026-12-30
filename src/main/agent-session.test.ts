@@ -1936,6 +1936,56 @@ describe('AgentSessionManager limits', () => {
 
     await sessionManager.destroySession('test-limit-stop');
   });
+
+  /** A thread at its limit of one tool call, its turn over and a subagent and
+   *  a dev server running in the background. */
+  async function agentLeftRunning(id: string) {
+    settingsMock.getSettings.mockImplementation(() => ({ ...baseSettings(), turnToolCallLimit: 1 }));
+    const win = makeMockWindow();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.lastConfig?.beforeToolUse).toBeDefined());
+    const before = mockAdapter.lastConfig!.beforeToolUse!;
+    await sessionManager.sendMessage(id, 'go');
+    await before({ toolName: 'Agent', toolUseId: 'tu_agent' });
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [
+      { taskId: 'a1', taskType: 'local_agent', description: 'Explore' },
+      { taskId: 'b1', taskType: 'local_bash', description: 'npm run dev' },
+    ] });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn(id)).toBe(false));
+    return { win, before };
+  }
+
+  it('asks about a background subagent after its turn ended, and stops that when the user stops', async () => {
+    const { win, before } = await agentLeftRunning('test-limit-agent');
+    const call = before({ toolName: 'Bash', toolUseId: 'tu_s1' });
+    const request = sessionManager.getEventHistory('test-limit-agent').find((e) => e.type === 'limit_request');
+    expect(request).toMatchObject({ limit: 'turnToolCalls', used: 1 });
+    win._send.mockClear();
+    sessionManager.respondToLimit('test-limit-agent', (request as { requestId: string }).requestId, 'stop');
+    await expect(call).resolves.toBe('stop');
+
+    // Not the dev server, and nothing to interrupt.
+    expect(vi.mocked(mockAdapter.lastHandle!.stopTask!).mock.calls).toEqual([['a1']]);
+    expect(mockAdapter.lastHandle!.interrupt).not.toHaveBeenCalled();
+    // The window hears the stop is over, as after an interrupt.
+    expect(win._send).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'mode_sync' }));
+
+    await sessionManager.destroySession('test-limit-agent');
+  });
+
+  it('stops the background subagents with the turn at a limit', async () => {
+    const { before } = await agentLeftRunning('test-limit-both');
+    await sessionManager.sendMessage('test-limit-both', 'and this');
+    await before({ toolName: 'Bash', toolUseId: 'tu_1' });
+    void before({ toolName: 'Bash', toolUseId: 'tu_2' });
+    const request = sessionManager.getEventHistory('test-limit-both').find((e) => e.type === 'limit_request');
+    sessionManager.respondToLimit('test-limit-both', (request as { requestId: string }).requestId, 'stop');
+    await vi.waitFor(() => expect(mockAdapter.lastHandle!.interrupt).toHaveBeenCalled());
+    expect(mockAdapter.lastHandle!.stopTask).toHaveBeenCalledWith('a1');
+
+    await sessionManager.destroySession('test-limit-both');
+  });
 });
 
 describe('AgentSessionManager.respondToPermission()', () => {
