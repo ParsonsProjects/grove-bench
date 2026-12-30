@@ -3492,12 +3492,12 @@ class AgentSessionManager {
     this.events.ensureDir();
     const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
     this.events.append(log, {
-      type: 'agent_changed', from, to: adapter.id, fromName, toName: adapter.displayName, transcript,
+      type: 'agent_changed', from, to: adapter.id, fromName, toName: adapter.displayName, transcript, tracked: true,
       ...(fromSession && { fromSession, ...(fromModel && { fromModel }) }),
     });
     this.events.append(log, {
       type: 'status', newConversation: true,
-      message: `Switched from ${fromName} to ${adapter.displayName}. ${transcript ? 'It gets a transcript of this thread with your next message.' : 'It starts without the thread so far, which stays above.'}`,
+      message: `Switched from ${fromName} to ${adapter.displayName}. ${transcript ? "It gets a transcript of this thread with your next message that isn't a slash command." : 'It starts without the thread so far, which stays above.'}`,
     });
     this.events.flushSync(log);
   }

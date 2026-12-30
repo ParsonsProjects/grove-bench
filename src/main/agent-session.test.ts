@@ -7950,7 +7950,7 @@ describe('AgentSessionManager.switchAgent', () => {
       expect(worktreeManager.writeAgentSettings).toHaveBeenCalledWith('/wt/sw-gone', '/repo', 'other');
       const logged = vi.mocked(fs.appendFileSync).mock.calls.flatMap(([, lines]) => String(lines).trim().split('\n').map((l) => JSON.parse(l) as unknown));
       expect(logged).toEqual([
-        { type: 'agent_changed', from: 'acp-codex', to: 'other', fromName: 'codex', toName: 'Other Agent', transcript: true, fromSession: 'old-session' },
+        { type: 'agent_changed', from: 'acp-codex', to: 'other', fromName: 'codex', toName: 'Other Agent', transcript: true, tracked: true, fromSession: 'old-session' },
         expect.objectContaining({ type: 'status', newConversation: true, message: expect.stringContaining('Switched from codex to Other Agent') }),
       ]);
 
