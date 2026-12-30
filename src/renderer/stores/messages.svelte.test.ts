@@ -3701,6 +3701,18 @@ describe('outgoing message queue', () => {
       expect(loadQueues()[SID]).toBeUndefined();
     });
 
+    it('waits on when another message goes ahead of it, also after a restart', () => {
+      messageStore.submitMessage(SID, { displayText: 'use pnpm', outgoing: 'use pnpm' });
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith(SID, 'use pnpm', undefined, undefined);
+      messageStore.ingestEvent(SID, { type: 'user_message', text: 'use pnpm', uuid: 'u1' });
+      expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['fix it']);
+
+      messageStore.queuedBySession = loadQueues();
+      messageStore.replayEvents(SID, [{ type: 'user_message', text: 'use pnpm', uuid: 'u1' }]);
+      expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['fix it']);
+      expect(loadQueues()[SID]?.map((m) => m.outgoing)).toEqual(['fix it']);
+    });
+
     it('leaves the queue when the history shows main had it after all', () => {
       messageStore.submitMessage(SID, { displayText: 'and this', outgoing: 'and this' });
       messageStore.queuedBySession = { [SID]: [first, { id: '2', displayText: 'later', outgoing: 'later' }] };

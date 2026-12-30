@@ -3253,13 +3253,15 @@ class MessageStore {
     this.flushQueue(sessionId);
   }
 
-  /** The thread's history has a message, live or replayed, so main has had
-   *  its first one: it isn't kept, or offered from the queue, any longer. */
-  private firstMessageSent(sessionId: string) {
+  /** The thread's history has a message (`text`, as sent), live or replayed.
+   *  If it is the first one, main has it: it isn't kept, or offered from the
+   *  queue, any longer. Another one can go ahead of a first message that is
+   *  back in the paused queue, which then still waits. */
+  private firstMessageSent(sessionId: string, text: string) {
     if (!this.sideEffects) return;
-    forgetFirstMessage(sessionId);
     const queue = this.getQueue(sessionId);
-    if (queue.some((m) => m.first)) this.setQueue(sessionId, queue.filter((m) => !m.first));
+    if (!queue.some((m) => m.first)) forgetFirstMessage(sessionId);
+    else if (queue.some((m) => m.first && m.outgoing === text)) this.setQueue(sessionId, queue.filter((m) => !m.first));
   }
 
   private onUserMessage(sessionId: string, event: Extract<AgentEvent, { type: 'user_message' }>) {
@@ -3270,7 +3272,7 @@ class MessageStore {
       this.pushMessage(sessionId, { ...userMessage(event.text, event.images, event.files, event.at), uuid: event.uuid, steer: true });
       return;
     }
-    this.firstMessageSent(sessionId);
+    this.firstMessageSent(sessionId, event.text);
     // When replay-user-messages is enabled, the SDK replays user messages
     // with UUIDs. We stamp the UUID onto the most recent user message
     // that doesn't already have one. Text matching is unreliable because
