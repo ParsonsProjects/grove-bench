@@ -14,9 +14,10 @@ const BOM = '\uFEFF';
 
 /** `text` as a cell. Titles come from prompts and agents, and a spreadsheet
  *  runs a cell that starts like a formula: an apostrophe in front makes it
- *  text. */
+ *  text. After a semicolon, tab or line break too: where the list separator
+ *  isn't a comma, Excel starts a new cell there, whatever the quotes say. */
 function textCell(text: string): string {
-  const safe = /^[=+\-@\t\r\n]/.test(text) ? `'${text}` : text;
+  const safe = text.replace(/(^|[;\t\r\n])(?=["\s]*[=+\-@])|^(?=[\t\r\n])/g, (_, before: string | undefined) => `${before ?? ''}'`);
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 

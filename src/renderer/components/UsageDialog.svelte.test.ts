@@ -64,6 +64,30 @@ describe('UsageDialog', () => {
     }
   });
 
+  // The row can still be clicked while the dialog fades out.
+  it('gives the keyboard back the next time, after a double-click on a row', async () => {
+    store.sessions = [{ id: 't1', branch: 'fix', repoPath: '/code/app', status: 'stopped' }] as any;
+    const before = document.body.appendChild(document.createElement('button'));
+    try {
+      usageReportStore.open = true;
+      render(UsageDialog);
+      await screen.findByRole('dialog', { name: 'Usage' });
+      usageReportStore.openThread('t1');
+      await waitFor(() => expect(store.messageBoxFocus).toBe('t1'));
+      usageReportStore.openThread('t1');
+      store.messageBoxFocus = null;
+
+      before.focus();
+      usageReportStore.open = true;
+      await waitFor(() => expect(before).not.toHaveFocus());
+      usageReportStore.open = false;
+      await waitFor(() => expect(before).toHaveFocus());
+      expect(store.messageBoxFocus).toBeNull();
+    } finally {
+      before.remove();
+    }
+  });
+
   it('gives the keyboard back when closed without opening a thread', async () => {
     const before = document.body.appendChild(document.createElement('button'));
     try {

@@ -12,6 +12,8 @@ class UsageReportStore {
   /** Open a thread from its row, closing what holds the report: the Usage
    *  dialog, or Settings. */
   openThread(id: string): void {
+    // A second click while it fades out: no close would follow to clear goingTo.
+    if (!this.open && !settingsStore.panelOpen) return;
     this.goingTo = id;
     store.activeSessionId = id;
     store.clearNeedsAttention(id);

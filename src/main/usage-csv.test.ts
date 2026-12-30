@@ -95,6 +95,17 @@ describe('usageCsv', () => {
     expect(rowsOf([rec({ thread: 'gone', title: 'a = b' })])[0][2]).toBe('a = b');
   });
 
+  // Where the list separator is a semicolon, Excel splits an unquoted line
+  // there, and quotes that open mid-cell don't hold one together.
+  it('keeps a formula after a semicolon, tab or line break in a title from running', () => {
+    const cell = (title: string) => rowsOf([rec({ thread: 'gone', title })])[0][2];
+    expect(cell('Fix login;=1+1')).toBe("Fix login;'=1+1");
+    expect(cell('Fix;; "@SUM(A1)"')).toBe("Fix;;' \"@SUM(A1)\"");
+    expect(cell('Fix\n+1')).toBe("Fix\n'+1");
+    expect(cell('Fix\t-1')).toBe("Fix\t'-1");
+    expect(cell('Fix a; then b - c')).toBe('Fix a; then b - c');
+  });
+
   it('is only the header when nothing ran', () => {
     expect(usageCsv([], null, labels).rows).toBe(0);
     expect(rowsOf([])).toEqual([]);
