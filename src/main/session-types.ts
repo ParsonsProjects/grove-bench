@@ -11,6 +11,10 @@ import type { SessionLimits } from './session-limits.js';
 import type { StreamDeltas } from './session-stream.js';
 import type { PromptPartSize } from './token-usage-log.js';
 
+/** Why closeAll() stops a new thread's setup, as its signal's reason: the
+ *  thread is kept, where one stopped by deleting it is not. */
+export const SETUP_QUIT = new Error('Grove Bench is closing.');
+
 export type Emit = (event: AgentEvent) => void;
 
 export interface PendingPermission {

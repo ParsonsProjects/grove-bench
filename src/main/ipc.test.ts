@@ -9,13 +9,14 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type Mock } 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { SETUP_QUIT } from './session-types.js';
 
 const m = vi.hoisted(() => {
   const fns = <T extends string>(...names: T[]) =>
     Object.fromEntries(names.map((n) => [n, vi.fn()])) as Record<T, Mock<(...args: any[]) => any>>;
   return {
     sessionManager: fns(
-      'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
+      'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
       'closeSession', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'listSessions', 'renameSession',
       'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'clearEventHistory', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
@@ -893,6 +894,36 @@ describe('SESSION_CREATE', () => {
     expect(m.sessionManager.createSession).not.toHaveBeenCalled();
     expect(tabEvents(id).some((e) => e.type === 'error')).toBe(false);
     expect(win.webContents.send).not.toHaveBeenCalledWith(IPC.SESSION_STATUS, id, 'error');
+  });
+
+  describe('while Grove Bench is closing', () => {
+    it('makes the worktree, but installs nothing and starts no agent', async () => {
+      m.settings.getSettings.mockReturnValue({ autoInstallDeps: true });
+      let checked!: (exists: boolean) => void;
+      vi.mocked(git.branchExists).mockReturnValueOnce(new Promise((r) => { checked = r; }));
+      const created = create({ id: 'abc12345', branchName: 'feat' });
+      await vi.waitFor(() => expect(m.sessionManager.trackPendingSetup).toHaveBeenCalled());
+      // What quitting does (sessionManager.closeAll), to one step after another.
+      lastSetup().abort!.abort(SETUP_QUIT);
+      checked(false);
+      expect(await created).toMatchObject({ id: 'abc12345', branch: 'feat' });
+      const setup = lastSetup();
+      setup.abort!.abort(SETUP_QUIT);
+      await setup.promise;
+
+      expect(m.worktreeManager.create).toHaveBeenCalledWith(expect.objectContaining({ id: 'abc12345' }));
+      expect(installDependencies).not.toHaveBeenCalled();
+      expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+      expect(m.sessionManager.noteSetupCutOff).toHaveBeenCalledWith('abc12345');
+      expect(tabEvents('abc12345').some((e) => e.type === 'error')).toBe(false);
+    });
+
+    it('keeps a thread in the project folder whose agent it no longer starts', async () => {
+      vi.mocked(git.git).mockResolvedValue('main\n');
+      m.worktreeManager.registerDirect.mockResolvedValue({ id: 'd1', branch: 'main', path: '/repo' });
+      m.sessionManager.createSession.mockRejectedValueOnce(SETUP_QUIT);
+      expect(await create({ direct: true, adapterType: 'gemini-cli' })).toEqual({ id: 'd1', branch: 'main', agentType: 'gemini-cli' });
+    });
   });
 
   it('direct mode runs on the checkout\'s current branch', async () => {

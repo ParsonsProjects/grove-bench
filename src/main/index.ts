@@ -305,10 +305,10 @@ app.on('will-quit', () => {
   freezeLog.flush();
 });
 
-/** Nothing running: no live conversation, none still closing (one closed
- *  just before quitting), no terminal. */
+/** Nothing running: no live conversation, none being set up, none still
+ *  closing (one closed just before quitting), no terminal. */
 function nothingRunning(): boolean {
-  return sessionManager.count === 0 && sessionManager.closingCount === 0 && terminalManager.count === 0;
+  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && terminalManager.count === 0;
 }
 
 let shutdownDone: Promise<void> | null = null;
@@ -332,7 +332,7 @@ function shutdown(reason: CutOffReason = quitReason): Promise<void> {
       mainWindow.webContents.send(IPC.APP_CLOSING);
     }
     logger.info(`Closing ${sessionManager.count} sessions...`);
-    // closeAll() also waits for conversations already closing.
+    // closeAll() also waits for conversations already closing or being set up.
     await runQuitCleanup(() => Promise.all([terminalManager.killAll(), sessionManager.closeAll(reason)]));
   })();
   return shutdownDone;

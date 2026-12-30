@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AdapterEvent, AgentAdapter, AgentQueryHandle, AdapterConfig, PermissionResponse } from './adapters/types.js';
-import type { ManagedSession } from './session-types.js';
+import { SETUP_QUIT, type ManagedSession } from './session-types.js';
 import type { PermissionMode } from '../shared/types.js';
 import { IPC, PERMISSION_TIMEOUT_MINUTES, type AgentEvent, type AgentSystemInfo, type McpServerInfo } from '../shared/types.js';
 import * as fs from 'node:fs';
@@ -3432,6 +3432,67 @@ describe('AgentSessionManager close/destroy during setup', () => {
 });
 
 describe('AgentSessionManager.closeAll()', () => {
+  it('stops new threads being set up and starts no agent, however many steps are left', async () => {
+    const checks = new AbortController();
+    const setup = new AbortController();
+    let checked!: () => void;
+    let started: Promise<unknown> | undefined;
+    sessionManager.trackPendingSetup('test-quit-setup', new Promise<void>((r) => { checked = r; }).then(() => {
+      // The checks are done: the setup itself takes over, as in SESSION_CREATE.
+      sessionManager.trackPendingSetup('test-quit-setup', new Promise<void>((resolve) => {
+        setup.signal.addEventListener('abort', () => {
+          // A step that can't stop goes on to the agent.
+          started = sessionManager.createSession({
+            id: 'test-quit-setup', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+          });
+          started.then(() => resolve(), () => resolve());
+        });
+      }), setup);
+    }), checks);
+    // Closing the window stops it, so it asks.
+    expect(sessionManager.workingCount).toBe(1);
+    expect(sessionManager.pendingSetupCount).toBe(1);
+    const message = sessionManager.sendMessage('test-quit-setup', 'fix the login page');
+
+    let closed = false;
+    const closing = sessionManager.closeAll().then(() => { closed = true; });
+    expect(checks.signal.reason).toBe(SETUP_QUIT);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(closed).toBe(false);
+    checked();
+    await closing;
+
+    expect(setup.signal.reason).toBe(SETUP_QUIT);
+    await expect(started).rejects.toBe(SETUP_QUIT);
+    expect(await message).toBe(false);
+    expect(sessionManager.getSession('test-quit-setup')).toBeUndefined();
+    expect(sessionManager.workingCount).toBe(0);
+  });
+
+  it('closes a thread whose agent started just as its setup was stopped', async () => {
+    let release!: () => void;
+    await sessionManager.createSession({
+      id: 'test-quit-late', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    const late = sessionManager.getSession('test-quit-late')!;
+    const sessions = (sessionManager as unknown as { sessions: Map<string, typeof late> }).sessions;
+    sessions.delete('test-quit-late');
+    sessionManager.trackPendingSetup('test-quit-late', new Promise<void>((r) => { release = r; }).then(() => { sessions.set('test-quit-late', late); }));
+    const closing = sessionManager.closeAll();
+    release();
+    await closing;
+    expect(sessionManager.count).toBe(0);
+    expect(late.status).toBe('stopped');
+  });
+
+  it("says in a thread's history that a quit stopped its setup", () => {
+    vi.mocked(fs.appendFileSync).mockClear();
+    sessionManager.noteSetupCutOff('test-quit-note');
+    const [file, line] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
+    expect(String(file)).toContain('test-quit-note');
+    expect(JSON.parse(String(line))).toMatchObject({ type: 'status', level: 'warning', message: expect.stringContaining('was being set up') });
+  });
+
   it('stops every live agent on quit and keeps their checkpoints', async () => {
     const sessions = [];
     for (const id of ['test-quit-a', 'test-quit-b']) {

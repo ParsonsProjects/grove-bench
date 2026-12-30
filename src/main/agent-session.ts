@@ -38,6 +38,7 @@ import type { EventSearchHit, EventSearchOptions } from './event-search.js';
 import { noGitCheckpoints } from './no-git-checkpoints.js';
 import { within } from './within.js';
 import { previewManager } from './preview.js';
+import { SETUP_QUIT } from './session-types.js';
 import type { Emit, ManagedSession, SessionCompletionResult } from './session-types.js';
 import { SessionEventStore, TRANSIENT_EVENT_TYPES, eventLogPath, getEventsDir } from './session-event-store.js';
 import { UsageLedger, eventLogSources, recordOf, summarize, usageLedgerPath, type ThreadLabel } from './usage-ledger.js';
@@ -226,8 +227,11 @@ class AgentSessionManager {
    *  the pane and its input the moment it has an id, so sendMessage() waits
    *  on these instead of bouncing a prompt typed before the session exists. */
   private pendingSetups = new Map<string, Promise<void>>();
-  /** Cancels a pending setup, for setups that can stop part-way. */
+  /** Cancels a pending setup, for setups that can stop part-way: a new
+   *  thread's (a resume is only a moment). */
   private pendingSetupAborts = new Map<string, AbortController>();
+  /** closeAll() is running: no agent starts. */
+  private quitting = false;
   /** Sessions closeSession() is still shutting down, keyed by id. They are
    *  already out of `sessions`; reopening or destroying one waits on this. */
   private closing = new Map<string, Promise<void>>();
@@ -452,6 +456,7 @@ class AgentSessionManager {
     // Reopened while still closing: let the old agent process finish shutting
     // down before a new one resumes the same transcript.
     await this.closing.get(id);
+    if (this.quitting) throw SETUP_QUIT;
 
     // Look up the adapter (fall back to the registry default)
     const adapterType = opts.adapterType ?? adapterRegistry.getDefault().id;
@@ -2945,8 +2950,34 @@ class AgentSessionManager {
   /** Close every thread, as Grove Bench quits: `cutOff` says why, for the
    *  turns this cuts off. */
   async closeAll(cutOff: CutOffReason = 'quit'): Promise<void> {
-    for (const id of [...this.sessions.keys()]) void this.closeSession(id, cutOff);
-    await this.waitForCloses();
+    this.quitting = true;
+    try {
+      const closeSessions = () => { for (const id of [...this.sessions.keys()]) void this.closeSession(id, cutOff); };
+      closeSessions();
+      // New threads still being set up stop where they can, once their
+      // worktree is made: from then on the thread is there at the next start.
+      // One step follows another (setupSettled), so until none is left.
+      while (this.pendingSetups.size > 0) {
+        for (const abort of this.pendingSetupAborts.values()) abort.abort(SETUP_QUIT);
+        await Promise.all(this.pendingSetups.values());
+      }
+      // One whose agent was already starting.
+      closeSessions();
+      await this.waitForCloses();
+    } finally {
+      this.quitting = false;
+    }
+  }
+
+  /** Say in a new thread's history that a quit stopped its setup: nothing
+   *  picks it up again, and its worktree may lack what was still to come. */
+  noteSetupCutOff(id: string): void {
+    const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
+    this.events.append(log, {
+      type: 'status', level: 'warning',
+      message: "Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules or dependencies.",
+    });
+    this.events.flushSync(log);
   }
 
   /** The threads working when Windows last asked whether its session can end,
@@ -3598,10 +3629,16 @@ class AgentSessionManager {
     return this.closing.size;
   }
 
-  /** Threads working now: what closing the window would stop, and what the
-   *  tray menu counts. */
+  /** Setups still in flight: threads about to have an agent. */
+  get pendingSetupCount(): number {
+    return this.pendingSetups.size;
+  }
+
+  /** Threads working now, new ones still being set up too: what closing the
+   *  window would stop, and what the tray menu counts. */
   get workingCount(): number {
     let n = 0;
+    for (const id of this.pendingSetupAborts.keys()) if (!this.sessions.has(id)) n++;
     for (const session of this.sessions.values()) if (working(session)) n++;
     return n;
   }
