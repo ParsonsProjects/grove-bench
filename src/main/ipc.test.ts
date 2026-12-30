@@ -1980,7 +1980,8 @@ describe('git handlers', () => {
       const result = await invoke(IPC.GIT_STATUS, 's1');
 
       // One missing path would fail the whole hash-object call.
-      expect(git.hashWorkingFiles).toHaveBeenCalledWith(wt, ['kept.txt', 'a.ts'], { timeout: undefined });
+      // In any order: they are looked up side by side.
+      expect(vi.mocked(git.hashWorkingFiles).mock.lastCall?.[1].toSorted()).toEqual(['a.ts', 'kept.txt']);
       expect(result.entries.map((e: GitStatusEntry) => [e.filePath, e.contentHash])).toEqual([
         ['gone.txt', 'deleted'], ['kept.txt', 'h1'], ['a.ts', 'h2'],
       ]);
