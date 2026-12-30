@@ -177,6 +177,7 @@ type ShellPart = { text: string; op: string | null };
  * Returns null when the command can't be split with confidence: command or
  * process substitution, backticks, `${...}`, parentheses outside quotes,
  * here-docs (their bodies aren't shell syntax), comments, unbalanced quotes,
+ * a word such as `if`, `then` or `{` that the command itself comes after,
  * or an operator with nothing around it (`npm test &&`, `; ls`). Callers
  * must treat null as "no allow rule matches".
  */
@@ -267,8 +268,13 @@ export function splitShellCommand(command: string): string[] | null {
   }
   if (quote) return null;
   endPart(null);
-  return commandsFromParts(parts);
+  const commands = commandsFromParts(parts);
+  return commands?.some((cmd) => SHELL_KEYWORD.test(cmd)) ? null : commands;
 }
+
+/** Bash words a command can follow (`then rm x`, `! rm x`), so what a rule
+ *  should see isn't at the start. */
+const SHELL_KEYWORD = /^(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|select|function|time|coproc|[{}!])(?!\S)/;
 
 /** Dashes PowerShell reads as `-`, which starts a parameter such as `-Path`. */
 const POWERSHELL_DASHES = new Set(['-', '\u2013', '\u2014', '\u2015']);
@@ -456,7 +462,7 @@ export function checkToolRules(
     return allowRules.some((rule) => matches(rule, specifier)) ? { behavior: 'allow' } : null;
   }
 
-  const commands = shellSyntax === 'powershell' ? splitPowerShellCommand(specifier) : splitShellCommand(specifier);
+  const commands = splitCommand(specifier, shellSyntax);
   const denies = shellSyntax === 'powershell'
     ? (rule: ToolRule, cmd: string) => {
       const canonical = canonicalizePowerShellCommand(cmd);
@@ -473,15 +479,26 @@ export function checkToolRules(
     return allowed ? { behavior: 'allow' } : null;
   }
 
-  const rulesForTool = (rules: readonly ToolRule[]) =>
-    rules.flatMap((rule) => {
-      const parsed = parseToolRule(rule.pattern);
-      return parsed && ruleTargetsTool(parsed, toolName, category) ? [parsed] : [];
-    });
-  const allowsAnyCommand = rulesForTool(allowRules).some(isToolWideRule);
+  const allowsAnyCommand = shellRules(allowRules, toolName).some(isToolWideRule);
   // Tool-wide deny rules already matched above, so any left here have a glob.
-  const denyMightApply = rulesForTool(denyRules).length > 0;
-  return allowsAnyCommand && !denyMightApply ? { behavior: 'allow' } : null;
+  return allowsAnyCommand && !denyMightHide(denyRules, toolName, specifier, shellSyntax) ? { behavior: 'allow' } : null;
+}
+
+const splitCommand = (command: string, shell: ShellSyntax) =>
+  shell === 'powershell' ? splitPowerShellCommand(command) : splitShellCommand(command);
+
+/** The rules for a shell tool's commands, parsed. */
+function shellRules(rules: readonly ToolRule[], toolName: string) {
+  return rules.flatMap((rule) => {
+    const parsed = parseToolRule(rule.pattern);
+    return parsed && ruleTargetsTool(parsed, toolName, 'bash') ? [parsed] : [];
+  });
+}
+
+/** Whether a shell command can't be split safely while there is a deny rule
+ *  for shell commands: what the rule denies could be inside it, unseen. */
+export function denyMightHide(denyRules: readonly ToolRule[], toolName: string, command: string, shell: ShellSyntax = 'bash'): boolean {
+  return shellRules(denyRules, toolName).length > 0 && splitCommand(command, shell) === null;
 }
 
 /**

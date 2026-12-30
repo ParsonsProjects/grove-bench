@@ -95,6 +95,15 @@ describe('decideToolCall', () => {
     expect(decideToolCall(call('mcp__grove-memory__memory_read', { kind: 'other' }), ctx())).toEqual({ behavior: 'ask' });
   });
 
+  it("asks each time about a command a deny rule might be hidden in, whatever is always allowed", () => {
+    const decide = (command: string, deny: string[]) => decideToolCall(claude('Bash', { command }), ctx({
+      toolDenyRules: deny.map((pattern) => ({ pattern })), alwaysAllowedTools: new Set(['Bash']), guard: () => ({ behavior: 'allow' }),
+    })).behavior;
+    expect(decide('echo "$(git push)"', ['shell(git push*)'])).toBe('ask');
+    expect(decide('echo "$(git push)"', ['edit(*.lock)'])).toBe('allow');
+    expect(decide('echo hi | cat', ['shell(git push*)'])).toBe('allow');
+  });
+
   it("runs the agent's own checks before always-allow, so it can't get past them", () => {
     const guard = () => ({ behavior: 'deny' as const, reason: 'guard' as const, message: 'outside the sandbox' });
     const decision = decideToolCall(claude('Write', { file_path: '/etc/x', content: '' }), ctx({ alwaysAllowedTools: new Set(['Write']), guard }));

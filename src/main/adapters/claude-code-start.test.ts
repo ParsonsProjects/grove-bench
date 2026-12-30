@@ -475,6 +475,17 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
       expect(await check('Read', { file_path: path.join(root, 'a.ts') })).toBeNull();
     });
 
+    it("asks about a command that can't be split while a deny rule might be inside it", async () => {
+      const toolDenyRules = [{ pattern: 'edit(*.lock)' }];
+      const check = await refuses({ toolDenyRules, permissionMode: 'auto' });
+      const hidden = ['(git push origin main)', 'echo "$(git push origin main)"', 'if true; then git push origin; fi'];
+      for (const command of hidden) expect(await check('Bash', { command }), command).toBeNull();
+      toolDenyRules.push({ pattern: 'shell(git push*)' });
+      for (const command of hidden) expect(await check('Bash', { command }), command).toEqual(['ask', expect.stringContaining('deny rule')]);
+      expect(await check('Bash', { command: 'npm test && git status | head -3' })).toBeNull();
+      expect(await check('Bash', { command: 'ls; git push' })).toEqual(['deny', expect.any(String)]);
+    });
+
     it("refuses a call it can't check", async () => {
       const check = await refuses({ toolDenyRules: [null as never] });
       expect(await check('Bash', { command: 'ls' })).toEqual(['deny', expect.stringContaining('did not run')]);

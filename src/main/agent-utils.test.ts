@@ -178,6 +178,13 @@ describe('splitShellCommand()', () => {
     expect(splitShellCommand("grep x <<< 'y'")).toEqual(["grep x <<< 'y'"]);
   });
 
+  it('gives up on words a command follows, which would hide it from a rule', () => {
+    for (const cmd of ['if true; then git push; fi', 'for f in *; do rm $f; done', '{ git push; }', '! git push', 'time git push', 'ls\nwhile true']) {
+      expect(splitShellCommand(cmd), cmd).toBeNull();
+    }
+    expect(splitShellCommand('echo if; find . ; ./do it; !x')).toEqual(['echo if', 'find .', './do it', '!x']);
+  });
+
   it('accepts a trailing ; or & and a line break after &&', () => {
     expect(splitShellCommand('npm test;')).toEqual(['npm test']);
     expect(splitShellCommand('npm run dev &')).toEqual(['npm run dev']);

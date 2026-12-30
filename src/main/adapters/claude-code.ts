@@ -28,7 +28,7 @@ import { loadModelCatalog, saveModelCatalog } from '../app-state.js';
 import { catalogs } from '../catalogs.js';
 import { z } from 'zod';
 import { asarUnpackedPath, cleanEnv, isPathInside, toolCallSpecifier, readableStreamToAsyncIterable } from '../agent-utils.js';
-import { decideToolCall, groveServersOf, refusedToolCall, type PolicyCall, type PolicyDecision } from '../tool-policy.js';
+import { decideToolCall, groveServersOf, hidesFromDenyRules, refusedToolCall, type PolicyCall, type PolicyDecision } from '../tool-policy.js';
 import { mayUseProjectSettings } from '../project-trust.js';
 import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
@@ -309,22 +309,24 @@ export function limitHook(beforeToolUse: NonNullable<AdapterConfig['beforeToolUs
  * commands, what the user's Claude settings allow), so a deny rule checked
  * only there wouldn't stop them. It hears subagents' calls too. Claude Code
  * goes ahead when a hook fails, so a check that throws refuses the call.
+ * One it can't settle is asked about, through canUseTool, in every mode.
  */
-export function refusalHook(refusal: (toolName: string, input: Record<string, unknown>) => string | null): HookCallback {
+export function refusalHook(check: (toolName: string, input: Record<string, unknown>) => HookVerdict | null): HookCallback {
   return (input) => {
     if (input.hook_event_name !== 'PreToolUse') return Promise.resolve({});
-    let reason: string | null;
+    let verdict: HookVerdict | null;
     try {
-      reason = refusal(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>);
+      verdict = check(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>);
     } catch (e) {
       logger.warn(`[ClaudeCodeAdapter] could not check ${input.tool_name} against the tool rules:`, e);
-      reason = 'Grove Bench could not check this call against its tool rules, so it did not run.';
+      verdict = { behavior: 'deny', reason: 'Grove Bench could not check this call against its tool rules, so it did not run.' };
     }
-    return Promise.resolve(reason === null ? {} : {
-      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+    return Promise.resolve(verdict === null ? {} : {
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: verdict.behavior, permissionDecisionReason: verdict.reason },
     });
   };
 }
+type HookVerdict = { behavior: 'deny' | 'ask'; reason: string };
 
 /** Whether Grove applies the mode itself: Edit and Read-safe approve edits
  *  inside the worktree. The SDK's acceptEdits would also run rm, cp, mkdir
@@ -2469,7 +2471,14 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         shells: toolName === 'Monitor' ? ['bash', 'powershell'] : [toolName === 'PowerShell' ? 'powershell' : 'bash'],
       };
     };
-    const refusal = (toolName: string, input: Record<string, unknown>) => refusedToolCall(policyCall(toolName, input), config)?.message ?? null;
+    const checkRules = (toolName: string, input: Record<string, unknown>): HookVerdict | null => {
+      const call = policyCall(toolName, input);
+      const refused = refusedToolCall(call, config);
+      if (refused) return { behavior: 'deny', reason: refused.message };
+      return hidesFromDenyRules(call, config)
+        ? { behavior: 'ask', reason: "You have a deny rule for shell commands, and Grove Bench can't tell whether it applies to a part of this one." }
+        : null;
+    };
     const canUseTool = async (
       toolName: string,
       input: Record<string, unknown>,
@@ -2622,7 +2631,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         canUseTool,
         hooks: {
           PreToolUse: [{
-            hooks: [...(config.beforeToolUse ? [limitHook(config.beforeToolUse)] : []), refusalHook(refusal)],
+            hooks: [...(config.beforeToolUse ? [limitHook(config.beforeToolUse)] : []), refusalHook(checkRules)],
             // Seconds. Longer than Grove waits for an answer to a limit
             // (PERMISSION_TIMEOUT_MINUTES), so Grove settles it first. Claude
             // Code goes ahead with a call whose hook ran out of time.

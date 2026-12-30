@@ -7,16 +7,16 @@
  * approve read-only calls.
  *
  * The order: the thread's allowed tools, the user's deny and allow rules,
- * reads of the files the user attached, Grove's own tools, then the agent's
- * own checks (`guard`, Claude's sandbox), "always allow", and edits inside the
- * worktree (but not its git files or the agents' settings) in Edit and
- * Read-safe modes.
+ * reads of the files the user attached, Grove's own tools, commands a deny
+ * rule can't be checked against (asked about), then the agent's own checks
+ * (`guard`, Claude's sandbox), "always allow", and edits inside the worktree
+ * (but not its git files or the agents' settings) in Edit and Read-safe modes.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ToolCategory, ToolRule } from '../shared/types.js';
 import type { ToolView } from '../shared/tool-view.js';
-import { checkToolRules, isPathInside, type ShellSyntax } from './agent-utils.js';
+import { checkToolRules, denyMightHide, isPathInside, type ShellSyntax } from './agent-utils.js';
 import { isAutoAllowedGroveTool } from './adapters/grove-tools.js';
 import type { GroveServerName } from '../shared/grove-tools.js';
 import type { AdapterConfig } from './adapters/types.js';
@@ -81,6 +81,8 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
 
   if (ctx.groveServers && isAutoAllowedGroveTool(call.toolName, ctx.groveServers)) return { behavior: 'allow' };
 
+  if (hidesFromDenyRules(call, ctx)) return { behavior: 'ask' };
+
   const guarded = ctx.guard?.();
   if (guarded) return guarded;
 
@@ -112,6 +114,15 @@ export function refusedToolCall(
   return rule?.behavior === 'deny' ? { behavior: 'deny', reason: 'rule', message: `Denied by settings rule: ${rule.pattern}` } : null;
 }
 
+/** Whether a deny rule for shell commands could apply to a part of this one
+ *  that can't be told apart, such as inside `$(...)`: the user is asked,
+ *  each time, whatever else would let it through. */
+export function hidesFromDenyRules(call: PolicyCall, ctx: Pick<PolicyContext, 'toolDenyRules'>): boolean {
+  return call.category === 'bash' && shellsOf(call).some((shell) => denyMightHide(ctx.toolDenyRules, call.toolName, call.specifier, shell));
+}
+
+const shellsOf = (call: PolicyCall): readonly ShellSyntax[] => (call.shells?.length ? call.shells : ['bash']);
+
 /** The Grove servers an agent is given for a session: memory and
  *  follow-ups when the session has their operations, Preview when the user
  *  left the agent's browser tools on. */
@@ -134,7 +145,7 @@ function ruleVerdict(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'toolAll
     checkToolRules(toolAllowRules, toolDenyRules, call.toolName, specifier, call.category, shell);
   let verdicts: RuleVerdict[];
   if (call.category === 'bash') {
-    verdicts = (call.shells?.length ? call.shells : (['bash'] as const)).map((shell) => check(call.specifier, shell));
+    verdicts = shellsOf(call).map((shell) => check(call.specifier, shell));
   } else {
     const paths = call.category === 'edit' || call.category === 'read' ? pathsOf(call.view) : [];
     if (paths.length === 0) return check(call.specifier);
