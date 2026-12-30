@@ -3016,6 +3016,13 @@ export function registerHandlers() {
     closeToTray.apply(saved.closeWindow);
   });
 
+  ipcMain.handle(IPC.SETTINGS_LEFT_OUT, () => settings.settingsLeftOut());
+  ipcMain.handle(IPC.SETTINGS_LEFT_OUT_DISMISS, () => settings.dismissSettingsLeftOut());
+  ipcMain.handle(IPC.SETTINGS_LEFT_OUT_OPEN, () => {
+    const copy = settings.settingsLeftOut()?.copy;
+    if (copy) shell.showItemInFolder(copy);
+  });
+
   // ─── App State ───
 
   // Loads read the state in memory, which has every change, saved or not,

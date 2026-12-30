@@ -520,6 +520,9 @@ const api: GroveBenchAPI = {
       ipcRenderer.removeListener(IPC.SETTINGS_CHANGED, handler);
     };
   },
+  getSettingsLeftOut: () => ipcRenderer.invoke(IPC.SETTINGS_LEFT_OUT),
+  dismissSettingsLeftOut: () => ipcRenderer.invoke(IPC.SETTINGS_LEFT_OUT_DISMISS),
+  openSettingsCopy: () => ipcRenderer.invoke(IPC.SETTINGS_LEFT_OUT_OPEN),
 
   // App state persistence
   getOpenTabs: () => ipcRenderer.invoke(IPC.APP_STATE_GET_OPEN_TABS) as Promise<string[]>,

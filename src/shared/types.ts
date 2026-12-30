@@ -2381,6 +2381,12 @@ export interface GroveBenchAPI {
   /** Settings main changed itself, such as closeWindow from the first-close
    *  offer. Returns an unsubscribe. */
   onSettingsChanged(callback: (patch: Partial<GroveBenchSettings>) => void): () => void;
+  /** What couldn't be read in settings.json and was left out, or null. Told
+   *  until dismissed. */
+  getSettingsLeftOut(): Promise<SettingsLeftOut | null>;
+  dismissSettingsLeftOut(): Promise<void>;
+  /** Show the copy of the file in File Explorer. */
+  openSettingsCopy(): Promise<void>;
 
   // App state persistence
   getOpenTabs(): Promise<string[]>;
@@ -2629,6 +2635,16 @@ export interface PlainModelKeyState {
   saved: boolean;
   /** False when this computer has no secure storage to keep one in. */
   canStore: boolean;
+}
+
+/** Entries of settings.json that couldn't be read, which the settings go on
+ *  without (main's settings.ts). */
+export interface SettingsLeftOut {
+  /** What they are, in plain words, never with their values. */
+  items: string[];
+  /** The copy of the file as it was. Null when none could be made: nothing
+   *  is saved over the file until one is. */
+  copy: string | null;
 }
 
 export interface GroveBenchSettings {
@@ -3338,6 +3354,9 @@ export const IPC = {
   /** Main changed a setting itself (the first-close offer): the patch. */
   SETTINGS_CHANGED: 'settings:changed',
   SETTINGS_SAVE: 'settings:save',
+  SETTINGS_LEFT_OUT: 'settings:leftOut',
+  SETTINGS_LEFT_OUT_DISMISS: 'settings:leftOutDismiss',
+  SETTINGS_LEFT_OUT_OPEN: 'settings:leftOutOpen',
   APP_STATE_GET_OPEN_TABS: 'appState:getOpenTabs',
   APP_STATE_SET_OPEN_TABS: 'appState:setOpenTabs',
   APP_STATE_GET_SESSION_SORT: 'appState:getSessionSort',
