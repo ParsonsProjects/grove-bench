@@ -2102,9 +2102,9 @@ describe('git handlers', () => {
     expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [], error: 'not a git repository' });
   });
 
-  it('GIT_SYNC_STATUS reads as no upstream when git fails', async () => {
-    vi.mocked(git.syncStatus).mockRejectedValue(new Error('boom'));
-    expect(await invoke(IPC.GIT_SYNC_STATUS, 's1')).toEqual({ upstream: null, ahead: 0, behind: 0 });
+  it('GIT_SYNC_STATUS fails when git does, rather than say there is nothing to push', async () => {
+    vi.mocked(git.syncStatus).mockRejectedValueOnce(new Error('boom'));
+    await expect(invoke(IPC.GIT_SYNC_STATUS, 's1')).rejects.toThrow('boom');
   });
 
   it("GIT_SYNC_STATUS counts against the PR's head it is given, and takes nothing else for one", async () => {

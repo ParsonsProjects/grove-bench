@@ -30,7 +30,9 @@
         if (highlight && lang && hljs.getLanguage(lang)) {
           return `<div class="code-block-wrapper"><pre class="hljs"><code class="language-${lang}" data-hl="${HIGHLIGHT_MARK}">${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
         }
-        return `<div class="code-block-wrapper"><pre class="hljs"><code>${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
+        // GitHub's change to put in place of the lines a comment is on (labelled in the styles).
+        const suggestion = lang === 'suggestion' ? ' class="language-suggestion"' : '';
+        return `<div class="code-block-wrapper"><pre class="hljs"><code${suggestion}>${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
       },
     };
   }
@@ -124,8 +126,8 @@
    *  file in its worktree show and open it; without one they do nothing.
    *  `baseDir`: the folder relative ones are read from, for a Markdown file
    *  from the worktree (its own folder); the worktree's when empty.
-   *  `media` off: pictures, video and sound are left out, so showing it
-   *  loads nothing (a PR comment, which anyone may write). */
+   *  `media` off: pictures and video become links, so showing it loads
+   *  nothing (a PR comment, which anyone may write). */
   let { content, streaming = false, sessionId, baseDir = '', media = true }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean } = $props();
 
   let html = $derived(streaming ? '' : renderMarkdown(content, { media }));
@@ -316,6 +318,17 @@
     background: none;
     padding: 0;
     font-size: 0.85em;
+  }
+  .markdown-content :global(pre:has(> code.language-suggestion))::before {
+    content: 'Suggested change';
+    display: block;
+    margin-bottom: 0.4em;
+    font-size: 0.85em;
+    color: var(--muted-foreground);
+  }
+  .markdown-content :global(pre:has(> code.language-suggestion:empty))::before {
+    content: 'Suggested change: delete this';
+    margin-bottom: 0;
   }
   .markdown-content :global(img) {
     max-width: 100%;

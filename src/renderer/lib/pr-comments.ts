@@ -1,5 +1,5 @@
 import type { PrReviewComment } from '../../shared/types.js';
-import { commentMarkdown, commentText } from './comment-text.js';
+import { commentSource, commentText } from './comment-text.js';
 import { hashString } from './agent-sprite.js';
 
 /** A comment on a PR with its replies: a thread on a line of code, or one
@@ -22,7 +22,7 @@ export function shownComments(comments: PrReviewComment[]): PrReviewComment[] {
 /** Changes when a comment is edited, but not when only a bot's hidden note
  *  is. Kept with the marks, so it goes by the text, not by how it is drawn. */
 export function commentVersion(comment: PrReviewComment): string {
-  return hashString(commentMarkdown(comment.body)).toString(36);
+  return hashString(commentSource(comment.body)).toString(36);
 }
 
 /** The comments as threads, the ones last written in first. Threads with no

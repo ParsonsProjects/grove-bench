@@ -252,6 +252,7 @@ function timeOf(value: unknown): number {
 }
 
 const isFailed = (item: CheckRow) => FAILED_VERDICTS.has(checkVerdict(item));
+const isCancelled = (item: CheckRow) => checkVerdict(item) === 'CANCELLED';
 const isSkippedCheck = (item: CheckRow) => checkVerdict(item) === 'SKIPPED';
 
 /** `a` is a later attempt than `b`. One still in progress is the latest:
@@ -265,17 +266,22 @@ function isNewer(a: CheckRow, b: CheckRow): boolean {
  *  pull_request) or was skipped says nothing of the failure. */
 function replacesFailed(other: CheckRow, failed: CheckRow): boolean {
   const run = runIdOf(failed);
-  if (run && runIdOf(other) === run) return isNewer(other, failed);
+  const otherRun = runIdOf(other);
+  if (run && otherRun === run) return isNewer(other, failed);
+  // A cancelled run failed nothing: any later one makes up for it, even one
+  // that skipped the check. By their ids, as both can start in one second.
+  if (isCancelled(failed)) return run && otherRun ? Number(otherRun) > Number(run) : isNewer(other, failed);
   if (isSkippedCheck(other)) return false;
-  // A cancelled run failed nothing; without a run there is only its time.
-  if (checkVerdict(failed) === 'CANCELLED' || (inProgress(other) && !runIdOf(other))) return isNewer(other, failed);
+  // Without a run there is only its time.
+  if (inProgress(other) && !otherRun) return isNewer(other, failed);
   const over = timeOf(failed.completedAt);
   return timeOf(other.startedAt) > timeOf(failed.startedAt) && !(timeOf(other.startedAt) < over);
 }
 
 /**
  * Each check in a statusCheckRollup array once: its newest attempt, and any
- * failed one that isn't made up for (replacesFailed). gh passes on every
+ * failed one that isn't made up for (replacesFailed). A cancelled one that is
+ * made up for never counts. gh passes on every
  * attempt of a job that was rerun, and every run of a workflow started again
  * on the same commit (marked ready for review, reopened). Counting them all
  * would keep a PR red after a rerun passed, or after a cancelled run was
@@ -304,7 +310,9 @@ export function latestChecks(rollup: unknown, unstable = false): CheckRow[] {
     if (key !== null) byKey.set(key, first);
     attempts.push(first);
   }
-  const keep = (rows: CheckRow[], replaced: (failed: CheckRow, other: CheckRow) => boolean): CheckRow[] => {
+  const keep = (all: CheckRow[], replaced: (failed: CheckRow, other: CheckRow) => boolean): CheckRow[] => {
+    const stand = all.filter((row) => !isCancelled(row) || !all.some((other) => replacesFailed(other, row)));
+    const rows = stand.length > 0 ? stand : all;
     // One that ran says more than one that was skipped.
     const newest = rows.reduce((best, row) => (isSkippedCheck(row) !== isSkippedCheck(best) ? isSkippedCheck(best) : isNewer(row, best)) ? row : best);
     return rows.filter((row) => row === newest || (isFailed(row) && !rows.some((other) => replaced(row, other))));
@@ -387,10 +395,11 @@ export function failingActionsRuns(rollup: unknown, prUrl: string): FailingRun[]
 function editMark(comment: unknown): string {
   const body = at(comment, 'body');
   if (typeof body !== 'string' || !body || !isTrustedAssociation(String(at(comment, 'authorAssociation')))) return '';
-  return `:${createHash('sha1').update(body).digest('hex').slice(0, 12)}`;
+  return `#${createHash('sha1').update(body).digest('hex').slice(0, 12)}`;
 }
 
-/** Opaque ids for conversation comments + submitted reviews, for new-feedback detection.
+/** Ids for conversation comments + submitted reviews, for new-feedback
+ *  detection, each with its editMark after a `#`.
  *  ignoreLogin drops entries authored by that user (the gh-authenticated account):
  *  the agent replying on the PR must not read as new feedback, or auto
  *  address-reviews mode would answer its own replies in a loop. */

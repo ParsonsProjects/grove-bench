@@ -464,6 +464,7 @@ class PrStore {
     return pr && {
       headSha: pr.headSha!,
       headRefName: branch,
+      ...(pr.state === 'MERGED' || pr.state === 'CLOSED' ? { over: true as const } : {}),
       ...(pr.state === 'MERGED' && pr.baseRefName ? { mergedInto: pr.baseRefName } : {}),
       ...(pr.headRepo ? { fork: true as const } : {}),
     };
@@ -611,22 +612,14 @@ class PrStore {
     // The PR was made, pushed to or merged since the last refresh: counted
     // against where it is now, before either is shown.
     const moved = pr.status === 'fulfilled' ? this.branchPr(sessionId, pr.value) : against;
-    const [sync] = JSON.stringify(moved) === JSON.stringify(against) ? [firstSync]
-      : await Promise.allSettled([window.groveBench.getGitSyncStatus(sessionId, moved)]);
-    const taken = this.taken.get(sessionId) ?? { prs: 0, sync: 0, outcome: 0 };
+    const again = fetchNo > this.takenOf(sessionId).prs && JSON.stringify(moved) !== JSON.stringify(against);
+    const syncNo = again ? ++this.syncFetches : fetchNo;
+    const [sync] = again ? await Promise.allSettled([window.groveBench.getGitSyncStatus(sessionId, moved)]) : [firstSync];
+    if (sync.status === 'fulfilled') this.takeSync(sessionId, sync.value, syncNo);
+    const taken = this.takenOf(sessionId);
     const newPrs = pr.status === 'fulfilled' && fetchNo > taken.prs;
-    const newSync = sync.status === 'fulfilled' && fetchNo > taken.sync;
     const newOutcome = fetchNo > taken.outcome;
-    this.taken.set(sessionId, { prs: newPrs ? fetchNo : taken.prs, sync: newSync ? fetchNo : taken.sync, outcome: Math.max(fetchNo, taken.outcome) });
-    if (newSync) {
-      this.syncBySession = { ...this.syncBySession, [sessionId]: sync.value };
-      // Nothing left to push (the agent or a terminal pushed it), so an
-      // earlier failure no longer applies. Needs an upstream: a branch that
-      // was never pushed also reports ahead 0. Only a failure from before
-      // this fetch started: one that landed during it is newer than the count.
-      const pushErr = this.pushErrorBySession[sessionId];
-      if (pushErr && pushErr.afterFetch < fetchNo && sync.value.upstream && sync.value.ahead === 0) this.dismissPushError(sessionId);
-    }
+    this.taken.set(sessionId, { ...taken, prs: newPrs ? fetchNo : taken.prs, outcome: Math.max(fetchNo, taken.outcome) });
     if (newPrs) {
       const baseBefore = this.reviewablePr(sessionId)?.baseRefName;
       this.prsBySession = { ...this.prsBySession, [sessionId]: pr.value };
@@ -640,6 +633,50 @@ class PrStore {
     if (pr.status === 'rejected') console.error('Failed to fetch PR status:', pr.reason);
     if (sync.status === 'rejected') console.error('Failed to fetch branch sync status:', sync.reason);
     if (newPrs) this.handleDetection(sessionId);
+  }
+
+  private takenOf(id: string): { prs: number; sync: number; outcome: number } {
+    return this.taken.get(id) ?? { prs: 0, sync: 0, outcome: 0 };
+  }
+
+  /** Where the branch stands, as read `fetchNo` found it, unless a later one
+   *  has said. */
+  private takeSync(id: string, sync: GitSyncStatus, fetchNo: number): void {
+    const taken = this.takenOf(id);
+    if (fetchNo <= taken.sync) return;
+    this.taken.set(id, { ...taken, sync: fetchNo });
+    this.syncBySession = { ...this.syncBySession, [id]: sync };
+    // Nothing left to push (the agent or a terminal pushed it), so an
+    // earlier failure no longer applies. Needs an upstream: a branch that
+    // was never pushed also reports ahead 0. Only a failure from before
+    // this fetch started: one that landed during it is newer than the count.
+    const pushErr = this.pushErrorBySession[id];
+    if (pushErr && pushErr.afterFetch < fetchNo && sync.upstream && sync.ahead === 0) this.dismissPushError(id);
+  }
+
+  /** Read again where the branch stands: git here only, not GitHub. False
+   *  when it couldn't be read. */
+  async readPosition(id: string): Promise<boolean> {
+    const fetchNo = ++this.syncFetches;
+    try {
+      this.takeSync(id, await window.groveBench.getGitSyncStatus(id, this.branchPr(id, this.getPrs(id))), fetchNo);
+      return true;
+    } catch (e) {
+      console.error('Failed to read where the branch stands:', e);
+      return false;
+    }
+  }
+
+  /** Read again what is here that a merge would leave out: where the branch
+   *  stands, and the files not committed. False when the first couldn't be
+   *  read; uncommittedIn says so of the second. */
+  async readHere(id: string): Promise<boolean> {
+    const { threadId, linkedRepo } = parseCheckoutId(id);
+    const [read] = await Promise.all([
+      this.readPosition(id),
+      linkedRepo === null ? gitStatusStore.reload(threadId) : linkedStore.refresh(threadId),
+    ]);
+    return read;
   }
 
   /** The conversation the user now has on screen (null for none). It is
@@ -961,7 +998,7 @@ class PrStore {
     const rest = this.getPrs(sessionId).filter((p) => p.number !== pr.number);
     this.prsBySession = { ...this.prsBySession, [sessionId]: [pr, ...rest] };
     // A list asked for before this may not have it.
-    this.taken.set(sessionId, { ...(this.taken.get(sessionId) ?? { sync: 0, outcome: 0 }), prs: this.syncFetches });
+    this.taken.set(sessionId, { ...this.takenOf(sessionId), prs: this.syncFetches });
     const { [sessionId]: _chosen, ...restPrimary } = this.primaryBySession;
     this.primaryBySession = restPrimary;
     this.prBaseChanged(sessionId);
@@ -1217,16 +1254,18 @@ class PrStore {
   /** Ask the agent to address these comments. */
   sendComments(sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId)): 'sent' | 'queued' | false {
     if (!pr || comments.length === 0) return false;
+    const went = this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments), comments.map((c) => `comment:${c.id}` as const));
     // Marked as sent once the agent has them (onAsked), as they are here.
-    this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, comments) });
-    return this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments), comments.map((c) => `comment:${c.id}` as const));
+    if (went) this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, comments) });
+    return went;
   }
 
   /** Fetch the PR's review feedback and send a turn asking the agent to address it.
    *  Threads resolved on GitHub or dismissed are left out, and by hand so are
    *  those sent or queued already, while there are others.
    *  auto (auto mode) drops comments from non-collaborators, and sends only
-   *  while the agent is idle: it waits on its own terms (PendingAuto).
+   *  while the agent is idle: it waits on its own terms (PendingAuto). It
+   *  sends nothing when there is only what the agent had before, edited or not.
    *  Returns why nothing was sent so callers can surface it instead of failing silently. */
   async addressReviewsWithAgent(sessionId: string, opts: { auto?: boolean } = {}): Promise<'sent' | 'queued' | 'empty' | 'busy'> {
     const pr = this.getPr(sessionId);
@@ -1246,6 +1285,10 @@ class PrStore {
       ? all.filter((c) => !c.resolved && !dismissed.has(c.id) && isTrustedAssociation(c.authorAssociation))
       : threadsToSend(all, this.handledComments(sessionId, all), dismissed).flatMap((t) => t.comments);
     if (comments.length === 0) return 'empty';
+    if (opts.auto) {
+      const { sent, versions } = this.marksOf(sessionId);
+      if (comments.every((c) => c.mine || sent.includes(c.id) || c.id in versions)) return 'empty';
+    }
     // May have changed during the fetch.
     const went = canGo() && this.sendComments(sessionId, comments, pr);
     if (!went) return 'busy';
@@ -1326,7 +1369,9 @@ class PrStore {
     }
 
     if (event.kind === 'new_comments') {
-      if (auto.addressReviews) {
+      // One only edited is for you to look at: whoever rewrites a comment on
+      // every push would keep the agent going.
+      if (auto.addressReviews && event.count > event.edited) {
         this.autoAddressReviews(sessionId, pr.number, () => this.addAlert(sessionId, pr.number, { kind: 'new_comments', count: event.count }));
         return;
       }

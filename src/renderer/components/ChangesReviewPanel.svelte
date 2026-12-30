@@ -265,6 +265,7 @@
       await gitStatusStore.commit(sessionId, commitMessage);
       committed = true;
       commitMessage = '';
+      void prStore.readPosition(sessionId);
       // Commit can't be pressed with no message, and would drop the keyboard.
       if (commitBoxEl?.contains(document.activeElement)) void moveFocus(() => commitBoxEl?.querySelector('textarea'));
       if (andPush) {

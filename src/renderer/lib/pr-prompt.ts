@@ -126,6 +126,13 @@ const MAX_COMMENT_CHARS = 500;
 const FEW_COMMENTS = 5;
 const MAX_CHARS_OF_FEW = 4000;
 
+/** Every line of a comment under its bullet, so that none reads as another
+ *  comment or as what is asked for. */
+function underBullet(who: string, body: string): string {
+  const lines = body.split(/\r\n?|[\n\v\f\u0085\u2028\u2029]/);
+  return lines.length === 1 ? `- ${who}: ${body}` : [`- ${who}:`, ...lines.map((line) => line && `  ${line}`)].join('\n');
+}
+
 /** The turn sent to address review feedback on the branch's PR: the words the
  *  PR tab shows of each comment (commentText), never what it hides. */
 export function buildAddressReviewsPrompt(prNumber: number, branch: string, comments: PrReviewComment[]): string {
@@ -138,7 +145,7 @@ export function buildAddressReviewsPrompt(prNumber: number, branch: string, comm
     const body = c.body.length > maxChars ? `${c.body.slice(0, maxChars)}…` : c.body;
     const trusted = isTrustedAssociation(c.authorAssociation);
     if (!trusted) hasUntrusted = true;
-    return `- ${where}${c.author}${trusted ? '' : ' [external]'}: ${body.replace(/\s*\n\s*/g, ' ')}`;
+    return underBullet(`${where}${c.author}${trusted ? '' : ' [external]'}`, body);
   });
   const omitted = said.length - shown.length;
   return [

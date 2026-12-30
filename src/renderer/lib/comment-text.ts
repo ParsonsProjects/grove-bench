@@ -1,5 +1,7 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
+import hljs from './hljs.js';
+import { fenceFor } from '../../shared/code-fence.js';
 
 /**
  * What a PR comment shows, for the PR tab, which draws it, and for the agent,
@@ -37,61 +39,152 @@ function shownOnly(): typeof DOMPurify {
   return purifier;
 }
 
-/** A comment's HTML with only what can be seen in it. */
+/** The HTML without its comments, and with what isn't text in words: a picture or video becomes a
+ *  link, so reading a comment loads nothing, and a task its `[x]` or `[ ]`. */
+function inWords(html: string): string {
+  // In a document of its own, where nothing loads or runs.
+  const { body } = new DOMParser().parseFromString(html, 'text/html');
+  // The purifier would, but with one it drops all of a paragraph that has a `<` as text.
+  const notes = document.createNodeIterator(body, NodeFilter.SHOW_COMMENT);
+  for (let note = notes.nextNode(); note; note = notes.nextNode()) (note as Comment).remove();
+  for (const el of body.querySelectorAll('img, video')) {
+    const local = el.getAttribute('data-local-src');
+    const src = el.getAttribute('src') ?? local;
+    if (!src) continue;
+    const name = el.getAttribute('alt')?.trim() || (el.tagName === 'IMG' ? 'image' : 'video');
+    // One in a link already: its name is what the link says.
+    if (el.closest('a')) { el.replaceWith(name); continue; }
+    const link = document.createElement('a');
+    link.textContent = name;
+    link.setAttribute('href', local ? '#' : src);
+    if (local) link.setAttribute('data-local-href', local);
+    el.replaceWith(link);
+  }
+  for (const box of body.querySelectorAll('input[type="checkbox"]')) box.replaceWith(box.hasAttribute('checked') ? '[x]' : '[ ]');
+  // Here, as they may have been written as entities.
+  return body.innerHTML.replace(UNDRAWN, '');
+}
+
+/** The rendered Markdown of a comment, with only what can be seen in it. The
+ *  notes bots hide in HTML comments go here, as HTML: in code they are text,
+ *  as GitHub shows them. */
 export function sanitizeComment(html: string): string {
-  return shownOnly().sanitize(html.replace(UNDRAWN, ''), SHOWN_ONLY);
+  return shownOnly().sanitize(inWords(html), SHOWN_ONLY);
 }
 
 const markdown = new Marked({ gfm: true, breaks: true });
 
 /** Written round an element's words, so what they mean isn't lost. */
-const MARKS: Record<string, string> = { CODE: '`', STRONG: '**', B: '**', EM: '*', I: '*', DEL: '~~', S: '~~' };
-const BLOCKS = new Set(['P', 'DIV', 'UL', 'OL', 'LI', 'PRE', 'BLOCKQUOTE', 'TABLE', 'TR', 'DETAILS', 'SUMMARY', 'HR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+const MARKS: Record<string, string> = { STRONG: '**', B: '**', EM: '*', I: '*', DEL: '~~', S: '~~' };
+const BLOCKS = 'p, div, ul, ol, li, pre, blockquote, table, thead, tbody, tfoot, tr, details, summary, hr, h1, h2, h3, h4, h5, h6, dl, dt, dd, section, article, center';
 
-function wordsOf(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
-  if (!(node instanceof Element) || node.tagName === 'BUTTON') return '';
+const isElement = (node: Node): node is Element => node.nodeType === Node.ELEMENT_NODE;
+/** Every line after `first` in, for what is under a list's mark. */
+const under = (first: string, text: string) => first + text.replace(/\n(?=.)/g, `\n${' '.repeat(first.length)}`);
+const oneLine = (text: string) => text.replace(/\s*\n\s*/g, ' ');
+
+/** The words of what is in an element, each block on lines of its own. */
+function wordsIn(parent: Node): string {
+  const blocks: string[] = [];
+  let line = '';
+  const endLine = () => {
+    const words = line.replace(/\s*\n\s*/g, '\n').trim();
+    if (words) blocks.push(words);
+    line = '';
+  };
+  for (const node of parent.childNodes) {
+    if (isElement(node) && (node.matches(BLOCKS) || node.querySelector(BLOCKS))) {
+      endLine();
+      const words = blockWords(node);
+      if (words) blocks.push(words);
+    } else {
+      line += inlineWords(node);
+    }
+  }
+  endLine();
+  return blocks.join('\n');
+}
+
+function blockWords(el: Element): string {
+  switch (el.tagName) {
+    case 'PRE': {
+      const code = (el.textContent ?? '').replace(/\n$/, '');
+      // `suggestion` says that the code goes in place of the lines the comment
+      // is on. Nothing draws a word that is no language, so it isn't sent.
+      const named = /language-(\S+)/.exec(el.querySelector('code')?.className ?? '')?.[1] ?? '';
+      const language = named === 'suggestion' || hljs.getLanguage(named) ? named : '';
+      const fence = fenceFor(code);
+      return `${fence}${language}\n${code ? `${code}\n` : ''}${fence}`;
+    }
+    case 'BLOCKQUOTE': {
+      const words = wordsIn(el);
+      return words && words.replace(/^(?=.)/gm, '> ').replace(/^$/gm, '>');
+    }
+    case 'UL': case 'OL': {
+      let number = Number(el.getAttribute('start') ?? 1);
+      const items = [...el.childNodes].filter((item) => isElement(item) || item.textContent?.trim());
+      return items.flatMap((item) => {
+        const mark = el.tagName === 'OL' ? `${number++}. ` : '- ';
+        const words = isElement(item) ? wordsIn(item) : oneLine(item.textContent ?? '').trim();
+        return words ? [under(mark, words)] : [];
+      }).join('\n');
+    }
+    case 'TR': {
+      const cells = [...el.children].map((cell) => oneLine(wordsIn(cell)).replaceAll('|', '\\|'));
+      return cells.some(Boolean) ? cells.join(' | ') : '';
+    }
+    case 'H1': case 'H2': case 'H3': case 'H4': case 'H5': case 'H6': {
+      const words = oneLine(wordsIn(el));
+      return words && `${'#'.repeat(Number(el.tagName[1]))} ${words}`;
+    }
+    default: return marked(el, wordsIn(el));
+  }
+}
+
+function inlineWords(node: Node): string {
+  if (!isElement(node)) return node.nodeType === Node.TEXT_NODE ? node.textContent ?? '' : '';
   if (node.tagName === 'BR') return '\n';
-  if (node.tagName === 'PRE') return `\n\`\`\`\n${(node.textContent ?? '').replace(/\n$/, '')}\n\`\`\`\n`;
-  const words = [...node.childNodes].map(wordsOf).join('');
+  if (node.tagName === 'CODE') {
+    const code = node.textContent ?? '';
+    if (!code.includes('`')) return code && `\`${code}\``;
+    const fence = fenceFor(code);
+    return `${fence} ${code} ${fence}`;
+  }
+  return marked(node, [...node.childNodes].map(inlineWords).join(''));
+}
+
+/** An element's words with its mark round them, or its link after them. */
+function marked(el: Element, words: string): string {
   if (!words.trim()) return words;
-  if (node.tagName === 'A') {
-    const href = node.getAttribute('href');
+  if (el.tagName === 'A') {
+    const href = el.getAttribute('href');
     return href && href !== words && href !== `mailto:${words}` ? `[${words}](${href})` : words;
   }
-  if (node.tagName === 'TR') return `\n${[...node.children].map((cell) => wordsOf(cell).trim()).join(' | ')}\n`;
-  if (node.tagName === 'LI') return `\n- ${words.trim()}\n`;
-  if (BLOCKS.has(node.tagName)) return `\n${words}\n`;
-  const mark = MARKS[node.tagName] ?? '';
+  const mark = MARKS[el.tagName] ?? '';
   return `${mark}${words}${mark}`;
 }
 
-/** The words a comment shows, from its Markdown as the PR tab draws it
- *  (commentMarkdown). '' when it shows nothing. */
+/** The words a comment shows, as Markdown, from what the PR tab draws of it.
+ *  '' when it shows nothing. */
 export function commentText(body: string): string {
-  const html = markdown.parse(commentMarkdown(body)) as string;
-  const shown = shownOnly().sanitize(html.replace(UNDRAWN, ''), { ...SHOWN_ONLY, RETURN_DOM_FRAGMENT: true });
-  return [...(shown?.childNodes ?? [])].map(wordsOf).join('').replace(/\n\s*\n/g, '\n').trim();
+  const shown = document.createElement('template');
+  shown.innerHTML = sanitizeComment(markdown.parse(body) as string);
+  return wordsIn(shown.content);
 }
 
-/** Again until none is left: taking one out can join up another. */
-function withoutHtmlComments(text: string): string {
-  let before: string;
-  do {
-    before = text;
-    text = text.replace(/<!--[\s\S]*?-->/g, '');
-  } while (text !== before);
-  return text;
-}
-
-/**
- * A comment's Markdown as the PR tab shows it: its pictures become links
- * rather than load from wherever they point, and the notes bots hide in HTML
- * comments go. MarkdownBlock sanitizes what comes of it (sanitizeComment).
- */
-export function commentMarkdown(body: string): string {
-  return withoutHtmlComments(body)
-    .replace(/!\[([^\]]*)\]\((\S+?)(?:\s+["'][^)]*)?\)/g, (_all, alt: string, url: string) => `[${alt || 'image'}](${url})`)
-    .replace(/<img\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>/gi, (_all, url: string) => `<a href="${url}">image</a>`)
-    .trim();
+/** A comment's source without the notes hidden in it, to tell whether what it
+ *  says was edited, however it is drawn. */
+export function commentSource(body: string): string {
+  let source = body.replace(/\r\n?/g, '\n');
+  // Past what was read, so a note isn't taken out of code that has the same.
+  let at = 0;
+  void markdown.walkTokens(markdown.lexer(source), (token) => {
+    if (token.type === 'list' || token.type === 'table' || ('tokens' in token && token.tokens)) return;
+    const start = source.indexOf(token.raw, at);
+    if (start < 0) return;
+    const kept = token.type === 'html' ? token.raw.replace(/<!--[\s\S]*?(?:-->|$)/g, '') : token.raw;
+    source = source.slice(0, start) + kept + source.slice(start + token.raw.length);
+    at = start + kept.length;
+  });
+  return source.trim();
 }

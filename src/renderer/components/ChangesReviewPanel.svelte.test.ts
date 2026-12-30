@@ -770,6 +770,14 @@ describe('ChangesReviewPanel — commit and push errors', () => {
     expect(await findByText('What is staged has changed.')).toBeInTheDocument();
   });
 
+  it('counts the commit as one to push straight away, for the Branch tab and its merge', async () => {
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: 'origin/feat', ahead: 1, behind: 0 });
+    const { getByPlaceholderText, getByRole } = renderStaged();
+    await fireEvent.input(getByPlaceholderText('Commit message…'), { target: { value: 'Fix it' } });
+    await fireEvent.click(getByRole('button', { name: 'Commit 1 file' }));
+    await waitFor(() => expect(prStore.getSync(SID).ahead).toBe(1));
+  });
+
   it('hands a push that fails after a good commit to the status bar, not the commit box', async () => {
     mockGroveBench.push.mockRejectedValueOnce(new Error('! [rejected] feat -> feat (fetch first)'));
     const { getByPlaceholderText, getByRole, queryByText } = renderStaged();

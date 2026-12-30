@@ -7,7 +7,7 @@ import { messageStore } from './messages.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
-import type { GitStatusResult, PrInfo, SessionStatus } from '../../shared/types.js';
+import type { GitStatusResult, PrInfo, PrReviewComment, SessionStatus } from '../../shared/types.js';
 import { CI_RERUN_UNANSWERED } from '../../shared/ci-log.js';
 
 const SID = 'pr-test-session';
@@ -327,6 +327,26 @@ describe('refresh: answers that come back out of order', () => {
     expect(prStore.getPr(SID)?.number).toBe(8);
   });
 
+  it('reads where the branch stands by itself, over a refresh that began before', async () => {
+    const older = slowRefresh();
+    mockGroveBench.getPrs.mockClear();
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: 'origin/feat/x', ahead: 1, behind: 0 });
+    expect(await prStore.readPosition(SID)).toBe(true);
+    expect(mockGroveBench.getPrs).not.toHaveBeenCalled();
+    older.settle.prs([]);
+    older.settle.sync(0);
+    await older.done;
+    expect(prStore.getSync(SID).ahead).toBe(1);
+  });
+
+  it("says when that couldn't be read, and keeps the last answer", async () => {
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: 'origin/feat/x', ahead: 1, behind: 0 });
+    await prStore.readPosition(SID);
+    mockGroveBench.getGitSyncStatus.mockRejectedValueOnce(new Error('git timed out'));
+    expect(await prStore.readPosition(SID)).toBe(false);
+    expect(prStore.getSync(SID).ahead).toBe(1);
+  });
+
   it('leaves out an answer for a thread cleared meanwhile', async () => {
     const older = slowRefresh();
     prStore.clear(SID);
@@ -352,7 +372,7 @@ describe('where the branch stands against its PR', () => {
     mockGroveBench.getGitSyncStatus.mockClear();
     mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: null, ahead: 5, behind: 0 }).mockResolvedValueOnce({ upstream: null, ahead: 1, behind: 0 });
     await refreshWith(pr({ headRefName: 'feat/x', headSha: head, state: 'MERGED', baseRefName: 'main' }));
-    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', mergedInto: 'main' });
+    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', over: true, mergedInto: 'main' });
     expect(prStore.unpushedCount(SID)).toBe(1);
   });
 
@@ -1139,6 +1159,64 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     await settle();
     expect(turns()).toHaveLength(1);
     expect(turns()[0][1]).toContain('please rename this');
+  });
+
+  /** Each edit is a new version of the same comment. */
+  const c1 = (body: string) => ({ id: 'comment-1', author: 'ci', authorAssociation: 'MEMBER', body });
+  const comments = (...list: PrReviewComment[]) => mockGroveBench.getPrReviewComments.mockResolvedValue({ list, more: false });
+
+  it('alerts for an edited comment, but never starts a turn for it', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr({ commentSignature: ['c:1#0'] })); // seeds
+    for (const n of [1, 2, 3]) {
+      comments(c1(`Coverage 8${n}%`));
+      await refreshWith(pr({ commentSignature: [`c:1#${n}`] }));
+      await settle();
+      expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'new_comments', count: 1 }]);
+    }
+    expect(turns()).toHaveLength(0);
+  });
+
+  it('starts one for a new comment, with the edited one as it is now, and none for the next edit', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    comments(c1('Coverage 80%'));
+    await refreshWith(pr({ commentSignature: [] })); // seeds
+    await refreshWith(pr({ commentSignature: ['c:1#0'] }));
+    await settle();
+    expect(turns()).toHaveLength(1);
+
+    free();
+    comments(c1('Coverage 81%'), { id: 'discussion-2', author: 'amy', authorAssociation: 'MEMBER', body: 'Rename this' });
+    await refreshWith(pr({ commentSignature: ['c:1#1', 'r:2'] }));
+    await settle();
+    expect(turns()).toHaveLength(2);
+    expect(turns()[1][1]).toContain('Rename this');
+    expect(turns()[1][1]).toContain('Coverage 81%');
+
+    // A stranger's comment isn't sent by itself, and nor does it send an edit.
+    free();
+    comments(c1('Coverage 82%'), { id: 'comment-3', author: 'eve', authorAssociation: 'NONE', body: 'Hello' });
+    await refreshWith(pr({ commentSignature: ['c:1#2', 'r:2', 'c:3'] }));
+    await settle();
+    expect(turns()).toHaveLength(2);
+    expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'new_comments', count: 2 }]);
+  });
+
+  it('sends a comment edited while its turn waits as it is now, once', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr({ commentSignature: [] })); // seeds
+    busy();
+    comments(c1('Rename this'));
+    await refreshWith(pr({ commentSignature: ['c:1#0'] }));
+    await settle();
+    comments(c1('Rename that'));
+    await refreshWith(pr({ commentSignature: ['c:1#1'] }));
+    free();
+    await refreshWith(pr({ commentSignature: ['c:1#1'] }));
+    await settle();
+    await settle();
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('Rename that');
   });
 
   /** A review comments fetch that answers when told to. */

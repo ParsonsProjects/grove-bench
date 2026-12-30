@@ -19,7 +19,7 @@
   import { threadWorking } from '../lib/thread-working.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { keepFocus } from '../lib/return-focus.js';
   import { keepPanelFocus } from '../lib/panel-focus.svelte.js';
   import { prStore, updateBranchNote } from '../stores/pr.svelte.js';
@@ -248,6 +248,9 @@
     if (prInfo) void prStore.loadActionOptions(id);
   });
   let prOptions = $derived(prStore.getActionOptions(id));
+
+  // Commits made since the last poll, in Changes or a terminal, show at once.
+  onMount(() => void prStore.readPosition(id));
 
   /** The ⋯ menu's action under way, and what the last one came to, kept in
    *  prStore: the tab can close and open again meanwhile. Shown under the
