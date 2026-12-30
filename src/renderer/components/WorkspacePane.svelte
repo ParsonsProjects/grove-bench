@@ -7,6 +7,7 @@
   import { store } from '../stores/sessions.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
   import OutputPanel from './OutputPanel.svelte';
+  import { queueSummary, steerClock } from '$lib/queue-summary.svelte.js';
   import StatusBar from './StatusBar.svelte';
   import ConversationGoal from './ConversationGoal.svelte';
   import PromptEditor from './PromptEditor.svelte';
@@ -68,6 +69,8 @@
   /** What the dock shows: the work, or another panel opened after it. */
   let dockShowing = $state<DockPanel | null>(null);
   let covered = $derived(!beside && dockShowing === 'work');
+  const clock = steerClock(() => sessionId);
+  let waitingToSend = $derived(queueSummary(sessionId, clock.now));
   $effect(() => { messageStore.setBeside(sessionId, beside || (dockShowing !== null && dockShowing !== 'work')); });
 
   let gitStatus = $derived(gitStatusStore.getStatus(sessionId));
@@ -579,7 +582,15 @@
     <!-- Stays while Changes, PR, Terminal or Preview covers the chat: sending
          from there brings the chat back (PromptEditor), so the reply shows. -->
     <PromptEditor {sessionId} column={readingColumn && !covered}>
-      {#snippet above()}<WhatNext {sessionId} />{/snippet}
+      {#snippet above()}
+        {#if covered && waitingToSend}
+          <!-- The queue is in the thread, which is covered. -->
+          <div class="px-4 pt-2 text-xs">
+            <Button variant="link" size="inline" onclick={() => messageStore.showThread(sessionId)} title="Back to the thread, to see or change what waits to be sent">{waitingToSend}</Button>
+          </div>
+        {/if}
+        <WhatNext {sessionId} />
+      {/snippet}
       {#snippet foot()}<StatusBar {sessionId} />{/snippet}
     </PromptEditor>
   </div>

@@ -115,6 +115,19 @@ describe('WorkspacePane thread view picker', () => {
     messageStore.setActiveTab('n1', 'activity');
   });
 
+  it('says what is queued above the message box only while a tab covers the thread, and goes back to it', async () => {
+    messageStore.setActiveTab('n1', 'changes');
+    messageStore.setIsRunning('n1', true);
+    messageStore.submitMessage('n1', { displayText: 'next', outgoing: 'next' });
+    render(WorkspacePane, { sessionId: 'n1' });
+    const link = await screen.findByRole('button', { name: '1 queued' });
+
+    await fireEvent.click(link);
+    expect(messageStore.getActiveTab('n1')).toBe('activity');
+    await waitFor(() => expect(screen.queryByRole('button', { name: '1 queued' })).not.toBeInTheDocument());
+    expect(screen.getByTestId('message-queue')).toBeInTheDocument();
+  });
+
   it('switches the view from the thread\'s menu', async () => {
     messageStore.setViewMode('n1', 'summary');
     render(WorkspacePane, { sessionId: 'n1' });
