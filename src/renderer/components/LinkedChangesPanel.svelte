@@ -172,6 +172,7 @@
 <ReviewDiffPanel
   {sessionId}
   {sourceKey}
+  viewedIn={scope}
   entries={entries ?? []}
   {active}
   {loading}

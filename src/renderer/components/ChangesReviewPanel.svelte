@@ -607,6 +607,7 @@
 <ReviewDiffPanel
   {sessionId}
   {sourceKey}
+  viewedIn={scopeState.scope}
   entries={entries ?? []}
   {operation}
   active={tabActive}

@@ -52,6 +52,7 @@
   let {
     sessionId,
     sourceKey,
+    viewedIn = sourceKey,
     entries,
     active = true,
     loading = false,
@@ -88,6 +89,10 @@
     /** Identity of what is being compared. When it changes every per-file
      *  cache (diffs, expansions) resets. */
     sourceKey: string;
+    /** What viewed marks are for, when they outlast a comparison: the tab,
+     *  which goes on when its base changes. The content hash tells whether
+     *  that changed a file. */
+    viewedIn?: string;
     entries: GitStatusEntry[];
     /** Whether this panel is on screen. Hidden, it doesn't fetch diffs on
      *  each status refresh (one runs after every file edit); it fetches
@@ -167,11 +172,11 @@
 
   // ── Viewed tracking ──
   let reviewState = $derived(reviewStore.bySession[reviewKey]);
-  /** A mark is for the comparison it was made in: having read what is
+  /** A mark is for what it was made in (viewedIn): having read what is
    *  uncommitted in a file says nothing about what is committed, or about
    *  its staged part. */
   function viewedKey(entry: GitStatusEntry): string {
-    return `${sourceKey}${entry.staged ? ':staged' : ''}\n${entry.filePath}`;
+    return `${viewedIn}${entry.staged ? ':staged' : ''}\n${entry.filePath}`;
   }
   function isViewed(entry: GitStatusEntry): boolean {
     reviewState;

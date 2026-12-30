@@ -884,6 +884,25 @@ describe('ChangesReviewPanel: a tab as its base and files change', () => {
   });
   afterEach(() => prStore.clear(SID));
 
+  it('keeps viewed marks when a pull request is opened, but not of a file that then differs', async () => {
+    let files = [entry('a.ts', { contentHash: 'a' }), entry('b.ts', { contentHash: 'b' })];
+    mockGroveBench.getGitStatus.mockImplementation(async () => ({ entries: files, baseRef: 'main', committed: 2, uncommitted: 0 }));
+    await gitStatusStore.reload(SID);
+    const { container } = render(ChangesReviewPanel, { sessionId: SID });
+    const row = (f: string) => container.querySelector(`[data-file-key="${f}:false"]`);
+    await waitFor(() => expect(diffText(container)).toContain('committed line'));
+    await fireEvent.click(container.querySelector('input[type="checkbox"]')!);
+    await fireEvent.click(container.querySelector('input[type="checkbox"]')!);
+    expect(diffText(container)).toContain('2 of 2 viewed');
+
+    prStore.prsBySession = { ...prStore.prsBySession, [SID]: [pr] };
+    files = [entry('a.ts', { contentHash: 'a' }), entry('b.ts', { contentHash: 'b, compared as the pull request is' })];
+    await gitStatusStore.reload(SID);
+    expect(gitStatusStore.getStatus(SID)).toMatchObject({ base: 'main', asPr: true });
+    await waitFor(() => expect(row('b.ts')).toHaveAttribute('data-changed-since-viewed', 'true'));
+    expect(row('a.ts')).toHaveAttribute('data-viewed', 'true');
+  });
+
   it('reads the status once when it opens, however it is opened', async () => {
     vi.useFakeTimers();
     gitStatusStore.scopeBySession = {};
