@@ -483,6 +483,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.PTY_KILL, sessionId),
   ptyIsAlive: (sessionId: string) =>
     ipcRenderer.invoke(IPC.PTY_IS_ALIVE, sessionId),
+  terminalShells: () =>
+    ipcRenderer.invoke(IPC.PTY_SHELLS),
   onPtyData: (sessionId: string, callback: (data: string) => void) => {
     const channel = `${IPC.PTY_DATA}:${sessionId}`;
     const handler = (_event: Electron.IpcRendererEvent, data: string) => callback(data);

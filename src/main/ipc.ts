@@ -42,6 +42,7 @@ import { showOsNotification, showTestNotification } from './notifications.js';
 import { parseGitStatusPorcelain, parseNumstat, parseNameStatus, parseHashObjectOutput } from './git-status-parser.js';
 import { logger } from './logger.js';
 import { terminalManager } from './terminal.js';
+import { foundShells, shellToStart } from './terminal-shell.js';
 import { previewManager } from './preview.js';
 import { applyUpdateSettings, checkForUpdate, downloadUpdate, getUpdateState, restartToUpdate } from './auto-updater.js';
 import * as settings from './settings.js';
@@ -2587,14 +2588,18 @@ export function registerHandlers() {
       const next = sessionManager.setupSettled(sessionId);
       setup = next === setup ? undefined : next;
     }
+    const { program, missingShell } = await shellToStart(settings.getSettings().terminalShell);
     if (!terminalManager.holdsTicket(sessionId, ticket)) return { ok: false, error: 'The thread was closed.' };
     if (!worktree) {
       logger.debug(`[PTY_SPAWN] No worktree for session ${sessionId}`);
       return { ok: false, error: "This thread has no worktree, so there's nowhere to open the terminal." };
     }
     if (event.sender.isDestroyed()) return { ok: false, error: 'The window closed.' };
-    return terminalManager.spawnPty(sessionId, worktree.path, event.sender);
+    const result = terminalManager.spawnPty(sessionId, worktree.path, event.sender, program);
+    return result.ok && missingShell ? { ...result, missingShell } : result;
   });
+
+  ipcMain.handle(IPC.PTY_SHELLS, () => foundShells());
 
   ipcMain.on(IPC.PTY_WRITE, (_event, sessionId: string, data: string) => {
     terminalManager.write(sessionId, data);

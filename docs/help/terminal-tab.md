@@ -15,6 +15,17 @@ Closing a thread or deleting it closes its terminal and ends everything started 
 - **Clickable links** — URLs in terminal output are clickable. Some programs print a link under other text: click one and the terminal shows where it goes, then **Open** opens it
 - **Copy/paste** — `Ctrl+C` copies what you selected with the mouse, and interrupts the running command when nothing is selected. `Ctrl+V` pastes. **To prompt** adds the selected text, or the last 200 lines, to your message
 
+## Shells
+
+The terminal runs Command Prompt unless you pick another under **Terminal shell** in [Settings](settings.md): Windows PowerShell, PowerShell 7, Git Bash or WSL. New terminals use it, and **Restart** switches one that's already open. If the shell you picked is no longer on your PC, the terminal runs Command Prompt and says so.
+
+**WSL** starts your default Linux distribution in the worktree's folder. Two things work differently there:
+
+- Linux git can't read a thread's worktree, because the worktree points to its project by a Windows path. Use `git.exe` instead, such as `git.exe status`
+- Programs you leave running in Linux may keep running after you close the thread. Stop them yourself
+
+`!` commands from the message box go to the same terminal, so they use this shell too. The agent's own commands don't.
+
 ## Keys
 
 The terminal gets nearly every key you press in it, `Tab`, `Esc` and the `Ctrl` keys included, so your shell works as it does anywhere else. That means `Ctrl+R`, `Ctrl+K`, `Ctrl+B`, `Ctrl+N`, `Ctrl+G` and `Ctrl+F`, and `Alt+M`, `Alt+E`, `Alt+T`, `Alt+Left` and `Alt+Right`, don't do what they do in the rest of Grove Bench. These still do:

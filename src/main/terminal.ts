@@ -4,6 +4,7 @@ import type { WebContents } from 'electron';
 import { IPC, type PtySpawnResult } from '../shared/types.js';
 import { logger } from './logger.js';
 import { killDescendants } from './process-tree.js';
+import type { ShellProgram } from './terminal-shell.js';
 
 interface PtySession {
   pty: IPty;
@@ -19,25 +20,20 @@ export class TerminalManager {
   private openTickets = new Map<string, object>();
 
   /** Spawn a persistent PTY shell for a session. */
-  spawnPty(sessionId: string, cwd: string, sender: WebContents): PtySpawnResult {
+  spawnPty(sessionId: string, cwd: string, sender: WebContents, shell: ShellProgram): PtySpawnResult {
     // Kill existing PTY if any (it leaves the map synchronously)
     if (this.sessions.has(sessionId)) {
       void this.killPty(sessionId);
     }
 
-    const isWin = process.platform === 'win32';
-    const shell = isWin
-      ? (process.env.COMSPEC || 'cmd.exe')
-      : (process.env.SHELL || '/bin/bash');
-
     try {
-      const ptyProcess = pty.spawn(shell, [], {
+      const ptyProcess = pty.spawn(shell.file, shell.args, {
         name: 'xterm-256color',
         cols: 80,
         rows: 24,
         cwd,
         env: Object.fromEntries(
-          Object.entries(process.env).filter((e): e is [string, string] => e[1] != null)
+          Object.entries({ ...process.env, ...shell.env }).filter((e): e is [string, string] => e[1] != null)
         ),
       });
 
@@ -98,7 +94,7 @@ export class TerminalManager {
       });
 
       this.sessions.set(sessionId, { pty: ptyProcess, sessionId, sender, cwd });
-      logger.info(`PTY spawned: session=${sessionId}, shell=${shell}, cwd=${cwd}`);
+      logger.info(`PTY spawned: session=${sessionId}, shell=${shell.file}, cwd=${cwd}`);
       return { ok: true };
     } catch (err) {
       const error = (err instanceof Error ? err.message : String(err)) || 'no reason given';

@@ -31,6 +31,7 @@ src/
     token-usage-log.ts # [token-usage] lines in the app log: each background request's tokens, and what a new conversation's context holds after its first turn
     agent-utils.ts     # Agent helper utilities
     terminal.ts        # node-pty management
+    terminal-shell.ts  # The shells on this PC (Settings > Terminal shell), and what a terminal starts
     app-state.ts       # Persistent app state
     window-state.ts    # Window position/size persistence
     close-to-tray.ts   # Closing the window hides it in the tray (setting), with the tray icon and menu, and a one-time offer

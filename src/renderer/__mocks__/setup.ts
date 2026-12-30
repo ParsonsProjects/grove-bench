@@ -328,6 +328,7 @@ const mockGroveBench = {
   ptyResize: vi.fn(),
   ptyKill: vi.fn(() => Promise.resolve()),
   ptyIsAlive: vi.fn(() => Promise.resolve(false)),
+  terminalShells: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').TerminalShell[])),
   onPtyData: vi.fn(() => () => {}),
   onPtyExit: vi.fn(() => () => {}),
   listSkills: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').SkillInfo[])),

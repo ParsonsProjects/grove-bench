@@ -1010,6 +1010,7 @@ const api: Record<string, unknown> = {
   },
   ptyIsAlive: async () => false,
   ptySpawn: async () => ({ ok: true }),
+  terminalShells: async () => ['cmd', 'powershell', 'pwsh', 'git-bash', 'wsl'],
   winIsMaximized: async () => false,
   // The MCP settings tab reads `.length` of this list.
   mcpConfigList: async () => ({ servers: [] }),

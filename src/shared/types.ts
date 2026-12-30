@@ -1757,8 +1757,10 @@ export type PreviewKeyForward =
   | { action: 'focusAddress' }
   | { action: 'key'; key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
 
-/** What starting a thread's terminal did; `error` says why it didn't. */
-export type PtySpawnResult = { ok: true } | { ok: false; error: string };
+/** What starting a thread's terminal did; `error` says why it didn't.
+ *  `missingShell`: the shell picked in Settings isn't on this PC, so it runs
+ *  Command Prompt. */
+export type PtySpawnResult = { ok: true; missingShell?: TerminalShell } | { ok: false; error: string };
 
 export interface GroveBenchAPI {
   // Repo operations
@@ -2244,6 +2246,8 @@ export interface GroveBenchAPI {
   ptyResize(sessionId: string, cols: number, rows: number): void;
   ptyKill(sessionId: string): Promise<void>;
   ptyIsAlive(sessionId: string): Promise<boolean>;
+  /** The shells on this PC, to pick from in Settings. */
+  terminalShells(): Promise<TerminalShell[]>;
   onPtyData(sessionId: string, callback: (data: string) => void): () => void;
   onPtyExit(sessionId: string, callback: (exitCode: number, signal?: number) => void): () => void;
 
@@ -2477,6 +2481,17 @@ export type CutOffReason = 'quit' | 'update' | 'windows' | 'unknown';
 export type CloseWindowAction = 'quit' | 'tray';
 export const CLOSE_WINDOW_ACTIONS: readonly CloseWindowAction[] = ['quit', 'tray'];
 
+/** The shell a thread's terminal starts (settings.terminalShell). */
+export type TerminalShell = 'cmd' | 'powershell' | 'pwsh' | 'git-bash' | 'wsl';
+export const TERMINAL_SHELLS: readonly TerminalShell[] = ['cmd', 'powershell', 'pwsh', 'git-bash', 'wsl'];
+export const TERMINAL_SHELL_LABELS: Record<TerminalShell, string> = {
+  cmd: 'Command Prompt',
+  powershell: 'Windows PowerShell',
+  pwsh: 'PowerShell 7',
+  'git-bash': 'Git Bash',
+  wsl: 'WSL',
+};
+
 /** How a new worktree's submodules are checked out (settings.submoduleSetup). */
 export type SubmoduleSetup = 'all' | 'top' | 'off';
 export const SUBMODULE_SETUPS: readonly SubmoduleSetup[] = ['all', 'top', 'off'];
@@ -2627,6 +2642,9 @@ export interface GroveBenchSettings {
   /** What closing the window does: quit (the default), or hide it and keep
    *  running in the tray, threads still working (close-to-tray.ts). */
   closeWindow: CloseWindowAction;
+  /** The shell new terminals start. One that isn't on this PC gives Command
+   *  Prompt (terminal-shell.ts). Default 'cmd'. */
+  terminalShell: TerminalShell;
 
   // Notifications (OS-level; shown only while the window is unfocused)
   /** Notify when an agent finishes a turn. Default true. */
@@ -3276,6 +3294,7 @@ export const IPC = {
   PTY_RESIZE: 'pty:resize',
   PTY_KILL: 'pty:kill',
   PTY_IS_ALIVE: 'pty:isAlive',
+  PTY_SHELLS: 'pty:shells',
   PTY_DATA: 'pty:data',      // pty:data:{sessionId}
   PTY_EXIT: 'pty:exit',      // pty:exit:{sessionId}
   AGENT_REWIND: 'agent:rewind',
