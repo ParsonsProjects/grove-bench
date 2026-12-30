@@ -387,7 +387,7 @@ describe('uncommittedIn', () => {
       return prStore.uncommittedIn(SID);
     };
     expect(read({ entries: [file('a.ts'), file('b.ts'), file('c.ts')], baseRef: 'main', uncommitted: 1 })).toBe(1);
-    expect(read({ entries: [file('a.ts'), file('b.ts')] })).toBe(2);
+    expect(read({ entries: [file('a.ts'), file('b.ts')], uncommitted: 2 })).toBe(2);
   });
 
   it("doesn't take a status that couldn't be read, or wasn't yet, for none", () => {
