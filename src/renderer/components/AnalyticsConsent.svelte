@@ -34,7 +34,7 @@
   <div class="shrink-0 border-t border-border bg-card" role="region" aria-label="Usage data">
     <div class="max-w-2xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
       <p class="text-xs text-muted-foreground">
-        Help improve Grove Bench by sending anonymous usage data. No personal information or code content is collected.
+        Help improve Grove Bench by sending anonymous usage data. No names, folders, prompts or code are sent.
         You can change this anytime in Settings → Privacy (Hedges).
       </p>
       <div class="flex items-center gap-2 shrink-0">

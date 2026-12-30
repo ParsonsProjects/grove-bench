@@ -8,13 +8,13 @@
   <CheckboxSetting
     setting="analytics"
     label="Send anonymous usage data"
-    description="Helps improve Grove Bench. No personal information or code is collected."
+    description="Helps improve Grove Bench. No names, folders, prompts or code are sent."
     bind:checked={settingsStore.draft.analyticsEnabled}
   />
   <CheckboxSetting
     setting="crash-reports"
     label="Send crash reports"
-    description="When something goes wrong, send the error message and stack trace with the usage data. Needs usage data on. Never includes prompts, code or project paths."
+    description="When something goes wrong, send the error message and stack trace with the usage data. Needs usage data on. Folders, commands and quoted text are cut out first, to keep your prompts, code and projects out of it."
     disabled={!settingsStore.draft.analyticsEnabled}
     bind:checked={settingsStore.draft.crashReportsEnabled}
   />

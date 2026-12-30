@@ -168,8 +168,8 @@ Browse and manage MCP server plugins that extend the agent's capabilities. Plugi
 
 ## Hedges (Privacy)
 
-- **Send anonymous usage data**: Helps improve Grove Bench. No personal information or code is collected. Off unless you agree to it. Turning it off also deletes the random ID your usage was sent under, so if you turn it on again you start as someone new
-- **Send crash reports**: When something goes wrong, send the error message and stack trace with the usage data. Needs usage data on. Never includes prompts, code or project paths
+- **Send anonymous usage data**: Helps improve Grove Bench: when the app opens, when a thread is started or deleted, and how it was started, with your Windows version, language, time zone and screen size. No names, folders, prompts or code are sent. Off unless you agree to it. Turning it off also deletes the random ID your usage was sent under, so if you turn it on again you start as someone new
+- **Send crash reports**: When something goes wrong, send the error message and stack trace with the usage data. Needs usage data on. They are cut down first: folders, addresses, commands, quoted text and all but the message's first line (at most 200 characters) are left out, so what is sent is the kind of error and where in Grove Bench it happened. A file's name can stay in, and so can a few words an error repeats without quotes
 - **Look up agents and models online**: Once a day, download two public lists: the [ACP Registry](https://github.com/agentclientprotocol/registry) (agents that speak ACP, their latest versions and install commands) and [models.dev](https://models.dev) (each model's context size and price). The last copy is kept, so it works offline. Nothing about you or your projects is sent. On by default
 
 ## Field notes (Diagnostics)

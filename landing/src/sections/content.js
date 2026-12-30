@@ -127,7 +127,7 @@ export const FAQ = [
   },
   {
     q: 'Does it send my code anywhere?',
-    a: 'Grove Bench doesn’t. Anonymous usage data is off unless you agree to it and never includes code, and crash reports never include prompts, code or project paths. Your agent talks to Anthropic as it always does.',
+    a: 'Grove Bench doesn’t. Anonymous usage data is off unless you agree to it and never includes code, and crash reports are cut down first, to keep prompts, code and project folders out of them. Your agent talks to Anthropic as it always does.',
   },
   {
     q: 'Why does Windows warn me when I install it?',
