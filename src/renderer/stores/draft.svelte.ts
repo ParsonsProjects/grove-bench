@@ -68,9 +68,6 @@ export interface Draft {
   /** The follow-up this draft was started from (openFollowUp): the thread
    *  is noted against it once it starts. */
   followUpId?: string;
-  /** Messages put aside (Alt+S) in the thread while it started, when main
-   *  refused it: the next try gets them. */
-  putAside?: StashedPrompt[];
 }
 
 /** Whether a draft has a first message to send: something typed, or
@@ -174,6 +171,9 @@ class DraftStore {
 
   /** Guards against an older agent-info load landing after a newer one. */
   private infoRequest = 0;
+  /** Messages put aside (Alt+S) in threads main then refused: the next one
+   *  the user starts gets them. Not on the draft, which may not come back. */
+  private leftAside: StashedPrompt[] = [];
   /** The agent and project `skills` is being loaded for. */
   private skillsFor = '';
   /** The newest skills load: an older one's answer is dropped. */
@@ -654,8 +654,7 @@ class DraftStore {
       return false;
     }
     this.discard();
-    const started = await this.launch(d, (message, onScreen, putAside) => {
-      draft.putAside = putAside;
+    const started = await this.launch(d, (message, onScreen) => {
       // Back to the draft, message and all, unless one with a message or
       // files has been opened since: that one is kept and the error goes in
       // a toast.
@@ -728,9 +727,8 @@ class DraftStore {
   /** Add the thread's row, create it in main and send `d.text` (with its
    *  attachments) as its first message once main has it. `refused` runs when
    *  main refuses a thread that is still open, with whether its row was on
-   *  screen and the messages put aside in it. The new thread's id, or null
-   *  when it didn't start. */
-  private async launch(d: Draft, refused: (message: string, onScreen: boolean, putAside: StashedPrompt[]) => void, focus = true): Promise<string | null> {
+   *  screen. The new thread's id, or null when it didn't start. */
+  private async launch(d: Draft, refused: (message: string, onScreen: boolean) => void, focus = true): Promise<string | null> {
     const text = d.text.trim();
     // Text files go in the message text; images and other files alongside it.
     const { tags, images, files } = attachmentPayload(d.attachments);
@@ -762,7 +760,11 @@ class DraftStore {
       ...(placeholderName ? { displayName: placeholderName } : {}),
       ...(!direct && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
     }, focus);
-    if (d.putAside?.length) promptStash.adopt(id, d.putAside);
+    // One started out of sight (a scheduled skill) leaves them for the user's.
+    if (focus && this.leftAside.length > 0) {
+      promptStash.adopt(id, this.leftAside);
+      this.leftAside = [];
+    }
     // The draft's box goes, so the keyboard waits for the thread's.
     if (focus) sessionStore.messageBoxFocus = id;
     const stopsBefore = messageStore.userStopCount(id);
@@ -818,7 +820,7 @@ class DraftStore {
       }
       return id;
     } catch (e) {
-      const message = stripIpcErrorPrefix(errorMessage(e));
+      let message = stripIpcErrorPrefix(errorMessage(e));
       const onScreen = sessionStore.activeSessionId === id;
       // Closed or deleted while main was checking: the user is done with it,
       // so the draft stays gone and nothing is reported.
@@ -826,7 +828,11 @@ class DraftStore {
       const putAside = promptStash.list(id);
       dropRow(id);
       if (dropped) return null;
-      refused(message, onScreen, putAside);
+      if (putAside.length > 0) {
+        this.leftAside = [...putAside, ...this.leftAside];
+        message = `${message.replace(/\.$/, '')}. What you put aside in it will be in the next thread you start.`;
+      }
+      refused(message, onScreen);
       return null;
     }
   }

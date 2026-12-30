@@ -659,6 +659,50 @@ describe('draftStore.start', () => {
     promptStash.clear('new2');
   });
 
+  it('keeps what was put aside when main refuses a thread whose draft does not come back', async () => {
+    const ids = ['new1', 'new2'];
+    vi.mocked(crypto.randomUUID).mockImplementation(() => ids.shift() as ReturnType<typeof crypto.randomUUID>);
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    const started = draftStore.start();
+    promptStash.add('new1', 'and then this', []);
+    draftStore.open('/repo/one');
+    draftStore.setText('another');
+    fail(new Error('Branch "feat/x" already exists'));
+    expect(await started).toBe(false);
+    expect(draftStore.draft?.text).toBe('another');
+    expect(store.error).toContain('already exists. What you put aside in it will be in the next thread you start.');
+
+    createSessionMock().mockResolvedValue({ id: 'new2', branch: 'grove/new2', agentType: 'claude-code' });
+    expect(await draftStore.start()).toBe(true);
+    expect(promptStash.list('new2').map((p) => p.text)).toEqual(['and then this']);
+    promptStash.clear('new2');
+    store.clearError();
+  });
+
+  it('keeps what was put aside in a refused thread that had no draft, past one started out of sight', async () => {
+    const ids = ['new1', 'sched', 'new2'];
+    vi.mocked(crypto.randomUUID).mockImplementation(() => ids.shift() as ReturnType<typeof crypto.randomUUID>);
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const started = draftStore.startThread({ repoPath: '/repo/one', text: 'Write a skill' });
+    promptStash.add('new1', 'and then this', []);
+    fail(new Error('No'));
+    expect(await started).toBe(false);
+
+    createSessionMock().mockResolvedValue({ id: 'main', branch: 'grove/x', agentType: 'claude-code' });
+    await draftStore.startThread({ repoPath: '/repo/one', text: 'On a schedule', focus: false });
+    expect(promptStash.list('sched')).toEqual([]);
+    await draftStore.startThread({ repoPath: '/repo/one', text: 'Write it again' });
+    expect(promptStash.list('new2').map((p) => p.text)).toEqual(['and then this']);
+    promptStash.clear('new2');
+    for (const id of ['sched', 'new2']) arrivalScene.end(id);
+    store.clearError();
+  });
+
   it('drops the To do flag of a row flagged while it started, when main refuses', async () => {
     let fail!: (e: Error) => void;
     createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
