@@ -1,4 +1,5 @@
 import { isSkipped, runProcess } from './process-host.js';
+import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus } from '../shared/types.js';
@@ -60,14 +61,21 @@ export async function git(args: string[], cwd: string, opts?: GitOptions): Promi
 /** `git <args>`'s exit code and error output, without throwing on a non-zero
  *  exit: for commands whose exit code is the answer (merge-base --is-ancestor). */
 export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<{ exitCode: number; stderr: string }> {
-  const result = await runProcess('git', args, { cwd, reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
+  let result: ProcessResult;
+  try {
+    result = await runProcess('git', args, { cwd, reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
+  } catch (e) {
+    // On Windows a missing git throws all the same (findOnPathOnly). Threads
+    // run without one.
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    return { exitCode: -1, stderr: 'git was not found' };
+  }
   return { exitCode: result.exitCode ?? -1, stderr: withoutUrlSignIns(String(result.stderr ?? '')) };
 }
 
 /** Whether `git <args>` exits 0. For yes/no commands such as check-ignore. */
 async function gitSucceeds(args: string[], cwd: string): Promise<boolean> {
-  const result = await runProcess('git', args, { cwd, reject: false });
-  return result.exitCode === 0;
+  return (await gitExit(args, cwd)).exitCode === 0;
 }
 
 /**

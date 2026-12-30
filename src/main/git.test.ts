@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   git,
+  gitExit,
   gitVersion,
   isGitRepo,
   branchExists,
@@ -81,6 +82,16 @@ function scriptGit(answers: Record<string, string | Error>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe('gitExit', () => {
+  it("answers -1 when git isn't installed, and still throws what isn't git's exit", async () => {
+    // As on Windows, where looking for it throws before `reject: false` counts.
+    vi.mocked(execa).mockImplementationOnce((() => { throw Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }); }));
+    expect((await gitExit(['ls-files'], '/repo')).exitCode).toBe(-1);
+    vi.mocked(execa).mockImplementationOnce((() => { throw new Error('the host stopped'); }));
+    await expect(gitExit(['ls-files'], '/repo')).rejects.toThrow('the host stopped');
+  });
 });
 
 describe('git()', () => {
