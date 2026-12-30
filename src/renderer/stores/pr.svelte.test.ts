@@ -327,6 +327,26 @@ describe('refresh: answers that come back out of order', () => {
     expect(prStore.getPr(SID)?.number).toBe(8);
   });
 
+  it('reads where the branch stands by itself, over a refresh that began before', async () => {
+    const older = slowRefresh();
+    mockGroveBench.getPrs.mockClear();
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: 'origin/feat/x', ahead: 1, behind: 0 });
+    expect(await prStore.readPosition(SID)).toBe(true);
+    expect(mockGroveBench.getPrs).not.toHaveBeenCalled();
+    older.settle.prs([]);
+    older.settle.sync(0);
+    await older.done;
+    expect(prStore.getSync(SID).ahead).toBe(1);
+  });
+
+  it("says when that couldn't be read, and keeps the last answer", async () => {
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: 'origin/feat/x', ahead: 1, behind: 0 });
+    await prStore.readPosition(SID);
+    mockGroveBench.getGitSyncStatus.mockRejectedValueOnce(new Error('git timed out'));
+    expect(await prStore.readPosition(SID)).toBe(false);
+    expect(prStore.getSync(SID).ahead).toBe(1);
+  });
+
   it('leaves out an answer for a thread cleared meanwhile', async () => {
     const older = slowRefresh();
     prStore.clear(SID);

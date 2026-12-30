@@ -12,8 +12,9 @@
    * may bypass them, Merge anyway asks in red, listing what it skips. Both
    * merge only the commit the confirm showed (GitHub refuses if the branch
    * moved since), and the confirm closes if new commits arrive while it's
-   * open. On a base branch with a merge queue, the merge adds the PR to the
-   * queue, which merges it later its own way.
+   * open. What is here and not in the PR is read again as it opens, and it
+   * can't be pressed until then. On a base branch with a merge queue, the
+   * merge adds the PR to the queue, which merges it later its own way.
    */
   import { onDestroy, untrack, type Snippet } from 'svelte';
   import CheckIcon from '@lucide/svelte/icons/check';
@@ -64,6 +65,9 @@
   /** Asking before a merge: a plain one, or one that bypasses the rules,
    *  of the head commit shown when it opened. */
   let confirm = $state<null | { admin: boolean; headSha: string }>(null);
+  /** Reading what is here for the confirm (prStore.readHere), or that failed. */
+  let here = $state<'reading' | 'read' | 'failed'>('read');
+  let reads = 0;
   /** The action under way and what the last one came to, kept in prStore:
    *  the tab can close and open again while GitHub works. */
   let action = $derived(prStore.prActionBySession[id]);
@@ -172,6 +176,17 @@
       return;
     }
     confirm = { admin, headSha: prInfo.headSha };
+    void readHere();
+  }
+
+  /** Something may have been committed since the last read, in a terminal say. */
+  async function readHere() {
+    const mine = ++reads;
+    here = 'read';
+    if (!isBranchPr(prInfo, prStore.branchOf(id))) return;
+    here = 'reading';
+    const read = await prStore.readHere(id).catch(() => false);
+    if (mine === reads) here = read ? 'read' : 'failed';
   }
 
   // The confirm is for what it showed. New commits close it (the merge
@@ -189,7 +204,7 @@
 
   function merge() {
     const c = confirm;
-    if (!c) return;
+    if (!c || here === 'reading') return;
     void act('Merge', queued ? 'Adding to the queue…' : 'Merging…', async () => {
       const result = await prStore.mergePr(id, { method, headSha: c.headSha, admin: c.admin, deleteBranch: canDelete && deleteBranch });
       return result.note;
@@ -220,6 +235,7 @@
   let differs = $derived.by((): string[] => {
     const open = step && next.step !== 'push' ? [`Still open: ${next.headline.toLowerCase()}.`] : [];
     if (!isBranchPr(prInfo, prStore.branchOf(id))) return open;
+    if (here === 'reading') return [...open, "Reading what is here that isn't in it…"];
     const sync = prStore.getSync(id);
     const files = prStore.uncommittedIn(id);
     const out = [
@@ -229,6 +245,7 @@
     return [
       ...open,
       out ? `Not in it: ${out}.` : '',
+      here === 'failed' ? "Couldn't read whether commits here are not pushed." : '',
       files === null ? "Couldn't read whether files here are not committed." : '',
       sync.unfetched ? "It has commits this thread doesn't." : sync.behind > 0 ? `It has ${plural(sync.behind, 'commit')} this thread doesn't.` : '',
     ].filter(Boolean);
@@ -266,6 +283,7 @@
       size="xs"
       variant={confirm.admin ? 'outline-destructive' : 'default'}
       {busy}
+      disabled={here === 'reading'}
       onclick={merge}
     >{doing('Merge') ?? (confirm.admin ? 'Bypass and merge' : mergeLabel)}</Button>
     <Button bind:ref={cancelButton} size="xs" variant="subtle" disabled={busy} onclick={cancel}>Cancel</Button>

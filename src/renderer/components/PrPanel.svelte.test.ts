@@ -113,6 +113,12 @@ describe('The Branch button and tab', () => {
     mounted = render(PrPanel, { props: { sessionId: ACTIVE } });
     return screen.getByRole('region', { name: 'Branch' });
   }
+  /** The confirm's button, once what is here has been read. */
+  async function confirmed(name: string) {
+    const merge = () => within(nextNotice()).getByRole('button', { name });
+    await waitFor(() => expect(merge()).toBeEnabled());
+    return merge();
+  }
   /** Leave the tab, as the panel's ✕ does. */
   async function closeBranch() {
     messageStore.setActiveTab(ACTIVE, 'activity');
@@ -591,7 +597,7 @@ describe('The Branch button and tab', () => {
       await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean', headSha: 'abc1234' }));
       await openBranch();
       await press(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' }));
-      await press(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+      await press(await confirmed('Squash and merge'));
       expect(await within(nextNotice()).findByRole('button', { name: 'Merging…' })).toHaveFocus();
 
       vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ state: 'MERGED', headSha: 'abc1234' })]);
@@ -675,14 +681,14 @@ describe('The Branch button and tab', () => {
     expect(within(nextNotice()).getByText('Squash and merge #42 into main?')).toBeInTheDocument();
     expect(within(nextNotice()).getByRole('checkbox', { name: 'Delete the branch after merging' })).toBeChecked();
     expect(window.groveBench.mergePr).not.toHaveBeenCalled();
-    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    await fireEvent.click(await confirmed('Squash and merge'));
     await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(ACTIVE, { number: 42, url: PR_URL, method: 'squash', headSha: 'abc1234', deleteBranch: true }, 'feat-a'));
   });
 
   it('says what a merge leaves out, offers the push first, and merges all the same when asked', async () => {
     vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: null, ahead: 1, behind: 0 });
     const file = (filePath: string) => ({ status: 'modified' as const, staged: false, filePath });
-    gitStatusStore.statusBySession = { [ACTIVE]: { entries: [file('a.ts'), file('b.ts'), file('c.ts')], baseRef: 'main', uncommitted: 2 } };
+    const getGitStatus = vi.spyOn(window.groveBench, 'getGitStatus').mockResolvedValue({ entries: [file('a.ts'), file('b.ts'), file('c.ts')], baseRef: 'main', uncommitted: 2 });
     await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
     await openBranch();
     expect(await within(nextNotice()).findByText('1 commit not pushed')).toBeInTheDocument();
@@ -691,20 +697,65 @@ describe('The Branch button and tab', () => {
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Merge as it is…' }));
     expect(nextNotice()).toHaveTextContent('Squash and merge #42 into main?');
     expect(nextNotice()).toHaveTextContent('It merges the branch as it is on GitHub, at abc1234.');
+    await confirmed('Squash and merge');
     expect(nextNotice()).toHaveTextContent('Not in it: 2 files not committed and 1 commit not pushed.');
-    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    getGitStatus.mockRestore();
+    await fireEvent.click(await confirmed('Squash and merge'));
     await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(ACTIVE, expect.objectContaining({ headSha: 'abc1234' }), 'feat-a'));
     gitStatusStore.clear(ACTIVE);
   });
 
+  it('reads again what is here before the merge can be pressed', async () => {
+    const sync = vi.mocked(window.groveBench.getGitSyncStatus);
+    sync.mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
+    await openBranch();
+    await within(nextNotice()).findByText('Ready to merge');
+    // Committed in a terminal since.
+    let answer!: (ahead: number) => void;
+    sync.mockImplementationOnce(() => new Promise((resolve) => { answer = (ahead) => resolve({ upstream: 'origin/feat-a', ahead, behind: 0 }); }));
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    const merge = () => within(nextNotice()).getByRole('button', { name: 'Squash and merge' });
+    expect(merge()).toBeDisabled();
+    expect(nextNotice()).toHaveTextContent('Reading what is here');
+    answer(1);
+    await waitFor(() => expect(merge()).toBeEnabled());
+    expect(nextNotice()).toHaveTextContent('Not in it: 1 commit not pushed.');
+    expect(window.groveBench.mergePr).not.toHaveBeenCalled();
+  });
+
+  it("says in the merge that what is here couldn't be read", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const sync = vi.mocked(window.groveBench.getGitSyncStatus);
+    sync.mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
+    await openBranch();
+    await within(nextNotice()).findByText('Ready to merge');
+    sync.mockRejectedValueOnce(new Error('git timed out'));
+    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    await waitFor(() => expect(nextNotice()).toHaveTextContent("Couldn't read whether commits here are not pushed."));
+    expect(within(nextNotice()).getByRole('button', { name: 'Squash and merge' })).toBeEnabled();
+  });
+
+  it('shows a commit made since the last poll as the tab opens', async () => {
+    const sync = vi.mocked(window.groveBench.getGitSyncStatus);
+    sync.mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    await renderWithPrs(pr({ mergeState: 'clean' }));
+    sync.mockResolvedValue({ upstream: 'origin/feat-a', ahead: 1, behind: 0 });
+    await openBranch();
+    expect(await within(nextNotice()).findByText('1 commit not pushed')).toBeInTheDocument();
+  });
+
   it("offers to pull commits GitHub has and this branch doesn't, and names them in the merge", async () => {
     vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0, unfetched: true });
-    gitStatusStore.statusBySession = { [ACTIVE]: { entries: [], error: 'git timed out' } };
+    const getGitStatus = vi.spyOn(window.groveBench, 'getGitStatus').mockResolvedValue({ entries: [], error: 'git timed out' });
     await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
     await openBranch();
     expect(await within(nextNotice()).findByText("GitHub has commits this branch doesn't")).toBeInTheDocument();
     expect(within(nextNotice()).getByRole('button', { name: 'Pull with agent' })).toBeInTheDocument();
     await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Merge as it is…' }));
+    await confirmed('Squash and merge');
+    getGitStatus.mockRestore();
     expect(nextNotice()).toHaveTextContent("It has commits this thread doesn't.");
     expect(nextNotice()).toHaveTextContent("Couldn't read whether files here are not committed.");
     gitStatusStore.clear(ACTIVE);
@@ -734,7 +785,7 @@ describe('The Branch button and tab', () => {
     expect(within(nextNotice()).queryByRole('checkbox')).toBeNull();
     expect(within(nextNotice()).getByText("Add #42 to main's merge queue?")).toBeInTheDocument();
 
-    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Add to merge queue' }));
+    await fireEvent.click(await confirmed('Add to merge queue'));
     await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(ACTIVE, { number: 42, url: PR_URL, method: 'squash', headSha: 'abc1234' }, 'feat-a'));
     expect(await within(nextNotice()).findByRole('status')).toHaveTextContent('In the merge queue');
   });
@@ -744,7 +795,7 @@ describe('The Branch button and tab', () => {
     await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean', headSha: 'abc1234' }));
     await openBranch();
     await fireEvent.click(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' }));
-    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    await fireEvent.click(await confirmed('Squash and merge'));
     expect(await within(nextNotice()).findByRole('alert')).toHaveTextContent(/^Head branch was modified/);
   });
 
@@ -756,7 +807,7 @@ describe('The Branch button and tab', () => {
     await fireEvent.click(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' }));
     // Enter pressed twice must not merge.
     await waitFor(() => expect(within(nextNotice()).getByRole('button', { name: 'Cancel' })).toHaveFocus());
-    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+    await fireEvent.click(await confirmed('Squash and merge'));
     expect(await within(nextNotice()).findByRole('button', { name: 'Merging…' })).toHaveAttribute('aria-disabled', 'true');
 
     await closeBranch();
@@ -830,7 +881,7 @@ describe('The Branch button and tab', () => {
     await fireEvent.click(await within(nextNotice()).findByRole('button', { name: /Merge anyway/ }));
     expect(within(nextNotice()).getByText("Bypass main's rules and merge #42?")).toBeInTheDocument();
     expect(within(nextNotice()).getByText('An approving review (it has none yet)')).toBeInTheDocument();
-    await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Bypass and merge' }));
+    await fireEvent.click(await confirmed('Bypass and merge'));
     await waitFor(() => expect(window.groveBench.mergePr).toHaveBeenCalledWith(ACTIVE, { number: 42, url: PR_URL, method: 'squash', headSha: 'abc1234', admin: true, deleteBranch: true }, 'feat-a'));
   });
 
@@ -896,7 +947,7 @@ describe('The Branch button and tab', () => {
       await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'clean', headSha: 'abc1234' }));
       await openBranch();
       await fireEvent.click(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' }));
-      await fireEvent.click(within(nextNotice()).getByRole('button', { name: 'Squash and merge' }));
+      await fireEvent.click(await confirmed('Squash and merge'));
       linkedStore.show(ACTIVE, '/api');
       await tick();
       fail(new Error('Head branch was modified.'));
