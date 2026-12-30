@@ -66,6 +66,10 @@ export interface ManagedSession {
    *  second message before the agent replies doesn't carry it again
    *  (agent-handoff.ts). A new query (a failed start) gets it again. */
   handoffSentTo?: AgentQueryHandle;
+  /** The prompt that was due it, and its text without the note, while the
+   *  agent may turn out not to have the session it was to carry on in: then
+   *  it gets the whole transcript (replaceMissingConversation). */
+  handoffPrompt?: { message: UserMessage; text: string };
   providerSessionId: string | null;
   /** Set by rewindFiles(): provider chain-entry uuid to fork the conversation
    *  at on the next query start (resume truncated at this point, forkSession).

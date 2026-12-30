@@ -1,9 +1,11 @@
 /**
  * Switching a conversation to another agent. The new agent starts a session
  * of its own, so it knows nothing of the conversation; when the user agreed
- * to it, the first message it gets carries a short transcript built from
- * Grove's own event log: the user's messages, the agents' replies and the
- * files changed. No tool output, no thinking.
+ * to it, the first message it gets carries a transcript built from Grove's
+ * own event log: the user's messages, the agents' replies and the files
+ * changed. No tool output, no thinking. An agent that comes back carries on
+ * in the session it had (agent-conversation.ts), so it gets only what was
+ * said since. What doesn't fit it can read with thread_read (grove-thread).
  *
  * This is the one place a conversation's content goes from one provider to
  * another, so it only happens when the user picked it in the switch dialog,
@@ -15,11 +17,22 @@ import type { AgentEvent } from '../shared/types.js';
 import { subagentParent } from '../shared/types.js';
 import { changesFiles, toolViewOf } from '../shared/tool-view.js';
 import { userEventText } from '../shared/prompt-text.js';
+import { ownEventIndexes } from './agent-conversation.js';
 
-/** The longest transcript sent, in characters (roughly 8k tokens). */
-export const HANDOFF_MAX_CHARS = 32_000;
-/** One message's share before it is cut. */
-const MESSAGE_MAX_CHARS = 2_000;
+/** The longest transcript for a model whose context size isn't known, in
+ *  characters (roughly 8k tokens). */
+export const HANDOFF_DEFAULT_CHARS = 32_000;
+/** And for any model (roughly 30k tokens): the agent rereads it every turn. */
+export const HANDOFF_MAX_CHARS = 120_000;
+/** The share of a model's context a transcript may take. */
+const CONTEXT_SHARE = 0.1;
+const CHARS_PER_TOKEN = 4;
+
+/** The longest transcript to send a model with this context size (tokens). */
+export function handoffChars(contextWindow: number | undefined): number {
+  if (!contextWindow) return HANDOFF_DEFAULT_CHARS;
+  return Math.min(Math.round(contextWindow * CONTEXT_SHARE * CHARS_PER_TOKEN), HANDOFF_MAX_CHARS);
+}
 
 type AgentChanged = Extract<AgentEvent, { type: 'agent_changed' }>;
 
@@ -66,81 +79,188 @@ export function pendingHandoff(history: readonly AgentEvent[]): { index: number;
   return null;
 }
 
-function clip(text: string, max: number): string {
-  const t = text.trim();
-  return t.length > max ? `${t.slice(0, max)} […]` : t;
+/** What was said in a thread, one message each: the user's, or an agent's
+ *  whole reply to it. */
+interface ThreadMessage {
+  /** Its place in the thread, from 1: the number the agent asks for it by. */
+  n: number;
+  who: string;
+  text: string;
+  /** Where it starts in the events. */
+  index: number;
 }
 
-/**
- * The note that leads the new agent's first message: who had the
- * conversation, what was said (newest kept when it is long), the files the
- * user attached and which files changed. `events` is the log up to the
- * switch; `attachmentsDir` is where attached files are saved, so the note
- * can give their paths.
- */
-export function handoffTranscript(events: readonly AgentEvent[], switched: AgentChanged, attachmentsDir?: string | null): string {
-  // Who answered each turn: the agent before the first switch, then each
-  // switch's new agent.
-  const firstSwitch = events.find((e): e is AgentChanged => e.type === 'agent_changed');
-  let speaker = firstSwitch?.fromName ?? switched.fromName;
-  const lines: string[] = [];
-  const files = new Set<string>();
-  /** Attached files and images, as "name: path", in the order sent. */
-  const attached: string[] = [];
-  let reply = '';
-  const flush = () => {
-    if (reply.trim()) lines.push(`${speaker}: ${clip(reply, MESSAGE_MAX_CHARS)}`);
-    reply = '';
+/** The messages of `events`. `fromName` is the agent the thread began with. */
+function threadMessages(events: readonly AgentEvent[], fromName: string): ThreadMessage[] {
+  const messages: ThreadMessage[] = [];
+  let speaker = fromName;
+  let reply: { text: string; index: number } | null = null;
+  const add = (who: string, text: string, index: number) => {
+    if (text.trim()) messages.push({ n: messages.length + 1, who, text: text.trim(), index });
   };
-  for (const e of events) {
+  const flush = () => {
+    if (reply) add(speaker, reply.text, reply.index);
+    reply = null;
+  };
+  events.forEach((e, index) => {
     if (e.type === 'agent_changed') {
       flush();
       speaker = e.toName;
     } else if (e.type === 'user_message') {
       flush();
       // Attachments sent with nothing typed read by name, not as an empty line.
-      lines.push(`User: ${clip(e.text.trim() ? e.text : userEventText(e), MESSAGE_MAX_CHARS)}`);
-      if (attachmentsDir) {
-        for (const a of [...(e.images ?? []), ...(e.files ?? [])]) {
-          if (a.name) attached.push(`${a.name}: ${path.join(attachmentsDir, a.file)}`);
-        }
-      }
+      add('User', e.text.trim() ? e.text : userEventText(e), index);
     } else if (e.type === 'assistant_text' && !subagentParent(e)) {
-      reply += (reply ? '\n' : '') + e.text;
+      reply = { text: reply ? `${reply.text}\n${e.text}` : e.text, index: reply?.index ?? index };
+    }
+  });
+  flush();
+  return messages;
+}
+
+/** Who had the thread first: the agent before its first switch. */
+function firstAgentName(history: readonly AgentEvent[]): string {
+  return history.find((e) => e.type === 'agent_changed')?.fromName ?? 'Agent';
+}
+
+const line = (m: ThreadMessage, text = m.text) => `[${m.n}] ${m.who}: ${text}`;
+
+/** Where in `history` the agent the switch at `index` brought back stopped
+ *  knowing what was said: the end of the last turns it replied in. 0 when it
+ *  starts afresh, or its session turned out to be gone. */
+function knownUpTo(history: readonly AgentEvent[], index: number): number {
+  if (history.slice(index).some((e) => e.type === 'status' && e.newConversation)) return 0;
+  for (const i of ownEventIndexes(history.slice(0, index + 1))) {
+    if (REPLIES.has(history[i].type) && !subagentParent(history[i])) {
+      return history.findIndex((e, at) => at > i && e.type === 'agent_changed');
+    }
+  }
+  return 0;
+}
+
+/** Where in `history` what the user agreed to send the agent the switch at
+ *  `index` brought starts. For one that had the thread before, not the part
+ *  they kept from it then: they were asked about what was said since. */
+function agreedFrom(history: readonly AgentEvent[], index: number): number {
+  const e = history[index] as AgentChanged;
+  if (!e.returned) return 0;
+  const before = history.slice(0, index).findLastIndex((x) => x.type === 'agent_changed' && x.to === e.to);
+  if (before === -1) return 0;
+  return (history[before] as AgentChanged).transcript ? agreedFrom(history, before) : before + 1;
+}
+
+/**
+ * The note that leads the new agent's first message after the switch at
+ * `index` of `history`: who had the conversation, what was said that it
+ * doesn't know (newest kept when it is long), the files the user attached
+ * and which files changed. Null when nothing was said while a returning
+ * agent was away. `attachmentsDir` is where attached files are saved, so the
+ * note can give their paths.
+ */
+export function handoffNote(
+  history: readonly AgentEvent[], index: number, opts: { attachmentsDir?: string | null; contextWindow?: number } = {},
+): string | null {
+  const switched = history[index] as AgentChanged;
+  const before = history.slice(0, index);
+  const known = knownUpTo(history, index);
+  const since = Math.max(known, agreedFrom(history, index));
+  const messages = threadMessages(before, firstAgentName(history)).filter((m) => m.index >= since);
+  const files = new Set<string>();
+  /** Attached files and images, as "name: path", in the order sent. */
+  const attached: string[] = [];
+  for (const e of before.slice(since)) {
+    if (e.type === 'user_message' && opts.attachmentsDir) {
+      for (const a of [...(e.images ?? []), ...(e.files ?? [])]) {
+        if (a.name) attached.push(`${a.name}: ${path.join(opts.attachmentsDir, a.file)}`);
+      }
     } else if (e.type === 'assistant_tool_use') {
       const view = toolViewOf(e);
       if (view.path && changesFiles(view, e.toolCategory)) files.add(view.path);
     }
   }
-  flush();
+  if (known > 0 && messages.length === 0 && files.size === 0) return null;
 
-  // Keep the newest turns when it's long: they matter most to carrying on.
+  // Keep the newest messages when it's long: they matter most to carrying on.
+  // Whole ones, but for one so long that it would push out the rest.
+  const max = handoffChars(opts.contextWindow);
   const kept: string[] = [];
   let size = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (size + lines[i].length > HANDOFF_MAX_CHARS && kept.length > 0) {
-      kept.unshift('[earlier messages left out]');
+  for (const m of messages.toReversed()) {
+    const text = m.text.length > max / 2
+      ? line(m, `${m.text.slice(0, max / 2)} [cut here: thread_read with from: ${m.n} gives all of it]`)
+      : line(m);
+    if (size + text.length > max && kept.length > 0) {
+      const first = messages[0].n;
+      kept.unshift(`[${first === m.n ? `message ${m.n}` : `messages ${first} to ${m.n}`} left out: read what you need of them with the thread_read tool (grove-thread)]`);
       break;
     }
-    kept.unshift(lines[i]);
-    size += lines[i].length + 2;
+    kept.unshift(text);
+    size += text.length + 2;
   }
 
+  const intro = known > 0
+    ? `Note from Grove Bench, the app running this conversation: while you were away the user ran it on ${switched.fromName}, and has now switched it back to you in the same folder. Below is a transcript of what was said since your last turn (messages only, no tool output). Files may have changed, so read them again for their current state.`
+    : `Note from Grove Bench, the app running this conversation: it started with ${firstAgentName(history)}, and the user has switched it to you in the same folder. Below is a transcript of it so far (messages only, no tool output). The files may have changed since, so read them for their current state.`;
   const fileList = [...files];
   return [
-    `Note from Grove Bench, the app running this conversation: it started with ${switched.fromName}, and the user has switched it to you in the same folder. Below is a short transcript of it so far (messages only, no tool output). The files may have changed since, so read them for their current state.`,
+    intro,
     '',
     '<transcript>',
-    kept.length > 0 ? kept.join('\n\n') : '(no messages yet)',
+    kept.length > 0 ? kept.join('\n\n') : '(no messages)',
     '</transcript>',
     ...(attached.length > 0 ? [
       '',
       'Files the user attached, saved outside the project (open them by the absolute path given):',
       ...attached.slice(-50).map((a) => `- ${a}`),
     ] : []),
-    ...(fileList.length > 0 ? ['', `Files changed so far: ${fileList.slice(0, 50).join(', ')}${fileList.length > 50 ? `, and ${fileList.length - 50} more` : ''}`] : []),
+    ...(fileList.length > 0 ? ['', `Files changed ${since > 0 ? 'since' : 'so far'}: ${fileList.slice(0, 50).join(', ')}${fileList.length > 50 ? `, and ${fileList.length - 50} more` : ''}`] : []),
     '',
     'The user\'s next message follows.',
     '',
   ].join('\n');
+}
+
+/** The most one thread_read call returns, in characters. */
+export const THREAD_READ_CHARS = 30_000;
+
+/**
+ * thread_read: the messages from before the last switch, whole and with the
+ * numbers handoffNote gives them, from message `from` to `to`, as many as fit
+ * in one call. `offset` goes on inside a message too long for one. Only for
+ * an agent the user agreed to send the transcript to (canReadThread).
+ */
+export function readThread(history: readonly AgentEvent[], { from = 1, to = Infinity, offset = 0 }: { from?: number; to?: number; offset?: number }): string {
+  const end = history.findLastIndex((e) => e.type === 'agent_changed');
+  if (end === -1) return 'There are no messages from before you had this conversation.';
+  const start = agreedFrom(history, end);
+  const messages = threadMessages(history.slice(0, end), firstAgentName(history)).filter((m) => m.index >= start);
+  const last = messages.at(-1)?.n;
+  if (last === undefined) return 'There are no messages from before you had this conversation.';
+  if (from > last) return `There is no message ${from}: the last from before you had this conversation is ${last}.`;
+  const out: string[] = [];
+  let size = 0;
+  for (const m of messages) {
+    if (m.n < from || m.n > Math.max(from, to)) continue;
+    const text = m.n === from ? m.text.slice(offset) : m.text;
+    if (size + text.length <= THREAD_READ_CHARS) {
+      out.push(line(m, text));
+      size += text.length;
+      continue;
+    }
+    // One too long for a call of its own is given in parts.
+    if (out.length === 0) {
+      out.push(line(m, text.slice(0, THREAD_READ_CHARS)));
+      out.push(`[Message ${m.n} goes on: call thread_read with from: ${m.n}, offset: ${(m.n === from ? offset : 0) + THREAD_READ_CHARS}]`);
+    } else {
+      out.push(`[More: call thread_read with from: ${m.n}]`);
+    }
+    break;
+  }
+  return out.join('\n\n');
+}
+
+/** Whether the thread's agent may read what was said before it: the user
+ *  agreed to send it when they switched. */
+export function canReadThread(history: readonly AgentEvent[]): boolean {
+  return lastAgentChange(history)?.transcript === true;
 }

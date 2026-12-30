@@ -8,6 +8,7 @@ import type { ToolCategory, ToolRule } from '../shared/types.js';
 import { parseToolRule } from '../shared/tool-rules.js';
 import { POWERSHELL_ALIASES } from './powershell-aliases.js';
 import { groveToolOf } from '../shared/grove-tools.js';
+import { ownEventIndexes } from './agent-conversation.js';
 
 export { parseToolRule };
 
@@ -558,46 +559,51 @@ export function readableStreamToAsyncIterable<T>(stream: ReadableStream<T>): Asy
 /**
  * Find the provider chain-entry UUID to fork at when rewinding to the user
  * message with the given (Grove-generated) uuid: the SDK uuid of the last
- * assistant-side event before that message in the event history. Returns null
- * when the target isn't found or no provider content precedes it (e.g. a
- * rewind to the first message), in which case the caller should fall back to
- * starting a fresh conversation.
+ * assistant-side event before that message in the agent's own conversation
+ * (agent-conversation.ts). Returns null when the message isn't part of that
+ * conversation (it went to another agent, or to one the agent no longer has)
+ * or no provider content precedes it (e.g. a rewind to the first message),
+ * in which case the caller should fall back to a fresh conversation.
  *
- * Only assistant-side events carry provider uuids — user_message events hold
+ * Only assistant-side events carry provider uuids: user_message events hold
  * Grove's own uuids and must not be used as fork points.
  */
 export function findRewindForkPoint(
   events: import('../shared/types.js').AgentEvent[],
   targetUuid: string,
 ): string | null {
-  const idx = events.findLastIndex(
+  const target = events.findLastIndex(
     (e) => e.type === 'user_message' && e.uuid === targetUuid,
   );
-  if (idx < 0) return null;
-  return lastTurnUuid(events, idx);
+  let found = false;
+  for (const i of ownEventIndexes(events)) {
+    if (i === target) found = true;
+    else if (i < target) {
+      if (!found) return null;
+      const uuid = turnUuid(events[i]);
+      if (uuid) return uuid;
+    }
+  }
+  return null;
+}
+
+/** The provider uuid of an assistant-side event, or null. */
+function turnUuid(e: import('../shared/types.js').AgentEvent): string | null {
+  return (e.type === 'assistant_text' || e.type === 'assistant_tool_use' || e.type === 'thinking')
+    // A subagent's uuids are from its own transcript, not one to resume at.
+    && !subagentParent(e) ? e.uuid || null : null;
 }
 
 /**
- * The provider uuid of the last assistant-side event before `end` that is
- * part of the agent's current conversation, or null. Events before the last
- * `newConversation` marker belong to a conversation the agent no longer has,
- * so a target before that marker has no fork point at all.
+ * The provider uuid of the last assistant-side event since the last
+ * `newConversation` marker, whichever agent it is from, or null.
  */
-export function lastTurnUuid(
-  events: import('../shared/types.js').AgentEvent[],
-  end = events.length,
-): string | null {
-  const start = events.findLastIndex((e) => e.type === 'status' && e.newConversation === true);
-  for (let i = end - 1; i > start; i--) {
+export function lastTurnUuid(events: import('../shared/types.js').AgentEvent[]): string | null {
+  for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if (
-      (e.type === 'assistant_text' || e.type === 'assistant_tool_use' || e.type === 'thinking') &&
-      e.uuid &&
-      // A subagent's uuids are from its own transcript, not one to resume at.
-      !subagentParent(e)
-    ) {
-      return e.uuid;
-    }
+    if (e.type === 'status' && e.newConversation) return null;
+    const uuid = turnUuid(e);
+    if (uuid) return uuid;
   }
   return null;
 }

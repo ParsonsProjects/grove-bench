@@ -9,6 +9,7 @@
  * the whole request, so a few inline PDFs could break every later turn.
  * By path, the agent reads the pages it needs with its own tools.
  */
+import { ownEvents } from '../agent-conversation.js';
 import type { AgentEvent } from '../../shared/types.js';
 import type { MessageFile } from './types.js';
 
@@ -43,19 +44,14 @@ export function inlineAudioType(file: Pick<MessageFile, 'mediaType' | 'size'>): 
 
 /**
  * Bytes of audio that may be inline in the agent's current conversation:
- * clips of a type and size that go inline, sent since the last switch of
- * agent or new conversation. Read from the thread's own history, so it holds
+ * clips of a type and size that go inline, sent since it began
+ * (agent-conversation.ts). Read from the thread's own history, so it holds
  * across restarts, and counted whether or not the agent took them, so it
  * errs high.
  */
 export function audioSentInline(events: readonly AgentEvent[]): number {
-  const start = Math.max(
-    events.findLastIndex((e) => e.type === 'agent_changed'),
-    events.findLastIndex((e) => e.type === 'status' && e.newConversation === true),
-  );
   let bytes = 0;
-  for (let i = start + 1; i < events.length; i++) {
-    const e = events[i];
+  for (const e of ownEvents(events)) {
     if (e.type !== 'user_message') continue;
     for (const f of e.files ?? []) if (inlineAudioType(f)) bytes += f.size;
   }

@@ -479,7 +479,10 @@ export type AgentEvent =
   // The user switched the conversation to another agent. Kept in the log:
   // it marks who answered which turns, and `transcript` says whether the new
   // agent gets a short transcript with the next message (agent-handoff.ts).
-  | { type: 'agent_changed'; from: string; to: string; fromName: string; toName: string; transcript: boolean }
+  // `fromSession` and `fromModel`: the old agent's own session and model, for
+  // going back to it. `returned`: the new agent carries on in the session it
+  // had here before (agent-conversation.ts).
+  | { type: 'agent_changed'; from: string; to: string; fromName: string; toName: string; transcript: boolean; fromSession?: string; fromModel?: string; returned?: true }
   // The agent changed its own controls (an ACP agent leaving plan mode by
   // itself). Main records the values and sends controls_sync instead, so this
   // never reaches the renderer or the event log.
@@ -2035,6 +2038,9 @@ export interface GroveBenchAPI {
    *  with `transcript` its first message carries a short transcript of the
    *  conversation so far. */
   switchAgent(sessionId: string, adapterId: string, transcript: boolean): Promise<void>;
+  /** Whether switching the thread to this agent carries on in the session it
+   *  had here before, rather than starting it afresh. */
+  canReturnToAgent(sessionId: string, adapterId: string): Promise<boolean>;
   /** Plan usage windows for the session's provider, or null when the session
    *  has no live query or the adapter cannot report usage. */
   getUsage(sessionId: string): Promise<ProviderUsage | null>;
@@ -3175,6 +3181,7 @@ export const IPC = {
   AGENT_GET_CONTROLS: 'agent:getControls',
   AGENT_GET_USAGE: 'agent:getUsage',
   AGENT_SWITCH: 'agent:switch',
+  AGENT_CAN_RETURN: 'agent:canReturn',
   AGENT_GET_CACHED_USAGE: 'agent:getCachedUsage',
   AGENT_MCP_LIST: 'agent:mcpList',
   SKILLS_LIST: 'skills:list',

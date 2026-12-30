@@ -69,6 +69,7 @@ const mockGroveBench = {
   getUsage: vi.fn().mockResolvedValue(null),
   getCachedUsage: vi.fn().mockResolvedValue(null),
   switchAgent: vi.fn().mockResolvedValue(undefined),
+  canReturnToAgent: vi.fn(() => Promise.resolve(false)),
   stopBackgroundTask: vi.fn().mockResolvedValue(undefined),
   listAdapters: vi.fn().mockResolvedValue([]),
   previewClaudeAccount: vi.fn().mockResolvedValue({ ok: false, error: 'Enter a name for the account, such as Work.' }),

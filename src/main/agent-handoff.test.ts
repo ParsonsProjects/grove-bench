@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
-import { HANDOFF_MAX_CHARS, eventsSinceAgentChange, handoffTranscript, isSlashCommand, lastAgentChange, pendingHandoff } from './agent-handoff.js';
+import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, canReadThread, eventsSinceAgentChange, handoffChars, handoffNote, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { goalInputFromEvents } from './session-goal.js';
 
 const switched = (transcript: boolean, fromName = 'Claude Agent', toName = 'Gemini CLI'): Extract<AgentEvent, { type: 'agent_changed' }> =>
@@ -29,7 +29,11 @@ describe('pendingHandoff', () => {
   });
 });
 
-describe('handoffTranscript', () => {
+/** The note for a switch that comes after `events`. */
+const handoffTranscript = (events: AgentEvent[], event: ReturnType<typeof switched>, attachmentsDir?: string) =>
+  handoffNote([...events, event], events.length, { attachmentsDir })!;
+
+describe('handoffNote', () => {
   it('has the messages and replies, who gave them, and the files changed, without tool output', () => {
     const events: AgentEvent[] = [
       { type: 'user_message', text: 'Add a README', uuid: 'u1' },
@@ -43,8 +47,8 @@ describe('handoffTranscript', () => {
     const text = handoffTranscript(events, switched(true));
 
     expect(text).toContain('it started with Claude Agent');
-    expect(text).toContain('User: Add a README');
-    expect(text).toContain('Claude Agent: Writing it now.\nDone.');
+    expect(text).toContain('[1] User: Add a README');
+    expect(text).toContain('[2] Claude Agent: Writing it now.\nDone.');
     expect(text).toContain('Files changed so far: /wt/README.md');
     expect(text).not.toContain('package.json');
     expect(text).not.toContain('tool output here');
@@ -98,13 +102,131 @@ describe('handoffTranscript', () => {
     expect(handoffTranscript(events, switched(true))).not.toContain('Files the user attached');
   });
 
-  it('keeps the newest turns when the conversation is long', () => {
-    const events: AgentEvent[] = Array.from({ length: 60 }, (_, i) => ({ type: 'user_message', text: `message ${i} ${'x'.repeat(1500)}` }));
+  it('keeps the newest messages whole when the thread is long, and says which to look up', () => {
+    const events: AgentEvent[] = Array.from({ length: 60 }, (_, i) => ({ type: 'user_message', text: `message ${i} ${'x'.repeat(3000)} end ${i}` }));
     const text = handoffTranscript(events, switched(true));
-    expect(text).toContain('[earlier messages left out]');
-    expect(text).toContain('message 59');
-    expect(text).not.toContain('message 0 ');
-    expect(text.length).toBeLessThan(HANDOFF_MAX_CHARS + 2_000);
+    expect(text).toContain('[messages 1 to 50 left out: read what you need of them with the thread_read tool (grove-thread)]');
+    expect(text).toContain('[60] User: message 59');
+    expect(text).toContain('end 59');
+    expect(text).toContain('end 50');
+    expect(text).not.toContain('message 49 ');
+    expect(text.length).toBeLessThan(HANDOFF_DEFAULT_CHARS + 2_000);
+  });
+
+  it('cuts only a message that would push out the rest', () => {
+    const events: AgentEvent[] = [{ type: 'user_message', text: 'the plan' }, { type: 'user_message', text: 'log '.repeat(20_000) }];
+    const text = handoffTranscript(events, switched(true));
+    expect(text).toContain('[1] User: the plan');
+    expect(text).toContain('[cut here: thread_read with from: 2 gives all of it]');
+    expect(text.length).toBeLessThan(HANDOFF_DEFAULT_CHARS);
+  });
+
+  it('is sized to the context of the model that gets it', () => {
+    expect(handoffChars(undefined)).toBe(HANDOFF_DEFAULT_CHARS);
+    expect(handoffChars(32_000)).toBe(12_800);
+    expect(handoffChars(200_000)).toBe(80_000);
+    expect(handoffChars(1_000_000)).toBe(HANDOFF_MAX_CHARS);
+    const events: AgentEvent[] = Array.from({ length: 60 }, (_, i) => ({ type: 'user_message', text: `message ${i} ${'x'.repeat(1000)}` }));
+    const small = handoffNote([...events, switched(true)], 60, { contextWindow: 32_000 })!;
+    const big = handoffNote([...events, switched(true)], 60, { contextWindow: 200_000 })!;
+    expect(small.length).toBeLessThan(14_000);
+    expect(big).toContain('message 0 ');
+  });
+
+  describe('for an agent that comes back', () => {
+    const away = { ...switched(true), fromSession: 's1' };
+    const back = { ...switched(true, 'Gemini CLI', 'Claude Agent'), from: 'gemini-cli', to: 'claude-code', returned: true as const };
+    const fresh: AgentEvent = { type: 'status', message: 'Switched', newConversation: true };
+    const own: AgentEvent[] = [{ type: 'user_message', text: 'one' }, { type: 'assistant_text', text: 'claude did one', uuid: 'a1' }];
+    const meanwhile: AgentEvent[] = [{ type: 'user_message', text: 'two' }, { type: 'assistant_text', text: 'gemini did two', uuid: 'g1' }];
+
+    it('has only what was said since its last turn, numbered as in the thread', () => {
+      const history = [...own, away, fresh, ...meanwhile, back];
+      const text = handoffNote(history, history.length - 1)!;
+      expect(text).toContain('while you were away the user ran it on Gemini CLI');
+      expect(text).toContain('[3] User: two\n\n[4] Gemini CLI: gemini did two');
+      expect(text).not.toContain('claude did one');
+    });
+
+    it('is nothing when nothing was said', () => {
+      const history = [...own, away, fresh, back];
+      expect(handoffNote(history, history.length - 1)).toBeNull();
+    });
+
+    it('goes back to its last turn, not to a visit it never replied in', () => {
+      const history: AgentEvent[] = [...own, away, fresh, ...meanwhile, back, { ...away }, fresh, { type: 'user_message', text: 'three' }, back];
+      const text = handoffNote(history, history.length - 1)!;
+      expect(text).toContain('gemini did two');
+      expect(text).toContain('User: three');
+      expect(text).not.toContain('claude did one');
+    });
+
+    it('is the whole transcript when its session turned out to be gone', () => {
+      const history: AgentEvent[] = [...own, away, fresh, ...meanwhile, back, { type: 'user_message', text: 'go on' }, fresh];
+      const text = handoffNote(history, 7)!;
+      expect(text).toContain('claude did one');
+      expect(text).toContain('it started with Claude Agent');
+    });
+  });
+});
+
+describe('readThread', () => {
+  const said: AgentEvent[] = [
+    { type: 'user_message', text: 'one' }, { type: 'assistant_text', text: 'two', uuid: 'a1' }, { type: 'user_message', text: 'three' },
+    switched(true),
+    { type: 'user_message', text: 'after the switch' },
+  ];
+
+  it('gives the messages from before the switch, by the numbers in the transcript', () => {
+    expect(readThread(said, {})).toBe('[1] User: one\n\n[2] Claude Agent: two\n\n[3] User: three');
+    expect(readThread(said, { from: 2, to: 2 })).toBe('[2] Claude Agent: two');
+    expect(readThread(said, { from: 4 })).toContain('There is no message 4');
+    expect(readThread([], {})).toContain('no messages');
+  });
+
+  it('gives a long read in parts that lose nothing', () => {
+    const long = Array.from({ length: 20_000 }, (_, i) => `${i}`).join(' ');
+    const history: AgentEvent[] = [{ type: 'user_message', text: 'short' }, { type: 'user_message', text: long }, switched(true)];
+    expect(readThread(history, {})).toBe('[1] User: short\n\n[More: call thread_read with from: 2]');
+    let got = '';
+    let offset: number | undefined = 0;
+    while (offset !== undefined) {
+      const part = readThread(history, { from: 2, offset });
+      const next = /\n\n\[Message 2 goes on: call thread_read with from: 2, offset: (\d+)\]$/.exec(part);
+      got += part.slice('[2] User: '.length, next?.index);
+      expect(part.length).toBeLessThan(THREAD_READ_CHARS + 200);
+      offset = next ? Number(next[1]) : undefined;
+    }
+    expect(got).toBe(long);
+  });
+
+  it('is only for an agent the user agreed to send the transcript to', () => {
+    expect(canReadThread(said)).toBe(true);
+    expect(canReadThread([...said, switched(false)])).toBe(false);
+    expect(canReadThread([{ type: 'user_message', text: 'x' }])).toBe(false);
+  });
+});
+
+describe('what the user kept from an agent', () => {
+  const turn = (text: string): AgentEvent => ({ type: 'user_message', text });
+  const move = (from: string, to: string, transcript: boolean, returned?: true): AgentEvent =>
+    ({ type: 'agent_changed', from, to, fromName: from, toName: to, transcript, ...(returned && { returned }) });
+  const history: AgentEvent[] = [
+    turn('private to x'), move('x', 'y', false), turn('asked y'), { type: 'assistant_text', text: 'y replied', uuid: 'y1' },
+    move('y', 'x', true, true), turn('asked x'), move('x', 'y', true, true),
+  ];
+
+  it('stays kept when it comes back with the transcript', () => {
+    expect(handoffNote(history, 6)).toContain('asked x');
+    expect(handoffNote(history, 6)).not.toContain('private to x');
+    expect(readThread(history, {})).toBe('[2] User: asked y\n\n[3] y: y replied\n\n[4] User: asked x');
+    expect(readThread(history, { from: 3, to: 3 })).toBe('[3] y: y replied');
+  });
+
+  it('even when its session turned out to be gone', () => {
+    const text = handoffNote([...history, { type: 'status', message: 'afresh', newConversation: true }], 6)!;
+    expect(text).toContain('asked y');
+    expect(text).not.toContain('private to x');
   });
 });
 

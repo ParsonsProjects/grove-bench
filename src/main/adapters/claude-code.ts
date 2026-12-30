@@ -41,7 +41,7 @@ import { ScheduleTracker } from './claude-schedules.js';
 import { checkKeyWithGet, type KeyCheckFetch } from './key-check.js';
 import { createMemoryMcpServer } from './memory-mcp-server.js';
 import { createPreviewMcpServer } from './preview-mcp-server.js';
-import { followUpsServer } from './grove-tools.js';
+import { followUpsServer, threadServer } from './grove-tools.js';
 import { toSdkMcpServer } from './sdk-mcp.js';
 import * as skillsModule from '../skills.js';
 import { accountEnv, accountSignInCommand, type ClaudeAccount } from './claude-accounts.js';
@@ -2505,6 +2505,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (config.followUpOperations) {
       const followUps = await toSdkMcpServer(followUpsServer(config.followUpOperations));
       mcpServers = { ...(mcpServers ?? {}), 'grove-followups': followUps };
+    }
+
+    // What was said before the user switched the thread to Claude.
+    if (config.threadOperations) {
+      const thread = await toSdkMcpServer(threadServer(config.threadOperations));
+      mcpServers = { ...(mcpServers ?? {}), 'grove-thread': thread };
     }
 
     // Create input stream for multi-turn conversations

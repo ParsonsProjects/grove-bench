@@ -183,6 +183,13 @@ export interface FollowUpOperations {
   close(id: string, reason?: string): FollowUp;
 }
 
+// ─── Thread Operations ───
+
+/** What was said in the thread before its agent had it (agent-handoff.ts). */
+export interface ThreadOperations {
+  read(range: { from?: number; to?: number; offset?: number }): string;
+}
+
 // ─── Preview (browser) Operations ───
 
 /** Where to click or type: a CSS selector, the visible text of a clickable
@@ -280,6 +287,9 @@ export interface AdapterConfig {
   memoryOperations?: MemoryOperations | null;
   /** Follow-ups for this session's project (grove-followups). */
   followUpOperations?: FollowUpOperations | null;
+  /** Set when the user switched the thread to this agent and agreed to send
+   *  it the transcript (grove-thread). */
+  threadOperations?: ThreadOperations | null;
   /** Browser operations on the conversation's Preview page. Unset when the
    *  user turned the agent's browser tools off. */
   previewOperations?: PreviewOperations | null;
