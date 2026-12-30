@@ -425,6 +425,15 @@ describe('AGENT_LIST_ADAPTERS', () => {
     expect(list[1].account).toEqual({ name: 'work', configDir: '/h/.claude-work' });
   });
 
+  it("says which agents Grove asks for before they load a project's settings", async () => {
+    const claude = { id: 'claude-code', displayName: 'Claude Agent', capabilities: {}, projectRuns: vi.fn() };
+    const gemini = { id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {} };
+    m.adapterRegistry.list.mockReturnValue([claude, gemini]);
+    m.adapterRegistry.getBuiltInDefault.mockReturnValue(claude);
+    const list = await invoke(IPC.AGENT_LIST_ADAPTERS);
+    expect(list.map((a: { capabilities: Record<string, boolean> }) => a.capabilities.asksProjectSettings)).toEqual([true, false]);
+  });
+
   it('marks an alpha agent, and only that one', async () => {
     const claude = { id: 'claude-code', displayName: 'Claude Agent', capabilities: {} };
     const opencode = { id: 'opencode', displayName: 'OpenCode', capabilities: {}, stage: 'alpha' };

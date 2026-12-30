@@ -2691,9 +2691,10 @@ export function registerHandlers() {
         id: a.id,
         displayName: a.displayName,
         // mcpConfig: the adapter can list and edit configured MCP servers (the
-        // Settings MCP tab). Derived from the optional methods, which have no
-        // capability flag of their own.
-        capabilities: { ...a.capabilities, mcpConfig: !!a.listConfiguredMcpServers },
+        // Settings MCP tab). asksProjectSettings: Grove asks before it loads
+        // what a project's own settings run. Derived from the optional
+        // methods, which have no capability flag of their own.
+        capabilities: { ...a.capabilities, mcpConfig: !!a.listConfiguredMcpServers, asksProjectSettings: !!a.projectRuns },
         isDefault: a.id === defaultId,
         ...(a.stage ? { stage: a.stage } : {}),
         ...(backgroundModel ? { backgroundModel } : {}),

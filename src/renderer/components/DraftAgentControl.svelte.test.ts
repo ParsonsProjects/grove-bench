@@ -72,6 +72,18 @@ describe('DraftAgentControl', () => {
     expect(trigger).toHaveTextContent('Opus · Ask');
   });
 
+  it("says so when the agent picked loads a project's settings without asking", async () => {
+    agentsStore.list = [
+      { id: 'claude-code', displayName: 'Claude Agent', capabilities: { asksProjectSettings: true }, isDefault: true },
+      { id: 'codex', displayName: 'Codex', capabilities: { asksProjectSettings: false } },
+    ];
+    await openPopover();
+    await unfold('Agent');
+    expect(screen.queryByText(/loads a project's own settings/)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    expect(await screen.findByText(/^Codex loads a project's own settings without asking you first/)).toBeInTheDocument();
+  });
+
   it('says what each mode does, under it', async () => {
     await openPopover();
     await unfold('Mode');

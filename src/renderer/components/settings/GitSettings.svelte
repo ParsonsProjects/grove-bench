@@ -74,7 +74,7 @@
   <CheckboxSetting
     setting="auto-install-deps"
     label="Auto-install dependencies"
-    description="Install dependencies when a new worktree is created, with the project's package manager: npm, pnpm, Yarn or Bun, picked from its lockfile."
+    description="Install dependencies when a new worktree is created, with the project's package manager: npm, pnpm, Yarn or Bun, picked from its lockfile. This runs the project's install scripts, so only turn it on if you trust your projects."
     bind:checked={settingsStore.draft.autoInstallDeps}
   />
 
