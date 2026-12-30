@@ -602,6 +602,8 @@ describe('commentSignature()', () => {
     expect(sig('Fix this', 'MEMBER')).not.toContain(comment);
     expect(sig('Fix this', 'MEMBER')).not.toContain(review);
     expect(sig('Coverage 80%', 'NONE')).toEqual(['c:C1', 'r:R1']);
+    // What it is of comes first, so an edit can be told from a new one (pr-watch.ts).
+    expect([comment, review].map((entry) => entry.split('#')[0])).toEqual(['c:C1', 'r:R1']);
   });
 
   it('excludes the ignored user\'s own comments and reviews', () => {

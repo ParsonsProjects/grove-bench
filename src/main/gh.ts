@@ -395,10 +395,11 @@ export function failingActionsRuns(rollup: unknown, prUrl: string): FailingRun[]
 function editMark(comment: unknown): string {
   const body = at(comment, 'body');
   if (typeof body !== 'string' || !body || !isTrustedAssociation(String(at(comment, 'authorAssociation')))) return '';
-  return `:${createHash('sha1').update(body).digest('hex').slice(0, 12)}`;
+  return `#${createHash('sha1').update(body).digest('hex').slice(0, 12)}`;
 }
 
-/** Opaque ids for conversation comments + submitted reviews, for new-feedback detection.
+/** Ids for conversation comments + submitted reviews, for new-feedback
+ *  detection, each with its editMark after a `#`.
  *  ignoreLogin drops entries authored by that user (the gh-authenticated account):
  *  the agent replying on the PR must not read as new feedback, or auto
  *  address-reviews mode would answer its own replies in a loop. */

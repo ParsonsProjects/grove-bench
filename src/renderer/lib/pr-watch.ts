@@ -9,7 +9,7 @@ export interface PrWatchState {
   prNumber?: number;
   /** Head SHA we last alerted a CI failure for (one alert per pushed commit). */
   alertedFailureSha?: string;
-  /** Comment/review ids already seen. */
+  /** Comments and reviews already seen, as commentSignature gives them. */
   seenComments: Set<string>;
 }
 
@@ -19,7 +19,11 @@ export function newPrWatchState(): PrWatchState {
 
 export type PrWatchEvent =
   | { kind: 'ci_failed'; checks: string[] }
-  | { kind: 'new_comments'; count: number };
+  /** `edited`: how many of them were there before and say something else now. */
+  | { kind: 'new_comments'; count: number; edited: number };
+
+/** The comment a commentSignature entry is of, without the mark of its text. */
+const commentOf = (entry: string) => entry.split('#')[0];
 
 /**
  * Diff a fresh PR snapshot against the watch state, returning newly-detected
@@ -62,8 +66,9 @@ export function detectPrEvents(state: PrWatchState, pr: PrInfo | null): PrWatchE
 
   const fresh = sig.filter((id) => !state.seenComments.has(id));
   if (fresh.length > 0) {
+    const known = new Set([...state.seenComments].map(commentOf));
     for (const id of fresh) state.seenComments.add(id);
-    events.push({ kind: 'new_comments', count: fresh.length });
+    events.push({ kind: 'new_comments', count: fresh.length, edited: fresh.filter((id) => known.has(commentOf(id))).length });
   }
 
   return events;

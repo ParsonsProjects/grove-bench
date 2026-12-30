@@ -1217,16 +1217,18 @@ class PrStore {
   /** Ask the agent to address these comments. */
   sendComments(sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId)): 'sent' | 'queued' | false {
     if (!pr || comments.length === 0) return false;
+    const went = this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments), comments.map((c) => `comment:${c.id}` as const));
     // Marked as sent once the agent has them (onAsked), as they are here.
-    this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, comments) });
-    return this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments), comments.map((c) => `comment:${c.id}` as const));
+    if (went) this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, comments) });
+    return went;
   }
 
   /** Fetch the PR's review feedback and send a turn asking the agent to address it.
    *  Threads resolved on GitHub or dismissed are left out, and by hand so are
    *  those sent or queued already, while there are others.
    *  auto (auto mode) drops comments from non-collaborators, and sends only
-   *  while the agent is idle: it waits on its own terms (PendingAuto).
+   *  while the agent is idle: it waits on its own terms (PendingAuto). It
+   *  sends nothing when there is only what the agent had before, edited or not.
    *  Returns why nothing was sent so callers can surface it instead of failing silently. */
   async addressReviewsWithAgent(sessionId: string, opts: { auto?: boolean } = {}): Promise<'sent' | 'queued' | 'empty' | 'busy'> {
     const pr = this.getPr(sessionId);
@@ -1246,6 +1248,10 @@ class PrStore {
       ? all.filter((c) => !c.resolved && !dismissed.has(c.id) && isTrustedAssociation(c.authorAssociation))
       : threadsToSend(all, this.handledComments(sessionId, all), dismissed).flatMap((t) => t.comments);
     if (comments.length === 0) return 'empty';
+    if (opts.auto) {
+      const { sent, versions } = this.marksOf(sessionId);
+      if (comments.every((c) => c.mine || sent.includes(c.id) || c.id in versions)) return 'empty';
+    }
     // May have changed during the fetch.
     const went = canGo() && this.sendComments(sessionId, comments, pr);
     if (!went) return 'busy';
@@ -1326,7 +1332,9 @@ class PrStore {
     }
 
     if (event.kind === 'new_comments') {
-      if (auto.addressReviews) {
+      // One only edited is for you to look at: whoever rewrites a comment on
+      // every push would keep the agent going.
+      if (auto.addressReviews && event.count > event.edited) {
         this.autoAddressReviews(sessionId, pr.number, () => this.addAlert(sessionId, pr.number, { kind: 'new_comments', count: event.count }));
         return;
       }
