@@ -29,11 +29,6 @@
       "count": 1
     }
   },
-  "src/renderer/components/ReviewDiffPanel.svelte": {
-    "@typescript-eslint/no-unsafe-argument": {
-      "count": 3
-    }
-  },
   "src/renderer/components/ScheduleForm.svelte": {
     "@typescript-eslint/no-unsafe-argument": {
       "count": 2

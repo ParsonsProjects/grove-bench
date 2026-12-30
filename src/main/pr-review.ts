@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { git } from './git.js';
 import { prFilePatches, prHeadSha, prSubmitReview, type GhReviewComment } from './gh.js';
 import type { PrReviewLineComment, PrReviewSubmit, PrReviewSubmitResult } from '../shared/types.js';
+import { fenceFor } from '../shared/code-fence.js';
 
 /**
  * Posting a review from the Changes tab's Branch view to the thread's PR.
@@ -114,12 +115,6 @@ export function inlineComment(c: PrReviewLineComment, lines: CommentableLines): 
     side,
     ...(start !== end ? { start_line: start, start_side: side } : {}),
   };
-}
-
-/** A fence longer than any run of backticks in `text`, so code can't close it. */
-function fenceFor(text: string): string {
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-  return '`'.repeat(Math.max(3, longest + 1));
 }
 
 /** The summary, followed by the comments that couldn't go on their lines,

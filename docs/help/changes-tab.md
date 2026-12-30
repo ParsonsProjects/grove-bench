@@ -43,6 +43,10 @@ Click any file to see its diff. An image shows as it was before and after the ch
 - **Unified** — Shows changes inline with added lines in green and removed lines in red
 - **Side-by-side** — Shows the old and new versions of the file next to each other
 
+A line over the diff says what its lines can't show: that only line endings changed (CRLF to LF, or the other way round), that the newline at the end of the file came or went, or that the file can now be run as a program.
+
+Characters that don't show, or that change the order text shows in, are written as codes, such as `<U+202E>`, here and in the edits in the thread. They can make code read as something it isn't. The ones a language or an emoji is written with are left alone. A comment on such a line still sends the agent the line as it is.
+
 **open in Changes** on an edit in the [thread](thread-tab.md) opens this tab at that file, in the project it's in: the thread's own, or a linked one. It shows the tab that has the file: **Uncommitted** when both do, or **Committed** when you came from a comment on the pull request. If neither has it (the edit was undone, or git ignores the file), the line above the list says so, and nothing switches. **Back to the thread**, at the right of that line, closes the panel and takes you back to the thread; it goes once you leave the tab another way.
 
 ## Reviewing from the keyboard
@@ -56,6 +60,26 @@ The diff is one stop for `Tab`. In it:
 - `Ctrl+Enter` saves the comment and `Esc` closes it, back on the line
 
 While you're anywhere in this tab, except in a text box, these work on the selected file: `N` and `P` go to the next and previous part of the diff, `S` stages or unstages it (in **Uncommitted**), `V` switches between unified and side-by-side, and `X` marks it viewed and goes on to the next one. **Changes by turn** has the same keys, except `S`.
+
+## Commenting on lines
+
+Point at a line and click the **+** beside its number to comment on it. For several lines, shift-click the **+** of another line while the box is open. Your comments wait in the bar under the diff, from all files, until you choose:
+
+- **Send to agent**: they go as one message, each with the code it's about (queued if the agent is busy)
+- **To prompt**: they go in the message box, to edit before you send
+- **Discard**: they're deleted
+
+The agent can go on editing meanwhile. A comment stays with the code it was written on, also when that code moves up or down. If the code itself changes, the comment is marked **outdated** and shown over the diff with the code as it was, and the agent is told so. The bar stays while there are comments in it, even when no changed files are left.
+
+A comment you started and didn't add isn't lost when you go to another file, tab or thread, or when its file leaves the list: click **1 unfinished comment** in the bar to go back to it. **Cancel** drops it.
+
+A comment on a file's staged part isn't shown on its unstaged part, and the other way round. When only one of them is left, it's shown there.
+
+## Files you've viewed
+
+Tick **Viewed** over a diff once you've read it, or press `X`. The file gets a check in the list, the count above the list goes up, and the next file you haven't viewed opens. If the file changes again, the check goes and an amber dot takes its place.
+
+A tick counts only where you made it: what is committed, what is uncommitted and each choice in **By turn** keep their own, and so do the staged and unstaged parts of one file.
 
 ## File Search
 

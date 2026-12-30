@@ -36,4 +36,15 @@ describe('parseDiffLines', () => {
 
     expect(parseDiffLines(patch).map((l) => l.type)).toEqual(['hunk', 'del', 'add', 'hunk', 'del', 'add']);
   });
+
+  it('counts a blank line git left without its space (diff.suppressBlankEmpty)', () => {
+    const lines = parseDiffLines(['@@ -1,4 +1,4 @@', ' a', '', '-b', '+c', ' d', ''].join('\n'));
+    expect(lines.slice(1).map((l) => [l.type, l.text, l.oldLineNum, l.newLineNum])).toEqual([
+      ['context', 'a', 1, 1],
+      ['context', '', 2, 2],
+      ['del', 'b', 3, undefined],
+      ['add', 'c', undefined, 3],
+      ['context', 'd', 4, 4],
+    ]);
+  });
 });

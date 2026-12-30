@@ -1,8 +1,8 @@
-import type { ReviewComment } from '../lib/diff-types.js';
+import type { ReviewComment, ReviewDraft } from '../lib/diff-types.js';
 
 /** Per-session review state for the Changes tab: which files the user has
- *  marked viewed (keyed by the content hash they saw, so a later edit shows
- *  as "changed since viewed"), and draft line comments waiting to be sent to
+ *  marked viewed (with the content hash they saw, so a later edit shows
+ *  as "changed since viewed"), and line comments waiting to be sent to
  *  the agent as one prompt. Persisted in localStorage so a reload keeps it. */
 interface SessionReview {
   viewed: Record<string, string>;
@@ -10,6 +10,9 @@ interface SessionReview {
 }
 
 const STORAGE_PREFIX = 'grove-bench:review:';
+/** Open comment boxes are stored apart from the comments: they are written
+ *  on every key typed. */
+const DRAFTS_PREFIX = 'grove-bench:review-drafts:';
 /** Between a thread's id and a linked project's folder in that project's
  *  review key (linkedReviewKey). */
 const LINKED_SEPARATOR = '::linked::';
@@ -42,6 +45,19 @@ function persist(sessionId: string, review: SessionReview): void {
   } catch { /* best-effort */ }
 }
 
+function loadDrafts(): Record<string, ReviewDraft[]> {
+  const drafts: Record<string, ReviewDraft[]> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(DRAFTS_PREFIX)) continue;
+      const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+      if (Array.isArray(parsed)) drafts[key.slice(DRAFTS_PREFIX.length)] = parsed as ReviewDraft[];
+    }
+  } catch { /* storage unavailable or corrupt: none */ }
+  return drafts;
+}
+
 let nextCommentId = 1;
 
 class ReviewStore {
@@ -49,6 +65,11 @@ class ReviewStore {
   /** Sessions read from storage but not yet written to. Kept outside the
    *  reactive record so a read from inside a $derived never mutates state. */
   private loaded = new Map<string, SessionReview>();
+  /** Open comment boxes and what's typed in them, by review key. Here
+   *  rather than in the diff they're drawn in, so no text is lost when that
+   *  goes: another file selected, the file gone from the list, the thread or
+   *  Grove Bench closed. */
+  private draftsByKey = $state<Record<string, ReviewDraft[]>>(loadDrafts());
 
   private get(sessionId: string): SessionReview {
     const live = this.bySession[sessionId];
@@ -72,34 +93,32 @@ class ReviewStore {
   // (the main process may skip them for huge change sets or a transient git
   // failure), so an unknown hash never flips a verdict: a viewed file stays
   // viewed, and a file marked viewed without a hash matches any later content.
+  // `file` names the comparison too (ReviewDiffPanel: viewedKey). Marks saved
+  // before it did are under the bare path, which nothing asks for any more.
 
   private static ANY = '*';
 
   /** True when the file was marked viewed at its current content. */
-  isViewed(sessionId: string, filePath: string, contentHash: string | undefined): boolean {
-    const stored = this.get(sessionId).viewed[filePath];
+  isViewed(sessionId: string, file: string, contentHash: string | undefined): boolean {
+    const stored = this.get(sessionId).viewed[file];
     if (stored === undefined) return false;
     if (stored === ReviewStore.ANY || contentHash === undefined) return true;
     return stored === contentHash;
   }
 
   /** True when the file was marked viewed but its content changed since. */
-  changedSinceViewed(sessionId: string, filePath: string, contentHash: string | undefined): boolean {
-    const stored = this.get(sessionId).viewed[filePath];
+  changedSinceViewed(sessionId: string, file: string, contentHash: string | undefined): boolean {
+    const stored = this.get(sessionId).viewed[file];
     if (stored === undefined || stored === ReviewStore.ANY || contentHash === undefined) return false;
     return stored !== contentHash;
   }
 
-  setViewed(sessionId: string, filePath: string, contentHash: string | undefined, viewed: boolean): void {
+  setViewed(sessionId: string, file: string, contentHash: string | undefined, viewed: boolean): void {
     const r = this.get(sessionId);
     const next = { ...r.viewed };
-    if (viewed) next[filePath] = contentHash ?? ReviewStore.ANY;
-    else delete next[filePath];
+    if (viewed) next[file] = contentHash ?? ReviewStore.ANY;
+    else delete next[file];
     this.set(sessionId, { ...r, viewed: next });
-  }
-
-  viewedCount(sessionId: string, files: { filePath: string; contentHash?: string }[]): number {
-    return files.filter(f => this.isViewed(sessionId, f.filePath, f.contentHash)).length;
   }
 
   // ── Line comments ──
@@ -121,20 +140,85 @@ class ReviewStore {
   }
 
   removeComment(sessionId: string, id: string): void {
-    const r = this.get(sessionId);
-    this.set(sessionId, { ...r, comments: r.comments.filter(c => c.id !== id) });
+    this.removeComments(sessionId, [id]);
   }
 
-  /** Drop several comments at once (those just posted to a PR). */
+  /** Drop several comments at once (those just posted to a PR). A box open
+   *  on one of them stays if it was changed, now as a new comment's. */
   removeComments(sessionId: string, ids: readonly string[]): void {
     const drop = new Set(ids);
+    const isOpen = (d: ReviewDraft) => !!d.commentId && drop.has(d.commentId);
+    if (this.drafts(sessionId).some(isOpen)) {
+      this.setDrafts(sessionId, this.drafts(sessionId)
+        .filter((d) => !isOpen(d) || !this.isUntouched(sessionId, d))
+        .map((d) => (isOpen(d) ? { ...d, commentId: undefined } : d)));
+    }
     const r = this.get(sessionId);
     this.set(sessionId, { ...r, comments: r.comments.filter(c => !drop.has(c.id)) });
   }
 
   clearComments(sessionId: string): void {
-    const r = this.get(sessionId);
-    this.set(sessionId, { ...r, comments: [] });
+    this.removeComments(sessionId, this.getComments(sessionId).map((c) => c.id));
+  }
+
+  // ── Open comment boxes ──
+
+  drafts(key: string): ReviewDraft[] {
+    return this.draftsByKey[key] ?? [];
+  }
+
+  private setDrafts(key: string, drafts: ReviewDraft[]): void {
+    if (drafts.length > 0) this.draftsByKey[key] = drafts;
+    else delete this.draftsByKey[key];
+    this.persistDrafts(key);
+  }
+
+  private persistDrafts(key: string): void {
+    try {
+      const typed = this.drafts(key).filter((d) => !this.isUntouched(key, d));
+      if (typed.length === 0) localStorage.removeItem(DRAFTS_PREFIX + key);
+      else localStorage.setItem(DRAFTS_PREFIX + key, JSON.stringify(typed));
+    } catch { /* best-effort */ }
+  }
+
+  /** Whether closing this box would lose nothing. */
+  isUntouched(key: string, draft: ReviewDraft): boolean {
+    const text = draft.body.trim();
+    return !text || (!!draft.commentId && this.getComments(key).some((c) => c.id === draft.commentId && c.body === text));
+  }
+
+  openDraft(key: string, draft: Omit<ReviewDraft, 'id'>): string {
+    const id = `rd-${Date.now()}-${nextCommentId++}`;
+    this.setDrafts(key, [...this.drafts(key), { ...draft, id }]);
+    return id;
+  }
+
+  updateDraft(key: string, id: string, change: Partial<ReviewDraft>): void {
+    const draft = this.drafts(key).find((d) => d.id === id);
+    if (!draft) return;
+    Object.assign(draft, change);
+    this.persistDrafts(key);
+  }
+
+  closeDraft(key: string, id: string): void {
+    this.setDrafts(key, this.drafts(key).filter((d) => d.id !== id));
+  }
+
+  /** Close the boxes of a comparison that have nothing typed in them. */
+  closeUntouchedDrafts(key: string, context: string | undefined): void {
+    const kept = this.drafts(key).filter((d) => (d.context ?? '') !== (context ?? '') || !this.isUntouched(key, d));
+    if (kept.length < this.drafts(key).length) this.setDrafts(key, kept);
+  }
+
+  /** Make a box's text a comment, or the comment it changes, and close it. */
+  saveDraft(key: string, id: string): void {
+    const draft = this.drafts(key).find((d) => d.id === id);
+    const body = draft?.body.trim();
+    if (!draft || !body) return;
+    const { id: _id, commentId, ...comment } = $state.snapshot(draft);
+    this.closeDraft(key, id);
+    if (commentId) this.updateComment(key, commentId, body);
+    else this.addComment(key, { ...comment, body });
   }
 
   /** Drop a deleted thread's review state, its linked projects' too. */
@@ -145,13 +229,17 @@ class ReviewStore {
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (key?.startsWith(STORAGE_PREFIX + linkedPrefix)) keys.push(key.slice(STORAGE_PREFIX.length));
+        if (key?.startsWith(DRAFTS_PREFIX + linkedPrefix)) keys.push(key.slice(DRAFTS_PREFIX.length));
       }
     } catch { /* storage unavailable */ }
-    for (const key of [...this.loaded.keys(), ...Object.keys(this.bySession)]) {
+    for (const key of [...this.loaded.keys(), ...Object.keys(this.bySession), ...Object.keys(this.draftsByKey)]) {
       if (key.startsWith(linkedPrefix)) keys.push(key);
     }
     const drop = new Set(keys);
-    for (const key of drop) this.loaded.delete(key);
+    for (const key of drop) {
+      this.loaded.delete(key);
+      this.setDrafts(key, []);
+    }
     this.bySession = Object.fromEntries(Object.entries(this.bySession).filter(([key]) => !drop.has(key)));
     try {
       for (const key of drop) localStorage.removeItem(STORAGE_PREFIX + key);
