@@ -226,6 +226,17 @@ export const SETTINGS_MIGRATIONS: readonly Migration[] = [
 const toolRuleSchema = z.object({ pattern: z.string() });
 const hexColor = z.string();
 
+/** An agent's variables. One bad value, in a file edited by hand, is left out
+ *  on its own: the others may be keys, which the next save would lose. */
+const agentEnvSchema = z.record(z.string(), z.unknown()).transform((env) => {
+  const kept: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') kept[name] = String(value);
+    else logger.warn(`[settings] Left out an agent's variable ${name}: its value isn't text`);
+  }
+  return kept;
+});
+
 /** Field-level validation: an invalid value falls back to its default rather
  *  than rejecting the whole file (`.catch`). Unknown keys are dropped. */
 const settingsSchema = z.object({
@@ -248,7 +259,7 @@ const settingsSchema = z.object({
     name: z.string().catch(''),
     command: z.string(),
     args: z.array(z.string()).catch([]),
-    env: z.record(z.string(), z.string()).optional().catch(undefined),
+    env: agentEnvSchema.optional().catch(undefined),
   })).catch(DEFAULT_SETTINGS.acpAgents),
   claudeAccounts: z.array(z.object({
     id: z.string().catch(''),

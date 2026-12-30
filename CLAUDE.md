@@ -46,6 +46,7 @@ src/
     settings.ts        # User settings
     prerequisites.ts   # Git/Claude detection & version checks
     catalogs.ts        # ACP Registry and models.dev, fetched daily (install commands, model sizes)
+    windows-path.ts    # Folders added to PATH since the app started, so an agent just installed is found on Re-check
     credentials.ts     # Encrypted API key storage (safeStorage), and encrypting values kept in settings.json
     logger.ts          # File-based logging
     rotating-log.ts    # Size-rotated log file (app log and performance.log share it)

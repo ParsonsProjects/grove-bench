@@ -46,6 +46,14 @@ describe('RegistryAgents', () => {
     expect(mockGroveBench.openExternal).toHaveBeenCalledWith('https://example.com/bin.zip');
   });
 
+  it("offers no download for a built-in agent, whose program Grove looks for under another name", async () => {
+    mockGroveBench.listRegistryAgents.mockResolvedValue([{ ...AGENTS[2], builtIn: true }]);
+    render(RegistryAgents, { props: { onUse: vi.fn() } });
+    await fireEvent.click(await screen.findByRole('button', { name: /Bin Only/ }));
+    expect(screen.getByText(/Its group above says how to install it/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Download/ })).not.toBeInTheDocument();
+  });
+
   it('explains an empty list', async () => {
     mockGroveBench.listRegistryAgents.mockResolvedValue([]);
     render(RegistryAgents, { props: { onUse: vi.fn() } });
