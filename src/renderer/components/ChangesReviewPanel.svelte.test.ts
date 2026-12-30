@@ -903,6 +903,31 @@ describe('ChangesReviewPanel: a tab as its base and files change', () => {
     expect(row('a.ts')).toHaveAttribute('data-viewed', 'true');
   });
 
+  it('never puts lines read for one tab in the diff of the other', async () => {
+    mockGroveBench.getGitStatus.mockImplementation(async () => ({ entries: [entry('src/a.ts', { contentHash: 'h' })], baseRef: 'main', committed: 1, uncommitted: 1 }));
+    mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'text', patch: hunkPatch() });
+    let answer!: (v: { lines: string[] }) => void;
+    mockGroveBench.getFileLines
+      .mockReturnValueOnce(new Promise((r) => { answer = r; }))
+      .mockResolvedValue({ lines: Array.from({ length: 30 }, (_, i) => `committed ${i + 1}`) });
+    gitStatusStore.scopeBySession = { [SID]: { scope: 'working' } };
+    await gitStatusStore.reload(SID);
+    const { container, getByRole } = render(ChangesReviewPanel, { sessionId: SID });
+    const expand = () => waitFor(() => { const b = container.querySelector('[data-expander] button'); expect(b).not.toBeNull(); return b!; });
+    await fireEvent.click(await expand());
+    await fireEvent.click(getByRole('radio', { name: /^Committed/ }));
+    await waitFor(() => expect(mockGroveBench.getFileDiff).toHaveBeenLastCalledWith(SID, 'src/a.ts', false, { base: 'main' }));
+    await expand();
+
+    answer({ lines: Array.from({ length: 30 }, (_, i) => `working ${i + 1}`) });
+    await tick();
+    await tick();
+    expect(diffText(container)).not.toContain('working 1');
+    await fireEvent.click(await expand());
+    await waitFor(() => expect(diffText(container)).toContain('committed 1'));
+    expect(diffText(container)).not.toContain('working 1');
+  });
+
   it('reads the status once when it opens, however it is opened', async () => {
     vi.useFakeTimers();
     gitStatusStore.scopeBySession = {};

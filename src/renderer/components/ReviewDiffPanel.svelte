@@ -684,12 +684,13 @@
     if (!entry) return;
     const key = fileKey(entry);
     if (fileLinesByKey[key] === undefined) {
-      try {
-        const res = await fetchFileLines(entry);
-        fileLinesByKey = { ...fileLinesByKey, [key]: res?.lines ?? null };
-      } catch {
-        fileLinesByKey = { ...fileLinesByKey, [key]: null };
-      }
+      const gen = diffGen;
+      const patch = selectedPatch;
+      const lines = await fetchFileLines(entry).then((res) => res?.lines ?? null, () => null);
+      // Now for another comparison's diff, or for the file as it was.
+      const diff = fileDiffs[key];
+      if (gen !== diffGen || diff?.kind !== 'text' || diff.patch !== patch) return;
+      fileLinesByKey = { ...fileLinesByKey, [key]: lines };
     }
     const lines = fileLinesByKey[key];
     if (!lines) return;
