@@ -106,7 +106,7 @@ export interface ManagedSession {
    *  prompt before the agent has it. */
   turnLinkNote?: string | null;
   /** The linked projects, or the project's own agent settings, changed
-   *  while a turn ran: the agent restarts to take them once the turn ends. */
+   *  while the agent worked: it restarts to take them once that ends. */
   restartAfterTurn?: boolean;
   /** Set while a start waits for the user to say whether to use the
    *  project's own agent settings; resolves once they have, or won't. */

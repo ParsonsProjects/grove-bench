@@ -112,6 +112,13 @@ function runningAgents(session: ManagedSession): string[] {
   return [...session.backgroundTasks ?? []].filter(([, type]) => !!type && AGENT_TASK_TYPES.has(type)).map(([id]) => id);
 }
 
+/** Whether `session` is working: in a turn, or with a background agent still
+ *  running after one. Stopping its agent, or changing its files or branch,
+ *  would cut that work off. The renderer's is threadWorking. */
+function working(session: ManagedSession): boolean {
+  return turnInFlight(session) || runningAgents(session).length > 0;
+}
+
 /** Take `tasks` as all the background tasks the agent has running. */
 function setBackgroundTasks(session: ManagedSession, tasks: LiveBackgroundTask[]): void {
   session.backgroundTasks = new Map(tasks.map((t) => [t.taskId, t.taskType]));
@@ -205,6 +212,9 @@ class AgentSessionManager {
   /** How long a close or delete waits for an agent that is still starting.
    *  Tests shorten it. */
   agentStartWaitMs = 10_000;
+  /** How long a restart held for background agents gives the agent to start
+   *  a turn on what they found. Tests shorten it. */
+  reportWaitMs = 30_000;
   private sessions = new Map<string, ManagedSession>();
   private completionCallbacks = new Map<string, (result: SessionCompletionResult) => void>();
   /** Session setups (worktree, dependency install, adapter start) still in
@@ -989,6 +999,9 @@ class AgentSessionManager {
         // task running for good.
         if (event.type === 'background_tasks_changed' && session.queryHandle === handle) {
           setBackgroundTasks(session, event.tasks);
+          // A turn that reports on the agents comes next, and its end runs a
+          // held restart. For when none does.
+          if (session.restartAfterTurn && !working(session)) setTimeout(() => this.runHeldRestart(session), this.reportWaitMs).unref();
         }
         if (event.type === 'assistant_tool_use') {
           toolCallSeen(session.limits, event.toolUseId);
@@ -2230,6 +2243,12 @@ class AgentSessionManager {
     return !!session && (session.isStartingQuery || turnInFlight(session));
   }
 
+  /** Whether the thread is working (see `working`), or its agent starting. */
+  isWorking(id: string): boolean {
+    const session = this.sessions.get(id);
+    return !!session && (session.isStartingQuery || working(session));
+  }
+
   /** Where `id`'s turn stands, for a pane loading its history: an agent
    *  starting up counts as idle here (unlike isMidTurn), as it has nothing
    *  to show as working on until a prompt goes to it. A thread without a
@@ -2401,15 +2420,16 @@ class AgentSessionManager {
    * is restarted on the same conversation, as no agent takes new folders
    * mid-session (runQuery reads the folders at each start). One asleep, or
    * not running, gets them when it next starts. The caller refuses a link
-   * mid-turn, but its setup takes a while: a turn that started meanwhile
-   * (a PR fix, a goal carrying on) runs to its end first.
+   * while it works, but its setup takes a while: a turn that started meanwhile
+   * (a PR fix, a goal carrying on) runs to its end first, its background
+   * agents too.
    */
   async setLinked(id: string, linked: LinkedCheckout[], note: string): Promise<void> {
     const session = this.sessions.get(id);
     if (!session || session.destroying) return;
     this.applyLinks(session, linked, note);
     if (session.status === 'stopped' || session.status === 'error') return;
-    if (this.isMidTurn(id)) {
+    if (this.isWorking(id)) {
       session.restartAfterTurn = true;
       return;
     }
@@ -2510,18 +2530,19 @@ class AgentSessionManager {
       if (!held && !session.destroying) {
         held = true;
         session.restartAfterTurn = true;
-        const midTurn = this.isMidTurn(session.id);
-        emit({ type: 'status', level: 'warning', message: `This project's settings for ${session.adapter.displayName} changed. The new ones are off until you say to use them${midTurn ? ', which Grove Bench asks when this turn ends' : ''}.` });
+        const busy = this.isWorking(session.id);
+        emit({ type: 'status', level: 'warning', message: `This project's settings for ${session.adapter.displayName} changed. The new ones are off until you say to use them${busy ? ', which Grove Bench asks when the agent finishes' : ''}.` });
         // Once the agent has its answer.
-        if (!midTurn) setImmediate(() => this.runHeldRestart(session));
+        if (!busy) setImmediate(() => this.runHeldRestart(session));
       }
       return false;
     };
   }
 
-  /** A restart that waited for the turn to end (restartAfterTurn). */
+  /** A restart that waited for the turn, and its background agents, to end
+   *  (restartAfterTurn). */
   private runHeldRestart(session: ManagedSession): void {
-    if (!session.restartAfterTurn || this.isMidTurn(session.id) || session.destroying) return;
+    if (!session.restartAfterTurn || this.isWorking(session.id) || session.destroying) return;
     session.restartAfterTurn = false;
     void this.stopQuery(session.id);
   }
@@ -2858,6 +2879,7 @@ class AgentSessionManager {
     }
     await session.abandonedStart;
 
+    const agentsRunning = runningAgents(session).length > 0;
     if (session.queryHandle) await killAgentTree(session.queryHandle, id);
 
     // Close the query and input stream before aborting so the SDK tidies up its side
@@ -2889,9 +2911,10 @@ class AgentSessionManager {
     // process_exit for a close or a delete (see there). Without one the
     // history ends mid-turn, as if the turn were still running. Decided only
     // now, with the agent dead: a turn can end or start during the kill (the
-    // run's tail leaves the turn as it is for this). Before the caller
-    // flushes the log.
-    if (turnInFlight(session)) {
+    // run's tail leaves the turn as it is for this). Background agents that
+    // worked on after a turn are cut off as much. Before the caller flushes
+    // the log.
+    if (turnInFlight(session) || agentsRunning) {
       // Grove Bench quitting cut it off: the next start offers to continue it.
       if (cutOff) session.emit?.({ type: 'turn_cut_off', reason: cutOff, at: Date.now() });
       session.emit?.({ type: 'process_exit' });
@@ -3521,11 +3544,11 @@ class AgentSessionManager {
     return this.closing.size;
   }
 
-  /** Threads in a turn now (turnInFlight): what closing the window would
-   *  stop, and what the tray menu counts. */
+  /** Threads working now: what closing the window would stop, and what the
+   *  tray menu counts. */
   get workingCount(): number {
     let n = 0;
-    for (const session of this.sessions.values()) if (turnInFlight(session)) n++;
+    for (const session of this.sessions.values()) if (working(session)) n++;
     return n;
   }
 }

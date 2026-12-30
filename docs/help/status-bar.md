@@ -190,7 +190,7 @@ The project's name beside the thread's title is where they live. With more than 
 - **Add a project…** has the thread work in another project from now on. It's also in the thread's menu in the sidebar. The thread's branch name is used there too: an existing branch of that name is continued if nothing has it checked out, otherwise it's made from that project's default branch.
 - **⋯** has **Open folder**, and **Remove from this thread…** for a linked project. Removing deletes the thread's copy of that project, and its branch too if you tick that and the thread made it. It warns first about uncommitted changes, commits on no branch and unpushed submodule commits there and, with the branch, about commits not on the default branch yet.
 
-Adding and removing restart the agent on the same thread so it takes the change, so both wait until the agent finishes its turn, and background commands it left running may stop. The agent is told about the change with your next message. The thread has to be open: a closed thread can't be told.
+Adding and removing restart the agent on the same thread so it takes the change, so both wait until the agent finishes, its background subagents included, and background commands it left running may stop. The agent is told about the change with your next message. The thread has to be open: a closed thread can't be told.
 
 What is left to do is read when the thread is shown, then every minute, after each turn and when the window comes back into focus. If a copy's folder is gone, the list says so, and Grove Bench drops it the next time it starts.
 

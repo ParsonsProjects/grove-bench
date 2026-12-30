@@ -1479,6 +1479,36 @@ describe('AgentSessionManager linked projects: what the review found', () => {
     await sessionManager.destroySession('test-link-mid-turn');
   });
 
+  it('waits for background agents too, and for the turn that reports on them', async () => {
+    const session = await started('test-link-agents');
+    const running = (tasks: string[]) => mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: tasks.map((taskId) => ({ taskId, taskType: 'local_agent', description: '' })) });
+    running(['a1']);
+    await vi.waitFor(() => expect(sessionManager.isWorking('test-link-agents')).toBe(true));
+    const starts = mockAdapter.startCallCount;
+    await sessionManager.setLinked('test-link-agents', [{ repoPath: '/code/b', path: '/wt/b1', branch: 'feat' }], 'Note: b is linked.\n');
+    running([]);
+    mockAdapter.control!.emitEvent({ type: 'assistant_text', text: 'It found two.', uuid: 'u1' });
+    await vi.waitFor(() => expect(session.eventHistory.at(-1)?.type).toBe('assistant_text'));
+    expect(mockAdapter.startCallCount).toBe(starts);
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+
+    // One that is stopped, and nothing said about it.
+    sessionManager.reportWaitMs = 20;
+    try {
+      running(['a2']);
+      await vi.waitFor(() => expect(sessionManager.isWorking('test-link-agents')).toBe(true));
+      await sessionManager.setLinked('test-link-agents', [], 'Note: b is gone.\n');
+      expect(mockAdapter.startCallCount).toBe(starts + 1);
+      running([]);
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 2));
+    } finally {
+      sessionManager.reportWaitMs = 30_000;
+    }
+
+    await sessionManager.destroySession('test-link-agents');
+  });
+
   it('unlinks with the agent stopped, its process tree first, then starts it again without the folder', async () => {
     const session = await started('test-unlink-stopped');
     session.linked = [{ repoPath: '/code/b', path: '/wt/b1', branch: 'feat' }];
@@ -3668,6 +3698,33 @@ describe('AgentSessionManager turn state for a loading history', () => {
     expect(sending.eventHistory.at(-1)).toEqual({ type: 'process_exit' });
     expect(sending.logBuffer).toEqual([]);
     expect(sending.queryHandle!.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('counts a thread as working while a background agent runs on after its turn, and quitting cuts it off', async () => {
+    const running = (tasks: { taskId: string; taskType: string }[]) => ({ type: 'background_tasks_changed', tasks: tasks.map((t) => ({ ...t, description: '' })) }) as AgentEvent;
+    const before = sessionManager.workingCount;
+    const { session } = await startSession('test-turn-agent-left');
+    const agent = mockAdapter.control!;
+    await sessionManager.sendMessage('test-turn-agent-left', 'look into it');
+    agent.emitEvent(running([{ taskId: 'a1', taskType: 'local_agent' }]));
+    agent.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    // A dev server isn't the agent at work.
+    const { session: server } = await startSession('test-turn-server-left');
+    mockAdapter.control!.emitEvent(running([{ taskId: 'b1', taskType: 'local_bash' }]));
+    await vi.waitFor(() => {
+      expect(session.eventHistory.at(-1)?.type).toBe('result');
+      expect(server.backgroundTasks?.size).toBe(1);
+    });
+
+    expect(sessionManager.isMidTurn('test-turn-agent-left')).toBe(false);
+    expect(sessionManager.isWorking('test-turn-agent-left')).toBe(true);
+    expect(sessionManager.isWorking('test-turn-server-left')).toBe(false);
+    expect(sessionManager.workingCount).toBe(before + 1);
+
+    await sessionManager.closeAll();
+
+    expect(session.eventHistory.slice(-2)).toEqual([{ type: 'turn_cut_off', reason: 'quit', at: expect.any(Number) }, { type: 'process_exit' }]);
+    expect(server.eventHistory.map((e) => e.type)).not.toContain('turn_cut_off');
   });
 
   it('says why a quit cut a turn off: an update, or Windows ending the session', async () => {

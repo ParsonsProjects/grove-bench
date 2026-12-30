@@ -872,8 +872,8 @@ export function registerHandlers() {
     // message: an agent that resumes later wouldn't hear of it.
     const live = sessionManager.getSession(sessionId);
     if (!live || live.status === 'stopped' || live.status === 'error') throw new Error(`Open the thread first, so its agent is told. Then ${verb.toLowerCase()} the project.`);
-    // Its agent restarts to take the change, which would end the turn.
-    if (sessionManager.isMidTurn(sessionId)) throw new Error(`${verb} the project once the agent finishes this turn.`);
+    // Its agent restarts to take the change, which would end its work.
+    if (sessionManager.isWorking(sessionId)) throw new Error(`${verb} the project once the agent finishes.`);
     return worktree;
   }
 
@@ -1133,10 +1133,10 @@ export function registerHandlers() {
     // to the same worktree has another id, and follows via BRANCH_SYNC.
     if (!live || live.branch !== tempBranchName(sessionId) || !isTempBranch(live.branch)) return null;
     if (branchAutoNameInFlight.has(sessionId)) return null;
-    // Renaming the checked-out branch under a running turn could break a git
-    // command the agent is running (a push of the old name, say). The
+    // Renaming the checked-out branch while the agent works could break a git
+    // command it is running (a push of the old name, say). The
     // renderer asks again after the next turn ends.
-    if (sessionManager.isMidTurn(sessionId)) return null;
+    if (sessionManager.isWorking(sessionId)) return null;
     const attempts = branchAutoNameAttempts.get(sessionId) ?? 0;
     if (attempts >= MAX_BRANCH_AUTO_NAME_ATTEMPTS) return null;
     // As the chat showed it: attached files as a name label, not their content,
@@ -1161,7 +1161,7 @@ export function registerHandlers() {
       if (sessionManager.getSession(sessionId)?.branch !== tempBranchName(sessionId)) return null;
       // A queued message may have started a turn meanwhile: try again after
       // it, without using up an attempt.
-      if (sessionManager.isMidTurn(sessionId)) {
+      if (sessionManager.isWorking(sessionId)) {
         branchAutoNameAttempts.set(sessionId, attempts);
         branchAutoNamePending.set(sessionId, name);
         return null;
@@ -1991,7 +1991,7 @@ export function registerHandlers() {
    *  the one running the operation. */
   async function refuseWhileOthersWork(sessionId: string): Promise<void> {
     const sharers = await worktreeManager.checkoutSharers(sessionId);
-    if (sharers.some((id) => id !== sessionId && sessionManager.isMidTurn(id))) {
+    if (sharers.some((id) => id !== sessionId && sessionManager.isWorking(id))) {
       throw new Error('Another thread in this folder is working. Wait for it to finish, then try again.');
     }
   }
@@ -2002,7 +2002,7 @@ export function registerHandlers() {
       const worktree = worktreeManager.getWorktree(sessionId);
       if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
       // The agent may be the one running it, or editing the files it touches.
-      if (sessionManager.isMidTurn(sessionId)) throw new Error('Wait for the agent to finish its turn.');
+      if (sessionManager.isWorking(sessionId)) throw new Error('Wait for the agent to finish.');
       await refuseWhileOthersWork(sessionId);
       await act(worktree.path, kind);
     });
@@ -2466,7 +2466,7 @@ export function registerHandlers() {
     const busy = new Set(Array.isArray(busySessionIds) ? busySessionIds.filter((s): s is string => typeof s === 'string') : []);
     return worktreeManager.catchUpWithRemote(sessionId, {
       branch, from, rebase: rebase === true,
-      isBusy: (id) => busy.has(id) || sessionManager.isMidTurn(id),
+      isBusy: (id) => busy.has(id) || sessionManager.isWorking(id),
     });
   });
 
