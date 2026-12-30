@@ -4,8 +4,8 @@ export const TURN_SETTLE_MS = 1000;
 /**
  * Whether a finished turn marks its conversation unread: not while you're
  * looking at it, and not when the turn ended because the conversation was
- * stopped (closed, or its agent shut down), as there is nothing
- * new to read.
+ * closed, as there is nothing new to read. One whose agent ended by itself is
+ * stopped by now too: App flags it as that happens (agentEnded).
  */
 export function flagsUnread(session: { id: string; status: string }, activeSessionId: string | null): boolean {
   return session.id !== activeSessionId && session.status !== 'stopped';

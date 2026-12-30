@@ -6261,6 +6261,22 @@ describe('AgentSessionManager ending an agent to stop or restart it', () => {
     await sessionManager.destroySession('test-start-mid-stop');
   });
 
+  it('says why the turn ended when its agent goes without an error, and nothing when it was idle', async () => {
+    const errors = (session: { eventHistory: AgentEvent[] }) => session.eventHistory.filter((e) => e.type === 'error');
+    const { session: idle } = await startSession('test-ends-idle');
+    mockAdapter.control!.finish();
+    await vi.waitFor(() => expect(idle.status).toBe('stopped'));
+    expect(errors(idle)).toEqual([]);
+
+    const { session: working } = await startSession('test-ends-mid-turn');
+    await sessionManager.sendMessage('test-ends-mid-turn', 'hello');
+    mockAdapter.control!.finish();
+    await vi.waitFor(() => expect(working.status).toBe('stopped'));
+    expect(errors(working)).toEqual([{ type: 'error', message: 'The agent stopped before it finished.' }]);
+    await sessionManager.destroySession('test-ends-idle');
+    await sessionManager.destroySession('test-ends-mid-turn');
+  });
+
   it('says so when an agent started in place of an ended one ends too', async () => {
     const { win, session } = await startSession('test-ends-again');
     mockAdapter.control!.finish();
@@ -7658,7 +7674,8 @@ describe('AgentSessionManager streamed text and thinking', () => {
     control.finish();
     await processed();
 
-    expect(sent(win).slice(-3)).toEqual(['partial_text:last', 'process_exit', 'status:stopped']);
+    // Cut off mid-turn, so the thread says so.
+    expect(sent(win).slice(-4)).toEqual(['partial_text:last', 'error', 'process_exit', 'status:stopped']);
     await destroy('stream-exit');
   });
 

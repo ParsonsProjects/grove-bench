@@ -1072,6 +1072,11 @@ class AgentSessionManager {
         emit(event);
       }
       logger.debug(`[runQuery] session=${id} event loop ended normally`);
+      // The agent went mid-turn without an error of its own: say why the
+      // turn ended. Not one that a stop, a sleep or a close ended.
+      if (session.turnHandle === handle && session.queryHandle === handle && !session.interrupting && !session.destroying && !this.stoppedRuns.has(handle)) {
+        emit({ type: 'error', message: 'The agent stopped before it finished.' });
+      }
     } catch (err) {
       const e = err as RunError | null;
       // Abort errors are expected when the user stops a query — don't surface them.

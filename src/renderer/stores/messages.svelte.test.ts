@@ -3927,6 +3927,17 @@ describe('outgoing message queue', () => {
     expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['second']);
   });
 
+  it('tells an agent that ended at work from an idle one, once', () => {
+    messageStore.ingestEvent(SID, { type: 'process_exit' });
+    expect(messageStore.takeEndedAtWork(SID)).toBe(false);
+
+    // Idle itself, with a background agent still working.
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'bg', toolUseId: 'bg', description: 'Check', taskType: 'local_agent' });
+    messageStore.ingestEvent(SID, { type: 'process_exit' });
+    expect(messageStore.takeEndedAtWork(SID)).toBe(true);
+    expect(messageStore.takeEndedAtWork(SID)).toBe(false);
+  });
+
   describe('a turn that fails', () => {
     const failed: AgentEvent = { type: 'result', subtype: 'success', isError: true, result: 'Invalid API key' };
 

@@ -605,6 +605,10 @@ class MessageStore {
    *  still open then are shown (see onModeSync). */
   private askedWhileStopping: Record<string, AgentEvent[]> = {};
 
+  /** Threads whose agent ended in the middle of a turn, or with a background
+   *  agent at work. App reads it once main says the agent has gone. */
+  private endedAtWork: Record<string, boolean> = {};
+
   /** Set when a user message has been submitted but the agent hasn't responded
    *  yet. Lets onSystemInit know not to clear isRunning — otherwise a query that
    *  (re)initializes *after* the user sent a message (e.g. the respawn following
@@ -897,6 +901,7 @@ class MessageStore {
     // A turn starting moves the thread on from the suggestion, however it
     // starts: a prompt, or the agent on its own (a background task ended).
     if (value) {
+      delete this.endedAtWork[sessionId];
       this.turnsStarted.set(sessionId, this.turnCount(sessionId) + 1);
       this.clearPromptSuggestion(sessionId);
     }
@@ -1834,7 +1839,8 @@ class MessageStore {
     this.dispatch(sessionId, next);
   }
 
-  private pauseQueue(sessionId: string) {
+  /** Hold what is queued until the user resumes it. */
+  pauseQueue(sessionId: string) {
     if (this.getQueue(sessionId).length === 0) return;
     this.queuePausedBySession = { ...this.queuePausedBySession, [sessionId]: true };
   }
@@ -2253,8 +2259,10 @@ class MessageStore {
    *  the user stopped it (Stop, or stopping at a limit), not its process
    *  ending. keepBackground: only the turn stopped and the agent is still up
    *  (an interrupt), so background subagents work on, and the calls they are
-   *  running stay running, as settleReplayedToolCalls leaves them. */
-  markSessionStopped(sessionId: string, opts?: { byUser?: boolean; keepBackground?: boolean }) {
+   *  running stay running, as settleReplayedToolCalls leaves them. agentGone:
+   *  its agent has ended, so nothing late comes from it, and what asks next
+   *  is the one that starts in its place. */
+  markSessionStopped(sessionId: string, opts?: { byUser?: boolean; keepBackground?: boolean; agentGone?: boolean }) {
     if (opts?.byUser) this.userStops.set(sessionId, this.userStopCount(sessionId) + 1);
     // Apply deltas still waiting on the stream timer first, or they would
     // show up after the stop as a new fragment of the stopped reply.
@@ -2278,7 +2286,8 @@ class MessageStore {
 
     // Suppress late permission_request events from the dying query.
     // Cleared on the next system_init when the new query connects.
-    this.stoppingSession[sessionId] = new Set(!opts?.keepBackground ? [] : msgs.flatMap((m) =>
+    if (opts?.agentGone) delete this.stoppingSession[sessionId];
+    else this.stoppingSession[sessionId] = new Set(!opts?.keepBackground ? [] : msgs.flatMap((m) =>
       m.kind === 'tool_call' && !m.pending && backgroundTaskStore.isRunningFor(sessionId, m.toolUseId) ? [m.toolUseId] : []));
 
     // A subagent is in the background when its Agent call has returned and
@@ -2292,6 +2301,14 @@ class MessageStore {
     if (updated !== msgs) {
       this.messagesBySession[sessionId] = updated;
     }
+  }
+
+  /** Whether main's saying the agent has gone ('stopped') cut work off: a
+   *  turn, or a background agent. Asked once for each end. */
+  takeEndedAtWork(sessionId: string): boolean {
+    const cut = this.endedAtWork[sessionId] ?? false;
+    delete this.endedAtWork[sessionId];
+    return cut;
   }
 
   /** Whether a call belongs to one of these subagents (their Agent calls),
@@ -2518,6 +2535,8 @@ class MessageStore {
         // If the session never initialized (system_init never arrived),
         // unlock the input so the user can see the error and retry.
         if (!this.getIsReady(sessionId)) {
+          // Before it says the turn is over: the agent may be about to go.
+          if (this._replayBuffer === null && this.getIsRunning(sessionId)) this.endedAtWork[sessionId] = true;
           this.setIsReady(sessionId, true);
           this.setIsRunning(sessionId, false);
           delete this.awaitingResponse[sessionId];
@@ -2616,6 +2635,7 @@ class MessageStore {
 
       case 'process_exit':
         if (this._replayBuffer === null) {
+          if (this.getIsRunning(sessionId) || backgroundTaskStore.hasRunningAgent(sessionId)) this.endedAtWork[sessionId] = true;
           // Nothing sends the queue now, and a new message goes ahead of it:
           // it starts the agent again.
           this.pauseQueue(sessionId);
@@ -3185,6 +3205,7 @@ class MessageStore {
 
     this.flushStreamingText(sessionId);
     this.setIsRunning(sessionId, false);
+    delete this.endedAtWork[sessionId];
     // The agent may start the next turn itself, about something else.
     if (this._replayBuffer === null) delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
@@ -3703,7 +3724,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queuePausedBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.pendingMessageAfterClear, this.stoppingSession, this.askedWhileStopping, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
+      this.pendingMessageAfterClear, this.stoppingSession, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
