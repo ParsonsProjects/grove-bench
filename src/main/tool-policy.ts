@@ -226,11 +226,11 @@ export function isGitInternal(root: string, file: string): boolean {
 
 /** Whether every path an edit names is inside the worktree, or one of the
  *  thread's linked worktrees, links followed, and none is git's own or an
- *  agent's settings (none named: no). Claude Code asks about those itself;
+ *  agent's settings (none named, or not all of them: no). Claude Code asks about those itself;
  *  for other agents Grove has to. */
 export function editsInsideWorktree(view: ToolView, cwd: string, linkedWorktrees: readonly string[] = []): boolean {
   const paths = pathsOf(view);
-  return paths.length > 0 && paths.every((p) => {
+  return view.kind === 'edit' && paths.length > 0 && paths.every((p) => {
     const resolved = path.resolve(cwd, p);
     const root = [cwd, ...linkedWorktrees].find((w) => isPathInside(w, resolved));
     if (root === undefined || isGitInternal(root, resolved)) return false;

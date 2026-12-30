@@ -5,7 +5,7 @@
  */
 import path from 'node:path';
 import { AGENT_CONTROL_PREFIX, type ControlDescriptor, type ControlOption, type ControlTone, type ToolCategory } from '../../../shared/types.js';
-import type { ToolView, ToolTextEdit } from '../../../shared/tool-view.js';
+import type { ToolFileEdit, ToolView } from '../../../shared/tool-view.js';
 import { groveToolOf } from '../../../shared/grove-tools.js';
 import type {
   AcpConfigOption, AcpConfigSelectOption, AcpModeState, AcpModelState, AcpPermissionOption,
@@ -167,23 +167,27 @@ export function toolViewFor(call: AcpToolCall, cwd: string): ToolView {
     case 'move': {
       const diffs = (call.content ?? []).filter((c): c is Extract<typeof c, { type: 'diff' }> => c?.type === 'diff');
       const first = diffs[0];
+      const named = [...new Set(paths.map(rel))];
       // The file shown: the first diff's, else the first path named. Every
       // other path stays in morePaths, where Edit mode checks it too.
-      const primary = first?.path ?? paths[0];
+      const primary = first ? rel(first.path) : named[0];
       const view: ToolView = { kind: 'edit' };
-      if (primary) view.path = rel(primary);
-      const others = paths.filter((p) => p !== primary);
-      if (others.length > 0) view.morePaths = others.map(rel);
+      if (primary) view.path = primary;
+      // A move that doesn't say where to: not an edit Edit mode can check.
+      if (call.kind === 'move' && named.length < 2) view.kind = 'other';
+      const others = named.filter((p) => p !== primary);
+      if (others.length > 0) view.morePaths = others;
       if (title) view.summary = title;
-      // That file's diffs: a new file is a whole-file write, else replacements.
-      if (first) {
-        const same = diffs.filter((d) => d.path === first.path);
-        if (same.length === 1 && first.oldText == null) {
-          view.write = first.newText;
-        } else {
-          view.edits = same.map((d): ToolTextEdit => ({ oldText: d.oldText ?? '', newText: d.newText }));
-        }
-      }
+      // Each file's diffs: a new file is a whole-file write, else replacements.
+      const changeTo = (file: string): Omit<ToolFileEdit, 'path'> => {
+        const same = diffs.filter((d) => rel(d.path) === file);
+        return same.length === 1 && same[0].oldText == null
+          ? { write: same[0].newText }
+          : { edits: same.map((d) => ({ oldText: d.oldText ?? '', newText: d.newText })) };
+      };
+      if (first) Object.assign(view, changeTo(primary));
+      const more = others.filter((p) => diffs.some((d) => rel(d.path) === p));
+      if (more.length > 0) view.moreEdits = more.map((path) => ({ path, ...changeTo(path) }));
       return view;
     }
     case 'read':

@@ -6,6 +6,7 @@ import {
   planSummary, specifierFor, toolNameFor, toolViewFor,
 } from './mapping.js';
 import { customAcpAgents } from './presets.js';
+import { editsInsideWorktree } from '../../tool-policy.js';
 import { JsonRpcConnection, JsonRpcError } from './rpc.js';
 
 const CWD = path.resolve('/work/tree');
@@ -49,6 +50,28 @@ describe('tool calls', () => {
     }, CWD);
     expect(view.path).toBe(path.join('src', 'a.ts'));
     expect(view.morePaths).toEqual([outside]);
+  });
+
+  it("keeps each file's change in an edit of several", () => {
+    const file = (name: string) => path.join(CWD, name);
+    expect(toolViewFor({
+      toolCallId: 't', kind: 'edit',
+      locations: [{ path: file('c.ts') }, { path: 'b.ts' }],
+      content: [
+        { type: 'diff', path: file('a.ts'), oldText: 'a', newText: 'b' },
+        { type: 'diff', path: file('b.ts'), oldText: null, newText: 'new' },
+        { type: 'diff', path: file('a.ts'), oldText: 'c', newText: 'd' },
+      ],
+    }, CWD)).toEqual({
+      kind: 'edit', path: 'a.ts', edits: [{ oldText: 'a', newText: 'b' }, { oldText: 'c', newText: 'd' }],
+      morePaths: ['c.ts', 'b.ts'], moreEdits: [{ path: 'b.ts', write: 'new' }],
+    });
+  });
+
+  it('leaves a move that names only one path to be asked about', () => {
+    const move = (locations: string[]) => toolViewFor({ toolCallId: 't', kind: 'move', locations: locations.map((p) => ({ path: path.join(CWD, p) })) }, CWD);
+    expect(editsInsideWorktree(move(['a.ts']), CWD)).toBe(false);
+    expect(editsInsideWorktree(move(['a.ts', 'b.ts']), CWD)).toBe(true);
   });
 
   it('keeps paths outside the worktree absolute', () => {
