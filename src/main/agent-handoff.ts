@@ -71,10 +71,20 @@ const REPLIES: ReadonlySet<AgentEvent['type']> = new Set(['assistant_text', 'ass
  *  agent_changed, when it asked for one and the new agent hasn't replied
  *  since. A first message lost to a failed start leaves it pending. */
 export function pendingHandoff(history: readonly AgentEvent[]): { index: number; event: AgentChanged } | null {
+  const last = unansweredSwitch(history);
+  return last?.event.transcript ? last : null;
+}
+
+/** Whether the agent has come back to its own session and not replied yet. */
+export function justReturned(history: readonly AgentEvent[]): boolean {
+  return unansweredSwitch(history)?.event.returned === true;
+}
+
+function unansweredSwitch(history: readonly AgentEvent[]): { index: number; event: AgentChanged } | null {
   for (let i = history.length - 1; i >= 0; i--) {
     const e = history[i];
     if (REPLIES.has(e.type) && !subagentParent(e)) return null;
-    if (e.type === 'agent_changed') return e.transcript ? { index: i, event: e } : null;
+    if (e.type === 'agent_changed') return { index: i, event: e };
   }
   return null;
 }
@@ -126,13 +136,14 @@ function firstAgentName(history: readonly AgentEvent[]): string {
 const line = (m: ThreadMessage, text = m.text) => `[${m.n}] ${m.who}: ${text}`;
 
 /** Where in `history` the agent the switch at `index` brought back stopped
- *  knowing what was said: the end of the last turns it replied in. 0 when it
- *  starts afresh, or its session turned out to be gone. */
+ *  knowing what was said: the first message after its last reply, which it may
+ *  never have had (stopped or failed before it was sent), or else the switch
+ *  away. 0 when it starts afresh, or its session turned out to be gone. */
 function knownUpTo(history: readonly AgentEvent[], index: number): number {
   if (history.slice(index).some((e) => e.type === 'status' && e.newConversation)) return 0;
   for (const i of ownEventIndexes(history.slice(0, index + 1))) {
     if (REPLIES.has(history[i].type) && !subagentParent(history[i])) {
-      return history.findIndex((e, at) => at > i && e.type === 'agent_changed');
+      return history.findIndex((e, at) => at > i && (e.type === 'user_message' || e.type === 'agent_changed'));
     }
   }
   return 0;
@@ -155,14 +166,15 @@ function agreedFrom(history: readonly AgentEvent[], index: number): number {
  * doesn't know (newest kept when it is long), the files the user attached
  * and which files changed. Null when nothing was said while a returning
  * agent was away. `attachmentsDir` is where attached files are saved, so the
- * note can give their paths.
+ * note can give their paths. `afresh`: write it for a returning agent whose
+ * session is gone.
  */
 export function handoffNote(
-  history: readonly AgentEvent[], index: number, opts: { attachmentsDir?: string | null; contextWindow?: number } = {},
+  history: readonly AgentEvent[], index: number, opts: { attachmentsDir?: string | null; contextWindow?: number; afresh?: boolean } = {},
 ): string | null {
   const switched = history[index] as AgentChanged;
   const before = history.slice(0, index);
-  const known = knownUpTo(history, index);
+  const known = opts.afresh ? 0 : knownUpTo(history, index);
   const since = Math.max(known, agreedFrom(history, index));
   const messages = threadMessages(before, firstAgentName(history)).filter((m) => m.index >= since);
   const files = new Set<string>();

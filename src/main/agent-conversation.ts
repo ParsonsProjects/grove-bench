@@ -54,10 +54,11 @@ export function agentAfter(kept: readonly AgentEvent[], cut: readonly AgentEvent
 
 /** `kept` without the sessions that hold turns a rewind took out (`cut`):
  *  the ones of every agent that had turns there. Going back to one of those
- *  starts afresh, as its session would bring the turns back. */
+ *  starts afresh, as its session would bring the turns back. `returned`
+ *  stays: it says what the agent the switch went to remembers. */
 export function withoutCutSessions(kept: readonly AgentEvent[], cut: readonly AgentEvent[]): AgentEvent[] {
   const inCut = new Set([agentAfter(kept, cut), ...cut.map((e) => (e.type === 'agent_changed' ? e.to : null))]);
-  return kept.map((e) => (e.type === 'agent_changed' && e.fromSession && inCut.has(e.from) ? withoutSession(e) : e));
+  return kept.map((e) => (e.type === 'agent_changed' && e.fromSession && inCut.has(e.from) ? { ...e, fromSession: undefined, fromModel: undefined } : e));
 }
 
 /** A switch with nothing to go back to. */

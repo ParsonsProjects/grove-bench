@@ -129,6 +129,10 @@ export interface UserMessage {
   /** Bytes of audio that may already be inline in the agent's conversation
    *  (audioSentInline), so the inline budget holds across restarts. */
   audioInHistory?: number;
+  /** Set when the text leads with the transcript an agent gets after a switch
+   *  (agent-handoff.ts). `ifNew`: the text to send instead when the session
+   *  the agent was to carry on in can't be reopened, with all of it. */
+  handoff?: { ifNew: string };
 }
 
 /** An image attached to a message. `path` is its saved copy, for an agent
@@ -290,6 +294,10 @@ export interface AdapterConfig {
   /** Set when the user switched the thread to this agent and agreed to send
    *  it the transcript (grove-thread). */
   threadOperations?: ThreadOperations | null;
+  /** The agent goes back to a session the thread left for another agent, so
+   *  appendSystemPrompt may have changed since (linked projects). An adapter
+   *  that gives it only to new sessions gives it to this one too. */
+  repeatInstructions?: boolean;
   /** Browser operations on the conversation's Preview page. Unset when the
    *  user turned the agent's browser tools off. */
   previewOperations?: PreviewOperations | null;
@@ -653,6 +661,10 @@ export interface AgentAdapter {
    *  the wording and rules it uses. Omit when the agent has no MCP support
    *  Grove can drive; the UI then shows none. */
   readonly mcp?: McpSupport;
+
+  /** False once the agent has said it can't reopen a session, which some
+   *  only tell when they run. Unset, capabilities.resume says it all. */
+  reopensSessions?(): boolean;
 
   /** Available models for this provider, default first. May change at run
    *  time when the provider reports its current list (see onModelsChanged). */

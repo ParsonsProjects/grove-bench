@@ -7680,6 +7680,9 @@ describe('AgentSessionManager.switchAgent', () => {
 
       expect(mockAdapter.lastConfig?.resumeSessionId).toBeNull();
       expect(sentTo(mockAdapter)[0]).toMatch(/User: plan it[\s\S]*User: build it[\s\S]*\ncheck it$/);
+      // Once: not again with the next message.
+      await sessionManager.sendMessage('sw-back-gone', 'and this');
+      expect(sentTo(mockAdapter)[1]).toBe('and this');
       await sessionManager.destroySession('sw-back-gone');
     });
 
@@ -7692,6 +7695,34 @@ describe('AgentSessionManager.switchAgent', () => {
 
       await vi.waitFor(() => expect(mockAdapter.lastConfig).toMatchObject({ resumeSessionId: 'mock-1', resumeAtUuid: 'm1' }));
       await sessionManager.destroySession('sw-back-fork');
+    });
+
+    it('gets the whole transcript when that fork fails to start', async () => {
+      await thereAndBack('sw-back-nofork');
+      await sessionManager.sendMessage('sw-back-nofork', 'check it');
+      const start = mockAdapter.start.bind(mockAdapter);
+      mockAdapter.start = async (config) => {
+        if (config.resumeAtUuid) throw new Error('cannot fork');
+        return start(config);
+      };
+      const starts = mockAdapter.startCallCount;
+      await sessionManager.rewindFiles('sw-back-nofork', messageUuid('sw-back-nofork', 'check it'), { conversationOnly: true });
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+
+      await sessionManager.sendMessage('sw-back-nofork', 'check it again');
+      expect(sentTo(mockAdapter)[0]).toMatch(/User: plan it[\s\S]*User: build it[\s\S]*\ncheck it again$/);
+      expect(sessionManager.getEventHistory('sw-back-nofork')).toContainEqual(expect.objectContaining({ type: 'status', newConversation: true, message: expect.stringContaining("couldn't go back to this point") }));
+      await sessionManager.destroySession('sw-back-nofork');
+    });
+
+    it("says so to an agent told its instructions only once, and doesn't go back to one that can't reopen a session", async () => {
+      const { other } = await thereAndBack('sw-back-told');
+      expect(mockAdapter.lastConfig?.repeatInstructions).toBe(true);
+      (other as AgentAdapter).reopensSessions = () => false;
+      expect(sessionManager.canReturnToAgent('sw-back-told', 'other')).toBe(false);
+      await switchTo('sw-back-told', 'other', other);
+      expect(other.lastConfig).toMatchObject({ resumeSessionId: null, repeatInstructions: false });
+      await sessionManager.destroySession('sw-back-told');
     });
 
     it("starts afresh when rewound into the other agent's turns, with no way back to sessions that hold what was cut", async () => {

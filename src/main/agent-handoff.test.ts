@@ -148,6 +148,18 @@ describe('handoffNote', () => {
       expect(text).not.toContain('claude did one');
     });
 
+    it('has a message the agent may never have had, sent after its last reply', () => {
+      const history: AgentEvent[] = [...own, { type: 'user_message', text: 'use Postgres' }, away, fresh, ...meanwhile, back];
+      const text = handoffNote(history, history.length - 1)!;
+      expect(text).toContain('[3] User: use Postgres');
+      expect(text).not.toContain('claude did one');
+    });
+
+    it('is the whole transcript when written for a session that may be gone', () => {
+      const history = [...own, away, fresh, ...meanwhile, back];
+      expect(handoffNote(history, history.length - 1, { afresh: true })).toContain('claude did one');
+    });
+
     it('is nothing when nothing was said', () => {
       const history = [...own, away, fresh, back];
       expect(handoffNote(history, history.length - 1)).toBeNull();

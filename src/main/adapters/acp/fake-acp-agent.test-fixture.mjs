@@ -9,6 +9,7 @@
 //   mute     - never answers initialize
 //   media    - takes audio and embedded resources in prompts too
 //   noimage  - takes nothing beyond the baseline (no images)
+//   noload   - can't reopen a session
 //   roots    - takes additionalDirectories; the 'roots' turn replies with
 //              the last list a session request carried
 // FAKE_ACP_PIDS: a file for its pid and that of a process it starts, which
@@ -267,7 +268,7 @@ async function handle(msg) {
       return reply({
         protocolVersion: 1,
         agentCapabilities: {
-          loadSession: true,
+          loadSession: scenario !== 'noload',
           promptCapabilities: scenario === 'media' ? { image: true, audio: true, embeddedContext: true }
             : scenario === 'noimage' ? {} : { image: true },
           mcpCapabilities: { http: scenario !== 'nohttp' },

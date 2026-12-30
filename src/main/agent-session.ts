@@ -9,7 +9,7 @@ import { errorMessage } from '../shared/error-message.js';
 import { applyRateLimit } from '../shared/usage.js';
 import { listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
 import { agentAfter, sessionToReturnTo, withoutCutSessions, withoutSession } from './agent-conversation.js';
-import { canReadThread, handoffNote, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { canReadThread, handoffNote, isSlashCommand, justReturned, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { attachmentsFolder, imagePath, pruneAttachments, removeAttachments, saveFiles, saveImages, storeMadeFiles, storeToolImages } from './attachments.js';
 import { TurnFiles } from './turn-files.js';
 import { toolViewOf } from '../shared/tool-view.js';
@@ -827,6 +827,7 @@ class AgentSessionManager {
         search: (query, options) => memorySearch.searchMemory(session.repoPath, query, options),
       },
       followUpOperations: followUps.followUpOperationsFor(session, async () => listProjects(await worktreeManager.listRepos())),
+      repeatInstructions: justReturned(session.eventHistory),
       threadOperations: canReadThread(session.eventHistory) ? { read: (range) => readThread(session.eventHistory, range) } : null,
       previewOperations: currentSettings.previewAgentTools
         ? previewManager.operationsFor(id, session.worktreePath, session.repoPath)
@@ -883,6 +884,12 @@ class AgentSessionManager {
         session.pendingResumeAt = null;
         session.providerSessionId = null;
         worktreeManager.saveProviderSessionId(id, '').catch(() => { /* non-fatal */ });
+        emit({
+          type: 'status',
+          level: 'warning',
+          newConversation: true,
+          message: `${session.adapter.displayName} couldn't go back to this point of the thread, so it starts afresh. The thread above stays, but the agent won't remember it.`,
+        });
         this.relaunchQuery(session);
         return;
       }
@@ -942,6 +949,7 @@ class AgentSessionManager {
       session.turnHandle = handle;
       try {
         handle.sendMessage(prompt);
+        if (prompt.handoff) session.handoffSentTo = handle;
       } catch (e) {
         logger.warn(`[runQuery] session=${id} failed to resend a prompt:`, e);
       }
@@ -1477,17 +1485,17 @@ class AgentSessionManager {
       });
     }
     // One told only what was said while the agent was away needs all of it now.
-    const due = session.handoffPrompt;
-    this.relaunchQuery(session, unanswered.map((m) => (m === due?.message ? { ...m, text: `${this.handoffNote(session)}${due.text}` } : m)));
+    this.relaunchQuery(session, unanswered.map((m) => (m.handoff ? { ...m, text: m.handoff.ifNew } : m)));
   }
 
   /** The transcript the thread's agent is due after a switch, to go ahead of
-   *  a prompt, or '' when there's none. */
-  private handoffNote(session: ManagedSession): string {
+   *  a prompt, or '' when there's none. `afresh`: should it turn out not to
+   *  have the session it was to carry on in. */
+  private handoffNote(session: ManagedSession, afresh = false): string {
     const history = session.eventHistory;
     const due = pendingHandoff(history);
     const contextWindow = session.adapter.getModels().find((m) => m.id === session.model)?.contextWindow;
-    const note = due && handoffNote(history, due.index, { attachmentsDir: attachmentsFolder(session.id), contextWindow });
+    const note = due && handoffNote(history, due.index, { attachmentsDir: attachmentsFolder(session.id), contextWindow, afresh });
     return note ? `${note}\n` : '';
   }
 
@@ -1852,11 +1860,9 @@ class AgentSessionManager {
             })),
             ...(audioInHistory > 0 && { audioInHistory }),
           }),
+          ...(withNote && { handoff: { ifNew: `${this.handoffNote(session, true)}${text}` } }),
         };
-        if (withNote) {
-          session.handoffSentTo = queryHandle;
-          session.handoffPrompt = { message, text };
-        }
+        if (withNote) session.handoffSentTo = queryHandle;
         queryHandle.sendMessage(message);
         if (turnRunning) session.promptBehindTurn = queryHandle;
         session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
@@ -3389,7 +3395,6 @@ class AgentSessionManager {
       session.providerSessionId = back?.sessionId ?? null;
       session.pendingResumeAt = null;
       session.handoffSentTo = undefined;
-      session.handoffPrompt = undefined;
 
       worktreeManager.saveAdapterType(id, adapter.id).catch((e) => logger.warn(`Failed to record agent for ${id}:`, e));
       worktreeManager.saveProviderSessionId(id, back?.sessionId ?? '').catch(() => { /* non-fatal */ });
@@ -3439,7 +3444,7 @@ class AgentSessionManager {
 
   /** The session `adapter` can carry on in when the thread is switched to it. */
   private sessionToReturnTo(session: ManagedSession, adapter: AgentAdapter): ReturnType<typeof sessionToReturnTo> {
-    return adapter.capabilities.resume ? sessionToReturnTo(session.eventHistory, adapter.id) : null;
+    return adapter.capabilities.resume && adapter.reopensSessions?.() !== false ? sessionToReturnTo(session.eventHistory, adapter.id) : null;
   }
 
   /** Whether switching the thread to this agent carries on in the session it

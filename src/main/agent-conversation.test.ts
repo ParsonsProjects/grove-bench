@@ -71,6 +71,23 @@ describe('a rewind across switches', () => {
   });
 });
 
+describe('a rewind that cuts one agent and keeps another', () => {
+  it("still knows the other agent's earlier turns", () => {
+    // x, y, x again, y again, z; rewound to y's last message.
+    const history = [
+      ...andBack, to('x', 'y', { fromSession: 'sx', returned: true }), user('y2'), reply('ry2'),
+      to('y', 'z', { fromSession: 'sy' }), fresh, user('z1'),
+    ];
+    const i = history.findIndex((e) => e.type === 'user_message' && e.uuid === 'y2');
+    const after = withoutCutSessions(history.slice(0, i), history.slice(i));
+    expect(sessionToReturnTo(after, 'y')).toBeNull();
+    expect(sessionToReturnTo(after, 'x')?.sessionId).toBe('sx');
+    const back = [...after, to('z', 'x', { returned: true }), user('x3')];
+    expect(uuids(ownEvents(back))).toEqual(['x3', 'rx2', 'x2', 'rx1', 'x1']);
+    expect(findRewindForkPoint(back, 'x2')).toBe('rx1');
+  });
+});
+
 describe('sessionToReturnTo', () => {
   it('is the session and model the agent had when the thread last left it', () => {
     expect(sessionToReturnTo(there, 'x')).toEqual({ sessionId: 'sx', model: 'mx' });
