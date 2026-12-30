@@ -10,7 +10,8 @@ const liveNotifications = new Set<Notification>();
 /** Which settings flag gates each notification kind. */
 export function kindEnabled(settings: GroveBenchSettings, kind: OsNotificationRequest['kind']): boolean {
   switch (kind) {
-    case 'turn_complete': return settings.notifyOnTurnComplete;
+    case 'turn_complete':
+    case 'schedule_failed': return settings.notifyOnTurnComplete;
     case 'permission_request': return settings.notifyOnPermission;
     case 'pr_alert': return settings.notifyOnPrAlert;
     case 'plan_usage': return settings.notifyOnPlanUsage;
@@ -51,7 +52,7 @@ export function showOsNotification(
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
-      win.webContents.send(IPC.NOTIFY_FOCUS_SESSION, req.sessionId);
+      if (req.sessionId) win.webContents.send(IPC.NOTIFY_FOCUS_SESSION, req.sessionId);
     });
     notification.on('close', release);
     notification.on('failed', release);

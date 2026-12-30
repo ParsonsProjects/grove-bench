@@ -18,6 +18,8 @@
   import { sessionRepoColor } from './lib/session-repo-color.js';
   import { sessionSpriteState } from './lib/session-sprite-state.js';
   import { TurnEndWatcher, flagsUnread } from './lib/turn-end.js';
+  import { lastTurnFailed } from './lib/turns.js';
+  import { notifyAgentEnded, notifyOs } from './lib/os-notify.js';
   import Sidebar from './components/Sidebar.svelte';
   import WorkspacePane from './components/WorkspacePane.svelte';
   import ErrorToast from './components/ErrorToast.svelte';
@@ -255,6 +257,8 @@
     if (flagsUnread(session, store.activeSessionId)) {
       store.markNeedsAttention(sessionId);
     }
+    // A turn that worked: its agent may be started again by itself once more.
+    if (session.status === 'running' && !lastTurnFailed(messageStore.getMessages(sessionId))) restartedIds.delete(sessionId);
     void autoNameSession(sessionId).then(() => autoNameBranch(sessionId));
     // Alongside, as it needs neither name: the goal, written once after the
     // first reply (main skips the rest).
@@ -458,6 +462,17 @@
   // since). One that stops first failed to start, so it counts as a failed
   // resume: resuming it again at once would fail the same way, in a loop.
   let connectingIds = new Set<string>();
+  // Threads whose agent ended by itself while they were open and was started
+  // again. Not again until a turn finishes or the thread is opened anew: an
+  // agent that dies each time would be started over and over.
+  let restartedIds = new Set<string>();
+  // Open threads whose agent ended and wasn't started again. They show as
+  // failed, with the chat still there: a message starts the agent (main), and
+  // so does opening the thread again.
+  let downIds = new Set<string>();
+  // Main is closing every thread as Grove Bench quits: they stay open tabs,
+  // and none starts its agent again.
+  let appClosing = false;
   // Sleeping sessions with a wake in flight, so the effect below wakes each
   // once while its status catches up.
   let wakingIds = new Set<string>();
@@ -467,7 +482,7 @@
    *  resumes. Used by the active-session auto-resume effect and the
    *  wake-from-sleep handler (each only for the focused tab). */
   function resumeStoppedSession(session: { id: string; repoPath: string; status: string } | null | undefined) {
-    if (!session || session.status !== 'stopped') return;
+    if (!session || session.status !== 'stopped' || appClosing) return;
     if (resumingIds.has(session.id) || failedResumeIds.has(session.id)) return;
     const sessionId = session.id;
     resumingIds.add(sessionId);
@@ -489,6 +504,29 @@
     });
   }
 
+  /** A thread's agent ended by itself (it crashed, or its process was
+   *  killed): nobody closed the thread, so it stays open. With work cut off it
+   *  is unread and says so; its messages have the error, which shows it as
+   *  failed. An agent that was idle goes quietly. */
+  function agentEnded(sessionId: string, connecting: boolean) {
+    const cutOffWork = messageStore.takeEndedAtWork(sessionId);
+    const active = sessionId === store.activeSessionId;
+    // The open thread starts its agent again at once (the effect below), if
+    // that hasn't just failed.
+    if (active && !appClosing && (connecting || restartedIds.has(sessionId))) {
+      downIds.add(sessionId);
+      store.updateStatus(sessionId, 'error');
+    } else {
+      store.deferResume(sessionId);
+      store.updateStatus(sessionId, 'stopped');
+    }
+    if (active) restartedIds.add(sessionId);
+    messageStore.markSessionStopped(sessionId, { agentGone: true });
+    if (!cutOffWork || appClosing) return;
+    if (!active) store.markNeedsAttention(sessionId);
+    notifyAgentEnded(sessionId);
+  }
+
   $effect(() => {
     const session = store.activeSession;
     const activeId = session?.id ?? null;
@@ -503,7 +541,17 @@
     // drop any prior failure so the resume below can be attempted again.
     if (activeId !== prevActiveResumeId) {
       prevActiveResumeId = activeId;
-      if (activeId) failedResumeIds.delete(activeId);
+      if (activeId) {
+        failedResumeIds.delete(activeId);
+        restartedIds.delete(activeId);
+        if (downIds.delete(activeId)) {
+          untrack(() => {
+            store.deferResume(activeId);
+            store.updateStatus(activeId, 'stopped');
+          });
+          return;
+        }
+      }
     }
 
     resumeStoppedSession(session);
@@ -566,10 +614,17 @@
     reviewRequestsStore.start(() => store.repos);
 
     const unsub = window.groveBench.onSessionStatus((sessionId, status) => {
-      // Before the status update, which re-runs the auto-resume effect.
-      if (connectingIds.delete(sessionId) && status === 'stopped') failedResumeIds.add(sessionId);
-      const wasSleeping = store.sessions.find((s) => s.id === sessionId)?.status === 'sleeping';
+      const connecting = connectingIds.delete(sessionId);
+      const before = store.sessions.find((s) => s.id === sessionId)?.status;
+      // Closing or deleting a thread marks it stopped here before main does
+      // it. One still live here wasn't closed: its agent ended by itself.
+      if (status === 'stopped' && before !== undefined && before !== 'stopped') {
+        agentEnded(sessionId, connecting);
+        return;
+      }
+      const wasSleeping = before === 'sleeping';
       store.updateStatus(sessionId, status);
+      downIds.delete(sessionId);
       // Waking keeps the conversation's turn state: the message that woke it
       // may already be running.
       if (status === 'running' && wasSleeping) return;
@@ -585,8 +640,11 @@
       } else if (status === 'error') {
         messageStore.setIsReady(sessionId, true);
         messageStore.setIsRunning(sessionId, false);
+        // Its agent didn't start: what is queued waits for the user, and a
+        // new message goes first and tries again.
+        messageStore.pauseQueue(sessionId);
+        if (before !== undefined && before !== 'error') notifyOs('turn_complete', sessionId, "The agent couldn't start");
       } else if (status === 'stopped') {
-        // Session died (possibly during sleep) — update UI
         messageStore.markSessionStopped(sessionId);
       }
     });
@@ -615,6 +673,8 @@
       }
     });
 
+    const unsubClosing = window.groveBench.onAppClosing(() => { appClosing = true; });
+
     // Clicking an OS notification jumps to the session it was about. (The
     // activeSessionId effect above clears its needs-attention flash.)
     const unsubFocus = window.groveBench.onFocusSession((sessionId) => {
@@ -641,6 +701,7 @@
     return () => {
       unsub();
       unsubPower();
+      unsubClosing();
       unsubFocus();
       unsubMcp();
       unsubSystemInfo();

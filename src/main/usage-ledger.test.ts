@@ -208,9 +208,9 @@ describe('the ledger on disk', () => {
   it('keeps turns recorded before and after the first read, once each', async () => {
     const file = path.join(dir, 'usage-ledger.jsonl');
     const ledger = new UsageLedger(() => file, async () => []);
-    ledger.record(rec({ at: 1 }));
+    void ledger.record(rec({ at: 1 }));
     await ledger.settled();
-    ledger.record(rec({ at: 2 }));
+    void ledger.record(rec({ at: 2 }));
     const { records } = await ledger.read();
     expect(records.map((r) => r.at)).toEqual([1, 2]);
     // A new launch reads the same from the file.
@@ -226,7 +226,7 @@ describe('the ledger on disk', () => {
     let listed = 0;
     const sources = async () => { listed++; return [{ id: 't1', logPath: log, agent: 'claude-code' }]; };
     const ledger = new UsageLedger(() => file, sources);
-    ledger.record(rec({ at: 50 }));
+    void ledger.record(rec({ at: 50 }));
     expect((await ledger.read()).backfilling).toBe(true);
     await ledger.settled();
     const { records, backfilling } = await ledger.read();
@@ -258,6 +258,30 @@ describe('the ledger on disk', () => {
     expect(listed).toBe(0);
   });
 
+  it('loses only the line that was cut short, not the turn recorded after it', async () => {
+    const file = path.join(dir, 'usage-ledger.jsonl');
+    const line = (at: number) => JSON.stringify({ at, ...rec() }); // `at` first, as recordOf writes it
+    // The file as a crash left it, and as the next turn was then added.
+    fs.writeFileSync(file, `${line(1)}\n${line(2).slice(0, 30)}${line(3)}\n${line(4).slice(0, 30)}`);
+    const ledger = new UsageLedger(() => file, async () => []);
+    await ledger.record(rec({ at: 5 }));
+    await ledger.record(rec({ at: 6 }));
+    await ledger.settled();
+    expect((await new UsageLedger(() => file, async () => []).read()).records.map((r) => r.at)).toEqual([1, 3, 5, 6]);
+    expect(fs.readFileSync(file, 'utf-8').split('\n').filter((l) => l === '')).toHaveLength(1);
+  });
+
+  it('counts what an agent used between turns, but not as a turn', async () => {
+    const file = path.join(dir, 'usage-ledger.jsonl');
+    const ledger = new UsageLedger(() => file, async () => []);
+    await ledger.record(rec({ at: 1 }));
+    await ledger.record({ ...rec({ at: 2 }), betweenTurns: true });
+    const { records } = await new UsageLedger(() => file, async () => []).read();
+    const { total, byModel } = summarize(records, null, new Map());
+    expect(total).toMatchObject({ usd: 2 * rec({}).usd, turns: 1 });
+    expect(byModel.reduce((turns, m) => turns + m.turns, 0)).toBe(1);
+  });
+
   it('cleans a line\'s figures, so a bad line can\'t make the totals NaN', async () => {
     const file = path.join(dir, 'usage-ledger.jsonl');
     fs.writeFileSync(file, [
@@ -280,7 +304,7 @@ describe('the ledger on disk', () => {
     const file = path.join(dir, 'usage-ledger.jsonl');
     let fail = true;
     const ledger = new UsageLedger(() => file, async () => { if (fail) throw new Error('no manifest'); return []; });
-    ledger.record(rec({ at: 1 }));
+    void ledger.record(rec({ at: 1 }));
     await ledger.settled();
     // What was recorded is still there to show and export.
     expect(await ledger.read()).toEqual({ records: [rec({ at: 1 })], backfilling: true });

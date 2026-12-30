@@ -75,7 +75,7 @@ While the agent is processing, the prompt editor shows a stop button (the red sq
 
 You can keep typing while it works. **Enter**, or the send button (a list with a plus while the agent works), adds your message to the queue, and it is sent once the agent is free.
 
-The queue pauses when you stop the agent, rewind, or the agent hits its plan's usage limit, so queued messages don't go out into a turn you interrupted or one that can't run. **Resume** in the queue sends the next one when you're ready.
+The queue pauses when you stop the agent, rewind, the agent hits its plan's usage limit, a turn ends with an error (your sign-in expired, say), a message can't be delivered, or the agent stops by itself or can't start. That way queued messages don't go out into a turn you interrupted or one that can't run. A new message you send goes ahead of a paused queue. **Resume** in the queue sends the next one when you're ready.
 
 When a usage limit paused it, the queue shows when the limit resets and offers **Resume at reset**. The messages then go by themselves, one turn each, about a minute after the reset. **Keep paused** takes that back, and so does stopping the agent, rewinding or closing the thread. Grove Bench has to be running at the time (hidden in the tray is fine). If the PC is asleep, they go soon after it wakes, or once you open the thread if its agent didn't survive the sleep. After a restart of Grove Bench the queue is paused again, so turn it on again.
 
@@ -96,7 +96,7 @@ With two or more messages queued, **Merge** joins them into one message, in orde
 
 Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue.
 
-The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it.
+The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it.
 
 ### Steering (alpha, Claude only)
 

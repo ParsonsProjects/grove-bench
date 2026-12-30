@@ -3,7 +3,7 @@ import path from 'node:path';
 import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, mcpAddFailure, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, textGenerationEnv, textReasoningOptions, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision, DEFAULT_EFFORT, type LearnedModel } from './claude-code.js';
 import type { AgentEvent } from '../../shared/types.js';
 import { RunningCost, RunningModels, RunningTokens } from './running-cost.js';
-import { limitHook, LIMIT_STOP_REASON, titleListOptions, titleFromSessions } from './claude-code.js';
+import { limitHook, TURN_STOPPED_REASON, titleListOptions, titleFromSessions } from './claude-code.js';
 import type { MessageFile } from './types.js';
 import type { HookInput, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
@@ -1597,13 +1597,14 @@ describe('limitHook()', () => {
   it('lets the call go ahead with no decision while no limit is reached', async () => {
     const before = vi.fn().mockResolvedValue('continue');
     await expect(limitHook(before)(input, 'tu_1', { signal })).resolves.toEqual({});
-    expect(before).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu_1' });
+    // With the signal that says Claude Code stopped waiting for the call.
+    expect(before).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu_1' }, signal);
   });
 
   it('denies the call when the user stops at a limit', async () => {
     const out = await limitHook(vi.fn().mockResolvedValue('stop'))(input, 'tu_1', { signal });
     expect(out).toEqual({
-      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: LIMIT_STOP_REASON },
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: TURN_STOPPED_REASON },
     });
   });
 

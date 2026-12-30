@@ -64,6 +64,12 @@ describe('usageCsv', () => {
     }
   });
 
+  it('counts what an agent used between turns as no turn, as the dialog does', () => {
+    const records = [rec({ at: at(9) }), rec({ at: at(9, 1), betweenTurns: true })];
+    expect(rowsOf(records).map((row) => row.at(-1))).toEqual(['1', '0']);
+    expect(summarize(records, null, labels).total.turns).toBe(1);
+  });
+
   it('puts undated turns last with no date, and only in all time', () => {
     const records = [rec({ usd: 3 }), rec({ at: at(9), usd: 1 }), rec({ usd: 4 }), rec({ at: at(8), usd: 2 })];
     expect(rowsOf(records).map((r) => [r[0], r[1], r[7]])).toEqual([

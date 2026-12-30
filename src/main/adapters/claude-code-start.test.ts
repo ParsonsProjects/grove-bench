@@ -32,8 +32,9 @@ vi.mock('./preview-mcp-server.js', () => ({ createPreviewMcpServer: servers.crea
 const toSdkMcpServer = vi.hoisted(() => vi.fn((server: { name: string }) => Promise.resolve({ server: server.name })));
 vi.mock('./sdk-mcp.js', () => ({ toSdkMcpServer }));
 
-import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, LIMIT_STOP_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests, type LearnedModel } from './claude-code.js';
+import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, TURN_STOPPED_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests, type LearnedModel } from './claude-code.js';
 import { STEER_HOLD_MS } from './claude-steers.js';
+import { logger } from '../logger.js';
 import { ResumeNotFoundError, type AdapterConfig, type AdapterEvent, type AgentQueryHandle, type PermissionRequest, type PermissionResponse } from './types.js';
 import type { ClaudeAccount } from './claude-accounts.js';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
@@ -44,7 +45,7 @@ interface QueryParams {
   options: Record<string, unknown> & {
     abortController: AbortController;
     env: Record<string, string | undefined>;
-    canUseTool: (toolName: string, input: Record<string, unknown>, options: { toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] }) => Promise<unknown>;
+    canUseTool: (toolName: string, input: Record<string, unknown>, options: { signal?: AbortSignal; toolUseID: string; decisionReason?: string; decisionReasonType?: string; matchedAskRule?: unknown; suggestions?: unknown[] }) => Promise<unknown>;
     spawnClaudeCodeProcess: (options: { command: string; args: string[]; cwd?: string; env: Record<string, string | undefined>; signal?: AbortSignal }) => HostedProcess;
   };
 }
@@ -439,11 +440,12 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
   it('holds each tool call for the thread\'s limits, for longer than Grove waits for an answer', async () => {
     const beforeToolUse = vi.fn(() => Promise.resolve<'continue' | 'stop'>('stop'));
     const { options } = await start({ beforeToolUse });
-    const [matcher] = (options.hooks as { PreToolUse: { hooks: ((input: unknown, id: string) => Promise<unknown>)[]; timeout: number }[] }).PreToolUse;
+    const [matcher] = (options.hooks as { PreToolUse: { hooks: ((input: unknown, id: string, options: { signal: AbortSignal }) => Promise<unknown>)[]; timeout: number }[] }).PreToolUse;
     expect(matcher.timeout).toBe(PERMISSION_TIMEOUT_MINUTES * 60 + 60);
-    const decision = await matcher.hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'tu1' }, 'tu1');
-    expect(beforeToolUse).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu1' });
-    expect(decision).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: LIMIT_STOP_REASON } });
+    const { signal } = new AbortController();
+    const decision = await matcher.hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'tu1' }, 'tu1', { signal });
+    expect(beforeToolUse).toHaveBeenCalledWith({ toolName: 'Bash', toolUseId: 'tu1' }, signal);
+    expect(decision).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: TURN_STOPPED_REASON } });
   });
 
   describe('what Grove refuses, in every mode', () => {
@@ -596,7 +598,8 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
     fake.send(init('sess-1'));
     fake.end();
     const events = await drain(handle);
-    expect(events[0]).toMatchObject({ type: 'system_init', sessionId: 'sess-1' });
+    // Every init opens a turn, which counts from there.
+    expect(events).toEqual([{ type: 'turn_started' }, expect.objectContaining({ type: 'system_init', sessionId: 'sess-1' })]);
     expect(handle.getSessionId()).toBe('sess-1');
   });
 
@@ -613,6 +616,81 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
     await expect(drain(handle)).resolves.toEqual([expect.objectContaining({
       type: 'result', subtype: 'error_during_execution', isError: true, errors: ['No conversation found with session ID gone'],
     })]);
+  });
+
+  // A resumed conversation's background commands ended with the last process:
+  // the CLI reports that as a turn of its own, ahead of the prompt's.
+  describe("the empty turn about the last process's background commands", () => {
+    const empty = { type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 0, duration_ms: 1, total_cost_usd: 6, modelUsage: {}, origin: { kind: 'task-notification' } };
+    const answer = { ...empty, result: 'done', num_turns: 1, total_cost_usd: 7, origin: undefined };
+    const prior = { resumeSessionId: 's1', priorCostUsd: 5, priorTokens: { input: 0, output: 0 } };
+    const ends = (events: AdapterEvent[]) => events.filter((e) => e.type === 'result' || e.type === 'turn_empty');
+
+    it("doesn't end the turn of a prompt sent meanwhile, whose own result carries any cost", async () => {
+      const { handle, fake } = await start(prior);
+      handle.sendMessage({ text: 'carry on' });
+      for (const m of [init('s1'), empty, init('s1'), answer]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle))).toEqual([expect.objectContaining({ type: 'result', result: 'done', totalCostUsd: 2, sessionCostUsd: 7 })]);
+    });
+
+    it('ends without a result when no prompt is waiting', async () => {
+      const { handle, fake } = await start(prior);
+      for (const m of [init('s1'), empty]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle))).toEqual([{ type: 'turn_empty' }]);
+    });
+
+    it('ends without one again once the prompt has had its result', async () => {
+      const { handle, fake } = await start(prior);
+      handle.sendMessage({ text: 'carry on' });
+      for (const m of [init('s1'), answer, init('s1'), empty]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle)).map((e) => e.type)).toEqual(['result', 'turn_empty']);
+    });
+
+    it('ends without one when the prompt was stopped before the agent was given it', async () => {
+      const fake = fakeQuery();
+      // Holds the prompt back, as Default effort does until it is applied.
+      fake.q.applyFlagSettings.mockImplementationOnce(() => new Promise<void>(() => {}));
+      query.mockImplementationOnce(() => fake.q);
+      const handle = await describedAdapter().start(config({ model: 'claude-opus-4-8', ...prior }));
+      handle.sendMessage({ text: 'oops' });
+      expect(await handle.interrupt!()).toBe('unsent');
+      for (const m of [init('s1'), empty]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle))).toEqual([{ type: 'turn_empty' }]);
+    });
+
+    it('is told from a turn about a task that did something, or one that says why it did not run', async () => {
+      const { handle, fake } = await start(prior);
+      handle.sendMessage({ text: 'carry on' });
+      for (const m of [{ ...empty, num_turns: 1, result: 'The build is done.' }, { ...empty, result: 'Blocked by a hook' }]) fake.send(m);
+      fake.end();
+      expect(ends(await drain(handle)).map((e) => e.type)).toEqual(['result', 'result']);
+    });
+  });
+
+  it('reports the prompts Claude schedules for itself as they change', async () => {
+    const { handle, fake, options } = await start({ resumeSessionId: 's1', scheduledPrompts: [{ id: 'old', recurring: true }] });
+    fake.send({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'ScheduleWakeup', input: { delaySeconds: 1200 } }] } });
+    fake.send({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'Next wakeup scheduled' }] }, tool_use_result: { scheduledFor: 5000 } });
+    const events = handle.events[Symbol.asyncIterator]();
+    const next = async () => {
+      for (;;) {
+        const { value } = await events.next() as { value: AdapterEvent };
+        if (value.type === 'scheduled_prompts') return value.prompts;
+      }
+    };
+    const wakeup = { id: 'wakeup', dueAt: 5000, untilExit: true };
+    expect(await next()).toEqual([{ id: 'old', recurring: true }, wakeup]);
+
+    // The next turn ends with the old one deleted, and the wakeup listed.
+    const [stop] = (options.hooks as NonNullable<Options['hooks']>).Stop![0].hooks;
+    const answered = await stop({ hook_event_name: 'Stop', session_crons: [{ id: 'c9', recurring: false, schedule: '1 2 3 4 *', prompt: '' }] } as never, undefined, { signal: new AbortController().signal });
+    expect(answered).toEqual({});
+    fake.send(init('s1'));
+    expect(await next()).toEqual([wakeup]);
   });
 
   it('stops reading once aborted', async () => {
@@ -666,6 +744,133 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
         models: [{ model: 'claude-opus-4-8', input: 200, output: 20 }, { model: 'claude-haiku-4-5', input: 100, output: 10 }],
       });
     });
+
+    describe('from the totals Claude Code says it resumed from', () => {
+      const ASK = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET';
+      const usage = (input: number, output: number, costUSD: number) => ({
+        session: { total_cost_usd: costUSD, model_usage: input ? { 'claude-opus-4-8': { inputTokens: input, outputTokens: output, costUSD } } : {} },
+      });
+      const priorModels = { 'claude-opus-4-8': { input: 500, output: 50, costUsd: 5 } };
+      const totals = (input: number, output: number, costUSD: number, extra = {}) => ({
+        ...result, total_cost_usd: costUSD, modelUsage: { 'claude-opus-4-8': { inputTokens: input, outputTokens: output, costUSD } }, ...extra,
+      });
+
+      async function resume(answer: () => Promise<unknown>, extra: Partial<AdapterConfig> = {}) {
+        const fake = fakeQuery();
+        const ask = vi.fn(answer);
+        query.mockImplementationOnce(() => Object.assign(fake.q, { [ASK]: ask }));
+        const handle = await adapter().start(config({ resumeSessionId: 's1', ...prior, priorModels, ...extra }));
+        const { prompt, options } = query.mock.calls.at(-1)![0];
+        return { handle, fake, ask, prompt, options };
+      }
+      const turn = (costUsd: number, input: number, output: number) => ({
+        totalCostUsd: costUsd, turnTokens: { input, output }, models: [{ model: 'claude-opus-4-8', input, output, costUsd }],
+      });
+
+      it('none, after a kill: the whole turn counts', async () => {
+        const { handle, fake, ask, prompt } = await resume(() => Promise.resolve(usage(0, 0, 0)));
+        handle.sendMessage({ text: 'go' });
+        await prompt[Symbol.asyncIterator]().next();
+        // Asked without reading every transcript of the week.
+        expect(ask.mock.calls).toEqual([[{ skipBehaviors: true }]]);
+        fake.send(totals(300, 30, 3));
+        fake.end();
+        expect((await drain(handle))[0]).toMatchObject({ ...turn(3, 300, 30), sessionCostUsd: 3, sessionTokens: { input: 300, output: 30 } });
+      });
+
+      it('an older total, or in a fork one from before the rewind: only the turn counts', async () => {
+        for (const [input, output, costUsd, resumeAtUuid] of [[200, 20, 2, null], [900, 90, 9, 'u1']] as const) {
+          const { handle, fake, prompt } = await resume(() => Promise.resolve(usage(input, output, costUsd)), { resumeAtUuid });
+          handle.sendMessage({ text: 'go' });
+          await prompt[Symbol.asyncIterator]().next();
+          fake.send(totals(input + 100, output + 10, costUsd + 1));
+          fake.end();
+          expect((await drain(handle))[0]).toMatchObject(turn(1, 100, 10));
+        }
+      });
+
+      it('waits for them before the first message goes, and no longer than its limit', async () => {
+        vi.useFakeTimers();
+        try {
+          const { handle, prompt } = await resume(() => new Promise(() => {}));
+          handle.sendMessage({ text: 'go' });
+          let sent = false;
+          const first = prompt[Symbol.asyncIterator]().next().then(() => { sent = true; });
+          await vi.advanceTimersByTimeAsync(14_000);
+          expect(sent).toBe(false);
+          await vi.advanceTimersByTimeAsync(1_000);
+          await first;
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('unknown: counts nothing, cost and tokens alike, then counts on', async () => {
+        vi.useFakeTimers();
+        try {
+          let answer!: (value: unknown) => void;
+          const { handle, fake } = await resume(() => new Promise((resolve) => { answer = resolve; }));
+          await vi.advanceTimersByTimeAsync(15_000);
+          fake.send({ type: 'assistant', message: { content: [] }, uuid: 'a1' });
+          // Too late: this may hold some of the turn.
+          fake.send(totals(700, 70, 7));
+          fake.send(totals(800, 80, 8));
+          fake.end();
+          const events = handle.events[Symbol.asyncIterator]();
+          const first = await events.next();
+          answer(usage(600, 60, 6));
+          expect(first.value).toMatchObject({ ...turn(0, 0, 0), sessionCostUsd: 7 });
+          expect((await events.next()).value).toMatchObject(turn(1, 100, 10));
+          expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('counts as $0'));
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('not told by the CLI: counts on from the history where it can, and nothing where it can\'t', async () => {
+        const refuse = () => Promise.reject(new Error('Unsupported control request'));
+        const cases: [Partial<AdapterConfig>, object, object][] = [
+          [{}, totals(700, 70, 7), turn(2, 200, 20)],
+          // Below where it was, in cost or in tokens alone.
+          [{}, totals(300, 30, 3), turn(0, 0, 0)],
+          [{}, totals(300, 90, 7), turn(0, 0, 0)],
+          // A fork, and a history from before tokens were saved.
+          [{ resumeAtUuid: 'u1' }, totals(700, 70, 7), turn(0, 0, 0)],
+          [{ priorTokens: null, priorModels: null }, totals(700, 70, 7), turn(0, 0, 0)],
+          // A stopped turn is an error to Claude Code, with real totals.
+          [{ resumeAtUuid: 'u1' }, totals(700, 70, 7, { is_error: true }), turn(0, 0, 0)],
+        ];
+        for (const [extra, message, expected] of cases) {
+          const { handle, fake, prompt } = await resume(refuse, extra);
+          handle.sendMessage({ text: 'go' });
+          await prompt[Symbol.asyncIterator]().next();
+          fake.send(message);
+          fake.end();
+          expect((await drain(handle))[0]).toMatchObject(expected);
+        }
+      });
+
+      it('says what the agent used since its last result, once', async () => {
+        let now = usage(0, 0, 0);
+        const { handle, fake, prompt, options } = await resume(() => Promise.resolve(now));
+        expect(handle.unreportedUsage!()).toBeNull(); // not asked anything yet
+        const proc = new HostedProcess('the agent');
+        proc.connect(() => {});
+        hosted.spawnProcess.mockReturnValueOnce(proc);
+        options.spawnClaudeCodeProcess({ command: 'claude', args: [], env: {} });
+        proc.receive({ type: 'spawned', id: 1, pid: 4242, launchMs: 5 });
+        handle.sendMessage({ text: 'go' });
+        await prompt[Symbol.asyncIterator]().next();
+        fake.send(totals(300, 30, 3));
+        const events = handle.events[Symbol.asyncIterator]();
+        await events.next();
+        now = usage(700, 70, 7);
+        expect(await handle.unreportedUsage!()).toMatchObject({ ...turn(4, 400, 40), sessionCostUsd: 7 });
+        expect(await handle.unreportedUsage!()).toMatchObject({ totalCostUsd: 0, turnTokens: { input: 0, output: 0 } });
+        proc.receive({ type: 'exit', id: 1, code: 0, signal: null });
+        expect(handle.unreportedUsage!()).toBeNull();
+      });
+    });
   });
 });
 
@@ -691,7 +896,7 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
     expect(await monitor('npm run watch')).toMatchObject({ behavior: 'allow' });
     expect(onPermissionRequest).not.toHaveBeenCalled();
     await monitor('tail -f build.log');
-    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'Monitor', toolCategory: 'bash' }));
+    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'Monitor', toolCategory: 'bash' }), undefined);
   });
 
   it('allows one the user always allows, without asking, its input as it was', async () => {
@@ -706,11 +911,13 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
       behavior: 'allow', updatedInput: { command: 'npm test' }, updatedPermissions: call.suggestions,
     }));
     const { options } = await start({ onPermissionRequest });
-    const answer = await options.canUseTool('Bash', { command: 'npm test' }, call);
+    // Aborts when Claude stops waiting, as when a subagent is stopped.
+    const { signal } = new AbortController();
+    const answer = await options.canUseTool('Bash', { command: 'npm test' }, { ...call, signal });
     expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({
       requestId: '', toolName: 'Bash', toolUseId: 'tu1', toolInput: { command: 'npm test' },
       decisionReason: 'Bash wants to run', suggestions: call.suggestions, isPlanExecution: false, planText: undefined,
-    }));
+    }), signal);
     expect(answer).toEqual({ behavior: 'allow', updatedInput: { command: 'npm test' }, updatedPermissions: call.suggestions });
   });
 
@@ -807,7 +1014,7 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
     const onPermissionRequest = vi.fn(() => Promise.resolve<PermissionResponse>({ behavior: 'deny', message: 'Keep planning' }));
     const { options } = await start({ permissionMode: 'plan', onPermissionRequest });
     expect(await options.canUseTool('ExitPlanMode', { plan: '1. Fix it' }, call)).toEqual({ behavior: 'deny', message: 'Keep planning' });
-    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'ExitPlanMode', isPlanExecution: true, planText: '1. Fix it' }));
+    expect(onPermissionRequest).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'ExitPlanMode', isPlanExecution: true, planText: '1. Fix it' }), undefined);
   });
 });
 

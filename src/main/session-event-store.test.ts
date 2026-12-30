@@ -131,6 +131,37 @@ describe('SessionEventStore', () => {
     expect(logLines('async')).toEqual([text('one')]);
   });
 
+  it('flushSync() has the lines on disk when it returns, with an append still under way, each once', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('sync');
+    const held = holdFirstAppend();
+    store.append(s, text('one'));
+    void store.flush(s);
+    await held.started;
+    store.append(s, text('two'));
+    void store.flush(s);
+    store.append(s, text('three'));
+
+    store.flushSync(s);
+    expect(logLines('sync')).toEqual([text('two'), text('three')]);
+
+    held.release();
+    await store.flush(s);
+    expect(logLines('sync')).toEqual([text('two'), text('three'), text('one')]);
+  });
+
+  it('flushSync() keeps the lines it could not write', async () => {
+    const store = new TestStore();
+    const s = liveSession('sync-fails');
+    store.append(s, text('one'));
+    // No folder yet.
+    store.flushSync(s);
+    store.ensureDir();
+    await store.flush(s);
+    expect(logLines('sync-fails')).toEqual([text('one')]);
+  });
+
   it('flushes on its own after a short delay', async () => {
     vi.useFakeTimers();
     const store = new TestStore();

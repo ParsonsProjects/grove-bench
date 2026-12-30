@@ -66,7 +66,7 @@ export function usageCsv(
     ];
     wholeShares(r).forEach((share, i) => {
       // The turn and its time count once, on its main model, as in the dialog.
-      const figures = [share.costUsd, share.input, share.output, i === 0 ? r.ms / 1000 : 0, i === 0 ? 1 : 0];
+      const figures = [share.costUsd, share.input, share.output, i === 0 ? r.ms / 1000 : 0, i === 0 && !r.betweenTurns ? 1 : 0];
       lines.push([...about, textCell(share.model), ...figures.map(numberCell)].join(','));
     });
   }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { forgetQueue, loadQueues, saveQueue } from './queue-storage.js';
+import { forgetFirstMessage, forgetQueue, loadQueues, saveFirstMessage, saveQueue } from './queue-storage.js';
 import type { QueuedMessage } from '../stores/messages.svelte.js';
 
 const item = (id: string, text = id): QueuedMessage => ({ id, displayText: text, outgoing: text });
@@ -24,6 +24,24 @@ describe('queue-storage', () => {
     forgetQueue('b');
 
     expect(loadQueues()).toEqual({});
+  });
+
+  it("brings a new thread's first message back ahead of its queue, until main has it", () => {
+    const first = { ...item('first-a', 'fix it'), first: true };
+    saveFirstMessage('a', { displayText: 'fix it', outgoing: 'fix it' });
+    saveQueue('a', [item('1')]);
+    expect(loadQueues()).toEqual({ a: [first, item('1')] });
+    localStorage.clear();
+    // Whichever of the two is read first.
+    saveQueue('a', [item('1')]);
+    saveFirstMessage('a', { displayText: 'fix it', outgoing: 'fix it' });
+    expect(loadQueues()).toEqual({ a: [first, item('1')] });
+
+    forgetFirstMessage('a');
+    expect(loadQueues()).toEqual({ a: [item('1')] });
+    saveFirstMessage('b', { displayText: 'x', outgoing: 'x' });
+    forgetQueue('b');
+    expect(loadQueues().b).toBeUndefined();
   });
 
   it('keeps attachments once, and makes the images and files again on load', () => {

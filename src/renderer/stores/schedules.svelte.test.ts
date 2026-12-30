@@ -7,6 +7,7 @@ vi.mock('./draft.svelte.js', () => ({ draftStore: { startThreadFor } }));
 
 import { schedulesStore } from './schedules.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
+import { messageStore } from './messages.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 
@@ -27,7 +28,7 @@ const schedule = (over: Partial<SkillSchedule> = {}): SkillSchedule => ({
   ...over,
 });
 
-const thread = (id: string, status: 'running' | 'stopped') =>
+const thread = (id: string, status: 'running' | 'stopped' | 'error') =>
   ({ id, branch: 'b', repoPath: '/repo', status, createdAt: 0 }) as (typeof sessionStore.sessions)[number];
 
 beforeEach(() => {
@@ -101,6 +102,43 @@ describe('schedulesStore.run', () => {
     expect(sessionStore.error).toBeNull();
 
     expect(await schedulesStore.run(capped)).toBe(true);
+  });
+
+  it("goes on past a failed thread, but stops at three, saying so once", async () => {
+    sessionStore.sessions = [thread('f1', 'error'), thread('f2', 'error')];
+    expect(await schedulesStore.run(schedule({ sessionIds: ['f1', 'f2', 'f3'] }), { scheduled: true })).toBe(true);
+
+    sessionStore.sessions = [thread('f1', 'error'), thread('f2', 'error'), thread('f3', 'error')];
+    const failing = schedule({ sessionIds: ['f1', 'f2', 'f3'] });
+    expect(await schedulesStore.run(failing, { scheduled: true })).toBe(false);
+    const skipped = '3 threads from it failed and are still open';
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenLastCalledWith('s1', { skipped });
+    expect(await schedulesStore.run({ ...failing, lastOutcome: { at: 1, skipped } }, { scheduled: true })).toBe(false);
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.notify).toHaveBeenCalledExactlyOnceWith({
+      kind: 'schedule_failed', title: 'Scheduled skill "work-linear-issue"', body: `Didn't start a thread: ${skipped}.`,
+    });
+  });
+
+  it('counts a thread whose agent crashed as failed, though its row waits to reconnect', async () => {
+    sessionStore.sessions = [thread('crashed', 'stopped')];
+    sessionStore.deferResume('crashed');
+    messageStore.ingestEvent('crashed', { type: 'user_message', text: 'go', uuid: 'u1' });
+    messageStore.ingestEvent('crashed', { type: 'error', message: 'The agent stopped before it finished.' });
+    messageStore.ingestEvent('crashed', { type: 'process_exit' });
+    expect(await schedulesStore.run(schedule({ sessionIds: ['crashed'] }), { scheduled: true })).toBe(true);
+    messageStore.clearSession('crashed');
+  });
+
+  it("notifies when a scheduled run can't start, once for the same reason, and never for Run now", async () => {
+    startThreadFor.mockResolvedValue({ error: 'its agent is turned off or was removed' });
+    await schedulesStore.run(schedule());
+    expect(mockGroveBench.notify).not.toHaveBeenCalled();
+    await schedulesStore.run(schedule(), { scheduled: true });
+    await schedulesStore.run(schedule({ lastOutcome: { at: 1, error: 'its agent is turned off or was removed' } }), { scheduled: true });
+    expect(mockGroveBench.notify).toHaveBeenCalledExactlyOnceWith({
+      kind: 'schedule_failed', title: 'Scheduled skill "work-linear-issue"', body: "Didn't start a thread: its agent is turned off or was removed.",
+    });
   });
 
   it("skips a removed project's scheduled run quietly", async () => {

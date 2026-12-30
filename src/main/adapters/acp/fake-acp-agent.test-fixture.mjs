@@ -5,15 +5,20 @@
 //   keyauth  - like Gemini CLI set to a retired sign-in: session/new is
 //              turned down until authenticate brings the key 'good-key'
 //   nohttp   - no HTTP MCP support
+//   deaf     - never answers a request to set its model, options or mode
+//   mute     - never answers initialize
 //   media    - takes audio and embedded resources in prompts too
 //   noimage  - takes nothing beyond the baseline (no images)
 //   roots    - takes additionalDirectories; the 'roots' turn replies with
 //              the last list a session request carried
+// FAKE_ACP_PIDS: a file for its pid and that of a process it starts, which
+// outlives it unless its whole tree is killed.
 // Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
-// 'echo', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'cost'; anything else runs the default turn.
+// 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'cost'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const scenario = process.env.FAKE_ACP_SCENARIO || 'default';
@@ -84,6 +89,37 @@ async function prompt(params) {
   if (text === 'stuck' || text.endsWith('\n\nstuck')) {
     update(sid, { sessionUpdate: 'tool_call', toolCallId: 'slow', kind: 'execute', title: 'Sleep', status: 'in_progress', rawInput: { command: 'sleep 100' } });
     return new Promise(() => {});
+  }
+  // Goes on after its answer: more text and a call that ends, or with
+  // 'late-tool' one that never does.
+  if (text === 'late' || text === 'late-tool') {
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done' } });
+    setTimeout(() => {
+      update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'By the way' } });
+      update(sid, { sessionUpdate: 'tool_call', toolCallId: 'after', kind: 'read', title: 'Look', status: 'in_progress' });
+      if (text === 'late') {
+        update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'after', status: 'completed' });
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'all good' } });
+      }
+    }, 100);
+    return { stopReason: 'end_turn' };
+  }
+  // Goes on after its answer with a command it asks about, and runs that
+  // without a word.
+  if (text === 'late-ask') {
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done' } });
+    setTimeout(() => void request('session/request_permission', {
+      sessionId: sid, toolCall: { toolCallId: 'build', kind: 'execute', title: 'npm run build' },
+      options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+    }), 100);
+    return { stopReason: 'end_turn' };
+  }
+  if (text === 'ask-and-end') {
+    void request('session/request_permission', {
+      sessionId: sid, toolCall: { toolCallId: 'left', kind: 'execute', title: 'npm test' },
+      options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+    }).then((answer) => update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `answered ${answer.outcome.optionId}` } }));
+    return { stopReason: 'end_turn' };
   }
   if (text === 'roots' || text.endsWith('\n\nroots')) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(lastRoots) } });
@@ -222,6 +258,7 @@ async function handle(msg) {
   const fail = (code, message) => send({ id, error: { code, message } });
   switch (method) {
     case 'initialize':
+      if (scenario === 'mute') return;
       // As strict as OpenCode: the protocol's Implementation type requires
       // clientInfo.name and clientInfo.version.
       if (typeof params?.protocolVersion !== 'number' || typeof params?.clientInfo?.name !== 'string' || typeof params?.clientInfo?.version !== 'string') {
@@ -263,9 +300,11 @@ async function handle(msg) {
       update(params.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'old1', kind: 'execute', title: 'rm -rf old', status: 'completed', rawInput: { command: 'rm -rf old' } });
       return reply({ modes, configOptions: configOptions() });
     case 'session/set_config_option':
+      if (scenario === 'deaf') return;
       if (params.configId === 'model') model = params.value;
       return reply({ configOptions: configOptions() });
     case 'session/set_mode':
+      if (scenario === 'deaf') return;
       return reply({});
     case 'session/prompt': {
       // ACP allows one prompt at a time per session.
@@ -280,6 +319,11 @@ async function handle(msg) {
     default:
       return fail(-32601, `Unknown method ${method}`);
   }
+}
+
+if (process.env.FAKE_ACP_PIDS) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  fs.writeFileSync(process.env.FAKE_ACP_PIDS, JSON.stringify([process.pid, child.pid]));
 }
 
 createInterface({ input: process.stdin }).on('line', (line) => {

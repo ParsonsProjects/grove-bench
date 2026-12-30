@@ -22,28 +22,37 @@ const MINUTE_MS = 60_000;
 export type LimitDecision = 'continue' | 'stop';
 
 /** The turn being measured: from the prompt (or the agent's first reply,
- *  for a turn it starts itself) to its result. */
+ *  for a turn it starts itself) to its result. While background agents it
+ *  started work on after that, they count toward it still, and so does the
+ *  turn the agent then starts itself to report on them. */
 export interface TurnLimits {
   startedAt: number;
+  /** Its result has arrived, but its background agents work on, or have only
+   *  just finished. */
+  ended: boolean;
   /** Tool calls started this turn, by id (the gate and the event stream
    *  can each see a call first). */
   toolIds: Set<string>;
-  /** Time spent waiting on the user, so far, in ms. */
+  /** Time that doesn't count, so far, in ms: spent waiting on the user, with
+   *  nothing at work, or with the PC asleep. */
   waitMs: number;
-  /** Waits in progress (a permission prompt and a question can overlap). */
+  /** Such waits in progress (a permission prompt and a question can overlap). */
   waiting: number;
   waitingSince: number;
   toolAllowance: number | null;
   msAllowance: number | null;
 }
 
-/** How a limit question ended: the user answered, nobody did in time, or
- *  the turn stopped some other way first. */
-type LimitEnding = 'answered' | 'timeout' | 'cancelled';
+/** How a limit question ended: the user answered, nobody did in time, the
+ *  turn stopped some other way first, or the agent stopped waiting for every
+ *  call it held (it stopped the subagent that made them). */
+type LimitEnding = 'answered' | 'timeout' | 'cancelled' | 'withdrawn';
 
 interface PendingLimit {
   requestId: string;
   reached: ReachedLimit;
+  /** Tool calls waiting for the answer. */
+  calls: number;
   answer: Promise<LimitDecision>;
   resolve: (decision: LimitDecision, ending: LimitEnding) => void;
 }
@@ -60,8 +69,13 @@ export interface SessionLimits {
   threadAllowanceUsd: number | null;
   pending: PendingLimit | null;
   /** The user stopped at a limit (or didn't answer): tool calls are refused
-   *  while the turn winds down, until it ends or a new prompt is sent. */
+   *  while the turn and its background agents wind down, until they end or a
+   *  new prompt is sent. */
   stopped: boolean;
+  /** Background agents are running (backgroundAgents). */
+  agentsRunning: boolean;
+  /** Some ran since the last result: the agent may start a turn to report. */
+  agentsToReport: boolean;
 }
 
 /** A result that counts toward spend: its cost is this turn's own. Results
@@ -118,7 +132,7 @@ export function limitsFromHistory(history: readonly AgentEvent[], saved?: SavedT
   threadTokens.input = Math.max(threadTokens.input, saved?.tokens?.input ?? 0);
   threadTokens.output = Math.max(threadTokens.output, saved?.tokens?.output ?? 0);
   if (saved?.allowanceUsd !== undefined) threadAllowanceUsd = Math.max(threadAllowanceUsd ?? 0, saved.allowanceUsd);
-  return { turn: null, threadSpendUsd, threadTokens, threadAllowanceUsd, pending: null, stopped: false };
+  return { turn: null, threadSpendUsd, threadTokens, threadAllowanceUsd, pending: null, stopped: false, agentsRunning: false, agentsToReport: false };
 }
 
 // ─── Daily spend ───
@@ -137,30 +151,59 @@ function saveToday(usd: number, allowanceUsd: number | null, now: number): void 
 // ─── Turns ───
 
 function newTurn(now: number): TurnLimits {
-  return { startedAt: now, toolIds: new Set(), waitMs: 0, waiting: 0, waitingSince: 0, toolAllowance: null, msAllowance: null };
+  return { startedAt: now, ended: false, toolIds: new Set(), waitMs: 0, waiting: 0, waitingSince: 0, toolAllowance: null, msAllowance: null };
+}
+
+/** Stop the turn's clock. Each pause needs its own resumeClock. */
+function pauseClock(turn: TurnLimits, now: number): void {
+  if (turn.waiting++ === 0) turn.waitingSince = now;
+}
+
+function resumeClock(turn: TurnLimits, now: number): void {
+  if (--turn.waiting === 0) turn.waitMs += now - turn.waitingSince;
 }
 
 /** A prompt is going to the agent: start measuring a turn if none is
- *  running, and lift a stop from the turn before. */
+ *  running, and lift a stop from the turn before. Background agents still
+ *  working from that one count toward the new turn from here: the user is
+ *  there, and wants the thread to go on. Not while a limit question about
+ *  them waits for its answer. */
 export function promptSent(limits: SessionLimits, now = Date.now()): void {
   limits.stopped = false;
-  limits.turn ??= newTurn(now);
+  if (limits.turn?.ended && !limits.pending) limits.turn = null;
+  turnActive(limits, now);
 }
 
-/** The agent is replying: a turn it started itself is measured too. */
+/** The agent is replying: a turn it started itself is measured too. One that
+ *  reports on background agents carries on with the turn that started them. */
 export function turnActive(limits: SessionLimits, now = Date.now()): void {
-  limits.turn ??= newTurn(now);
+  const turn = limits.turn ??= newTurn(now);
+  if (!turn.ended) return;
+  turn.ended = false;
+  if (!limits.agentsRunning) resumeClock(turn, now);
 }
 
-/** A tool call the agent made, counted toward this turn's tool calls. Calls
- *  between turns (a background subagent's) count toward no turn. */
+/** Whether the thread has background agents at work, each time its tasks
+ *  change. Their time counts toward the turn that started them, once it has
+ *  ended too; time with nothing at work doesn't. */
+export function backgroundAgents(limits: SessionLimits, running: boolean, now = Date.now()): void {
+  if (running) limits.agentsToReport = true;
+  if (running === limits.agentsRunning) return;
+  limits.agentsRunning = running;
+  if (!limits.turn?.ended) return;
+  if (running) resumeClock(limits.turn, now);
+  else pauseClock(limits.turn, now);
+}
+
+/** A tool call the agent or a subagent made, counted toward this turn's tool
+ *  calls (see TurnLimits for a background subagent's). */
 export function toolCallSeen(limits: SessionLimits, toolUseId: string): void {
   limits.turn?.toolIds.add(toolUseId);
 }
 
-/** The turn ended (its result arrived): add what it cost to the thread's
- *  and today's spend and its tokens to the thread's, and stop measuring it. */
-export function turnEnded(limits: SessionLimits, result: AgentEvent, now = Date.now()): void {
+/** Add what `result` cost to the thread's and today's spend, and its tokens
+ *  to the thread's, for a turn cut short: ending the agent settles the rest. */
+export function addSpend(limits: SessionLimits, result: AgentEvent, now = Date.now()): void {
   const tokens = turnTokens(result);
   limits.threadTokens.input += tokens.input;
   limits.threadTokens.output += tokens.output;
@@ -170,16 +213,33 @@ export function turnEnded(limits: SessionLimits, result: AgentEvent, now = Date.
     const today = todaySpend(now);
     saveToday(today.usd + usd, today.allowanceUsd, now);
   }
-  limits.turn = null;
-  limits.stopped = false;
 }
 
-/** The turn was stopped: whatever it does next isn't measured. */
-export function turnStopped(limits: SessionLimits): void {
-  limits.turn = null;
+/** The turn ended (its result arrived): add what it cost, and stop measuring
+ *  it, unless background agents work on (see TurnLimits). */
+export function turnEnded(limits: SessionLimits, result: AgentEvent, now = Date.now()): void {
+  addSpend(limits, result, now);
+  if (!limits.agentsToReport) limits.stopped = false;
+  turnOver(limits, now);
 }
 
-/** How long the turn has run, without time spent waiting on the user. */
+/** The turn was stopped: whatever it does next isn't measured, unless its
+ *  background agents work on, as Stop leaves them to. */
+export function turnStopped(limits: SessionLimits, now = Date.now()): void {
+  turnOver(limits, now);
+}
+
+function turnOver(limits: SessionLimits, now: number): void {
+  const { turn, agentsRunning, agentsToReport } = limits;
+  if (!agentsToReport) limits.turn = null;
+  else if (turn && !turn.ended) {
+    turn.ended = true;
+    if (!agentsRunning) pauseClock(turn, now);
+  }
+  limits.agentsToReport = agentsRunning;
+}
+
+/** How long the turn has run, without time that doesn't count (waitMs). */
 export function turnElapsedMs(turn: TurnLimits, now = Date.now()): number {
   const waitingNow = turn.waiting > 0 ? now - turn.waitingSince : 0;
   return Math.max(0, now - turn.startedAt - turn.waitMs - waitingNow);
@@ -190,11 +250,17 @@ export function turnElapsedMs(turn: TurnLimits, now = Date.now()): number {
 export function whileWaiting<T>(limits: SessionLimits, wait: Promise<T>, now: () => number = Date.now): Promise<T> {
   const turn = limits.turn;
   if (!turn) return wait;
-  if (turn.waiting++ === 0) turn.waitingSince = now();
-  const done = () => {
-    if (--turn.waiting === 0) turn.waitMs += now() - turn.waitingSince;
-  };
-  return wait.finally(done);
+  pauseClock(turn, now());
+  return wait.finally(() => resumeClock(turn, now()));
+}
+
+/** Don't count the time the PC sleeps toward the turn's minutes, from now
+ *  until the returned function is called. */
+export function whileAsleep(limits: SessionLimits, now = Date.now()): (now?: number) => void {
+  const turn = limits.turn;
+  if (!turn) return () => {};
+  pauseClock(turn, now);
+  return (woke = Date.now()) => resumeClock(turn, woke);
 }
 
 export function limitUsage(limits: SessionLimits, now = Date.now()): LimitUsage {
@@ -226,20 +292,39 @@ export interface LimitGateContext {
 /**
  * Called before a tool call runs. Resolves 'continue' at once while no limit
  * is reached; otherwise asks in the thread and waits. Parallel calls share
- * the one question. 'stop' means refuse the call: the turn is being stopped.
+ * the one question. 'stop' means refuse the call: the turn is being stopped,
+ * or `signal` aborted, as the agent no longer waits for this call. The
+ * question goes once it waits for none of them.
  */
-export function beforeToolUse(ctx: LimitGateContext, toolUseId: string): Promise<LimitDecision> {
+export function beforeToolUse(ctx: LimitGateContext, toolUseId: string, signal?: AbortSignal): Promise<LimitDecision> {
   const { limits } = ctx;
-  if (limits.stopped) return Promise.resolve('stop');
+  if (limits.stopped || signal?.aborted) return Promise.resolve('stop');
   toolCallSeen(limits, toolUseId);
-  if (limits.pending) return limits.pending.answer;
+  if (limits.pending) return hold(limits.pending, signal);
   const now = ctx.now ?? Date.now;
   const reached = reachedLimit(ctx.settings, limitUsage(limits, now()));
   if (!reached) return Promise.resolve('continue');
-  return askToContinue(ctx, reached);
+  return hold(askToContinue(ctx, reached), signal);
 }
 
-function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): Promise<LimitDecision> {
+/** Hold a tool call until `pending` is answered or `signal` aborts. */
+function hold(pending: PendingLimit, signal?: AbortSignal): Promise<LimitDecision> {
+  pending.calls++;
+  if (!signal) return pending.answer;
+  return new Promise((done) => {
+    const onAbort = () => {
+      if (--pending.calls === 0) pending.resolve('stop', 'withdrawn');
+      done('stop');
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void pending.answer.then((decision) => {
+      signal.removeEventListener('abort', onAbort);
+      done(decision);
+    });
+  });
+}
+
+function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLimit {
   const { limits, emit } = ctx;
   const now = ctx.now ?? Date.now;
   const requestId = `limit_${randomUUID()}`;
@@ -251,20 +336,23 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): Promise<Li
       clearTimeout(timer);
       limits.pending = null;
       const allowance = decision === 'continue' ? allow(limits, reached, now()) : undefined;
-      if (decision === 'stop') limits.stopped = true;
+      // Only the calls it held are gone: the thread goes on, and the next
+      // call asks again.
+      if (decision === 'stop' && ending !== 'withdrawn') limits.stopped = true;
       emit({
         type: 'limit_resolved',
         requestId,
         limit: reached.limit,
         decision,
         ...(allowance !== undefined ? { allowance } : {}),
-        ...(ending === 'timeout' ? { reason: 'timeout' as const } : {}),
+        ...(ending === 'timeout' || ending === 'withdrawn' ? { reason: ending } : {}),
       });
       done(decision);
-      if (decision === 'stop' && ending !== 'cancelled') ctx.stopTurn();
+      if (decision === 'stop' && (ending === 'answered' || ending === 'timeout')) ctx.stopTurn();
     };
   });
-  limits.pending = { requestId, reached, answer, resolve };
+  const pending: PendingLimit = { requestId, reached, calls: 0, answer, resolve };
+  limits.pending = pending;
   emit({
     type: 'limit_request',
     requestId,
@@ -273,7 +361,8 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): Promise<Li
     reachedAt: reached.reachedAt,
     nextAllowance: reached.nextAllowance,
   });
-  return whileWaiting(limits, answer, now);
+  void whileWaiting(limits, answer, now);
+  return pending;
 }
 
 /** Let the thread go on to `reached.nextAllowance`. Returns the allowance

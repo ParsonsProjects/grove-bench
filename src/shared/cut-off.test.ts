@@ -42,6 +42,40 @@ describe('openCutOff', () => {
     expect(openCutOff([prompt(), result], true)).toBeNull();
     expect(openCutOff([], true)).toBeNull();
   });
+
+  describe('with no agent running, after a turn that ended', () => {
+    const done: AgentEvent[] = [prompt(), { ...result, at: 1_000 }];
+    const say = (over: object = {}) => ({ type: 'assistant_text', text: 'It found two', uuid: 'u1', ...over }) as AgentEvent;
+    const agents = (ids: string[], over: object = { at: 2_000 }, taskType = 'local_agent') =>
+      ({ type: 'background_tasks_changed', tasks: ids.map((taskId) => ({ taskId, taskType, description: '' })), ...over }) as AgentEvent;
+
+    it('counts a turn the agent started itself', () => {
+      expect(openCutOff([...done, say()])).toBeNull();
+      expect(openCutOff([...done, say()], true)).toEqual({ reason: 'unknown', inferred: true });
+      expect(openCutOff([...done, { type: 'assistant_tool_use', toolName: 'Bash', toolUseId: 't1', toolInput: {}, uuid: 'u2' }, { type: 'tool_result', toolUseId: 't1', content: 'ok', isError: false }], true)).toEqual({ reason: 'unknown', inferred: true });
+      expect(openCutOff([...done, say(), result], true)).toBeNull();
+      expect(openCutOff([...done, say(), exit], true)).toBeNull();
+      // One already marked keeps its reason.
+      expect(openCutOff([...done, say(), cut, exit], true)).toEqual({ reason: 'update', at: 1_000 });
+    });
+
+    it("doesn't take a background subagent's own events for one", () => {
+      expect(openCutOff([...done, say({ parentToolUseId: 't1' })], true)).toBeNull();
+    });
+
+    it('counts background agents that were still at work', () => {
+      const [asked, ended] = done;
+      expect(openCutOff([asked, agents(['a1']), ended, say({ parentToolUseId: 't1' })], true)).toEqual({ reason: 'unknown', inferred: true });
+      expect(openCutOff([asked, agents(['a1']), ended, agents([])], true)).toBeNull();
+      expect(openCutOff([asked, agents(['a1']), ended, exit], true)).toBeNull();
+      expect(openCutOff([asked, agents(['b1'], { at: 2_000 }, 'local_bash'), ended], true)).toBeNull();
+    });
+
+    it('says nothing of histories from before those were dated', () => {
+      expect(openCutOff([prompt(), result, say()], true)).toBeNull();
+      expect(openCutOff([prompt(), agents(['a1'], {}), result], true)).toBeNull();
+    });
+  });
 });
 
 describe('text', () => {

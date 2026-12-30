@@ -75,7 +75,8 @@ class SessionStore {
    *  isUnread, which leaves closed threads out. */
   needsAttention = $state<Record<string, boolean>>({});
 
-  /** Tabs restored at startup whose agent hasn't been reconnected yet. They
+  /** Tabs whose agent isn't there: restored at startup and not reconnected
+   *  yet, or its agent ended by itself. They
    *  stay 'stopped' (no agent process) but still count as open tabs, and
    *  reconnect the first time the user focuses them. */
   deferredResume = $state<Record<string, boolean>>({});
@@ -109,15 +110,15 @@ class SessionStore {
     return this.repos.length > 0;
   }
 
-  /** Whether the session is an open tab: live, or restored and waiting to
-   *  reconnect on first focus. */
+  /** Whether the session is an open tab: live, or waiting to reconnect on
+   *  first focus (restored, or its agent ended by itself). */
   isOpenTab(session: { id: string; status: SessionStatus }): boolean {
     return session.status !== 'stopped' || !!this.deferredResume[session.id];
   }
 
   /** Whether the session counts as unread: flagged, and an open tab. A closed
-   *  one counts as dealt with, so a flag it still carries (its agent stopped
-   *  by itself, say) doesn't count while it is closed. That way the Unread
+   *  one counts as dealt with, so a flag it still carries doesn't count
+   *  while it is closed. That way the Unread
    *  chip never counts a thread the Threads list leaves out. */
   isUnread(session: { id: string; status: SessionStatus }): boolean {
     return !!this.needsAttention[session.id] && this.isOpenTab(session);
