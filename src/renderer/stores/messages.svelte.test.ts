@@ -1519,22 +1519,55 @@ describe('sendCommand', () => {
     };
   }
 
-  it('syncs mode on /plan command', () => {
+  it('/plan and /code switch the mode, also while the agent works, and are not sent', () => {
     modes('default', 'plan', 'acceptEdits');
-    messageStore.sendCommand(SID, '/plan');
+    messageStore.setIsRunning(SID, true);
+    expect(messageStore.submitCommand(SID, '/plan')).toBe('sent');
     expect(messageStore.getMode(SID)).toBe('plan');
-  });
-
-  it('syncs mode on /code command', () => {
-    modes('default', 'plan', 'acceptEdits');
-    messageStore.modeBySession[SID] = 'plan';
+    expect(mockGroveBench.setMode).toHaveBeenLastCalledWith(SID, 'plan');
     messageStore.sendCommand(SID, '/code');
     expect(messageStore.getMode(SID)).toBe('default');
+    expect(mockGroveBench.setMode).toHaveBeenLastCalledWith(SID, 'default');
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+    expect(messageStore.getQueue(SID)).toEqual([]);
+    expect(messageStore.getMessages(SID)).toEqual([]);
   });
 
-  it('syncs mode on /plan before the controls have loaded', () => {
+  it('switches the mode on /plan before the controls have loaded', () => {
     messageStore.sendCommand(SID, '/plan');
     expect(messageStore.getMode(SID)).toBe('plan');
+    expect(mockGroveBench.setMode).toHaveBeenCalledWith(SID, 'plan');
+  });
+
+  it('shows the old mode again, and says so, when the switch fails', async () => {
+    messageStore.modeBySession[SID] = 'acceptEdits';
+    mockGroveBench.setMode.mockRejectedValueOnce(new Error('no such mode'));
+    messageStore.sendCommand(SID, '/plan');
+    await vi.waitFor(() => expect(messageStore.getMode(SID)).toBe('acceptEdits'));
+    expect(messageStore.getMessages(SID)).toEqual([expect.objectContaining({ kind: 'system', level: 'warning' })]);
+  });
+
+  it('keeps a mode picked after the one that failed', async () => {
+    let fail!: (e: Error) => void;
+    mockGroveBench.setMode.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+    const first = messageStore.setMode(SID, 'plan');
+    await messageStore.setMode(SID, 'readSafe');
+    fail(new Error('no such mode'));
+    await first;
+    expect(messageStore.getMode(SID)).toBe('readSafe');
+  });
+
+  it('sends the message queued behind a /plan that waited in the queue', () => {
+    modes('default', 'acceptEdits');
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitCommand(SID, '/plan');
+    messageStore.submitMessage(SID, { displayText: 'next', outgoing: 'next' });
+    // The thread was handed to an agent with Plan mode meanwhile.
+    modes('default', 'plan');
+    messageStore.setIsRunning(SID, false);
+    messageStore.flushQueue(SID);
+    expect(mockGroveBench.setMode).toHaveBeenCalledWith(SID, 'plan');
+    expect(mockGroveBench.sendMessage.mock.calls.map((c) => c[1])).toEqual(['next']);
   });
 
   it("leaves the mode alone for an agent without Plan mode, which takes /plan as text", () => {

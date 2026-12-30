@@ -396,7 +396,9 @@ export interface AgentQueryHandle {
   // ─── Optional runtime controls — check adapter capabilities first ───
 
   setModel?(model: string): Promise<void>;
-  setPermissionMode?(mode: PermissionMode): void;
+  /** Rejects when the agent didn't take the mode, which leaves it in the
+   *  one it was in. */
+  setPermissionMode?(mode: PermissionMode): void | Promise<void>;
   /** Apply a declared control (anything but permissionMode) mid-session.
    *  Adapters map the value to their provider's mechanism (token budgets,
    *  effort params, flag settings, ...). Values are pre-validated against

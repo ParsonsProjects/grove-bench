@@ -40,7 +40,7 @@ There is one group per agent, each with:
   - For agents that speak ACP (Gemini CLI, GitHub Copilot CLI and any you add), Grove Bench applies the modes itself, on the requests the agent sends before it runs a tool. **Ask** puts every request to you, **Edit** approves file edits inside the worktree, and **Read-safe** also approves read-only commands inside the worktree. The agent's own modes and options (for example Gemini CLI's YOLO or Plan) show as separate controls once a thread has started
 - **Default effort**, **Default thinking**, **Default speed**: The thread controls the agent declares for its default model (for Claude Agent, each one shows only when the default model offers it). Pick the value new threads start with; each thread can still change it from the message box
 
-If a thread starts on a model that doesn't offer the saved mode, it starts in Code instead.
+If a thread starts on a model that doesn't offer the saved mode, it starts in Ask instead.
 
 **All agents** holds the settings that apply to every agent:
 

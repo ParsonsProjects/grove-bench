@@ -2879,9 +2879,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         }
       },
 
-      setPermissionMode(mode) {
+      async setPermissionMode(mode) {
+        const before = ctx.groveMode;
         ctx.groveMode = mode;
-        void q.setPermissionMode(toSdkPermissionMode(mode));
+        try {
+          await q.setPermissionMode(toSdkPermissionMode(mode));
+        } catch (e) {
+          if (ctx.groveMode === mode) ctx.groveMode = before;
+          throw e;
+        }
       },
 
       async setControl(controlId: string, value: string) {

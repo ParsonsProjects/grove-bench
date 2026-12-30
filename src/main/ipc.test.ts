@@ -26,7 +26,7 @@ const m = vi.hoisted(() => {
     ),
     worktreeManager: fns(
       'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
-      'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getAdapterType', 'getThreadLimits', 'remove',
+      'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'listRepos', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote',
@@ -962,10 +962,11 @@ describe('conversation lifecycle', () => {
     }
   });
 
-  it('SESSION_RESUME restarts on the saved provider session, model and agent', async () => {
+  it('SESSION_RESUME restarts on the saved provider session, model, mode and agent', async () => {
     m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
     m.worktreeManager.getProviderSessionId.mockResolvedValue('prov-1');
     m.worktreeManager.getModel.mockResolvedValue('opus');
+    m.worktreeManager.getPermissionMode.mockResolvedValue('plan');
     m.worktreeManager.getAdapterType.mockResolvedValue('codex');
     m.worktreeManager.getThreadLimits.mockResolvedValue({ spendUsd: 2.5, allowanceUsd: 5 });
 
@@ -975,7 +976,7 @@ describe('conversation lifecycle', () => {
     await result;
 
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({
-      id: 's1', cwd: wt, resumeSessionId: 'prov-1', model: 'opus', adapterType: 'codex', savedLimits: { spendUsd: 2.5, allowanceUsd: 5 },
+      id: 's1', cwd: wt, resumeSessionId: 'prov-1', model: 'opus', savedMode: 'plan', adapterType: 'codex', savedLimits: { spendUsd: 2.5, allowanceUsd: 5 },
     }));
   });
 

@@ -57,7 +57,7 @@ import {
 import { nextContextUsage, sameContextUsage } from './session-context-usage.js';
 import { contextBreakdownLines, promptPartSizes } from './token-usage-log.js';
 import {
-  readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode,
+  readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode, restoredPermissionMode,
   initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt,
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
@@ -390,6 +390,8 @@ class AgentSessionManager {
     window: BrowserWindow;
     resumeSessionId?: string;
     permissionMode?: PermissionMode;
+    /** The mode the thread was in when last saved, when it is reopened. */
+    savedMode?: PermissionMode;
     appendSystemPrompt?: string | null;
     customSystemPrompt?: string | null;
     allowedTools?: string[] | null;
@@ -440,9 +442,11 @@ class AgentSessionManager {
     const appSettings = settings.getSettings();
     const initialModel = opts.model ?? (appSettings.defaultModels?.[adapter.id] || adapter.getModels()[0]?.id || null);
     // The saved default mode is kept per agent with its other control defaults.
+    const defaultMode = appSettings.adapterDefaults?.[adapter.id]?.[CONTROL_IDS.permissionMode];
     const effectivePermissionMode = startingPermissionMode(
-      adapter, initialModel, opts.permissionMode, appSettings.adapterDefaults?.[adapter.id]?.[CONTROL_IDS.permissionMode],
+      adapter, initialModel, opts.permissionMode ?? restoredPermissionMode(opts.savedMode, defaultMode), defaultMode,
     );
+    this.saveMode(id, effectivePermissionMode);
     // Archive expired thread notes first, so the memory index never lists them.
     memoryCompact.expireSessionNotes(repoPath);
     // Path rules, linked projects, project memory, caveman mode and the
@@ -1764,14 +1768,25 @@ class AgentSessionManager {
     };
   }
 
-  setMode(id: string, mode: string): void {
+  private saveMode(id: string, mode: PermissionMode): void {
+    worktreeManager.savePermissionMode(id, mode).catch((e) => {
+      logger.warn(`Failed to persist permission mode for ${id}:`, e);
+    });
+  }
+
+  /** Switch a thread's permission mode, at once and for when it is reopened.
+   *  Rejects, leaving it in the mode it was in, when it can't have that one
+   *  or the agent didn't take it: the window then shows the old one again. */
+  async setMode(id: string, mode: string): Promise<void> {
+    // Picked while the thread is still being set up, which can take two steps.
+    while (!this.sessions.has(id) && this.hasPendingSetup(id)) await this.setupSettled(id);
     const session = this.sessions.get(id);
-    if (!session) return;
-    // Only modes the app offers. The value comes over IPC, and anything else
+    if (!session) throw new Error('This thread has no agent running');
+    // Only modes the agent offers. The value comes over IPC, and anything else
     // (e.g. the SDK's bypassPermissions) would be passed to the SDK as-is.
-    if (!isPermissionMode(mode)) {
-      logger.warn(`[setMode] session=${id} ignored unknown permission mode: ${mode}`);
-      return;
+    const offered = session.adapter.getControls(session.model).find((d) => d.id === CONTROL_IDS.permissionMode)?.options;
+    if (!isPermissionMode(mode) || (offered && !offered.some((o) => o.value === mode))) {
+      throw new Error(`${session.adapter.displayName} has no such mode on this model: ${mode}`);
     }
 
     const prevMode = session.permissionMode;
@@ -1779,6 +1794,7 @@ class AgentSessionManager {
     // Always update permissionMode on the session so it persists across
     // stop/restart cycles — even when queryHandle is temporarily null.
     session.permissionMode = mode;
+    this.saveMode(id, mode);
 
     // Entering read-safe mode with a live query: the sandbox is only applied
     // at query start, so until the next (re)start the read-only classifier is
@@ -1799,12 +1815,17 @@ class AgentSessionManager {
     }
 
     // Pass the mode to the adapter so the SDK is kept in sync.
-    if (session.queryHandle?.setPermissionMode) {
-      try {
-        session.queryHandle.setPermissionMode(mode);
-      } catch (e) {
-        logger.warn(`Failed to set mode for session ${id}:`, e);
-      }
+    const handle = session.queryHandle;
+    try {
+      await handle?.setPermissionMode?.(mode);
+    } catch (e) {
+      logger.warn(`Failed to set mode for session ${id}:`, e);
+      // Another choice was made meanwhile, or the agent has gone: the next one
+      // starts in this mode.
+      if (session.permissionMode !== mode || session.queryHandle !== handle || session.agentEnded) return;
+      session.permissionMode = prevMode;
+      this.saveMode(id, prevMode);
+      throw e;
     }
   }
 
@@ -1863,7 +1884,7 @@ class AgentSessionManager {
         // per-model option (native auto mode is not offered on every model),
         // so it falls back the same way — and the SDK and renderer are told.
         if (!d.options.some((o) => o.value === session.permissionMode)) {
-          this.setMode(session.id, d.default);
+          this.setMode(session.id, d.default).catch(() => { /* logged there */ });
           session.emit?.({ type: 'mode_sync', mode: session.permissionMode, source: 'session' });
         }
         continue;
@@ -3039,7 +3060,8 @@ class AgentSessionManager {
   /**
    * Hand a conversation to another agent. The thread, worktree and
    * checkpoints stay; the new agent starts a session of its own, on its
-   * default model, keeping the conversation's mode where it offers it. With
+   * default model, keeping the conversation's mode where it offers it (Auto:
+   * see restoredPermissionMode). With
    * `transcript`, the next message carries a short transcript of the
    * conversation (agent-handoff.ts); the user agreed to that in the dialog.
    */
@@ -3078,7 +3100,9 @@ class AgentSessionManager {
       // A guess the old agent is still writing isn't wanted, and its
       // failures say nothing about the new one.
       this.promptSuggestions.forget(id);
-      session.permissionMode = startingPermissionMode(adapter, model, session.permissionMode, defaults?.[CONTROL_IDS.permissionMode]);
+      const defaultMode = defaults?.[CONTROL_IDS.permissionMode];
+      session.permissionMode = startingPermissionMode(adapter, model, restoredPermissionMode(session.permissionMode, defaultMode), defaultMode);
+      this.saveMode(id, session.permissionMode);
       session.controls = initialControls(adapter, model, defaults);
       // Tool names are the old agent's: an "always allow" for its Bash says
       // nothing about the new one's commands.

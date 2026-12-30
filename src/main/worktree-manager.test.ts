@@ -1501,6 +1501,19 @@ describe('manifest in memory', () => {
     expect(savedManifest).toEqual({ 'wt-1': { ...entry('a'), model: 'opus', providerSessionId: 'prov-1' } });
   });
 
+  it("keeps a thread's permission mode, and gives back only one there is", async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': entry('a'), 'wt-2': { ...entry('b'), permissionMode: 'bypassPermissions' } }));
+    expect(await manager.getPermissionMode('wt-1')).toBeUndefined();
+    await manager.savePermissionMode('wt-1', 'plan');
+    expect(savedManifest).toMatchObject({ 'wt-1': { permissionMode: 'plan' } });
+    expect(await manager.getPermissionMode('wt-1')).toBe('plan');
+    expect(await manager.getPermissionMode('wt-2')).toBeUndefined();
+    const writes = mockFs.writeFile.mock.calls.length;
+    await manager.savePermissionMode('wt-1', 'plan');
+    await manager.savePermissionMode('gone', 'plan');
+    expect(mockFs.writeFile).toHaveBeenCalledTimes(writes);
+  });
+
   it('a change waiting behind a failed write is written by the next one', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': entry('a') }));
     const write = holdNextWrite();

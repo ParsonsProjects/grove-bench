@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AdapterEvent, AgentAdapter, AgentQueryHandle, AdapterConfig, PermissionResponse } from './adapters/types.js';
 import type { ManagedSession } from './session-types.js';
+import type { PermissionMode } from '../shared/types.js';
 import { IPC, PERMISSION_TIMEOUT_MINUTES, type AgentEvent, type AgentSystemInfo, type McpServerInfo } from '../shared/types.js';
 import * as fs from 'node:fs';
 import path from 'node:path';
@@ -59,6 +60,7 @@ vi.mock('./worktree-manager.js', () => ({
     saveProviderSessionId: vi.fn().mockResolvedValue(undefined),
     updateLastActive: vi.fn().mockResolvedValue(undefined),
     saveModel: vi.fn().mockResolvedValue(undefined),
+    savePermissionMode: vi.fn().mockResolvedValue(undefined),
     getModel: vi.fn().mockResolvedValue(undefined),
     getAdapterType: vi.fn().mockResolvedValue(undefined),
     getAgentAndModel: vi.fn().mockResolvedValue({}),
@@ -2364,7 +2366,7 @@ describe('read-safe sandbox warning', () => {
     await vi.waitFor(() => expect(sessionManager.getSession('test-rs-switch')?.queryHandle).toBeTruthy());
     expect(warnings(win)).toHaveLength(0);
 
-    sessionManager.setMode('test-rs-switch', 'readSafe');
+    await sessionManager.setMode('test-rs-switch', 'readSafe');
 
     expect(warnings(win).length).toBeGreaterThan(0);
     await sessionManager.destroySession('test-rs-switch');
@@ -2378,7 +2380,7 @@ describe('read-safe sandbox warning', () => {
     });
     await vi.waitFor(() => expect(sessionManager.getSession('test-rs-acp')?.queryHandle).toBeTruthy());
 
-    sessionManager.setMode('test-rs-acp', 'readSafe');
+    await sessionManager.setMode('test-rs-acp', 'readSafe');
 
     // Nothing about a sandbox arriving at the next restart: it never will.
     expect(warnings(win)).toEqual([{ type: 'status', level: 'warning', message: READ_SAFE_NO_SANDBOX_WARNING }]);
@@ -2396,6 +2398,42 @@ describe('read-safe sandbox warning', () => {
   });
 });
 
+describe('a reopened thread\'s permission mode', () => {
+  // Restarts it as SESSION_RESUME does, with the mode saved for it.
+  async function reopened(savedMode: PermissionMode | undefined, defaultMode: string | undefined, model = 'mock-model') {
+    settingsMock.getSettings.mockImplementation(() => ({ ...baseSettings(), ...(defaultMode ? { adapterDefaults: { mock: { permissionMode: defaultMode } } } : {}) }));
+    await sessionManager.createSession({
+      id: 'test-reopen', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', model, savedMode,
+    });
+    const mode = sessionManager.getSession('test-reopen')!.permissionMode;
+    await sessionManager.destroySession('test-reopen');
+    return mode;
+  }
+  const baseSettings = () => ({ defaultSystemPromptAppend: null, toolAllowRules: [], toolDenyRules: [], workingDirectories: [], cavemanMode: 'off' });
+  afterEach(() => {
+    settingsMock.getSettings.mockImplementation(baseSettings);
+  });
+
+  it('is the one it was in, not the default', async () => {
+    const { worktreeManager } = await import('./worktree-manager.js');
+    expect(await reopened('plan', 'acceptEdits')).toBe('plan');
+    expect(worktreeManager.savePermissionMode).toHaveBeenLastCalledWith('test-reopen', 'plan');
+    expect(await reopened('default', 'acceptEdits')).toBe('default');
+    // Saved before modes were.
+    expect(await reopened(undefined, 'acceptEdits')).toBe('acceptEdits');
+  });
+
+  it('is Auto only when new threads start in it too', async () => {
+    expect(await reopened('auto', undefined)).toBe('default');
+    expect(await reopened('auto', 'plan')).toBe('plan');
+    expect(await reopened('auto', 'auto')).toBe('auto');
+  });
+
+  it("is the agent's own default when it no longer offers the saved one", async () => {
+    expect(await reopened('auto', 'auto', 'mock-lite')).toBe('default');
+  });
+});
+
 describe('AgentSessionManager.setMode()', () => {
   it('refuses a mode the app does not offer, such as the SDK\'s bypassPermissions', async () => {
     await sessionManager.createSession({
@@ -2405,11 +2443,65 @@ describe('AgentSessionManager.setMode()', () => {
     const session = sessionManager.getSession('test-mode-bypass')!;
     const before = session.permissionMode;
 
-    sessionManager.setMode('test-mode-bypass', 'bypassPermissions');
+    await expect(sessionManager.setMode('test-mode-bypass', 'bypassPermissions')).rejects.toThrow('no such mode');
 
     expect(session.permissionMode).toBe(before);
     expect(session.queryHandle!.setPermissionMode).not.toHaveBeenCalledWith('bypassPermissions');
     await sessionManager.destroySession('test-mode-bypass');
+  });
+
+  it('refuses a mode the agent does not offer on this model', async () => {
+    await sessionManager.createSession({
+      id: 'test-mode-lite', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', model: 'mock-lite',
+    });
+    await expect(sessionManager.setMode('test-mode-lite', 'auto')).rejects.toThrow('no such mode');
+    expect(sessionManager.getSession('test-mode-lite')!.permissionMode).toBe('default');
+    await expect(sessionManager.setMode('test-mode-gone', 'plan')).rejects.toThrow('no agent running');
+    await sessionManager.destroySession('test-mode-lite');
+  });
+
+  it("goes back to the old mode, and keeps that one, when the agent doesn't take the new one", async () => {
+    const { worktreeManager } = await import('./worktree-manager.js');
+    await sessionManager.createSession({
+      id: 'test-mode-fail', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', permissionMode: 'acceptEdits',
+    });
+    await vi.waitFor(() => expect(sessionManager.getSession('test-mode-fail')?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession('test-mode-fail')!;
+    vi.mocked(session.queryHandle!.setPermissionMode!).mockRejectedValueOnce(new Error('Auto mode is off'));
+
+    await expect(sessionManager.setMode('test-mode-fail', 'plan')).rejects.toThrow('Auto mode is off');
+
+    expect(session.permissionMode).toBe('acceptEdits');
+    expect(vi.mocked(worktreeManager.savePermissionMode).mock.calls.filter(([id]) => id === 'test-mode-fail').map(([, mode]) => mode))
+      .toEqual(['acceptEdits', 'plan', 'acceptEdits']);
+    await sessionManager.destroySession('test-mode-fail');
+  });
+
+  it('keeps the new mode for an agent that has ended, which starts in it again', async () => {
+    await sessionManager.createSession({
+      id: 'test-mode-ended', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    await vi.waitFor(() => expect(sessionManager.getSession('test-mode-ended')?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession('test-mode-ended')!;
+    vi.mocked(session.queryHandle!.setPermissionMode!).mockRejectedValueOnce(new Error('closed'));
+    session.agentEnded = true;
+
+    await sessionManager.setMode('test-mode-ended', 'plan');
+
+    expect(session.permissionMode).toBe('plan');
+    await sessionManager.destroySession('test-mode-ended');
+  });
+
+  it('waits for a thread that is still being set up', async () => {
+    let ready!: () => void;
+    sessionManager.trackPendingSetup('test-mode-setup', new Promise<void>((resolve) => { ready = resolve; }).then(() => sessionManager.createSession({
+      id: 'test-mode-setup', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    })));
+    const switching = sessionManager.setMode('test-mode-setup', 'plan');
+    ready();
+    await switching;
+    expect(sessionManager.getSession('test-mode-setup')!.permissionMode).toBe('plan');
+    await sessionManager.destroySession('test-mode-setup');
   });
 
   it('stores permissionMode on session even without queryHandle', async () => {
@@ -2423,7 +2515,7 @@ describe('AgentSessionManager.setMode()', () => {
       adapterType: 'mock',
     });
 
-    sessionManager.setMode('test-mode', 'acceptEdits');
+    await sessionManager.setMode('test-mode', 'acceptEdits');
     const session = sessionManager.getSession('test-mode');
     expect(session?.permissionMode).toBe('acceptEdits');
 
@@ -2447,7 +2539,7 @@ describe('AgentSessionManager.setMode()', () => {
     mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 's', model: 'm', tools: [] });
     await new Promise((r) => setTimeout(r, 50));
 
-    sessionManager.setMode('test-mode2', 'acceptEdits');
+    await sessionManager.setMode('test-mode2', 'acceptEdits');
 
     const session = sessionManager.getSession('test-mode2');
     // Every app mode is passed to the adapter, which decides which it offers
@@ -4102,7 +4194,7 @@ describe('AgentSessionManager sleep and wake', () => {
 
   it('wakes on the same transcript with its mode, controls and always-allowed tools', async () => {
     const { win, session } = await startSession('test-wake');
-    sessionManager.setMode('test-wake', 'plan');
+    await sessionManager.setMode('test-wake', 'plan');
     await sessionManager.setControl('test-wake', 'thinking', 'low');
     session.alwaysAllowedTools.add('Bash(npm test)');
 
@@ -6681,7 +6773,7 @@ describe('AgentSessionManager session controls', () => {
 
   it('setModel falls the permission mode back to the default when the new model does not offer it', async () => {
     const session = await createWithHandle('ctl-mode-model');
-    sessionManager.setMode('ctl-mode-model', 'auto');
+    await sessionManager.setMode('ctl-mode-model', 'auto');
     expect(session.permissionMode).toBe('auto');
     expect(session.queryHandle!.setPermissionMode).toHaveBeenLastCalledWith('auto');
 
@@ -6693,7 +6785,7 @@ describe('AgentSessionManager session controls', () => {
     expect(syncs.at(-1)).toEqual({ type: 'mode_sync', mode: 'default', source: 'session' });
 
     // A mode the new model still offers is left alone.
-    sessionManager.setMode('ctl-mode-model', 'readSafe');
+    await sessionManager.setMode('ctl-mode-model', 'readSafe');
     await sessionManager.setModel('ctl-mode-model', 'mock-model');
     expect(session.permissionMode).toBe('readSafe');
 
@@ -6788,6 +6880,20 @@ describe('AgentSessionManager.switchAgent', () => {
       exists.mockImplementation(() => false);
       Object.defineProperty(mockAdapter, 'capabilities', { value: { ...mockAdapter.capabilities, additionalDirectoryInstructions: undefined }, configurable: true });
     }
+  });
+
+  it('keeps the mode with the new agent, but for an Auto its new threads would not start in', async () => {
+    const { worktreeManager } = await import('./worktree-manager.js');
+    otherAgent();
+    await sessionManager.createSession({ id: 'sw-mode', branch: 'main', cwd: '/wt/sw-mode', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', permissionMode: 'plan' });
+    const session = sessionManager.getSession('sw-mode')!;
+    await sessionManager.switchAgent('sw-mode', 'other', { transcript: false });
+    expect(session.permissionMode).toBe('plan');
+    await sessionManager.setMode('sw-mode', 'auto');
+    await sessionManager.switchAgent('sw-mode', 'mock', { transcript: false });
+    expect(session.permissionMode).toBe('default');
+    expect(worktreeManager.savePermissionMode).toHaveBeenLastCalledWith('sw-mode', 'default');
+    await sessionManager.destroySession('sw-mode');
   });
 
   it('hands the conversation to the new agent, which gets a short transcript with the next message only', async () => {

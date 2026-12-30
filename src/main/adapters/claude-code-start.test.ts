@@ -731,11 +731,18 @@ describe('ClaudeCodeAdapter.start(): tool calls', () => {
     it('follows a mode changed while it runs', async () => {
       const { options, handle } = await start();
       expect(await options.canUseTool(...write('/repo/wt/a.ts'), plain)).toMatchObject({ behavior: 'deny' });
-      handle.setPermissionMode!('acceptEdits');
+      await handle.setPermissionMode!('acceptEdits');
       expect(await options.canUseTool(...write('/repo/wt/a.ts'), plain)).toMatchObject({ behavior: 'allow' });
-      handle.setPermissionMode!('default');
+      await handle.setPermissionMode!('default');
       expect(await options.canUseTool(...write('/repo/wt/a.ts'), plain)).toMatchObject({ behavior: 'deny' });
     });
+  });
+
+  it("stays in the mode it was in when Claude Code doesn't take the new one", async () => {
+    const { options, handle, fake } = await start();
+    fake.q.setPermissionMode.mockRejectedValueOnce(new Error('no'));
+    await expect(handle.setPermissionMode!('acceptEdits')).rejects.toThrow('no');
+    expect(await options.canUseTool('Write', { file_path: '/repo/wt/a.ts', content: 'x' }, { toolUseID: 'tu1' })).toMatchObject({ behavior: 'deny' });
   });
 
   it('says when an ask rule or a hook wants the prompt, so Read-safe asks', async () => {
@@ -882,8 +889,8 @@ describe('ClaudeCodeAdapter.start(): the handle', () => {
   it('changes the model, and the mode, Read-safe as default', async () => {
     const { handle, fake } = await start();
     await handle.setModel!('claude-sonnet-4-6');
-    handle.setPermissionMode!('readSafe');
-    handle.setPermissionMode!('plan');
+    await handle.setPermissionMode!('readSafe');
+    await handle.setPermissionMode!('plan');
     expect(fake.q.setModel).toHaveBeenCalledWith('claude-sonnet-4-6');
     expect(fake.q.setPermissionMode.mock.calls).toEqual([['default'], ['plan']]);
   });

@@ -1349,7 +1349,22 @@ class MessageStore {
       this.openRewindDialog(sessionId);
       return 'sent';
     }
+    if (this.switchModeCommand(sessionId, trimmed)) return 'sent';
     return this.submitOrQueue(sessionId, { displayText: trimmed, outgoing: trimmed, isCommand: true });
+  }
+
+  /** /plan and /code switch the mode, as the message box's own picker does,
+   *  for an agent with Plan mode (Claude Code's, which doesn't take either
+   *  command from Grove). To another agent they are only text. Before its
+   *  controls have loaded the agent is taken to have it; main refuses a mode
+   *  it doesn't offer. */
+  private switchModeCommand(sessionId: string, command: string): boolean {
+    const mode = command === '/plan' ? 'plan' : command === '/code' ? 'default' : null;
+    if (!mode) return false;
+    const modeControl = this.getControlDescriptors(sessionId).find((d) => d.id === CONTROL_IDS.permissionMode);
+    if (modeControl && !modeControl.options.some((o) => o.value === 'plan')) return false;
+    void this.setMode(sessionId, mode);
+    return true;
   }
 
   private submitOrQueue(sessionId: string, item: Omit<QueuedMessage, 'id'>): 'sent' | 'queued' {
@@ -1815,6 +1830,11 @@ class MessageStore {
   }
 
   private dispatch(sessionId: string, item: Omit<QueuedMessage, 'id'>) {
+    if (item.isCommand && this.switchModeCommand(sessionId, item.outgoing)) {
+      // No turn follows whose end would send the next one.
+      this.flushQueue(sessionId);
+      return;
+    }
     this.startedOn(sessionId, item.about ?? []);
     if (item.isCommand) {
       this.sendCommand(sessionId, item.outgoing);
@@ -1947,8 +1967,11 @@ class MessageStore {
     } catch (e) {
       // Roll back to previous mode if the IPC failed
       console.warn('[setMode] IPC failed, rolling back:', e);
+      // Unless another was picked meanwhile.
+      if (this.modeBySession[sessionId] !== mode) return;
       this.modeBySession[sessionId] = previousMode;
       delete this.userExplicitMode[sessionId];
+      this.pushMessage(sessionId, { kind: 'system', id: nextId(), level: 'warning', text: "Couldn't switch the mode. The thread is still in the one it was in." });
     }
   }
 
@@ -3278,22 +3301,12 @@ class MessageStore {
       this.openRewindDialog(sessionId);
       return;
     }
+    if (this.switchModeCommand(sessionId, trimmed)) return;
     if (trimmed === '/clear') {
       this.pendingClear[sessionId] = true;
     }
     // Like a prompt, a command moves the thread on from the suggestion.
     this.clearPromptSuggestion(sessionId);
-    // Sync mode when user issues mode-changing slash commands, for an agent
-    // with Plan mode (Claude Code's). To another agent they are only text.
-    // Before its controls have loaded, the agent is taken to have it, as
-    // before agents could differ.
-    const modeControl = this.getControlDescriptors(sessionId).find((d) => d.id === CONTROL_IDS.permissionMode);
-    const hasPlanMode = !modeControl || modeControl.options.some((o) => o.value === 'plan');
-    if (hasPlanMode && trimmed === '/plan') {
-      this.modeBySession[sessionId] = 'plan';
-    } else if (hasPlanMode && trimmed === '/code') {
-      this.modeBySession[sessionId] = 'default';
-    }
     this.pushMessage(sessionId, {
       kind: 'user',
       id: nextId(),

@@ -786,6 +786,8 @@ export function registerHandlers() {
       const providerSessionId = await worktreeManager.getProviderSessionId(id);
       // Restore the model the session last ran with (falls back to default if unset)
       const savedModel = await worktreeManager.getModel(id);
+      // ...in the permission mode it was in
+      const savedMode = await worktreeManager.getPermissionMode(id);
       // ...on the agent it ran with. A Codex conversation must not come back on Claude.
       const adapterType = await worktreeManager.getAdapterType(id);
       // ...and what it has spent, which its history may no longer add up to.
@@ -802,6 +804,7 @@ export function registerHandlers() {
         window: win,
         resumeSessionId: providerSessionId,
         model: savedModel,
+        savedMode,
         adapterType,
         noGit: !!worktree.noGit,
         savedLimits,
@@ -1402,7 +1405,7 @@ export function registerHandlers() {
   });
 
   ipcMain.handle(IPC.AGENT_SET_MODE, (_event, sessionId: string, mode: string) => {
-    sessionManager.setMode(sessionId, mode);
+    return sessionManager.setMode(sessionId, mode);
   });
 
   ipcMain.handle(IPC.AGENT_SET_MODEL, (_event, sessionId: string, model?: string) => {
