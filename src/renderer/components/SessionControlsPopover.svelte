@@ -33,7 +33,7 @@
   /** The line it opens on: the plan usage when an alert sent you here. */
   let initial = $state('model');
   $effect(() => { if (!open) initial = 'model'; });
-  let adapters = $state<Array<Pick<AgentSummary, 'id' | 'displayName' | 'stage'>>>([]);
+  let adapters = $state<Array<Pick<AgentSummary, 'id' | 'displayName' | 'stage'> & { asksProjectSettings: boolean }>>([]);
 
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   // Sessions always carry an agentType; the first registered adapter is the
@@ -118,6 +118,17 @@
     }
   }
 
+  let asksProjectSettings = $derived(adapters.find((a) => a.id === agentType)?.asksProjectSettings === true);
+  /** Drop the answer about the project's own settings, so the thread asks. */
+  async function askProjectSettings(): Promise<string> {
+    if (!(await window.groveBench.askProjectSettingsAgain(sessionId))) return 'This project has nothing to ask about.';
+    if (running) return 'The thread asks when the agent finishes.';
+    if (session?.status === 'sleeping') return 'The thread asks with your next message.';
+    // The question is in the thread now.
+    open = false;
+    return '';
+  }
+
   /** Leave this conversation on its agent and start a new one with
    *  `adapterId` in the same project, as a draft. */
   function startWithAgent(adapterId: string) {
@@ -128,7 +139,7 @@
 
   onMount(() => {
     window.groveBench.listAdapters().then((list) => {
-      adapters = list.map((a) => ({ id: a.id, displayName: a.displayName, stage: a.stage }));
+      adapters = list.map((a) => ({ id: a.id, displayName: a.displayName, stage: a.stage, asksProjectSettings: a.capabilities?.asksProjectSettings === true }));
     }).catch(() => {});
   });
 </script>
@@ -189,6 +200,7 @@
       {controls}
       valueOf={(id: string) => messageStore.getControlValue(sessionId, id)}
       oncontrol={choose}
+      onaskproject={asksProjectSettings ? askProjectSettings : undefined}
       {initial}
     />
     </div>

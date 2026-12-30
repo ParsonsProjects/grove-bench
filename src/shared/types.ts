@@ -2141,6 +2141,9 @@ export interface GroveBenchAPI {
   /** Context-window cost of each MCP server's tools. Empty when the
    *  conversation has no live query or the agent can't report it. */
   getMcpContextCost(sessionId: string): Promise<McpServerContextCost[]>;
+  /** Ask again whether the thread's agent may use the project's own settings.
+   *  Resolves to false when there is nothing to ask about. */
+  askProjectSettingsAgain(sessionId: string): Promise<boolean>;
   /** Skills visible to a session (its agent's project and user folders).
    *  Resolves the session's worktree when it is running; `fallbackPath`
    *  (typically the repo path) covers stopped sessions. */
@@ -3344,6 +3347,7 @@ export const IPC = {
   AGENT_MCP_TOGGLE: 'agent:mcpToggle',
   AGENT_MCP_AUTHENTICATE: 'agent:mcpAuthenticate',
   AGENT_MCP_CONTEXT_COST: 'agent:mcpContextCost',
+  AGENT_ASK_PROJECT_SETTINGS: 'agent:askProjectSettings',
   AGENT_MCP_RECONNECT_DOWN: 'agent:mcpReconnectDown',
   /** main → renderer: a thread's live MCP status after a background reconnect. */
   AGENT_MCP_STATUS: 'agent:mcpStatus',

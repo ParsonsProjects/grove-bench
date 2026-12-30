@@ -15,11 +15,14 @@ import type {
 // ─── Tool calls ───
 
 /** Merge an update into the call as known so far. Absent and null fields
- *  leave the earlier value (the ACP rule for tool_call_update). */
+ *  leave the earlier value (the ACP rule for tool_call_update), and so does an
+ *  empty input: OpenCode 1.19.6 asks about an MCP call it has sent the input
+ *  of with `rawInput: {}`. */
 export function mergeToolCall(prev: AcpToolCall | undefined, update: AcpToolCall): AcpToolCall {
   const next: AcpToolCall = { ...(prev ?? { toolCallId: update.toolCallId }) };
   for (const key of ['title', 'name', 'kind', 'status', 'content', 'locations', 'rawInput', 'rawOutput'] as const) {
     const v = update[key];
+    if (key === 'rawInput' && next.rawInput != null && v && typeof v === 'object' && Object.keys(v).length === 0) continue;
     if (v !== undefined && v !== null) (next as unknown as Record<string, unknown>)[key] = v;
   }
   return next;

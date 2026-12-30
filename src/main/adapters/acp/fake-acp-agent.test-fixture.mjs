@@ -21,7 +21,7 @@
 // outlives it unless its whole tree is killed.
 // Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
 // 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'mode-text', 'state', 'refuse', 'fail',
-// 'fail-late', 'cost', 'cached-cost'; anything else runs the default turn.
+// 'fail-late', 'cost', 'cached-cost', 'steps [...]'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -32,6 +32,7 @@ const scenario = process.env.FAKE_ACP_SCENARIO || 'default';
 let nextId = 1000;
 const waiting = new Map();
 let cancelRequested = null;
+let cancelled = false;
 let model = 'm1';
 let effort = 'low';
 let sessions = 0;
@@ -84,7 +85,21 @@ function callStdioTool(server, name, args) {
   });
 }
 
+/** Call a tool of an MCP server the client gave us by address. Resolves with
+ *  the result's first text. */
+async function callHttpTool(server, name, args) {
+  const res = await fetch(server.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const body = await res.text();
+  const msg = JSON.parse(body.startsWith('{') ? body : body.split('\n').filter((l) => l.startsWith('data:')).at(-1).slice(5));
+  return msg.error ? `error: ${msg.error.message}` : msg.result.content[0].text;
+}
+
 async function prompt(params) {
+  cancelled = false;
   const sid = params.sessionId;
   const text = params.prompt.find((b) => b.type === 'text')?.text ?? '';
   // The message itself: Grove's instructions are a block of their own.
@@ -222,6 +237,29 @@ async function prompt(params) {
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'p1', status: answer.outcome.optionId === 'ok' ? 'completed' : 'failed' });
     return { stopReason: 'end_turn' };
   }
+  if (text.startsWith('steps ')) {
+    // Each step asks about a call ({ ask: toolCall }), calls one of Grove's
+    // tools without another word ({ call: name, args }), or both, or waits to
+    // be stopped ({ wait: true }) and goes on. Replies with what each came to.
+    const out = [];
+    for (const step of JSON.parse(text.slice('steps '.length))) {
+      if (step.show) update(sid, { sessionUpdate: 'tool_call', status: 'pending', ...step.show });
+      if (step.wait) await new Promise((resolve) => { cancelRequested = resolve; });
+      if (step.ask) {
+        const answer = await request('session/request_permission', {
+          sessionId: sid, toolCall: step.ask,
+          options: step.options ?? [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+        });
+        out.push(answer.outcome.optionId ?? answer.outcome.outcome);
+      }
+      if (step.call) {
+        const server = lastMcpServers.find((s) => s.name === (step.server ?? 'grove-preview'));
+        out.push(await (server.command ? callStdioTool : callHttpTool)(server, step.call, step.args));
+      }
+    }
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(out) } });
+    return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
+  }
   if (!params.prompt.some((b) => b.type === 'text')) {
     // No text at all (an image sent on its own): every block, as JSON.
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(params.prompt) } });
@@ -306,7 +344,7 @@ async function handle(msg) {
           mcpCapabilities: { http: scenario !== 'nohttp' },
           ...(scenario === 'roots' ? { sessionCapabilities: { additionalDirectories: {} } } : {}),
         },
-        agentInfo: { name: 'fake', version: '1' },
+        agentInfo: { name: 'fake', version: process.env.FAKE_ACP_VERSION || '1' },
         authMethods: scenario === 'keyauth' || scenario === 'othersignin' ? [{ id: 'fake-api-key', name: 'API key' }] : [],
       });
     case 'authenticate':
@@ -376,6 +414,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === 'session/cancel') {
+    cancelled = true;
     cancelRequested?.();
     return;
   }

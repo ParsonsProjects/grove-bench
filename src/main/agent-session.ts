@@ -29,7 +29,7 @@ import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-acco
 import { removedAgentMessage } from './adapters/acp/agent-ids.js';
 import { goneAgentName } from '../shared/acp-agents.js';
 import type { AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMessage } from './adapters/types.js';
-import { checkProjectSettings, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
+import { checkProjectSettings, forgetProjectAnswers, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
 import { PromptUnsentError, ResumeNotFoundError } from './adapters/types.js';
 import { hasPendingPrompt, lastScheduledPrompts, resumedPrompts } from './adapters/claude-schedules.js';
@@ -2677,7 +2677,7 @@ class AgentSessionManager {
     session.askingProjectSettings = new Promise<void>((resolve) => { done = resolve; });
     try {
       const response = await requestPermission(session, projectSettingsQuestion(check, session.adapter.displayName), emit);
-      const answer = await saveProjectAnswer(check.ask, response.behavior === 'deny' ? response.message : '');
+      const answer = await saveProjectAnswer(check.ask, response.behavior === 'deny' ? response.message : '', !!session.adapter.trustsProject);
       if (!answer) session.unansweredProjectSettings = runs.fingerprint;
       if (answer !== 'use') return { runs, use: false };
     } finally {
@@ -2708,6 +2708,21 @@ class AgentSessionManager {
       }
       return false;
     };
+  }
+
+  /** Ask again whether this thread's agent may use the project's own
+   *  settings: the answer the user gave no longer suits them. The agent
+   *  restarts for it, after its turn. False when there is nothing to ask. */
+  async askProjectSettingsAgain(id: string): Promise<boolean> {
+    const session = this.sessions.get(id);
+    if (!session || session.destroying) return false;
+    // The question is there now.
+    if (session.askingProjectSettings) return true;
+    if (!await forgetProjectAnswers(session.adapter, session.worktreePath, linkedFolders(session))) return false;
+    session.unansweredProjectSettings = undefined;
+    session.restartAfterTurn = true;
+    this.runHeldRestart(session);
+    return true;
   }
 
   /** A restart that waited for the turn, and its background agents, to end

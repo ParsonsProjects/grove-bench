@@ -1,8 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { geminiSignInMethod, verifyGeminiKey } from './gemini.js';
+import { geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
 
 vi.mock('electron', () => ({ net: { fetch: vi.fn() } }));
 vi.mock('../../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
@@ -25,22 +22,44 @@ describe('verifyGeminiKey', () => {
   });
 });
 
-describe('geminiSignInMethod', () => {
-  it('reads the sign-in Gemini CLI is set to from its own settings', () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-home-'));
-    const env = { GEMINI_CLI_HOME: home };
-    try {
-      expect(geminiSignInMethod(env)).toBeNull();
-      const file = path.join(home, '.gemini', 'settings.json');
-      fs.mkdirSync(path.dirname(file));
-      fs.writeFileSync(file, '{\n  // was "gemini-api-key"\n  "docs": "https://example.com", /* old */\n  "security": { "auth": { "selectedType": "oauth-personal" } }\n}');
-      expect(geminiSignInMethod(env)).toBe('oauth-personal');
-      fs.writeFileSync(file, '{ "security": {} }');
-      expect(geminiSignInMethod(env)).toBeNull();
-      fs.writeFileSync(file, '{ broken');
-      expect(geminiSignInMethod(env)).toBeNull();
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
+describe('readGeminiCall', () => {
+  it('names an MCP tool from the request\'s _meta', () => {
+    const call = { toolCallId: '1', kind: 'other' as const, title: 'memory_read(path: a.md)' };
+    expect(readGeminiCall({ ...call, _meta: { 'gemini-cli': { mcp: { server_name: 'grove-memory', tool_name: 'memory_read' } } } }, '0.74.1').name)
+      .toBe('mcp__grove-memory__memory_read');
+    expect(readGeminiCall(call, '0.74.1')).toBe(call);
+  });
+
+  it('takes a title as the command only from versions known to send it whole', () => {
+    const call = { toolCallId: '1', kind: 'execute' as const, title: 'git status' };
+    for (const version of ['0.40.1', '0.74.1']) expect(readGeminiCall(call, version).rawInput).toEqual({ command: 'git status' });
+    for (const version of ['0.39.0', '0.75.0', '1.0.0', 'x', undefined]) expect(readGeminiCall(call, version)).toBe(call);
+    // An update without the title says nothing new.
+    expect(readGeminiCall({ toolCallId: '1', kind: 'execute', status: 'completed' }, '0.74.1').rawInput).toBeUndefined();
+  });
+});
+
+describe('geminiTitleShows', () => {
+  const fields = ['selector', 'text', 'dialogs'];
+  const shows = (title: string, args: Record<string, unknown>) => geminiTitleShows(title, 'preview_click', args, fields);
+
+  it('takes a title that writes out every argument, in any order', () => {
+    expect(shows('preview_click(text: Save, dialogs: accept)', { dialogs: 'accept', text: 'Save' })).toBe(true);
+    expect(shows('preview_click(text: Save, then close)', { text: 'Save, then close' })).toBe(true);
+    expect(shows('preview_click (grove-preview MCP Server)', {})).toBe(true);
+  });
+
+  it('takes nothing else: other values, missing or extra arguments, a cut title', () => {
+    expect(shows('preview_click(text: Save)', { text: 'Delete' })).toBe(false);
+    expect(shows('preview_click(text: Save)', { text: 'Save', dialogs: 'accept' })).toBe(false);
+    expect(shows('preview_click(text: Save, dialogs: accept)', { text: 'Save' })).toBe(false);
+    expect(shows('preview_click(text: Sav...', { text: 'Save' })).toBe(false);
+    expect(shows('Click Save', { text: 'Save' })).toBe(false);
+    expect(shows('preview_click(text: Save)', {})).toBe(false);
+  });
+
+  it('doubts a value that reads like another argument', () => {
+    expect(shows('preview_click(text: Save, selector: a)', { text: 'Save, selector: a' })).toBe(false);
+    expect(shows('preview_click(text: Save, selector: a)', { text: 'Save', selector: 'a' })).toBe(true);
   });
 });

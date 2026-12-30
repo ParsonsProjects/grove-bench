@@ -26,10 +26,10 @@ import { app } from 'electron';
 import type {
   AdapterConfig, AdapterEvent, AdapterPrerequisiteStatus, AgentAdapter, AgentCapabilities, AgentQueryHandle,
   ApiKeyDescriptor, CliSignInDescriptor, GenerateTextOptions, ModelInfo, PermissionResponse, PreparedText, PrepareTextOptions,
-  SignInCheck, TextCallUsage, UserMessage,
+  ProjectRuns, SignInCheck, TextCallUsage, UserMessage,
 } from '../types.js';
 import { PromptUnsentError } from '../types.js';
-import type { AgentStage, ControlDescriptor, ControlOption, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
+import type { AgentStage, ControlDescriptor, ControlOption, McpServerInfo, McpSupport, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
 import { CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
 import { commandFor, type ShellCommand } from '../../../shared/shell-command.js';
 import { cleanEnv, withEnv } from '../../agent-utils.js';
@@ -46,11 +46,13 @@ import { isReadOnlyToolCall } from '../../read-only-tools.js';
 import { loadAgentSignIn, loadModelCatalog, saveAgentSignIn, saveModelCatalog } from '../../app-state.js';
 import { catalogs, installFor } from '../../catalogs.js';
 import { AUDIO_INLINE_BUDGET_BYTES, inlineAudioType } from '../file-attachments.js';
-import { followUpsServer, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
+import { groveToolOf, type GroveServerName } from '../../../shared/grove-tools.js';
+import { followUpsServer, isAutoAllowedGroveTool, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
 import { isSlashCommand } from '../../agent-handoff.js';
-import { startGroveMcpHttp, type GroveMcpHttp } from '../grove-mcp-http.js';
+import { startGroveMcpHttp, type GroveCall, type GroveMcpHttp } from '../grove-mcp-http.js';
 import { stdioBridgeLaunch } from '../mcp-bridge/launch.js';
 import { listSkills as listSkillsIn, writeSkill, SHARED_SKILL_DIRS, type SkillDirs } from '../../skills.js';
+import { GroveApprovals, type TitleShowsArguments } from './grove-approvals.js';
 import { JsonRpcConnection, JsonRpcError, RPC_ERRORS, errorText } from './rpc.js';
 import {
   ACP_PROTOCOL_VERSION,
@@ -91,8 +93,28 @@ export interface AcpAgentDefinition {
   keyMayBeRefused?(e: JsonRpcError, model: string): boolean;
   /** Variables computed for each process from the environment it is about to
    *  start with (a fresh secret, config merged over the user's). `savedKey`
-   *  says whether `apiKey` came from Grove's saved key. */
-  spawnEnv?(env: Readonly<Record<string, string>>, info: { savedKey: boolean }): Record<string, string>;
+   *  says whether `apiKey` came from Grove's saved key; `groveServers` are
+   *  the tool servers Grove gives the thread, none in the background. */
+  spawnEnv?(env: Readonly<Record<string, string>>, info: { savedKey: boolean; groveServers?: ReadonlySet<GroveServerName> }): Record<string, string>;
+  /** Arguments worked out for each process, after `args`. */
+  spawnArgs?(env: Readonly<Record<string, string>>): string[];
+  /** For an agent that uses a project's files, and any MCP server, only in
+   *  a folder the user trusts: what to ask the user about first
+   *  (AgentAdapter.projectRuns), and the variables that tell it their answer.
+   *  `mcpOff` is why it will start no MCP server. */
+  projectTrust?: {
+    runs(cwd: string): Promise<ProjectRuns | null>;
+    start(env: Readonly<Record<string, string>>, cwd: string, skipSettings: boolean): { env: Record<string, string>; mcpOff?: string };
+  };
+  /** What the thread says when it goes to a mode of the agent's that may
+   *  act without asking though Grove set the agent to ask, or null. */
+  modeNote?(mode: { id: string; name: string }): string | null;
+  /** A call as the protocol has fields for it, from an agent that says what
+   *  it is in a way of its own. `version` is what the agent calls itself. */
+  readCall?(call: AcpToolCall, version: string | undefined): AcpToolCall;
+  /** For an agent that asks about MCP calls with a title only: whether it
+   *  shows all of a call's arguments, so a yes to it can count for the call. */
+  titleShowsArguments?: TitleShowsArguments;
   /** How the user signs in with the agent's own CLI, when it has one. */
   cliSignIn?: CliSignInDescriptor;
   /** The command that installs the program, shown with a copy button when
@@ -136,6 +158,9 @@ const STARTUP_TIMEOUT_MS = 60_000;
 export const CHOICES_TIMEOUT_MS = 20_000;
 /** How long the agent gets to say its version. */
 const VERSION_TIMEOUT_MS = 5_000;
+/** How long the agent gets to connect to Grove's servers before the MCP list
+ *  says it hasn't. */
+const MCP_CONNECT_MS = 20_000;
 /** How long a turn gets to end after a cancel. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
 /** How long an agent that has exited gets to finish its output, which
@@ -262,6 +287,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 /** The folders each thread (by its cwd) was last warned its agent can't be
  *  given (warnUnusedRoots), so a restart or wake doesn't say it again. */
 const unusedRootsWarned = new Map<string, string>();
+/** What sayOnce has said, by thread. */
+const saidOnce = new Set<string>();
 
 /** The user's own variables for an agent, decrypted. One that can't be read
  *  stops the start: without its key the agent would only fail less clearly. */
@@ -301,7 +328,7 @@ function lookupEnv(def: AcpAgentDefinition): Record<string, string> {
   return withEnv(cleanEnv(process.env) as Record<string, string>, Object.fromEntries(own) as Record<string, string>);
 }
 
-function spawnAgent(def: AcpAgentDefinition, cwd: string, extraEnv?: Record<string, string> | null): HostedProcess {
+function spawnAgent(def: AcpAgentDefinition, cwd: string, { extraEnv, groveServers, trust }: { extraEnv?: Record<string, string> | null; groveServers?: ReadonlySet<GroveServerName>; trust?: (env: Record<string, string>) => Record<string, string> } = {}): HostedProcess {
   const savedKey = def.apiKey ? getApiKey(def.id) : null;
   const env = withEnv({
     ...cleanEnv(process.env),
@@ -309,8 +336,8 @@ function spawnAgent(def: AcpAgentDefinition, cwd: string, extraEnv?: Record<stri
     ...(extraEnv ?? {}),
     ...(savedKey && def.apiKey ? { [def.apiKey.envVar]: savedKey } : {}),
   } as Record<string, string>, openEnv(def));
-  Object.assign(env, def.spawnEnv?.(env, { savedKey: savedKey !== null }));
-  return spawnProcess(def.command, def.args, { cwd, env, findCommand: true });
+  Object.assign(env, def.spawnEnv?.(env, { savedKey: savedKey !== null, groveServers }), trust?.(env));
+  return spawnProcess(def.command, [...def.args, ...def.spawnArgs?.(env) ?? []], { cwd, env, findCommand: true });
 }
 
 /** Call `onEnd` once the agent program has gone, with its exit code and, when
@@ -451,6 +478,13 @@ export class AcpAdapter implements AgentAdapter {
     sandbox: false,
   };
 
+  /** Grove's own servers only: the agent has no list of its others. */
+  readonly mcp: McpSupport = {
+    controls: { list: true, reconnect: false, toggle: false, signIn: false, contextCost: false },
+    disconnectHint: '',
+  };
+  readonly projectRuns?: (cwd: string) => Promise<ProjectRuns | null>;
+
   private learned: LearnedAgent | null | undefined;
   private modelListeners = new Set<() => void>();
   /** Titles the agent gave its sessions (session_info_update). */
@@ -464,6 +498,7 @@ export class AcpAdapter implements AgentAdapter {
     this.stage = def.stage;
     if (def.verifyApiKey) this.verifyApiKey = (key) => def.verifyApiKey!(key);
     this.authErrorMessage = this.signInHelp();
+    if (def.projectTrust) this.projectRuns = (cwd) => def.projectTrust!.runs(cwd);
     if (def.cliSignIn) this.checkSignIn = () => this.probeSignIn();
     // New model details from models.dev reach the pickers like a new list.
     catalogs.onChange(() => { for (const l of this.modelListeners) l(); });
@@ -861,6 +896,16 @@ class AcpQuery {
   private proc: HostedProcess | null = null;
   private rpc: JsonRpcConnection | null = null;
   private mcp: GroveMcpHttp | null = null;
+  private groveServers: GroveServer[] = [];
+  /** Grove's servers the agent has come to, and when it was told of them. */
+  private readonly mcpReached = new Set<GroveServerName>();
+  private mcpGivenAt = 0;
+  /** Why the agent will start no MCP server (projectTrust). */
+  private mcpOff: string | null = null;
+  /** The user's yeses to Grove's tools, until the calls they were for come. */
+  private readonly approvals: GroveApprovals;
+  /** The user stopped the turn: until the next, nothing more is allowed. */
+  private stopped = false;
   /** Grove's tool servers as the agent is told about them (also for /clear). */
   private mcpServers: AcpMcpServer[] = [];
   private init: AcpInitializeResponse | null = null;
@@ -932,6 +977,7 @@ class AcpQuery {
     private readonly hooks: AdapterHooks,
   ) {
     this.groveMode = config.permissionMode;
+    this.approvals = new GroveApprovals(def.titleShowsArguments);
     this.ready = this.setUp().then(
       () => {
         this.started = true;
@@ -962,6 +1008,7 @@ class AcpQuery {
         const proc = this.proc;
         return proc && (await proc.killTree()) ? proc.pid : undefined;
       },
+      listMcpServers: async () => (await this.ready ? this.mcpStatus() : []),
       setModel: async (model) => {
         await this.clearing;
         await this.setModel(model);
@@ -970,6 +1017,7 @@ class AcpQuery {
       setControl: async (id, value) => {
         await this.clearing;
         await this.setControl(id, value);
+        this.noteMode();
       },
     };
   }
@@ -982,7 +1030,12 @@ class AcpQuery {
 
   private async setUp(): Promise<void> {
     const { config, def } = this;
-    const proc = spawnAgent(def, config.cwd, config.extraEnv);
+    const trust = (env: Record<string, string>) => {
+      const start = def.projectTrust?.start(env, config.cwd, config.skipProjectSettings === true);
+      this.mcpOff = start?.mcpOff ?? null;
+      return start?.env ?? {};
+    };
+    const proc = spawnAgent(def, config.cwd, { extraEnv: config.extraEnv, groveServers: groveServersOf(config), trust });
     this.proc = proc;
     collectStderr(proc, (tail) => { this.stderrTail = tail; });
     onAgentEnd(proc, (exitCode, failure) => this.onExit(exitCode, failure));
@@ -1007,8 +1060,10 @@ class AcpQuery {
       model: this.models?.current ?? config.model ?? '',
       tools: [],
       slashCommands: this.commands,
-      ...(this.mcp ? { mcpServers: this.mcp.endpoints.map((e) => ({ name: e.name, status: 'connected' })) } : {}),
+      ...(this.mcp ? { mcpServers: this.mcpStatus().map(({ name, status }) => ({ name, status })) } : {}),
     });
+    if (this.mcp && this.mcpOff) this.sayOnce(`${this.mcpOff} Grove Bench's tools are off in this thread.`);
+    this.noteMode();
   }
 
   /** Grove's memory, Preview, follow-up and thread tools. They are served over HTTP on this
@@ -1022,7 +1077,12 @@ class AcpQuery {
     if (this.config.followUpOperations) servers.push(followUpsServer(this.config.followUpOperations));
     if (this.config.threadOperations) servers.push(threadServer(this.config.threadOperations));
     if (servers.length === 0) return [];
-    this.mcp = await startGroveMcpHttp(servers);
+    this.groveServers = servers;
+    this.mcp = await startGroveMcpHttp(servers, {
+      gate: (call) => this.groveToolGate(call),
+      onContact: (name) => { this.mcpReached.add(name); },
+    });
+    this.mcpGivenAt = Date.now();
     // Closed while it started: shutdown() had nothing to close yet.
     if (this.closing) {
       await this.mcp.close();
@@ -1431,6 +1491,10 @@ class AcpQuery {
       this.finishOpenTools('');
     };
     try {
+      // The agent reads the project's settings again for a new session.
+      if (this.def.projectTrust && await this.config.onProjectSettingsChange?.() === false) {
+        throw new Error("The project's settings changed, so the thread wasn't cleared. Clear it again once you have answered about them.");
+      }
       const setup = await this.rpc!.request<AcpSessionSetup>('session/new', {
         cwd: this.config.cwd,
         mcpServers: this.mcpServers,
@@ -1469,6 +1533,7 @@ class AcpQuery {
     }
     if (dropped && !this.promptInFlight) return 'unsent';
     if (!this.sessionId || !this.rpc) return;
+    this.stopped = true;
     // The protocol asks clients to answer waiting permission requests first.
     for (const answer of this.pendingPermissions) answer({ outcome: { outcome: 'cancelled' } });
     this.pendingPermissions.clear();
@@ -1527,6 +1592,34 @@ class AcpQuery {
     const after = this.controlValues();
     const changed = Object.fromEntries(Object.entries(after).filter(([id, v]) => before[id] !== v));
     if (Object.keys(changed).length > 0) this.emit({ type: 'agent_controls', values: changed });
+    if (this.started) this.noteMode();
+  }
+
+  /** Say what the agent's own mode means for asking (modeNote), once for the
+   *  thread (its cwd). */
+  private noteMode(): void {
+    const control = agentControls(this.configOptions, this.modes).find((c) => c.id === AGENT_MODE_CONTROL);
+    const name = control?.options.find((o) => o.value === control.default)?.label ?? control?.default;
+    const message = control && this.def.modeNote?.({ id: control.default, name: name ?? '' });
+    if (message) this.sayOnce(message);
+  }
+
+  /** A warning the thread (its cwd) gets once, however often its agent starts. */
+  private sayOnce(message: string): void {
+    const key = `${this.config.cwd}\n${message}`;
+    if (saidOnce.has(key)) return;
+    saidOnce.add(key);
+    this.emit({ type: 'status', level: 'warning', message });
+  }
+
+  /** Grove's servers, connected once the agent has come to them. */
+  private mcpStatus(): McpServerInfo[] {
+    return (this.mcp?.endpoints ?? []).map(({ name }) => {
+      if (this.mcpReached.has(name)) return { name, status: 'connected' };
+      if (this.mcpOff) return { name, status: 'disabled', error: this.mcpOff };
+      if (Date.now() - this.mcpGivenAt < MCP_CONNECT_MS) return { name, status: 'pending' };
+      return { name, status: 'failed', error: `${this.def.displayName} hasn't connected to this server, so it doesn't have these tools.` };
+    });
   }
 
   // ─── Agent → Grove ───
@@ -1638,6 +1731,8 @@ class AcpQuery {
     this.tools.clear();
     this.openTools.clear();
     this.askedCalls.clear();
+    this.approvals.clear();
+    this.stopped = false;
     this.text = { kind: null, buffer: '', messageId: null };
     this.planCallId = null;
     this.replied = false;
@@ -1657,7 +1752,7 @@ class AcpQuery {
     if (!update?.toolCallId) return;
     const id = update.toolCallId;
     const prev = this.tools.get(id);
-    const call = mergeToolCall(prev, update);
+    const call = mergeToolCall(prev, this.def.readCall?.(update, this.init?.agentInfo?.version ?? undefined) ?? update);
     this.tools.set(id, call);
     // A late update to a call that already ended changes nothing shown.
     if (prev && !this.openTools.has(id)) return;
@@ -1768,11 +1863,12 @@ class AcpQuery {
 
   private async onPermission(req: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
     const cancelled: AcpPermissionOutcome = { outcome: { outcome: 'cancelled' } };
-    if (!req?.toolCall?.toolCallId || (this.sessionId && req.sessionId !== this.sessionId) || this.closing) return cancelled;
+    if (!req?.toolCall?.toolCallId || (this.sessionId && req.sessionId !== this.sessionId) || this.closing || this.stopped) return cancelled;
     this.askedCalls.add(req.toolCall.toolCallId);
     const options = Array.isArray(req.options) ? req.options : [];
-    const answer = (decision: 'allow' | 'allowAlways' | 'deny'): AcpPermissionOutcome => {
+    const answer = (decision: 'allow' | 'deny'): AcpPermissionOutcome => {
       const option = pickPermissionOption(options, decision);
+      if (option && decision === 'allow') this.approvals.add(d.toolName, call, this.groveServers);
       return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : cancelled;
     };
 
@@ -1782,6 +1878,8 @@ class AcpQuery {
     const d = this.describe(call);
     const decision = this.autoDecision(d);
     if (decision === 'deny') return answer(decision);
+    // A yes would hold for good with this agent, so it has to be the user's.
+    const standing = pickPermissionOption(options, 'allow')?.kind === 'allow_always';
 
     const { toolName, toolInput, toolCategory, toolView } = d;
     const { config } = this;
@@ -1791,7 +1889,7 @@ class AcpQuery {
       const go = await this.unlessTurnEnds(config.beforeToolUse({ toolName, toolUseId: call.toolCallId }));
       if (go !== 'continue') return go === 'stop' ? answer('deny') : go;
     }
-    if (decision === 'allow') return answer(decision);
+    if (decision === 'allow' && !standing) return answer(decision);
 
     const isPlan = call.kind === 'switch_mode';
     const asked = config.onPermissionRequest({
@@ -1801,9 +1899,47 @@ class AcpQuery {
       toolInput: (toolInput && typeof toolInput === 'object' ? toolInput : { value: toolInput }) as Record<string, unknown>,
       toolCategory,
       toolView,
+      ...(standing ? {
+        mustAsk: true,
+        decisionReason: `${this.def.displayName} offers no way to allow this once. If you allow it, ${this.def.displayName} may stop asking about calls like it.`,
+      } : {}),
       ...(isPlan ? { isPlanExecution: true, planText: firstText(call.content) ?? call.title ?? '' } : {}),
     });
     return this.unlessTurnEnds(asked.then((res: PermissionResponse) => answer(res.behavior === 'allow' ? 'allow' : 'deny')));
+  }
+
+  /**
+   * Whether a call to one of Grove's own tools may run, asked by the server
+   * the agent calls (null: yes). Agents may call without asking first, and
+   * custom ones do as they like, so a call no yes covers is decided here as
+   * a request of the agent's would be.
+   */
+  private async groveToolGate({ server, tool, args, signal }: GroveCall): Promise<string | null> {
+    const stopped = 'The turn was stopped, so this call did not run.';
+    if (this.closing || this.stopped) return stopped;
+    if (this.approvals.use(server, tool, args)) return null;
+    const toolName = `mcp__${server}__${tool}`;
+    const isThis = (id: string) => {
+      const of = groveToolOf(toolNameFor(this.tools.get(id)!));
+      return of?.server === server && of.tool === tool;
+    };
+    const toolUseId = [...this.openTools].reverse().find(isThis) ?? crypto.randomUUID();
+    const d = this.describe({ toolCallId: toolUseId, kind: 'other', name: toolName, rawInput: args });
+    const decision = this.autoDecision(d);
+    if (decision === 'deny') return 'The user\'s settings in Grove Bench don\'t allow this tool.';
+    if (isAutoAllowedGroveTool(toolName, new Set([server]))) return null;
+
+    const { config } = this;
+    if (config.beforeToolUse) {
+      const go = await this.unlessTurnEnds(config.beforeToolUse({ toolName, toolUseId }, signal));
+      if (go !== 'continue') return stopped;
+    }
+    if (decision === 'allow') return null;
+    const res = await this.unlessTurnEnds(config.onPermissionRequest({
+      requestId: '', toolName, toolUseId, toolInput: args, toolCategory: d.toolCategory, toolView: d.toolView,
+    }, signal));
+    if ('outcome' in res) return stopped;
+    return res.behavior === 'allow' ? null : res.message || 'The user said no to this call.';
   }
 
   /** `pending`, unless the turn ends first: an interrupt or shutdown
@@ -1827,8 +1963,26 @@ class AcpQuery {
    *  files, Grove's own tools, always-allow, then the Edit and Read-safe
    *  modes, which approve edits inside the worktree. Shell commands are
    *  matched as both bash and PowerShell, since Grove can't tell which shell
-   *  the agent uses: a deny in either denies, an allow needs both. */
-  private autoDecision({ toolName, toolCategory, toolView }: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
+   *  the agent uses: a deny in either denies, an allow needs both. Grove's
+   *  own tools have a name of the agent's and one of Grove's
+   *  (groveToolGate), and what the user said of either counts. */
+  private autoDecision(call: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
+    const { config } = this;
+    const grove = groveToolOf(call.toolName);
+    if (!grove || !groveServersOf(config).has(grove.server)) return this.decide(call);
+    const same = (name: string) => {
+      const other = groveToolOf(name);
+      return other?.server === grove.server && other.tool === grove.tool;
+    };
+    const names = new Set([call.toolName, `mcp__${grove.server}__${grove.tool}`, `${grove.server}_${grove.tool}`,
+      ...[...config.alwaysAllowedTools, ...config.allowedTools ?? []].filter(same)]);
+    const decisions = [...names].filter((name) => !config.allowedTools || config.allowedTools.has(name))
+      .map((toolName) => this.decide({ ...call, toolName }));
+    if (decisions.length === 0 || decisions.includes('deny')) return 'deny';
+    return decisions.includes('allow') ? 'allow' : 'ask';
+  }
+
+  private decide({ toolName, toolCategory, toolView }: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
     const { config } = this;
     // Without a command (an agent that sends only a title) the specifier is
     // empty: rules with a glob can't match it, tool-wide ones still apply.

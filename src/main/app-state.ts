@@ -717,6 +717,14 @@ export function saveProjectTrust(key: string, answers: Record<string, ProjectTru
   }, 0);
 }
 
+/** Drop some of a project's answers: the user wants to be asked again. */
+export function forgetProjectTrust(key: string, ids: readonly string[]): void {
+  change((state) => {
+    const kept = Object.entries(state.projectTrust?.[key] ?? {}).filter(([id]) => !ids.includes(id));
+    state.projectTrust = { ...(state.projectTrust ?? {}), [key]: Object.fromEntries(kept) };
+  }, 0);
+}
+
 export function loadPrerequisiteCache(): PrerequisiteCache | null {
   const cache = pick((state) => state.prerequisiteCache ?? null);
   // Caches written before per-agent status had a single `agent` field.

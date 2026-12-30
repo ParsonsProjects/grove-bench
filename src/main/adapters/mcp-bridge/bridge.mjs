@@ -99,12 +99,44 @@ export async function runBridge({ input, output, url, authorization, fetchImpl =
     if (sid) sessionId = sid;
     if (res.status === 202 || res.status === 204) return; // a notification, accepted
 
+    /** @param {unknown} reply */
+    const pass = (reply) => {
+      const r = /** @type {any} */ (reply);
+      if (msg.method === 'initialize' && r && r.id === msg.id && typeof r.result?.protocolVersion === 'string') {
+        protocolVersion = r.result.protocolVersion;
+      }
+      write(reply);
+    };
+
+    // Passed on as they come: a call that waits for the user sends progress,
+    // which keeps the agent from giving up on it.
+    if (res.body && (res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+      let answered = false;
+      let buffer = '';
+      const decoder = new TextDecoder();
+      const take = (/** @type {string} */ text) => {
+        for (const reply of sseMessages(text)) {
+          answered ||= /** @type {any} */ (reply)?.id === msg.id;
+          pass(reply);
+        }
+      };
+      for await (const chunk of /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (res.body))) {
+        buffer += decoder.decode(chunk, { stream: true });
+        // Up to the last blank line: what follows is an event still coming.
+        const end = Math.max(buffer.lastIndexOf('\n\n'), buffer.lastIndexOf('\n\r\n'));
+        if (end < 0) continue;
+        take(buffer.slice(0, end));
+        buffer = buffer.slice(end);
+      }
+      take(buffer);
+      if (!answered) fail(msg, 'Grove Bench sent an empty or unreadable reply');
+      return;
+    }
+
     const text = await res.text();
     /** @type {unknown[]} */
     let replies = [];
-    if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
-      replies = sseMessages(text);
-    } else if (text.trim()) {
+    if (text.trim()) {
       try {
         const parsed = JSON.parse(text);
         replies = Array.isArray(parsed) ? parsed : [parsed];
@@ -116,13 +148,7 @@ export async function runBridge({ input, output, url, authorization, fetchImpl =
       fail(msg, res.ok ? 'Grove Bench sent an empty or unreadable reply' : `Grove Bench answered HTTP ${res.status}`);
       return;
     }
-    for (const reply of replies) {
-      const r = /** @type {any} */ (reply);
-      if (msg.method === 'initialize' && r && r.id === msg.id && typeof r.result?.protocolVersion === 'string') {
-        protocolVersion = r.result.protocolVersion;
-      }
-      write(reply);
-    }
+    for (const reply of replies) pass(reply);
   }
 
   /** @type {Set<Promise<void>>} */

@@ -81,6 +81,7 @@ const mockGroveBench = {
   getAdapterControls: vi.fn().mockResolvedValue([]),
   listMcpServers: vi.fn().mockResolvedValue([]),
   getMcpContextCost: vi.fn().mockResolvedValue([]),
+  askProjectSettingsAgain: vi.fn().mockResolvedValue(true),
   reconnectMcpServer: vi.fn().mockResolvedValue(undefined),
   setMcpServerEnabled: vi.fn().mockResolvedValue(undefined),
   authenticateMcpServer: vi.fn().mockResolvedValue({ callbackExpected: false }),

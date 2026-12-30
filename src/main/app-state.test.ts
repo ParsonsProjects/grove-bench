@@ -61,7 +61,7 @@ import {
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
   loadTrashedThreads, saveTrashedThreads,
-  loadProjectTrust, saveProjectTrust,
+  forgetProjectTrust, loadProjectTrust, saveProjectTrust,
   loadBoardViews, saveBoardViews,
   loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds,
   appStateSaved, resetAppStateForTests,
@@ -337,6 +337,10 @@ describe('saving', () => {
     expect(Object.keys(loadProjectTrust('/a'))).toHaveLength(500);
     expect(loadProjectTrust('/a')).toMatchObject({ e0: 'use', e2: 'without', e500: 'without' });
     expect(loadProjectTrust('/a')).not.toHaveProperty('e1');
+    expect(loadProjectTrust('/b')).toEqual({ e1: 'without' });
+    forgetProjectTrust('/a', ['e0', 'e1']);
+    expect(loadProjectTrust('/a')).not.toHaveProperty('e0');
+    expect(loadProjectTrust('/a')).toMatchObject({ e2: 'without' });
     expect(loadProjectTrust('/b')).toEqual({ e1: 'without' });
   });
 

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AcpAdapter, CHOICES_TIMEOUT_MS, EXIT_OUTPUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
 import { isRunning } from '../../__mocks__/process-trees.js';
+import { ACP_PRESETS } from './presets.js';
 import { HostedProcess } from '../../process-host-spawn.js';
 import { startGroveMcpHttp } from '../grove-mcp-http.js';
 import { AUDIO_INLINE_BUDGET_BYTES, AUDIO_INLINE_MAX_BYTES } from '../file-attachments.js';
@@ -92,6 +93,9 @@ function config(overrides: Partial<AdapterConfig> = {}): AdapterConfig {
     ...overrides,
   };
 }
+
+/** A project's memory with nothing in it. */
+const memoryOperations = () => ({ list: () => [], read: () => null, write: () => {}, delete: () => false, search: async () => ({ words: [], hits: [], total: 0 }) });
 
 /** Read events until one of `type` arrives (inclusive). */
 async function until(handle: AgentQueryHandle, type: AdapterEvent['type'], seen: AdapterEvent[] = []): Promise<AdapterEvent[]> {
@@ -386,6 +390,38 @@ describe('AcpAdapter', () => {
     expect(beforeToolUse).toHaveBeenCalledOnce();
     expect(onPermissionRequest).toHaveBeenCalledOnce();
     expect(turn.find((e) => e.type === 'tool_result' && e.toolUseId === 't1')).toMatchObject({ isError: false });
+    handle.close();
+  });
+
+  it('allows nothing more once the turn is stopped, also what the mode would allow', async () => {
+    const edit = { toolCallId: 'e1', kind: 'edit', title: 'Edit', locations: [{ path: path.join(cwd, 'a.txt') }] };
+    const handle = await new AcpAdapter(def()).start(config({ permissionMode: 'acceptEdits' }));
+    await until(handle, 'system_init');
+    const said = (events: AdapterEvent[]) => (events.find((e) => e.type === 'assistant_text') as { text: string }).text;
+    handle.sendMessage({ text: `steps ${JSON.stringify([{ show: edit, wait: true, ask: edit }])}` });
+    await until(handle, 'assistant_tool_use');
+    const stopped = until(handle, 'result');
+    await handle.interrupt!();
+    expect(said(await stopped)).toBe('["cancelled"]');
+    // The next turn is as before.
+    handle.sendMessage({ text: `steps ${JSON.stringify([{ ask: edit }])}` });
+    expect(said(await until(handle, 'result'))).toBe('["ok"]');
+    handle.close();
+  });
+
+  it('asks when the agent can only take a yes for good, though a rule allows this one', async () => {
+    const asked: PermissionRequest[] = [];
+    const handle = await new AcpAdapter(def()).start(config({
+      toolAllowRules: [{ pattern: 'shell(npm test)' }],
+      onPermissionRequest: async (req) => { asked.push(req); return { behavior: 'allow', updatedInput: {} }; },
+    }));
+    await until(handle, 'system_init');
+    const options = [{ optionId: 'always', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }];
+    const ask = { toolCallId: 'c1', kind: 'execute', title: 'Test', rawInput: { command: 'npm test' } };
+    handle.sendMessage({ text: `steps ${JSON.stringify([{ ask, options }])}` });
+    const events = await until(handle, 'result');
+    expect(asked).toMatchObject([{ mustAsk: true, decisionReason: expect.stringContaining('no way to allow this once') }]);
+    expect(events.find((e) => e.type === 'assistant_text')).toMatchObject({ text: '["always"]' });
     handle.close();
   });
 
@@ -871,6 +907,199 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it('says a server of Grove\'s is connected once the agent has come to it, and not before', async () => {
+    const handle = await new AcpAdapter(def()).start(config({ memoryOperations: memoryOperations() }));
+    const init = (await until(handle, 'system_init')).at(-1);
+    expect(init).toMatchObject({ mcpServers: [{ name: 'grove-memory', status: 'pending' }] });
+    handle.sendMessage({ text: `steps ${JSON.stringify([{ server: 'grove-memory', call: 'memory_list', args: {} }])}` });
+    await until(handle, 'result');
+    expect(await handle.listMcpServers!()).toEqual([{ name: 'grove-memory', status: 'connected' }]);
+    handle.close();
+  });
+
+  it('says so when the agent never comes to it', async () => {
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const handle = await new AcpAdapter(def()).start(config({ memoryOperations: memoryOperations() }));
+      await until(handle, 'system_init');
+      const later = performance.timeOrigin + performance.now() + 60_000;
+      now.mockImplementation(() => later);
+      expect(await handle.listMcpServers!()).toEqual([{ name: 'grove-memory', status: 'failed', error: expect.stringContaining("hasn't connected") }]);
+      handle.close();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('tells an agent with trust of its own the user\'s answer, and the user once what a no turns off', async () => {
+    const start = vi.fn((_env: object, _cwd: string, skip: boolean): { env: Record<string, string>; mcpOff?: string } => (skip ? { env: {}, mcpOff: 'Not trusted.' } : { env: { FAKE_SPAWN: 'trusted' } }));
+    const projectTrust = { runs: async () => null, start };
+    const adapter = new AcpAdapter({ ...def(), projectTrust });
+    expect(await adapter.projectRuns!(cwd)).toBeNull();
+    expect(new AcpAdapter(def()).projectRuns).toBeUndefined();
+
+    const yes = await adapter.start(config({ memoryOperations: memoryOperations() }));
+    await until(yes, 'system_init');
+    yes.sendMessage({ text: 'env' });
+    expect((await until(yes, 'result')).find((e) => e.type === 'assistant_text')).toMatchObject({ text: expect.stringContaining('"trusted"') });
+    yes.close();
+
+    const warnings: AdapterEvent[] = [];
+    for (let i = 0; i < 2; i++) {
+      const no = await adapter.start(config({ memoryOperations: memoryOperations(), skipProjectSettings: true }));
+      await until(no, 'system_init');
+      expect(await no.listMcpServers!()).toEqual([{ name: 'grove-memory', status: 'disabled', error: 'Not trusted.' }]);
+      no.sendMessage({ text: 'env' });
+      warnings.push(...(await until(no, 'result')).filter((e) => e.type === 'status'));
+      no.close();
+    }
+    expect(warnings).toEqual([expect.objectContaining({ level: 'warning', message: expect.stringContaining('Not trusted.') })]);
+  });
+
+  it("doesn't clear a thread onto project settings the user hasn't answered about", async () => {
+    const adapter = new AcpAdapter({ ...def(), projectTrust: { runs: async () => null, start: () => ({ env: {} }) } });
+    const handle = await adapter.start(config({ onProjectSettingsChange: async () => false }));
+    await until(handle, 'system_init');
+    handle.sendMessage({ text: '/clear' });
+    expect((await until(handle, 'result')).at(-1)).toMatchObject({ isError: true, errors: [expect.stringContaining('settings changed')] });
+    handle.close();
+  });
+
+  describe('a call to a Preview tool that acts', () => {
+    const evalCall = (script: string) => ({ call: 'preview_eval', args: { script } });
+    /** An agent's request about it, named the way OpenCode does. */
+    const evalAsk = (script: string, id = 'e1') => ({ toolCallId: id, kind: 'other', title: 'grove-preview_preview_eval', rawInput: { script } });
+
+    /** Run `steps` in one turn. `ran` is what reached the page. */
+    async function run(steps: object[], overrides: Partial<AdapterConfig> = {}, over: Partial<AcpAgentDefinition> = {}, scenario = 'default') {
+      const ran: string[] = [];
+      const previewOperations = {
+        evaluate: async (script: string) => { ran.push(script); return `ran ${script}`; },
+        click: async () => { ran.push('click'); return 'clicked'; },
+        read: async () => 'the page',
+      } as unknown as NonNullable<AdapterConfig['previewOperations']>;
+      const asked: PermissionRequest[] = [];
+      const onPermissionRequest = async (req: PermissionRequest): Promise<PermissionResponse> => {
+        asked.push(req);
+        return { behavior: 'allow', updatedInput: {} };
+      };
+      const handle = await new AcpAdapter({ ...def(scenario), ...over }).start(config({ previewOperations, onPermissionRequest, ...overrides }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: `steps ${JSON.stringify(steps)}` });
+      const events = await until(handle, 'result');
+      handle.close();
+      const said = events.find((e) => e.type === 'assistant_text') as { text: string } | undefined;
+      return { ran, asked, said: said ? JSON.parse(said.text) as string[] : null };
+    }
+
+    it('is asked about by itself when the agent calls it without asking', async () => {
+      const { ran, asked } = await run([evalCall('1')]);
+      expect(asked).toMatchObject([{ toolName: 'mcp__grove-preview__preview_eval', toolInput: { script: '1' }, toolView: { mcp: { server: 'grove-preview', tool: 'preview_eval' } } }]);
+      expect(ran).toEqual(['1']);
+    });
+
+    it('is asked about through the stdio bridge too, and doesn\'t run after a no', async () => {
+      const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'Not now' }));
+      const { ran, said } = await run([evalCall('1')], { onPermissionRequest }, {}, 'nohttp');
+      expect(onPermissionRequest).toHaveBeenCalledTimes(1);
+      expect(said).toEqual(['Not now']);
+      expect(ran).toEqual([]);
+    }, SPAWNS_TIMEOUT_MS);
+
+    it('isn\'t asked about twice when the agent asked', async () => {
+      const { ran, asked } = await run([{ ask: evalAsk('1'), ...evalCall('1') }]);
+      expect(asked).toHaveLength(1);
+      expect(ran).toEqual(['1']);
+    });
+
+    it('is asked about again when it isn\'t what the yes was for, or comes a second time', async () => {
+      const { asked } = await run([{ ask: evalAsk('1'), ...evalCall('2') }, evalCall('1'), evalCall('1')]);
+      expect(asked.map((r) => r.toolInput)).toEqual([{ script: '1' }, { script: '2' }, { script: '1' }]);
+    });
+
+    it('keeps the input of a call whose request comes with an empty one', async () => {
+      const show = evalAsk('1');
+      const { asked } = await run([{ show, ask: { ...show, rawInput: {} }, ...evalCall('1') }]);
+      expect(asked.map((r) => r.toolInput)).toEqual([{ script: '1' }]);
+    });
+
+    it('is refused by a deny rule, and runs under "always allow" whatever name that was given for', async () => {
+      const denied = await run([evalCall('1')], { toolDenyRules: [{ pattern: 'mcp(grove-preview__preview_eval)' }] });
+      expect(denied).toMatchObject({ ran: [], asked: [] });
+      const always = await run([evalCall('1')], { alwaysAllowedTools: new Set(['grove-preview_preview_eval']) });
+      expect(always).toMatchObject({ ran: ['1'], asked: [] });
+    });
+
+    it('is held by the thread\'s limits once', async () => {
+      const beforeToolUse = vi.fn(async (): Promise<'continue' | 'stop'> => 'continue');
+      await run([{ ask: evalAsk('1'), ...evalCall('1') }], { beforeToolUse });
+      expect(beforeToolUse).toHaveBeenCalledTimes(1);
+      const stopped = await run([evalCall('1')], { beforeToolUse: async () => 'stop' });
+      expect(stopped).toMatchObject({ ran: [], asked: [] });
+    });
+
+    it('leaves the tools that only look alone, unless a rule denies them', async () => {
+      const look = { call: 'preview_read', args: {} };
+      expect(await run([look])).toMatchObject({ asked: [], said: ['the page'] });
+      expect((await run([look], { toolDenyRules: [{ pattern: 'mcp(grove-preview__*)' }] })).said).not.toEqual(['the page']);
+    });
+
+    it('counts a yes to a title that shows every argument', async () => {
+      const ask = (title: string) => ({
+        toolCallId: 'g1', kind: 'other', title, _meta: { 'gemini-cli': { mcp: { server_name: 'grove-preview', tool_name: 'preview_eval' } } },
+      });
+      const gemini = ACP_PRESETS.find((p) => p.id === 'gemini-cli')!;
+      const over = { readCall: gemini.readCall, titleShowsArguments: gemini.titleShowsArguments };
+      expect((await run([{ ask: ask('preview_eval(script: 1)'), ...evalCall('1') }], {}, over)).asked).toHaveLength(1);
+      expect((await run([{ ask: ask('preview_eval(script: 1)'), ...evalCall('2') }], {}, over)).asked).toHaveLength(2);
+    });
+
+    it('doesn\'t run after a stop on a yes given before it', async () => {
+      const evaluate = vi.fn(async () => 'ran');
+      const handle = await new AcpAdapter(def()).start(config({
+        previewOperations: { evaluate } as unknown as NonNullable<AdapterConfig['previewOperations']>,
+        onPermissionRequest: async () => ({ behavior: 'allow', updatedInput: {} }),
+      }));
+      await until(handle, 'system_init');
+      const waiting = { toolCallId: 'w1', kind: 'read', title: 'Waiting' };
+      handle.sendMessage({ text: `steps ${JSON.stringify([{ ask: evalAsk('1') }, { show: waiting, wait: true, ...evalCall('1') }])}` });
+      const seen: AdapterEvent[] = [];
+      while (!seen.some((e) => e.type === 'assistant_tool_use' && e.toolUseId === 'w1')) await until(handle, 'assistant_tool_use', seen);
+      const ended = until(handle, 'result');
+      await handle.interrupt!();
+      const said = (await ended).find((e) => e.type === 'assistant_text') as { text: string };
+      expect(JSON.parse(said.text)).toEqual(['ok', 'The turn was stopped, so this call did not run.']);
+      expect(evaluate).not.toHaveBeenCalled();
+      handle.close();
+    });
+
+    it.each(['interrupt', 'close'] as const)('is answered no by %s while it waits', async (how) => {
+      const evaluate = vi.fn(async () => 'ran');
+      let ask!: () => void;
+      const asked = new Promise<void>((resolve) => { ask = resolve; });
+      const handle = await new AcpAdapter(def()).start(config({
+        previewOperations: { evaluate } as unknown as NonNullable<AdapterConfig['previewOperations']>,
+        onPermissionRequest: () => { ask(); return new Promise<PermissionResponse>(() => {}); },
+      }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: `steps ${JSON.stringify([evalCall('1'), evalCall('2')])}` });
+      await asked;
+      if (how === 'close') {
+        handle.close();
+      } else {
+        const events = until(handle, 'result');
+        await handle.interrupt!();
+        // The one after it is refused too, without asking.
+        const said = (await events).find((e) => e.type === 'assistant_text') as { text: string };
+        const refused = 'The turn was stopped, so this call did not run.';
+        expect(JSON.parse(said.text)).toEqual([refused, refused]);
+        handle.close();
+      }
+      for await (const event of handle.events) void event;
+      expect(evaluate).not.toHaveBeenCalled();
+    });
+  });
+
   it('says how to sign in when the agent needs it, and remembers it is signed out', async () => {
     const adapter = new AcpAdapter(def('auth'));
     const handle = await adapter.start(config());
@@ -1056,6 +1285,33 @@ describe('AcpAdapter', () => {
     }
   }, SPAWNS_TIMEOUT_MS);
 
+  it('says so once when the thread goes to a mode of the agent\'s that may not ask', async () => {
+    const note = vi.fn((mode: { id: string; name: string }) => (mode.id === 'default' ? null : `${mode.name} may not ask`));
+    const adapter = new AcpAdapter({ ...def(), modeNote: note });
+    const handle = await adapter.start(config());
+    await until(handle, 'system_init');
+    await handle.setControl!('acp:mode', 'yolo');
+    await handle.setControl!('acp:mode', 'default');
+    await handle.setControl!('acp:mode', 'yolo');
+    handle.sendMessage({ text: 'hello' });
+    const seen = await until(handle, 'result');
+    expect(seen.filter((e) => e.type === 'status')).toEqual([{ type: 'status', level: 'warning', message: 'YOLO may not ask' }]);
+    handle.close();
+  });
+
+  it('tells the agent\'s settings which tool servers Grove gives the thread, and none for a background request', async () => {
+    const given: Array<string[]> = [];
+    const adapter = new AcpAdapter({
+      ...def(),
+      spawnEnv: (_env, { groveServers }) => { given.push([...groveServers ?? []]); return {}; },
+    });
+    const handle = await adapter.start(config({ memoryOperations: memoryOperations() }));
+    await until(handle, 'system_init');
+    handle.close();
+    await adapter.generateText('sys', 'env', { cwd });
+    expect(given).toEqual([['grove-memory'], []]);
+  });
+
   it('keeps the agent\'s own defaults when a conversation changes a control', async () => {
     const adapter = new AcpAdapter(def());
     const handle = await adapter.start(config());
@@ -1161,6 +1417,26 @@ describe('AcpAdapter', () => {
     expect(asked[0]).toMatchObject({ toolName: 'execute', toolCategory: 'bash', toolView: { kind: 'other', summary: 'npm test' } });
     expect(turn.find((e) => e.type === 'tool_result' && e.toolUseId === 'e1')).toMatchObject({ isError: true });
     handle.close();
+  });
+
+  it('checks Gemini CLI\'s commands against the rules, from the title it sends them in', async () => {
+    const { readCall } = ACP_PRESETS.find((p) => p.id === 'gemini-cli')!;
+    /** Whether the user was asked, and what came of it. */
+    const run = async (version: string, overrides: Partial<AdapterConfig>) => {
+      const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'no' }));
+      const agent = { ...def(), readCall, env: { FAKE_ACP_SCENARIO: 'default', FAKE_ACP_VERSION: version } };
+      const handle = await new AcpAdapter(agent).start(config({ onPermissionRequest, ...overrides }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'titled-exec' });
+      const result = (await until(handle, 'result')).find((e) => e.type === 'tool_result') as { isError: boolean };
+      handle.close();
+      return { asked: onPermissionRequest.mock.calls.length, ran: !result.isError };
+    };
+    const allow = { toolAllowRules: [{ pattern: 'shell(npm test)' }] };
+    expect(await run('0.74.1', allow)).toEqual({ asked: 0, ran: true });
+    expect(await run('0.74.1', { toolDenyRules: [{ pattern: 'shell(npm *)' }] })).toEqual({ asked: 0, ran: false });
+    // One that may cut or describe it proves nothing.
+    expect(await run('0.30.0', allow)).toEqual({ asked: 1, ran: false });
   });
 
   it('takes the install command from the ACP Registry, and context sizes from models.dev', async () => {

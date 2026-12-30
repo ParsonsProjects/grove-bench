@@ -89,6 +89,18 @@ Code: `src/main/adapters/acp/`.
   each message to the HTTP server with the conversation's token
   (`adapters/mcp-bridge/`). electron-builder unpacks the script from
   app.asar, and `scripts/smoke-deps.mjs` checks the packaged app runs it.
+  The HTTP server asks the adapter about every call (`groveToolGate`), so
+  the deny rules hold and the Preview tools that act ask, whether the agent
+  sent a permission request or not. When it did, the yes is matched to the
+  call by the tool and all of its arguments, and is good for one call
+  (`grove-approvals.ts`). A call that waits keeps the agent's client going
+  with progress notes. A server counts as connected from the agent's first
+  request to it, not from being offered (`mcpStatus`).
+- **Folder trust** (`projectTrust`, `gemini-settings.ts`): Gemini CLI starts
+  no MCP server and reads no project settings in a folder it doesn't trust,
+  and over ACP it doesn't ask. Grove reads its own answer when it has one,
+  and otherwise asks through `project-trust.ts` before the thread starts it
+  with `GEMINI_CLI_TRUST_WORKSPACE`. It never writes Gemini CLI's files.
 - **Sign-in**: done in the agent's own CLI, or with an API key saved in
   Grove. An `auth_required` error keeps the agent's own reason, says which
   command to run, and is remembered (`agentSignIn` in app state) so the next

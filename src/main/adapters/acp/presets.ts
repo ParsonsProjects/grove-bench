@@ -27,8 +27,9 @@ import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
 import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
 import { withAgentIds } from './agent-ids.js';
-import { openCodeEnv, openRouterMayHaveRefused, verifyOpenRouterKey } from './opencode.js';
-import { geminiSignInMethod, verifyGeminiKey } from './gemini.js';
+import { openCodeEnv, openCodeModeNote, openRouterMayHaveRefused, verifyOpenRouterKey } from './opencode.js';
+import { geminiProjectRuns, geminiSignInMethod, geminiTrustStart, noSubagentsArgs } from './gemini-settings.js';
+import { geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
 
 export const ACP_PRESETS: AcpAgentDefinition[] = [
   {
@@ -63,6 +64,10 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     // decoding it, and handleApprovalModeChanged sends the mode as text.
     plainFileLinks: true,
     modeTextPrefix: '[MODE_UPDATE] ',
+    spawnArgs: noSubagentsArgs,
+    projectTrust: { runs: (cwd) => geminiProjectRuns(cwd), start: geminiTrustStart },
+    readCall: readGeminiCall,
+    titleShowsArguments: geminiTitleShows,
     installCommand: 'npm install -g @google/gemini-cli',
     // https://geminicli.com/docs/cli/skills/. Google's docs don't say which
     // of the two wins on a name clash; guides say the .agents alias does
@@ -114,6 +119,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     verifyApiKey: (key) => verifyOpenRouterKey(key),
     keyMayBeRefused: openRouterMayHaveRefused,
     spawnEnv: openCodeEnv,
+    modeNote: openCodeModeNote,
     // OpenCode 1.19.6: buildUsage (packages/opencode/src/acp/usage.ts), and
     // SessionPrompt.prompt (src/session/prompt.ts), which saves the message
     // before it asks the model and never takes it back.

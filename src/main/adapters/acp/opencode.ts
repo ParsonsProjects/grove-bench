@@ -4,11 +4,20 @@
  *
  * What OpenCode does unless told otherwise, and why each setting below exists
  * (docs/open-model-harnesses-plan.md, Spike findings):
- * - It edits files and runs commands without asking, so Grove's modes and tool
- *   rules never see them. The inline config makes edits, commands and fetches
- *   ask; Grove then answers from its rules, the mode or the user. It sets them
- *   on the build and plan agents too, because agent-level permissions in a
- *   project's opencode.json win over the top level.
+ * - It allows every tool unless told otherwise, so Grove's modes and tool
+ *   rules never see them. The inline config makes edits, commands, fetches,
+ *   web searches and MCP tools ask; Grove then answers from its rules, the
+ *   mode or the user. Its own read-only tools (read, grep, glob, list, lsp,
+ *   todo, skill) keep the user's rules. It sets them on the build and plan
+ *   agents too, because agent-level permissions in a project's opencode.json
+ *   win over the top level.
+ * - A project's opencode.json can name another agent to start on
+ *   (default_agent), or take build away, so both are set here. The user's
+ *   other agents can still be picked, and can have permissions of their own:
+ *   openCodeModeNote says so.
+ * - Version 2 puts MCP tools behind one `execute` tool that runs a script, so
+ *   a request would show the script and not the tool it is for. With `execute`
+ *   denied it offers them one by one.
  * - Its subagents (the `task` tool) run in child sessions whose permission
  *   requests OpenCode doesn't send over ACP, so a subagent that asks hangs the
  *   turn. `task` is denied, which keeps every action in the session Grove sees.
@@ -26,9 +35,14 @@
  * The user's own OpenCode setup (sign-ins, opencode.json, plugins) still
  * applies; OPENCODE_CONFIG_CONTENT is merged over it, and over any
  * OPENCODE_CONFIG_CONTENT the user already set.
+ *
+ * Read in the source of OpenCode 1.19.6 (opencode-ai) and 2.7.0
+ * (@opencode/cli): config/config.ts, agent/agent.ts and permission/.
  */
 import crypto from 'node:crypto';
 import { isRecord, type RawRecord } from '../../persisted-state.js';
+import { GROVE_TOOL_NAMES, type GroveServerName } from '../../../shared/grove-tools.js';
+import { isAutoAllowedGroveTool } from '../grove-tools.js';
 import { checkKeyWithGet, type KeyCheckFetch } from '../key-check.js';
 
 /** Where a new conversation starts when the OpenRouter key is Grove's. */
@@ -36,14 +50,29 @@ export const OPENCODE_DEFAULT_MODEL = 'openrouter/deepseek/deepseek-v4.1-flash';
 
 const OPENROUTER_KEY_CHECK_URL = 'https://openrouter.ai/api/v1/key';
 
-/** Grove's permissions for OpenCode (see the top of this file). */
-const GROVE_PERMISSION = { edit: 'ask', bash: 'ask', webfetch: 'ask', task: 'deny' } as const;
+/** Grove's permissions for OpenCode (see the top of this file), in the order
+ *  they count: the last rule that matches a tool wins. An MCP tool's name is
+ *  `<server>_<tool>`, which `*_*` matches, with reads outside the project
+ *  (external_directory); none of the read-only built-in tools has a `_`.
+ *  Grove's own tools that never ask in Grove (`groveServers` has them) don't
+ *  ask here either. */
+function grovePermission(groveServers: ReadonlySet<GroveServerName>, edit: 'ask' | 'deny'): RawRecord {
+  const ownTools = [...groveServers].flatMap((server) => GROVE_TOOL_NAMES[server].map((tool) => `${server}_${tool}`));
+  const rules: Array<[string, string]> = [
+    ['edit', edit], ['bash', 'ask'], ['webfetch', 'ask'], ['websearch', 'ask'], ['handoff', 'ask'],
+    ['*_*', 'ask'],
+    ...ownTools.filter((name) => isAutoAllowedGroveTool(name, groveServers)).map((name): [string, string] => [name, 'allow']),
+    ['task', 'deny'], ['execute', 'deny'],
+  ];
+  // Version 1 merges the configs key by key, and a key the project's config
+  // has too keeps its place there, before a `*` that would undo it. So each
+  // rule comes again under a pattern no config has: `?dit` for `edit`.
+  const again = rules.map(([key, action]): [string, string] => [`?${key.startsWith('*') ? key : key.slice(1)}`, action]);
+  return Object.fromEntries([...rules, ...again]);
+}
 
-/** `permission` with Grove's settings over it, and after every other key:
- *  OpenCode lets the last matching rule win, so a `"*": "allow"` left after
- *  them would undo them. */
-function withGrovePermission(permission: unknown, extra: RawRecord = {}): RawRecord {
-  const ours: RawRecord = { ...GROVE_PERMISSION, ...extra };
+/** `permission` with Grove's settings over it, and after every other key. */
+function withGrovePermission(permission: unknown, ours: RawRecord): RawRecord {
   const theirs = isRecord(permission) ? Object.entries(permission).filter(([key]) => !(key in ours)) : [];
   return { ...Object.fromEntries(theirs), ...ours };
 }
@@ -56,11 +85,26 @@ function withSavedKey(provider: unknown): RawRecord {
   return { ...all, openrouter: { ...openrouter, options: { ...options, apiKey: '{env:OPENROUTER_API_KEY}' } } };
 }
 
+/** The agent threads start on, and the one that plans. */
+const BUILD = 'build';
+const PLAN = 'plan';
+
+/** What to say when a thread uses an agent Grove gives no permissions of its
+ *  own (see the top of this file), or null. */
+export function openCodeModeNote(mode: { id: string; name: string }): string | null {
+  if (mode.id === BUILD || mode.id === PLAN) return null;
+  return `OpenCode's ${mode.name} agent can have permissions of its own, which can let it act without asking, whatever this thread's mode is. ${BUILD} and ${PLAN} always ask.`;
+}
+
 /** Environment for one OpenCode process. `env` is what it would start with;
  *  `savedKey` says whether the OpenRouter key in it is the one saved in Grove,
  *  in which case new sessions start on OPENCODE_DEFAULT_MODEL (and its title
- *  requests use it too) unless the user's inline config names a model. */
-export function openCodeEnv(env: Readonly<Record<string, string | undefined>>, { savedKey }: { savedKey: boolean }): Record<string, string> {
+ *  requests use it too) unless the user's inline config names a model.
+ *  `groveServers` are the tool servers Grove gives the thread. */
+export function openCodeEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  { savedKey, groveServers = new Set() }: { savedKey: boolean; groveServers?: ReadonlySet<GroveServerName> },
+): Record<string, string> {
   let base: RawRecord = {};
   try {
     const parsed: unknown = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '');
@@ -69,20 +113,28 @@ export function openCodeEnv(env: Readonly<Record<string, string | undefined>>, {
     // Unset or not JSON: start from nothing.
   }
   const agents = isRecord(base.agent) ? base.agent : {};
-  const agent = (name: string, extra?: RawRecord): RawRecord => {
+  const start = typeof base.default_agent === 'string' && base.default_agent ? base.default_agent : BUILD;
+  const asking = grovePermission(groveServers, 'ask');
+  const agent = (name: string, permission: RawRecord): RawRecord => {
     const own = isRecord(agents[name]) ? agents[name] : {};
-    return { ...own, permission: withGrovePermission(own.permission, extra) };
+    // Version 1 fails to start when it can't start on default_agent, and
+    // picks an agent by its `name`, which a config can change.
+    const usable = { disable: false, hidden: false, mode: 'primary' };
+    return { ...usable, ...own, ...(name === start ? usable : {}), name, permission: withGrovePermission(own.permission, permission) };
   };
   const config: RawRecord = {
     ...base,
-    permission: withGrovePermission(base.permission),
-    agent: { ...agents, build: agent('build'), plan: agent('plan', { edit: 'deny' }) },
+    default_agent: start,
+    permission: withGrovePermission(base.permission, asking),
+    agent: { ...agents, [BUILD]: agent(BUILD, asking), [start]: agent(start, asking), [PLAN]: agent(PLAN, grovePermission(groveServers, 'deny')) },
     ...(savedKey && !base.model ? { model: OPENCODE_DEFAULT_MODEL } : {}),
     ...(savedKey && !base.small_model ? { small_model: OPENCODE_DEFAULT_MODEL } : {}),
     ...(savedKey ? { provider: withSavedKey(base.provider) } : {}),
   };
   return {
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+    // Version 1's trial of `execute`, which leaves MCP tools out without it.
+    OPENCODE_EXPERIMENTAL_CODE_MODE: 'false',
     OPENCODE_SERVER_PASSWORD: crypto.randomBytes(24).toString('base64url'),
   };
 }
