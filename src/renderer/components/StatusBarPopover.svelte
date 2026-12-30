@@ -18,15 +18,19 @@
    * choice that closes it takes the button pressed with it, so the keyboard
    * goes back to the trigger, unless something else has taken it by then.
    *
+   * Opening another thread closes it as well, or it would lie over that one,
+   * or be back with its own thread later. The keyboard is then that thread's.
+   *
    * Closes when it unmounts too: a chip that goes away and comes back (the
    * pending tools count, say) must not reopen its popover by itself.
    */
-  import { onDestroy, tick, type Snippet } from 'svelte';
+  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
   import { fly } from 'svelte/transition';
   import { cn } from '$lib/utils.js';
   import { menuPanel } from '$lib/components/ui/menu/index.js';
   import { aboveBar, keepInViewport } from '../lib/keep-in-viewport.js';
   import { keepFocus } from '../lib/return-focus.js';
+  import { store } from '../stores/sessions.svelte.js';
 
   let {
     open = $bindable(false),
@@ -78,11 +82,31 @@
   const triggerButton = () =>
     root?.querySelector<HTMLElement>('[data-popover-trigger]') ?? root?.querySelector<HTMLElement>('button');
 
+  // The thread on screen, and whether this was open, as of the last check:
+  // one opened along with its thread stays.
+  let thread = store.activeSessionId;
+  let wasOpen = false;
+  /** Closed for another thread, so its trigger doesn't take the keyboard. */
+  let leftThread = false;
+  $effect.pre(() => {
+    const now = store.activeSessionId;
+    const isOpen = open;
+    if (now !== thread && wasOpen && isOpen) {
+      leftThread = true;
+      untrack(() => { open = false; });
+    }
+    thread = now;
+    wasOpen = isOpen;
+  });
+
   // Before the panel goes: is the keyboard in it?
   $effect.pre(() => {
-    if (open || !root?.contains(document.activeElement)) return;
+    if (open) return;
+    const candidates = leftThread ? [] : [triggerButton];
+    leftThread = false;
+    if (!root?.contains(document.activeElement)) return;
     // A tick late, so what the choice opened comes first.
-    void tick().then(() => keepFocus(triggerButton));
+    void tick().then(() => keepFocus(...candidates));
   });
 
   /** Drawn over the page by something in the panel, or asked by it: still

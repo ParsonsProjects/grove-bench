@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/svelte';
 import { createRawSnippet, tick } from 'svelte';
 import StatusBarPopover from './StatusBarPopover.svelte';
+import { store } from '../stores/sessions.svelte.js';
 
 const trigger = createRawSnippet(() => ({ render: () => '<button>Open</button>' }));
 const children = createRawSnippet(() => ({ render: () => '<div><button>Inside</button></div>' }));
@@ -15,6 +16,8 @@ function renderOpen() {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  store.activeSessionId = null;
+  store.messageBoxFocus = null;
 });
 
 describe('StatusBarPopover', () => {
@@ -35,6 +38,26 @@ describe('StatusBarPopover', () => {
 
     expect(screen.queryByTestId('panel')).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open' }));
+  });
+
+  it('closes when another thread is opened, and leaves the keyboard to its message box', async () => {
+    store.activeSessionId = 'a';
+    renderOpen();
+    await tick();
+    screen.getByRole('button', { name: 'Inside' }).focus();
+    store.activeSessionId = 'b';
+    await waitFor(() => expect(store.messageBoxFocus).toBe('b'));
+    expect(screen.queryByTestId('panel')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open' })).not.toHaveFocus();
+  });
+
+  it('stays when it is opened along with its thread', async () => {
+    store.activeSessionId = 'a';
+    const { rerender } = render(StatusBarPopover, { open: false, trigger, children, testid: 'panel' });
+    await tick();
+    store.activeSessionId = 'b';
+    await rerender({ open: true });
+    expect(screen.queryByTestId('panel')).not.toBeNull();
   });
 
   it('leaves Escape to a menu over it: one that handled the key first, or one still open inside', async () => {
