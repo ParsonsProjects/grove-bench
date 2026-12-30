@@ -401,8 +401,11 @@ export type AgentEvent =
   /** `at`: when the turn ended (epoch ms), stamped by main; older history
    *  has none. `models`: the turn's tokens and cost by model, the thread's
    *  main model first. `sessionModels`: each model's running totals, to
-   *  resume from (Claude Code). */
-  | { type: 'result'; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
+   *  resume from (Claude Code). `promptDropped`: the prompt failed or was
+   *  stopped, and the agent may have forgotten it. `tookTranscript`: the agent
+   *  got the transcript it was due after a switch in this turn, and kept it
+   *  (agent-handoff.ts). */
+  | { type: 'result'; promptDropped?: true; tookTranscript?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
   | { type: 'permission_request'; toolName: string; toolInput: unknown; toolUseId: string; requestId: string; decisionReason?: string; suggestions?: unknown[]; isPlanExecution?: boolean; toolCategory?: ToolCategory; toolView?: ToolView; planText?: string }
   | { type: 'thinking'; thinking: string; uuid: string; parentToolUseId?: string }
   | { type: 'partial_text'; text: string }
@@ -482,8 +485,10 @@ export type AgentEvent =
   // agent gets a short transcript with the next message (agent-handoff.ts).
   // `fromSession` and `fromModel`: the old agent's own session and model, for
   // going back to it. `returned`: the new agent carries on in the session it
-  // had here before (agent-conversation.ts).
-  | { type: 'agent_changed'; from: string; to: string; fromName: string; toName: string; transcript: boolean; fromSession?: string; fromModel?: string; returned?: true }
+  // had here before (agent-conversation.ts). `tracked`: a result says when the
+  // agent has the transcript (`tookTranscript`). Older history has neither,
+  // and there the agent's first reply says so.
+  | { type: 'agent_changed'; from: string; to: string; fromName: string; toName: string; transcript: boolean; tracked?: true; fromSession?: string; fromModel?: string; returned?: true }
   // The agent changed its own controls (an ACP agent leaving plan mode by
   // itself). Main records the values and sends controls_sync instead, so this
   // never reaches the renderer or the event log.

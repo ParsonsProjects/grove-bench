@@ -9,7 +9,7 @@ import { errorMessage } from '../shared/error-message.js';
 import { applyRateLimit } from '../shared/usage.js';
 import { listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
 import { agentAfter, sessionToReturnTo, withoutCutSessions, withoutSession } from './agent-conversation.js';
-import { canReadThread, clearedHistory, handoffNote, isSlashCommand, justReturned, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { answering, canReadThread, clearedHistory, eventsSinceAgentChange, handoffNote, isSlashCommand, justReturned, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { attachmentsFolder, imagePath, pruneAttachments, removeAttachments, saveFiles, saveImages, storeMadeFiles, storeToolImages } from './attachments.js';
 import { TurnFiles } from './turn-files.js';
 import { toolViewOf } from '../shared/tool-view.js';
@@ -529,7 +529,7 @@ class AgentSessionManager {
       adapter,
       queryHandle: null,
       // Its last report, so a pane shows what it had until it says more.
-      systemInfo: (() => { const init = lastSystemInit(eventHistory); return init ? systemInfoOf(init) : null; })(),
+      systemInfo: (() => { const init = lastSystemInit(eventsSinceAgentChange(eventHistory)); return init ? systemInfoOf(init) : null; })(),
       systemInfoReportedBy: null,
       abortController,
       pendingPermissions: new Map(),
@@ -949,7 +949,7 @@ class AgentSessionManager {
       session.turnHandle = handle;
       try {
         handle.sendMessage(prompt);
-        if (prompt.handoff) session.handoffSentTo = handle;
+        if (prompt.handoff) session.handoffSent = { handle, behindTurn: prompt !== resend[0] };
       } catch (e) {
         logger.warn(`[runQuery] session=${id} failed to resend a prompt:`, e);
       }
@@ -1271,6 +1271,22 @@ class AgentSessionManager {
     this.runHeldRestart(session);
   }
 
+  /** Whether the turn that ends with `event` gave the agent the transcript it
+   *  was due, and the agent kept it. A turn that failed or was stopped shows
+   *  that only once the agent had begun to answer. */
+  private tookTranscript(session: ManagedSession, handle: AgentQueryHandle, event: Extract<AgentEvent, { type: 'result' }>): boolean {
+    const sent = session.handoffSent;
+    if (sent?.handle !== handle) return false;
+    if (sent.behindTurn) {
+      sent.behindTurn = false;
+      return false;
+    }
+    session.handoffSent = undefined;
+    if (event.promptDropped) return false;
+    const cutShort = event.isError || session.interrupting || this.stoppedRuns.has(handle);
+    return !cutShort || answering(session.eventHistory);
+  }
+
   /** A turn's result from `handle`'s run: list the files the turn made, count
    *  what it cost and log the result. The turn counts as in flight until the
    *  result is in the history (see turnInFlight), so a history page read
@@ -1284,6 +1300,7 @@ class AgentSessionManager {
     const { id } = session;
     // When the turn ended, for the Usage dialog's ranges.
     event.at ??= Date.now();
+    if (this.tookTranscript(session, handle, event)) event.tookTranscript = true;
     let logged!: () => void;
     const logging = new Promise<void>((resolve) => { logged = resolve; });
     session.resultLogging = logging;
@@ -1489,13 +1506,13 @@ class AgentSessionManager {
   }
 
   /** The transcript the thread's agent is due after a switch, to go ahead of
-   *  a prompt, or '' when there's none. `afresh`: should it turn out not to
+   *  the prompt `sending` (its uuid), or '' when there's none. `afresh`: should it turn out not to
    *  have the session it was to carry on in. */
-  private handoffNote(session: ManagedSession, afresh = false): string {
+  private handoffNote(session: ManagedSession, sending: string, afresh = false): string {
     const history = session.eventHistory;
     const due = pendingHandoff(history);
     const contextWindow = session.adapter.getModels().find((m) => m.id === session.model)?.contextWindow;
-    const note = due && handoffNote(history, due.index, { attachmentsDir: attachmentsFolder(session.id), contextWindow, afresh });
+    const note = due && handoffNote(history, due.index, { attachmentsDir: attachmentsFolder(session.id), contextWindow, afresh, sending });
     return note ? `${note}\n` : '';
   }
 
@@ -1768,11 +1785,6 @@ class AgentSessionManager {
       logger.debug(`[sendMessage] session=${id} nothing left to send`);
       return 'nothing-to-send';
     }
-    // After a switch the user wanted a transcript for, messages carry it
-    // ahead of what they typed until the new agent replies; the thread shows
-    // only theirs. A slash command is left alone (it must lead the text) and
-    // the transcript waits for the next message.
-    const handoff = !isSlashCommand(content) && pendingHandoff(session.eventHistory) !== null;
     // Read before this message joins the history.
     const audioInHistory = savedFiles.length > 0 ? audioSentInline(session.eventHistory) : 0;
     const userEvent: Extract<AgentEvent, { type: 'user_message' }> = {
@@ -1834,15 +1846,20 @@ class AgentSessionManager {
         session.turnHandle = queryHandle;
         promptSent(session.limits);
         this.watchTurnFiles(session);
-        // Once per query: a second message before the reply doesn't repeat it,
-        // but a query that failed to start and was replaced gets it again.
-        // Written now: the agent may have said as it started that it lost the
-        // session it was to carry on in.
-        const withNote = handoff && session.handoffSentTo !== queryHandle;
-        const note = withNote ? this.handoffNote(session) : '';
-        // A project linked or unlinked since the last message. Not ahead of
-        // a slash command, which must lead: it waits for the next message.
-        const linkNote = !isSlashCommand(content) ? session.linkNote ?? null : null;
+        // A slash command must lead the text, so the notes below wait for the
+        // next message.
+        const command = isSlashCommand(content, session.systemInfo?.slashCommands);
+        // After a switch the user wanted a transcript for, messages carry it
+        // ahead of what they typed until a turn shows the agent has it; the
+        // thread shows only theirs. A second message in the same turn doesn't
+        // repeat it. Decided and written now, not before the waits above: the
+        // user may have switched meanwhile, or the agent said as it started
+        // that it lost the session it was to carry on in.
+        const withNote = !command && !(turnRunning && session.handoffSent?.handle === queryHandle)
+          && pendingHandoff(session.eventHistory) !== null;
+        const note = withNote ? this.handoffNote(session, uuid) : '';
+        // A project linked or unlinked since the last message.
+        const linkNote = command ? null : session.linkNote ?? null;
         const text = `${linkNote ?? ''}${content}`;
         const message: UserMessage = {
           text: `${note}${text}`,
@@ -1860,9 +1877,10 @@ class AgentSessionManager {
             })),
             ...(audioInHistory > 0 && { audioInHistory }),
           }),
-          ...(withNote && { handoff: { ifNew: `${this.handoffNote(session, true)}${text}` } }),
+          ...(withNote && { handoff: { ifNew: `${this.handoffNote(session, uuid, true)}${text}` } }),
         };
-        if (withNote) session.handoffSentTo = queryHandle;
+        if (withNote) session.handoffSent = { handle: queryHandle, behindTurn: turnRunning };
+        else if (!turnRunning) session.handoffSent = undefined;
         queryHandle.sendMessage(message);
         if (turnRunning) session.promptBehindTurn = queryHandle;
         session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
@@ -2519,7 +2537,7 @@ class AgentSessionManager {
       if (unsent) {
         emit({ type: 'process_exit' });
         // The next prompt carries what this one would have told the agent.
-        session.handoffSentTo = undefined;
+        session.handoffSent = undefined;
         this.returnLinkNote(session);
       }
     }
@@ -3394,7 +3412,9 @@ class AgentSessionManager {
       // The session it had belongs to the old agent.
       session.providerSessionId = back?.sessionId ?? null;
       session.pendingResumeAt = null;
-      session.handoffSentTo = undefined;
+      session.handoffSent = undefined;
+      // So do its commands, which say what a message to it is (isSlashCommand).
+      this.setSystemInfo(session, NO_SYSTEM_INFO);
 
       worktreeManager.saveAdapterType(id, adapter.id).catch((e) => logger.warn(`Failed to record agent for ${id}:`, e));
       worktreeManager.saveProviderSessionId(id, back?.sessionId ?? '').catch(() => { /* non-fatal */ });
@@ -3414,6 +3434,7 @@ class AgentSessionManager {
         fromName: previous.displayName,
         toName: adapter.displayName,
         transcript: opts.transcript,
+        tracked: true,
         ...left,
         ...(back && { returned: true as const }),
       });
@@ -3421,7 +3442,7 @@ class AgentSessionManager {
         session.emit?.({
           type: 'status',
           message: opts.transcript
-            ? `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, and gets what was said since with your next message.`
+            ? `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, and gets what was said since with your next message that isn't a slash command.`
             : `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, without what was said since.`,
         });
         return;
@@ -3431,7 +3452,7 @@ class AgentSessionManager {
         type: 'status',
         newConversation: true,
         message: opts.transcript
-          ? `Switched from ${previous.displayName} to ${adapter.displayName}. It gets a transcript of this thread with your next message.`
+          ? `Switched from ${previous.displayName} to ${adapter.displayName}. It gets a transcript of this thread with your next message that isn't a slash command.`
           : `Switched from ${previous.displayName} to ${adapter.displayName}. It starts without the thread so far, which stays above.`,
       });
     };

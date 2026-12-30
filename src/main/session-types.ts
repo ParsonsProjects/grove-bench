@@ -62,10 +62,11 @@ export interface ManagedSession {
   /** Tools the user has chosen to always allow for this session. Never one
    *  that edits files: "Allow all edits" is Edit mode (respondToPermission). */
   alwaysAllowedTools: Set<string>;
-  /** The query that was sent the transcript after an agent switch, so a
-   *  second message before the agent replies doesn't carry it again
-   *  (agent-handoff.ts). A new query (a failed start) gets it again. */
-  handoffSentTo?: AgentQueryHandle;
+  /** The query that was sent the transcript after an agent switch, until the
+   *  turn that has it ends, so a second message in that turn doesn't carry it
+   *  again (agent-handoff.ts). `behindTurn`: the agent was still in a turn
+   *  before that one, which ends first. */
+  handoffSent?: { handle: AgentQueryHandle; behindTurn: boolean };
   providerSessionId: string | null;
   /** Set by rewindFiles(): provider chain-entry uuid to fork the conversation
    *  at on the next query start (resume truncated at this point, forkSession).

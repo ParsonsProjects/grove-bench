@@ -82,20 +82,35 @@ export function lastAgentChange(events: readonly AgentEvent[]): AgentChanged | n
   return null;
 }
 
-/** A message the agent reads as a command, which must lead the text. */
-export function isSlashCommand(text: string): boolean {
-  return /^\s*\/[A-Za-z]/.test(text);
+/** A message the agent reads as a command, which must lead the text.
+ *  `commands`: the ones it has, by name. Without them (an agent reports them
+ *  as it starts) anything that looks like one is, but not a path. Grove Bench
+ *  sees to /clear itself, whatever the agent has. */
+export function isSlashCommand(text: string, commands: readonly string[] = []): boolean {
+  const name = /^\s*\/([A-Za-z]\S*)/.exec(text)?.[1];
+  if (!name) return false;
+  return name === 'clear' || (commands.length > 0 ? commands.includes(name) : !name.includes('/'));
 }
 
 /** Events that show the new agent got a message and answered it. */
 const REPLIES: ReadonlySet<AgentEvent['type']> = new Set(['assistant_text', 'assistant_tool_use', 'thinking']);
 
-/** The switch whose transcript the agent hasn't had yet: the last
- *  agent_changed, when it asked for one and the new agent hasn't replied
- *  since. A first message lost to a failed start leaves it pending. */
+/** The switch whose transcript the agent is still due: the last agent_changed,
+ *  when it asked for one, until a turn shows that the agent got it and kept it
+ *  (`tookTranscript`), whatever was sent or lost meanwhile. */
 export function pendingHandoff(history: readonly AgentEvent[]): { index: number; event: AgentChanged } | null {
-  const last = unansweredSwitch(history);
-  return last?.event.transcript ? last : null;
+  const index = history.findLastIndex((e) => e.type === 'agent_changed');
+  const event = history[index] as AgentChanged | undefined;
+  if (!event?.transcript) return null;
+  if (!event.tracked) return unansweredSwitch(history);
+  return history.slice(index).some((e) => e.type === 'result' && e.tookTranscript) ? null : { index, event };
+}
+
+/** Whether the agent has begun to answer the latest message, in a turn that
+ *  hasn't ended in `history` yet. */
+export function answering(history: readonly AgentEvent[]): boolean {
+  const i = history.findLastIndex((e) => REPLIES.has(e.type) && !subagentParent(e));
+  return i !== -1 && !history.slice(i).some((e) => e.type === 'result' || (e.type === 'user_message' && !e.steer));
 }
 
 /** Whether the agent has come back to its own session and not replied yet. */
@@ -190,20 +205,23 @@ function agreedFrom(history: readonly AgentEvent[], index: number): number {
  * and which files changed. Null when nothing was said while a returning
  * agent was away. `attachmentsDir` is where attached files are saved, so the
  * note can give their paths. `afresh`: write it for a returning agent whose
- * session is gone.
+ * session is gone. `sending`: the message it leads (its uuid), which is in
+ * the history before the switch when the user switched as it was sent.
  */
 export function handoffNote(
-  history: readonly AgentEvent[], index: number, opts: { attachmentsDir?: string | null; contextWindow?: number; afresh?: boolean } = {},
+  history: readonly AgentEvent[], index: number, opts: { attachmentsDir?: string | null; contextWindow?: number; afresh?: boolean; sending?: string } = {},
 ): string | null {
   const switched = history[index] as AgentChanged;
   const before = history.slice(0, index);
+  const isSending = (e: AgentEvent) => e.type === 'user_message' && !!e.uuid && e.uuid === opts.sending;
   const known = opts.afresh ? 0 : knownUpTo(history, index);
   const since = Math.max(known, agreedFrom(history, index));
-  const messages = threadMessages(before, firstAgentName(history)).filter((m) => m.index >= since);
+  const messages = threadMessages(before, firstAgentName(history)).filter((m) => m.index >= since && !isSending(history[m.index]));
   const files = new Set<string>();
   /** Attached files and images, as "name: path", in the order sent. */
   const attached: string[] = [];
   for (const e of before.slice(since)) {
+    if (isSending(e)) continue;
     if (e.type === 'user_message' && opts.attachmentsDir) {
       for (const a of [...(e.images ?? []), ...(e.files ?? [])]) {
         if (a.name) attached.push(`${a.name}: ${path.join(opts.attachmentsDir, a.file)}`);

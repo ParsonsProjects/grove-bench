@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
-import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, canReadThread, clearedHistory, eventsAgentMaySee, eventsSinceAgentChange, handoffChars, handoffNote, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, answering, canReadThread, clearedHistory, eventsAgentMaySee, eventsSinceAgentChange, handoffChars, handoffNote, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { goalInputFromEvents } from './session-goal.js';
 
 const switched = (transcript: boolean, fromName = 'Claude Agent', toName = 'Gemini CLI'): Extract<AgentEvent, { type: 'agent_changed' }> =>
@@ -17,6 +17,36 @@ describe('pendingHandoff', () => {
     expect(pendingHandoff([...sent, { type: 'assistant_text', text: 'On it', uuid: 'a1' }])).toBeNull();
     expect(pendingHandoff([{ type: 'user_message', text: 'hi' }, switched(false)])).toBeNull();
     expect(pendingHandoff([])).toBeNull();
+  });
+
+  it('is due until a turn took it, whatever the agent said, once the thread records that', () => {
+    const result = (more = {}): AgentEvent => ({ type: 'result', subtype: 'success', isError: false, ...more });
+    const events: AgentEvent[] = [
+      { type: 'user_message', text: 'hi' }, result({ tookTranscript: true }), { ...switched(true), tracked: true },
+      { type: 'user_message', text: '/review' }, { type: 'assistant_text', text: 'Reviewed', uuid: 'a1' }, result(),
+    ];
+    expect(pendingHandoff(events)?.index).toBe(2);
+    expect(pendingHandoff([...events, { type: 'user_message', text: 'next' }, result({ tookTranscript: true })])).toBeNull();
+    expect(pendingHandoff([{ ...switched(false), tracked: true }])).toBeNull();
+  });
+
+  it('knows when the latest message is being answered', () => {
+    const asked: AgentEvent = { type: 'user_message', text: 'x' };
+    const said: AgentEvent = { type: 'assistant_text', text: 'y', uuid: 'a1' };
+    const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+    expect(answering([asked, said])).toBe(true);
+    expect(answering([asked, said, { ...asked, steer: true }])).toBe(true);
+    expect(answering([asked, said, ended])).toBe(false);
+    expect(answering([asked, said, asked])).toBe(false);
+    expect(answering([asked, { ...said, parentToolUseId: 't1' }])).toBe(false);
+  });
+
+  it("takes only the agent's own commands for one, or what looks like one until it has listed them", () => {
+    expect(isSlashCommand('/review the change', ['review'])).toBe(true);
+    expect(isSlashCommand('/review the change', ['compact'])).toBe(false);
+    expect(isSlashCommand('/clear', ['compact'])).toBe(true);
+    expect(isSlashCommand('/review the change')).toBe(true);
+    expect(isSlashCommand('/src/app.ts fails')).toBe(false);
   });
 
   it('knows slash commands and the last switch', () => {
@@ -54,6 +84,13 @@ describe('handoffNote', () => {
     expect(text).not.toContain('tool output here');
     expect(text).not.toContain('secret tool content');
     expect(text).not.toContain('subagent chatter');
+  });
+
+  it('leaves out the message it leads, sent just before the switch', () => {
+    const events: AgentEvent[] = [{ type: 'user_message', text: 'one', uuid: 'u1' }, { type: 'user_message', text: 'two', uuid: 'u2' }, switched(true)];
+    const text = handoffNote(events, 2, { sending: 'u2' })!;
+    expect(text).toContain('User: one');
+    expect(text).not.toContain('two');
   });
 
   it('names what was attached for a message sent with nothing typed', () => {
