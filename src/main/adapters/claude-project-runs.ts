@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { gitExit } from '../git.js';
+import { git, gitExit } from '../git.js';
 import { isRecord } from '../persisted-state.js';
 import type { LinkedFolder, ProjectRun, ProjectRuns } from './types.js';
 
@@ -199,13 +199,13 @@ function addSettings(found: Findings, file: string, settings: Record<string, unk
 }
 
 /** What a settings file lets the agent do without asking. Not in a local
- *  file git doesn't track: that is where Claude Code keeps the user's own
- *  answers. */
-async function addAllowed(found: Findings, folder: string, local: boolean, file: string, settings: Record<string, unknown>): Promise<void> {
+ *  file git doesn't track, or without git: that is where Claude Code keeps
+ *  the user's own answers. */
+async function addAllowed(found: Findings, folder: string, local: boolean, inGit: boolean, file: string, settings: Record<string, unknown>): Promise<void> {
   const { allow, additionalDirectories } = isRecord(settings.permissions) ? settings.permissions : {};
   const holds = (value: unknown) => (Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null);
   if (!holds(allow) && !holds(additionalDirectories)) return;
-  if (local && (await gitExit(['ls-files', '--error-unmatch', '--', LOCAL_SETTINGS], folder)).exitCode === 1) return;
+  if (local && (!inGit || (await gitExit(['ls-files', '--error-unmatch', '--', LOCAL_SETTINGS], folder)).exitCode === 1)) return;
   // In order, so the same rules in another aren't a change.
   const sorted = (value: unknown) => (Array.isArray(value) ? value.map((v) => (typeof v === 'string' ? v : stable(v))).sort() : [stable(value)]);
   if (holds(allow)) {
@@ -250,8 +250,13 @@ async function addScheduled(found: Findings, folder: string, rel: (file: string)
 const PLUGIN_FILES = 1000;
 const PLUGIN_BYTES = 10_000_000;
 
+/** What a plugin runs is read from these whether or not git ignores them. */
+const PLUGIN_PARTS = ['.claude-plugin/plugin.json', 'hooks/hooks.json', '.mcp.json'];
+
 /** Every file in a plugin's folder, by what it holds: its manifest can name
- *  any of them as hooks or servers, and those run others. */
+ *  any of them as hooks or servers, and those run others. Not the ones git
+ *  ignores, which no branch brings: caches and logs its scripts leave would
+ *  read as changes each time they run. */
 async function pluginFiles(root: string): Promise<string[]> {
   const files: string[] = [];
   const seen = new Set<string>();
@@ -261,7 +266,10 @@ async function pluginFiles(root: string): Promise<string[]> {
     // A link back to a folder above it.
     if (seen.has(real)) return;
     seen.add(real);
-    for (const entry of (await fs.readdir(dir).catch(() => [])).sort()) {
+    await add(dir, name, await fs.readdir(dir).catch(() => []));
+  };
+  const add = async (dir: string, name: string, entries: string[]): Promise<void> => {
+    for (const entry of entries.sort()) {
       // Not .git, which in a submodule names its worktree.
       if (entry === '.git') continue;
       const file = path.join(dir, entry);
@@ -276,7 +284,9 @@ async function pluginFiles(root: string): Promise<string[]> {
       files.push(`${rel} ${read ? createHash('sha256').update(read).digest('hex') : `${stat?.size} ${stat?.mtimeMs}`}`);
     }
   };
-  await visit(root, '');
+  const listed = await git(['ls-files', '-z', '--cached', '--others', '--exclude-standard'], root).catch(() => null);
+  if (listed === null) await visit(root, '');
+  else await add(root, '', [...new Set([...PLUGIN_PARTS, ...listed.split('\0').filter(Boolean)])]);
   return files;
 }
 
@@ -334,7 +344,7 @@ export async function claudeProjectRuns(cwd: string, linked: readonly LinkedFold
       const read = await readObject(path.join(folder, file));
       if (read === null) continue;
       addSettings(found, rel(path.join(folder, file)), read);
-      if (typeof read === 'object') await addAllowed(found, folder, file === LOCAL_SETTINGS, rel(path.join(folder, file)), read);
+      if (typeof read === 'object') await addAllowed(found, folder, file === LOCAL_SETTINGS, inGit, rel(path.join(folder, file)), read);
     }
     const mcpFile = path.join(folder, '.mcp.json');
     await addServers(found, mcpFile, rel(mcpFile));

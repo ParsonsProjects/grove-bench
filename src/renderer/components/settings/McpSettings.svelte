@@ -202,7 +202,7 @@
 
     {#if mcpConfigStore.projectLeftOut && !showLoading}
       <Notice tone="info">
-        <p>Only your own servers are listed. Listing this project's starts them, and you haven't said to use all of the project's settings. A new thread in the project asks about any you haven't been asked about.</p>
+        <p>Only your own servers are listed. Listing this project's starts them, and you haven't said to use all of the project's settings. To be asked about them, start a thread that works in the project folder itself.</p>
       </Notice>
     {/if}
 

@@ -11,7 +11,7 @@ vi.mock('./app-state.js', () => ({
 vi.mock('./logger.js', () => ({ logger: { warn: vi.fn() } }));
 
 import type { ProjectRun } from './adapters/types.js';
-import { START_WITHOUT, USE_THEM, checkProjectSettings, mayUseProjectSettings, projectKey, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
+import { START_WITHOUT, USE_THEM, checkProjectSettings, mayUseProjectSettings, projectKey, projectSettingsQuestion, saveProjectAnswer, trustOwnChange } from './project-trust.js';
 
 /** An agent whose projects run these, by folder. */
 const agent = (byFolder: Record<string, string[]>, trusted: string[] = []) => ({
@@ -134,6 +134,14 @@ describe('project trust', () => {
     const endless = ask(Array.from({ length: 50 }, (_, i) => ({ ...cut, id: `e${i}`, full: 'y'.repeat(20_000) }))).full!;
     expect(endless.length).toBeLessThan(110_000);
     expect(endless).toContain('• …and 45 more\n');
+  });
+
+  it('takes what the user adds in Settings as said yes to, and nothing that was there before', async () => {
+    const runs: Record<string, string[]> = { [repo]: ['a'] };
+    await trustOwnChange(agent(runs), repo, () => { runs[repo] = ['a', 'mine']; return Promise.resolve(); });
+    expect(await asked(agent(runs), repo)).toEqual(['a']);
+    await expect(trustOwnChange(agent(runs), repo, () => { runs[repo].push('failed'); return Promise.reject(new Error('no')); })).rejects.toThrow('no');
+    expect(await asked(agent(runs), repo)).toEqual(['a', 'failed']);
   });
 
   it('lets a background request load them only when they run nothing or the user said so', async () => {

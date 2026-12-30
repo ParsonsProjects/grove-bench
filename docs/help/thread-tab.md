@@ -101,7 +101,7 @@ Later you're asked only about something new or changed, such as a hook a branch 
 
 Some things a project can run aren't covered by this question, so only work in projects you trust:
 
-- **What a script contains.** You're asked about a hook that runs `node build.js`, but not again when `build.js` changes. A plugin in the project's skills folder is the exception: a change to any of its files is asked about.
+- **What a script contains.** You're asked about a hook that runs `node build.js`, but not again when `build.js` changes. A plugin in the project's skills folder is the exception: a change to any of its files is asked about, except ones git ignores, such as caches and logs.
 - **Git hooks** the project sets up, such as Husky's. They run when git does, for Grove Bench and the agent as for you.
 - **Install scripts**, when Grove Bench installs a new worktree's dependencies (see **Settings**).
 - **Other agents** (Gemini, Copilot, OpenCode and any you add). They load a project's own settings by their own rules, without this question, and those settings can run programs too.

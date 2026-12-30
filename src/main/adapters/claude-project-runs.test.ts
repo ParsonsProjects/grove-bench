@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { git } from '../git.js';
+import * as gitModule from '../git.js';
 import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 
+const { git } = gitModule;
 let dir: string;
 const put = (file: string, content: unknown, root = dir) => {
   const p = path.join(root, file);
@@ -104,6 +105,34 @@ describe('claudeProjectRuns', () => {
     const before = await fingerprint();
     put('.claude/skills/x/SKILL.md', `---\n${rest} more`);
     expect(await fingerprint()).not.toBe(before);
+  });
+
+  it("leaves out what a plugin's scripts leave behind, but not its own parts or committed files", async () => {
+    fs.rmSync(path.join(dir, '.git'), { recursive: true });
+    await git(['init', '-q'], dir);
+    put('.gitignore', '__pycache__/\n*.log\n.mcp.json');
+    put('.claude/skills/p/.claude-plugin/plugin.json', { name: 'p' });
+    put('.claude/skills/p/run.py', 'import util');
+    put('.claude/skills/p/kept.log', 'one');
+    await git(['add', '-f', '.claude/skills/p/kept.log'], dir);
+    const before = await fingerprint();
+    put('.claude/skills/p/__pycache__/util.pyc', 'x');
+    put('.claude/skills/p/new.log', 'x');
+    expect(await fingerprint()).toBe(before);
+    const seen = [before];
+    for (const [file, text] of [['run.py', 'import other'], ['kept.log', 'two'], ['new.py', 'x'], ['.mcp.json', '{}']]) {
+      put(`.claude/skills/p/${file}`, text);
+      seen.push(await fingerprint());
+    }
+    expect(new Set(seen).size).toBe(5);
+  });
+
+  it("leaves out the user's own allow rules without git, and copes when git isn't installed", async () => {
+    put('.claude/settings.local.json', { permissions: { allow: ['Bash(npm test)'] } });
+    vi.spyOn(gitModule, 'gitExit').mockResolvedValue({ exitCode: -1, stderr: 'git was not found' });
+    expect(await items()).toEqual(['The agent may use these without asking you: Bash(npm test)']);
+    fs.rmSync(path.join(dir, '.git'), { recursive: true });
+    expect(await items()).toEqual([]);
   });
 
   it("notices a change to any file in a plugin's folder, also past the size it reads", async () => {

@@ -64,7 +64,7 @@ import { isThreadId } from './session-event-store.js';
 import { perfSteps, logWindowTiming } from './perf-steps.js';
 import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
-import { mayUseProjectSettings } from './project-trust.js';
+import { mayUseProjectSettings, trustOwnChange } from './project-trust.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
 import { applyAttentionBadge } from './attention-badge.js';
@@ -2505,7 +2505,8 @@ export function registerHandlers() {
   ipcMain.handle(IPC.MCP_CONFIG_ADD, async (_event, opts: import('../shared/types.js').McpAddServerOpts, adapterType?: string) => {
     const adapter = resolveAdapter(adapterType);
     if (!adapter.addConfiguredMcpServer) throw new Error(`Adapter "${adapter.id}" does not support MCP configuration`);
-    await adapter.addConfiguredMcpServer(opts);
+    const add = () => adapter.addConfiguredMcpServer!(opts);
+    await (opts.cwd ? trustOwnChange(adapter, opts.cwd, add) : add());
   });
 
   ipcMain.handle(IPC.MCP_CONFIG_REMOVE, async (_event, name: string, scope?: import('../shared/types.js').McpConfigScope, cwd?: string, adapterType?: string) => {

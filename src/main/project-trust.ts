@@ -88,6 +88,18 @@ export async function checkProjectSettings(agent: Agent, dir: string, linked: re
   };
 }
 
+/** Make a change the user asked for in Settings (adding an MCP server) and
+ *  take what it adds to the project's settings as said yes to. */
+export async function trustOwnChange(agent: Agent, dir: string, change: () => Promise<void>): Promise<void> {
+  const idsNow = async () => (await agent.projectRuns?.(dir))?.entries.map((e) => e.id) ?? [];
+  const before = await idsNow().catch(() => null);
+  await change();
+  if (!before) return;
+  // Asked about as usual if this fails.
+  const added = (await idsNow().catch(() => [])).filter((id) => !before.includes(id));
+  if (added.length > 0) saveProjectTrust(await projectKey(dir), Object.fromEntries(added.map((id) => [id, 'use'])));
+}
+
 /** Whether a request made without the user (a commit message, saving memory)
  *  may load the settings of the project at `cwd`: they run nothing, or the
  *  user said to use them. */

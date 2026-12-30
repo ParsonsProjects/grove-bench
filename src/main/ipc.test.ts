@@ -2861,6 +2861,14 @@ describe('adapters, skills and MCP config', () => {
     expect(listConfiguredMcpServers.mock.calls).toEqual([[]]);
   });
 
+  it('takes a project MCP server the user adds in Settings as said yes to', async () => {
+    const entry = (id: string) => ({ text: `MCP server ${id}`, id, folder: '/repo' });
+    const projectRuns = vi.fn().mockResolvedValueOnce({ entries: [entry('old')], fingerprint: 'f' }).mockResolvedValueOnce({ entries: [entry('old'), entry('mine')], fingerprint: 'g' });
+    m.adapterRegistry.getDefault.mockReturnValue({ id: 'claude-code', addConfiguredMcpServer: vi.fn().mockResolvedValue(undefined), projectRuns });
+    await invoke(IPC.MCP_CONFIG_ADD, { name: 'mine', scope: 'project', cwd: '/repo' });
+    expect(m.appState.saveProjectTrust.mock.calls).toEqual([[expect.any(String), { mine: 'use' }]]);
+  });
+
   it("refuses MCP and plugin calls for an agent that isn't registered, rather than change the default's", async () => {
     const addConfiguredMcpServer = vi.fn();
     m.adapterRegistry.getDefault.mockReturnValue({ id: 'claude-code', addConfiguredMcpServer });
