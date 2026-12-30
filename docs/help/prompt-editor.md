@@ -22,6 +22,12 @@ Other agents don't make their own. Tick **Also suggest with other agents** there
 
 There is no suggestion after a thread's first turn, in plan mode, after a turn that failed, or one you stopped. Claude Code also holds back while your plan is near its usage limit.
 
+## Earlier Messages
+
+Press **Up** in the empty prompt editor to bring back the last message you sent in this thread, slash commands included. Press **Up** again for the one before, and **Down** to come forward, back to the empty box. Then press **Enter** to send it again, or edit it first.
+
+Once you edit the message or move the cursor, **Up** and **Down** move through its text as usual. Files that were attached don't come back, but `@` references do, as they are part of the text. Messages still in [the queue](#the-queue) aren't included: **Edit** opens those. Nor are `!` shell commands, which the terminal keeps.
+
 ## File References
 
 Type `@` followed by a filename to open the file picker. Select a file to reference it in your message — the agent will have that file's content as context.

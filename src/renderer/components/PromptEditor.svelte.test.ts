@@ -409,6 +409,158 @@ describe('PromptEditor: suggested next prompt', () => {
   });
 });
 
+describe('PromptEditor: earlier prompts', () => {
+  const sent = (...texts: string[]): ChatMessage[] => texts.map((text, i) => ({ kind: 'user', id: `u${i}-${text}`, text }));
+
+  beforeEach(() => {
+    messageStore.destroyAllSessions();
+    messageStore.messagesBySession = { [SID]: sent('first', 'second\nline', 'third') };
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  function box() {
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const el = container.querySelector('textarea')!;
+    el.focus();
+    return el;
+  }
+  /** Press a key. True if the box took it, so the cursor doesn't move. */
+  async function press(el: HTMLElement, key: string, more: KeyboardEventInit = {}) {
+    const e = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true, ...more });
+    el.dispatchEvent(e);
+    await tick();
+    return e.defaultPrevented;
+  }
+
+  it('brings them back with Up, newest first, and stays on the oldest', async () => {
+    const el = box();
+    expect(await press(el, 'ArrowUp')).toBe(true);
+    expect(el.value).toBe('third');
+    expect(el.selectionStart).toBe(5);
+    await press(el, 'ArrowUp');
+    expect(el.value).toBe('second\nline');
+    await press(el, 'ArrowUp');
+    await press(el, 'ArrowUp');
+    expect(el.value).toBe('first');
+  });
+
+  it('goes forward with Down, and on to the empty box', async () => {
+    const el = box();
+    await press(el, 'ArrowUp');
+    await press(el, 'ArrowUp');
+    await press(el, 'ArrowDown');
+    expect(el.value).toBe('third');
+    await press(el, 'ArrowDown');
+    expect(el.value).toBe('');
+    expect(await press(el, 'ArrowDown')).toBe(false);
+    await press(el, 'ArrowUp');
+    expect(el.value).toBe('third');
+  });
+
+  it('leaves the arrow keys to text you typed, edited or moved the cursor in', async () => {
+    const el = box();
+    await fireEvent.input(el, { target: { value: 'typed' } });
+    expect(await press(el, 'ArrowUp')).toBe(false);
+    expect(el.value).toBe('typed');
+
+    await fireEvent.input(el, { target: { value: '' } });
+    await press(el, 'ArrowUp');
+    el.setSelectionRange(2, 2);
+    expect(await press(el, 'ArrowUp')).toBe(false);
+    expect(el.value).toBe('third');
+
+    await fireEvent.input(el, { target: { value: 'third, again' } });
+    expect(await press(el, 'ArrowUp')).toBe(false);
+    expect(el.value).toBe('third, again');
+  });
+
+  it('leaves Up alone with a modifier held, or with nothing sent yet', async () => {
+    const el = box();
+    expect(await press(el, 'ArrowUp', { shiftKey: true })).toBe(false);
+    expect(await press(el, 'ArrowUp', { altKey: true })).toBe(false);
+    messageStore.messagesBySession = { [SID]: [] };
+    expect(await press(el, 'ArrowUp')).toBe(false);
+    expect(el.value).toBe('');
+  });
+
+  it('brings back a command without opening the command list, and sends it on Enter', async () => {
+    messageStore.messagesBySession = { [SID]: sent('/clear') };
+    const submit = vi.spyOn(messageStore, 'submitCommand').mockReturnValue('sent');
+    const el = box();
+    await press(el, 'ArrowUp');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    await press(el, 'Enter');
+    expect(submit).toHaveBeenCalledWith(SID, '/clear');
+  });
+
+  it('leaves a queued message open in the box alone', async () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitMessage(SID, { displayText: 'queued', outgoing: 'queued' });
+    const el = box();
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    await tick();
+    await fireEvent.input(el, { target: { value: '' } });
+    expect(await press(el, 'ArrowUp')).toBe(false);
+    expect(el.value).toBe('');
+  });
+
+  describe('past what has loaded', () => {
+    let older: (msgs: ChatMessage[], left: number) => void;
+    let load: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      messageStore.messagesBySession = { [SID]: sent('newest') };
+      messageStore.setPagination(SID, 400, 400);
+      load = vi.spyOn(messageStore, 'loadOlderEvents').mockImplementation(() => new Promise<void>((done) => {
+        older = (msgs, left) => {
+          messageStore.messagesBySession[SID] = [...msgs, ...messageStore.getMessages(SID)];
+          messageStore.setPagination(SID, 400, left);
+          done();
+        };
+      }));
+    });
+
+    it('reads older history until it finds one', async () => {
+      const el = box();
+      await press(el, 'ArrowUp');
+      expect(load).not.toHaveBeenCalled();
+      expect(await press(el, 'ArrowUp')).toBe(true);
+      // Held down while it reads: one read.
+      await press(el, 'ArrowUp');
+      expect(load).toHaveBeenCalledTimes(1);
+      older([{ kind: 'system', id: 's', text: 'no prompt here' }], 200);
+      await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+      older(sent('oldest'), 0);
+      await waitFor(() => expect(el.value).toBe('oldest'));
+      await press(el, 'ArrowUp');
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves the box alone if you typed meanwhile', async () => {
+      const el = box();
+      await press(el, 'ArrowUp');
+      await press(el, 'ArrowUp');
+      await fireEvent.input(el, { target: { value: 'something else' } });
+      older(sent('oldest'), 0);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(el.value).toBe('something else');
+    });
+
+    it('can be tried again after a read that failed', async () => {
+      load.mockRejectedValueOnce(new Error('gone'));
+      const el = box();
+      await press(el, 'ArrowUp');
+      await press(el, 'ArrowUp');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(el.value).toBe('newest');
+      await press(el, 'ArrowUp');
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
 describe('PromptEditor: larger editor', () => {
   beforeEach(() => {
     messageStore.destroyAllSessions();

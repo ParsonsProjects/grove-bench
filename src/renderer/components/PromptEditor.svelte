@@ -5,6 +5,7 @@
   import { focusLost, keepFocus } from '../lib/return-focus.js';
   import { comboboxAria, optionId } from '../lib/combobox.js';
   import { interruptTurn } from '../lib/interrupt-turn.js';
+  import { sentPrompts, type SentPrompt } from '../lib/prompt-history.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
@@ -381,6 +382,88 @@
     handleInput();
   }
 
+  // ─── Earlier prompts: Up in the empty box ───
+
+  /** The one Up or Down put in the box. */
+  let recalled: SentPrompt | null = null;
+  /** Reading older history for the next one. */
+  let readingBack = false;
+  /** How far back one press reads: far enough for a long run of tool calls,
+   *  not a whole long thread. */
+  const READ_BACK_MAX_EVENTS = 2000;
+
+  /** Whether the box holds what Up put there, untouched and with the cursor
+   *  still at its end. Otherwise the arrow keys move through the text. */
+  function isRecalled(): boolean {
+    return recalled !== null && value === recalled.text
+      && textarea.selectionStart === value.length && textarea.selectionEnd === value.length;
+  }
+
+  function showRecalled(prompt: SentPrompt | null) {
+    recalled = prompt;
+    value = prompt?.text ?? '';
+    void tick().then(() => {
+      if (!textarea) return;
+      if (value) autoResize();
+      else if (!userResized) textarea.style.height = '';
+      textarea.setSelectionRange(value.length, value.length);
+      textarea.scrollTop = textarea.scrollHeight;
+    });
+  }
+
+  /** The prompt sent before the one in the box, or the last one sent. */
+  function promptBefore(): SentPrompt | undefined {
+    const prompts = sentPrompts(messageStore.getMessages(sessionId));
+    if (!recalled) return prompts.at(-1);
+    const at = prompts.findIndex((p) => p.id === recalled?.id);
+    return at > 0 ? prompts[at - 1] : undefined;
+  }
+
+  /** Read older history until it holds an earlier prompt, and show that
+   *  unless the box was used meanwhile. */
+  async function readBack() {
+    readingBack = true;
+    const from = messageStore.olderEventCount(sessionId);
+    const was = recalled;
+    try {
+      while (!promptBefore() && messageStore.hasOlderEvents(sessionId)) {
+        const before = messageStore.olderEventCount(sessionId);
+        if (from - before >= READ_BACK_MAX_EVENTS) break;
+        await messageStore.loadOlderEvents(sessionId);
+        if (messageStore.olderEventCount(sessionId) >= before) break; // no progress
+        if (!textarea || recalled !== was || (was ? !isRecalled() : value !== '')) return;
+      }
+      const prompt = promptBefore();
+      if (prompt) showRecalled(prompt);
+    } catch { /* the next press tries again */ } finally {
+      readingBack = false;
+    }
+  }
+
+  /** Up in the empty box brings back what you sent before, and Down goes
+   *  forward again, until you edit it or move the cursor. */
+  function handleHistoryKey(e: KeyboardEvent): boolean {
+    if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return false;
+    // A queued message open in the box: Enter would save the old one over it.
+    if (queuedEdit) return false;
+    if (!isRecalled()) {
+      if (value || e.key === 'ArrowDown') return false;
+      recalled = null;
+    }
+    if (e.key === 'ArrowDown') {
+      const prompts = sentPrompts(messageStore.getMessages(sessionId));
+      const at = prompts.findIndex((p) => p.id === recalled?.id);
+      showRecalled(at >= 0 ? prompts[at + 1] ?? null : null);
+      return true;
+    }
+    const prompt = promptBefore();
+    if (prompt) showRecalled(prompt);
+    else if (messageStore.hasOlderEvents(sessionId)) {
+      if (!readingBack) void readBack();
+    } else if (!recalled) return false;
+    return true;
+  }
+
   /** Keys the @ picker takes. Held while its code is still loading, so
    *  Enter can't send a half-typed @ reference (Escape closes it). */
   const PICKER_KEYS = new Set(['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
@@ -442,6 +525,11 @@
     } else if (commandPickerOpen && e.key === 'Escape') {
       e.preventDefault();
       closeCommandPicker();
+      return;
+    }
+
+    if (handleHistoryKey(e)) {
+      e.preventDefault();
       return;
     }
 
