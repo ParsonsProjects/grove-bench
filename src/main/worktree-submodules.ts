@@ -40,6 +40,7 @@ import { git, gitExit, worktreeGitDir } from './git.js';
 import { logger } from './logger.js';
 import type { SubmoduleSetup } from '../shared/types.js';
 import { pathExists } from './fs-utils.js';
+import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
 /** How long git may write nothing before the setup is stopped. */
 export const SUBMODULE_IDLE_MS = 5 * 60_000;
@@ -150,7 +151,8 @@ export class GitOutput {
     // A line rewritten with \r shows its last version.
     const shown = line.split('\r').filter((s) => s.trim()).pop()?.trim();
     if (!shown || NOISE.some((re) => re.test(shown))) return;
-    this.lines.push(shown);
+    // A failed clone names its address with the sign-in the remote has.
+    this.lines.push(withoutUrlSignIns(shown));
     // Only the last ones are shown.
     if (this.lines.length > MAX_ERROR_LINES * 2) this.lines = this.lines.slice(-MAX_ERROR_LINES);
   }

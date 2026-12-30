@@ -95,6 +95,16 @@ describe('git()', () => {
     mockExeca.mockRejectedValue(new Error('fatal'));
     await expect(git(['bad'], '/repo')).rejects.toThrow('fatal');
   });
+
+  it("takes a remote's sign-in out of an error, wherever it is", async () => {
+    const said = "fatal: could not read Password for 'https://ghp_fake@example.com': terminal prompts disabled";
+    const message = `Command failed with exit code 128: git fetch origin\n\n${said}`;
+    mockExeca.mockRejectedValue(Object.assign(new Error(message), { stderr: said, shortMessage: said, exitCode: 128 }));
+    const error = await git(['fetch', 'origin'], '/repo').catch((e: unknown) => e as Error & { stderr: string; shortMessage: string });
+    expect(error).toMatchObject({ exitCode: 128, stderr: "fatal: could not read Password for 'https://example.com': terminal prompts disabled" });
+    const { message: shown, stack, stderr, shortMessage } = error as Error & { stderr: string; shortMessage: string };
+    expect([shown, stack, stderr, shortMessage].join('\n')).not.toContain('ghp_fake');
+  });
 });
 
 describe('git() without optional locks', () => {
