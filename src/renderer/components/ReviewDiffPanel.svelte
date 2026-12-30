@@ -726,12 +726,24 @@
 
   /** Open boxes with something typed in them that aren't in the file shown. */
   let awayDrafts = $derived(drafts.filter((d) => !(selectedEntry && isOn(d, selectedEntry)) && !reviewStore.isUntouched(reviewKey, d)));
-  /** Those with no file here to go to: it left the list, or the box is from
-   *  another comparison. */
-  let strayDrafts = $derived(awayDrafts.filter((d) => !entries.some((e) => isOn(d, e))));
-  /** The strays opened over the comment bar, by id: one stays while it's being emptied. */
+  /** With no file here to go to: it left the list, or this is from another
+   *  comparison. */
+  const isStray = (c: ReviewComment | ReviewDraft) => !entries.some((e) => isOn(c, e));
+  let strayDrafts = $derived(awayDrafts.filter(isStray));
+  let strayComments = $derived(comments.filter(isStray));
+  /** The strays opened over the comment bar, by the comment's id, or a new
+   *  one's box's: that stays while it's being emptied. */
+  const noteId = (d: ReviewDraft) => d.commentId ?? d.id;
   let straysOpen = $state<string[]>([]);
-  let openStrays = $derived(drafts.filter((d) => straysOpen.includes(d.id) && !entries.some((e) => isOn(d, e))));
+  let openStrays = $derived([
+    ...strayComments.map((comment) => ({ id: comment.id, comment, draft: drafts.find((d) => d.commentId === comment.id) })),
+    ...drafts.filter((d) => !d.commentId && isStray(d)).map((draft) => ({ id: draft.id, comment: undefined, draft })),
+  ].filter(({ id }) => straysOpen.includes(id)));
+  let strayCommentsOpen = $derived(strayComments.some((c) => straysOpen.includes(c.id)));
+  function toggleStrayComments() {
+    const ids = strayComments.map((c) => c.id);
+    straysOpen = [...straysOpen.filter((id) => !ids.includes(id)), ...(strayCommentsOpen ? [] : ids)];
+  }
 
   /** Put the keyboard in a box once it's drawn: its diff may have to load. */
   let boxWanted = $state<string | null>(null);
@@ -760,7 +772,8 @@
   }
   async function keepTyping({ id, from, to }: { id: string; from: number; to: number }) {
     // Its file has gone from the list: over the comment bar, then.
-    if (strayDrafts.some((d) => d.id === id) && !straysOpen.includes(id)) straysOpen = [...straysOpen, id];
+    const stray = strayDrafts.find((d) => d.id === id);
+    if (stray && !straysOpen.includes(noteId(stray))) straysOpen = [...straysOpen, noteId(stray)];
     await tick();
     const box = commentBox(id);
     if (box && focusLost()) {
@@ -785,7 +798,7 @@
       selectFile(entry);
       scrollSidebarItemIntoView(fileKey(entry));
     } else {
-      straysOpen = strayDrafts.map((d) => d.id);
+      straysOpen = [...straysOpen, ...strayDrafts.map(noteId)];
     }
     boxWanted = draft.id;
   }
@@ -1498,17 +1511,22 @@
     {/if}
     {#if openStrays.length > 0}
       <div class="border-t border-primary/30 bg-card/60 px-2 py-1 shrink-0 max-h-1/2 overflow-y-auto">
-        {#each openStrays as draft (draft.id)}
-          <ReviewCommentCard comment={comments.find((c) => c.id === draft.commentId)} {draft} place={{ at: 'hidden' }} file={draft.filePath} actions={commentActions} />
+        {#each openStrays as { id, comment, draft } (id)}
+          <ReviewCommentCard {comment} {draft} place={{ at: 'hidden' }} file={(comment ?? draft)?.filePath} actions={commentActions} />
         {/each}
       </div>
     {/if}
     {#if comments.length > 0 || awayDrafts.length > 0}
-      <div data-review-bar class="border-t border-primary/30 bg-card/60 px-4 py-1.5 shrink-0 flex items-center gap-2 text-xs">
+      <div data-review-bar class="border-t border-primary/30 bg-card/60 px-4 py-1.5 shrink-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         {#if comments.length > 0}
           {@const files = new Set(comments.map(c => c.filePath)).size}
           <span class="text-foreground/80">{comments.length} review comment{comments.length === 1 ? '' : 's'}</span>
           <span class="text-muted-foreground">across {files} file{files === 1 ? '' : 's'}</span>
+        {/if}
+        {#if strayComments.length > 0}
+          <Button size="2xs" variant="subtle" onclick={toggleStrayComments} aria-expanded={strayCommentsOpen} title="Show the comments on files that aren't in this list, to read, edit or delete them">
+            {strayComments.length} not in this list
+          </Button>
         {/if}
         {#if awayDrafts.length > 0}
           <Button size="2xs" variant="subtle" onclick={goToUnfinished} title="Go to a comment you started and haven't added">
@@ -1516,7 +1534,7 @@
           </Button>
         {/if}
         {#if comments.length > 0}
-          <div class="ml-auto flex items-center gap-1.5">
+          <div class="ml-auto flex flex-wrap items-center gap-1.5">
             {#if reviewBarActions}{@render reviewBarActions()}{/if}
             <Button size="2xs" variant="outline-destructive" onclick={discardReview}>Discard</Button>
             <Button size="2xs" variant="subtle" onclick={reviewToPrompt} title="Put the batched comments into the prompt so you can edit before sending">To prompt</Button>

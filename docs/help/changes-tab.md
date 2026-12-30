@@ -71,7 +71,7 @@ Point at a line and click the **+** beside its number to comment on it. For seve
 
 The agent can go on editing meanwhile. A comment stays with the code it was written on, also when that code moves up or down. If the code itself changes, or Grove Bench can't tell where it went, the comment is marked **outdated** and shown over the diff with the code as it was, and the agent is told so. The bar stays while there are comments in it, even when no changed files are left.
 
-A comment you started and didn't add isn't lost when you go to another file, tab or thread, or when its file leaves the list: click **1 unfinished comment** in the bar to go back to it. **Cancel** drops it.
+A comment you started and didn't add isn't lost when you go to another file, tab or thread, or when its file leaves the list: click **1 unfinished comment** in the bar to go back to it. **Cancel** drops it. Comments you did add on a file that isn't in the list, because it was committed since or you're on the other tab, are behind **1 not in this list** in the bar: click it to read, edit or delete them.
 
 A comment on a file's staged part isn't shown on its unstaged part, and the other way round. When only one of them is left, it's shown there.
 

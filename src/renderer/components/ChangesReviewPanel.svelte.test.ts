@@ -928,6 +928,31 @@ describe('ChangesReviewPanel: a tab as its base and files change', () => {
     expect(diffText(container)).not.toContain('working 1');
   });
 
+  it('reads, edits and deletes a comment whose file was committed since', async () => {
+    reviewStore.addComment(SID, { filePath: 'gone.ts', side: 'new', startLine: 4, endLine: 4, snippet: 'gone();', body: 'Why this?', staged: false });
+    gitStatusStore.statusBySession = { [SID]: { entries: [] } };
+    const { container, getByRole, queryByRole, queryByText, getByText } = render(ChangesReviewPanel, { sessionId: SID });
+    const toggle = await waitFor(() => getByRole('button', { name: '1 not in this list' }));
+    expect(queryByText('Why this?')).toBeNull();
+    await fireEvent.click(toggle);
+    expect(getByText('Why this?')).toBeInTheDocument();
+    expect(container.querySelector('[data-review-comment]')).toHaveTextContent('gone.ts');
+    expect(container.querySelector('[data-review-comment]')).toHaveTextContent('gone();');
+
+    await fireEvent.click(getByRole('button', { name: 'edit' }));
+    await fireEvent.input(getByRole('textbox', { name: 'Edit comment' }), { target: { value: 'Why still this?' } });
+    await fireEvent.click(getByRole('button', { name: 'Save' }));
+    expect(reviewStore.getComments(SID).map((c) => c.body)).toEqual(['Why still this?']);
+    expect(getByText('Why still this?')).toBeInTheDocument();
+
+    await fireEvent.click(toggle);
+    expect(queryByText('Why still this?')).toBeNull();
+    await fireEvent.click(toggle);
+    await fireEvent.click(getByRole('button', { name: 'delete' }));
+    expect(reviewStore.getComments(SID)).toEqual([]);
+    expect(queryByRole('button', { name: /not in this list/ })).toBeNull();
+  });
+
   it('reads the status once when it opens, however it is opened', async () => {
     vi.useFakeTimers();
     gitStatusStore.scopeBySession = {};
