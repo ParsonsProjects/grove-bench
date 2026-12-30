@@ -93,6 +93,12 @@ describe('checkFileRequest', () => {
     }
   });
 
+  it('lets both pages load the media and captions a browser plays', async () => {
+    for (const ext of ['mp4', 'm4v', 'mov', 'webm', 'ogv', 'ogg', 'opus', 'mp3', 'm4a', 'aac', 'flac', 'wav', 'vtt', 'apng', 'jfif']) {
+      for (const who of both) expect(await checkFileRequest(file(`clip.${ext}`), who, root, 'media'), `${who} .${ext}`).toEqual({ ok: true });
+    }
+  });
+
   it('blocks files outside the worktree for both pages, e.g. an iframe to ../../.aws/credentials', async () => {
     const secret = pathToFileURL(path.resolve('/home/me/.aws/credentials')).href;
     for (const who of both) {

@@ -63,9 +63,9 @@ function worktreeFile(u: URL, worktreePath: string): string | null {
 }
 
 /** File types a static page needs: markup, styles, scripts (with their
- *  source maps), WebAssembly, images, fonts, media. Not .json, .csv or .txt,
+ *  source maps), WebAssembly, images, fonts, media with its captions. Not .json, .csv or .txt,
  *  which hold keys and data as often as anything a page needs. */
-const WEB_FILE = /\.(?:html?|css|m?js|map|wasm|png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav)$/i;
+const WEB_FILE = /\.(?:html?|css|m?js|map|wasm|png|jpe?g|gif|svg|webp|avif|apng|jfif|ico|bmp|woff2?|ttf|otf|eot|mp4|m4v|mov|webm|ogv|ogg|opus|mp3|m4a|aac|flac|wav|vtt)$/i;
 
 /** Requests whose content the page can't read as text (Electron's
  *  resourceType). They may follow a link out of the worktree: node_modules
