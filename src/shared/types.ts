@@ -661,8 +661,9 @@ export interface GitStatusEntry {
   /** Line counts from `git diff --numstat` (combined vs HEAD); absent for untracked files. */
   additions?: number;
   deletions?: number;
-  /** Blob hash of the working-tree content (`git hash-object`), or 'deleted'.
-   *  Lets the UI tell when a file changed since the user last viewed it. */
+  /** What the row's diff leads to: the blob hash of the content it shows, or
+   *  'deleted'. Lets the UI tell when a file changed since the user last
+   *  viewed it. Only for comparing. */
   contentHash?: string;
 }
 

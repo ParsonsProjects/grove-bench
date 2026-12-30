@@ -1922,7 +1922,7 @@ describe('git handlers', () => {
       if (args[0] === 'diff' && args.includes('--numstat')) return '3\t1\tsrc/a.ts\0';
       return '';
     });
-    vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\nh2\n');
+    vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map([['src/a.ts', 'h1'], ['new.ts', 'h2']]));
 
     const result = await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch', base: 'main' });
 
@@ -1946,7 +1946,6 @@ describe('git handlers', () => {
       if (args[0] === 'status') return 'UU both.txt\0';
       return '';
     });
-    vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\nh2\n');
 
     const result = await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch', base: 'main' });
 
@@ -1958,10 +1957,10 @@ describe('git handlers', () => {
   });
 
   it('GIT_STATUS hashes the files beside a conflicted one that is gone, rather than none', async () => {
-    fs.writeFileSync(path.join(wt, 'kept.txt'), 'x');
+    for (const file of ['kept.txt', 'a.ts']) fs.writeFileSync(path.join(wt, file), 'x');
     try {
       vi.mocked(git.git).mockImplementation(async (args: string[]) => (args[0] === 'status' ? 'DD gone.txt\0UU kept.txt\0 M a.ts\0' : ''));
-      vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\nh2\n');
+      vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map([['kept.txt', 'h1'], ['a.ts', 'h2']]));
 
       const result = await invoke(IPC.GIT_STATUS, 's1');
 
@@ -1971,7 +1970,7 @@ describe('git handlers', () => {
         ['gone.txt', 'deleted'], ['kept.txt', 'h1'], ['a.ts', 'h2'],
       ]);
     } finally {
-      fs.rmSync(path.join(wt, 'kept.txt'));
+      for (const file of ['kept.txt', 'a.ts']) fs.rmSync(path.join(wt, file));
     }
   });
 
@@ -1979,7 +1978,7 @@ describe('git handlers', () => {
     const rebase = { kind: 'rebase' as const, branch: 'feat', incoming: 'main', step: 1, total: 2 };
     vi.mocked(git.gitOperation).mockResolvedValue(rebase);
     vi.mocked(git.git).mockImplementation((args: string[]) => Promise.resolve(args[0] === 'status' ? 'UU a.ts\0' : ''));
-    vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\n');
+    vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map([['a.ts', 'h1']]));
 
     expect(await invoke(IPC.GIT_STATUS, 's1')).toMatchObject({ operation: rebase });
     expect(await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch' })).toEqual({ entries: [], scopeError: 'No base branch', operation: rebase });
@@ -1987,7 +1986,8 @@ describe('git handlers', () => {
 
   it('GIT_STATUS gives a timeout to each git command, and skips the merge or rebase check', async () => {
     vi.mocked(git.git).mockImplementation(async (args: string[]) => (args[0] === 'status' ? ' M a.ts\0' : ''));
-    vi.mocked(git.hashWorkingFiles).mockResolvedValue('h1\n');
+    vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map([['a.ts', 'h1']]));
+    fs.writeFileSync(path.join(wt, 'a.ts'), 'a');
 
     await invoke(IPC.GIT_STATUS, 's1', { timeout: 15_000 });
 

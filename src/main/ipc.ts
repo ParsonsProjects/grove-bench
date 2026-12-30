@@ -24,7 +24,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
+import { DRAWN_DIFF, validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, fileDiffAgainst, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, mimeForImageExt, stageFile, unstageFile, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
 import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
@@ -40,7 +40,7 @@ import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPag
 import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ImageDiffContent, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
-import { parseGitStatusPorcelain, parseNumstat, parseNameStatus, parseHashObjectOutput } from './git-status-parser.js';
+import { parseGitStatusPorcelain, parseNumstat, parseNameStatus, parseDiffRaw } from './git-status-parser.js';
 import { logger } from './logger.js';
 import { terminalManager } from './terminal.js';
 import { previewManager } from './preview.js';
@@ -217,23 +217,37 @@ async function attachNumstat(cwd: string, entries: GitStatusEntry[], base: strin
   } catch { /* numstat is best-effort */ }
 }
 
-/** Attach working-tree blob hashes so the UI can tell a file changed since the
- *  user marked it viewed. One `git hash-object --stdin-paths` call; deleted
- *  files get a fixed marker. Best-effort. */
+/** With more files than this to hash on every refresh, their size and time
+ *  stand in for their content. */
+const MAX_HASHED_FILES = 2000;
+
+/** Attach what each uncommitted row's diff leads to, so the UI can tell a file
+ *  changed since the user marked it viewed: the index's blob for a staged
+ *  row, the working file's for any other. Deleted files get a fixed marker.
+ *  Best-effort. */
 async function attachContentHashes(cwd: string, entries: GitStatusEntry[], timeout?: number): Promise<void> {
   try {
-    // A file in conflict can be gone (both sides deleted it, or someone did
-    // since), and one missing path fails the whole call.
-    const missing = new Set<string>();
-    for (const e of entries) {
-      if (e.status === 'conflicted' && !(await fs.access(path.join(cwd, e.filePath)).then(() => true, () => false))) missing.add(e.filePath);
+    const staged = entries.some(e => e.staged) ? parseDiffRaw(await git(['diff', ...DRAWN_DIFF, '--cached', '--raw', '-z', '--no-abbrev'], cwd, { timeout })) : [];
+    const index = new Map(staged.map(e => [e.filePath, e.contentHash]));
+
+    const working = new Map<string, string>();
+    const files: string[] = [];
+    await Promise.all([...new Set(entries.filter(e => !e.staged).map(e => e.filePath))].map(async (file) => {
+      const stat = await fs.lstat(path.join(cwd, file)).catch(() => null);
+      if (stat?.isFile()) files.push(file);
+      // Not a folder (a submodule): its time says nothing about its content.
+      if (!stat) working.set(file, 'deleted');
+      else if (!stat.isDirectory()) working.set(file, `${stat.size}-${stat.mtimeMs}`);
+    }));
+    if (files.length <= MAX_HASHED_FILES) {
+      for (const [file, hash] of await hashWorkingFiles(cwd, files, { timeout })) working.set(file, hash);
     }
-    const gone = (e: GitStatusEntry) => e.status === 'deleted' || missing.has(e.filePath);
-    const present = [...new Set(entries.filter(e => !gone(e)).map(e => e.filePath))];
-    if (present.length > 200) return;
-    const hashes = parseHashObjectOutput(await hashWorkingFiles(cwd, present, { timeout }), present);
+
     for (const entry of entries) {
-      entry.contentHash = gone(entry) ? 'deleted' : hashes.get(entry.filePath);
+      const inIndex = index.get(entry.filePath);
+      const inFolder = working.get(entry.filePath);
+      // Partly staged: staging more of it changes both rows' diffs.
+      entry.contentHash = entry.staged ? inIndex : inIndex && inFolder ? `${inIndex}-${inFolder}` : inFolder;
     }
   } catch { /* hashes are best-effort */ }
 }

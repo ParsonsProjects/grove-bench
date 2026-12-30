@@ -3,7 +3,7 @@ import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus } from '../shared/types.js';
-import { porcelainRecords } from './git-status-parser.js';
+import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
@@ -499,10 +499,11 @@ export async function checkoutBranch(
  *  side deleted it. */
 const UNMERGED_DIFF = /^(diff --cc |\* Unmerged path )/;
 
-/** Options for every diff the app draws, so the user's git config can't
- *  change what comes out: colour codes, another diff program or a text
- *  conversion would leave nothing to draw. */
-const DRAWN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
+/** Options for every diff the app draws or lists, so the user's git config
+ *  can't change what comes out: colour codes, another diff program or a text
+ *  conversion would leave nothing to draw, and an ignored submodule would be
+ *  left out. */
+export const DRAWN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--find-renames', '--submodule=short', '--ignore-submodules=untracked'];
 
 /** The arguments to diff one file, with `refs` saying what against what
  *  (`--cached` included). The names are taken as they are: git would read
@@ -625,14 +626,27 @@ export async function blobLines(cwd: string, rev: string, relPath: string): Prom
   return textLines(Buffer.from(stdout));
 }
 
-/** Blob hashes of the working-tree content of `relPaths`, in one git call,
- *  one line per path in input order. Git fails the whole call on a path it
- *  cannot open, so callers pass only files that exist and treat a failure as
- *  "hashes unavailable this round". */
-export async function hashWorkingFiles(cwd: string, relPaths: string[], opts?: Pick<GitOptions, 'timeout'>): Promise<string> {
-  if (relPaths.length === 0) return '';
-  const result = await runProcess('git', ['hash-object', '--stdin-paths'], { cwd, input: relPaths.join('\n') + '\n', ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
-  return result.stdout;
+/** How many files git may refuse to read before hashWorkingFiles gives up:
+ *  each one costs another git call. */
+const MAX_UNREADABLE = 5;
+
+/** Blob hashes of the working-tree content of `relPaths`, by path. Git stops
+ *  at a file it can't read (deleted since, or locked): that one goes without
+ *  a hash, and the rest are read on from there. Names git can't take a line
+ *  each go without one too. */
+export async function hashWorkingFiles(cwd: string, relPaths: string[], opts?: Pick<GitOptions, 'timeout'>): Promise<Map<string, string>> {
+  const hashes = new Map<string, string>();
+  let left = relPaths.filter((p) => !/^"|[\r\n]/.test(p));
+  for (let failures = 0; left.length > 0 && failures < MAX_UNREADABLE; failures++) {
+    const { stdout, failed, timedOut } = await runProcess('git', ['hash-object', '--stdin-paths'], {
+      cwd, input: left.join('\n') + '\n', reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+    });
+    const read = parseHashObjectOutput(stdout, left);
+    for (const [file, hash] of read) hashes.set(file, hash);
+    if (!failed || timedOut) break;
+    left = left.slice(read.size + 1);
+  }
+  return hashes;
 }
 
 /** Larger files aren't read whole to show in a diff or expand its context,

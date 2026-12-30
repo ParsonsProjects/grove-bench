@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, hashWorkingFiles, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
@@ -642,6 +642,16 @@ describe('a local base ahead of origin', () => {
 
     expect(await resolveMergeBase(repo, 'v1')).toEqual({ ref: 'v1', mergeBase: base });
     expect((await resolveMergeBase(repo, base))?.mergeBase).toBe(base);
+  });
+});
+
+describe('hashWorkingFiles', () => {
+  it('hashes the rest when git stops at a file it cannot read', async () => {
+    commit('a.txt', 'a');
+    commit('z.txt', 'z');
+    expect(await hashWorkingFiles(repo, ['a.txt', 'gone.txt', 'line\nbreak.txt', 'base.txt', 'gone too.txt', 'z.txt'])).toEqual(
+      new Map(['a.txt', 'base.txt', 'z.txt'].map((file) => [file, run('rev-parse', `HEAD:${file}`)])),
+    );
   });
 });
 
