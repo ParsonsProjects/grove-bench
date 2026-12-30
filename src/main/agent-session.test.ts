@@ -7555,6 +7555,20 @@ describe('AgentSessionManager.switchAgent', () => {
     await sessionManager.destroySession('sw-2');
   });
 
+  it('still marks what was kept from the agent after a /clear, for the title and goal that outlive it', async () => {
+    const other = otherAgent();
+    await sessionManager.createSession({ id: 'sw-clear', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    await sessionManager.sendMessage('sw-clear', 'secret plan');
+    await sessionManager.switchAgent('sw-clear', 'other', { transcript: false });
+    await vi.waitFor(() => expect(other.control).not.toBeNull());
+
+    sessionManager.clearEventHistory('sw-clear');
+
+    expect(sessionManager.getEventHistory('sw-clear')).toEqual([expect.objectContaining({ type: 'agent_changed', to: 'other', transcript: false })]);
+    await sessionManager.destroySession('sw-clear');
+  });
+
   it('keeps the transcript for the message after a slash command', async () => {
     const other = otherAgent();
     await sessionManager.createSession({ id: 'sw-4', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });

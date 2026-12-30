@@ -1118,6 +1118,57 @@ describe('BRANCH_AUTO_NAME', () => {
     expect(m.sessionManager.setBranch).toHaveBeenCalledWith('a0000001', 'feat/dark-mode');
   });
 
+  describe('after a switch to another agent', () => {
+    const user = (text: string) => ({ type: 'user_message', text });
+    const moved = (from: string, to: string, transcript: boolean, more = {}) =>
+      ({ type: 'agent_changed', from, to, fromName: from, toName: to, transcript, ...more });
+    const askedFor = () => vi.mocked(generateBranchName).mock.calls.map(([opts]) => ({ task: opts.task, title: opts.title }));
+
+    it('waits for a message the agent may see, without using up an attempt', async () => {
+      liveOnPlaceholder('a0000011');
+      vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+      const kept = [user('Look at the payroll export'), moved('x', 'y', false)];
+      m.sessionManager.getEventHistory.mockReturnValue(kept);
+      for (let i = 0; i < 3; i++) expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000011')).toBeNull();
+      expect(generateBranchName).not.toHaveBeenCalled();
+
+      m.sessionManager.getEventHistory.mockReturnValue([...kept, user('Add a dark mode toggle')]);
+      expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000011')).toBe('feat/dark-mode');
+      // Nor the title, which may be the first message's.
+      expect(askedFor()).toEqual([{ task: 'Add a dark mode toggle', title: null }]);
+    });
+
+    it('takes the first message when the transcript went with it', async () => {
+      liveOnPlaceholder('a0000012');
+      vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+      m.sessionManager.getEventHistory.mockReturnValue([user('Add a dark mode toggle'), moved('x', 'y', true), user('go on')]);
+      await invoke(IPC.BRANCH_AUTO_NAME, 'a0000012');
+      expect(askedFor()).toEqual([{ task: 'Add a dark mode toggle', title: 'Dark mode' }]);
+    });
+
+    it("takes an agent's own first message when the thread is back on it", async () => {
+      liveOnPlaceholder('a0000013');
+      vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+      m.sessionManager.getEventHistory.mockReturnValue([
+        user('Add a dark mode toggle'), moved('x', 'y', false, { fromSession: 's' }), user('asked y'), moved('y', 'x', false, { returned: true }), user('go on'),
+      ]);
+      await invoke(IPC.BRANCH_AUTO_NAME, 'a0000013');
+      expect(askedFor()).toEqual([{ task: 'Add a dark mode toggle', title: null }]);
+    });
+
+    it('is written by the agent that may see the message, if the thread moves on meanwhile', async () => {
+      const live = liveOnPlaceholder('a0000014');
+      const { adapter } = live;
+      vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+      m.worktreeManager.getDisplayNameState.mockImplementation(async () => {
+        live.adapter = { id: 'y' };
+        return { displayName: 'Dark mode', source: 'auto' };
+      });
+      await invoke(IPC.BRANCH_AUTO_NAME, 'a0000014');
+      expect(vi.mocked(generateBranchName).mock.calls[0][1]).toBe(adapter);
+    });
+  });
+
   it('leaves alone a branch that is not the placeholder, and waits out a running turn', async () => {
     liveOnPlaceholder('a0000002');
     m.sessionManager.getSession.mockReturnValue({ id: 'a0000002', branch: 'main' });

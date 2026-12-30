@@ -9,7 +9,7 @@ import { errorMessage } from '../shared/error-message.js';
 import { applyRateLimit } from '../shared/usage.js';
 import { listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
 import { agentAfter, sessionToReturnTo, withoutCutSessions, withoutSession } from './agent-conversation.js';
-import { canReadThread, handoffNote, isSlashCommand, justReturned, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { canReadThread, clearedHistory, handoffNote, isSlashCommand, justReturned, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { attachmentsFolder, imagePath, pruneAttachments, removeAttachments, saveFiles, saveImages, storeMadeFiles, storeToolImages } from './attachments.js';
 import { TurnFiles } from './turn-files.js';
 import { toolViewOf } from '../shared/tool-view.js';
@@ -3727,7 +3727,7 @@ class AgentSessionManager {
       }
       this.saveThreadLimitsBeforeCut(session);
       const offers = keptFileOffers(session.eventHistory);
-      void this.events.replace(session, []);
+      void this.events.replace(session, clearedHistory(session.eventHistory));
       // Sent again, as the window has emptied the thread by now.
       for (const e of offers) session.emit?.(e);
       // The cleared context is gone: the meter waits for the next reply.
@@ -3742,7 +3742,8 @@ class AgentSessionManager {
       });
     } else {
       // Session not running — clear disk log directly
-      this.events.clearStored(id, keptFileOffers(this.events.load(id)));
+      const history = this.events.load(id);
+      this.events.clearStored(id, [...clearedHistory(history), ...keptFileOffers(history)]);
     }
     worktreeManager.saveContextUsage(id, null).catch((e) => {
       logger.warn(`Failed to forget the context usage of ${id}:`, e);

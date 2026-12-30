@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
-import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, canReadThread, eventsSinceAgentChange, handoffChars, handoffNote, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, canReadThread, clearedHistory, eventsAgentMaySee, eventsSinceAgentChange, handoffChars, handoffNote, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { goalInputFromEvents } from './session-goal.js';
 
 const switched = (transcript: boolean, fromName = 'Claude Agent', toName = 'Gemini CLI'): Extract<AgentEvent, { type: 'agent_changed' }> =>
@@ -239,6 +239,33 @@ describe('what the user kept from an agent', () => {
     const text = handoffNote([...history, { type: 'status', message: 'afresh', newConversation: true }], 6)!;
     expect(text).toContain('asked y');
     expect(text).not.toContain('private to x');
+  });
+});
+
+describe('what background work may see', () => {
+  const turn = (text: string): AgentEvent => ({ type: 'user_message', text });
+  const move = (from: string, to: string, transcript: boolean, returned?: true): AgentEvent =>
+    ({ type: 'agent_changed', from, to, fromName: from, toName: to, transcript, ...(returned && { returned }) });
+  const texts = (events: AgentEvent[]) => events.flatMap((e) => (e.type === 'user_message' ? [e.text] : []));
+
+  it('is what the agent had, and what the user agreed to send it', () => {
+    const kept = [turn('for x'), move('x', 'y', false), turn('for y')];
+    expect(texts(eventsAgentMaySee([turn('for x')]))).toEqual(['for x']);
+    expect(texts(eventsAgentMaySee(kept))).toEqual(['for y']);
+    expect(texts(eventsAgentMaySee([...kept, move('y', 'z', true)]))).toEqual(['for x', 'for y']);
+    const back = [...kept, move('y', 'x', false, true), turn('x again')];
+    expect(texts(eventsAgentMaySee(back))).toEqual(['for x', 'x again']);
+    // Back on y with the transcript: still not what was kept from it.
+    expect(texts(eventsAgentMaySee([...back, move('x', 'y', true, true)]))).toEqual(['for y', 'x again']);
+  });
+
+  it('stays marked after a /clear when some was kept from it', () => {
+    const kept = [turn('for x'), move('x', 'y', false), turn('for y')];
+    const cleared = clearedHistory(kept);
+    expect(cleared).toEqual([expect.objectContaining({ type: 'agent_changed', to: 'y', transcript: false })]);
+    expect(clearedHistory([...cleared, turn('more')])).toHaveLength(1);
+    expect(clearedHistory([turn('for x'), move('x', 'y', true), turn('for y')])).toEqual([]);
+    expect(clearedHistory([turn('for x')])).toEqual([]);
   });
 });
 

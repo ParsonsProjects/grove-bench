@@ -16,6 +16,7 @@ import { searchEvents, togetherFirst, findEventIndexByUuid, extractSessionPrevie
 import { openCutOff } from '../shared/cut-off.js';
 import { isFollowUpPriority } from '../shared/follow-ups.js';
 import { decideAutoName } from './session-auto-name.js';
+import { eventsAgentMaySee } from './agent-handoff.js';
 import { cleanUserGoal, generateGoal, goalInputFromEvents, type GoalInput } from './session-goal.js';
 import { launchEditor } from './editor-launch.js';
 import { ThreadBranchMovedError, worktreeManager } from './worktree-manager.js';
@@ -1217,21 +1218,27 @@ export function registerHandlers() {
     if (attempts >= MAX_BRANCH_AUTO_NAME_ATTEMPTS) return null;
     // As the chat showed it: attached files as a name label, not their content,
     // which would otherwise crowd the typed task out of the prompt.
-    const sent = firstUserPrompt(prelaunchPrefixedEvents(sessionId));
+    // Only what whoever writes it may see: after a switch without the
+    // transcript, the first message since. The title may sum up the rest.
+    const events = prelaunchPrefixedEvents(sessionId);
+    const seen = eventsAgentMaySee(events);
+    const sent = firstUserPrompt(seen);
     const task = sent ? displayTextFromSent(sent).trim() : '';
     if (!task) return null; // nothing to name it from yet
+    // Picked now, as the thread can move to another agent during the waits.
+    const source = plainModelFor('branchNames') ?? live.adapter;
 
     branchAutoNameInFlight.add(sessionId);
     branchAutoNameAttempts.set(sessionId, attempts + 1);
     try {
-      const title = (await worktreeManager.getDisplayNameState(sessionId))?.displayName ?? null;
+      const title = seen.length === events.length ? (await worktreeManager.getDisplayNameState(sessionId))?.displayName ?? null : null;
       const name = branchAutoNamePending.get(sessionId) ?? await generateBranchName({
         repoPath: live.repoPath,
         cwd: live.worktreePath,
         task,
         title,
         rule: settings.getSettings().branchNamingRule || null,
-      }, plainModelFor('branchNames') ?? live.adapter);
+      }, source);
       branchAutoNamePending.delete(sessionId);
       // The user may have renamed it while the name was being generated.
       if (sessionManager.getSession(sessionId)?.branch !== tempBranchName(sessionId)) return null;

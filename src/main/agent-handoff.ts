@@ -10,14 +10,15 @@
  * This is the one place a conversation's content goes from one provider to
  * another, so it only happens when the user picked it in the switch dialog,
  * which says so. Background tasks read only what came after the last switch
- * (eventsSinceAgentChange).
+ * (eventsSinceAgentChange), but for the branch's name, which is made from the
+ * first message the agent may see (eventsAgentMaySee).
  */
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
 import { subagentParent } from '../shared/types.js';
 import { changesFiles, toolViewOf } from '../shared/tool-view.js';
 import { userEventText } from '../shared/prompt-text.js';
-import { ownEventIndexes } from './agent-conversation.js';
+import { ownEventIndexes, withoutSession } from './agent-conversation.js';
 
 /** The longest transcript for a model whose context size isn't known, in
  *  characters (roughly 8k tokens). */
@@ -48,6 +49,28 @@ export function eventsSinceAgentChange<T extends { type: string }>(events: reado
     if (events[i].type === 'agent_changed') return events.slice(i + 1);
   }
   return [...events];
+}
+
+/**
+ * The part of a thread the agent it runs on now may see: all of it, until the
+ * user switched agents. Then what was said since, with the transcript they
+ * agreed to send, or for an agent that came back without one, what it could
+ * see when it left.
+ */
+export function eventsAgentMaySee(history: readonly AgentEvent[]): AgentEvent[] {
+  const index = history.findLastIndex((e) => e.type === 'agent_changed');
+  if (index === -1) return [...history];
+  const { to, transcript, returned } = history[index] as AgentChanged;
+  if (transcript) return history.slice(agreedFrom(history, index));
+  const left = returned ? history.slice(0, index).findLastIndex((e) => e.type === 'agent_changed' && e.from === to) : -1;
+  return [...(left === -1 ? [] : eventsAgentMaySee(history.slice(0, left))), ...history.slice(index + 1)];
+}
+
+/** What a /clear leaves of `history`: nothing, but for a mark that the thread
+ *  has a part its agent may not see. Its title and goal can still sum it up. */
+export function clearedHistory(history: readonly AgentEvent[]): AgentEvent[] {
+  const last = lastAgentChange(history);
+  return last && eventsAgentMaySee(history).length < history.length ? [{ ...withoutSession(last), transcript: false }] : [];
 }
 
 /** The last switch in `events`, or null. */
