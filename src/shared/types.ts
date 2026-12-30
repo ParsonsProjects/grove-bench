@@ -792,6 +792,10 @@ export interface CheckpointListItem {
   /** False when its message has left the thread (before a /clear, or the
    *  target of an earlier rewind): only its files can be restored. */
   inThread?: false;
+  /** The snapshot for this message failed, so there is nothing to compare
+   *  with or go back to, and what its turn changed counts as part of the
+   *  checkpoint before it, whose number `turn` is. `ref` is empty. */
+  missing?: true;
 }
 
 /** Aggregate diff statistics (git diff --numstat totals). */
@@ -812,6 +816,9 @@ export interface DiffHistoryEntry extends DiffStats {
 export interface DiffHistoryResult {
   entries: DiffHistoryEntry[];
   total: DiffStats;
+  /** Folders snapshots leave out: git repositories with no commit yet, which
+   *  git can't take in. Absent when there are none. */
+  leftOut?: string[];
 }
 
 // ─── PR Info ───

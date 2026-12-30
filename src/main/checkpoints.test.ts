@@ -68,7 +68,7 @@ describe('CheckpointManager', () => {
         ['read-tree', 'HEAD'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
-        ['add', '-A'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
+        ['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
         ['write-tree'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
@@ -239,7 +239,7 @@ describe('CheckpointManager', () => {
         expect(copies()).toHaveLength(2);
         expect(adds().map(([args]) => args)).toEqual([
           ['add', '-A', '--verbose'],
-          ['add', '-A', '--verbose'], ['add', '-A'],
+          ['add', '-A', '--verbose'], ['add', '-A', '--verbose'],
           ['add', '-A', '--verbose'],
         ]);
       });
@@ -403,6 +403,7 @@ describe('CheckpointManager', () => {
     });
 
     it('throws when uuid not found', async () => {
+      mockGit.mockResolvedValueOnce('');
       const mgr = new CheckpointManager();
       await expect(mgr.restore('sess1', '/repo', 'missing')).rejects.toThrow('No checkpoint found');
     });
@@ -515,7 +516,7 @@ describe('CheckpointManager', () => {
         ['read-tree', 'HEAD'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
-        ['add', '-A'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
+        ['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
         ['write-tree'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
@@ -543,10 +544,10 @@ describe('CheckpointManager', () => {
       expect(mockGit).toHaveBeenLastCalledWith(['diff', '--stat', '--stat-count=1000', '--no-color', expect.any(String), 'currentTreeOid', '--', '.'], '/repo');
     });
 
-    it('returns message when no checkpoint found', async () => {
+    it('throws when there is no checkpoint, rather than give that as the diff', async () => {
+      mockGit.mockResolvedValueOnce('');
       const mgr = new CheckpointManager();
-      const result = await mgr.diff('sess1', '/repo', 'missing');
-      expect(result).toBe('No checkpoint found for this message');
+      await expect(mgr.diff('sess1', '/repo', 'missing')).rejects.toThrow('There is no checkpoint for this message');
     });
 
     it('returns "(no changes)" when diff is empty', async () => {
@@ -627,16 +628,21 @@ describe('CheckpointManager', () => {
 
   describe('list()', () => {
     it('returns empty array for unknown session', async () => {
+      mockGit.mockResolvedValueOnce('');
       const mgr = new CheckpointManager();
       const result = await mgr.list('unknown', '/repo');
       expect(result).toEqual([]);
     });
 
     it('returns empty array when no refs exist', async () => {
-      mockGit.mockRejectedValueOnce(new Error('no refs'));
+      mockGit.mockResolvedValueOnce('');
       const mgr = new CheckpointManager();
-      const result = await mgr.list('sess1', '/repo');
-      expect(result).toEqual([]);
+      expect(await mgr.list('sess1', '/repo', [{ uuid: 'u1', text: '', at: 1 }])).toEqual([]);
+    });
+
+    it('throws when git fails, rather than say there are none', async () => {
+      mockGit.mockRejectedValueOnce(new Error('git error'));
+      await expect(new CheckpointManager().list('sess1', '/repo')).rejects.toThrow('git error');
     });
 
     it('returns checkpoints sorted newest-first', async () => {
@@ -727,7 +733,7 @@ describe('CheckpointManager', () => {
 
       const SEP = '@@GROVE_SEP@@';
       expect(mockGit).toHaveBeenCalledWith(
-        ['for-each-ref', `--format=%(refname)${SEP}%(subject)${SEP}%(body)${SEP}%(objectname)`, 'refs/grove/checkpoints/sess1/'],
+        ['for-each-ref', `--format=%(refname)${SEP}%(subject)${SEP}%(body)${SEP}%(objectname)${SEP}%(committerdate:unix)`, 'refs/grove/checkpoints/sess1/'],
         '/repo'
       );
     });
@@ -1051,14 +1057,12 @@ describe('CheckpointManager', () => {
       expect(result).toEqual({ entries: [], total: { filesChanged: 0, additions: 0, deletions: 0 } });
     });
 
-    it('returns empty result when for-each-ref fails', async () => {
+    it('throws when for-each-ref fails', async () => {
       mockGit.mockRejectedValueOnce(new Error('git error'));
-      const mgr = new CheckpointManager();
-      const result = await mgr.history('sess1', '/repo');
-      expect(result.entries).toEqual([]);
+      await expect(new CheckpointManager().history('sess1', '/repo')).rejects.toThrow('git error');
     });
 
-    it('records zero stats for a turn whose numstat fails', async () => {
+    it("throws when a turn's changes can't be counted, rather than say it had none", async () => {
       const mgr = new CheckpointManager();
       mockGit.mockResolvedValueOnce(
         `refs/grove/checkpoints/sess1/turn/1${SEP}grove checkpoint turn=1 uuid=uuid-a${SEP}text=only`
@@ -1067,13 +1071,8 @@ describe('CheckpointManager', () => {
       mockGitEnv.mockResolvedValueOnce('');
       mockGitEnv.mockResolvedValueOnce('wtTree');
       mockGit.mockRejectedValueOnce(new Error('bad diff')); // per-turn numstat
-      mockGit.mockResolvedValueOnce('1\t0\ta.ts'); // total numstat
 
-      const result = await mgr.history('sess1', '/repo');
-      expect(result.entries).toEqual([
-        { uuid: 'uuid-a', turn: 1, text: 'only', filesChanged: 0, additions: 0, deletions: 0 },
-      ]);
-      expect(result.total).toEqual({ filesChanged: 1, additions: 1, deletions: 0 });
+      await expect(mgr.history('sess1', '/repo')).rejects.toThrow('bad diff');
     });
   });
 

@@ -115,6 +115,29 @@ async function fileStamp(file: string): Promise<string> {
  *  .gitignore. */
 const IGNORE_FILE_CHANGED = /(^|[/'])\.gitignore'\r?$/m;
 
+/** Git's refusal, in `git add`, of a folder that is a repository with no
+ *  commit yet (a `git init demo`): its path, from the top of the worktree. */
+const NO_COMMIT_REPO = /^error: '(.+)\/' does not have a commit checked out\r?$/m;
+
+/** Stage every change into the index `env` names. A repository in it with no
+ *  commit yet is left out, as git can't take it in, rather than leave the
+ *  thread with no snapshots. Returns git's list and the folders left out. */
+async function addAll(cwd: string, env: Record<string, string>): Promise<{ output: string; leftOut: string[] }> {
+  const leftOut: string[] = [];
+  for (;;) {
+    const but = leftOut.map((dir) => `:(top,exclude,literal)${dir}`);
+    try {
+      // LC_ALL=C: git's own words, for the paths read from them.
+      const output = await gitEnv(['add', '-A', '--verbose', ...(but.length > 0 ? ['--', ':/', ...but] : [])], cwd, { ...env, LC_ALL: 'C' });
+      return { output, leftOut };
+    } catch (err) {
+      const dir = NO_COMMIT_REPO.exec(String((err as { stderr?: unknown } | null)?.stderr ?? ''))?.[1];
+      if (!dir || leftOut.includes(dir)) throw err;
+      leftOut.push(dir);
+    }
+  }
+}
+
 /** Delete `refs` in one git call, or one call each when that fails (a
  *  batch fails whole, on a ref deleted meanwhile, say). */
 async function deleteRefs(cwd: string, refs: string[]): Promise<void> {
@@ -197,6 +220,8 @@ interface CheckpointRef {
   /** Commit object id. Used to key the numstat cache by content rather than
    *  by ref name, since turn numbers are reused after a rewind. */
   oid?: string;
+  /** When it was taken (epoch ms, to the second). */
+  at: number;
 }
 
 /** Bound on cached numstat results per session — one entry per (from, to)
@@ -220,6 +245,8 @@ interface SessionCheckpoints {
   /** The worktree's index and exclude rules (fileStamp) when the snapshot
    *  index was last started afresh from them; null when it must be again. */
   snapshotSeed: string | null;
+  /** Folders the last snapshot left out (addAll). */
+  leftOut: string[];
   /** Snapshots run one at a time: they share the snapshot index. */
   snapshotQueue: Promise<unknown>;
 }
@@ -231,6 +258,16 @@ export interface CheckpointInfo {
   text?: string;
   /** Captured before the most recent /clear (see CheckpointListItem). */
   beforeClear?: boolean;
+  /** It has no snapshot (see CheckpointListItem). */
+  missing?: true;
+}
+
+/** A message in the thread that a snapshot was to be taken for. */
+export interface SentMessage {
+  uuid: string;
+  text: string;
+  /** When it was sent (epoch ms); older histories don't say. */
+  at?: number;
 }
 
 export class CheckpointManager {
@@ -241,7 +278,7 @@ export class CheckpointManager {
     if (!s) {
       s = {
         turnCount: 0, scanned: false, uuidToRef: new Map(), captureQueue: Promise.resolve(), numstatCache: new Map(),
-        snapshotSeed: null, snapshotQueue: Promise.resolve(),
+        snapshotSeed: null, leftOut: [], snapshotQueue: Promise.resolve(),
       };
       this.sessions.set(sessionId, s);
     }
@@ -391,12 +428,12 @@ export class CheckpointManager {
         const seed = `${await fileStamp(paths.realIndex)}|${await fileStamp(paths.exclude)}`;
         const fresh = s.snapshotSeed !== seed;
         if (fresh) await this.seedSnapshotIndex(s, sessionId, cwd, paths, seed);
-        // LC_ALL=C: git's own words for the paths it lists, in any language.
-        const added = await gitEnv(['add', '-A', '--verbose'], cwd, { ...env, LC_ALL: 'C' });
-        if (!fresh && IGNORE_FILE_CHANGED.test(added)) {
+        let added = await addAll(cwd, env);
+        if (!fresh && IGNORE_FILE_CHANGED.test(added.output)) {
           await this.seedSnapshotIndex(s, sessionId, cwd, paths, seed);
-          await gitEnv(['add', '-A'], cwd, env);
+          added = await addAll(cwd, env);
         }
+        s.leftOut = added.leftOut;
         return (await gitEnv(['write-tree'], cwd, env)).trim();
       } catch (err) {
         s.snapshotSeed = null;
@@ -407,7 +444,7 @@ export class CheckpointManager {
     try {
       await this.readHead(sessionId, cwd, tmpIndex);
       const env = { GIT_INDEX_FILE: tmpIndex };
-      await gitEnv(['add', '-A'], cwd, env);
+      s.leftOut = (await addAll(cwd, env)).leftOut;
       return (await gitEnv(['write-tree'], cwd, env)).trim();
     } finally {
       await removeTemp(tmpIndex);
@@ -448,7 +485,8 @@ export class CheckpointManager {
   }
 
   /**
-   * Resolve the git ref for a uuid, falling back to git refs if the in-memory map misses.
+   * Resolve the git ref for a uuid, falling back to git refs if the in-memory
+   * map misses. Null when there is none; throws when git can't say.
    */
   private async resolveRef(sessionId: string, cwd: string, uuid: string): Promise<string | null> {
     const s = this.sessions.get(sessionId);
@@ -456,29 +494,25 @@ export class CheckpointManager {
     if (cached) return cached;
 
     // Fallback: scan git refs
-    try {
-      const output = await git(
-        ['for-each-ref', '--format=%(refname) %(subject)', `refs/grove/checkpoints/${sessionId}/`],
-        cwd
-      );
-      logger.debug(`[checkpoints] resolveRef fallback session=${sessionId} uuid=${uuid} refs=${output.split('\n').filter(Boolean).length}`);
-      for (const line of output.split('\n')) {
-        if (!line.trim()) continue;
-        const spaceIdx = line.indexOf(' ');
-        if (spaceIdx === -1) continue;
-        const ref = line.slice(0, spaceIdx);
-        const subject = line.slice(spaceIdx + 1);
-        const uuidMatch = subject.match(/uuid=(\S+)/);
-        if (uuidMatch?.[1] === uuid) {
-          // Cache for future lookups
-          if (s) s.uuidToRef.set(uuid, ref);
-          return ref;
-        }
+    const output = await git(
+      ['for-each-ref', '--format=%(refname) %(subject)', `refs/grove/checkpoints/${sessionId}/`],
+      cwd
+    );
+    logger.debug(`[checkpoints] resolveRef fallback session=${sessionId} uuid=${uuid} refs=${output.split('\n').filter(Boolean).length}`);
+    for (const line of output.split('\n')) {
+      if (!line.trim()) continue;
+      const spaceIdx = line.indexOf(' ');
+      if (spaceIdx === -1) continue;
+      const ref = line.slice(0, spaceIdx);
+      const subject = line.slice(spaceIdx + 1);
+      const uuidMatch = subject.match(/uuid=(\S+)/);
+      if (uuidMatch?.[1] === uuid) {
+        // Cache for future lookups
+        if (s) s.uuidToRef.set(uuid, ref);
+        return ref;
       }
-      logger.debug(`[checkpoints] resolveRef fallback: uuid=${uuid} not found in refs`);
-    } catch (err) {
-      logger.debug(`[checkpoints] resolveRef fallback failed:`, err);
     }
+    logger.debug(`[checkpoints] resolveRef fallback: uuid=${uuid} not found in refs`);
     return null;
   }
 
@@ -713,7 +747,7 @@ export class CheckpointManager {
    */
   async diff(sessionId: string, cwd: string, uuid: string): Promise<string> {
     const ref = await this.resolveRef(sessionId, cwd, uuid);
-    if (!ref) return 'No checkpoint found for this message';
+    if (!ref) throw new Error('There is no checkpoint for this message');
 
     const currentTree = await this.writeWorkingTree(sessionId, cwd);
     // --no-color: the preview is plain text, whatever color.ui says.
@@ -751,22 +785,20 @@ export class CheckpointManager {
    * The two trees a checkpoint comparison spans. `turn` = this checkpoint to
    * the next one (or the working tree for the latest turn); `since` = this
    * checkpoint to the working tree; `full` = the session's oldest checkpoint
-   * to the working tree. Null when the checkpoint cannot be found.
-   * `reuseRecent`: see writeWorkingTree.
+   * to the working tree. Null when the checkpoint cannot be found; throws when
+   * git can't say. `reuseRecent`: see writeWorkingTree.
    */
   async range(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, reuseRecent = true): Promise<{ from: string; to: string } | null> {
     if (scope === 'full') {
       await this.waitForPending(sessionId);
-      let refs: CheckpointRef[] = [];
-      try { refs = await this.listRefs(sessionId, cwd); } catch { /* no refs */ }
+      const refs = await this.listRefs(sessionId, cwd);
       if (refs.length === 0) return null;
       return { from: refs[0].ref, to: await this.writeWorkingTree(sessionId, cwd, reuseRecent) };
     }
     const ref = await this.resolveRef(sessionId, cwd, uuid);
     if (!ref) return null;
     if (scope === 'since') return { from: ref, to: await this.writeWorkingTree(sessionId, cwd, reuseRecent) };
-    let refs: CheckpointRef[] = [];
-    try { refs = await this.listRefs(sessionId, cwd); } catch { /* fall through */ }
+    const refs = await this.listRefs(sessionId, cwd);
     const idx = refs.findIndex(r => r.ref === ref);
     const next = idx >= 0 ? refs[idx + 1] : undefined;
     return { from: ref, to: next ? next.ref : await this.writeWorkingTree(sessionId, cwd, reuseRecent) };
@@ -821,7 +853,7 @@ export class CheckpointManager {
   private async listRefs(sessionId: string, cwd: string): Promise<CheckpointRef[]> {
     const SEP = '@@GROVE_SEP@@';
     const output = await git(
-      ['for-each-ref', `--format=%(refname)${SEP}%(subject)${SEP}%(body)${SEP}%(objectname)`, `refs/grove/checkpoints/${sessionId}/`],
+      ['for-each-ref', `--format=%(refname)${SEP}%(subject)${SEP}%(body)${SEP}%(objectname)${SEP}%(committerdate:unix)`, `refs/grove/checkpoints/${sessionId}/`],
       cwd
     );
     const items: CheckpointRef[] = [];
@@ -843,7 +875,7 @@ export class CheckpointManager {
       const textMatch = body.match(/^text=(.*)/);
       const text = textMatch?.[1] || undefined;
 
-      items.push({ ref, turn, uuid: uuidMatch[1], text, oid });
+      items.push({ ref, turn, uuid: uuidMatch[1], text, oid, at: Number(parts[4] ?? 0) * 1000 });
     }
     items.sort((a, b) => a.turn - b.turn);
     return items;
@@ -854,69 +886,45 @@ export class CheckpointManager {
    * and the next checkpoint (or the current working tree for the latest one).
    * Since each checkpoint is captured when a user message is sent — before the
    * agent acts on it — an entry describes what that turn changed on disk.
-   * Also returns cumulative stats from the session baseline to now.
+   * Also returns cumulative stats from the session baseline to now. Throws
+   * when git fails: no changes would be a guess.
    */
   async history(sessionId: string, cwd: string): Promise<DiffHistoryResult> {
     await this.waitForPending(sessionId);
-    const empty: DiffHistoryResult = {
-      entries: [],
-      total: { filesChanged: 0, additions: 0, deletions: 0 },
+    const refs = await this.listRefs(sessionId, cwd);
+    if (refs.length === 0) return { entries: [], total: { filesChanged: 0, additions: 0, deletions: 0 } };
+
+    const currentTree = await this.writeWorkingTree(sessionId, cwd);
+    const { numstatCache: cache, leftOut } = this.getOrCreate(sessionId);
+
+    // Cached by content ids: a (checkpoint, checkpoint) pair never changes,
+    // and the working tree's tree oid only matches while nothing on disk moved.
+    const numstat = async (from: CheckpointRef, to: CheckpointRef | string): Promise<DiffStats> => {
+      const toRef = typeof to === 'string' ? to : to.ref;
+      const key = `${from.oid ?? from.ref}..${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
+      const hit = cache.get(key);
+      if (hit) return hit;
+      const out = await git(['diff', '--numstat', from.ref, toRef, '--', '.'], cwd);
+      const stats = parseNumstat(out);
+      if (cache.size >= NUMSTAT_CACHE_MAX) cache.clear();
+      cache.set(key, stats);
+      return stats;
     };
 
-    let refs: CheckpointRef[];
-    try {
-      refs = await this.listRefs(sessionId, cwd);
-    } catch {
-      return empty;
+    const entries: DiffHistoryEntry[] = [];
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i];
+      if (SENTINEL_UUIDS.has(r.uuid)) continue;
+      const stats = await numstat(r, refs[i + 1] ?? currentTree);
+      entries.push({ uuid: r.uuid, turn: r.turn, text: r.text, ...stats });
     }
-    if (refs.length === 0) return empty;
 
-    try {
-      const currentTree = await this.writeWorkingTree(sessionId, cwd);
-      const cache = this.getOrCreate(sessionId).numstatCache;
+    // Cumulative stats: oldest ref (the baseline for new sessions) → now
+    const total = await numstat(refs[0], currentTree);
 
-      // Cached by content ids: a (checkpoint, checkpoint) pair never changes,
-      // and the working tree's tree oid only matches while nothing on disk moved.
-      const numstat = async (from: CheckpointRef, to: CheckpointRef | string): Promise<DiffStats> => {
-        const toRef = typeof to === 'string' ? to : to.ref;
-        const key = `${from.oid ?? from.ref}..${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
-        const hit = cache.get(key);
-        if (hit) return hit;
-        const out = await git(['diff', '--numstat', from.ref, toRef, '--', '.'], cwd);
-        const stats = parseNumstat(out);
-        if (cache.size >= NUMSTAT_CACHE_MAX) cache.clear();
-        cache.set(key, stats);
-        return stats;
-      };
-
-      const entries: DiffHistoryEntry[] = [];
-      for (let i = 0; i < refs.length; i++) {
-        const r = refs[i];
-        if (SENTINEL_UUIDS.has(r.uuid)) continue;
-        let stats: DiffStats = { filesChanged: 0, additions: 0, deletions: 0 };
-        try {
-          stats = await numstat(r, refs[i + 1] ?? currentTree);
-        } catch (err) {
-          logger.debug(`[checkpoints] history numstat failed turn=${r.turn}:`, err);
-        }
-        entries.push({ uuid: r.uuid, turn: r.turn, text: r.text, ...stats });
-      }
-
-      // Cumulative stats: oldest ref (the baseline for new sessions) → now
-      let total: DiffStats = { filesChanged: 0, additions: 0, deletions: 0 };
-      try {
-        total = await numstat(refs[0], currentTree);
-      } catch (err) {
-        logger.debug(`[checkpoints] history total numstat failed:`, err);
-      }
-
-      // Newest first, matching list()
-      entries.sort((a, b) => b.turn - a.turn);
-      return { entries, total };
-    } catch (err) {
-      logger.warn(`[checkpoints] history failed session=${sessionId}:`, err);
-      return empty;
-    }
+    // Newest first, matching list()
+    entries.sort((a, b) => b.turn - a.turn);
+    return { entries, total, ...(leftOut.length > 0 && { leftOut }) };
   }
 
   /**
@@ -928,14 +936,12 @@ export class CheckpointManager {
     // otherwise it could complete after we prune and create an orphaned ref.
     await this.waitForPending(sessionId);
 
-    const ref = await this.resolveRef(sessionId, cwd, uuid);
-    if (!ref) return;
-
-    const turnMatch = ref.match(/\/turn\/(\d+)$/);
-    if (!turnMatch) return;
-    const rewindTurn = parseInt(turnMatch[1], 10);
-
     try {
+      const ref = await this.resolveRef(sessionId, cwd, uuid);
+      const turnMatch = ref?.match(/\/turn\/(\d+)$/);
+      if (!turnMatch) return;
+      const rewindTurn = parseInt(turnMatch[1], 10);
+
       const output = await git(
         ['for-each-ref', '--format=%(refname)', `refs/grove/checkpoints/${sessionId}/`],
         cwd
@@ -1044,30 +1050,53 @@ export class CheckpointManager {
 
   /**
    * List all checkpoints for a session, sorted newest-first. Turns captured
-   * before the most recent /clear are flagged `beforeClear`.
+   * before the most recent /clear are flagged `beforeClear`. Throws when git
+   * fails, as an empty list would say there are none.
+   *
+   * `sent` is the messages now in the thread, oldest first: those whose
+   * snapshot failed are listed in their place, flagged `missing`.
    */
-  async list(sessionId: string, cwd: string): Promise<CheckpointInfo[]> {
+  async list(sessionId: string, cwd: string, sent: readonly SentMessage[] = []): Promise<CheckpointInfo[]> {
     // Wait for any in-flight capture so the latest checkpoint is included
     await this.waitForPending(sessionId);
 
-    try {
-      const items = await this.listRefs(sessionId, cwd);
-      let lastClearTurn = -1;
-      for (const i of items) {
-        if (i.uuid === CLEAR_UUID && i.turn > lastClearTurn) lastClearTurn = i.turn;
-      }
-      // Filter out internal sentinel checkpoints; sort newest first
-      const visible: CheckpointInfo[] = items
-        .filter(i => !SENTINEL_UUIDS.has(i.uuid))
-        .map(({ uuid, turn, ref, text }) => ({
-          uuid, turn, ref, text,
-          ...(turn < lastClearTurn ? { beforeClear: true } : {}),
-        }));
-      visible.sort((a, b) => b.turn - a.turn);
-      return visible;
-    } catch {
-      return [];
+    const items = await this.listRefs(sessionId, cwd);
+    if (items.length === 0) return [];
+    let lastClearTurn = -1;
+    for (const i of items) {
+      if (i.uuid === CLEAR_UUID && i.turn > lastClearTurn) lastClearTurn = i.turn;
     }
+
+    // Missing ones go before the next message that has a checkpoint. Those
+    // sent before the thread had any (one copied from another thread, say)
+    // never had a snapshot to fail.
+    const taken = new Set(items.map((i) => i.uuid));
+    const missingBefore = new Map<string | null, SentMessage[]>();
+    let waiting: SentMessage[] = [];
+    for (const m of sent) {
+      if (taken.has(m.uuid)) {
+        missingBefore.set(m.uuid, waiting);
+        waiting = [];
+      } else if (m.at !== undefined && m.at >= items[0].at) {
+        waiting.push(m);
+      }
+    }
+    missingBefore.set(null, waiting);
+
+    const list: CheckpointInfo[] = [];
+    let turn = 0;
+    const addMissing = (next: string | null) => {
+      for (const m of missingBefore.get(next) ?? []) list.push({ uuid: m.uuid, turn, ref: '', text: m.text, missing: true });
+    };
+    for (const i of items) {
+      addMissing(i.uuid);
+      turn = i.turn;
+      // Internal sentinel checkpoints stay out of the list.
+      if (SENTINEL_UUIDS.has(i.uuid)) continue;
+      list.push({ uuid: i.uuid, turn, ref: i.ref, text: i.text, ...(turn < lastClearTurn ? { beforeClear: true } : {}) });
+    }
+    addMissing(null);
+    return list.reverse();
   }
 
   /**

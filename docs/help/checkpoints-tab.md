@@ -12,6 +12,10 @@ The left panel shows a numbered list of checkpoints. Each entry includes a brief
 
 At the top of the list, **All turns** shows the cumulative diff of everything that changed since the thread started — the full thread diff across every turn.
 
+If git couldn't take the snapshot for a message, its row says **No snapshot** and can't be picked. What its turn changed is shown with the checkpoint before it, which says so. A git repository inside your project that has no commits yet (a new `git init`) is left out of checkpoints, as git can't take it in: the tab names it, and a rewind leaves it as it is.
+
+If the list or its counts can't be read, the tab says why and offers **Try again**.
+
 Click the panel button next to the checkpoint count to fold the list down to a thin rail of turn numbers. Click a number to preview that turn (hover it to see the message), or the icon at the top for **All turns**. The file list next to the diff folds the same way (see the Changes tab help). Both remember whether they were collapsed.
 
 ## Diff Preview

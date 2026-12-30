@@ -18,7 +18,7 @@ const EMPTY_HISTORY: DiffHistoryResult = {
 class CheckpointStore {
   checkpointsBySession = $state<Record<string, CheckpointListItem[]>>({});
   loadingBySession = $state<Record<string, boolean>>({});
-  /** Why the list couldn't be read, until it is. */
+  /** Why the list, or the counts beside it, couldn't be read, until they are. */
   errorBySession = $state<Record<string, string>>({});
   selectedBySession = $state<Record<string, string | null>>({});
   /** Files changed across the selected comparison (for the review panel). */
@@ -110,13 +110,12 @@ class CheckpointStore {
     try {
       const [result, history] = await Promise.all([
         window.groveBench.listCheckpoints(sessionId),
-        window.groveBench.getDiffHistory(sessionId).catch((e): DiffHistoryResult => {
-          console.error('Failed to fetch diff history:', e);
-          return EMPTY_HISTORY;
-        }),
+        window.groveBench.getDiffHistory(sessionId).catch((e: unknown) => ({ failed: e })),
       ]);
       if (this.requestSeq.get(sessionId) !== seq) return;
       this.checkpointsBySession = { ...this.checkpointsBySession, [sessionId]: result };
+      // The list still stands, with the counts read last.
+      if ('failed' in history) throw history.failed;
       this.historyBySession = { ...this.historyBySession, [sessionId]: history };
       if (sessionId in this.errorBySession) {
         const { [sessionId]: _fixed, ...rest } = this.errorBySession;

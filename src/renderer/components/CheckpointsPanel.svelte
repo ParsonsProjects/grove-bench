@@ -38,6 +38,8 @@
   let isDiffLoading = $derived(checkpointStore.isDiffLoading(sessionId));
   let rewindPoints = $derived(messageStore.getRewindPoints(sessionId));
   let history = $derived(checkpointStore.getHistory(sessionId));
+  /** Those with a snapshot, the only ones to pick. */
+  let taken = $derived(checkpoints.filter((c) => !c.missing));
   let diffMode = $derived(checkpointStore.getDiffMode(sessionId));
   /** The conversation's agent on its bench above the empty messages. */
   let groveAgent = $derived(settingsStore.current.groveCharacters ? conversationAgent(sessionId) : null);
@@ -113,6 +115,15 @@
   }
 
   let selectedCheckpoint = $derived(checkpoints.find(c => c.uuid === selectedUuid));
+  /** How many messages after the selected one have no snapshot: what their
+   *  turns changed is in with its own. */
+  let alsoCovers = $derived.by(() => {
+    const at = checkpoints.findIndex((c) => c.uuid === selectedUuid);
+    let from = at;
+    while (from > 0 && checkpoints[from - 1].missing) from--;
+    // Not those after a /clear, which takes a snapshot of its own.
+    return at < 0 || checkpoints[at].beforeClear ? 0 : at - from;
+  });
   /** Its message has left the thread (before a /clear, or the target of an
    *  earlier rewind): main restores only its files (rewindFiles). */
   let selectedFilesOnly = $derived(!!selectedCheckpoint?.beforeClear || selectedCheckpoint?.inThread === false);
@@ -137,7 +148,7 @@
   });
   /** What F6 and the tab's shortcut land on while no file is listed: the
    *  turn picked, or the newest. With files, the one selected is marked. */
-  let landOn = $derived((files?.entries.length ?? 0) > 0 ? null : selectedUuid ?? checkpoints[0]?.uuid ?? null);
+  let landOn = $derived((files?.entries.length ?? 0) > 0 ? null : selectedUuid ?? taken[0]?.uuid ?? null);
   /** Index of the first pre-clear entry in the newest-first list (divider position). */
   let firstBeforeClearIdx = $derived(checkpoints.findIndex(c => c.beforeClear));
 
@@ -145,7 +156,7 @@
   function loadFileLines(entry: GitStatusEntry) { return checkpointStore.loadFileLines(sessionId, entry); }
 
   let comparisonLabel = $derived(
-    isFullThread ? 'all turns' : `checkpoint #${selectedCheckpoint?.turn ?? '?'}, ${diffMode === 'turn' ? 'this turn' : 'since here'}`,
+    isFullThread ? 'all turns' : `checkpoint #${selectedCheckpoint?.turn ?? '?'}, ${diffMode === 'since' ? 'since here' : alsoCovers > 0 ? `this turn and the ${alsoCovers} after it` : 'this turn'}`,
   );
   // The first load has no file list yet: say so in the diff pane, next to the
   // (empty) file sidebar, rather than swapping the whole layout out.
@@ -155,7 +166,7 @@
       : files?.error !== undefined
         ? "Couldn't read the changes"
         : files?.scopeError
-          ?? (isFullThread ? 'No file changes in this thread' : diffMode === 'turn' ? 'No file changes in this turn' : 'No file changes since this checkpoint'),
+          ?? (isFullThread ? 'No file changes in this thread' : diffMode === 'turn' ? `No file changes in ${alsoCovers > 0 ? 'these turns' : 'this turn'}` : 'No file changes since this checkpoint'),
   );
 
   // Opening the tab reads the list (WorkspacePane); this covers the panel
@@ -180,6 +191,21 @@
       {#if stats.deletions}<span class="text-red-400">−{stats.deletions}</span>{/if}
     </span>
   {/if}
+{/snippet}
+
+{#snippet noSnapshotRow(text: string, rail: boolean)}
+  {@const why = 'The snapshot for this message failed, so what its turn changed counts as part of the one before it'}
+  <div
+    class="flex text-xs border-b border-border/50 text-muted-foreground {rail ? 'h-7 items-center justify-center' : 'items-start gap-2 px-3 py-2'}"
+    title={rail ? `${text}: ${why}` : why}
+    data-no-snapshot
+  >
+    <Badge tone="warning" class="font-mono {rail ? '' : 'mt-0.5'}">?</Badge>
+    {#if !rail}
+      <span class="flex-1 min-w-0 truncate leading-tight">{text}</span>
+      <span class="shrink-0 text-micro mt-0.5">No snapshot</span>
+    {/if}
+  </div>
 {/snippet}
 
 {#if checkpoints.length === 0 && listError !== null}
@@ -212,6 +238,14 @@
       <p>Couldn't refresh the checkpoints: {listError}</p>
     </Notice>
   {/if}
+  {#if history.leftOut?.length}
+    <Notice tone="warning" class="shrink-0 border-b border-b-border">
+      <p>
+        Checkpoints leave out {history.leftOut.join(', ')}: {history.leftOut.length === 1 ? 'a git repository' : 'git repositories'} with no commits yet, which git can't take in.
+        Changes in there aren't shown here, and a rewind leaves them as they are.
+      </p>
+    </Notice>
+  {/if}
   <!-- Beside a thread there is no room for the turns next to the files and
        the diff, so they go on top (as ReviewDiffPanel's files do). -->
   <div class="@container flex-1 flex overflow-hidden">
@@ -241,6 +275,7 @@
             {#if i === firstBeforeClearIdx}
               <div class="h-1 bg-muted/60" title="Turns below are from before /clear"></div>
             {/if}
+            {#if cp.missing}{@render noSnapshotRow(getMessageText(cp.uuid), true)}{:else}
             <button
               onclick={() => checkpointStore.selectCheckpoint(sessionId, cp.uuid)}
               aria-current={cp.uuid === selectedUuid ? 'true' : undefined}
@@ -253,11 +288,12 @@
             >
               {cp.turn}
             </button>
+            {/if}
           {/each}
         </div>
       {:else}
         <div class="border-b border-border pl-3 pr-1.5 py-1.5 shrink-0 flex items-center justify-between">
-          <span class="text-xs text-muted-foreground">{checkpoints.length} checkpoint{checkpoints.length !== 1 ? 's' : ''}</span>
+          <span class="text-xs text-muted-foreground">{taken.length} checkpoint{taken.length !== 1 ? 's' : ''}</span>
           <PanelToggle panel="checkpointList" label="checkpoint list" />
         </div>
 
@@ -292,6 +328,7 @@
                 Before /clear
               </SectionLabel>
             {/if}
+            {#if cp.missing}{@render noSnapshotRow(text, false)}{:else}
             <button
               onclick={() => checkpointStore.selectCheckpoint(sessionId, cp.uuid)}
               aria-current={cp.uuid === selectedUuid ? 'true' : undefined}
@@ -305,6 +342,7 @@
               </span>
               {@render statsBadge(stats)}
             </button>
+            {/if}
           {/each}
         </div>
       {/if}
@@ -407,6 +445,14 @@
           </Notice>
         {/if}
 
+        {#if alsoCovers > 0 && !isFullThread && diffMode === 'turn'}
+          <Notice tone="warning" class="shrink-0 border-b border-b-border">
+            <p>
+              {alsoCovers === 1 ? 'The next message has no snapshot' : `The next ${alsoCovers} messages have no snapshot`}, as git failed then, so this shows what {alsoCovers === 1 ? 'its turn' : 'their turns'} changed too.
+            </p>
+          </Notice>
+        {/if}
+
         <!-- Diff content: the shared review panel (file sidebar + diff) -->
         <ReviewDiffPanel
           {sessionId}
@@ -414,7 +460,7 @@
           entries={files?.entries ?? []}
           active={sessionStore.activeSessionId === sessionId && messageStore.getActiveTab(sessionId) === 'checkpoints'}
           loading={isDiffLoading}
-          changesLabel={isFullThread ? 'Changed this thread' : diffMode === 'turn' ? 'Changed this turn' : 'Changed since checkpoint'}
+          changesLabel={isFullThread ? 'Changed this thread' : diffMode === 'turn' ? (alsoCovers > 0 ? `Changed in ${alsoCovers + 1} turns` : 'Changed this turn') : 'Changed since checkpoint'}
           {loadDiff}
           {loadFileLines}
           onRefresh={() => checkpointStore.reloadFiles(sessionId)}

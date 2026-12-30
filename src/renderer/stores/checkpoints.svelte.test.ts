@@ -151,14 +151,17 @@ describe('refresh()', () => {
     expect(checkpointStore.isLoading(SID)).toBe(false);
   });
 
-  it('still stores checkpoints when only the history fetch fails', async () => {
+  it('still stores checkpoints when only the history fetch fails, keeps the counts read last, and says so', async () => {
+    mockGroveBench.listCheckpoints.mockResolvedValueOnce(MOCK_CHECKPOINTS.slice(1));
+    mockGroveBench.getDiffHistory.mockResolvedValueOnce(MOCK_HISTORY);
+    await checkpointStore.refresh(SID);
     mockGroveBench.listCheckpoints.mockResolvedValueOnce(MOCK_CHECKPOINTS);
     mockGroveBench.getDiffHistory.mockRejectedValueOnce(new Error('fail'));
-
-    await checkpointStore.refresh(SID);
+    await checkpointStore.reload(SID);
 
     expect(checkpointStore.getCheckpoints(SID)).toEqual(MOCK_CHECKPOINTS);
-    expect(checkpointStore.getHistory(SID)).toEqual(EMPTY_HISTORY);
+    expect(checkpointStore.getHistory(SID)).toEqual(MOCK_HISTORY);
+    expect(checkpointStore.getError(SID)).toBe('fail');
   });
 });
 
@@ -269,7 +272,7 @@ describe('selectCheckpoint()', () => {
     await checkpointStore.loadFileDiff(SID, entry);
     await checkpointStore.loadFileLines(SID, entry);
 
-    expect(mockGroveBench.getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'uuid-2', 'turn', 'a.ts');
+    expect(mockGroveBench.getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'uuid-2', 'turn', 'a.ts', undefined);
     expect(mockGroveBench.getCheckpointFileLines).toHaveBeenCalledWith(SID, 'uuid-2', 'turn', 'a.ts');
   });
 });

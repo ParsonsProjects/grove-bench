@@ -60,6 +60,34 @@ describe('CheckpointsPanel on the shared review panel', () => {
     await waitFor(() => expect(mockGroveBench.getCheckpointFileDiff).toHaveBeenCalledWith(SID, 'u2', 'turn', 'src/new.ts', 'src/old.ts'));
   });
 
+  it('shows a message with no snapshot as a gap, and says whose turns the changes are from', async () => {
+    checkpointStore.checkpointsBySession = {
+      [SID]: [
+        { uuid: 'u4', turn: 4, ref: 'r4', text: 'Newest' },
+        { uuid: 'u3', turn: 2, ref: '', text: 'Not captured', missing: true },
+        { uuid: 'u2', turn: 2, ref: 'r2', text: 'Add polling' },
+      ],
+    };
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [{ filePath: 'src/a.ts', status: 'modified', staged: false }] });
+    const { getByText, queryByText, findByText } = render(CheckpointsPanel, { sessionId: SID });
+    expect(getByText('2 checkpoints')).toBeInTheDocument();
+    expect(getByText('Not captured').closest('button')).toBeNull();
+    expect(getByText('No snapshot')).toBeInTheDocument();
+
+    await fireEvent.click(getByText('Add polling'));
+    expect(await findByText('Changed in 2 turns')).toBeInTheDocument();
+    expect(getByText(/The next message has no snapshot, as git failed then, so this shows what its turn changed too/)).toBeInTheDocument();
+    await fireEvent.click(getByText('Newest'));
+    expect(await findByText('Changed this turn')).toBeInTheDocument();
+    expect(queryByText(/The next message has no snapshot/)).toBeNull();
+  });
+
+  it('names the folders checkpoints leave out', () => {
+    checkpointStore.historyBySession = { [SID]: { entries: [], total: { filesChanged: 0, additions: 0, deletions: 0 }, leftOut: ['demo'] } };
+    const { getByText } = render(CheckpointsPanel, { sessionId: SID });
+    expect(getByText(/Checkpoints leave out demo: a git repository with no commits yet/)).toBeInTheDocument();
+  });
+
   it('labels an old checkpoint that stored attached file content with the message text instead', () => {
     checkpointStore.checkpointsBySession = {
       [SID]: [{ uuid: 'u3', turn: 3, ref: 'r3', text: '<file path="a.ts"> const secret = 1; </file>  fix it' }],
