@@ -85,9 +85,10 @@ export function isLookedUp(file: string): boolean {
 }
 
 /** The environment to start a program with: `env`, or this process's own,
- *  and on Windows NO_CWD_LOOKUP. */
+ *  and on Windows NO_CWD_LOOKUP, unless `env` says something about that
+ *  itself (undefined leaves it out: launchEditor). */
 export function launchEnv(env: Env | undefined): Env | undefined {
-  return process.platform === 'win32' ? { ...(env ?? process.env), [NO_CWD_LOOKUP]: '1' } : env;
+  return process.platform === 'win32' && !(env && NO_CWD_LOOKUP in env) ? { ...(env ?? process.env), [NO_CWD_LOOKUP]: '1' } : env;
 }
 
 /** The error Node's spawn gives for a program that isn't there. */

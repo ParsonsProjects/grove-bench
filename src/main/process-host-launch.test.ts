@@ -136,6 +136,8 @@ describe('findOnPathOnly', () => {
     // None given means this process's own, not an empty one.
     expect(parse('D:\\agents\\mine.cmd', [], {}).options.env).toEqual({ ...own, [NO_CWD_LOOKUP]: '1' });
     expect(env).not.toHaveProperty(NO_CWD_LOOKUP);
+    // Left out for a launch that says so (launchEditor).
+    expect(parse('gh', [], { env: { ...env, [NO_CWD_LOOKUP]: undefined } }).options.env?.[NO_CWD_LOOKUP]).toBeUndefined();
     expect({ ...process.env }).toEqual(own);
   });
 

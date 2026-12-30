@@ -6,6 +6,7 @@ vi.mock('./process-host.js', () => ({ runProcess: mockRun }));
 vi.mock('execa', () => ({ execa: vi.fn() }));
 
 import { execa } from 'execa';
+import path from 'node:path';
 import { editorArgs, launchEditor } from './editor-launch.js';
 
 beforeEach(() => {
@@ -39,7 +40,16 @@ describe('launchEditor', () => {
 
     // execa (cross-spawn) resolves the Windows .cmd shim and escapes cmd.exe
     // metacharacters; we must not route through `cmd /c` ourselves.
-    expect(mockRun).toHaveBeenCalledWith('code', ['-g', `${file}:7`]);
+    expect(mockRun).toHaveBeenCalledWith('code', ['-g', `${file}:7`], expect.anything());
+  });
+
+  it("starts it outside any project, and doesn't change how commands are found in its terminals", async () => {
+    mockRun.mockResolvedValue({ stdout: '', stderr: '', failed: false, timedOut: false });
+    await launchEditor('code', '/repo/a.ts', undefined);
+    const options = mockRun.mock.calls[0][2] as { cwd: string; env: Record<string, unknown> };
+    expect(options.cwd).toBe(path.dirname(process.execPath));
+    // Set to undefined, which launchEnv takes as "leave it out".
+    expect(Object.entries(options.env)).toEqual([['NoDefaultCurrentDirectoryInExePath', undefined]]);
   });
 
   it('starts the CLI in the process host, not in the main process', async () => {
