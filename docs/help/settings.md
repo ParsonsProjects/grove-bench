@@ -81,6 +81,8 @@ OpenCode (`opencode acp`) is built in too, for open models such as DeepSeek. It 
 - **Kiro CLI** signs in with `kiro-cli login`. Kiro documents its `KIRO_API_KEY` for running it without a window (`kiro-cli chat --no-interactive`), not for this use, so there is no key field for it ([Kiro's docs](https://kiro.dev/docs/cli/headless/))
 - **Antigravity CLI** needs version 1.5.0 or later. Run `agy` once in a terminal and sign in with your Google account ([Google's docs](https://antigravity.google/docs/ide/extensions/acp/))
 
+Gemini CLI's subagents are turned off too: they start without asking and run tools of their own. Grove Bench adds a policy for that to your own Gemini policies, which stay as they are. If this computer has policies an administrator set for Gemini CLI, those stay in charge and its subagents stay on. This needs Gemini CLI 0.36 or later.
+
 With ACP agents:
 
 - Grove Bench's memory and Preview browser tools are offered to every ACP agent. They are served on this computer only, with a key for each thread. Agents that can't connect to a server by address start a small bridge program that comes with Grove Bench. Clicking, typing, pressing keys and running JavaScript in the Preview ask you even when the agent itself doesn't

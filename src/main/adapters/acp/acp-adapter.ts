@@ -86,6 +86,8 @@ export interface AcpAgentDefinition {
    *  says whether `apiKey` came from Grove's saved key; `groveServers` are
    *  the tool servers Grove gives the thread, none in the background. */
   spawnEnv?(env: Readonly<Record<string, string>>, info: { savedKey: boolean; groveServers?: ReadonlySet<GroveServerName> }): Record<string, string>;
+  /** Arguments worked out for each process, after `args`. */
+  spawnArgs?(env: Readonly<Record<string, string>>): string[];
   /** What the thread says when it goes to a mode of the agent's that may
    *  act without asking though Grove set the agent to ask, or null. */
   modeNote?(mode: { id: string; name: string }): string | null;
@@ -280,7 +282,7 @@ function spawnAgent(def: AcpAgentDefinition, cwd: string, { extraEnv, groveServe
     ...(savedKey && def.apiKey ? { [def.apiKey.envVar]: savedKey } : {}),
   } as Record<string, string>, openEnv(def));
   Object.assign(env, def.spawnEnv?.(env, { savedKey: savedKey !== null, groveServers }));
-  return spawnProcess(def.command, def.args, { cwd, env, findCommand: true });
+  return spawnProcess(def.command, [...def.args, ...def.spawnArgs?.(env) ?? []], { cwd, env, findCommand: true });
 }
 
 /** Call `onEnd` once the agent program has gone, with its exit code and, when
