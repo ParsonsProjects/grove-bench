@@ -991,6 +991,38 @@ describe('latestChecks()', () => {
     expect(failingCheckNames(rollup)).toEqual([]);
   });
 
+  /** A job of a run, from its start to its end. */
+  const ran = (run: string, conclusion: string, startedAt: string, completedAt: string) =>
+    ({ ...job('test', run, `${run}0`, conclusion, startedAt), completedAt });
+
+  it('keeps a failed check that another run of the same workflow passed beside', () => {
+    // On push and on pull_request, for one commit.
+    const failed = ran('1', 'FAILURE', '2026-11-01T10:00:00Z', '2026-11-01T10:05:00Z');
+    const passed = ran('2', 'SUCCESS', '2026-11-01T10:00:20Z', '2026-11-01T10:04:00Z');
+    for (const rollup of [[failed, passed], [passed, failed]]) {
+      expect(latestChecks(rollup)).toEqual(rollup);
+      expect(failingCheckNames(rollup)).toEqual(['test']);
+    }
+    // Still queued, or skipped, in the other run: it says nothing of the failure.
+    const queued = job('test', '2', '20', '', '0001-01-01T00:00:00Z', 'QUEUED');
+    expect(failingCheckNames([failed, queued])).toEqual(['test']);
+    expect(failingCheckNames([failed, ran('2', 'SKIPPED', '2026-11-01T10:06:00Z', '2026-11-01T10:06:00Z')])).toEqual(['test']);
+    // Two that passed beside each other are one check.
+    expect(latestChecks([{ ...failed, conclusion: 'SUCCESS' }, passed])).toEqual([passed]);
+  });
+
+  it('drops a failed check for a run started once it was over, unless GitHub still counts it', () => {
+    const failed = ran('1', 'FAILURE', '2026-11-01T10:00:00Z', '2026-11-01T10:01:00Z');
+    const passed = ran('2', 'SUCCESS', '2026-11-01T10:03:00Z', '2026-11-01T10:04:00Z');
+    expect(latestChecks([failed, passed])).toEqual([passed]);
+    expect(latestChecks([failed, passed], true)).toEqual([failed, passed]);
+    // Something else says why.
+    const lint = { ...ran('2', 'FAILURE', '2026-11-01T10:03:00Z', '2026-11-01T10:04:00Z'), name: 'lint' };
+    expect(latestChecks([failed, passed, lint], true)).toEqual([passed, lint]);
+    // An attempt of the same run is never the reason.
+    expect(latestChecks([failed, { ...passed, detailsUrl: failed.detailsUrl }], true)).toHaveLength(1);
+  });
+
   it('keeps other apps\' checks by name, and a newer completed attempt over a stale one', () => {
     const rollup = [
       { name: 'codecov', conclusion: 'FAILURE', startedAt: '2026-11-01T09:00:00Z', detailsUrl: 'https://codecov.io/x' },

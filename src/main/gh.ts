@@ -238,48 +238,86 @@ function inProgress(item: CheckRow): boolean {
   return checkVerdict(item) === 'PENDING';
 }
 
+/** The Actions run a check belongs to. */
+function runIdOf(item: CheckRow): string | undefined {
+  return parseActionsLink(typeof item.detailsUrl === 'string' ? item.detailsUrl : '')?.runId;
+}
+
+/** One of gh's times in ms, NaN when GitHub gave none (0001-01-01). */
+function timeOf(value: unknown): number {
+  const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+  return ms > 0 ? ms : NaN;
+}
+
+const isFailed = (item: CheckRow) => FAILED_VERDICTS.has(checkVerdict(item));
+const isSkippedCheck = (item: CheckRow) => checkVerdict(item) === 'SKIPPED';
+
+/** `a` is a later attempt than `b`. One still in progress is the latest:
+ *  GitHub reruns only finished jobs, and gh gives a queued one no start time. */
+function isNewer(a: CheckRow, b: CheckRow): boolean {
+  return inProgress(a) !== inProgress(b) ? inProgress(a) : String(a.startedAt ?? '') > String(b.startedAt ?? '');
+}
+
+/** `other` makes up for a check that failed: a rerun of it, or another run
+ *  that started once it was over. One that ran beside it (on push and on
+ *  pull_request) or was skipped says nothing of the failure. */
+function replacesFailed(other: CheckRow, failed: CheckRow): boolean {
+  const run = runIdOf(failed);
+  if (run && runIdOf(other) === run) return isNewer(other, failed);
+  if (isSkippedCheck(other)) return false;
+  // A cancelled run failed nothing; without a run there is only its time.
+  if (checkVerdict(failed) === 'CANCELLED' || (inProgress(other) && !runIdOf(other))) return isNewer(other, failed);
+  const over = timeOf(failed.completedAt);
+  return timeOf(other.startedAt) > timeOf(failed.startedAt) && !(timeOf(other.startedAt) < over);
+}
+
 /**
- * Each check in a statusCheckRollup array once: its newest attempt. gh
- * passes on every attempt of a job that was rerun, and every run of a
- * workflow started again on the same commit (marked ready for review,
- * reopened). Counting them all would keep a PR red after a rerun passed, or
- * after a cancelled run was followed by a passing one. gh's own `pr checks`
- * keeps the newest by start time per name, workflow and event; the JSON has
- * no event, so here a check is one name in one workflow (or one name, for
- * other apps' checks), and a status is one context. An attempt still in
- * progress is the newest: GitHub reruns only finished jobs, and gh gives a
- * queued one no start time. Rows with nothing to match them by are kept.
+ * Each check in a statusCheckRollup array once: its newest attempt, and any
+ * failed one that isn't made up for (replacesFailed). gh passes on every
+ * attempt of a job that was rerun, and every run of a workflow started again
+ * on the same commit (marked ready for review, reopened). Counting them all
+ * would keep a PR red after a rerun passed, or after a cancelled run was
+ * followed by a passing one. gh's own `pr checks` keeps the newest by start
+ * time per name, workflow and event; the JSON has no event, so here a check
+ * is one name in one workflow (or one name, for other apps' checks), and a
+ * status is one context. Rows with nothing to match them by are kept.
+ *
+ * `unstable`: GitHub says a check hasn't passed. When none of those kept is
+ * the reason, a failed one of an earlier run is, so those are kept as well.
  */
-export function latestChecks(rollup: unknown): CheckRow[] {
+export function latestChecks(rollup: unknown, unstable = false): CheckRow[] {
   if (!Array.isArray(rollup)) return [];
   const keyOf = (item: CheckRow): string | null => {
     if (typeof item.context === 'string' && item.context) return `status\0${item.context}`;
     if (typeof item.name !== 'string' || !item.name) return null;
     return `check\0${item.name}\0${typeof item.workflowName === 'string' ? item.workflowName : ''}`;
   };
-  const newer = (a: CheckRow, b: CheckRow) =>
-    inProgress(a) !== inProgress(b) ? inProgress(a) : String(a.startedAt ?? '') > String(b.startedAt ?? '');
-  const kept: CheckRow[] = [];
-  const slot = new Map<string, number>();
+  const attempts: CheckRow[][] = [];
+  const byKey = new Map<string, CheckRow[]>();
   for (const item of rollup.filter(isRecord)) {
     const key = keyOf(item);
-    const index = key === null ? undefined : slot.get(key);
-    if (index === undefined) {
-      if (key !== null) slot.set(key, kept.length);
-      kept.push(item);
-    } else if (newer(item, kept[index])) {
-      kept[index] = item;
-    }
+    const same = key === null ? undefined : byKey.get(key);
+    if (same) { same.push(item); continue; }
+    const first = [item];
+    if (key !== null) byKey.set(key, first);
+    attempts.push(first);
   }
-  return kept;
+  const keep = (rows: CheckRow[], replaced: (failed: CheckRow, other: CheckRow) => boolean): CheckRow[] => {
+    // One that ran says more than one that was skipped.
+    const newest = rows.reduce((best, row) => (isSkippedCheck(row) !== isSkippedCheck(best) ? isSkippedCheck(best) : isNewer(row, best)) ? row : best);
+    return rows.filter((row) => row === newest || (isFailed(row) && !rows.some((other) => replaced(row, other))));
+  };
+  const kept = attempts.flatMap((rows) => keep(rows, (failed, other) => replacesFailed(other, failed)));
+  if (!unstable || kept.some((item) => isFailed(item) || inProgress(item))) return kept;
+  return attempts.flatMap((rows) => keep(rows, (failed, other) => runIdOf(failed) === runIdOf(other) && replacesFailed(other, failed)));
 }
 
 /** Whole seconds from one of gh's times to another, if both are real:
  *  gh writes a time GitHub didn't give as 0001-01-01. */
 function secondsBetween(from: unknown, to: unknown): number | undefined {
-  const start = typeof from === 'string' ? Date.parse(from) : NaN;
-  const end = typeof to === 'string' ? Date.parse(to) : NaN;
-  if (!(start > 0) || !(end >= start)) return undefined;
+  const start = timeOf(from);
+  const end = timeOf(to);
+  if (!(end >= start)) return undefined;
   return Math.round((end - start) / 1000);
 }
 
@@ -466,13 +504,13 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
   if (!isRecord(json)) return null;
   const data = json as GhPrJson;
   if (!data.number || !data.url) return null;
+  const mergeState = mergeStateOf(data.mergeStateStatus);
   // Each check once, worked out once for all three.
-  const checks = latestChecks(data.statusCheckRollup);
+  const checks = latestChecks(data.statusCheckRollup, mergeState === 'unstable');
   const { runs: failingRuns, others: otherFailingChecks } = splitFailing(checks, data.url);
   // The checks summarize counts as pending: neither passed nor failed.
   const runningChecks = checks.filter((item) => { const v = checkVerdict(item); return !PASSED_VERDICTS.has(v) && !FAILED_VERDICTS.has(v); }).map(checkName);
   const passedChecks = passedChecksOf(checks);
-  const mergeState = mergeStateOf(data.mergeStateStatus);
   const reviewers = reviewersOf(data.reviews, [data.author?.login, selfLogin]);
   const requestedReviewers = requestedReviewersOf(data.reviewRequests);
   const headRepo = headRepoOf(data);

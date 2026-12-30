@@ -151,7 +151,7 @@ Between them are the checks and the comments. A dot says how each check stands:
 | Grey | The PR was closed without merging |
 | Hollow and faint | Not reached yet, or a skipped check |
 
-- **Checks**: every check by name, with how long it ran: the failed ones first, then the running ones, then the ones that passed (behind **Show the N that passed** when there are more than five). **new** means they failed since you last looked.
+- **Checks**: every check by name, with how long it ran: the failed ones first, then the running ones, then the ones that passed (behind **Show the N that passed** when there are more than five). **new** means they failed since you last looked. A failed check stays until it's rerun, or the workflow has run again after it, even if another run has a check of the same name that passed. When GitHub says a check hasn't passed and none of those listed is the one (only the first 100 are), the next step is **Open on GitHub**, to see them all there.
   - **Log**, on each GitHub Actions job that failed, shows the end of the job's log in the Focus panel, scrolled to the last error. It works as soon as that job has finished, even while the rest of the run goes on.
   - **Rerun failed jobs** asks GitHub to run them again, and the jobs that need them. It waits until every job in the run has finished, as GitHub only reruns a finished run, then reads **Rerun requested** until the checks show it going.
   - Failing checks from other CI services are listed by name. Their logs are with the service that ran them: ↗ at the top gets you to the PR.

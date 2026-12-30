@@ -110,6 +110,10 @@ const BEFORE_MERGE = new Set<ShipAction | undefined>([undefined, 'push', 'retry-
 /** GitHub's verdict on the PR lets it be merged. */
 const mergeable = (pr: PrInfo) => !pr.isDraft && (pr.mergeState === 'clean' || pr.mergeState === 'has_hooks' || pr.mergeState === 'unstable');
 
+/** GitHub counts a check that hasn't passed, and none of those it listed is
+ *  it: gh reads the first 100 only. */
+const unseenCheck = ({ mergeState, checks }: PrInfo) => mergeState === 'unstable' && !checks?.failed && !checks?.pending;
+
 /** "1 commit", "2 commits". */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -140,7 +144,9 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
       : { id: 'pr', label: 'PR', state: 'done', detail: `#${pr.number} ${pr.state === 'MERGED' ? 'merged' : pr.isDraft ? 'draft' : 'open'}` };
 
   const checks = pr?.checks;
-  const checksStep: ShipStep = !pr || !checks
+  const checksStep: ShipStep = open && pr && unseenCheck(pr)
+    ? { id: 'checks', label: 'Checks', state: 'todo', detail: "some haven't passed" }
+    : !pr || !checks
     ? { id: 'checks', label: 'Checks', state: pr ? 'done' : 'todo', detail: pr ? 'none reported' : '' }
     : checks.failed > 0
       ? { id: 'checks', label: 'Checks', state: open ? 'failed' : 'closed', detail: `${checks.failed} of ${checks.total} failed${checks.pending > 0 ? `, ${checks.pending} running` : ''}` }
@@ -166,7 +172,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
       ? { id: 'merge', label: 'Merge', state: 'closed', detail: 'closed without merging' }
       : open && (pr?.mergeState === 'dirty' || pr?.mergeState === 'behind')
         ? { id: 'merge', label: 'Merge', state: 'attention', detail: pr.mergeState === 'dirty' ? 'conflicts' : 'behind its base' }
-        : open && pr && mergeable(pr)
+        : open && pr && mergeable(pr) && !unseenCheck(pr)
           ? { id: 'merge', label: 'Merge', state: 'next', detail: 'ready' }
           : { id: 'merge', label: 'Merge', state: 'todo', detail: '' };
 
@@ -281,6 +287,9 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
   if (pr!.reviewDecision === 'REVIEW_REQUIRED') {
     const asked = pr!.requestedReviewers ?? [];
     return { step: 'review', headline: 'Waiting for a review', detail: `It needs an approving review to merge into ${base}.${asked.length ? ` Asked of ${asked.join(', ')}.` : ''}`, action: 'auto-merge', tone: 'wait', skips: reviewSkip };
+  }
+  if (mergeable(pr!) && unseenCheck(pr!)) {
+    return { step: 'checks', headline: "Some checks haven't passed", detail: "GitHub says so, but Grove Bench can't see which. The pull request on GitHub lists them all.", action: 'open-pr', tone: 'act' };
   }
   if (here && moreThere(sync) && mergeable(pr!)) {
     return { step: 'push', headline: there, detail: 'A merge takes them too. Pull them in to look at them here first.', action: 'catch-up', tone: 'act' };

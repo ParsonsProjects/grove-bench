@@ -193,6 +193,14 @@ describe('shipTrack next', () => {
     expect(next({ sync: { upstream: 'fork/feat', ahead: 2, behind: 1 }, branch: 'feat', pr: fork }).next).toBe("act: GitHub has 1 commit this branch doesn't [catch-up]");
   });
 
+  it("doesn't call a PR ready when GitHub says a check that isn't shown hasn't passed", () => {
+    const t = track({ sync: pushed, pr: pr({ checks: { ...green, total: 100, passed: 100 }, mergeState: 'unstable', viewerIsAuthor: true }) });
+    expect(t.next).toMatchObject({ headline: "Some checks haven't passed", action: 'open-pr', tone: 'act', canMerge: true });
+    expect(t.stage.state).toBe('todo');
+    expect(t.steps.find((s) => s.id === 'checks')).toMatchObject({ state: 'todo', detail: "some haven't passed" });
+    expect(t.steps.find((s) => s.id === 'merge')?.state).toBe('todo');
+  });
+
   it('knows of more work since the merge when the branch is gone from GitHub', () => {
     expect(next({ canCreatePr: true, sync: { upstream: null, ahead: 1, behind: 0 }, pr: pr({ state: 'MERGED' }) })).toEqual({ next: 'act: More work since #42 merged [create-pr]', marked: true });
   });

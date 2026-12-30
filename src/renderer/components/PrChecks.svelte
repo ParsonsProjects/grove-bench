@@ -47,7 +47,8 @@
   let showPassed = $state(false);
 
   let standingText = $derived(
-    !checks ? 'none reported'
+    prOpen && prInfo.mergeState === 'unstable' && !checks?.failed && !checks?.pending ? "some haven't passed"
+      : !checks ? 'none reported'
       : checks.failed > 0 ? `${checks.failed} of ${checks.total} failed`
       : checks.pending > 0 ? `${checks.pending} of ${checks.total} running`
       : `${checks.passed} passed`,
