@@ -762,6 +762,17 @@ export function saveAgentSignIn(adapterId: string, record: AgentSignInRecord): v
   }, 0, `agentSignIn:${adapterId}`);
 }
 
+/** Forget it, once the key it may have been found with is saved over or
+ *  removed. Whether there was something to forget. */
+export function forgetAgentSignIn(adapterId: string): boolean {
+  if (!loadAgentSignIn(adapterId)) return false;
+  change((state) => {
+    const { [adapterId]: _, ...rest } = state.agentSignIn ?? {};
+    state.agentSignIn = rest;
+  }, 0, `agentSignIn:${adapterId}`);
+  return true;
+}
+
 /** Kept apart once read: rate-limit events read it often, and while the
  *  file can't be read each read would wait out its locks again. */
 let usageSnapshots: Record<string, ProviderUsage> | null = null;

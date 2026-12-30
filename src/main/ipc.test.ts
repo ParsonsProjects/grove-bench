@@ -43,7 +43,7 @@ const m = vi.hoisted(() => {
       'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
       'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
       'loadSidebarWidth', 'saveSidebarWidth', 'loadCollapsedPanels', 'saveUnreadSessionIds',
-      'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache',
+      'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache', 'forgetAgentSignIn',
     ),
     prerequisites: fns('apiKeyState', 'checkCorePrerequisites', 'checkGh'),
     credentials: fns('canStoreApiKey', 'clearApiKey', 'parseApiKey', 'saveApiKey', 'sealSecret'),
@@ -2540,6 +2540,31 @@ describe('prerequisites and API keys', () => {
     expect(status.agents.claude).toEqual({ installed: true, apiKey: 'set' });
     expect(m.prerequisites.checkCorePrerequisites).not.toHaveBeenCalled();
     expect(m.appState.savePrerequisiteCache).toHaveBeenCalledWith(status);
+  });
+
+  it('saving or removing a key leaves the sign-in the agent last reported unchecked', async () => {
+    m.adapterRegistry.get.mockReturnValue(claude);
+    m.prerequisites.apiKeyState.mockReturnValue('state');
+    m.appState.forgetAgentSignIn.mockReturnValue(true);
+    const signedIn = { available: true, authenticated: true };
+    const turnedDown = { available: true, authenticated: false, authMessage: 'API key not valid', authErrorMessage: 'Sign in' };
+
+    m.appState.loadPrerequisiteCache.mockReturnValue({ status: { git: {}, agents: { claude: signedIn } } });
+    const removed = await invoke(IPC.CREDENTIALS_CLEAR_API_KEY, 'claude');
+    expect(m.appState.forgetAgentSignIn).toHaveBeenCalledWith('claude');
+    expect(removed.agents.claude).toEqual({ available: true, authenticated: true, authUnchecked: true, apiKey: 'state' });
+
+    m.appState.loadPrerequisiteCache.mockReturnValue({ status: { git: {}, agents: { claude: turnedDown } } });
+    const saved = await invoke(IPC.CREDENTIALS_SET_API_KEY, 'claude', 'sk-test');
+    expect(saved.agents.claude).toEqual({ available: true, authenticated: true, authUnchecked: true, apiKey: 'state' });
+
+    // An agent that isn't installed still can't start, and one whose sign-in
+    // Grove doesn't keep (it asks each time) stays as last checked.
+    m.appState.loadPrerequisiteCache.mockReturnValue({ status: { git: {}, agents: { claude: { ...turnedDown, available: false } } } });
+    expect((await invoke(IPC.CREDENTIALS_CLEAR_API_KEY, 'claude')).agents.claude).toMatchObject({ available: false, authenticated: false });
+    m.appState.forgetAgentSignIn.mockReturnValue(false);
+    m.appState.loadPrerequisiteCache.mockReturnValue({ status: { git: {}, agents: { claude: turnedDown } } });
+    expect((await invoke(IPC.CREDENTIALS_CLEAR_API_KEY, 'claude')).agents.claude).toMatchObject({ authenticated: false });
   });
 
   it('checks the key with the provider before saving it', async () => {

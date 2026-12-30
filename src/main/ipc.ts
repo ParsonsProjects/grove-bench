@@ -63,7 +63,7 @@ import { deleteSchedule, listSchedules, recordScheduleRun, saveSchedule } from '
 import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
 import { accountLinkDirs } from './session-skills.js';
-import { listProjects, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot } from './app-state.js';
+import { listProjects, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
 import { logRendererError } from './crash-handling.js';
 import { freezeLog } from './freeze-log.js';
 import { isThreadId } from './session-event-store.js';
@@ -1361,13 +1361,23 @@ export function registerHandlers() {
 
   // Saving or removing a key only changes that agent's key state, so patch
   // the last check rather than re-running every CLI probe (which can take
-  // seconds).
+  // seconds). What the agent's last start said about its sign-in may have
+  // been about the old key, so it is unchecked again.
   async function withFreshApiKeyState(adapter: AgentAdapter): Promise<PrerequisiteStatus> {
+    const forgot = forgetAgentSignIn(adapter.id);
     const cached = loadPrerequisiteCache()?.status;
-    const status: PrerequisiteStatus = cached?.agents[adapter.id]
+    const agent = cached?.agents[adapter.id];
+    const status: PrerequisiteStatus = cached && agent
       ? {
           ...cached,
-          agents: { ...cached.agents, [adapter.id]: { ...cached.agents[adapter.id], apiKey: apiKeyState(adapter) } },
+          agents: {
+            ...cached.agents,
+            [adapter.id]: {
+              ...agent,
+              ...(forgot && agent.available ? { authenticated: true, authUnchecked: true, authMessage: undefined, authErrorMessage: undefined } : {}),
+              apiKey: apiKeyState(adapter),
+            },
+          },
         }
       : { ...(await checkCorePrerequisites()), gh: cached?.gh };
     savePrerequisiteCache(status);
