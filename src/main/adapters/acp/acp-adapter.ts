@@ -846,6 +846,11 @@ class AcpQuery {
     if (this.config.followUpOperations) servers.push(followUpsServer(this.config.followUpOperations));
     if (servers.length === 0) return [];
     this.mcp = await startGroveMcpHttp(servers);
+    // Closed while it started: shutdown() had nothing to close yet.
+    if (this.closing) {
+      await this.mcp.close();
+      throw new Error('The thread was closed');
+    }
     const http = this.init?.agentCapabilities?.mcpCapabilities?.http === true;
     this.mcpServers = this.mcp.endpoints.map((e): AcpMcpServer => {
       if (http) return { type: 'http', name: e.name, url: e.url, headers: e.headers };

@@ -5,11 +5,17 @@ import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AcpAdapter, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
 import { HostedProcess } from '../../process-host-spawn.js';
+import { startGroveMcpHttp } from '../grove-mcp-http.js';
 import { AUDIO_INLINE_BUDGET_BYTES, AUDIO_INLINE_MAX_BYTES } from '../file-attachments.js';
 import type { AdapterConfig, AdapterEvent, AgentQueryHandle, MessageFile, PermissionRequest, PermissionResponse } from '../types.js';
 
 vi.mock('../../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
 const savedKeys = vi.hoisted(() => new Map<string, string>());
+// The real server, which a test can hold up.
+vi.mock('../grove-mcp-http.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../grove-mcp-http.js')>();
+  return { ...actual, startGroveMcpHttp: vi.fn(actual.startGroveMcpHttp) };
+});
 vi.mock('../../credentials.js', () => ({ getApiKey: (id: string) => savedKeys.get(id) ?? null }));
 const catalog = new Map<string, unknown[]>();
 const signIn = new Map<string, { signedIn: boolean; message?: string; checkedAt: number }>();
@@ -339,6 +345,21 @@ describe('AcpAdapter', () => {
     expect(JSON.parse(text)).toEqual([{ type: 'http', name: 'grove-memory', auth: true }]);
     handle.close();
   });
+
+  it('closes the tool server when the thread is closed while it starts', async () => {
+    const close = vi.fn(() => Promise.resolve());
+    let started!: () => void;
+    vi.mocked(startGroveMcpHttp).mockReturnValueOnce(new Promise((resolve) => { started = () => resolve({ endpoints: [], close }); }));
+    const memoryOperations = { list: () => [], read: () => null, write: () => {}, delete: () => false, search: async () => ({ words: [], hits: [], total: 0 }) };
+    vi.mocked(startGroveMcpHttp).mockClear();
+    const handle = await new AcpAdapter(def()).start(config({ memoryOperations }));
+    await vi.waitFor(() => expect(startGroveMcpHttp).toHaveBeenCalled(), { timeout: SPAWNS_TIMEOUT_MS });
+
+    handle.close();
+    started();
+
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  }, SPAWNS_TIMEOUT_MS);
 
   it("serves Grove's follow-up tools beside memory", async () => {
     const adapter = new AcpAdapter(def());
