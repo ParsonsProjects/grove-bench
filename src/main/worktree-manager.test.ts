@@ -83,6 +83,8 @@ beforeEach(() => {
   // clearAllMocks keeps what a test told a mock to do (a rename that fails
   // with EBUSY, say), which in a shuffled run reaches the tests after it.
   for (const fn of Object.values(mockFs)) fn.mockReset();
+  // Back to what each was made with: nothing, or its own implementation.
+  for (const fn of [mockFsUtils.pathExists, mockFsUtils.removeDirectory, mockRemoveTree, mockGit]) fn.mockReset();
   manager = new WorktreeManager();
   savedManifest = {};
   vi.mocked(worktreeBranches).mockResolvedValue(new Map());
