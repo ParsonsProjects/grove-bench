@@ -27,6 +27,7 @@ import { getApiKey } from '../credentials.js';
 import { logger } from '../logger.js';
 import { net } from 'electron';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { commandFor } from '../../shared/shell-command.js';
 
 type ExecResult = { stdout: string } | Error;
 
@@ -372,7 +373,7 @@ describe('ClaudeCodeAdapter for another Claude account', () => {
   });
 
   it("signs in with Claude Code's own command, pointed at the account's folder", () => {
-    expect(adapter.cliSignIn.command).toBe("$env:CLAUDE_CONFIG_DIR = '/home/me/.claude-work'; claude auth login; Remove-Item Env:CLAUDE_CONFIG_DIR");
+    expect(commandFor(adapter.cliSignIn.command, 'powershell')).toBe("$env:CLAUDE_CONFIG_DIR = '/home/me/.claude-work'; claude auth login; Remove-Item Env:CLAUDE_CONFIG_DIR");
     expect(adapter.authErrorMessage).toContain('Work');
     expect(adapter.authErrorMessage).not.toContain('run "claude');
   });

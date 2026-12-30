@@ -71,16 +71,23 @@ describe('accountEnv()', () => {
 });
 
 describe('accountSignInCommand()', () => {
+  it('has a line for each shell, the variable gone after it', () => {
+    const lines = accountSignInCommand("C:\\Users\\o'neil\\work");
+    expect(lines.cmd).toBe('set "CLAUDE_CONFIG_DIR=C:\\Users\\o\'neil\\work" && claude auth login & set "CLAUDE_CONFIG_DIR="');
+    expect(lines['git-bash']).toBe("CLAUDE_CONFIG_DIR='C:\\Users\\o'\\''neil\\work' claude auth login");
+    expect(lines.wsl).toBe("CLAUDE_CONFIG_DIR='C:\\Users\\o'\\''neil\\work' WSLENV=CLAUDE_CONFIG_DIR cmd.exe /c claude auth login");
+  });
+
   it("runs Claude Code's own sign-in with the account's folder, in PowerShell, then clears it", () => {
-    expect(accountSignInCommand('C:\\Users\\me\\.claude-work'))
+    expect(accountSignInCommand('C:\\Users\\me\\.claude-work').powershell)
       .toBe("$env:CLAUDE_CONFIG_DIR = 'C:\\Users\\me\\.claude-work'; claude auth login; Remove-Item Env:CLAUDE_CONFIG_DIR");
   });
 
   it('keeps a quote in the folder name inside the string, typographic ones too', () => {
-    expect(accountSignInCommand("C:\\Users\\o'neil\\.claude-work")).toContain("'C:\\Users\\o''neil\\.claude-work'");
+    expect(accountSignInCommand("C:\\Users\\o'neil\\.claude-work").powershell).toContain("'C:\\Users\\o''neil\\.claude-work'");
     // PowerShell also ends a single-quoted string at these (CharTraits.IsSingleQuote).
     for (const q of ['\u2018', '\u2019', '\u201A', '\u201B']) {
-      expect(accountSignInCommand(`C:\\Users\\O${q}Neil\\.claude-work`)).toContain(`'C:\\Users\\O${q}${q}Neil\\.claude-work'`);
+      expect(accountSignInCommand(`C:\\Users\\O${q}Neil\\.claude-work`).powershell).toContain(`'C:\\Users\\O${q}${q}Neil\\.claude-work'`);
     }
   });
 });

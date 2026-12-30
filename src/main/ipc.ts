@@ -2,6 +2,7 @@ import { app, ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import { isSkipped, runProcess } from './process-host.js';
 import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode } from '../shared/types.js';
+import { commandFor } from '../shared/shell-command.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
@@ -391,7 +392,7 @@ export function registerHandlers() {
       if (signal.aborted) throw e;
       logger.warn(`Submodule setup failed for linked worktree ${dir}:`, e);
       const detail = (e as Error | null)?.message || String(e);
-      return `Not all of ${project}'s submodules could be set up, so some of their folders may be empty in its worktree:\n${detail}\n\nOnce that's sorted, run this in ${dir}:\n${commandLine(args)}`;
+      return `Not all of ${project}'s submodules could be set up, so some of their folders may be empty in its worktree:\n${detail}\n\nOnce that's sorted, run this in ${dir}:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`;
     }
   }
 
@@ -617,7 +618,7 @@ export function registerHandlers() {
             const detail = (e as Error | null)?.message || String(e);
             emitPrelaunch({
               type: 'error',
-              message: `Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandLine(args)}`,
+              message: `Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`,
             });
           }
           signal.throwIfAborted();

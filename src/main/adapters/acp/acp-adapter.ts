@@ -30,6 +30,7 @@ import type {
 } from '../types.js';
 import type { AgentStage, ControlDescriptor, ControlOption, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
 import { CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
+import { commandFor } from '../../../shared/shell-command.js';
 import { cleanEnv } from '../../agent-utils.js';
 import { decideToolCall, groveServersOf } from '../../tool-policy.js';
 import { RunningCost } from '../running-cost.js';
@@ -377,7 +378,7 @@ export class AcpAdapter implements AgentAdapter {
       ? `${this.displayName} needs you to sign in: ${reason.trim().replace(/[.\s]*$/, '')}.`
       : `${this.displayName} needs you to sign in.`;
     const how = cliSignIn
-      ? `Run "${cliSignIn.command}" in a terminal and sign in${apiKey ? `, or save a ${apiKey.label} in Settings > Agents` : ''}, then try again.`
+      ? `Run "${commandFor(cliSignIn.command, 'cmd')}" in a terminal and sign in${apiKey ? `, or save a ${apiKey.label} in Settings > Agents` : ''}, then try again.`
       : apiKey ? `Save a ${apiKey.label} in Settings > Agents, or sign in with its own command line tool, then try again.`
         : 'Sign in with its own command line tool, then try again.';
     return `${lead} ${how}`;

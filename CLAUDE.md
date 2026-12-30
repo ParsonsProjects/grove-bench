@@ -81,6 +81,7 @@ src/
     styles/            # CSS
   shared/
     types.ts           # Shared types between main/renderer
+    shell-command.ts   # Commands to copy into a terminal (installs, sign-ins), a line for each shell
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)
     cut-off.ts         # Turns cut off when Grove Bench stopped: finding them in a history, the Continue prompt, the notice's words

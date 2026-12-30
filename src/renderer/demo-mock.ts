@@ -356,7 +356,12 @@ const DEMO_SIGN_INS: Record<string, unknown> = {
   key: { available: true, authenticated: true, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: true } },
   'key-refused': { available: true, authenticated: false, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: true, rejected: true } },
   unchecked: { available: true, authenticated: true, authUnchecked: true, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
-  'not-installed': { available: false, authenticated: false, installCommand: 'irm https://claude.ai/install.ps1 | iex', cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
+  'not-installed': { available: false, authenticated: false, installCommand: {
+    cmd: 'curl -fsSL https://claude.ai/install.cmd -o install.cmd && install.cmd && del install.cmd',
+    powershell: 'irm https://claude.ai/install.ps1 | iex',
+    'git-bash': 'powershell.exe -NoProfile -Command "irm https://claude.ai/install.ps1 | iex"',
+    wsl: 'powershell.exe -NoProfile -Command "irm https://claude.ai/install.ps1 | iex"',
+  }, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
 };
 const DEMO_SIGN_IN_PICKED = new URLSearchParams(location.search).get('signin') ?? '';
 const DEMO_CLAUDE_SIGN_IN = Object.hasOwn(DEMO_SIGN_INS, DEMO_SIGN_IN_PICKED)

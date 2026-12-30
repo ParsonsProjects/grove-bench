@@ -10,6 +10,7 @@ import type { MemorySearchOptions, MemorySearchResult } from '../memory-search.j
 import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
 import type { PreviewEmulation } from '../../shared/preview-emulation.js';
 import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
+import type { ShellCommand } from '../../shared/shell-command.js';
 
 // ─── Capability Flags ───
 
@@ -447,7 +448,7 @@ export interface AdapterPrerequisiteStatus {
   authMethod?: string;
   email?: string;
   errorMessage?: string;
-  installCommand?: string;
+  installCommand?: ShellCommand;
   /** The agent's own words the last time it turned Grove down for sign-in
    *  (e.g. Gemini CLI's "This client is no longer supported..."). */
   authMessage?: string;
@@ -493,7 +494,7 @@ export interface CliSignInDescriptor {
   cliName: string;
   /** The command that signs in, or starts the CLI so it asks
    *  (e.g. `copilot login`, `claude`). Shown with a copy button. */
-  command: string;
+  command: ShellCommand;
   /** The provider's install and setup page. */
   setupUrl: string;
 }

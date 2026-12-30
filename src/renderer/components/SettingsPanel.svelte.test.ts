@@ -724,7 +724,7 @@ describe('SettingsPanel Claude sign-in', () => {
     expect(within(group).getByTestId('sign-in-state')).toHaveTextContent('Not signed in.');
     const plan = within(group).getByRole('region', { name: 'Sign in with Claude Code' });
     expect(plan).toHaveTextContent('Use your Claude plan (Pro, Max, Team or Enterprise)');
-    expect(plan).toHaveTextContent('Run this in a terminal (PowerShell) and sign in when it asks. Grove Bench checks again when you come back.');
+    expect(plan).toHaveTextContent('Run this in a terminal and sign in when it asks. Grove Bench checks again when you come back.');
     expect(within(plan).getByRole('group', { name: 'Sign-in command' })).toHaveTextContent('claude auth login');
     expect(within(group).getByLabelText('Or use your Anthropic API key')).toBeVisible();
   });
@@ -760,7 +760,7 @@ describe('SettingsPanel Claude sign-in', () => {
 
     await fireEvent.click(within(group).getByText('Switch account or use an API key'));
     expect(within(group).getByRole('group', { name: 'Sign-in command' })).toBeVisible();
-    expect(within(group).getByRole('region', { name: 'Sign in with Claude Code' })).toHaveTextContent('To use another account, run this in a terminal (PowerShell) and sign in when it asks. Then click Check sign-in.');
+    expect(within(group).getByRole('region', { name: 'Sign in with Claude Code' })).toHaveTextContent('To use another account, run this in a terminal and sign in when it asks. Then click Check sign-in.');
   });
 
   it('checks again when the section opens and when the window comes back, only while signed out', async () => {

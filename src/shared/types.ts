@@ -8,6 +8,7 @@ import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.j
 import type { PreviewEmulation } from './preview-emulation.js';
 import type { SidebarViewFolds, SidebarViewsState } from './sidebar-views.js';
 import type { BoardViewsState } from './board-views.js';
+import type { ShellCommand } from './shell-command.js';
 
 // ─── Worktree ───
 
@@ -192,7 +193,7 @@ export interface AgentPrerequisiteStatus {
   signInCheckable?: boolean;
   /** When the agent isn't installed: the command that installs it, for the
    *  user to copy and run (Grove never runs it). */
-  installCommand?: string;
+  installCommand?: ShellCommand;
   /** Conversations run the installed program, so a saved key alone isn't
    *  enough (ACP agents; Claude Code runs on the SDK's own copy). */
   installRequired?: boolean;
@@ -220,7 +221,7 @@ export interface AgentPrerequisiteStatus {
     accountLabel: string;
     accountDetail?: string;
     cliName: string;
-    command: string;
+    command: ShellCommand;
     setupUrl: string;
   };
 }
