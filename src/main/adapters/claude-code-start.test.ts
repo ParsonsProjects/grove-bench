@@ -34,6 +34,7 @@ vi.mock('./sdk-mcp.js', () => ({ toSdkMcpServer }));
 
 import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, LIMIT_STOP_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests, type LearnedModel } from './claude-code.js';
 import { STEER_HOLD_MS } from './claude-steers.js';
+import { logger } from '../logger.js';
 import { ResumeNotFoundError, type AdapterConfig, type AdapterEvent, type AgentQueryHandle, type PermissionRequest, type PermissionResponse } from './types.js';
 import type { ClaudeAccount } from './claude-accounts.js';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
@@ -740,6 +741,133 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
       expect((await drain(handle))[0]).toMatchObject({
         turnTokens: { input: 300, output: 30 },
         models: [{ model: 'claude-opus-4-8', input: 200, output: 20 }, { model: 'claude-haiku-4-5', input: 100, output: 10 }],
+      });
+    });
+
+    describe('from the totals Claude Code says it resumed from', () => {
+      const ASK = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET';
+      const usage = (input: number, output: number, costUSD: number) => ({
+        session: { total_cost_usd: costUSD, model_usage: input ? { 'claude-opus-4-8': { inputTokens: input, outputTokens: output, costUSD } } : {} },
+      });
+      const priorModels = { 'claude-opus-4-8': { input: 500, output: 50, costUsd: 5 } };
+      const totals = (input: number, output: number, costUSD: number, extra = {}) => ({
+        ...result, total_cost_usd: costUSD, modelUsage: { 'claude-opus-4-8': { inputTokens: input, outputTokens: output, costUSD } }, ...extra,
+      });
+
+      async function resume(answer: () => Promise<unknown>, extra: Partial<AdapterConfig> = {}) {
+        const fake = fakeQuery();
+        const ask = vi.fn(answer);
+        query.mockImplementationOnce(() => Object.assign(fake.q, { [ASK]: ask }));
+        const handle = await adapter().start(config({ resumeSessionId: 's1', ...prior, priorModels, ...extra }));
+        const { prompt, options } = query.mock.calls.at(-1)![0];
+        return { handle, fake, ask, prompt, options };
+      }
+      const turn = (costUsd: number, input: number, output: number) => ({
+        totalCostUsd: costUsd, turnTokens: { input, output }, models: [{ model: 'claude-opus-4-8', input, output, costUsd }],
+      });
+
+      it('none, after a kill: the whole turn counts', async () => {
+        const { handle, fake, ask, prompt } = await resume(() => Promise.resolve(usage(0, 0, 0)));
+        handle.sendMessage({ text: 'go' });
+        await prompt[Symbol.asyncIterator]().next();
+        // Asked without reading every transcript of the week.
+        expect(ask.mock.calls).toEqual([[{ skipBehaviors: true }]]);
+        fake.send(totals(300, 30, 3));
+        fake.end();
+        expect((await drain(handle))[0]).toMatchObject({ ...turn(3, 300, 30), sessionCostUsd: 3, sessionTokens: { input: 300, output: 30 } });
+      });
+
+      it('an older total, or in a fork one from before the rewind: only the turn counts', async () => {
+        for (const [input, output, costUsd, resumeAtUuid] of [[200, 20, 2, null], [900, 90, 9, 'u1']] as const) {
+          const { handle, fake, prompt } = await resume(() => Promise.resolve(usage(input, output, costUsd)), { resumeAtUuid });
+          handle.sendMessage({ text: 'go' });
+          await prompt[Symbol.asyncIterator]().next();
+          fake.send(totals(input + 100, output + 10, costUsd + 1));
+          fake.end();
+          expect((await drain(handle))[0]).toMatchObject(turn(1, 100, 10));
+        }
+      });
+
+      it('waits for them before the first message goes, and no longer than its limit', async () => {
+        vi.useFakeTimers();
+        try {
+          const { handle, prompt } = await resume(() => new Promise(() => {}));
+          handle.sendMessage({ text: 'go' });
+          let sent = false;
+          const first = prompt[Symbol.asyncIterator]().next().then(() => { sent = true; });
+          await vi.advanceTimersByTimeAsync(14_000);
+          expect(sent).toBe(false);
+          await vi.advanceTimersByTimeAsync(1_000);
+          await first;
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('unknown: counts nothing, cost and tokens alike, then counts on', async () => {
+        vi.useFakeTimers();
+        try {
+          let answer!: (value: unknown) => void;
+          const { handle, fake } = await resume(() => new Promise((resolve) => { answer = resolve; }));
+          await vi.advanceTimersByTimeAsync(15_000);
+          fake.send({ type: 'assistant', message: { content: [] }, uuid: 'a1' });
+          // Too late: this may hold some of the turn.
+          fake.send(totals(700, 70, 7));
+          fake.send(totals(800, 80, 8));
+          fake.end();
+          const events = handle.events[Symbol.asyncIterator]();
+          const first = await events.next();
+          answer(usage(600, 60, 6));
+          expect(first.value).toMatchObject({ ...turn(0, 0, 0), sessionCostUsd: 7 });
+          expect((await events.next()).value).toMatchObject(turn(1, 100, 10));
+          expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('counts as $0'));
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('not told by the CLI: counts on from the history where it can, and nothing where it can\'t', async () => {
+        const refuse = () => Promise.reject(new Error('Unsupported control request'));
+        const cases: [Partial<AdapterConfig>, object, object][] = [
+          [{}, totals(700, 70, 7), turn(2, 200, 20)],
+          // Below where it was, in cost or in tokens alone.
+          [{}, totals(300, 30, 3), turn(0, 0, 0)],
+          [{}, totals(300, 90, 7), turn(0, 0, 0)],
+          // A fork, and a history from before tokens were saved.
+          [{ resumeAtUuid: 'u1' }, totals(700, 70, 7), turn(0, 0, 0)],
+          [{ priorTokens: null, priorModels: null }, totals(700, 70, 7), turn(0, 0, 0)],
+          // A stopped turn is an error to Claude Code, with real totals.
+          [{ resumeAtUuid: 'u1' }, totals(700, 70, 7, { is_error: true }), turn(0, 0, 0)],
+        ];
+        for (const [extra, message, expected] of cases) {
+          const { handle, fake, prompt } = await resume(refuse, extra);
+          handle.sendMessage({ text: 'go' });
+          await prompt[Symbol.asyncIterator]().next();
+          fake.send(message);
+          fake.end();
+          expect((await drain(handle))[0]).toMatchObject(expected);
+        }
+      });
+
+      it('says what the agent used since its last result, once', async () => {
+        let now = usage(0, 0, 0);
+        const { handle, fake, prompt, options } = await resume(() => Promise.resolve(now));
+        expect(handle.unreportedUsage!()).toBeNull(); // not asked anything yet
+        const proc = new HostedProcess('the agent');
+        proc.connect(() => {});
+        hosted.spawnProcess.mockReturnValueOnce(proc);
+        options.spawnClaudeCodeProcess({ command: 'claude', args: [], env: {} });
+        proc.receive({ type: 'spawned', id: 1, pid: 4242, launchMs: 5 });
+        handle.sendMessage({ text: 'go' });
+        await prompt[Symbol.asyncIterator]().next();
+        fake.send(totals(300, 30, 3));
+        const events = handle.events[Symbol.asyncIterator]();
+        await events.next();
+        now = usage(700, 70, 7);
+        expect(await handle.unreportedUsage!()).toMatchObject({ ...turn(4, 400, 40), sessionCostUsd: 7 });
+        expect(await handle.unreportedUsage!()).toMatchObject({ totalCostUsd: 0, turnTokens: { input: 0, output: 0 } });
+        proc.receive({ type: 'exit', id: 1, code: 0, signal: null });
+        expect(handle.unreportedUsage!()).toBeNull();
       });
     });
   });

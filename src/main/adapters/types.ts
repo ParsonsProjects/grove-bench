@@ -296,7 +296,9 @@ export interface AdapterConfig {
   resumeAtUuid?: string | null;
   /** When resuming: the running cost total the conversation last reached
    *  (lastRunningCost), for an agent that reports cost that way, so the
-   *  first result after resuming isn't charged for the turns before it. */
+   *  first result after resuming isn't charged for the turns before it. Used
+   *  for Claude Code only when the CLI can't say itself what it resumed from
+   *  (askStartingTotals). */
   priorCostUsd?: number | null;
   /** The running token totals it had reached, for the same reason. */
   priorTokens?: TokenCounts | null;
@@ -358,6 +360,10 @@ export class ResumeNotFoundError extends Error {
   }
 }
 
+/** What a turn used, as its result event carries it. */
+export type TurnFigures = Pick<Extract<AgentEvent, { type: 'result' }>,
+  'totalCostUsd' | 'sessionCostUsd' | 'turnTokens' | 'sessionTokens' | 'models' | 'sessionModels'>;
+
 /** Represents a running agent query. Returned by adapter.start(). */
 export interface AgentQueryHandle {
   /** Async iterable of events from the agent */
@@ -415,6 +421,12 @@ export interface AgentQueryHandle {
    *  effort params, flag settings, ...). Values are pre-validated against
    *  the descriptors from getControls(). */
   setControl?(controlId: string, value: string): Promise<void>;
+
+  /** What the agent has used since its last result, asked just before its
+   *  process is killed or closed: a turn cut short has no result to say so,
+   *  and a suggestion made after one is in no turn. Null when there is
+   *  nothing to ask, or it can't say; never keeps the caller long. */
+  unreportedUsage?(): Promise<TurnFigures | null> | null;
 
   /** Current plan usage for the account behind this query. Returns null when
    *  the provider has no such data. Check capabilities.usage first. */

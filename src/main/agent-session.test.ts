@@ -1866,6 +1866,51 @@ describe('AgentSessionManager limits', () => {
     await sessionManager.destroySession(id);
   });
 
+  it('counts a turn cut short when its agent is ended, however it is', async () => {
+    const ways: [string, (id: string) => Promise<unknown>][] = [
+      ['stop', (id) => sessionManager.stopQuery(id, undefined, { killTree: true })],
+      ['restart', (id) => sessionManager.stopQuery(id)],
+      ['close', (id) => sessionManager.closeSession(id)],
+    ];
+    for (const [way, end] of ways) {
+      const id = `test-cut-short-${way}`;
+      await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+      await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+      await sessionManager.sendMessage(id, 'go');
+      const { limits, queryHandle } = sessionManager.getSession(id)!;
+      const kill = vi.spyOn(queryHandle!, 'killProcessTree');
+      let killedFirst = false;
+      queryHandle!.unreportedUsage = () => {
+        killedFirst = kill.mock.calls.length > 0; // it can only say while it runs
+        return Promise.resolve({ totalCostUsd: 0.3, sessionCostUsd: 0.5, turnTokens: { input: 900, output: 40 } });
+      };
+      usageLedger.records = [];
+      await end(id);
+      expect(killedFirst).toBe(false);
+      expect(usageLedger.records).toEqual([expect.objectContaining({ thread: id, usd: 0.3, tokens: { input: 900, output: 40 } })]);
+      expect(usageLedger.records[0]).not.toHaveProperty('betweenTurns');
+      expect(limits.threadSpendUsd).toBe(0.3);
+      await sessionManager.destroySession(id);
+    }
+  });
+
+  it('counts what an idle agent used after its last turn when it sleeps, and sleeps when it can\'t say', async () => {
+    const id = 'test-between-turns';
+    usageLedger.records = [];
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    sessionManager.getSession(id)!.queryHandle!.unreportedUsage = () => Promise.resolve({ totalCostUsd: 0.01, sessionCostUsd: 0.5, turnTokens: { input: 10, output: 1 } });
+    expect(await sessionManager.sleepSession(id)).toBe(true);
+    expect(usageLedger.records).toEqual([expect.objectContaining({ usd: 0.01, betweenTurns: true, ms: 0 })]);
+
+    sessionManager.wakeSession(id);
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    sessionManager.getSession(id)!.queryHandle!.unreportedUsage = () => Promise.reject(new Error('the process is gone'));
+    expect(await sessionManager.sleepSession(id)).toBe(true);
+    expect(usageLedger.records).toHaveLength(1);
+    await sessionManager.destroySession(id);
+  });
+
   it('starts a resumed thread\'s spend and allowance from what was saved when it last ran', async () => {
     const win = makeMockWindow();
     await sessionManager.createSession({

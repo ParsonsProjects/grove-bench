@@ -52,7 +52,7 @@ import { missingSkill, missingSkillWarning, SessionSkills } from './session-skil
 import { SessionPromptSuggestions } from './session-prompt-suggestions.js';
 import {
   beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit as answerLimit,
-  savedThreadLimits, toolCallSeen, turnActive, turnEnded, turnStopped, whileWaiting,
+  savedThreadLimits, toolCallSeen, turnActive, turnElapsedMs, turnEnded, turnStopped, whileWaiting,
   type LimitDecision, type LimitGateContext, type SavedThreadLimits,
 } from './session-limits.js';
 import { nextContextUsage, sameContextUsage } from './session-context-usage.js';
@@ -1239,15 +1239,7 @@ class AgentSessionManager {
       });
       // The files the turn made go just ahead of its result.
       await this.endTurnFiles(session, emit);
-      // Adds the turn's cost to the thread's and today's spend and its
-      // tokens to the thread's, and saves the thread's, which its history
-      // won't keep through a rewind.
-      const { threadSpendUsd: spent, threadTokens: { input, output } } = session.limits;
-      turnEnded(session.limits, event);
-      const { threadSpendUsd, threadTokens } = session.limits;
-      if (threadSpendUsd !== spent || threadTokens.input !== input || threadTokens.output !== output) this.saveThreadLimits(session);
-      const record = recordOf(event, { id, agent: session.adapter.id, repoPath: session.repoPath, title: session.displayName || session.branch });
-      if (record) this.usage.record(record);
+      void this.countUsage(session, event);
       // After a new conversation's first turn: what its context holds
       // before it grows (the token log).
       if (handle.getContextBreakdown && this.freshRuns.delete(handle)) {
@@ -1290,6 +1282,38 @@ class AgentSessionManager {
     }
     this.runHeldMcpReconnects(session);
     this.runHeldRestart(session);
+  }
+
+  /** Add what `event` cost to the thread's and today's spend and its tokens
+   *  to the thread's, save the thread's, which its history won't keep through
+   *  a rewind, and record it in the usage ledger. */
+  private countUsage(session: ManagedSession, event: Extract<AgentEvent, { type: 'result' }>, betweenTurns = false): Promise<void> {
+    const { threadSpendUsd: spent, threadTokens: { input, output } } = session.limits;
+    turnEnded(session.limits, event);
+    const { threadSpendUsd, threadTokens } = session.limits;
+    if (threadSpendUsd !== spent || threadTokens.input !== input || threadTokens.output !== output) this.saveThreadLimits(session);
+    const record = recordOf(event, { id: session.id, agent: session.adapter.id, repoPath: session.repoPath, title: session.displayName || session.branch });
+    return record ? this.usage.record(betweenTurns ? { ...record, betweenTurns } : record) : Promise.resolve();
+  }
+
+  /** Before `handle`'s agent is ended: count what it has used that no result
+   *  told of, a turn cut short or a suggestion made after the last one. The
+   *  agent keeps no trace of it once killed. Undefined when there is nothing
+   *  to ask, so a stop goes on at once. */
+  private countUnreported(session: ManagedSession, handle: AgentQueryHandle): Promise<void> | undefined {
+    const asked = handle.unreportedUsage?.();
+    if (!asked) return undefined;
+    const inTurn = turnInFlight(session);
+    const { turn, stopped } = session.limits;
+    const at = Date.now();
+    return asked.then(async (used) => {
+      if (!used || (!used.totalCostUsd && !used.turnTokens?.input && !used.turnTokens?.output)) return;
+      const durationMs = inTurn && turn ? turnElapsedMs(turn, at) : 0;
+      const counted = this.countUsage(session, { type: 'result', subtype: 'cut_short', isError: false, ...used, durationMs, at }, !inTurn);
+      // Ending the agent settles these, not this.
+      Object.assign(session.limits, { turn, stopped });
+      await counted;
+    }).catch((e: unknown) => logger.warn(`Couldn't read what the agent of ${session.id} had used before it ended:`, e));
   }
 
   /** The context meter's size comes with each reply, so a turn that compacted
@@ -2624,6 +2648,11 @@ class AgentSessionManager {
     const stopping = session.queryHandle;
     // Tell runQuery not to emit process_exit / SESSION_STATUS 'stopped'
     if (stopping) this.stoppedRuns.add(stopping);
+    const counted = stopping && this.countUnreported(session, stopping);
+    if (counted) {
+      session.queryHandle = null;
+      await counted;
+    }
     if (opts.killTree && stopping) {
       session.queryHandle = null;
       await killAgentTree(stopping, id);
@@ -2705,6 +2734,7 @@ class AgentSessionManager {
     this.sendStatus(session, 'sleeping');
 
     const settled = (async () => {
+      await this.countUnreported(session, handle);
       // Kill the tree while the agent is still running, as shutDown() does.
       await killAgentTree(handle, id);
       try { handle.close(); } catch { /* may already be closed */ }
@@ -2894,6 +2924,7 @@ class AgentSessionManager {
     }
     await session.abandonedStart;
 
+    if (session.queryHandle) await this.countUnreported(session, session.queryHandle);
     if (session.queryHandle) await killAgentTree(session.queryHandle, id);
 
     // Close the query and input stream before aborting so the SDK tidies up its side

@@ -5,8 +5,9 @@ import type { AgentEvent, ModelTotals, ModelTurnUsage, TokenCounts } from '../..
  *
  * Claude Code reports `total_cost_usd` on every result as the running total
  * for the whole query(), not the turn's own cost; a resumed or forked
- * conversation starts from the total its transcript saved, and /clear starts
- * it again (see `total_cost_usd` in @anthropic-ai/claude-agent-sdk's
+ * conversation starts from the total its transcript saved, which it only
+ * does as the CLI exits by itself (askStartingTotals, claude-code.ts), and
+ * /clear starts it again (see `total_cost_usd` in @anthropic-ai/claude-agent-sdk's
  * sdk.d.ts). Grove's result event carries the turn's cost, so the adapter
  * keeps one of these per query.
  */

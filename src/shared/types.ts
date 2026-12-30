@@ -321,6 +321,9 @@ export interface UsageRecord {
   /** Added up from a thread's history when the ledger began, so `at` is the
    *  prompt's time, not the turn's end. */
   backfilled?: true;
+  /** Not a turn: what the agent used after its last one ended (a suggestion
+   *  for the next prompt), counted when it was put to sleep or closed. */
+  betweenTurns?: true;
 }
 
 /** Cost, tokens, time and turns, added up. */
