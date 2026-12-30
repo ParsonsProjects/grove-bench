@@ -12,6 +12,8 @@
 //   media    - takes audio and embedded resources in prompts too
 //   noimage  - takes nothing beyond the baseline (no images)
 //   noload   - can't reopen a session
+//   stubborn - turns down every choice of model, option and mode from its
+//              second session on
 //   roots    - takes additionalDirectories; the 'roots' turn replies with
 //              the last list a session request carried
 // FAKE_ACP_PIDS: a file for its pid and that of a process it starts, which
@@ -29,6 +31,8 @@ let nextId = 1000;
 const waiting = new Map();
 let cancelRequested = null;
 let model = 'm1';
+let effort = 'low';
+let sessions = 0;
 let lastMcpServers = [];
 let lastRoots = null;
 let busy = false;
@@ -50,7 +54,7 @@ function configOptions() {
   return [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
       options: [{ value: 'm1', name: 'Model 1' }, { value: 'm2', name: 'Model 2' }] },
-    { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'low',
+    { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: effort,
       options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
   ];
 }
@@ -84,12 +88,16 @@ async function prompt(params) {
   // The message itself: Grove's instructions are a block of their own.
   const last = params.prompt.at(-1)?.text;
   const cwd = process.cwd();
+  if (last === 'state') {
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ model, effort, mode: modes.currentModeId }) } });
+    return { stopReason: 'end_turn' };
+  }
   if (last === 'fail' || last === 'fail-late') {
     // Like an agent on ACP's TypeScript SDK: the cause is only in the data.
     if (last === 'fail-late') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me see' } });
     throw Object.assign(new Error('Internal error'), { data: { details: 'No quota left' } });
   }
-  if (text === 'wait' || text.endsWith('\n\nwait')) {
+  if (last === 'wait' || text.endsWith('\n\nwait')) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working' } });
     update(sid, { sessionUpdate: 'tool_call', toolCallId: 'slow', kind: 'execute', title: 'Sleep', status: 'in_progress', rawInput: { command: 'sleep 100' } });
     await new Promise((resolve) => { cancelRequested = resolve; });
@@ -266,6 +274,7 @@ async function handle(msg) {
   const { id, method, params } = msg;
   const reply = (result) => send({ id, result });
   const fail = (code, message, data) => send({ id, error: { code, message, data } });
+  const refuses = scenario === 'stubborn' && sessions > 1;
   switch (method) {
     case 'initialize':
       if (scenario === 'mute') return;
@@ -295,6 +304,11 @@ async function handle(msg) {
       if (scenario === 'keyauth' && !keySignedIn) return fail(-32000, 'This client is no longer supported');
       lastMcpServers = params.mcpServers ?? [];
       lastRoots = params.additionalDirectories ?? null;
+      // A new session starts with the agent's own defaults.
+      sessions++;
+      model = 'm1';
+      effort = 'low';
+      modes.currentModeId = 'default';
       setTimeout(() => update('s1', { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compress', description: 'Compress' }] }), 0);
       return reply({ sessionId: 's1', modes, configOptions: configOptions() });
     case 'session/load':
@@ -311,10 +325,14 @@ async function handle(msg) {
       return reply({ modes, configOptions: configOptions() });
     case 'session/set_config_option':
       if (scenario === 'deaf') return;
+      if (refuses) return fail(-32603, 'Not now');
       if (params.configId === 'model') model = params.value;
+      if (params.configId === 'effort') effort = params.value;
       return reply({ configOptions: configOptions() });
     case 'session/set_mode':
       if (scenario === 'deaf') return;
+      if (refuses) return fail(-32603, 'Not now');
+      modes.currentModeId = params.modeId;
       return reply({});
     case 'session/prompt': {
       // ACP allows one prompt at a time per session.

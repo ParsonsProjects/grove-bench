@@ -58,6 +58,9 @@ Code: `src/main/adapters/acp/`.
   updates become Grove events. A plan shows as one tool call per turn.
 - **Grove's instructions** (path rules, project memory, your additions) go
   ahead of the first prompt of each new session, since ACP has no system prompt.
+- **`/clear`** is a `session/new` in the same process. The model and the
+  agent's controls are set again before the thread hears of the new session,
+  and the thread says which ones the agent refused.
 - **Modes**: Grove applies Ask, Edit and Read-safe itself, on the agent's
   permission requests. An agent that edits or runs a command without sending
   one is out of their reach; the thread says so once (`warnIfUnasked`). The agent's own modes and select options (Gemini's

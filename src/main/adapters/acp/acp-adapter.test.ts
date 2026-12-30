@@ -166,6 +166,62 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  describe('/clear', () => {
+    const controls = { 'acp:effort': 'high', 'acp:mode': 'yolo' };
+    const state = (events: AdapterEvent[]) => JSON.parse((events.findLast((e) => e.type === 'assistant_text') as { text: string }).text) as unknown;
+
+    it("keeps the thread's model and controls in the new session, also for a message sent right behind it", async () => {
+      const handle = await new AcpAdapter(def()).start(config({ model: 'm2', controls }));
+      await until(handle, 'system_init');
+
+      handle.sendMessage({ text: '/clear' });
+      handle.sendMessage({ text: 'state' });
+      const cleared = await until(handle, 'result');
+      const next = await until(handle, 'result');
+      handle.close();
+
+      expect(cleared.find((e) => e.type === 'system_init')).toMatchObject({ model: 'm2' });
+      expect(cleared.some((e) => e.type === 'status' || e.type === 'agent_controls')).toBe(false);
+      expect(state(next)).toEqual({ model: 'm2', effort: 'high', mode: 'yolo' });
+    });
+
+    it('keeps what the agent switched to by itself, and what is picked while it clears', async () => {
+      const handle = await new AcpAdapter(def()).start(config());
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'self-mode' });
+      await until(handle, 'result');
+
+      handle.sendMessage({ text: '/clear' });
+      await new Promise((resolve) => { setImmediate(resolve); });
+      const picked = handle.setModel!('m2');
+      await until(handle, 'result');
+      await picked;
+      handle.sendMessage({ text: 'state' });
+      const next = await until(handle, 'result');
+      handle.close();
+
+      expect(state(next)).toEqual({ model: 'm2', effort: 'high', mode: 'yolo' });
+    });
+
+    it('says what the agent refuses, and what it is on instead', async () => {
+      const handle = await new AcpAdapter(def('stubborn')).start(config({ model: 'm2', controls }));
+      await until(handle, 'system_init');
+
+      handle.sendMessage({ text: '/clear' });
+      const cleared = await until(handle, 'result');
+      handle.close();
+
+      // After system_init, which empties the thread.
+      const init = cleared.findIndex((e) => e.type === 'system_init');
+      expect(cleared[init]).toMatchObject({ model: 'm1' });
+      expect(cleared.slice(init + 1)).toEqual([
+        { type: 'status', level: 'warning', message: "Fake Agent didn't take this thread's saved model (Model 2) or Agent mode (YOLO) or Effort (High), so it goes on with its own. Choose it again to retry." },
+        { type: 'agent_controls', values: { 'acp:effort': 'low', 'acp:mode': 'default' } },
+        expect.objectContaining({ type: 'result', isError: false }),
+      ]);
+    });
+  });
+
   it('shows the cause of an error the agent only calls internal', async () => {
     const handle = await new AcpAdapter(def()).start(config());
     await until(handle, 'system_init');

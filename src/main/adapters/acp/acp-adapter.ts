@@ -867,6 +867,9 @@ class AcpQuery {
   private started = false;
   private queue: UserMessage[] = [];
   private promptInFlight: Promise<void> | null = null;
+  /** A /clear under way: a model or control the user picks meanwhile waits
+   *  for it, as it is for the new session. */
+  private clearing: Promise<void> | null = null;
   /** A turn no prompt of Grove's started: text or tool calls the agent sent
    *  after it answered the last one, or by itself. The protocol gives such a
    *  turn no end, so it ends once the agent has gone quiet (LATE_QUIET_MS):
@@ -934,9 +937,15 @@ class AcpQuery {
         const proc = this.proc;
         return proc && (await proc.killTree()) ? proc.pid : undefined;
       },
-      setModel: (model) => this.setModel(model),
+      setModel: async (model) => {
+        await this.clearing;
+        await this.setModel(model);
+      },
       setPermissionMode: (mode) => { this.groveMode = mode; },
-      setControl: (id, value) => this.setControl(id, value),
+      setControl: async (id, value) => {
+        await this.clearing;
+        await this.setControl(id, value);
+      },
     };
   }
 
@@ -1113,15 +1122,25 @@ class AcpQuery {
    *  from what the agent started with. One it refuses, or doesn't answer in
    *  time, is named in the thread, which goes on without it. */
   private async applyStartingChoices(): Promise<void> {
-    const { model, controls } = this.config;
+    const notTaken = await this.applyChoices(this.config.model, this.config.controls);
+    if (!this.closing) this.sayNotTaken(notTaken);
+  }
+
+  /** Returns what the agent didn't take, by name. */
+  private async applyChoices(model: string | null | undefined, controls: Record<string, string> | null | undefined): Promise<string[]> {
     const until = Date.now() + CHOICES_TIMEOUT_MS;
     const notTaken: string[] = [];
-    const apply = async (set: Promise<void>, name: string, value: string) => {
+    const apply = async (set: Promise<void>, name: string, value: string, controlId?: string) => {
       try {
         await withTimeout(set, Math.max(0, until - Date.now()), `Setting ${name}`);
       } catch (e) {
         logger.warn(`[${this.def.id}] could not set ${name} to ${value}:`, e);
         notTaken.push(`${name} (${value})`);
+        // One it was only slow to take still counts: the badge follows.
+        set.then(() => {
+          const now = controlId && this.controlValues()[controlId];
+          if (now) this.emit({ type: 'agent_controls', values: { [controlId]: now } });
+        }, () => { /* refused, as logged */ });
       }
     };
     const wanted = model && model !== this.models?.current ? this.models?.models.find((m) => m.id === model) : undefined;
@@ -1129,9 +1148,13 @@ class AcpQuery {
     for (const [id, value] of Object.entries(controls ?? {})) {
       if (id === CONTROL_IDS.permissionMode) continue;
       const control = agentControls(this.configOptions, this.modes).find((c) => c.id === id);
-      await apply(this.setControl(id, value), control?.label ?? id, control?.options.find((o) => o.value === value)?.label ?? value);
+      await apply(this.setControl(id, value), control?.label ?? id, control?.options.find((o) => o.value === value)?.label ?? value, id);
     }
-    if (notTaken.length === 0 || this.closing) return;
+    return notTaken;
+  }
+
+  private sayNotTaken(notTaken: string[]): void {
+    if (notTaken.length === 0) return;
     this.emit({
       type: 'status',
       level: 'warning',
@@ -1204,7 +1227,8 @@ class AcpQuery {
     this.endLateTurn('', false);
     this.resetTurn();
     if (message.text.trim() === '/clear' && !message.images?.length && !message.files?.length) {
-      await this.clear();
+      this.clearing = this.clear().finally(() => { this.clearing = null; });
+      await this.clearing;
       return;
     }
     const started = Date.now();
@@ -1363,7 +1387,9 @@ class AcpQuery {
   }
 
   /** /clear: a new session in the same process. What the agent still wrote in
-   *  the old one while it started stays with that. */
+   *  the old one while it started stays with that. The agent starts it with
+   *  its own defaults, so the thread's model and controls are set again before
+   *  anything can be sent to it. */
   private async clear(): Promise<void> {
     const endOld = () => {
       this.flushText();
@@ -1378,10 +1404,17 @@ class AcpQuery {
       if (!setup?.sessionId) throw new Error(`${this.def.displayName} did not start a session`);
       this.sessionId = setup.sessionId;
       endOld();
+      const model = this.models?.current;
+      const controls = this.controlValues();
       this.takeSetup(setup, true);
       this.pendingInstructions = this.instructions();
       this.turns = 0;
+      const notTaken = await this.applyChoices(model, controls);
+      if (this.closing) return;
       this.emit({ type: 'system_init', sessionId: this.sessionId, model: this.models?.current ?? this.config.model ?? '', tools: [], slashCommands: this.commands });
+      // After system_init, which empties the thread.
+      this.sayNotTaken(notTaken);
+      this.reportControlChanges(controls);
       this.emit({ type: 'result', subtype: 'success', isError: false, numTurns: 0 });
     } catch (e) {
       endOld();
