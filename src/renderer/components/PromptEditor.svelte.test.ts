@@ -10,6 +10,7 @@ import { store as sessionStore } from '../stores/sessions.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { threadCommentStore } from '../stores/threadComments.svelte.js';
 import type { ChatMessage } from '../stores/messages.svelte.js';
+import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 
 const SID = 'prompt-session';
 const DRAFT = 'first line\nsecond line\nthird line\nfourth line';
@@ -259,6 +260,63 @@ describe('PromptEditor: attachments', () => {
     expect(el.value).toBe(command);
     expect(getByText('shot.png')).toBeInTheDocument();
     expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+  });
+
+  describe('long text pasted', () => {
+    const LONG = 'log line\n'.repeat(5000);
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 2, 4, 5, 6, 7) }));
+    afterEach(() => void vi.useRealTimers());
+    /** Paste text. True if the browser puts it in the box. */
+    const paste = (el: Element, text = LONG) => fireEvent.paste(el, { clipboardData: { items: [], getData: () => text } });
+
+    it('is attached as a file, each under its own name, and goes with the message', async () => {
+      const { container, findByText, getByText } = render(PromptEditor, { sessionId: SID });
+      const el = container.querySelector('textarea')!;
+      expect(await paste(el)).toBe(false);
+      expect(await paste(el)).toBe(false);
+      expect(await findByText('pasted-text-2026-03-04-050607.txt')).toHaveAttribute('title', 'pasted-text-2026-03-04-050607.txt (44 KB)');
+      expect(await findByText('pasted-text-2026-03-04-050607-2.txt')).toBeInTheDocument();
+      expect(getByText('Long text attached as pasted-text-2026-03-04-050607-2.txt. Ctrl+Shift+V pastes it into the message instead.')).toBeInTheDocument();
+      expect(el.value).toBe('');
+
+      await fireEvent.input(el, { target: { value: 'What failed?' } });
+      await fireEvent.keyDown(el, { key: 'Enter' });
+      const block = (name: string) => `<file path="${name}" length="${LONG.length}">\n${LONG}\n</file>`;
+      expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe(buildOutgoingMessage([block('pasted-text-2026-03-04-050607.txt'), block('pasted-text-2026-03-04-050607-2.txt')], 'What failed?'));
+    });
+
+    it('stays text when short, with Ctrl+Shift+V, or after a command', async () => {
+      const { container } = render(PromptEditor, { sessionId: SID });
+      const el = container.querySelector('textarea')!;
+      expect(await paste(el, 'short')).toBe(true);
+
+      await fireEvent.keyDown(el, { key: 'V', ctrlKey: true, shiftKey: true });
+      expect(await paste(el)).toBe(true);
+      // Only that paste: one from the right-click menu after it attaches.
+      expect(await paste(el)).toBe(false);
+
+      for (const command of ['/review ', '!grep x ']) {
+        await fireEvent.input(el, { target: { value: command } });
+        expect(await paste(el)).toBe(true);
+      }
+    });
+
+    it('is not left behind by an Enter pressed while it is read', async () => {
+      const { container, findByText, getByText } = render(PromptEditor, { sessionId: SID });
+      const el = container.querySelector('textarea')!;
+      await fireEvent.input(el, { target: { value: 'What failed?' } });
+      void paste(el);
+      void fireEvent.keyDown(el, { key: 'Enter' });
+      await tick();
+      expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      expect(getByText('Still reading the attached files. Send again in a moment.')).toBeInTheDocument();
+      await findByText(/^pasted-text-/);
+      await waitFor(async () => {
+        await fireEvent.keyDown(el, { key: 'Enter' });
+        expect(mockGroveBench.sendMessage).toHaveBeenCalled();
+      });
+      expect(mockGroveBench.sendMessage.mock.calls[0][1]).toContain(LONG);
+    });
   });
 
   it('clears a box holding only an attachment on Ctrl+C', async () => {
@@ -750,6 +808,40 @@ describe('PromptEditor: larger editor', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(container.querySelector('textarea')!.value).toBe('not ready yet');
+  });
+
+  describe('with files', () => {
+    const paste = (el: Element) => fireEvent.paste(el, { clipboardData: { items: [], getData: () => 'x'.repeat(40_000) } });
+
+    it('says where long pasted text went, and sends it on its own with the button', async () => {
+      render(PromptEditor, { sessionId: SID });
+      const big = await openEditor();
+      const editor = within(screen.getByRole('dialog'));
+      expect(editor.getByRole('button', { name: 'Send' })).toBeDisabled();
+      await paste(big);
+      expect(await editor.findByText(/^Long text attached as .* Ctrl\+Shift\+V pastes it/)).toBeInTheDocument();
+      mockGroveBench.sendMessage.mockClear();
+      await fireEvent.click(editor.getByRole('button', { name: 'Send' }));
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledOnce();
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    });
+
+    it('stays open, and says why, when a file is still being read', async () => {
+      render(PromptEditor, { sessionId: SID });
+      const big = await openEditor();
+      messageStore.requestPromptInsert(SID, '', { attachments: [{ type: 'text', name: 'notes.txt', content: 'hi' }] });
+      await tick();
+      mockGroveBench.sendMessage.mockClear();
+      void paste(big);
+      void fireEvent.keyDown(big, { key: 'Enter', ctrlKey: true });
+      await tick();
+      expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      const editor = within(screen.getByRole('dialog'));
+      expect(editor.getByText('Still reading the attached files. Send again in a moment.')).toBeInTheDocument();
+      // Not closing either: that takes a moment.
+      await editor.findByText(/^pasted-text-/);
+      expect(screen.getByRole('dialog')).toHaveAttribute('data-state', 'open');
+    });
   });
 
   it('shows the attached files, and queues while the agent works', async () => {

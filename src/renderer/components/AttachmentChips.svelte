@@ -3,7 +3,7 @@
    *  remove button. Used by the thread's prompt box and the new thread pane. */
   import { Button } from '$lib/components/ui/button/index.js';
   import XIcon from '@lucide/svelte/icons/x';
-  import { type AttachedFile, formatFileSize } from '$lib/file-attachments.js';
+  import { type AttachedFile, attachedSize, formatFileSize } from '$lib/file-attachments.js';
   import AttachmentIcon from './AttachmentIcon.svelte';
 
   let { files, onremove, class: className = '' }: {
@@ -17,7 +17,7 @@
   {#each files as file, i (i)}
     <span
       class="inline-flex items-center gap-1 bg-primary/15 text-primary text-xs px-2 py-1 font-mono border border-primary/25"
-      title={file.type === 'file' ? `${file.name} (${formatFileSize(file.size)})` : undefined}
+      title="{file.name} ({formatFileSize(attachedSize(file))})"
     >
       {#if file.type === 'image'}
         <img src={file.dataUrl} alt={file.name} class="w-5 h-5 object-cover shrink-0" />

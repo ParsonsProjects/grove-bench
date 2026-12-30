@@ -27,7 +27,9 @@
   import {
     type AttachedFile,
     processFiles,
-    extractClipboardImages,
+    filesFromPaste,
+    isPlainPaste,
+    longPasteNote,
     attachmentPayload,
   } from '$lib/file-attachments.js';
   import AttachmentChips from './AttachmentChips.svelte';
@@ -138,6 +140,7 @@
     if (expanded && !onScreen) expanded = false;
   });
   function handleExpandedKeydown(e: KeyboardEvent) {
+    plainPaste = isPlainPaste(e);
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing) {
       e.preventDefault();
       sendExpanded();
@@ -152,9 +155,7 @@
     if (e.dataTransfer?.types.includes('Files')) void handleDrop(e);
   }
   function sendExpanded() {
-    handleSubmit({ steer: steersWith(false) });
-    // Sent (or queued) empties the box; anything else leaves it to edit.
-    if (!value) expanded = false;
+    if (handleSubmit({ steer: steersWith(false) })) expanded = false;
   }
   /** Back in the small box, with the cursor at the end of the text. */
   function returnToBox() {
@@ -273,15 +274,21 @@
     });
   });
 
-  function handleSubmit(opts: { steer?: boolean } = {}) {
-    if (!canSend) return;
+  /** Send, queue or run what is in the box. False if it stays there. */
+  function handleSubmit(opts: { steer?: boolean } = {}): boolean {
+    // Sent now, they would be left for the next message.
+    if (reading > 0) {
+      showDropMessage('Still reading the attached files. Send again in a moment.', false);
+      return false;
+    }
+    if (!canSend) return false;
     const text = value.trim();
 
     // A command can't take attachments, and left in the box they would go
     // on their own with the next Enter.
     if (attachedFiles.length > 0 && (text.startsWith('!') || text.startsWith('/'))) {
       showDropMessage(`A ${text.startsWith('!') ? 'shell' : 'slash'} command can't take attached files. Remove them, or send them in the next message.`, true);
-      return;
+      return false;
     }
 
     // Shell command: ! prefix runs directly in terminal
@@ -301,7 +308,7 @@
           terminalStore.write(sessionId, cmd + '\r');
         })();
       }
-      return;
+      return !!cmd;
     }
 
     // Check if it's a slash command
@@ -314,7 +321,7 @@
       if (textarea) textarea.style.height = '';
       // Sending from the Changes tab returns to Activity so the response shows.
       messageStore.showThread(sessionId);
-      return;
+      return true;
     }
 
     // @ references are read from what was typed, not from the passages
@@ -372,6 +379,7 @@
     // Sending from the Changes tab returns to Activity so the response shows
     // (no-op when already on Activity).
     messageStore.showThread(sessionId);
+    return true;
   }
 
   /** Put the suggested prompt in the box, to send as it is or edit first. */
@@ -482,6 +490,7 @@
   const PICKER_KEYS = new Set(['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
 
   function handleKeydown(e: KeyboardEvent) {
+    plainPaste = isPlainPaste(e);
     // Keys that belong to an input method (Japanese, Chinese): Enter there
     // takes its suggestion, not this message.
     if (e.isComposing) return;
@@ -715,49 +724,55 @@
     }
   }
 
-  function showDropMessage(text: string, isError: boolean) {
+  function showDropMessage(text: string, isError: boolean, ms = 3000) {
     clearTimeout(dropMessageTimer);
     dropMessage = { text, isError };
-    dropMessageTimer = setTimeout(() => { dropMessage = null; }, 3000);
+    dropMessageTimer = setTimeout(() => { dropMessage = null; }, ms);
   }
 
-  async function handleDrop(e: DragEvent) {
+  function handleDrop(e: DragEvent) {
     e.preventDefault();
     dragOver = false;
-    const files = e.dataTransfer?.files;
-    if (!files || files.length === 0) return;
+    attachAll(Array.from(e.dataTransfer?.files ?? []));
+  }
 
-    const { files: newFiles, skipped } = await processFiles(files, attachedFiles, { allowImages });
-    if (newFiles.length > 0) {
-      attachedFiles = [...attachedFiles, ...newFiles];
-    }
-    if (skipped.length > 0) {
-      showDropMessage(`Skipped: ${skipped.join(', ')}`, true);
-    }
+  /** Files still being read. Send waits for them, and each lot is read after
+   *  the one before, so it is checked against those files too. */
+  let reading = 0;
+  let lastRead: Promise<void> = Promise.resolve();
+
+  function attachAll(added: File[], pasted = false) {
+    if (added.length === 0) return;
+    reading++;
+    lastRead = lastRead
+      .then(() => attach(added, pasted))
+      .catch((err) => console.warn('[prompt] could not attach the files:', err))
+      .finally(() => { reading--; });
+  }
+
+  async function attach(added: File[], pasted: boolean) {
+    // Clipboard images all arrive named "image.png", and text is named to the
+    // second: renamed, so pasting several attaches each one instead of only
+    // the first.
+    const { files, skipped } = await processFiles(added, attachedFiles, { renameDuplicates: pasted, allowImages });
+    if (files.length > 0) attachedFiles = [...attachedFiles, ...files];
+    if (skipped.length > 0) showDropMessage(`Skipped: ${skipped.join(', ')}`, true);
+    else if (pasted && added[0].type === 'text/plain') showDropMessage(longPasteNote(files[0].name), false, 6000);
     refocus();
   }
 
   // ─── Clipboard paste ───
 
-  async function handlePaste(e: ClipboardEvent) {
-    if (!e.clipboardData) return;
+  /** The last key pressed was Ctrl+Shift+V: its paste stays text. */
+  let plainPaste = false;
 
-    const images = extractClipboardImages(e.clipboardData);
-    if (images.length === 0) return;
-
-    // Prevent default only when we have images to handle (preserve normal text paste)
+  function handlePaste(e: ClipboardEvent) {
+    // A command takes no files, so what is pasted after it stays text too.
+    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || /^\s*[/!]/.test(value) });
+    plainPaste = false;
+    if (files.length === 0) return;
     e.preventDefault();
-
-    // Clipboard images all arrive named "image.png" — rename collisions so
-    // pasting several screenshots attaches each one instead of only the first.
-    const { files: newFiles, skipped } = await processFiles(images, attachedFiles, { renameDuplicates: true, allowImages });
-    if (newFiles.length > 0) {
-      attachedFiles = [...attachedFiles, ...newFiles];
-    }
-    if (skipped.length > 0) {
-      showDropMessage(`Skipped: ${skipped.join(', ')}`, true);
-    }
-    refocus();
+    attachAll(files, true);
   }
 
   // ─── File picker ───
@@ -768,20 +783,10 @@
     fileInput?.click();
   }
 
-  async function handleFileInputChange() {
-    const files = fileInput?.files;
-    if (!files || files.length === 0) return;
-
-    const { files: newFiles, skipped } = await processFiles(files, attachedFiles, { allowImages });
-    if (newFiles.length > 0) {
-      attachedFiles = [...attachedFiles, ...newFiles];
-    }
-    if (skipped.length > 0) {
-      showDropMessage(`Skipped: ${skipped.join(', ')}`, true);
-    }
+  function handleFileInputChange() {
+    attachAll(Array.from(fileInput?.files ?? []));
     // Reset so the same file can be re-selected
     fileInput.value = '';
-    refocus();
   }
 
   function removeAttachedFile(index: number) {
@@ -842,11 +847,7 @@
   {/if}
 
   <!-- Drop feedback message -->
-  {#if dropMessage}
-    <div class="px-4 pt-2 text-xs {dropMessage.isError ? 'text-destructive' : 'text-muted-foreground'}">
-      {dropMessage.text}
-    </div>
-  {/if}
+  {#if dropMessage}{@render dropNote(dropMessage, 'px-4 pt-2')}{/if}
 
   <!-- Attached file chips -->
   {#if attachedFiles.length > 0}
@@ -960,6 +961,11 @@
   </div>
 </div>
 
+<!-- In the larger editor too, which covers the box. -->
+{#snippet dropNote(note: { text: string; isError: boolean }, className = '')}
+  <p class="text-xs {note.isError ? 'text-destructive' : 'text-muted-foreground'} {className}" role="status">{note.text}</p>
+{/snippet}
+
 {#if expandedEditorWanted}
   {#await loadTextEditor() then TextEditor}
     <TextEditor
@@ -978,6 +984,7 @@
       returnFocus={returnToBox}
     >
       {#snippet above()}
+        {#if dropMessage}{@render dropNote(dropMessage)}{/if}
         {#if attachedFiles.length > 0}
           <AttachmentChips files={attachedFiles} onremove={removeAttachedFile} />
         {/if}
@@ -988,7 +995,7 @@
           <span class="flex items-center gap-1"><Kbd variant="key">Ctrl+Enter</Kbd> {willQueue ? 'queue' : 'send'}</span>
         </span>
         <Button variant="subtle" size="sm" onclick={() => (expanded = false)}>Done</Button>
-        <Button size="sm" onclick={sendExpanded} disabled={!value.trim()}>
+        <Button size="sm" onclick={sendExpanded} disabled={!canSend}>
           {#if willQueue}<ListPlusIcon />Queue{:else}<ArrowUpIcon />Send{/if}
         </Button>
       {/snippet}

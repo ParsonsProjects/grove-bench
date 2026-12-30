@@ -16,7 +16,7 @@
   import { prerequisitesStore } from '../stores/prerequisites.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { agentReady, gitReady } from '../../shared/prerequisites.js';
-  import { extractClipboardImages, processFiles } from '$lib/file-attachments.js';
+  import { filesFromPaste, isPlainPaste, longPasteNote, processFiles } from '$lib/file-attachments.js';
   import { lazyComponent } from '$lib/lazy-component.js';
   import AttachmentChips from './AttachmentChips.svelte';
   import ApiKeyField from './ApiKeyField.svelte';
@@ -198,7 +198,7 @@
    *  after the one before, so it is checked against those files too. */
   let reading = $state(0);
   let lastRead: Promise<void> = Promise.resolve();
-  let dropMessage = $state('');
+  let dropMessage = $state<{ text: string; isError: boolean } | null>(null);
   let dropMessageTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Only files: dragged text still drops into the message box as usual.
@@ -223,13 +223,16 @@
     attachAll(Array.from(e.dataTransfer.files));
   }
 
-  /** Clipboard images all arrive named "image.png", so a repeat is renamed
-   *  rather than skipped. Text pastes as usual. */
+  /** The last key pressed was Ctrl+Shift+V: its paste stays text. */
+  let plainPaste = false;
+
   function handlePaste(e: ClipboardEvent) {
-    const images = e.clipboardData ? extractClipboardImages(e.clipboardData) : [];
-    if (images.length === 0) return;
+    // A command takes no files, so what is pasted after it stays text too.
+    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || /^\s*\//.test(draft?.text ?? '') });
+    plainPaste = false;
+    if (files.length === 0) return;
     e.preventDefault();
-    attachAll(images, true);
+    attachAll(files, true);
   }
 
   let fileInput = $state<HTMLInputElement | null>(null);
@@ -239,24 +242,29 @@
     if (fileInput) fileInput.value = '';
   }
 
-  function attachAll(added: File[], renameDuplicates = false) {
+  function attachAll(added: File[], pasted = false) {
     if (added.length === 0) return;
     reading++;
     lastRead = lastRead
-      .then(() => attach(added, renameDuplicates))
+      .then(() => attach(added, pasted))
       .catch((err) => console.warn('[draft] could not attach the files:', err))
       .finally(() => { reading--; });
   }
 
-  async function attach(added: File[], renameDuplicates: boolean) {
-    const { files, skipped } = await processFiles(added, draftStore.draft?.attachments ?? [], { allowImages, renameDuplicates });
+  async function attach(added: File[], pasted: boolean) {
+    // Clipboard images all arrive named "image.png", and text is named to the
+    // second, so a repeat is renamed rather than skipped.
+    const { files, skipped } = await processFiles(added, draftStore.draft?.attachments ?? [], { allowImages, renameDuplicates: pasted });
     draftStore.addAttachments(files);
-    if (skipped.length > 0) {
-      clearTimeout(dropMessageTimer);
-      dropMessage = `Skipped: ${skipped.join(', ')}`;
-      dropMessageTimer = setTimeout(() => { dropMessage = ''; }, 3000);
-    }
+    if (skipped.length > 0) showDropMessage(`Skipped: ${skipped.join(', ')}`, true, 3000);
+    else if (pasted && added[0].type === 'text/plain') showDropMessage(longPasteNote(files[0].name), false, 6000);
     refocus();
+  }
+
+  function showDropMessage(text: string, isError: boolean, ms: number) {
+    clearTimeout(dropMessageTimer);
+    dropMessage = { text, isError };
+    dropMessageTimer = setTimeout(() => { dropMessage = null; }, ms);
   }
 
   function removeAttachment(index: number) {
@@ -296,6 +304,7 @@
     void draftStore.start();
   }
   function handleExpandedKeydown(e: KeyboardEvent) {
+    plainPaste = isPlainPaste(e);
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing) {
       e.preventDefault();
       startExpanded();
@@ -397,6 +406,7 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    plainPaste = isPlainPaste(e);
     // Keys that belong to an input method: Enter there takes its suggestion.
     if (e.isComposing) return;
     if (handleSlashKey(e)) return;
@@ -586,9 +596,7 @@
     {#if settingsStore.current.groveCharacters}
       <ContextGrove seed={draft.repoPath} percent={0} animate={false} class="absolute inset-x-0 top-0" />
     {/if}
-    {#if dropMessage}
-      <p class="px-4 pt-2 text-xs text-destructive" role="status">{dropMessage}</p>
-    {/if}
+    {#if dropMessage}{@render dropNote(dropMessage, 'px-4 pt-2')}{/if}
     {#if (nudged && startBlocker) || draftStore.error}
       <div class="flex flex-col gap-2 px-4 pt-2">
         {#if nudged && startBlocker}<p class="text-xs text-amber-500" role="status">{startBlocker}</p>{/if}
@@ -665,6 +673,11 @@
   </div>
 </div>
 
+<!-- In the larger editor too, which covers the box. -->
+{#snippet dropNote(note: { text: string; isError: boolean }, className = '')}
+  <p class="text-xs {note.isError ? 'text-destructive' : 'text-muted-foreground'} {className}" role="status">{note.text}</p>
+{/snippet}
+
 {#if expandedEditorWanted}
   {#await loadTextEditor() then TextEditor}
     <TextEditor
@@ -683,6 +696,7 @@
       returnFocus={backToBox}
     >
       {#snippet above()}
+        {#if dropMessage}{@render dropNote(dropMessage)}{/if}
         {#if draft.attachments.length > 0}
           <AttachmentChips files={draft.attachments} onremove={removeAttachment} />
         {/if}

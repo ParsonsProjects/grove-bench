@@ -1,6 +1,7 @@
 import { knownMediaType, worktreeImageType } from '../../shared/attachments.js';
 import { buildContentBlock } from '../../shared/prompt-text.js';
 import type { FileAttachment, ImageAttachment, ImageMediaType } from '../../shared/types.js';
+import { matchesKey } from './keyboard-shortcuts.js';
 import type { ChatUserMessage } from '../stores/messages.svelte.js';
 
 // ─── File attachment constants and utilities ───
@@ -264,7 +265,7 @@ export async function reattach(
 }
 
 /** About how many bytes an attachment takes, toward MAX_TOTAL_SIZE. */
-function attachedSize(f: AttachedFile): number {
+export function attachedSize(f: AttachedFile): number {
   if (f.type === 'text') return f.content.length;
   if (f.type === 'image') return base64Size(dataUrlData(f.dataUrl));
   return f.size;
@@ -310,4 +311,40 @@ export function extractClipboardImages(dataTransfer: DataTransfer): File[] {
     }
   }
   return images;
+}
+
+/** Text this long, in bytes, attaches as a file when pasted: in the box it
+ *  would bury the message. */
+export const LONG_PASTE_SIZE = 32 * 1024;
+
+/** By when it was pasted, as in pasted-text-2026-03-04-050607.txt: the Files
+ *  tab knows a text file by its name, so two pastes in a thread need two. */
+function pastedTextName(at: Date): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  const day = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+  return `pasted-text-${day}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}.txt`;
+}
+
+/** What a paste attaches: its images, or its text when that is long. None
+ *  when it pastes into the box as usual, as all text does with `keepText`. */
+export function filesFromPaste(data: DataTransfer | null, { keepText = false } = {}): File[] {
+  if (!data) return [];
+  const images = extractClipboardImages(data);
+  if (images.length > 0 || keepText) return images;
+  const text = data.getData('text/plain');
+  // A character is at most 3 bytes: nearly every paste stops here.
+  if (text.length * 3 < LONG_PASTE_SIZE) return [];
+  const file = new File([text], pastedTextName(new Date()), { type: 'text/plain' });
+  return file.size >= LONG_PASTE_SIZE ? [file] : [];
+}
+
+/** Ctrl+Shift+V, which pastes text into the box however long it is. The paste
+ *  event that follows doesn't say which keys made it. */
+export function isPlainPaste(e: KeyboardEvent): boolean {
+  return (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && matchesKey(e, 'v');
+}
+
+/** Said once long text has been attached. */
+export function longPasteNote(name: string): string {
+  return `Long text attached as ${name}. Ctrl+Shift+V pastes it into the message instead.`;
 }
