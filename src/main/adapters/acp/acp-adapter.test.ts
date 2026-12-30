@@ -1034,6 +1034,26 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it('checks Gemini CLI\'s commands against the rules, from the title it sends them in', async () => {
+    const { readCall } = ACP_PRESETS.find((p) => p.id === 'gemini-cli')!;
+    /** Whether the user was asked, and what came of it. */
+    const run = async (version: string, overrides: Partial<AdapterConfig>) => {
+      const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'no' }));
+      const agent = { ...def(), readCall, env: { FAKE_ACP_SCENARIO: 'default', FAKE_ACP_VERSION: version } };
+      const handle = await new AcpAdapter(agent).start(config({ onPermissionRequest, ...overrides }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'titled-exec' });
+      const result = (await until(handle, 'result')).find((e) => e.type === 'tool_result') as { isError: boolean };
+      handle.close();
+      return { asked: onPermissionRequest.mock.calls.length, ran: !result.isError };
+    };
+    const allow = { toolAllowRules: [{ pattern: 'shell(npm test)' }] };
+    expect(await run('0.74.1', allow)).toEqual({ asked: 0, ran: true });
+    expect(await run('0.74.1', { toolDenyRules: [{ pattern: 'shell(npm *)' }] })).toEqual({ asked: 0, ran: false });
+    // One that may cut or describe it proves nothing.
+    expect(await run('0.30.0', allow)).toEqual({ asked: 1, ran: false });
+  });
+
   it('takes the install command from the ACP Registry, and context sizes from models.dev', async () => {
     const missing = path.join(cwd, 'no-such-agent.exe');
     const listed: AcpAgentDefinition = { ...def(), command: missing, registryId: 'fake', modelProvider: 'fakeco', installCommand: 'npm install -g fake-old' };

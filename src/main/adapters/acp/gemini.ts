@@ -32,11 +32,28 @@ export async function verifyGeminiKey(
 }
 
 /**
- * A call with what Gemini CLI says outside the protocol's fields. It sends
- * no name and no input, only a title; a request about an MCP tool names the
- * server and the tool in `_meta` (acpSession.ts, 0.74.1).
+ * Versions whose title for a command is the command itself, whole: 0.40.1 to
+ * 0.74.1 were read (getDisplayTitle in tools/shell.ts returns
+ * `params.command`, and nothing cuts it on its way out). Rules and Read-safe
+ * trust that title, so a version nobody has read stays out.
  */
-export function readGeminiCall(call: AcpToolCall): AcpToolCall {
+const TITLE_IS_COMMAND = { from: 40, to: 74 };
+
+function titleIsCommand(version: string | undefined): boolean {
+  const minor = Number(/^0\.(\d+)\.\d+/.exec(version ?? '')?.[1] ?? NaN);
+  return minor >= TITLE_IS_COMMAND.from && minor <= TITLE_IS_COMMAND.to;
+}
+
+/**
+ * A call with what Gemini CLI says outside the protocol's fields. It sends
+ * no name and no input, only a title. That is the command for a call of kind
+ * `execute`, which only its shell tool has; a request about an MCP tool names
+ * the server and the tool in `_meta` (acpSession.ts, 0.74.1).
+ */
+export function readGeminiCall(call: AcpToolCall, version: string | undefined): AcpToolCall {
+  if (call.kind === 'execute' && call.title && call.rawInput == null && titleIsCommand(version)) {
+    return { ...call, rawInput: { command: call.title } };
+  }
   const meta = call._meta?.['gemini-cli'] as { mcp?: { server_name?: unknown; tool_name?: unknown } } | undefined;
   const { server_name: server, tool_name: tool } = meta?.mcp ?? {};
   return typeof server === 'string' && typeof tool === 'string' ? { ...call, name: `mcp__${server}__${tool}` } : call;

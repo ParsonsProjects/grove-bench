@@ -311,7 +311,7 @@ async function handle(msg) {
           mcpCapabilities: { http: scenario !== 'nohttp' },
           ...(scenario === 'roots' ? { sessionCapabilities: { additionalDirectories: {} } } : {}),
         },
-        agentInfo: { name: 'fake', version: '1' },
+        agentInfo: { name: 'fake', version: process.env.FAKE_ACP_VERSION || '1' },
         authMethods: scenario === 'keyauth' ? [{ id: 'fake-api-key', name: 'API key' }] : [],
       });
     case 'authenticate':

@@ -25,9 +25,17 @@ describe('verifyGeminiKey', () => {
 describe('readGeminiCall', () => {
   it('names an MCP tool from the request\'s _meta', () => {
     const call = { toolCallId: '1', kind: 'other' as const, title: 'memory_read(path: a.md)' };
-    expect(readGeminiCall({ ...call, _meta: { 'gemini-cli': { mcp: { server_name: 'grove-memory', tool_name: 'memory_read' } } } }).name)
+    expect(readGeminiCall({ ...call, _meta: { 'gemini-cli': { mcp: { server_name: 'grove-memory', tool_name: 'memory_read' } } } }, '0.74.1').name)
       .toBe('mcp__grove-memory__memory_read');
-    expect(readGeminiCall(call)).toBe(call);
+    expect(readGeminiCall(call, '0.74.1')).toBe(call);
+  });
+
+  it('takes a title as the command only from versions known to send it whole', () => {
+    const call = { toolCallId: '1', kind: 'execute' as const, title: 'git status' };
+    for (const version of ['0.40.1', '0.74.1']) expect(readGeminiCall(call, version).rawInput).toEqual({ command: 'git status' });
+    for (const version of ['0.39.0', '0.75.0', '1.0.0', 'x', undefined]) expect(readGeminiCall(call, version)).toBe(call);
+    // An update without the title says nothing new.
+    expect(readGeminiCall({ toolCallId: '1', kind: 'execute', status: 'completed' }, '0.74.1').rawInput).toBeUndefined();
   });
 });
 
