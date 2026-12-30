@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
 import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, answering, canReadThread, clearedHistory, eventsAgentMaySee, eventsSinceAgentChange, handoffChars, handoffNote, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { buildContentBlock } from '../shared/prompt-text.js';
 import { goalInputFromEvents } from './session-goal.js';
 
 const switched = (transcript: boolean, fromName = 'Claude Agent', toName = 'Gemini CLI'): Extract<AgentEvent, { type: 'agent_changed' }> =>
@@ -155,6 +156,17 @@ describe('handoffNote', () => {
     const text = handoffTranscript(events, switched(true));
     expect(text).toContain('[1] User: the plan');
     expect(text).toContain('[cut here: thread_read with from: 2 gives all of it]');
+    expect(text.length).toBeLessThan(HANDOFF_DEFAULT_CHARS);
+  });
+
+  it('cuts the files attached to a message before what was typed, the longest first', () => {
+    const typed = `Find out why it fails. ${'Mind the retries. '.repeat(100)}Then fix it.`;
+    const sent = [buildContentBlock('file', 'app.log', 'log '.repeat(25_000)), buildContentBlock('file', 'notes.md', 'short notes'), typed].join('\n\n');
+    const text = handoffTranscript([{ type: 'user_message', text: 'the plan' }, { type: 'user_message', text: sent }], switched(true));
+    expect(text).toContain(typed);
+    expect(text).toContain('[app.log is cut here: thread_read with from: 2 gives all of it]');
+    expect(text).toContain('short notes\n</file>');
+    expect(text).toContain('[1] User: the plan');
     expect(text.length).toBeLessThan(HANDOFF_DEFAULT_CHARS);
   });
 

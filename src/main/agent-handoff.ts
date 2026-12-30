@@ -17,7 +17,7 @@ import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
 import { subagentParent } from '../shared/types.js';
 import { changesFiles, toolViewOf } from '../shared/tool-view.js';
-import { userEventText } from '../shared/prompt-text.js';
+import { cutSentBlocks, userEventText } from '../shared/prompt-text.js';
 import { ownEventIndexes, withoutSession } from './agent-conversation.js';
 
 /** The longest transcript for a model whose context size isn't known, in
@@ -173,6 +173,15 @@ function firstAgentName(history: readonly AgentEvent[]): string {
 
 const line = (m: ThreadMessage, text = m.text) => `[${m.n}] ${m.who}: ${text}`;
 
+/** The text of `m`, cut to about `max` characters when it's longer: the files
+ *  attached to it first, as what the user typed says what to do with them. */
+function cutTo(m: ThreadMessage, max: number): string {
+  if (m.text.length <= max) return m.text;
+  const how = `thread_read with from: ${m.n} gives all of it`;
+  const { blocks, typed } = cutSentBlocks(m.text, max, how);
+  return blocks + (typed.length > max ? `${typed.slice(0, max)} [cut here: ${how}]` : typed);
+}
+
 /** Where in `history` the agent the switch at `index` brought back stopped
  *  knowing what was said: the first message after its last reply, which it may
  *  never have had (stopped or failed before it was sent), or else the switch
@@ -239,9 +248,7 @@ export function handoffNote(
   const kept: string[] = [];
   let size = 0;
   for (const m of messages.toReversed()) {
-    const text = m.text.length > max / 2
-      ? line(m, `${m.text.slice(0, max / 2)} [cut here: thread_read with from: ${m.n} gives all of it]`)
-      : line(m);
+    const text = line(m, cutTo(m, max / 2));
     if (size + text.length > max && kept.length > 0) {
       const first = messages[0].n;
       kept.unshift(`[${first === m.n ? `message ${m.n}` : `messages ${first} to ${m.n}`} left out: read what you need of them with the thread_read tool (grove-thread)]`);
