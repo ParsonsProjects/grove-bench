@@ -41,7 +41,7 @@ import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPag
 import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
-import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
+import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
 import { logger } from './logger.js';
 import { terminalManager } from './terminal.js';
 import { foundShells, shellToStart } from './terminal-shell.js';
@@ -208,11 +208,12 @@ function addLineCounts(entries: GitStatusEntry[], numstat: string): void {
 /** How many files these rows are of: one partly staged has two. */
 const filesIn = (entries: GitStatusEntry[]) => new Set(entries.map(e => e.filePath)).size;
 
-/** Attach per-file line counts since HEAD as a sidebar hint.
+/** Attach per-file line counts since HEAD as a sidebar hint, and return the
+ *  diff they came from, whose `--raw` records say what HEAD has.
  *  Scoped to the changed paths so this doesn't walk the whole tree after every
  *  agent edit; falls back to the full diff when the path list would be
  *  unreasonably long for a command line. Best-effort (e.g. no HEAD yet). */
-async function attachNumstat(cwd: string, entries: GitStatusEntry[], timeout?: number): Promise<void> {
+async function attachNumstat(cwd: string, entries: GitStatusEntry[], timeout?: number): Promise<string> {
   try {
     const paths = new Set<string>();
     for (const e of entries) {
@@ -221,24 +222,27 @@ async function attachNumstat(cwd: string, entries: GitStatusEntry[], timeout?: n
     }
     // -z: names as the -z status entries have them, a rename under its new
     // name rather than "a => b", and a name outside ASCII unquoted.
-    const numstatArgs = ['diff', ...DRAWN_DIFF, '--numstat', '-z', 'HEAD'];
+    const numstatArgs = ['diff', ...DRAWN_DIFF, '--raw', '--no-abbrev', '--numstat', '-z', 'HEAD'];
     if (paths.size <= 200) numstatArgs.push('--', ...[...paths].map(literal));
-    addLineCounts(entries, await git(numstatArgs, cwd, { timeout }));
-  } catch { /* numstat is best-effort */ }
+    const diff = await git(numstatArgs, cwd, { timeout });
+    addLineCounts(entries, diff);
+    return diff;
+  } catch { return ''; /* numstat is best-effort */ }
 }
 
 /** With more files than this to hash on every refresh, their size and time
  *  stand in for their content. */
 const MAX_HASHED_FILES = 2000;
 
-/** Attach what each uncommitted row's diff leads to, so the UI can tell a file
- *  changed since the user marked it viewed: the index's blob for a staged
- *  row, the working file's for any other. Deleted files get a fixed marker.
- *  Best-effort. */
-async function attachContentHashes(cwd: string, entries: GitStatusEntry[], timeout?: number): Promise<void> {
+/** Attach what each uncommitted row's diff goes from and to, so the UI can
+ *  tell when it changed since the user marked it viewed: HEAD and the index
+ *  for a staged row, the index and the working file for any other. A deleted
+ *  file gets a fixed marker. `staged` is readStaged's, `sinceHead`
+ *  attachNumstat's. Best-effort. */
+async function attachContentHashes(cwd: string, entries: GitStatusEntry[], staged: string, sinceHead: string, timeout?: number): Promise<void> {
   try {
-    const staged = entries.some(e => e.staged) ? parseDiffRaw(await git(['diff', ...DRAWN_DIFF, '--cached', '--raw', '-z', '--no-abbrev'], cwd, { timeout })) : [];
-    const index = new Map(staged.map(e => [e.filePath, e.contentHash]));
+    const index = new Map(parseRawRecords(staged).map(r => [r.filePath, r]));
+    const head = new Map(parseRawRecords(sinceHead).map(r => [r.filePath, r]));
 
     const working = new Map<string, string>();
     const files: string[] = [];
@@ -255,9 +259,18 @@ async function attachContentHashes(cwd: string, entries: GitStatusEntry[], timeo
 
     for (const entry of entries) {
       const inIndex = index.get(entry.filePath);
+      if (entry.staged) {
+        // readStaged lists a rename as a new file and a deleted one.
+        const old = entry.status === 'renamed' && entry.origPath ? index.get(entry.origPath) : inIndex;
+        if (old && inIndex) entry.contentHash = `${old.from}-${inIndex.to}`;
+        continue;
+      }
+      // With nothing of it staged, the index has what HEAD has. A conflicted
+      // file is compared with HEAD, and an untracked one with nothing.
+      const before = entry.status === 'untracked' ? undefined
+        : entry.status !== 'conflicted' && inIndex ? inIndex.to : head.get(entry.filePath)?.from;
       const inFolder = working.get(entry.filePath);
-      // Partly staged: staging more of it changes both rows' diffs.
-      entry.contentHash = entry.staged ? inIndex : inIndex && inFolder ? `${inIndex}-${inFolder}` : inFolder;
+      entry.contentHash = before && inFolder ? `${before}-${inFolder}` : inFolder;
     }
   } catch { /* hashes are best-effort */ }
 }
@@ -2320,8 +2333,9 @@ export function registerHandlers() {
         result.submoduleCommits = await submoduleCommits(cwd, { timeout });
       }
       if (!branch && result.entries.length > 0) {
-        await attachNumstat(cwd, result.entries, timeout);
-        await attachContentHashes(cwd, result.entries, timeout);
+        const sinceHead = await attachNumstat(cwd, result.entries, timeout);
+        const staged = stagedAs ?? (result.entries.some(e => e.staged) ? await readStaged(cwd, { timeout }).catch(() => '') : '');
+        await attachContentHashes(cwd, result.entries, staged, sinceHead, timeout);
       }
       return withOperation(result);
     } catch (e) {

@@ -840,8 +840,8 @@ export async function unstageFile(cwd: string, relPath: string): Promise<void> {
  *  the same whatever the user's git config. */
 const STAGED = ['-c', 'diff.relative=false', 'diff', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--ignore-submodules=none'];
 
-export function readStaged(cwd: string): Promise<string> {
-  return git(STAGED, cwd, { optionalLocks: false });
+export function readStaged(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string> {
+  return git(STAGED, cwd, { ...opts, optionalLocks: false });
 }
 
 /** A record's path to the rest of it (`:oldmode newmode oldid newid status`). */
