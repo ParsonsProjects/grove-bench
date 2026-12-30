@@ -10,6 +10,7 @@ type OpenCodeConfig = {
   model?: string;
   small_model?: string;
   mcp?: unknown;
+  provider?: unknown;
   permission: Record<string, unknown>;
   agent: Record<string, { permission: Record<string, unknown> }>;
 };
@@ -53,6 +54,20 @@ describe('openCodeEnv', () => {
     const own = config(openCodeEnv({ OPENROUTER_API_KEY: 'from-shell' }, { savedKey: false }));
     expect(own).not.toHaveProperty('model');
     expect(own).not.toHaveProperty('small_model');
+  });
+
+  it('names a key saved in Grove in the config, which wins over one OpenCode saved itself', () => {
+    const user = { provider: { openrouter: { options: { apiKey: 'their-key', baseURL: 'https://or.example' } }, other: { name: 'Other' } } };
+    const env = { OPENROUTER_API_KEY: 'saved-key', OPENCODE_CONFIG_CONTENT: JSON.stringify(user) };
+    const made = openCodeEnv(env, { savedKey: true });
+    expect(config(made).provider).toEqual({
+      openrouter: { options: { apiKey: '{env:OPENROUTER_API_KEY}', baseURL: 'https://or.example' } },
+      other: { name: 'Other' },
+    });
+    expect(made.OPENCODE_CONFIG_CONTENT).not.toContain('saved-key');
+    // Without a saved key, the user's own order stands.
+    expect(config(openCodeEnv(env, { savedKey: false })).provider).toEqual(user.provider);
+    expect(config(openCodeEnv({}, { savedKey: false }))).not.toHaveProperty('provider');
   });
 
   it('keeps the user\'s own inline config, but not a permission that skips asking', () => {

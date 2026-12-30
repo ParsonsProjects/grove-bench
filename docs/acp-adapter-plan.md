@@ -83,9 +83,12 @@ Code: `src/main/adapters/acp/`.
   command to run, and is remembered (`agentSignIn` in app state) so the next
   draft asks first. An agent with a CLI sign-in can be checked for real
   (`checkSignIn`: a throwaway session in an empty folder); once a check or a
-  session gets in, it counts as signed in, not unchecked. When a key is
-  saved and the agent offers the key's method (Gemini CLI's
-  `gemini-api-key`), Grove calls `authenticate` with it and tries again.
+  session gets in, it counts as signed in, not unchecked. A saved key is
+  used over the agent's other sign-ins. Gemini CLI keeps to the sign-in in
+  its own settings, so when that isn't the key's (`signInMethod`), or it
+  turns the session down, Grove calls `authenticate` with the key's method
+  (`gemini-api-key`), which Gemini CLI remembers. OpenCode uses a key it
+  saved itself over the variable, so the inline config names Grove's.
 - **Install**: Grove never installs anything. A missing agent shows its
   install command with a copy button: the ACP Registry's when it lists an
   npm or Python package for it, else the preset's.

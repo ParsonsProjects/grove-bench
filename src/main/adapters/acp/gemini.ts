@@ -5,13 +5,18 @@
  * Standard or Enterprise still work, so a key saved in Grove is the way in
  * for most people.
  *
- * Gemini CLI reads the key from GEMINI_API_KEY when it hasn't been set to
- * another sign-in. When it has (the old Google sign-in), session/new is
- * turned down, and the adapter asks it to sign in with method
- * 'gemini-api-key', passing the key in `_meta['api-key']` (Gemini CLI 0.62,
- * `authenticate` in its ACP client). Gemini CLI then saves that choice in its
- * own settings.
+ * Gemini CLI reads the key from GEMINI_API_KEY only once it is set to sign in
+ * with a key. Set to another sign-in, it uses that one, or turns session/new
+ * down if it no longer works (the old Google sign-in). So the adapter asks it
+ * to sign in with method 'gemini-api-key', passing the key in
+ * `_meta['api-key']`. Gemini CLI then saves that choice in its own settings,
+ * so it is asked once, not at every start (Gemini CLI 0.74.1,
+ * acpSessionManager.ts and `authenticate` in acpRpcDispatcher.ts).
  */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { isRecord } from '../../persisted-state.js';
 import { checkKeyWithGet, type KeyCheckFetch } from '../key-check.js';
 
 /** Lists models, which any working key may do (Gemini API, models.list). */
@@ -25,4 +30,19 @@ export async function verifyGeminiKey(
   { fetchFn }: { fetchFn?: KeyCheckFetch } = {},
 ): Promise<boolean | null> {
   return checkKeyWithGet(GEMINI_KEY_CHECK_URL, { 'x-goog-api-key': key }, { refused: [400, 401, 403], label: 'gemini', fetchFn });
+}
+
+/** The sign-in method saved in Gemini CLI's own settings.json, which may have
+ *  comments. Null when none is, or the file can't be read. */
+export function geminiSignInMethod(env: Readonly<Record<string, string | undefined>>): string | null {
+  try {
+    const text = fs.readFileSync(path.join(env.GEMINI_CLI_HOME || os.homedir(), '.gemini', 'settings.json'), 'utf8');
+    const settings: unknown = JSON.parse(text.replace(/("(?:[^"\\]|\\.)*")|\/\/.*|\/\*[\s\S]*?\*\//g, '$1'));
+    const security = isRecord(settings) ? settings.security : null;
+    const auth = isRecord(security) ? security.auth : null;
+    const method = isRecord(auth) ? auth.selectedType : null;
+    return typeof method === 'string' && method ? method : null;
+  } catch {
+    return null;
+  }
 }

@@ -4,6 +4,8 @@
 //   auth     - session/new answers auth_required
 //   keyauth  - like Gemini CLI set to a retired sign-in: session/new is
 //              turned down until authenticate brings the key 'good-key'
+//   othersignin - like Gemini CLI set to a sign-in that works: takes
+//              sessions, and the key once authenticate brings it
 //   nohttp   - no HTTP MCP support
 //   deaf     - never answers a request to set its model, options or mode
 //   mute     - never answers initialize
@@ -128,7 +130,7 @@ async function prompt(params) {
   }
   if (text === 'env' || text.endsWith('\n\nenv')) {
     // What the adapter put in this process's environment.
-    const env = { key: process.env.FAKE_KEY_VAR ?? null, spawn: process.env.FAKE_SPAWN ?? null };
+    const env = { key: process.env.FAKE_KEY_VAR ?? null, spawn: process.env.FAKE_SPAWN ?? null, ...(scenario === 'othersignin' ? { keySignedIn } : {}) };
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(env) } });
     return { stopReason: 'end_turn' };
   }
@@ -275,7 +277,7 @@ async function handle(msg) {
           ...(scenario === 'roots' ? { sessionCapabilities: { additionalDirectories: {} } } : {}),
         },
         agentInfo: { name: 'fake', version: '1' },
-        authMethods: scenario === 'keyauth' ? [{ id: 'fake-api-key', name: 'API key' }] : [],
+        authMethods: scenario === 'keyauth' || scenario === 'othersignin' ? [{ id: 'fake-api-key', name: 'API key' }] : [],
       });
     case 'authenticate':
       if (params?.methodId !== 'fake-api-key' || params?._meta?.['api-key'] !== 'good-key') return fail(-32000, 'Bad key');

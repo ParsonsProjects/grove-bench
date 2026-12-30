@@ -727,6 +727,38 @@ describe('AcpAdapter', () => {
     handle.close();
   }, SPAWNS_TIMEOUT_MS);
 
+  it('uses the saved key when the agent is set to another sign-in that works, and asks only then', async () => {
+    let setTo: string | null = 'google';
+    const adapter = new AcpAdapter({
+      ...def('othersignin'),
+      apiKey: { envVar: 'FAKE_KEY_VAR', label: 'Fake key', helpUrl: 'https://example.com', authMethodId: 'fake-api-key' },
+      signInMethod: () => setTo,
+    });
+    const signedInWithKey = async () => {
+      const handle = await adapter.start(config());
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'env' });
+      const seen = await until(handle, 'result');
+      handle.close();
+      const reply = seen.find((e) => e.type === 'assistant_text') as { text: string };
+      return (JSON.parse(reply.text) as { keySignedIn: boolean }).keySignedIn;
+    };
+
+    // No key saved: its own sign-in is left alone.
+    expect(await signedInWithKey()).toBe(false);
+    savedKeys.set('fake-acp', 'good-key');
+    expect(await signedInWithKey()).toBe(true);
+    // Already set to the key, it isn't asked again.
+    setTo = 'fake-api-key';
+    expect(await signedInWithKey()).toBe(false);
+
+    setTo = 'google';
+    savedKeys.set('fake-acp', 'bad-key');
+    const refused: AdapterEvent[] = [];
+    for await (const e of (await adapter.start(config())).events) refused.push(e);
+    expect(refused.find((e) => e.type === 'error')).toMatchObject({ auth: true, keyRejected: true });
+  }, SPAWNS_TIMEOUT_MS);
+
   it('checks sign-in by opening a session it throws away', async () => {
     const checked = new AcpAdapter(def());
     // Never checked: assumed fine, and said to be unchecked.

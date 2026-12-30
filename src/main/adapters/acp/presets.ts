@@ -28,7 +28,7 @@ import type { AcpAgentDefinition } from './acp-adapter.js';
 import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
 import { withAgentIds } from './agent-ids.js';
 import { openCodeEnv, verifyOpenRouterKey } from './opencode.js';
-import { verifyGeminiKey } from './gemini.js';
+import { geminiSignInMethod, verifyGeminiKey } from './gemini.js';
 
 export const ACP_PRESETS: AcpAgentDefinition[] = [
   {
@@ -54,6 +54,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
       authMethodId: 'gemini-api-key',
     },
     verifyApiKey: (key) => verifyGeminiKey(key),
+    signInMethod: geminiSignInMethod,
     installCommand: 'npm install -g @google/gemini-cli',
     // https://geminicli.com/docs/cli/skills/. Google's docs don't say which
     // of the two wins on a name clash; guides say the .agents alias does

@@ -77,6 +77,10 @@ export interface AcpAgentDefinition {
   /** An API key the user can save in Grove; the agent gets it in
    *  `apiKey.envVar`, over any value inherited from Grove's environment. */
   apiKey?: ApiKeyDescriptor;
+  /** The sign-in method the agent itself is set to, for one that keeps to it
+   *  over a key in its environment. Null when there is none or it can't be
+   *  told. */
+  signInMethod?(env: Readonly<Record<string, string | undefined>>): string | null;
   /** Checks a key before it is saved (AgentAdapter.verifyApiKey). */
   verifyApiKey?(key: string): Promise<boolean | null>;
   /** Variables computed for each process from the environment it is about to
@@ -322,21 +326,28 @@ function isAuthRequired(e: unknown): e is JsonRpcError {
 }
 
 /**
- * Run a session request (new, resume, load), and when the agent turns it
- * down for sign-in, sign in once with the key saved in Grove, if the agent
- * offers the key's sign-in method (Gemini CLI's 'gemini-api-key'), and try
- * again. The key also reaches the agent in its environment variable, which
- * is enough unless the agent was set to sign in some other way.
+ * Run a session request (new, resume, load), signed in with the key saved in
+ * Grove. The key reaches the agent in its environment variable, which is
+ * enough unless the agent was set to sign in some other way. Then it is
+ * asked to sign in with the key, if it offers that method (Gemini CLI's
+ * 'gemini-api-key'): first when it says it is set to another one, which it
+ * would use without a word, else once it turns the request down.
  */
 async function withKeySignIn<T>(rpc: JsonRpcConnection, def: AcpAgentDefinition, init: AcpInitializeResponse | null, request: () => Promise<T>): Promise<T> {
+  const methodId = def.apiKey?.authMethodId;
+  const key = methodId && init?.authMethods?.some((m) => m?.id === methodId) ? getApiKey(def.id) : null;
+  if (!key) return request();
+  const signIn = () => rpc.request('authenticate', { methodId, _meta: { 'api-key': key } });
+  const setTo = def.signInMethod?.(process.env);
+  if (setTo && setTo !== methodId) {
+    await signIn();
+    return request();
+  }
   try {
     return await request();
   } catch (e) {
-    const methodId = def.apiKey?.authMethodId;
-    if (!isAuthRequired(e) || !methodId || !init?.authMethods?.some((m) => m?.id === methodId)) throw e;
-    const key = getApiKey(def.id);
-    if (!key) throw e;
-    await rpc.request('authenticate', { methodId, _meta: { 'api-key': key } });
+    if (!isAuthRequired(e)) throw e;
+    await signIn();
     return request();
   }
 }

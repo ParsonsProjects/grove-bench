@@ -17,6 +17,11 @@
  * - `opencode acp` also serves an HTTP API on 127.0.0.1. Without a password any
  *   program on the computer can use it, and it returns saved provider keys.
  *   Each process gets a random password, which nothing else needs.
+ * - An OpenRouter key it has saved itself (`opencode auth login`), or one in
+ *   the user's opencode.json, wins over OPENROUTER_API_KEY (1.18.32 and
+ *   1.19.6, provider.ts). So a key saved in Grove is also named in the inline
+ *   config, which wins over both; the config points at the variable and never
+ *   holds the key.
  *
  * The user's own OpenCode setup (sign-ins, opencode.json, plugins) still
  * applies; OPENCODE_CONFIG_CONTENT is merged over it, and over any
@@ -43,6 +48,14 @@ function withGrovePermission(permission: unknown, extra: RawRecord = {}): RawRec
   return { ...Object.fromEntries(theirs), ...ours };
 }
 
+/** `provider` with OpenRouter's key read from OPENROUTER_API_KEY. */
+function withSavedKey(provider: unknown): RawRecord {
+  const all = isRecord(provider) ? provider : {};
+  const openrouter = isRecord(all.openrouter) ? all.openrouter : {};
+  const options = isRecord(openrouter.options) ? openrouter.options : {};
+  return { ...all, openrouter: { ...openrouter, options: { ...options, apiKey: '{env:OPENROUTER_API_KEY}' } } };
+}
+
 /** Environment for one OpenCode process. `env` is what it would start with;
  *  `savedKey` says whether the OpenRouter key in it is the one saved in Grove,
  *  in which case new sessions start on OPENCODE_DEFAULT_MODEL (and its title
@@ -66,6 +79,7 @@ export function openCodeEnv(env: Readonly<Record<string, string | undefined>>, {
     agent: { ...agents, build: agent('build'), plan: agent('plan', { edit: 'deny' }) },
     ...(savedKey && !base.model ? { model: OPENCODE_DEFAULT_MODEL } : {}),
     ...(savedKey && !base.small_model ? { small_model: OPENCODE_DEFAULT_MODEL } : {}),
+    ...(savedKey ? { provider: withSavedKey(base.provider) } : {}),
   };
   return {
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
