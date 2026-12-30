@@ -174,6 +174,8 @@ export interface QuestionOption {
 
 export interface QuestionItem {
   question: string;
+  /** The question with nothing left out (ToolQuestion). */
+  full?: string;
   header: string;
   options: QuestionOption[];
   multiSelect: boolean;
@@ -2922,6 +2924,7 @@ class MessageStore {
     if (event.toolCategory === 'question') {
       const questions: QuestionItem[] = (toolViewOf(event).questions ?? []).map((q) => ({
         question: q.question,
+        ...(q.full ? { full: q.full } : {}),
         header: q.header ?? '',
         options: q.options.map((o) => ({ label: o.label, description: o.description ?? '' })),
         multiSelect: q.multiSelect === true,

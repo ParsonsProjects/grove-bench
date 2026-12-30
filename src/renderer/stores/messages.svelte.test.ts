@@ -532,12 +532,12 @@ describe('ingestEvent — permission_request', () => {
       toolUseId: 'tu-q2',
       requestId: 'req-q2',
       toolCategory: 'question',
-      toolView: { kind: 'question', questions: [{ question: 'Ship it?', options: [{ label: 'Yes' }, { label: 'No', description: 'Not yet' }] }] },
+      toolView: { kind: 'question', questions: [{ question: 'Ship it?', full: 'Ship it, all of it?', options: [{ label: 'Yes' }, { label: 'No', description: 'Not yet' }] }] },
     });
 
     const q = messageStore.getMessages(SID).find((m) => m.kind === 'question') as any;
     expect(q.questions).toEqual([{
-      question: 'Ship it?', header: '', multiSelect: false,
+      question: 'Ship it?', full: 'Ship it, all of it?', header: '', multiSelect: false,
       options: [{ label: 'Yes', description: '' }, { label: 'No', description: 'Not yet' }],
     }]);
   });

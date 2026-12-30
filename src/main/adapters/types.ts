@@ -584,6 +584,8 @@ export interface ProjectRuns {
 export interface ProjectRun {
   /** A line for the user to judge by. */
   text: string;
+  /** The same line with nothing cut, when `text` is cut short. */
+  full?: string;
   /** Names it and what it runs: a change makes it another one. The same in
    *  a project and its worktrees. */
   id: string;

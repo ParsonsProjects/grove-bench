@@ -32,6 +32,8 @@
   // Track selections per question (index in questions array → selected option indices)
   let selections = $state<Record<number, Set<number>>>({});
   let freeformText = $state('');
+  /** Questions shown with nothing left out (QuestionItem.full). */
+  let unfolded = $state<Record<number, boolean>>({});
   const uid = $props.id();
 
   function toggleOption(qIdx: number, optIdx: number, multiSelect: boolean) {
@@ -113,7 +115,10 @@
         <span class="{resolved ? 'text-muted-foreground' : 'text-status-attention'} font-bold">question</span>
         <span class="text-foreground font-medium">{q.header}</span>
       </div>
-      <p id="{uid}-{qIdx}" class="text-sm text-foreground mt-1 whitespace-pre-line break-words">{q.question}</p>
+      <p id="{uid}-{qIdx}" class="text-sm text-foreground mt-1 whitespace-pre-line break-words">{unfolded[qIdx] ? q.full : q.question}</p>
+      {#if q.full}
+        <Button variant="link" size="inline" aria-expanded={!!unfolded[qIdx]} onclick={() => { unfolded[qIdx] = !unfolded[qIdx]; }}>{unfolded[qIdx] ? 'Show less' : 'Show all of it'}</Button>
+      {/if}
 
       {#if q.options.length > 0}
         <div class="flex flex-col gap-1 mt-2" role="group" aria-labelledby="{uid}-{qIdx}" aria-describedby={!resolved && q.multiSelect ? `${uid}-${qIdx}-many` : undefined}>

@@ -43,6 +43,8 @@ export interface ToolTextEdit {
 /** A question an agent puts to the user, with the answers it offers. */
 export interface ToolQuestion {
   question: string;
+  /** The question with nothing left out, when `question` is cut short. */
+  full?: string;
   /** A short label for the question, e.g. "Database". */
   header?: string;
   options: Array<{ label: string; description?: string }>;
