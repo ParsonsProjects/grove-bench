@@ -26,6 +26,8 @@ import * as memoryCompact from './memory-compact.js';
 import * as followUps from './follow-ups.js';
 import { adapterRegistry } from './adapters/index.js';
 import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-accounts.js';
+import { removedAgentMessage } from './adapters/acp/agent-ids.js';
+import { goneAgentName } from '../shared/acp-agents.js';
 import type { AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMessage } from './adapters/types.js';
 import { checkProjectSettings, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
@@ -473,7 +475,7 @@ class AgentSessionManager {
     const adapterType = opts.adapterType ?? adapterRegistry.getDefault().id;
     const adapter = adapterRegistry.get(adapterType);
     if (!adapter) {
-      throw new Error(isClaudeAccountId(adapterType) ? removedAccountMessage(adapterType) : `Unknown agent adapter: ${adapterType}`);
+      throw new Error(isClaudeAccountId(adapterType) ? removedAccountMessage(adapterType) : removedAgentMessage(adapterType));
     }
     // Record the agent so a restart resumes this conversation on it and its
     // background tasks (memory notes, commit messages) use it.
@@ -3361,8 +3363,7 @@ class AgentSessionManager {
    */
   async switchAgent(id: string, adapterId: string, opts: { transcript: boolean }): Promise<void> {
     const session = this.sessions.get(id);
-    if (!session) throw new Error(`Thread ${id} not found`);
-    if (session.agentType === adapterId) return;
+    if (session?.agentType === adapterId) return;
     const adapter = adapterRegistry.get(adapterId);
     if (!adapter) throw new Error(`Unknown agent: ${adapterId}`);
 
@@ -3376,6 +3377,7 @@ class AgentSessionManager {
     if (ready.authenticated === false && !keyOk) {
       throw new Error(`${adapter.displayName} isn't signed in. Sign in (Settings > Agents), then switch.`);
     }
+    if (!session) return this.switchFromGoneAgent(id, adapter, opts.transcript);
 
     // Its background agents and shells end with it: the thread says so below.
     const tasks = session.queryHandle && !session.agentEnded ? (session.liveBackgroundTasks ?? []).filter((t) => !t.observerOwned) : [];
@@ -3469,6 +3471,35 @@ class AgentSessionManager {
     // stopped, so nothing it still sends is taken for the new agent's; then
     // the new agent starts in its place (or on wake, for a sleeping thread).
     await this.stopQuery(id, swap);
+  }
+
+  /** Switch a thread whose agent is gone from Settings, so it can't start to
+   *  be switched as above. Recorded for its next start, which is on
+   *  `adapter`, in a new session. */
+  private async switchFromGoneAgent(id: string, adapter: AgentAdapter, transcript: boolean): Promise<void> {
+    const from = await worktreeManager.getAdapterType(id);
+    const worktree = await worktreeManager.getWorktreeOrManifest(id);
+    const [fromSession, fromModel] = [await worktreeManager.getProviderSessionId(id), await worktreeManager.getModel(id)];
+    if (!worktree || !from || adapterRegistry.get(from) || this.sessions.has(id)) throw new Error(`Thread ${id} not found`);
+    await worktreeManager.saveAdapterType(id, adapter.id);
+    await worktreeManager.saveProviderSessionId(id, '');
+    await worktreeManager.saveModel(id, null);
+    if (worktree.path !== worktree.repoPath) {
+      await worktreeManager.writeAgentSettings(worktree.path, worktree.repoPath, adapter.id)
+        .catch((e) => logger.warn(`Could not write ${adapter.displayName}'s worktree settings for ${id}:`, e));
+    }
+    const fromName = goneAgentName(from);
+    this.events.ensureDir();
+    const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
+    this.events.append(log, {
+      type: 'agent_changed', from, to: adapter.id, fromName, toName: adapter.displayName, transcript,
+      ...(fromSession && { fromSession, ...(fromModel && { fromModel }) }),
+    });
+    this.events.append(log, {
+      type: 'status', newConversation: true,
+      message: `Switched from ${fromName} to ${adapter.displayName}. ${transcript ? 'It gets a transcript of this thread with your next message.' : 'It starts without the thread so far, which stays above.'}`,
+    });
+    this.events.flushSync(log);
   }
 
   /** The session `adapter` can carry on in when the thread is switched to it. */

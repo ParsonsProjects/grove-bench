@@ -16,6 +16,7 @@
   import { planAlertStore } from '../stores/planAlerts.svelte.js';
   import { agentModelsStore, type ModelOption } from '../stores/agentModels.svelte.js';
   import type { AgentSummary } from '../../shared/types.js';
+  import { goneAgentName } from '../../shared/acp-agents.js';
   import { controlSummary } from '../lib/control-hint.js';
   import AgentSettingsPanel from './AgentSettingsPanel.svelte';
   import AgentSettingsTrigger from './AgentSettingsTrigger.svelte';
@@ -38,7 +39,7 @@
   // Sessions always carry an agentType; the first registered adapter is the
   // default for anything that predates it (demo data, old manifests).
   let agentType = $derived(session?.agentType || adapters[0]?.id || '');
-  let agentName = $derived(adapters.find((a) => a.id === agentType)?.displayName || agentType || 'Agent');
+  let agentName = $derived(adapters.find((a) => a.id === agentType)?.displayName || goneAgentName(agentType) || 'Agent');
   /** The agents to pick from: this conversation's agent, and the ones a new
    *  conversation can start with (alpha agents once turned on in Settings). */
   let agentChoices = $derived(adapters.filter((a) => a.id === agentType || offeredForNew(a, settingsStore.current.enabledAlphaAgents)));
@@ -106,6 +107,9 @@
     switchError = '';
     try {
       await window.groveBench.switchAgent(sessionId, adapterId, transcript);
+      // Said here for a thread that isn't running, which sends no events: one
+      // whose agent was gone starts on the new one (App.svelte).
+      if (session) session.agentType = adapterId;
       open = false;
     } catch (e) {
       switchError = stripIpcErrorPrefix(e instanceof Error ? e.message : String(e));

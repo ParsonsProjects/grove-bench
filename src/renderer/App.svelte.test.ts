@@ -8,6 +8,7 @@ import App from './App.svelte';
 import { store } from './stores/sessions.svelte.js';
 import { messageStore } from './stores/messages.svelte.js';
 import { settingsStore } from './stores/settings.svelte.js';
+import { agentsStore } from './stores/agents.svelte.js';
 import { draftStore } from './stores/draft.svelte.js';
 import { pickedProjectStore } from './stores/pickedProject.svelte.js';
 import { boardStore } from './stores/board.svelte.js';
@@ -550,6 +551,38 @@ describe('App auto-resume', () => {
     store.activeSessionId = 's';
     flushSync();
     expect(mockGroveBench.resumeSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows a thread whose agent is gone, and starts it once another agent is picked', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue([]);
+    getOpenTabs.mockResolvedValue([]);
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    render(App);
+    await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+    const { list, loaded } = agentsStore;
+    agentsStore.list = [{ id: 'claude-code', displayName: 'Claude Agent', capabilities: {} }];
+    agentsStore.loaded = true;
+    mockGroveBench.resumeSession.mockClear();
+    mockGroveBench.resumeSession.mockRejectedValueOnce(new Error('This thread ran on an agent that has been removed (codex).'));
+    try {
+      store.sessions = [{ id: 's', branch: 'feat-s', repoPath: '/repo', status: 'stopped', agentType: 'acp-codex' }] as any;
+      store.activeSessionId = 's';
+      flushSync();
+      // Failed, with its pane and so its message box, and not tried in a loop.
+      await vi.waitFor(() => expect(store.sessions[0].status).toBe('error'));
+      flushSync();
+      expect(mockGroveBench.resumeSession).toHaveBeenCalledTimes(1);
+
+      mockGroveBench.resumeSession.mockResolvedValue({ id: 's' });
+      store.sessions[0].agentType = 'claude-code';
+      flushSync();
+      await vi.waitFor(() => expect(mockGroveBench.resumeSession).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(store.sessions[0].status).toBe('running'));
+    } finally {
+      agentsStore.list = list;
+      agentsStore.loaded = loaded;
+    }
   });
 
   it('still resumes an agent that stops after it connected', async () => {

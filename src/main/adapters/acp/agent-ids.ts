@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { AcpAgentSetting } from '../../../shared/types.js';
-import { freeAgentId } from '../../../shared/acp-agents.js';
+import { freeAgentId, goneAgentName } from '../../../shared/acp-agents.js';
 import { slugify } from '../../../shared/slug.js';
 
 /**
@@ -21,4 +21,9 @@ export function withAgentIds<T extends AcpAgentSetting>(agents: readonly T[]): T
     taken.add(id);
     return { ...agent, id };
   });
+}
+
+/** Why a thread whose agent is gone from Settings can't start. */
+export function removedAgentMessage(adapterId: string): string {
+  return `This thread ran on an agent that has been removed (${goneAgentName(adapterId)}). Add it again under the same name in Settings > Agents and restart Grove Bench, or pick another agent for this thread under its message box.`;
 }

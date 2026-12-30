@@ -198,6 +198,7 @@ describe('SessionControlsPopover', () => {
     await pickCodex();
     await fireEvent.click(screen.getByRole('button', { name: 'Switch without it' }));
     expect(mockGroveBench.switchAgent).toHaveBeenCalledWith(SID, 'codex', false);
+    await waitFor(() => expect(store.sessions[0].agentType).toBe('codex'));
   });
 
   it('opens a draft with another agent in the same project instead, leaving this conversation alone', async () => {

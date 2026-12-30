@@ -60,6 +60,7 @@ vi.mock('./worktree-manager.js', () => ({
   worktreeManager: {
     saveProviderSessionId: vi.fn().mockResolvedValue(undefined),
     updateLastActive: vi.fn().mockResolvedValue(undefined),
+    getProviderSessionId: vi.fn().mockResolvedValue(undefined),
     saveModel: vi.fn().mockResolvedValue(undefined),
     savePermissionMode: vi.fn().mockResolvedValue(undefined),
     getModel: vi.fn().mockResolvedValue(undefined),
@@ -438,7 +439,7 @@ describe('AgentSessionManager.createSession()', () => {
       repoPath: '/repo',
       window: win,
       adapterType: 'nonexistent',
-    })).rejects.toThrow('Unknown agent adapter: nonexistent');
+    })).rejects.toThrow(/an agent that has been removed \(nonexistent\)\. Add it again/);
   });
 
   it('passes permission mode and system prompt to adapter config', async () => {
@@ -7931,6 +7932,35 @@ describe('AgentSessionManager.switchAgent', () => {
       expect(sessionManager.canReturnToAgent('sw-back-clear', 'other')).toBe(false);
       await sessionManager.destroySession('sw-back-clear');
     });
+  });
+
+  it('switches a thread whose agent is gone without starting it', async () => {
+    const { worktreeManager } = await import('./worktree-manager.js');
+    const other = otherAgent();
+    vi.mocked(worktreeManager.getWorktreeOrManifest).mockResolvedValue({ id: 'sw-gone', path: '/wt/sw-gone', repoPath: '/repo', branch: 'main' } as never);
+    vi.mocked(worktreeManager.getAdapterType).mockResolvedValue('acp-codex');
+    vi.mocked(worktreeManager.getProviderSessionId).mockResolvedValueOnce('old-session');
+    vi.mocked(fs.appendFileSync).mockClear();
+    try {
+      await sessionManager.switchAgent('sw-gone', 'other', { transcript: true });
+      expect(other.handles).toHaveLength(0);
+      expect(worktreeManager.saveAdapterType).toHaveBeenCalledWith('sw-gone', 'other');
+      expect(worktreeManager.saveProviderSessionId).toHaveBeenCalledWith('sw-gone', '');
+      expect(worktreeManager.saveModel).toHaveBeenCalledWith('sw-gone', null);
+      expect(worktreeManager.writeAgentSettings).toHaveBeenCalledWith('/wt/sw-gone', '/repo', 'other');
+      const logged = vi.mocked(fs.appendFileSync).mock.calls.flatMap(([, lines]) => String(lines).trim().split('\n').map((l) => JSON.parse(l) as unknown));
+      expect(logged).toEqual([
+        { type: 'agent_changed', from: 'acp-codex', to: 'other', fromName: 'codex', toName: 'Other Agent', transcript: true, fromSession: 'old-session' },
+        expect.objectContaining({ type: 'status', newConversation: true, message: expect.stringContaining('Switched from codex to Other Agent') }),
+      ]);
+
+      // One whose agent is still there isn't switched behind its back.
+      vi.mocked(worktreeManager.getAdapterType).mockResolvedValue('mock');
+      await expect(sessionManager.switchAgent('sw-gone', 'other', { transcript: true })).rejects.toThrow(/not found/);
+    } finally {
+      vi.mocked(worktreeManager.getWorktreeOrManifest).mockResolvedValue(undefined);
+      vi.mocked(worktreeManager.getAdapterType).mockResolvedValue(undefined);
+    }
   });
 
   it('refuses an agent it doesn\'t know', async () => {

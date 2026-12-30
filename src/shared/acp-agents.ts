@@ -5,6 +5,12 @@
  *  take a built-in id. */
 export const CUSTOM_ACP_PREFIX = 'acp-';
 
+/** What to call an agent that is gone from Settings, whose name went with
+ *  it: its id, which was made from that. */
+export function goneAgentName(adapterId: string): string {
+  return adapterId.startsWith(CUSTOM_ACP_PREFIX) ? adapterId.slice(CUSTOM_ACP_PREFIX.length) : adapterId;
+}
+
 /** `id`, or with a number after it when another agent has it already. */
 export function freeAgentId(id: string, taken: ReadonlySet<string>): string {
   let free = id;
