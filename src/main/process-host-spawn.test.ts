@@ -3,9 +3,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
 // cross-spawn's parse, as it would wrap an npm shim on Windows, recorded.
-// `file` is the program it found: only those in `found`.
 const parseCalls: Array<{ command: string; args: readonly string[] }> = [];
-const found = new Map<string, string>();
 vi.mock('cross-spawn', () => ({
   default: {
     _parse: (command: string, args: readonly string[], options: Record<string, unknown>) => {
@@ -14,13 +12,15 @@ vi.mock('cross-spawn', () => ({
         command: 'cmd.exe',
         args: ['/d', '/s', '/c', `"${[command, ...args].join(' ')}"`],
         options: { ...options, windowsVerbatimArguments: true },
-        file: found.get(command),
       };
     },
   },
 }));
 
+import fs from 'node:fs';
+import type { SpawnOptions } from 'node:child_process';
 import crossSpawnModule from 'cross-spawn';
+import { NO_CWD_LOOKUP, notFoundError } from './process-host-launch.js';
 import { createSpawnRunner, HostedProcess, TREE_KILL_ANSWER_MS, type KillTree, type ProcessCommand } from './process-host-spawn.js';
 import type { SpawnEvent } from './process-host-protocol.js';
 import { killTreeWith } from './process-tree-kill.js';
@@ -44,7 +44,7 @@ const startedPids: number[] = [];
 afterEach(() => {
   vi.useRealTimers();
   setPlatform(realPlatform);
-  found.clear();
+  vi.restoreAllMocks();
   parseCalls.length = 0;
   for (const pid of startedPids.splice(0)) if (isRunning(pid)) process.kill(pid);
 });
@@ -405,9 +405,49 @@ describe('createSpawnRunner', () => {
       throw new Error('not starting it');
     }) as unknown as Parameters<typeof createSpawnRunner>[2];
     const runner = createSpawnRunner(() => {}, noKill, fakeSpawn);
+    setPlatform('linux');
     runner.handle({ type: 'spawn', id: 1, file: 'claude', args: ['mcp', 'remove', '"my server"'], cwd: '/w', shell: true, findCommand: true });
     expect(parseCalls).toEqual([]);
     expect(calls).toEqual([{ file: 'claude mcp remove "my server"', args: [], options: { cwd: '/w', env: undefined, stdio: 'pipe', windowsHide: true, shell: true } }]);
+  });
+
+  it('on Windows, gives the shell the full path of a command on PATH, and has it leave its folder out of its own search', () => {
+    setPlatform('win32');
+    const claude = 'C:\\Users\\me\\npm bin\\claude.cmd';
+    vi.spyOn(fs, 'statSync').mockImplementation(((file: string) => {
+      if (file.toLowerCase() === claude.toLowerCase()) return { isFile: () => true };
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }) as unknown as typeof fs.statSync);
+    const calls: Array<{ file: string; options: SpawnOptions }> = [];
+    const events: SpawnEvent[] = [];
+    const fakeSpawn = ((file: string, _args: readonly string[], options: SpawnOptions) => {
+      calls.push({ file, options });
+      throw new Error('not starting it');
+    }) as unknown as Parameters<typeof createSpawnRunner>[2];
+    const runner = createSpawnRunner((event) => events.push(event), noKill, fakeSpawn);
+    const env = { Path: 'C:\\Users\\me\\npm bin', PATHEXT: '.exe;.cmd' };
+    runner.handle({ type: 'spawn', id: 1, file: 'claude', args: ['mcp', 'list'], cwd: 'C:\\wt', env, shell: true });
+    // One already given by its path is left as it is.
+    runner.handle({ type: 'spawn', id: 2, file: '"C:\\bin\\claude.exe"', args: ['auth', 'status'], env, shell: true });
+    // Left to cmd.exe, this would run a `missing.cmd` in the worktree.
+    runner.handle({ type: 'spawn', id: 3, file: 'missing', args: [], cwd: 'C:\\wt', env, shell: true });
+    expect(calls.map((c) => c.file)).toEqual([`"${claude}" mcp list`, '"C:\\bin\\claude.exe" auth status']);
+    expect(calls[0].options).toMatchObject({ cwd: 'C:\\wt', shell: true, env: { ...env, [NO_CWD_LOOKUP]: '1' } });
+    expect(calls[1].options.env).toEqual({ ...env, [NO_CWD_LOOKUP]: '1' });
+  });
+
+  it('on Windows, looks for any command given by name as cross-spawn does, asked to or not', () => {
+    setPlatform('win32');
+    const calls: string[] = [];
+    const fakeSpawn = ((file: string) => {
+      calls.push(file);
+      throw new Error('not starting it');
+    }) as unknown as Parameters<typeof createSpawnRunner>[2];
+    const runner = createSpawnRunner(() => {}, noKill, fakeSpawn);
+    runner.handle({ type: 'spawn', id: 1, file: 'git', args: ['submodule', 'update'], cwd: 'C:\\wt' });
+    runner.handle({ type: 'spawn', id: 2, file: 'C:\\app\\claude.exe', args: [], cwd: 'C:\\wt' });
+    expect(parseCalls).toEqual([{ command: 'git', args: ['submodule', 'update'] }]);
+    expect(calls).toEqual(['cmd.exe', 'C:\\app\\claude.exe']);
   });
 
   it('runs a real command line in a shell', async () => {
@@ -417,9 +457,12 @@ describe('createSpawnRunner', () => {
         events.push(event);
         if (event.type === 'close') resolve();
       }, noKill);
-      runner.handle({ type: 'spawn', id: 3, file: 'echo', args: ['one', 'two'], shell: true });
+      runner.handle({
+        type: 'spawn', id: 3, file: `"${process.execPath}"`, args: ['-p', '"1 + 1"'], shell: true,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      });
     });
-    expect(events.filter((e) => e.type === 'stdout').map((e) => (e as { data: string }).data).join('').trim()).toBe('one two');
+    expect(text(events, 'stdout').trim()).toBe('2');
     expect(events).toContainEqual({ type: 'exit', id: 3, code: 0, signal: null });
   });
 
@@ -455,41 +498,23 @@ describe('createSpawnRunner', () => {
     expect(calls[1].options).toMatchObject({ stdio: 'pipe' });
   });
 
-  describe('a command it was asked to find, that ends with exit code 1', () => {
-    /** Start `file` (found as a shell would, unless `findCommand` is false)
-     *  on a stand-in process that exits 1, as cmd.exe does for a command
-     *  that isn't there. */
-    function exitsOne(file: string, findCommand = true) {
-      const events: SpawnEvent[] = [];
-      const child = Object.assign(new EventEmitter(), { pid: 77, stdin: new PassThrough(), stdout: null, stderr: null, kill: () => true });
-      const runner = createSpawnRunner((event) => events.push(event), noKill, (() => child) as unknown as Parameters<typeof createSpawnRunner>[2]);
-      runner.handle({ type: 'spawn', id: 4, file, args: ['install'], findCommand });
-      child.emit('exit', 1, null);
-      child.emit('close', 1, null);
-      return events.filter((e) => e.type !== 'stdout-end' && e.type !== 'stderr-end');
+  it("reports a command that isn't on PATH as ENOENT, on the next tick, with nothing started", async () => {
+    const parse = vi.spyOn(crossSpawnModule, '_parse').mockImplementation((command) => { throw notFoundError(command); });
+    const events: SpawnEvent[] = [];
+    const spawn = vi.fn();
+    try {
+      const runner = createSpawnRunner((event) => events.push(event), noKill, spawn);
+      runner.handle({ type: 'spawn', id: 4, file: 'npm', args: ['install'], findCommand: true });
+      expect(events).toEqual([]);
+      await settle();
+    } finally {
+      parse.mockRestore();
     }
-
-    it("on Windows, when it wasn't found (cmd.exe: \"is not recognized\"), is ENOENT, as Node reports a missing program", () => {
-      setPlatform('win32');
-      expect(exitsOne('npm')).toEqual([
-        { type: 'spawned', id: 4, pid: 77, launchMs: expect.any(Number), findMs: expect.any(Number) },
-        { type: 'error', id: 4, error: expect.objectContaining({ code: 'ENOENT', syscall: 'spawn npm', path: 'npm', message: 'spawn npm ENOENT' }) },
-        { type: 'close', id: 4 },
-      ]);
-    });
-
-    it('on Windows, when it was found, is a failure like any other', () => {
-      setPlatform('win32');
-      found.set('npm', 'C:\\Program Files\\nodejs\\npm.cmd');
-      expect(exitsOne('npm')).toContainEqual({ type: 'exit', id: 4, code: 1, signal: null });
-    });
-
-    it('elsewhere, or when not asked to find it, is a failure like any other', () => {
-      setPlatform('linux');
-      expect(exitsOne('npm')).toContainEqual({ type: 'exit', id: 4, code: 1, signal: null });
-      setPlatform('win32');
-      expect(exitsOne('C:\\tools\\agent.exe', false)).toContainEqual({ type: 'exit', id: 4, code: 1, signal: null });
-    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      { type: 'error', id: 4, error: expect.objectContaining({ code: 'ENOENT', syscall: 'spawn npm', path: 'npm', message: 'spawn npm ENOENT' }) },
+      { type: 'close', id: 4 },
+    ]);
   });
 
   it('ignores input for a process it does not have', () => {

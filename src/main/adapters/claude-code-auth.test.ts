@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import path from 'node:path';
 
 // The CLI lookup runs in the process host (runProcess) and the claude CLI
 // in the agent host (runInAgentHost), never here.
@@ -189,7 +190,7 @@ describe('ClaudeCodeAdapter.checkPrerequisites()', () => {
     const lookup = process.platform === 'win32' ? 'where.exe' : 'which';
     // The lookup needs no shell; `auth status` runs as the CLI always has,
     // its command line in a shell.
-    expect(runMock.mock.calls).toEqual([[lookup, ['claude'], { timeout: 10_000, idempotent: true }]]);
+    expect(runMock.mock.calls).toEqual([[lookup, ['claude'], { cwd: path.dirname(process.execPath), timeout: 10_000, idempotent: true }]]);
     expect(agentRunMock.mock.calls).toEqual([
       ['/usr/bin/claude', ['auth', 'status', '--json'], { timeout: 15_000, idempotent: true, shell: true }],
     ]);

@@ -1,23 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
 import { createSpawnRunner, HostedProcess, type ProcessCommand } from './process-host-spawn.js';
 
 // npm install starts in the agent host (spawnProcess), never here.
 const hosted = vi.hoisted(() => ({ spawnProcess: vi.fn() }));
 vi.mock('./process-host.js', () => ({ spawnProcess: hosted.spawnProcess }));
-// cross-spawn's parse as on Windows with npm not on PATH: it found no
-// `file`, so cmd.exe runs the command.
+// cross-spawn's parse as on Windows, where npm is a .cmd shim that cmd.exe
+// runs.
 vi.mock('cross-spawn', () => ({
   default: {
     _parse: (command: string, args: readonly string[], options: Record<string, unknown>) => ({
       command: 'cmd.exe',
       args: ['/d', '/s', '/c', `"${[command, ...args].join(' ')}"`],
       options: { ...options, windowsVerbatimArguments: true },
-      file: undefined,
     }),
   },
 }));
@@ -26,7 +23,9 @@ vi.mock('./logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
+import crossSpawn from 'cross-spawn';
 import { execa } from 'execa';
+import { findOnPathOnly } from './process-host-launch.js';
 import { detectPackageManager, installDependencies } from './deps-install.js';
 
 /** A running install, driven by the test as the host would drive it, and
@@ -67,11 +66,6 @@ function spawnHere(spawn: Parameters<typeof createSpawnRunner>[2]) {
     proc.connect((command) => runner.handle({ ...command, id: 1 }));
     return proc;
   });
-}
-
-/** A stand-in for the process Node starts, its stdout ignored. */
-function fakeChild() {
-  return Object.assign(new EventEmitter(), { pid: 4321, stdin: new PassThrough(), stdout: null, stderr: new PassThrough(), kill: () => true });
 }
 
 /** Let stream events (they come on the next tick) run. */
@@ -194,18 +188,22 @@ describe('installDependencies', () => {
     await expect(done).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('rejects with ENOENT on Windows too, where cmd.exe runs the missing npm and exits 1', async () => {
+  it('rejects with ENOENT on Windows too, where npm is looked for before anything starts', async () => {
     setPlatform('win32');
-    const cmd = fakeChild();
-    spawnHere((() => cmd) as unknown as Parameters<typeof createSpawnRunner>[2]);
-    const done = installDependencies('C:\\wt', 'npm', new AbortController().signal);
-    cmd.stderr.end("'npm' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n");
-    await settle();
-    cmd.emit('exit', 1, null);
-    cmd.emit('close', 1, null);
-    // Not "npm install failed": the caller skips an ENOENT quietly.
-    await expect(done).rejects.toMatchObject({ code: 'ENOENT', syscall: 'spawn npm' });
-    await expect(done).rejects.not.toHaveProperty('exitCode');
+    const parse = crossSpawn._parse;
+    const spawn = vi.fn();
+    try {
+      // As in the hosts (process-host-child.ts), with npm nowhere on PATH.
+      findOnPathOnly(crossSpawn, () => false);
+      spawnHere(spawn);
+      const done = installDependencies('C:\\wt', 'npm', new AbortController().signal);
+      // Not "npm install failed": the caller skips an ENOENT quietly.
+      await expect(done).rejects.toMatchObject({ code: 'ENOENT', syscall: 'spawn npm' });
+      await expect(done).rejects.not.toHaveProperty('exitCode');
+    } finally {
+      crossSpawn._parse = parse;
+    }
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it('settles when Node throws the start (the agent host down, so it starts here)', async () => {

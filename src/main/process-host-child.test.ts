@@ -16,11 +16,13 @@ vi.mock('execa', async (importOriginal) => {
   return { execa: (...args: unknown[]) => { execaCalls.push(args); return actual.execa(...args); } };
 });
 
+const realPlatform = process.platform;
 /** Real processes a test started, to stop if a failed test left them running. */
 const startedPids: number[] = [];
 
 afterEach(() => {
   delete (process as { parentPort?: unknown }).parentPort;
+  Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true });
   execaCalls.length = 0;
   for (const pid of startedPids.splice(0)) if (isRunning(pid)) process.kill(pid);
 });
@@ -47,6 +49,15 @@ describe('process host (its own process)', () => {
   it('says it is ready, once it can take requests', async () => {
     const { posted } = await startHost();
     expect(posted).toEqual([HOST_READY]);
+  });
+
+  it('finds commands on PATH only, on Windows: one that is not there never starts', async () => {
+    const PATH = process.platform === 'win32' ? '' : process.env.PATH;
+    const host = await startHost();
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    host.send({ id: 1, file: 'node', args: ['--version'], options: { env: { PATH } } });
+    await vi.waitFor(() => expect(host.posted).toContainEqual(expect.objectContaining({ id: 1 })));
+    expect(host.posted.at(-1)).toMatchObject({ id: 1, ok: false, error: { code: 'ENOENT', message: 'spawn node ENOENT' } });
   });
 
   it('kills a process it started, and the process that one started, from here, before the close', async () => {

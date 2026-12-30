@@ -2279,7 +2279,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     let claudePath: string | undefined;
     try {
       const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
-      const { stdout } = await runProcess(cmd, ['claude'], { timeout: CLI_LOOKUP_TIMEOUT_MS, idempotent: true });
+      // From Grove's own folder: `where` looks in its working folder first,
+      // which is a project's when Grove was started from one.
+      const { stdout } = await runProcess(cmd, ['claude'], { cwd: path.dirname(process.execPath), timeout: CLI_LOOKUP_TIMEOUT_MS, idempotent: true });
       claudePath = pickCliPath(stdout);
     } catch {
       // `where`/`which` failed — try known Windows install locations
