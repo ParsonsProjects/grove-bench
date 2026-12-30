@@ -443,8 +443,9 @@ export type AgentEvent =
   | { type: 'task_progress'; taskId: string; toolUseId?: string; description: string; summary?: string; lastToolName?: string; totalTokens: number; toolUses: number; durationMs: number }
   | { type: 'task_notification'; taskId: string; toolUseId?: string; taskStatus: 'completed' | 'failed' | 'stopped'; summary: string; outputFile: string; totalTokens?: number; toolUses?: number; durationMs?: number }
   /** Authoritative list of every live background task (replace semantics).
-   *  Foreground tasks, which the turn waits on, aren't in it. */
-  | { type: 'background_tasks_changed'; tasks: LiveBackgroundTask[] }
+   *  Foreground tasks, which the turn waits on, aren't in it. `at`: when the
+   *  agent sent it (epoch ms), which main adds (see openCutOff). */
+  | { type: 'background_tasks_changed'; tasks: LiveBackgroundTask[]; at?: number }
   // Auth status
   | { type: 'auth_status'; isAuthenticating: boolean; output: string[]; authError?: string }
   // Tool use summary (after compaction)

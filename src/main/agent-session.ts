@@ -999,6 +999,7 @@ class AgentSessionManager {
         // task running for good.
         if (event.type === 'background_tasks_changed' && session.queryHandle === handle) {
           setBackgroundTasks(session, event.tasks);
+          event.at = Date.now();
           // A turn that reports on the agents comes next, and its end runs a
           // held restart. For when none does.
           if (session.restartAfterTurn && !working(session)) setTimeout(() => this.runHeldRestart(session), this.reportWaitMs).unref();
