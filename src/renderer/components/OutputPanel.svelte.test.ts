@@ -378,7 +378,8 @@ describe('OutputPanel — bookmark jumps', () => {
 
     store.activeSessionId = SID;
     await vi.waitFor(() => expect(messageStore.pendingJumpBySession[SID]).toBeUndefined());
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    // The scroll is a frame after the jump is done.
+    await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
     expect(messageStore.getViewMode(SID)).toBe('summary');
     messageStore.viewModeBySession = {};
   });
