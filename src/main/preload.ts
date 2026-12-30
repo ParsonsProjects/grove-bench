@@ -198,6 +198,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.AGENT_GET_USAGE, sessionId),
   switchAgent: (sessionId: string, adapterId: string, transcript: boolean) =>
     ipcRenderer.invoke(IPC.AGENT_SWITCH, sessionId, adapterId, transcript),
+  canReturnToAgent: (sessionId: string, adapterId: string) =>
+    ipcRenderer.invoke(IPC.AGENT_CAN_RETURN, sessionId, adapterId),
   getCachedUsage: (adapterId: string) =>
     ipcRenderer.invoke(IPC.AGENT_GET_CACHED_USAGE, adapterId),
   setControl: (sessionId: string, controlId: string, value: string) =>
@@ -481,6 +483,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.PTY_KILL, sessionId),
   ptyIsAlive: (sessionId: string) =>
     ipcRenderer.invoke(IPC.PTY_IS_ALIVE, sessionId),
+  terminalShells: () =>
+    ipcRenderer.invoke(IPC.PTY_SHELLS),
   onPtyData: (sessionId: string, callback: (data: string) => void) => {
     const channel = `${IPC.PTY_DATA}:${sessionId}`;
     const handler = (_event: Electron.IpcRendererEvent, data: string) => callback(data);

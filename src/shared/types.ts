@@ -8,6 +8,7 @@ import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.j
 import type { PreviewEmulation } from './preview-emulation.js';
 import type { SidebarViewFolds, SidebarViewsState } from './sidebar-views.js';
 import type { BoardViewsState } from './board-views.js';
+import type { ShellCommand } from './shell-command.js';
 
 // ─── Worktree ───
 
@@ -192,7 +193,7 @@ export interface AgentPrerequisiteStatus {
   signInCheckable?: boolean;
   /** When the agent isn't installed: the command that installs it, for the
    *  user to copy and run (Grove never runs it). */
-  installCommand?: string;
+  installCommand?: ShellCommand;
   /** Conversations run the installed program, so a saved key alone isn't
    *  enough (ACP agents; Claude Code runs on the SDK's own copy). */
   installRequired?: boolean;
@@ -220,7 +221,7 @@ export interface AgentPrerequisiteStatus {
     accountLabel: string;
     accountDetail?: string;
     cliName: string;
-    command: string;
+    command: ShellCommand;
     setupUrl: string;
   };
 }
@@ -478,7 +479,10 @@ export type AgentEvent =
   // The user switched the conversation to another agent. Kept in the log:
   // it marks who answered which turns, and `transcript` says whether the new
   // agent gets a short transcript with the next message (agent-handoff.ts).
-  | { type: 'agent_changed'; from: string; to: string; fromName: string; toName: string; transcript: boolean }
+  // `fromSession` and `fromModel`: the old agent's own session and model, for
+  // going back to it. `returned`: the new agent carries on in the session it
+  // had here before (agent-conversation.ts).
+  | { type: 'agent_changed'; from: string; to: string; fromName: string; toName: string; transcript: boolean; fromSession?: string; fromModel?: string; returned?: true }
   // The agent changed its own controls (an ACP agent leaving plan mode by
   // itself). Main records the values and sends controls_sync instead, so this
   // never reaches the renderer or the event log.
@@ -1852,8 +1856,10 @@ export type PreviewKeyForward =
   | { action: 'focusAddress' }
   | { action: 'key'; key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
 
-/** What starting a thread's terminal did; `error` says why it didn't. */
-export type PtySpawnResult = { ok: true } | { ok: false; error: string };
+/** What starting a thread's terminal did; `error` says why it didn't.
+ *  `missingShell`: the shell picked in Settings isn't on this PC, so it runs
+ *  Command Prompt. */
+export type PtySpawnResult = { ok: true; missingShell?: TerminalShell } | { ok: false; error: string };
 
 export interface GroveBenchAPI {
   // Repo operations
@@ -2097,6 +2103,9 @@ export interface GroveBenchAPI {
    *  with `transcript` its first message carries a short transcript of the
    *  conversation so far. */
   switchAgent(sessionId: string, adapterId: string, transcript: boolean): Promise<void>;
+  /** Whether switching the thread to this agent carries on in the session it
+   *  had here before, rather than starting it afresh. */
+  canReturnToAgent(sessionId: string, adapterId: string): Promise<boolean>;
   /** Plan usage windows for the session's provider, or null when the session
    *  has no live query or the adapter cannot report usage. */
   getUsage(sessionId: string): Promise<ProviderUsage | null>;
@@ -2340,6 +2349,8 @@ export interface GroveBenchAPI {
   ptyResize(sessionId: string, cols: number, rows: number): void;
   ptyKill(sessionId: string): Promise<void>;
   ptyIsAlive(sessionId: string): Promise<boolean>;
+  /** The shells on this PC, to pick from in Settings. */
+  terminalShells(): Promise<TerminalShell[]>;
   onPtyData(sessionId: string, callback: (data: string) => void): () => void;
   onPtyExit(sessionId: string, callback: (exitCode: number, signal?: number) => void): () => void;
 
@@ -2573,6 +2584,17 @@ export type CutOffReason = 'quit' | 'update' | 'windows' | 'unknown';
 export type CloseWindowAction = 'quit' | 'tray';
 export const CLOSE_WINDOW_ACTIONS: readonly CloseWindowAction[] = ['quit', 'tray'];
 
+/** The shell a thread's terminal starts (settings.terminalShell). */
+export type TerminalShell = 'cmd' | 'powershell' | 'pwsh' | 'git-bash' | 'wsl';
+export const TERMINAL_SHELLS: readonly TerminalShell[] = ['cmd', 'powershell', 'pwsh', 'git-bash', 'wsl'];
+export const TERMINAL_SHELL_LABELS: Record<TerminalShell, string> = {
+  cmd: 'Command Prompt',
+  powershell: 'Windows PowerShell',
+  pwsh: 'PowerShell 7',
+  'git-bash': 'Git Bash',
+  wsl: 'WSL',
+};
+
 /** How a new worktree's submodules are checked out (settings.submoduleSetup). */
 export type SubmoduleSetup = 'all' | 'top' | 'off';
 export const SUBMODULE_SETUPS: readonly SubmoduleSetup[] = ['all', 'top', 'off'];
@@ -2723,6 +2745,9 @@ export interface GroveBenchSettings {
   /** What closing the window does: quit (the default), or hide it and keep
    *  running in the tray, threads still working (close-to-tray.ts). */
   closeWindow: CloseWindowAction;
+  /** The shell new terminals start. One that isn't on this PC gives Command
+   *  Prompt (terminal-shell.ts). Default 'cmd'. */
+  terminalShell: TerminalShell;
 
   // Notifications (OS-level; shown only while the window is unfocused)
   /** Notify when an agent finishes a turn, or a scheduled run can't start.
@@ -3221,6 +3246,7 @@ export const IPC = {
   AGENT_GET_CONTROLS: 'agent:getControls',
   AGENT_GET_USAGE: 'agent:getUsage',
   AGENT_SWITCH: 'agent:switch',
+  AGENT_CAN_RETURN: 'agent:canReturn',
   AGENT_GET_CACHED_USAGE: 'agent:getCachedUsage',
   AGENT_MCP_LIST: 'agent:mcpList',
   SKILLS_LIST: 'skills:list',
@@ -3372,6 +3398,7 @@ export const IPC = {
   PTY_RESIZE: 'pty:resize',
   PTY_KILL: 'pty:kill',
   PTY_IS_ALIVE: 'pty:isAlive',
+  PTY_SHELLS: 'pty:shells',
   PTY_DATA: 'pty:data',      // pty:data:{sessionId}
   PTY_EXIT: 'pty:exit',      // pty:exit:{sessionId}
   AGENT_REWIND: 'agent:rewind',

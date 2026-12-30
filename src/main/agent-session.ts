@@ -8,7 +8,8 @@ import { openCutOff } from '../shared/cut-off.js';
 import { errorMessage } from '../shared/error-message.js';
 import { applyRateLimit } from '../shared/usage.js';
 import { listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
-import { handoffTranscript, isSlashCommand, lastAgentChange, pendingHandoff } from './agent-handoff.js';
+import { agentAfter, sessionToReturnTo, withoutCutSessions, withoutSession } from './agent-conversation.js';
+import { canReadThread, handoffNote, isSlashCommand, justReturned, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { attachmentsFolder, imagePath, pruneAttachments, removeAttachments, saveFiles, saveImages, storeMadeFiles, storeToolImages } from './attachments.js';
 import { TurnFiles } from './turn-files.js';
 import { toolViewOf } from '../shared/tool-view.js';
@@ -300,7 +301,7 @@ class AgentSessionManager {
       // What the context meter shows, which the history doesn't keep. A new
       // conversation starts empty: the old figures would say it is full.
       if (event.type === 'usage' || event.type === 'result') this.noteContextUsage(session, event);
-      else if (event.type === 'status' && event.newConversation) this.resetContextUsage(session);
+      else if ((event.type === 'status' && event.newConversation) || (event.type === 'agent_changed' && event.returned)) this.resetContextUsage(session);
 
       this.deliver(session, event);
     };
@@ -826,6 +827,8 @@ class AgentSessionManager {
         search: (query, options) => memorySearch.searchMemory(session.repoPath, query, options),
       },
       followUpOperations: followUps.followUpOperationsFor(session, async () => listProjects(await worktreeManager.listRepos())),
+      repeatInstructions: justReturned(session.eventHistory),
+      threadOperations: canReadThread(session.eventHistory) ? { read: (range) => readThread(session.eventHistory, range) } : null,
       previewOperations: currentSettings.previewAgentTools
         ? previewManager.operationsFor(id, session.worktreePath, session.repoPath)
         : null,
@@ -881,6 +884,12 @@ class AgentSessionManager {
         session.pendingResumeAt = null;
         session.providerSessionId = null;
         worktreeManager.saveProviderSessionId(id, '').catch(() => { /* non-fatal */ });
+        emit({
+          type: 'status',
+          level: 'warning',
+          newConversation: true,
+          message: `${session.adapter.displayName} couldn't go back to this point of the thread, so it starts afresh. The thread above stays, but the agent won't remember it.`,
+        });
         this.relaunchQuery(session);
         return;
       }
@@ -940,6 +949,7 @@ class AgentSessionManager {
       session.turnHandle = handle;
       try {
         handle.sendMessage(prompt);
+        if (prompt.handoff) session.handoffSentTo = handle;
       } catch (e) {
         logger.warn(`[runQuery] session=${id} failed to resend a prompt:`, e);
       }
@@ -1474,7 +1484,19 @@ class AgentSessionManager {
         session.resolveQueryReady = resolve;
       });
     }
-    this.relaunchQuery(session, unanswered);
+    // One told only what was said while the agent was away needs all of it now.
+    this.relaunchQuery(session, unanswered.map((m) => (m.handoff ? { ...m, text: m.handoff.ifNew } : m)));
+  }
+
+  /** The transcript the thread's agent is due after a switch, to go ahead of
+   *  a prompt, or '' when there's none. `afresh`: should it turn out not to
+   *  have the session it was to carry on in. */
+  private handoffNote(session: ManagedSession, afresh = false): string {
+    const history = session.eventHistory;
+    const due = pendingHandoff(history);
+    const contextWindow = session.adapter.getModels().find((m) => m.id === session.model)?.contextWindow;
+    const note = due && handoffNote(history, due.index, { attachmentsDir: attachmentsFolder(session.id), contextWindow, afresh });
+    return note ? `${note}\n` : '';
   }
 
   /**
@@ -1750,8 +1772,7 @@ class AgentSessionManager {
     // ahead of what they typed until the new agent replies; the thread shows
     // only theirs. A slash command is left alone (it must lead the text) and
     // the transcript waits for the next message.
-    const handoff = isSlashCommand(content) ? null : pendingHandoff(session.eventHistory);
-    const handoffNote = handoff ? handoffTranscript(session.eventHistory.slice(0, handoff.index), handoff.event, attachmentsFolder(id)) : null;
+    const handoff = !isSlashCommand(content) && pendingHandoff(session.eventHistory) !== null;
     // Read before this message joins the history.
     const audioInHistory = savedFiles.length > 0 ? audioSentInline(session.eventHistory) : 0;
     const userEvent: Extract<AgentEvent, { type: 'user_message' }> = {
@@ -1815,12 +1836,16 @@ class AgentSessionManager {
         this.watchTurnFiles(session);
         // Once per query: a second message before the reply doesn't repeat it,
         // but a query that failed to start and was replaced gets it again.
-        const withNote = handoffNote !== null && session.handoffSentTo !== queryHandle;
+        // Written now: the agent may have said as it started that it lost the
+        // session it was to carry on in.
+        const withNote = handoff && session.handoffSentTo !== queryHandle;
+        const note = withNote ? this.handoffNote(session) : '';
         // A project linked or unlinked since the last message. Not ahead of
         // a slash command, which must lead: it waits for the next message.
         const linkNote = !isSlashCommand(content) ? session.linkNote ?? null : null;
+        const text = `${linkNote ?? ''}${content}`;
         const message: UserMessage = {
-          text: `${withNote ? `${handoffNote}\n` : ''}${linkNote ?? ''}${content}`,
+          text: `${note}${text}`,
           // With the path of each saved copy when every one was saved (so the
           // lists line up), for an agent that can't take images.
           images: images?.map((img, i) => {
@@ -1835,6 +1860,7 @@ class AgentSessionManager {
             })),
             ...(audioInHistory > 0 && { audioInHistory }),
           }),
+          ...(withNote && { handoff: { ifNew: `${this.handoffNote(session, true)}${text}` } }),
         };
         if (withNote) session.handoffSentTo = queryHandle;
         queryHandle.sendMessage(message);
@@ -3310,9 +3336,10 @@ class AgentSessionManager {
    * Hand a conversation to another agent. The thread, worktree and
    * checkpoints stay; the new agent starts a session of its own, on its
    * default model, keeping the conversation's mode where it offers it (Auto:
-   * see restoredPermissionMode). With
-   * `transcript`, the next message carries a short transcript of the
-   * conversation (agent-handoff.ts); the user agreed to that in the dialog.
+   * see restoredPermissionMode). One that had the thread before carries on in
+   * its own session, on the model it had (sessionToReturnTo). With
+   * `transcript`, the next message carries a transcript of what the agent
+   * doesn't know (agent-handoff.ts); the user agreed to that in the dialog.
    */
   async switchAgent(id: string, adapterId: string, opts: { transcript: boolean }): Promise<void> {
     const session = this.sessions.get(id);
@@ -3338,9 +3365,17 @@ class AgentSessionManager {
 
     const previous = session.adapter;
     const swap = async () => {
+      const back = this.sessionToReturnTo(session, adapter);
+      // Not the session of a rewind still to be made: it has the turns the
+      // rewind took out.
+      const left = session.providerSessionId && !session.pendingResumeAt && previous.capabilities.resume
+        ? { fromSession: session.providerSessionId, ...(session.model && { fromModel: session.model }) }
+        : {};
       const appSettings = settings.getSettings();
       const defaults = appSettings.adapterDefaults?.[adapter.id];
-      const model = appSettings.defaultModels?.[adapter.id] || adapter.getModels()[0]?.id || null;
+      // Its session may not fit in a smaller model's context.
+      const model = adapter.getModels().find((m) => m.id === back?.model)?.id
+        || appSettings.defaultModels?.[adapter.id] || adapter.getModels()[0]?.id || null;
       session.adapter = adapter;
       session.agentType = adapter.id;
       session.model = model;
@@ -3356,13 +3391,13 @@ class AgentSessionManager {
       // Tool names are the old agent's: an "always allow" for its Bash says
       // nothing about the new one's commands.
       session.alwaysAllowedTools.clear();
-      // Its session belongs to the old agent.
-      session.providerSessionId = null;
+      // The session it had belongs to the old agent.
+      session.providerSessionId = back?.sessionId ?? null;
       session.pendingResumeAt = null;
       session.handoffSentTo = undefined;
 
       worktreeManager.saveAdapterType(id, adapter.id).catch((e) => logger.warn(`Failed to record agent for ${id}:`, e));
-      worktreeManager.saveProviderSessionId(id, '').catch(() => { /* non-fatal */ });
+      worktreeManager.saveProviderSessionId(id, back?.sessionId ?? '').catch(() => { /* non-fatal */ });
       // No model yet (an agent never run): clear the old agent's.
       worktreeManager.saveModel(id, model).catch((e) => logger.warn(`Failed to persist model for ${id}:`, e));
       // A worktree of its own may need the new agent's files (Claude Code's
@@ -3379,13 +3414,24 @@ class AgentSessionManager {
         fromName: previous.displayName,
         toName: adapter.displayName,
         transcript: opts.transcript,
+        ...left,
+        ...(back && { returned: true as const }),
       });
+      if (back) {
+        session.emit?.({
+          type: 'status',
+          message: opts.transcript
+            ? `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, and gets what was said since with your next message.`
+            : `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, without what was said since.`,
+        });
+        return;
+      }
       // A rewind must not fork into the old agent's session.
       session.emit?.({
         type: 'status',
         newConversation: true,
         message: opts.transcript
-          ? `Switched from ${previous.displayName} to ${adapter.displayName}. It gets a short transcript of this thread with your next message.`
+          ? `Switched from ${previous.displayName} to ${adapter.displayName}. It gets a transcript of this thread with your next message.`
           : `Switched from ${previous.displayName} to ${adapter.displayName}. It starts without the thread so far, which stays above.`,
       });
     };
@@ -3394,6 +3440,19 @@ class AgentSessionManager {
     // stopped, so nothing it still sends is taken for the new agent's; then
     // the new agent starts in its place (or on wake, for a sleeping thread).
     await this.stopQuery(id, swap);
+  }
+
+  /** The session `adapter` can carry on in when the thread is switched to it. */
+  private sessionToReturnTo(session: ManagedSession, adapter: AgentAdapter): ReturnType<typeof sessionToReturnTo> {
+    return adapter.capabilities.resume && adapter.reopensSessions?.() !== false ? sessionToReturnTo(session.eventHistory, adapter.id) : null;
+  }
+
+  /** Whether switching the thread to this agent carries on in the session it
+   *  had here before. */
+  canReturnToAgent(id: string, adapterId: string): boolean {
+    const session = this.sessions.get(id);
+    const adapter = adapterRegistry.get(adapterId);
+    return !!session && !!adapter && this.sessionToReturnTo(session, adapter) !== null;
   }
 
   /** Rewind files on disk to their state at a specific user message checkpoint.
@@ -3452,23 +3511,28 @@ class AgentSessionManager {
       (e) => e.type === 'user_message' && e.uuid === userMessageId,
     );
     const cutEvents = rewindIdx >= 0 ? session.eventHistory.slice(rewindIdx) : [];
+    const removedSwitch = lastAgentChange(cutEvents);
+    let keptEvents = session.eventHistory.slice(0, Math.max(rewindIdx, 0));
+    if (removedSwitch) keptEvents = withoutCutSessions(keptEvents, cutEvents);
     if (rewindIdx >= 0) {
       // Exclude the rewind target message — it gets placed back into the
       // input. The disk log is rewritten to match, so save what the cut
       // turns cost first.
       this.saveThreadLimitsBeforeCut(session);
-      void this.events.replace(session, session.eventHistory.slice(0, rewindIdx));
+      void this.events.replace(session, keptEvents);
     }
 
     session.emit?.({ type: 'rewind', toMessageId: userMessageId, conversationOnly: options?.conversationOnly });
     // Rewinding to before a switch takes its marker out of the log, which is
     // what keeps the earlier agent's turns away from this agent's background
-    // tasks (agent-handoff.ts): put it back, after the rewind point.
-    const removedSwitch = rewindIdx >= 0 ? lastAgentChange(cutEvents) : null;
-    if (removedSwitch) session.emit?.({ ...removedSwitch, transcript: false });
+    // tasks (agent-handoff.ts): put it back, after the rewind point. Not when
+    // the point is in this agent's own turns, from before it was switched away.
+    if (removedSwitch && agentAfter(keptEvents, cutEvents) !== session.adapter.id) {
+      session.emit?.({ ...withoutSession(removedSwitch), transcript: false });
+    }
     // Starting over below turns the agent could fork from: mark where the new
     // conversation begins, so a later rewind can't fork into the old one.
-    if (!(forkPoint && canFork) && lastTurnUuid(session.eventHistory)) {
+    if (!(forkPoint && canFork) && (lastTurnUuid(session.eventHistory) || removedSwitch?.returned)) {
       session.emit?.({
         type: 'status',
         level: 'warning',

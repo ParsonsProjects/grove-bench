@@ -1,4 +1,5 @@
 import type { AgentEvent, ModelTotals, ModelTurnUsage, TokenCounts } from '../../shared/types.js';
+import { ownEvents } from '../agent-conversation.js';
 
 /**
  * Turns a running cost total back into each turn's cost.
@@ -57,12 +58,9 @@ export class RunningCost {
  *  a query that resumes it: the last result's sessionCostUsd, or before
  *  results carried that, its totalCostUsd (Claude Code's running total was
  *  passed on as it was). Null with no cost reported since the agent's
- *  conversation began (an agent switch or a new conversation starts one). */
+ *  conversation began (agent-conversation.ts). */
 export function lastRunningCost(history: readonly AgentEvent[]): number | null {
-  for (let i = history.length - 1; i >= 0; i--) {
-    const e = history[i];
-    if (e.type === 'agent_changed') return null;
-    if (e.type === 'status' && e.newConversation) return null;
+  for (const e of ownEvents(history)) {
     if (e.type === 'result' && (e.sessionCostUsd !== undefined || e.totalCostUsd !== undefined)) {
       return e.sessionCostUsd ?? e.totalCostUsd ?? null;
     }
@@ -98,10 +96,7 @@ export class RunningTokens {
 /** The running token totals the conversation last reached, from its
  *  history, for a query that resumes it (as lastRunningCost). */
 export function lastRunningTokens(history: readonly AgentEvent[]): TokenCounts | null {
-  for (let i = history.length - 1; i >= 0; i--) {
-    const e = history[i];
-    if (e.type === 'agent_changed') return null;
-    if (e.type === 'status' && e.newConversation) return null;
+  for (const e of ownEvents(history)) {
     if (e.type === 'result' && e.sessionTokens) return e.sessionTokens;
   }
   return null;
@@ -223,10 +218,7 @@ export class RunningModels {
  *  last result has none: a new conversation, or one from before they were
  *  saved. */
 export function lastRunningModels(history: readonly AgentEvent[]): Record<string, ModelTotals> | null {
-  for (let i = history.length - 1; i >= 0; i--) {
-    const e = history[i];
-    if (e.type === 'agent_changed') return null;
-    if (e.type === 'status' && e.newConversation) return null;
+  for (const e of ownEvents(history)) {
     if (e.type === 'result' && (e.sessionTokens || e.sessionModels)) return e.sessionModels ?? null;
   }
   return null;

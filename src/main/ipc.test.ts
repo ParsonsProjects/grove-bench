@@ -51,6 +51,7 @@ const m = vi.hoisted(() => {
     memoryCompact: fns('compactMemory', 'cancelCompaction', 'onCompactionEvent', 'listBackups', 'restoreBackup', 'undoCompaction', 'getCompactionInfo', 'previewBackup', 'readBackupFile'),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     projectPath: fns('inspectProjectFolder', 'projectKind'),
+    terminalShell: fns('shellToStart', 'foundShells'),
   };
 });
 
@@ -64,6 +65,7 @@ vi.mock('./worktree-manager.js', () => ({
   },
 }));
 vi.mock('./terminal.js', () => ({ terminalManager: m.terminalManager }));
+vi.mock('./terminal-shell.js', () => m.terminalShell);
 vi.mock('./preview.js', () => ({ previewManager: m.previewManager }));
 vi.mock('./adapters/index.js', () => ({ adapterRegistry: m.adapterRegistry, registerClaudeAccount: m.registerClaudeAccount }));
 vi.mock('./settings.js', () => m.settings);
@@ -2677,6 +2679,7 @@ describe('renderer input checks', () => {
   });
 
   describe('PTY_SPAWN', () => {
+    const SHELL = { file: 'pwsh.exe', args: ['-NoLogo'] };
     /** The real ticket rule: one per session, dropped when it's closed. */
     let tickets: Map<string, object>;
     beforeEach(() => {
@@ -2687,6 +2690,8 @@ describe('renderer input checks', () => {
       });
       m.terminalManager.holdsTicket.mockImplementation((id: string, t: object) => tickets.get(id) === t);
       m.terminalManager.spawnPty.mockReturnValue({ ok: true });
+      m.settings.getSettings.mockReturnValue({ terminalShell: 'pwsh' });
+      m.terminalShell.shellToStart.mockResolvedValue({ program: SHELL });
     });
 
     /** A new thread still being set up: its worktree comes when `make` is
@@ -2714,7 +2719,19 @@ describe('renderer input checks', () => {
 
     it("opens the terminal in the thread's worktree", async () => {
       await expect(invoke(IPC.PTY_SPAWN, 's1')).resolves.toEqual({ ok: true });
-      expect(m.terminalManager.spawnPty).toHaveBeenCalledWith('s1', wt, sender);
+      expect(m.terminalManager.spawnPty).toHaveBeenCalledWith('s1', wt, sender, SHELL);
+    });
+
+    it('starts the shell picked in Settings, and says when it is gone', async () => {
+      m.terminalShell.shellToStart.mockResolvedValue({ program: SHELL, missingShell: 'pwsh' });
+      await expect(invoke(IPC.PTY_SPAWN, 's1')).resolves.toEqual({ ok: true, missingShell: 'pwsh' });
+      expect(m.terminalShell.shellToStart).toHaveBeenCalledWith('pwsh');
+    });
+
+    it('opens nothing once the thread was closed while the shell was looked for', async () => {
+      m.terminalShell.shellToStart.mockImplementation(async () => { tickets.delete('s1'); return { program: SHELL }; });
+      await expect(invoke(IPC.PTY_SPAWN, 's1')).resolves.toEqual({ ok: false, error: 'The thread was closed.' });
+      expect(m.terminalManager.spawnPty).not.toHaveBeenCalled();
     });
 
     it('says why when the thread has no worktree', async () => {
@@ -2729,7 +2746,7 @@ describe('renderer input checks', () => {
       expect(m.terminalManager.spawnPty).not.toHaveBeenCalled();
       thread.make();
       await expect(spawning).resolves.toEqual({ ok: true });
-      expect(m.terminalManager.spawnPty).toHaveBeenCalledWith('new', wt, sender);
+      expect(m.terminalManager.spawnPty).toHaveBeenCalledWith('new', wt, sender, SHELL);
     });
 
     it('stops waiting when the setup ends without one', async () => {

@@ -10,6 +10,7 @@ import type { MemorySearchOptions, MemorySearchResult } from '../memory-search.j
 import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
 import type { PreviewEmulation } from '../../shared/preview-emulation.js';
 import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, ScheduledPrompt, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
+import type { ShellCommand } from '../../shared/shell-command.js';
 
 // ─── Capability Flags ───
 
@@ -128,6 +129,10 @@ export interface UserMessage {
   /** Bytes of audio that may already be inline in the agent's conversation
    *  (audioSentInline), so the inline budget holds across restarts. */
   audioInHistory?: number;
+  /** Set when the text leads with the transcript an agent gets after a switch
+   *  (agent-handoff.ts). `ifNew`: the text to send instead when the session
+   *  the agent was to carry on in can't be reopened, with all of it. */
+  handoff?: { ifNew: string };
 }
 
 /** An image attached to a message. `path` is its saved copy, for an agent
@@ -180,6 +185,13 @@ export interface FollowUpOperations {
   done(id: string, note?: string): FollowUp;
   /** Closed without being done: it isn't needed, or won't be done. */
   close(id: string, reason?: string): FollowUp;
+}
+
+// ─── Thread Operations ───
+
+/** What was said in the thread before its agent had it (agent-handoff.ts). */
+export interface ThreadOperations {
+  read(range: { from?: number; to?: number; offset?: number }): string;
 }
 
 // ─── Preview (browser) Operations ───
@@ -279,6 +291,13 @@ export interface AdapterConfig {
   memoryOperations?: MemoryOperations | null;
   /** Follow-ups for this session's project (grove-followups). */
   followUpOperations?: FollowUpOperations | null;
+  /** Set when the user switched the thread to this agent and agreed to send
+   *  it the transcript (grove-thread). */
+  threadOperations?: ThreadOperations | null;
+  /** The agent goes back to a session the thread left for another agent, so
+   *  appendSystemPrompt may have changed since (linked projects). An adapter
+   *  that gives it only to new sessions gives it to this one too. */
+  repeatInstructions?: boolean;
   /** Browser operations on the conversation's Preview page. Unset when the
    *  user turned the agent's browser tools off. */
   previewOperations?: PreviewOperations | null;
@@ -480,7 +499,7 @@ export interface AdapterPrerequisiteStatus {
   authMethod?: string;
   email?: string;
   errorMessage?: string;
-  installCommand?: string;
+  installCommand?: ShellCommand;
   /** The agent's own words the last time it turned Grove down for sign-in
    *  (e.g. Gemini CLI's "This client is no longer supported..."). */
   authMessage?: string;
@@ -526,7 +545,7 @@ export interface CliSignInDescriptor {
   cliName: string;
   /** The command that signs in, or starts the CLI so it asks
    *  (e.g. `copilot login`, `claude`). Shown with a copy button. */
-  command: string;
+  command: ShellCommand;
   /** The provider's install and setup page. */
   setupUrl: string;
 }
@@ -642,6 +661,10 @@ export interface AgentAdapter {
    *  the wording and rules it uses. Omit when the agent has no MCP support
    *  Grove can drive; the UI then shows none. */
   readonly mcp?: McpSupport;
+
+  /** False once the agent has said it can't reopen a session, which some
+   *  only tell when they run. Unset, capabilities.resume says it all. */
+  reopensSessions?(): boolean;
 
   /** Available models for this provider, default first. May change at run
    *  time when the provider reports its current list (see onModelsChanged). */

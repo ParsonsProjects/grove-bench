@@ -1,0 +1,16 @@
+import { describe, it, expect } from 'vitest';
+import { commandFor } from './shell-command.js';
+import { TERMINAL_SHELLS } from './types.js';
+
+describe('commandFor', () => {
+  it('gives a plain command as it is, and runs it on Windows from WSL', () => {
+    const install = 'npm install -g opencode-ai';
+    expect(TERMINAL_SHELLS.map((s) => commandFor(install, s))).toEqual([install, install, install, install, `cmd.exe /c ${install}`]);
+    expect(commandFor('git config --global user.name "Your Name"', 'wsl')).toBe('git.exe config --global user.name "Your Name"');
+  });
+
+  it("gives each shell its own line, PowerShell 7 taking Windows PowerShell's", () => {
+    const lines = { cmd: 'c', powershell: 'p', 'git-bash': 'b', wsl: 'w' };
+    expect(TERMINAL_SHELLS.map((s) => commandFor(lines, s))).toEqual(['c', 'p', 'p', 'b', 'w']);
+  });
+});

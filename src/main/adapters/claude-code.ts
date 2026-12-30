@@ -3,6 +3,7 @@
  */
 import type { ControlDescriptor, ControlOption, McpServerInfo, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpServerContextCost, McpServerManager, McpSupport, PermissionMode, ProviderUsage, SkillDefinition, ThinkingLevel, TokenCounts, UsageWindow } from '../../shared/types.js';
 import { CONTROL_IDS, PERMISSION_TIMEOUT_MINUTES, THINKING_LEVELS, isImageMediaType, isPermissionMode } from '../../shared/types.js';
+import type { ShellCommand } from '../../shared/shell-command.js';
 import { isRecord } from '../persisted-state.js';
 import type {
   AgentAdapter,
@@ -40,7 +41,7 @@ import { ScheduleTracker } from './claude-schedules.js';
 import { checkKeyWithGet, type KeyCheckFetch } from './key-check.js';
 import { createMemoryMcpServer } from './memory-mcp-server.js';
 import { createPreviewMcpServer } from './preview-mcp-server.js';
-import { followUpsServer } from './grove-tools.js';
+import { followUpsServer, threadServer } from './grove-tools.js';
 import { toSdkMcpServer } from './sdk-mcp.js';
 import * as skillsModule from '../skills.js';
 import { accountEnv, accountSignInCommand, type ClaudeAccount } from './claude-accounts.js';
@@ -78,6 +79,17 @@ async function runClaudeCli(file: string, args: string[], options: AgentHostRunO
 
 /** Shown when Claude can't sign in: a bad or revoked API key, or an expired
  *  Claude Code sign-in. */
+/** The native installer (code.claude.com/docs/en/setup). It has no line for
+ *  Git Bash, and the one for WSL installs in Linux, where Grove Bench can't
+ *  use it, so those two run PowerShell's. */
+const POWERSHELL_INSTALL = 'irm https://claude.ai/install.ps1 | iex';
+const CLAUDE_INSTALL_COMMAND: ShellCommand = {
+  cmd: 'curl -fsSL https://claude.ai/install.cmd -o install.cmd && install.cmd && del install.cmd',
+  powershell: POWERSHELL_INSTALL,
+  'git-bash': `powershell.exe -NoProfile -Command "${POWERSHELL_INSTALL}"`,
+  wsl: `powershell.exe -NoProfile -Command "${POWERSHELL_INSTALL}"`,
+};
+
 export const CLAUDE_AUTH_ERROR_MESSAGE = 'Claude couldn\'t sign in. Check or replace your Anthropic API key in Settings → Agents (Grovekeepers), or run "claude auth login" in a terminal and sign in, then try again.';
 
 /** CLAUDE_AUTH_ERROR_MESSAGE for one of the user's other accounts, which
@@ -2407,8 +2419,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         authenticated: envMethod !== null,
         ...(envMethod ? { authMethod: envMethod } : {}),
         errorMessage: 'Claude Code CLI not found',
-        // The native installer for PowerShell (code.claude.com/docs/en/setup).
-        installCommand: 'irm https://claude.ai/install.ps1 | iex',
+        installCommand: CLAUDE_INSTALL_COMMAND,
       };
     }
 
@@ -2494,6 +2505,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (config.followUpOperations) {
       const followUps = await toSdkMcpServer(followUpsServer(config.followUpOperations));
       mcpServers = { ...(mcpServers ?? {}), 'grove-followups': followUps };
+    }
+
+    // What was said before the user switched the thread to Claude.
+    if (config.threadOperations) {
+      const thread = await toSdkMcpServer(threadServer(config.threadOperations));
+      mcpServers = { ...(mcpServers ?? {}), 'grove-thread': thread };
     }
 
     // Create input stream for multi-turn conversations

@@ -151,6 +151,17 @@ describe('SessionControlsPopover', () => {
     expect(mockGroveBench.switchAgent).toHaveBeenCalledWith(SID, 'codex', true);
   });
 
+  it('says that an agent that had the thread before still remembers its part', async () => {
+    mockGroveBench.canReturnToAgent.mockResolvedValueOnce(true);
+    await openPopover();
+    await pickCodex();
+    const ask = screen.getByRole('group', { name: 'Switch agent' });
+    await vi.waitFor(() => expect(ask).toHaveTextContent('Switch this thread back to Codex?'));
+    expect(mockGroveBench.canReturnToAgent).toHaveBeenCalledWith(SID, 'codex');
+    expect(ask).toHaveTextContent('It can get a transcript of what was said since');
+    expect(ask).toHaveTextContent("That transcript goes to Codex's provider.");
+  });
+
   it('says why a switch was refused', async () => {
     mockGroveBench.switchAgent.mockRejectedValueOnce(new Error("Error invoking remote method 'agent:switch': Error: Codex isn't signed in. Sign in (Settings > Agents), then switch."));
     await openPopover();

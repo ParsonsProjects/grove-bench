@@ -29,8 +29,11 @@ src/
     session-*.ts       # Session types, event log + history, permission prompts, limits, skills, agent config, streamed text merged before IPC, context meter figures saved with the thread
     usage-ledger.ts    # Every turn's cost, tokens, time and models across threads (usage-ledger.jsonl), for the Usage dialog
     token-usage-log.ts # [token-usage] lines in the app log: each background request's tokens, and what a new conversation's context holds after its first turn
+    agent-conversation.ts # Which part of a thread its agent remembers, and the session an agent goes back to when the thread is switched back to it
+    agent-handoff.ts   # The transcript an agent gets when a thread is switched to it, and thread_read for what it leaves out
     agent-utils.ts     # Agent helper utilities
     terminal.ts        # node-pty management
+    terminal-shell.ts  # The shells on this PC (Settings > Terminal shell), and what a terminal starts
     app-state.ts       # Persistent app state
     window-state.ts    # Window position/size persistence
     close-to-tray.ts   # Closing the window hides it in the tray (setting), with the tray icon and menu, and a one-time offer
@@ -67,7 +70,7 @@ src/
       claude-accounts.ts # Other Claude accounts: one adapter each, with its own CLAUDE_CONFIG_DIR
       acp/             # Agent Client Protocol adapter (Gemini CLI, Copilot CLI, OpenCode, custom agents)
       file-attachments.ts # How attached files reach each agent (by path; audio inline for ACP agents that take it)
-      grove-tools.ts   # Grove's memory, Preview and follow-up tools, defined once
+      grove-tools.ts   # Grove's memory, Preview, follow-up and thread tools, defined once
       grove-mcp-http.ts # Those tools over MCP HTTP, for agents other than Claude Code
       mcp-bridge/      # stdio bridge to that server, for agents without HTTP MCP (2nd Vite entry)
       preview-mcp-server.ts # Agent browser tools (grove-preview)
@@ -81,6 +84,7 @@ src/
     styles/            # CSS
   shared/
     types.ts           # Shared types between main/renderer
+    shell-command.ts   # Commands to copy into a terminal (installs, sign-ins), a line for each shell
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)
     cut-off.ts         # Turns cut off when Grove Bench stopped: finding them in a history, the Continue prompt, the notice's words

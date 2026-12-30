@@ -100,7 +100,7 @@
 {#snippet ways()}
   {#if status && showInstall && status.installCommand}
     <section class="flex flex-col gap-1.5 border-l-2 border-border pl-3" aria-label="Install {displayName}">
-      <p class="text-xs text-muted-foreground">Run this in a terminal (PowerShell) to install it, then click <span class="text-foreground">Re-check</span>.</p>
+      <p class="text-xs text-muted-foreground">Run this in a terminal to install it, then click <span class="text-foreground">Re-check</span>.</p>
       <div class="flex items-center gap-2">
         <div class="flex-1 min-w-0"><CommandLine command={status.installCommand} label="Install command" /></div>
         {@render checkButton('Re-check')}
@@ -117,7 +117,7 @@
       {/if}
       {#if !status.available}
         {#if status.installCommand}
-          <p class="text-xs text-muted-foreground">First install {cli.cliName}: run this in a terminal (PowerShell).</p>
+          <p class="text-xs text-muted-foreground">First install {cli.cliName}: run this in a terminal.</p>
           <CommandLine command={status.installCommand} label="Install command" />
         {:else}
           <p class="text-xs text-muted-foreground">
@@ -132,7 +132,7 @@
         </div>
       {:else}
         <p class="text-xs text-muted-foreground">
-          {kind === 'signed-in' ? 'To use another account, run' : 'Run'} this in a terminal (PowerShell) and sign in when it asks.
+          {kind === 'signed-in' ? 'To use another account, run' : 'Run'} this in a terminal and sign in when it asks.
           <!-- Settings looks again on focus only while signed out (AgentSettings) -->
           {#if kind === 'signed-out' && !status.signInCheckable}
             Grove Bench checks again when you come back.

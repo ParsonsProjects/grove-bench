@@ -73,6 +73,8 @@
   /** The other agent picked, waiting for the user to choose
    *  how to switch (or to start a new conversation with it instead). */
   let switchTo = $state<{ id: string; displayName: string } | null>(null);
+  /** It had this thread before, so it carries on in its own session. */
+  let returning = $state(false);
   let switching = $state(false);
   let switchError = $state('');
   $effect(() => { if (!open) { switchTo = null; switchError = ''; } });
@@ -84,6 +86,8 @@
   let settingsEl = $state<HTMLElement | null>(null);
   function askSwitch(id: string) {
     switchTo = agentChoices.find((a) => a.id === id) ?? null;
+    returning = false;
+    window.groveBench.canReturnToAgent(sessionId, id).then((can) => { if (switchTo?.id === id) returning = can; }).catch(() => {});
     void keepFocus(() => switchEl?.querySelector('[data-cancel]'));
   }
   function cancelSwitch() {
@@ -141,10 +145,17 @@
          thread to another provider only if the user picks the transcript
          button, which says so. -->
     <div bind:this={switchEl} class="flex flex-col gap-2 px-3 py-2" role="group" aria-label="Switch agent" aria-describedby="{uid}-switch {uid}-what">
-      <p id="{uid}-switch" class="font-medium text-foreground">Switch this thread to {target.displayName}?</p>
+      <p id="{uid}-switch" class="font-medium text-foreground">Switch this thread {returning ? 'back ' : ''}to {target.displayName}?</p>
       <p id="{uid}-what" class="text-muted-foreground">
-        The thread, its files and checkpoints stay. {target.displayName} can get a short transcript with your next message, to carry on
-        where {agentName} left off: your messages, {agentName}'s replies and the files changed. That transcript goes to {target.displayName}'s provider.
+        The thread, its files and checkpoints stay.
+        {#if returning}
+          {target.displayName} had this thread before and still remembers its own part. It can get a transcript of what was said since with your next message:
+          your messages, the replies and the files changed.
+        {:else}
+          {target.displayName} can get a transcript with your next message, to carry on where {agentName} left off: your messages, the replies and the files changed.
+          It can look up the messages a long one leaves out.
+        {/if}
+        That transcript goes to {target.displayName}'s provider.
         {#if running}The turn that is running now stops.{/if}
       </p>
       {#if switchError}<p class="text-destructive" role="alert">{switchError}</p>{/if}

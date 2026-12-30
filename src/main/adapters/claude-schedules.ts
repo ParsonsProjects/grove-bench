@@ -21,6 +21,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentEvent, ScheduledPrompt } from '../../shared/types.js';
+import { ownEvents } from '../agent-conversation.js';
 import { isRecord } from '../persisted-state.js';
 
 type SDKMessage = import('@anthropic-ai/claude-agent-sdk').SDKMessage;
@@ -41,10 +42,8 @@ export function hasPendingPrompt(prompts: readonly ScheduledPrompt[] | undefined
  *  conversation it is in now: another agent, or a new conversation, doesn't
  *  have those from before it. */
 export function lastScheduledPrompts(events: readonly AgentEvent[]): ScheduledPrompt[] {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
+  for (const e of ownEvents(events)) {
     if (e.type === 'scheduled_prompts') return e.prompts;
-    if (e.type === 'agent_changed' || (e.type === 'status' && e.newConversation)) return [];
   }
   return [];
 }

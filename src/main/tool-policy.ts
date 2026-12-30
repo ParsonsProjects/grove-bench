@@ -133,12 +133,14 @@ const shellsOf = (call: PolicyCall): readonly ShellSyntax[] => (call.shells?.len
 
 /** The Grove servers an agent is given for a session: memory and
  *  follow-ups when the session has their operations, Preview when the user
- *  left the agent's browser tools on. */
-export function groveServersOf(config: Pick<AdapterConfig, 'memoryOperations' | 'previewOperations' | 'followUpOperations'>): ReadonlySet<GroveServerName> {
+ *  left the agent's browser tools on, the thread's earlier messages when
+ *  they switched it to this agent with its transcript. */
+export function groveServersOf(config: Pick<AdapterConfig, 'memoryOperations' | 'previewOperations' | 'followUpOperations' | 'threadOperations'>): ReadonlySet<GroveServerName> {
   const servers = new Set<GroveServerName>();
   if (config.memoryOperations) servers.add('grove-memory');
   if (config.previewOperations) servers.add('grove-preview');
   if (config.followUpOperations) servers.add('grove-followups');
+  if (config.threadOperations) servers.add('grove-thread');
   return servers;
 }
 
