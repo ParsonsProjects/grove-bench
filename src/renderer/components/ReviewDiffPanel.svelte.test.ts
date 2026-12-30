@@ -69,6 +69,41 @@ describe('Viewed', () => {
     expect(box()).not.toBeChecked();
     expect(row('a.ts:false')).not.toHaveAttribute('data-viewed');
   });
+
+  it('counts in the comparison it was ticked in, not in another with the same file', async () => {
+    const { row, box, shows, container, rerender } = open([entry('a.ts'), entry('b.ts')]);
+    await shows('new a.ts');
+    await fireEvent.click(box());
+    expect(row('a.ts:false')).toHaveAttribute('data-viewed', 'true');
+
+    await rerender({ sourceKey: 'branch:main' });
+    expect(row('a.ts:false')).not.toHaveAttribute('data-viewed');
+    expect(row('a.ts:false')).not.toHaveAttribute('data-changed-since-viewed');
+    expect(container).not.toHaveTextContent('viewed');
+
+    await rerender({ sourceKey: 'working' });
+    expect(row('a.ts:false')).toHaveAttribute('data-viewed', 'true');
+    await rerender({ entries: [entry('a.ts', { contentHash: 'edited' }), entry('b.ts')] });
+    expect(row('a.ts:false')).toHaveAttribute('data-changed-since-viewed', 'true');
+  });
+
+  it("is ticked for a file's staged and unstaged parts apart", async () => {
+    const { row, box, shows, container } = open([entry('a.ts', { staged: true }), entry('a.ts')]);
+    await shows('new a.ts');
+    await fireEvent.click(box());
+    expect(row('a.ts:true')).toHaveAttribute('data-viewed', 'true');
+    expect(row('a.ts:false')).not.toHaveAttribute('data-viewed');
+    expect(container).toHaveTextContent('1 of 2 viewed');
+  });
+
+  it('starts again for marks saved before they said which comparison they were for', async () => {
+    localStorage.setItem(`grove-bench:review:${SID}`, JSON.stringify({ viewed: { 'a.ts': 'a.ts-1' }, comments: [] }));
+    const { row, box, shows } = open([entry('a.ts')]);
+    await shows('new a.ts');
+    expect(box()).not.toBeChecked();
+    await fireEvent.click(box());
+    expect(row('a.ts:false')).toHaveAttribute('data-viewed', 'true');
+  });
 });
 
 describe('A diff with no content hash to check it by', () => {

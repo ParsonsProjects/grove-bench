@@ -53,6 +53,12 @@ The diff is one stop for `Tab`. In it:
 
 While you're anywhere in this tab, except in a text box, these work on the selected file: `N` and `P` go to the next and previous part of the diff, `S` stages or unstages it (in **Uncommitted**), `V` switches between unified and side-by-side, and `X` marks it viewed and goes on to the next one. **Changes by turn** has the same keys, except `S`.
 
+## Files you've viewed
+
+Tick **Viewed** over a diff once you've read it, or press `X`. The file gets a check in the list, the count above the list goes up, and the next file you haven't viewed opens. If the file changes again, the check goes and an amber dot takes its place.
+
+A tick counts only where you made it: what is committed, what is uncommitted and each choice in **By turn** keep their own, and so do the staged and unstaged parts of one file.
+
 ## File Search
 
 Use the **Filter files** box at the top of the file list to filter files by name. This is helpful when the agent has modified many files.

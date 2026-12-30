@@ -1651,7 +1651,7 @@ describe('ChangesReviewPanel from the keyboard', () => {
     await press('s');
     await press('x');
     expect(mockGroveBench.stageFile).not.toHaveBeenCalled();
-    expect(reviewStore.viewedCount(SID, FILES.map((f) => entry(f)))).toBe(0);
+    expect(container.querySelector('[data-viewed]')).toBeNull();
 
     await press('Escape');
     await waitFor(() => expect(plus('new', 2)).toHaveFocus());

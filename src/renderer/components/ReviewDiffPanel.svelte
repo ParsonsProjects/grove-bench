@@ -163,21 +163,27 @@
 
   // ── Viewed tracking ──
   let reviewState = $derived(reviewStore.bySession[reviewKey]);
+  /** A mark is for the comparison it was made in: having read what is
+   *  uncommitted in a file says nothing about what is committed, or about
+   *  its staged part. */
+  function viewedKey(entry: GitStatusEntry): string {
+    return `${sourceKey}${entry.staged ? ':staged' : ''}\n${entry.filePath}`;
+  }
   function isViewed(entry: GitStatusEntry): boolean {
     reviewState;
-    return reviewStore.isViewed(reviewKey, entry.filePath, entry.contentHash);
+    return reviewStore.isViewed(reviewKey, viewedKey(entry), entry.contentHash);
   }
   function changedSinceViewed(entry: GitStatusEntry): boolean {
     reviewState;
-    return reviewStore.changedSinceViewed(reviewKey, entry.filePath, entry.contentHash);
+    return reviewStore.changedSinceViewed(reviewKey, viewedKey(entry), entry.contentHash);
   }
-  let viewedCount = $derived.by(() => { reviewState; return reviewStore.viewedCount(reviewKey, entries); });
+  let viewedCount = $derived(entries.filter(isViewed).length);
 
   /** Toggle viewed; marking a file viewed moves on to the next unviewed file
    *  (like GitHub collapsing the file you just ticked). */
   function toggleViewed(entry: GitStatusEntry) {
     const next = !isViewed(entry);
-    reviewStore.setViewed(reviewKey, entry.filePath, entry.contentHash, next);
+    reviewStore.setViewed(reviewKey, viewedKey(entry), entry.contentHash, next);
     if (next) {
       const ordered = visibleEntries;
       const idx = ordered.findIndex(e => fileKey(e) === fileKey(entry));

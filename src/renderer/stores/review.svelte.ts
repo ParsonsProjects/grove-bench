@@ -1,7 +1,7 @@
 import type { ReviewComment } from '../lib/diff-types.js';
 
 /** Per-session review state for the Changes tab: which files the user has
- *  marked viewed (keyed by the content hash they saw, so a later edit shows
+ *  marked viewed (with the content hash they saw, so a later edit shows
  *  as "changed since viewed"), and draft line comments waiting to be sent to
  *  the agent as one prompt. Persisted in localStorage so a reload keeps it. */
 interface SessionReview {
@@ -72,34 +72,32 @@ class ReviewStore {
   // (the main process may skip them for huge change sets or a transient git
   // failure), so an unknown hash never flips a verdict: a viewed file stays
   // viewed, and a file marked viewed without a hash matches any later content.
+  // `file` names the comparison too (ReviewDiffPanel: viewedKey). Marks saved
+  // before it did are under the bare path, which nothing asks for any more.
 
   private static ANY = '*';
 
   /** True when the file was marked viewed at its current content. */
-  isViewed(sessionId: string, filePath: string, contentHash: string | undefined): boolean {
-    const stored = this.get(sessionId).viewed[filePath];
+  isViewed(sessionId: string, file: string, contentHash: string | undefined): boolean {
+    const stored = this.get(sessionId).viewed[file];
     if (stored === undefined) return false;
     if (stored === ReviewStore.ANY || contentHash === undefined) return true;
     return stored === contentHash;
   }
 
   /** True when the file was marked viewed but its content changed since. */
-  changedSinceViewed(sessionId: string, filePath: string, contentHash: string | undefined): boolean {
-    const stored = this.get(sessionId).viewed[filePath];
+  changedSinceViewed(sessionId: string, file: string, contentHash: string | undefined): boolean {
+    const stored = this.get(sessionId).viewed[file];
     if (stored === undefined || stored === ReviewStore.ANY || contentHash === undefined) return false;
     return stored !== contentHash;
   }
 
-  setViewed(sessionId: string, filePath: string, contentHash: string | undefined, viewed: boolean): void {
+  setViewed(sessionId: string, file: string, contentHash: string | undefined, viewed: boolean): void {
     const r = this.get(sessionId);
     const next = { ...r.viewed };
-    if (viewed) next[filePath] = contentHash ?? ReviewStore.ANY;
-    else delete next[filePath];
+    if (viewed) next[file] = contentHash ?? ReviewStore.ANY;
+    else delete next[file];
     this.set(sessionId, { ...r, viewed: next });
-  }
-
-  viewedCount(sessionId: string, files: { filePath: string; contentHash?: string }[]): number {
-    return files.filter(f => this.isViewed(sessionId, f.filePath, f.contentHash)).length;
   }
 
   // ── Line comments ──
