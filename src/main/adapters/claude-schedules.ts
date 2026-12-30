@@ -37,11 +37,14 @@ export function hasPendingPrompt(prompts: readonly ScheduledPrompt[] | undefined
   return !!prompts?.some((p) => (p.dueAt !== undefined ? now < p.dueAt + DUE_GRACE_MS : p.expiresAt === undefined || now < p.expiresAt));
 }
 
-/** The prompts the thread's history says were scheduled last. */
+/** The prompts the thread's history says were scheduled last in the
+ *  conversation it is in now: another agent, or a new conversation, doesn't
+ *  have those from before it. */
 export function lastScheduledPrompts(events: readonly AgentEvent[]): ScheduledPrompt[] {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if (e.type === 'scheduled_prompts') return e.prompts;
+    if (e.type === 'agent_changed' || (e.type === 'status' && e.newConversation)) return [];
   }
   return [];
 }

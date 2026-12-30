@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { AgentEvent } from '../../shared/types.js';
 import { DUE_GRACE_MS, ScheduleTracker, hasPendingPrompt, lastScheduledPrompts, resumedPrompts } from './claude-schedules.js';
 
 /** What the CLI's tools return (CLI 2.1's own values). */
@@ -120,6 +121,13 @@ describe('what comes back when a conversation is resumed', () => {
       { type: 'scheduled_prompts', prompts: [{ id: 'b', recurring: true }] },
       { type: 'process_exit' },
     ])).toEqual([{ id: 'b', recurring: true }]);
+  });
+
+  it.each([
+    { type: 'agent_changed', from: 'claude-code', to: 'gemini', fromName: 'Claude Code', toName: 'Gemini CLI', transcript: true },
+    { type: 'status', message: 'Started a new conversation.', newConversation: true },
+  ] as AgentEvent[])('leaves out those from before $type', (event) => {
+    expect(lastScheduledPrompts([{ type: 'scheduled_prompts', prompts: [{ id: 'a', recurring: true }] }, event])).toEqual([]);
   });
 
   it('leaves out wakeups, one-time prompts missed meanwhile, and expired ones', async () => {
