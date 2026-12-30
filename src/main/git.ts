@@ -684,7 +684,9 @@ export async function inTheWay(cwd: string, rel: string): Promise<{ path: string
  */
 export async function revertFile(cwd: string, relPath: string, staged: boolean, renamedFrom?: string, shownDeleted = false): Promise<void> {
   // The whole tree: a rename only reads as one with both its paths in view.
-  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z'], cwd)).find((r) => r.path === gitPath(relPath));
+  // And every untracked file, as the list shows them: git's default gives a
+  // new folder as one entry, its files unnamed.
+  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd)).find((r) => r.path === gitPath(relPath));
   if (record && isConflictCode(record.xy)) {
     // Neither side is safe: checkout refuses an unmerged path, and rm would
     // delete a file both branches added, HEAD's copy included.
@@ -746,9 +748,13 @@ async function hasLeftoverConflictMarkers(cwd: string, relPath: string): Promise
   return /: leftover conflict marker$/m.test(stdout);
 }
 
-/** Unstage a single path, leaving working-tree changes intact (git reset HEAD). */
+/** Unstage a single path, leaving working-tree changes intact (git reset
+ *  HEAD). A staged rename is unstaged whole: resetting only the new path
+ *  would leave the old one's deletion staged, for the next commit to take. */
 export async function unstageFile(cwd: string, relPath: string): Promise<void> {
-  await git(['reset', '-q', 'HEAD', '--', literal(relPath)], cwd);
+  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=no'], cwd)).find((r) => r.path === gitPath(relPath));
+  const renamedFrom = record?.xy[0] === 'R' ? record.origPath : undefined;
+  await git(['reset', '-q', 'HEAD', '--', literal(relPath), ...(renamedFrom ? [literal(renamedFrom)] : [])], cwd);
 }
 
 /** Commit the staged changes with the given message. Rejects an empty message. */

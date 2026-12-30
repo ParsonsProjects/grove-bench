@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // Real git is slow to start on Windows, and each test runs a dozen commands.
@@ -409,6 +409,70 @@ describe('reverting a rename or a deleted file', () => {
 
     expect(onDisk()).toEqual(['a.txt', 'base.txt']);
     expect(run('status', '--porcelain')).toBe('');
+  });
+});
+
+describe('discarding a new file in a new folder', () => {
+  it('deletes that file alone, however deep', async () => {
+    fs.mkdirSync(path.join(repo, 'new', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'new', 'a.txt'), 'a\n');
+    fs.writeFileSync(path.join(repo, 'new', 'deep', 'b.txt'), 'b\n');
+
+    await revertFile(repo, path.join('new', 'deep', 'b.txt'), false);
+    expect(run('status', '--porcelain', '--untracked-files=all')).toBe('?? new/a.txt');
+
+    await revertFile(repo, path.join('new', 'a.txt'), false);
+    expect(run('status', '--porcelain')).toBe('');
+  });
+});
+
+describe('unstaging a rename', () => {
+  const lines = (from: number) => Array.from({ length: 30 }, (_, i) => `line ${from + i}\n`).join('');
+  const status = () => execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' }).split('\n').filter(Boolean);
+  beforeEach(() => {
+    // Names with pattern characters, and a neighbour they would match.
+    fs.writeFileSync(path.join(repo, '[a].txt'), lines(0));
+    fs.writeFileSync(path.join(repo, 'a.txt'), lines(100));
+    run('add', '.');
+    run('commit', '-qm', 'files');
+    fs.mkdirSync(path.join(repo, 'sub'));
+  });
+
+  it('unstages both its names, so the next commit deletes nothing', async () => {
+    run('mv', '[a].txt', 'sub/[b].txt');
+    fs.appendFileSync(path.join(repo, 'sub', '[b].txt'), 'edited\n');
+    run('rm', '-q', 'a.txt');
+    expect(status()).toEqual(['D  a.txt', 'RM [a].txt -> sub/[b].txt']);
+
+    await unstageFile(repo, path.join('sub', '[b].txt'));
+
+    // Another file's staged deletion stays, and the edits are still on disk.
+    expect(status()).toEqual([' D [a].txt', 'D  a.txt', '?? sub/[b].txt']);
+    expect(fs.readFileSync(path.join(repo, 'sub', '[b].txt'), 'utf8')).toBe(`${lines(0)}edited\n`);
+  });
+
+  it('leaves a new file at the old name as it is', async () => {
+    run('mv', '[a].txt', 'sub/[b].txt');
+    fs.writeFileSync(path.join(repo, '[a].txt'), 'new\n');
+
+    await unstageFile(repo, path.join('sub', '[b].txt'));
+
+    expect(status()).toEqual([' M [a].txt', '?? sub/[b].txt']);
+    expect(fs.readFileSync(path.join(repo, '[a].txt'), 'utf8')).toBe('new\n');
+  });
+
+  it('leaves nothing staged once every file listed is unstaged, a copy of the same file too', async () => {
+    run('mv', '[a].txt', 'sub/b.txt');
+    fs.copyFileSync(path.join(repo, 'sub', 'b.txt'), path.join(repo, 'c.txt'));
+    run('mv', 'a.txt', 'sub/d.txt');
+    run('add', 'c.txt');
+
+    // As Unstage all does: one after the other, by the list it was shown.
+    const { entries } = parseGitStatusPorcelain(execFileSync('git', ['status', '--porcelain=v1', '-z'], { cwd: repo, encoding: 'utf8' }));
+    expect(entries.map((e) => e.staged)).toEqual([true, true, true]);
+    for (const e of entries) await unstageFile(repo, e.filePath);
+
+    expect(run('diff', '--cached', '--name-only')).toBe('');
   });
 });
 

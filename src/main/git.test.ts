@@ -807,7 +807,7 @@ describe('revertFile()', () => {
     status('M  a.ts');
     ok();
     await revertFile('/repo', 'a.ts', true);
-    expect(gitCalls()[0]).toEqual(['status', '--porcelain=v1', '-z']);
+    expect(gitCalls()[0]).toEqual(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
   });
 
   it('deletes a file staged as new, which isn\'t in HEAD', async () => {

@@ -28,7 +28,7 @@ If there's no branch to compare against yet (for example, before the first commi
 Files are organized into these groups:
 
 - **Conflicts**: Files a merge, rebase or cherry-pick left in conflict (only when there are some). They come first, marked **U** in amber
-- **Staged**: Files added to the git staging area, ready to be committed
+- **Staged**: Files added to the git staging area, ready to be committed. Unstaging a renamed file unstages both names, so it then shows as the old file deleted and a new one
 - **Changes**: Modified files that haven't been staged yet
 - **Untracked**: New files that git isn't tracking yet
 
