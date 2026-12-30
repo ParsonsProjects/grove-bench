@@ -27,7 +27,7 @@ import { powershellCommand } from '../../../shared/shell-command.js';
 import { slugify } from '../../../shared/slug.js';
 import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
-import { openCodeEnv, verifyOpenRouterKey } from './opencode.js';
+import { openCodeEnv, openCodeModeNote, verifyOpenRouterKey } from './opencode.js';
 import { verifyGeminiKey } from './gemini.js';
 
 export const ACP_PRESETS: AcpAgentDefinition[] = [
@@ -104,6 +104,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     },
     verifyApiKey: (key) => verifyOpenRouterKey(key),
     spawnEnv: openCodeEnv,
+    modeNote: openCodeModeNote,
     installCommand: 'npm install -g opencode-ai',
     // https://opencode.ai/docs/skills/: its own folders win over the
     // Claude- and agent-compatible ones.

@@ -45,6 +45,7 @@ import { isReadOnlyToolCall } from '../../read-only-tools.js';
 import { loadAgentSignIn, loadModelCatalog, saveAgentSignIn, saveModelCatalog } from '../../app-state.js';
 import { catalogs, installFor } from '../../catalogs.js';
 import { AUDIO_INLINE_BUDGET_BYTES, inlineAudioType } from '../file-attachments.js';
+import type { GroveServerName } from '../../../shared/grove-tools.js';
 import { followUpsServer, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
 import { startGroveMcpHttp, type GroveMcpHttp } from '../grove-mcp-http.js';
 import { stdioBridgeLaunch } from '../mcp-bridge/launch.js';
@@ -81,8 +82,12 @@ export interface AcpAgentDefinition {
   verifyApiKey?(key: string): Promise<boolean | null>;
   /** Variables computed for each process from the environment it is about to
    *  start with (a fresh secret, config merged over the user's). `savedKey`
-   *  says whether `apiKey` came from Grove's saved key. */
-  spawnEnv?(env: Readonly<Record<string, string>>, info: { savedKey: boolean }): Record<string, string>;
+   *  says whether `apiKey` came from Grove's saved key; `groveServers` are
+   *  the tool servers Grove gives the thread, none in the background. */
+  spawnEnv?(env: Readonly<Record<string, string>>, info: { savedKey: boolean; groveServers?: ReadonlySet<GroveServerName> }): Record<string, string>;
+  /** What the thread says when it goes to a mode of the agent's that may
+   *  act without asking though Grove set the agent to ask, or null. */
+  modeNote?(mode: { id: string; name: string }): string | null;
   /** How the user signs in with the agent's own CLI, when it has one. */
   cliSignIn?: CliSignInDescriptor;
   /** The command that installs the program, shown with a copy button when
@@ -223,6 +228,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 /** The folders each thread (by its cwd) was last warned its agent can't be
  *  given (warnUnusedRoots), so a restart or wake doesn't say it again. */
 const unusedRootsWarned = new Map<string, string>();
+/** What noteMode has said, by thread. */
+const modesNoted = new Set<string>();
 
 /** The user's own variables for an agent, decrypted. One that can't be read
  *  stops the start: without its key the agent would only fail less clearly. */
@@ -257,7 +264,7 @@ async function findProgram(def: AcpAgentDefinition): Promise<string | null> {
   }
 }
 
-function spawnAgent(def: AcpAgentDefinition, cwd: string, extraEnv?: Record<string, string> | null): HostedProcess {
+function spawnAgent(def: AcpAgentDefinition, cwd: string, { extraEnv, groveServers }: { extraEnv?: Record<string, string> | null; groveServers?: ReadonlySet<GroveServerName> } = {}): HostedProcess {
   const savedKey = def.apiKey ? getApiKey(def.id) : null;
   const env = withEnv({
     ...cleanEnv(process.env),
@@ -265,7 +272,7 @@ function spawnAgent(def: AcpAgentDefinition, cwd: string, extraEnv?: Record<stri
     ...(extraEnv ?? {}),
     ...(savedKey && def.apiKey ? { [def.apiKey.envVar]: savedKey } : {}),
   } as Record<string, string>, openEnv(def));
-  Object.assign(env, def.spawnEnv?.(env, { savedKey: savedKey !== null }));
+  Object.assign(env, def.spawnEnv?.(env, { savedKey: savedKey !== null, groveServers }));
   return spawnProcess(def.command, def.args, { cwd, env, findCommand: true });
 }
 
@@ -870,7 +877,10 @@ class AcpQuery {
       },
       setModel: (model) => this.setModel(model),
       setPermissionMode: (mode) => { this.groveMode = mode; },
-      setControl: (id, value) => this.setControl(id, value),
+      setControl: async (id, value) => {
+        await this.setControl(id, value);
+        this.noteMode();
+      },
     };
   }
 
@@ -882,7 +892,7 @@ class AcpQuery {
 
   private async setUp(): Promise<void> {
     const { config, def } = this;
-    const proc = spawnAgent(def, config.cwd, config.extraEnv);
+    const proc = spawnAgent(def, config.cwd, { extraEnv: config.extraEnv, groveServers: groveServersOf(config) });
     this.proc = proc;
     collectStderr(proc, (tail) => { this.stderrTail = tail; });
     onAgentEnd(proc, (exitCode, failure) => this.onExit(exitCode, failure));
@@ -909,6 +919,7 @@ class AcpQuery {
       slashCommands: this.commands,
       ...(this.mcp ? { mcpServers: this.mcp.endpoints.map((e) => ({ name: e.name, status: 'connected' })) } : {}),
     });
+    this.noteMode();
   }
 
   /** Grove's memory, Preview, follow-up and thread tools. They are served over HTTP on this
@@ -1382,6 +1393,19 @@ class AcpQuery {
     const after = this.controlValues();
     const changed = Object.fromEntries(Object.entries(after).filter(([id, v]) => before[id] !== v));
     if (Object.keys(changed).length > 0) this.emit({ type: 'agent_controls', values: changed });
+    if (this.started) this.noteMode();
+  }
+
+  /** Say what the agent's own mode means for asking (modeNote), once for the
+   *  thread (its cwd). */
+  private noteMode(): void {
+    const control = agentControls(this.configOptions, this.modes).find((c) => c.id === AGENT_MODE_CONTROL);
+    const name = control?.options.find((o) => o.value === control.default)?.label ?? control?.default;
+    const message = control && this.def.modeNote?.({ id: control.default, name: name ?? '' });
+    const key = `${this.config.cwd}\n${message}`;
+    if (!message || modesNoted.has(key)) return;
+    modesNoted.add(key);
+    this.emit({ type: 'status', level: 'warning', message });
   }
 
   // ─── Agent → Grove ───

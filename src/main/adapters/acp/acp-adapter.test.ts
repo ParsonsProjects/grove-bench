@@ -86,6 +86,9 @@ function config(overrides: Partial<AdapterConfig> = {}): AdapterConfig {
   };
 }
 
+/** A project's memory with nothing in it. */
+const memoryOperations = () => ({ list: () => [], read: () => null, write: () => {}, delete: () => false, search: async () => ({ words: [], hits: [], total: 0 }) });
+
 /** Read events until one of `type` arrives (inclusive). */
 async function until(handle: AgentQueryHandle, type: AdapterEvent['type'], seen: AdapterEvent[] = []): Promise<AdapterEvent[]> {
   const it = handle.events[Symbol.asyncIterator]();
@@ -788,6 +791,33 @@ describe('AcpAdapter', () => {
       handle.close();
     }
   }, SPAWNS_TIMEOUT_MS);
+
+  it('says so once when the thread goes to a mode of the agent\'s that may not ask', async () => {
+    const note = vi.fn((mode: { id: string; name: string }) => (mode.id === 'default' ? null : `${mode.name} may not ask`));
+    const adapter = new AcpAdapter({ ...def(), modeNote: note });
+    const handle = await adapter.start(config());
+    await until(handle, 'system_init');
+    await handle.setControl!('acp:mode', 'yolo');
+    await handle.setControl!('acp:mode', 'default');
+    await handle.setControl!('acp:mode', 'yolo');
+    handle.sendMessage({ text: 'hello' });
+    const seen = await until(handle, 'result');
+    expect(seen.filter((e) => e.type === 'status')).toEqual([{ type: 'status', level: 'warning', message: 'YOLO may not ask' }]);
+    handle.close();
+  });
+
+  it('tells the agent\'s settings which tool servers Grove gives the thread, and none for a background request', async () => {
+    const given: Array<string[]> = [];
+    const adapter = new AcpAdapter({
+      ...def(),
+      spawnEnv: (_env, { groveServers }) => { given.push([...groveServers ?? []]); return {}; },
+    });
+    const handle = await adapter.start(config({ memoryOperations: memoryOperations() }));
+    await until(handle, 'system_init');
+    handle.close();
+    await adapter.generateText('sys', 'env', { cwd });
+    expect(given).toEqual([['grove-memory'], []]);
+  });
 
   it('keeps the agent\'s own defaults when a conversation changes a control', async () => {
     const adapter = new AcpAdapter(def());
