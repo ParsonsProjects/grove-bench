@@ -623,8 +623,8 @@ export function registerHandlers() {
         try {
           const config = await worktreeManager.getRepoConfig(opts.repoPath);
           if (config.copyFiles.length > 0) {
-            await worktreeManager.copyUntrackedFiles(worktree.id, config.copyFiles);
-            logger.info(`Copied ${config.copyFiles.length} config file(s) to worktree`);
+            const copied = await worktreeManager.copyUntrackedFiles(worktree.id, config.copyFiles);
+            logger.info(`Copied ${copied} config file(s) to worktree`);
           }
         } catch (e) {
           logger.warn('Failed to copy untracked files:', e);

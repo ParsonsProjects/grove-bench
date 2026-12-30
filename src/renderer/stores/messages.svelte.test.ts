@@ -629,9 +629,9 @@ describe('ingestEvent: files_kept', () => {
   it('adds the line offering the replaced files back after the rewind', () => {
     messageStore.ingestEvent(SID, { type: 'user_message', text: 'First', uuid: 'u1' });
     messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'u1' });
-    messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1' });
+    messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 });
 
-    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'files_kept', reason: 'rewind', copy: 'c1' }]);
+    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 }]);
   });
 
   // The files on disk changed: the Changes list and the checkpoint diffs follow.

@@ -379,8 +379,10 @@ export type AgentEvent =
   | { type: 'files_made'; files: MadeFile[]; more?: number }
   /** Restoring files kept a copy (`copy`, a commit) of the ones it replaced:
    *  after a rewind, after bringing a copy back, or when a restore failed
-   *  partway (`unfinished`). The thread offers it back (bringBackFiles). */
-  | { type: 'files_kept'; reason: 'rewind' | 'bring_back' | 'unfinished'; copy: string }
+   *  partway (`unfinished`). The thread offers it back (bringBackFiles). `at`: when
+   *  the copy was made (absent in older threads), as a rewind past the offer
+   *  sends it again. */
+  | { type: 'files_kept'; reason: 'rewind' | 'bring_back' | 'unfinished'; copy: string; at?: number }
   /** `totalCostUsd`: what this turn cost, in USD as the agent estimates it
    *  (absent when it doesn't say). `sessionCostUsd`: the conversation's
    *  running total the agent reported with it, when it reports one; a turn

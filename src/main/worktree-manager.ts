@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef } from './git.js';
+import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, isTracked } from './git.js';
 import { logger } from './logger.js';
 import { removeDirectory, removeDirectoryWithRetry, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
@@ -1521,26 +1521,36 @@ export class WorktreeManager {
     return [...repos];
   }
 
-  async copyUntrackedFiles(worktreeId: string, files: string[]): Promise<void> {
+  async copyUntrackedFiles(worktreeId: string, files: string[]): Promise<number> {
     const info = this.worktrees.get(worktreeId);
-    if (!info) return;
-    await this.copyProjectFiles(info.repoPath, info.path, files);
+    if (!info) return 0;
+    return this.copyProjectFiles(info.repoPath, info.path, files);
   }
 
   /** Copy `files` (paths in the project, such as .env) from the project
-   *  folder into one of its worktrees, skipping those it doesn't have. */
-  async copyProjectFiles(repoPath: string, worktreePath: string, files: string[]): Promise<void> {
+   *  folder into one of its new worktrees, skipping those it doesn't have.
+   *  Returns how many were copied.
+   *
+   *  One git tracks is skipped too, and so is one the worktree already has:
+   *  the worktree's branch has its own version, or none, and the project
+   *  folder may be on another branch. Its version would show as a change,
+   *  and go into the branch with the agent's next commit. */
+  async copyProjectFiles(repoPath: string, worktreePath: string, files: string[]): Promise<number> {
+    let copied = 0;
     for (const file of files) {
       const src = path.join(repoPath, file);
       const dest = path.join(worktreePath, file);
       try {
         await fs.access(src);
+        if (await isTracked(repoPath, file)) continue;
         await fs.mkdir(path.dirname(dest), { recursive: true });
-        await fs.copyFile(src, dest);
+        await fs.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+        copied++;
       } catch {
-        // Source doesn't exist, skip
+        // Not in the project, or in the worktree already: skip
       }
     }
+    return copied;
   }
 
   async renameBranch(id: string, newName: string): Promise<string> {

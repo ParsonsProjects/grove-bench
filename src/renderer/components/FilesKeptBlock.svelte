@@ -3,11 +3,13 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { formatDayTime } from '../lib/message-dates.js';
 
   /** A restore kept a copy of the files it replaced (ChatFilesKeptMessage),
    *  which this line brings back. Bringing it back keeps the files it
-   *  replaces in turn, so it can always be swapped again. */
-  let { sessionId, reason, copy }: { sessionId: string; reason: 'rewind' | 'bring_back' | 'unfinished'; copy: string } = $props();
+   *  replaces in turn, so it can always be swapped again. `at` tells the
+   *  copies apart when several lines are together, after a few rewinds. */
+  let { sessionId, reason, copy, at }: { sessionId: string; reason: 'rewind' | 'bring_back' | 'unfinished'; copy: string; at?: number } = $props();
 
   const TEXT = {
     rewind: 'Kept a copy of the files from before the rewind.',
@@ -46,6 +48,6 @@
       {busy ? 'Bringing back…' : 'Bring them back'}
     </Button>
   {/snippet}
-  <p>{TEXT[reason]}</p>
+  <p>{TEXT[reason]}{#if at !== undefined}{' '}<span class="text-muted-foreground">{formatDayTime(at)}</span>{/if}</p>
   {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
 </Notice>

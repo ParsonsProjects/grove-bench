@@ -5057,6 +5057,35 @@ describe('AgentSessionManager.rewindFiles()', () => {
     await sessionManager.destroySession('test-rewind-kept');
   });
 
+  it('still offers the files from an earlier rewind after one further back, of the thread only too', async () => {
+    const id = 'test-rewind-twice';
+    await sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    for (const text of ['First', 'Second', 'Third']) await sessionManager.sendMessage(id, text);
+    const [first, second, third] = session.eventHistory.filter((e) => e.type === 'user_message') as { uuid: string }[];
+    const offers = () => session.eventHistory.flatMap((e) => (e.type === 'files_kept' ? [{ copy: e.copy, at: e.at }] : []));
+
+    vi.mocked(session.checkpoints.restore).mockResolvedValueOnce('from-third').mockResolvedValueOnce('from-second');
+    await sessionManager.rewindFiles(id, third.uuid);
+    const [fromThird] = offers();
+    expect(fromThird).toEqual({ copy: 'from-third', at: expect.any(Number) });
+
+    // Oldest first, each once, and the earlier one keeps its time.
+    await sessionManager.rewindFiles(id, second.uuid);
+    expect(offers()).toEqual([fromThird, { copy: 'from-second', at: expect.any(Number) }]);
+    const both = offers();
+
+    await sessionManager.rewindFiles(id, first.uuid, { conversationOnly: true });
+    expect(offers()).toEqual(both);
+    // After the rewind's own event: the window cuts the thread on that one.
+    const types = session.eventHistory.map((e) => e.type);
+    expect(types.indexOf('files_kept')).toBeGreaterThan(types.lastIndexOf('rewind'));
+    await sessionManager.destroySession(id);
+  });
+
   it('stops a running turn before restoring files', async () => {
     await sessionManager.createSession({
       id: 'test-rewind-midturn', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',

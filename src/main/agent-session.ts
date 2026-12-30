@@ -3127,7 +3127,7 @@ class AgentSessionManager {
       }
       const copy = await this.restoreKeeping(session, () => session.checkpoints.restore(id, session.worktreePath, userMessageId));
       session.emit?.({ type: 'rewind', toMessageId: userMessageId, filesOnly: true });
-      session.emit?.({ type: 'files_kept', reason: 'rewind', copy });
+      session.emit?.({ type: 'files_kept', reason: 'rewind', copy, at: Date.now() });
       return;
     }
 
@@ -3186,7 +3186,10 @@ class AgentSessionManager {
     }
 
     // After the cut, so the offer to bring the files back stays in the thread.
-    if (copy) session.emit?.({ type: 'files_kept', reason: 'rewind', copy });
+    // So do the ones from earlier restores that the cut took out: git still
+    // has their copies, and nothing else in the app leads to them.
+    for (const e of cutEvents) if (e.type === 'files_kept') session.emit?.(e);
+    if (copy) session.emit?.({ type: 'files_kept', reason: 'rewind', copy, at: Date.now() });
 
     if (forkPoint && canFork) {
       // True rewind: resume the same conversation truncated at the last kept
@@ -3225,7 +3228,7 @@ class AgentSessionManager {
     // (after a rewind) edits nothing, so it isn't stopped and started again.
     if (turnInFlight(session)) await this.interruptQuery(id);
     const kept = await this.restoreKeeping(session, () => session.checkpoints.restoreKept(id, session.worktreePath, copy));
-    session.emit?.({ type: 'files_kept', reason: 'bring_back', copy: kept });
+    session.emit?.({ type: 'files_kept', reason: 'bring_back', copy: kept, at: Date.now() });
   }
 
   /** Run a restore that keeps a copy of the files it replaces. One that fails
@@ -3235,7 +3238,7 @@ class AgentSessionManager {
       return await restore();
     } catch (err) {
       const copy = (err as { copy?: unknown }).copy;
-      if (typeof copy === 'string') session.emit?.({ type: 'files_kept', reason: 'unfinished', copy });
+      if (typeof copy === 'string') session.emit?.({ type: 'files_kept', reason: 'unfinished', copy, at: Date.now() });
       throw err;
     }
   }

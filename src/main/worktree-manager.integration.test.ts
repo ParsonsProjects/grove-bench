@@ -67,6 +67,45 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
+describe("copying the project's config files into a new worktree, with real git", () => {
+  const commit = (cwd: string, files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), text);
+    git(cwd, 'add', '-f', ...Object.keys(files));
+    git(cwd, 'commit', '-qm', 'config');
+  };
+  const inWorktree = (name: string) => fs.readFileSync(path.join(wtPath, name), 'utf8');
+
+  it("copies what git doesn't track, and leaves the branch's own files alone", async () => {
+    // The branch moved on from the version the project folder has.
+    commit(repo, { '.nvmrc': '18\n', '.npmrc': 'registry=https://old\n' });
+    commit(wtPath, { '.nvmrc': '22\n', '.npmrc': 'registry=https://new\n' });
+    fs.writeFileSync(path.join(repo, '.env'), 'SECRET=1\n');
+    const m = new WorktreeManager();
+
+    const { copyFiles } = await m.getRepoConfig(repo);
+    expect(copyFiles).toEqual(['.env', '.npmrc', '.nvmrc']);
+    expect(await m.copyProjectFiles(repo, wtPath, [...copyFiles, '.gone'])).toBe(1);
+
+    expect(inWorktree('.env')).toBe('SECRET=1\n');
+    expect(inWorktree('.nvmrc')).toBe('22\n');
+    expect(inWorktree('.npmrc')).toBe('registry=https://new\n');
+    expect(git(wtPath, 'status', '--porcelain', '-uno')).toBe('');
+  });
+
+  it("doesn't bring in a file only the project folder's branch has", async () => {
+    commit(repo, { '.nvmrc': '18\n' });
+    expect(await new WorktreeManager().copyProjectFiles(repo, wtPath, ['.nvmrc'])).toBe(0);
+    expect(fs.existsSync(path.join(wtPath, '.nvmrc'))).toBe(false);
+  });
+
+  it("doesn't write over a file the branch tracks and the project folder doesn't", async () => {
+    commit(wtPath, { '.npmrc': 'registry=https://new\n' });
+    fs.writeFileSync(path.join(repo, '.npmrc'), 'registry=https://mine\n');
+    expect(await new WorktreeManager().copyProjectFiles(repo, wtPath, ['.npmrc'])).toBe(0);
+    expect(inWorktree('.npmrc')).toBe('registry=https://new\n');
+  });
+});
+
 // Git records a worktree under its real path, and Grove by the way it got
 // there: a moved AppData, say, with a junction where it was.
 describe('an app data folder reached through a junction, with real git', () => {

@@ -17,6 +17,13 @@ export function formatSentTime(at: number): string {
   return new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 }
 
+/** When something happened, for a line with no divider to give its day:
+ *  the time alone today, else after the day ("Yesterday, 14:32"). */
+export function formatDayTime(at: number, now = Date.now()): string {
+  const today = dayStart(now);
+  return dayStart(at) === today ? formatSentTime(at) : `${dayLabel(at, today)}, ${formatSentTime(at)}`;
+}
+
 /** The divider label for the day `at` falls on, `today` being the start of
  *  the current day (dayStart). */
 export function dayLabel(at: number, today: number): string {

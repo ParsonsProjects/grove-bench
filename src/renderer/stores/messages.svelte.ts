@@ -232,12 +232,13 @@ export interface ChatFilesMadeMessage {
 
 /** A restore kept a copy of the files it replaced (FilesKeptBlock): after a
  *  rewind, after bringing a copy back, or when a restore failed partway.
- *  `copy` is the kept commit, which this line brings back. */
+ *  `copy` is the kept commit, which this line brings back, made `at`. */
 export interface ChatFilesKeptMessage {
   kind: 'files_kept';
   id: string;
   reason: 'rewind' | 'bring_back' | 'unfinished';
   copy: string;
+  at?: number;
 }
 
 /** A turn cut off when Grove Bench stopped (turn_cut_off, cut-off.ts). The
@@ -2382,7 +2383,7 @@ class MessageStore {
 
       case 'files_kept':
         this.flushStreamingText(sessionId);
-        this.pushMessage(sessionId, { kind: 'files_kept', id: nextId(), reason: event.reason, copy: event.copy });
+        this.pushMessage(sessionId, { kind: 'files_kept', id: nextId(), reason: event.reason, copy: event.copy, ...(event.at !== undefined ? { at: event.at } : {}) });
         // A rewind's own event refreshes these; bringing files back (or a
         // restore that failed partway) changed them too.
         if (event.reason !== 'rewind' && this._replayBuffer === null && this.sideEffects) {
