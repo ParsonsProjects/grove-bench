@@ -1607,7 +1607,7 @@ class MessageStore {
     this.setQueue(sessionId, [...undo.queue, ...since]);
     if (undo.paused && undo.queue.length > 0) {
       this.queuePausedBySession = { ...this.queuePausedBySession, [sessionId]: true };
-      if (undo.resumeAt !== null) this.resumeQueueAt(sessionId, undo.resumeAt);
+      if (undo.resumeAt !== null && this.getQueueResumeAt(sessionId) === null) this.resumeQueueAt(sessionId, undo.resumeAt);
     }
     this.flushQueue(sessionId);
   }
@@ -1813,7 +1813,7 @@ class MessageStore {
 
   private unpauseQueue(sessionId: string) {
     delete this.queuePausedBySession[sessionId];
-    this.keepQueuePaused(sessionId);
+    delete this.queueResumeAtBySession[sessionId];
   }
 
   /** When the usage limit holding a paused queue resets (epoch seconds), or
@@ -1836,9 +1836,11 @@ class MessageStore {
     else if (this.isQueuePaused(sessionId)) this.resumeQueue(sessionId);
   }
 
-  /** Take that back: the queue waits for Resume. */
+  /** Take that back: the queue waits for Resume, also one Undo brings back. */
   keepQueuePaused(sessionId: string) {
     delete this.queueResumeAtBySession[sessionId];
+    const undo = this.queueUndoBySession[sessionId];
+    if (undo) this.queueUndoBySession = { ...this.queueUndoBySession, [sessionId]: { ...undo, resumeAt: null } };
   }
 
   private resumeQueueAt(sessionId: string, at: number) {
@@ -1858,15 +1860,14 @@ class MessageStore {
     // survive it (App.svelte, onPowerResume), until the next check.
     if (slept) return;
     for (const [sessionId, at] of Object.entries(this.queueResumeAtBySession)) {
-      const session = sessionStore.sessions.find((s) => s.id === sessionId);
-      // Closed meanwhile: opening it again shouldn't set it off.
-      if (!session || !sessionStore.isOpenTab(session)) {
-        this.keepQueuePaused(sessionId);
-        continue;
-      }
-      // An agent still coming back takes it on a later check. A sleeping one
-      // is woken by the message.
-      if (at > now || (session.status !== 'running' && session.status !== 'sleeping')) continue;
+      if (at > now) continue;
+      // One without its agent (it didn't survive the PC's sleep, say) takes
+      // it on a later check, once it is back. A message wakes a sleeping
+      // agent, and starts one that failed again.
+      const status = sessionStore.sessions.find((s) => s.id === sessionId)?.status;
+      if (status !== 'running' && status !== 'sleeping' && status !== 'error') continue;
+      // The history would land after the message.
+      if (this.historyLoaded[sessionId] === false) continue;
       this.unpauseQueue(sessionId);
       this.flushQueue(sessionId);
     }
@@ -3404,7 +3405,7 @@ class MessageStore {
     this.streamingThinking[sessionId] = '';
     // A rewind rewrites history; queued follow-ups may no longer make sense.
     this.pauseQueue(sessionId);
-    this.keepQueuePaused(sessionId);
+    if (this._replayBuffer === null) this.keepQueuePaused(sessionId);
     // Refresh git status since files may have changed on disk
     if (this.sideEffects) void gitStatusStore.refresh(sessionId);
   }

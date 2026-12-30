@@ -3787,7 +3787,7 @@ describe('outgoing message queue', () => {
       type: 'rate_limit', status: 'rejected', rateLimitType, resetsAt: Date.now() / 1000 + minutes * 60,
     });
     const sent = () => mockGroveBench.sendMessage.mock.calls.map((c) => c[1]);
-    const setStatus = (status: 'running' | 'sleeping' | 'stopped') => {
+    const setStatus = (status: 'running' | 'sleeping' | 'stopped' | 'error') => {
       sessionStore.sessions = [{ id: SID, branch: 'b', repoPath: '/r', status }];
     };
 
@@ -3800,7 +3800,6 @@ describe('outgoing message queue', () => {
       vi.advanceTimersByTime(MINUTE);
       vi.useRealTimers();
       sessionStore.sessions = [];
-      sessionStore.clearDeferredResume(SID);
     });
 
     it('is off until asked for: past the reset the queue still waits', () => {
@@ -3845,22 +3844,11 @@ describe('outgoing message queue', () => {
       expect(messageStore.isQueuePaused(SID)).toBe(true);
     });
 
-    it('is off for a thread closed meanwhile, also once it is opened again', () => {
+    it('waits for a thread whose agent ended by itself to be brought back', () => {
       holdTwo();
       messageStore.resumeQueueAtReset(SID);
       setStatus('stopped');
-      vi.advanceTimersByTime(62 * MINUTE);
-      setStatus('running');
-      vi.advanceTimersByTime(MINUTE);
-      expect(sent()).toEqual([]);
-      expect(messageStore.isQueuePaused(SID)).toBe(true);
-    });
-
-    it('waits for a thread whose agent is to be brought back when it is opened', () => {
-      holdTwo();
-      messageStore.resumeQueueAtReset(SID);
-      setStatus('stopped');
-      sessionStore.deferResume(SID);
+      messageStore.markSessionStopped(SID);
       vi.advanceTimersByTime(62 * MINUTE);
       expect(sent()).toEqual([]);
       setStatus('running');
@@ -3876,6 +3864,52 @@ describe('outgoing message queue', () => {
       expect(sent()).toEqual([]);
       vi.advanceTimersByTime(20_000);
       expect(sent()).toEqual(['second']);
+    });
+
+    it('sends to a thread whose agent failed to start, as Resume does', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      setStatus('error');
+      vi.advanceTimersByTime(62 * MINUTE);
+      expect(sent()).toEqual(['second']);
+    });
+
+    it('stays on when an old rewind is replayed', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      messageStore.replayEvents(SID, [{ type: 'rewind', toMessageId: 'none', conversationOnly: true }]);
+      expect(messageStore.getQueueResumeAt(SID)).not.toBeNull();
+    });
+
+    it('waits for a history that is still loading', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      messageStore.setHistoryLoaded(SID, false);
+      vi.advanceTimersByTime(62 * MINUTE);
+      expect(sent()).toEqual([]);
+      messageStore.setHistoryLoaded(SID, true);
+      vi.advanceTimersByTime(20_000);
+      expect(sent()).toEqual(['second']);
+    });
+
+    it('stays off after Undo when it was taken back since', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      messageStore.removeQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+      messageStore.keepQueuePaused(SID);
+      messageStore.undoQueueChange(SID);
+      expect(messageStore.getQueue(SID)).toHaveLength(2);
+      expect(messageStore.getQueueResumeAt(SID)).toBeNull();
+    });
+
+    it('keeps a later time through Undo', () => {
+      holdTwo();
+      messageStore.resumeQueueAtReset(SID);
+      messageStore.removeQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+      limit(3 * 24 * 60, 'seven_day');
+      const at = messageStore.getQueueResumeAt(SID);
+      messageStore.undoQueueChange(SID);
+      expect(messageStore.getQueueResumeAt(SID)).toBe(at);
     });
 
     it('moves on to a later limit hit meanwhile', () => {
