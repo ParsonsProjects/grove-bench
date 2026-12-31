@@ -4449,6 +4449,28 @@ describe('findMessageForEvent', () => {
     expect(await target(804)).toBe('tool_call agent');
   });
 
+  it.each(['live', 'reopened'])('goes to what waits for you in place of its call, and to the call once answered (%s)', async (how) => {
+    const asked = (id: string, toolCategory: 'question' | 'bash'): AgentEvent[] => {
+      const use = { toolName: 'Tool', toolInput: {}, toolUseId: id, toolCategory };
+      return [{ type: 'assistant_tool_use', ...use, uuid: `c${id}` }, { type: 'tool_update', toolUseId: id, toolInput: { more: 1 } }, { type: 'permission_request', ...use, requestId: `r${id}` }];
+    };
+    const events = [...asked('q', 'question'), ...asked('p', 'bash')];
+    if (how === 'live') live(...events);
+    else {
+      log = events;
+      open(200);
+      messageStore.resolveReplayedPermissions(id, new Set(['rq', 'rp']));
+    }
+
+    expect([await target(0), await target(1)]).toEqual(['question q', 'question q']);
+    expect([await target(3), await target(4)]).toEqual(['permission', 'permission']);
+
+    live({ type: 'permission_resolved', requestId: 'rq', toolUseId: 'q', decision: 'deny', message: 'This' },
+      { type: 'permission_resolved', requestId: 'rp', toolUseId: 'p', decision: 'allow' });
+
+    expect([await target(0), await target(3)]).toEqual(['tool_call q', 'tool_call p']);
+  });
+
   it("goes to a subagent's question, which the thread shows, for its answer", async () => {
     const question = { toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Which?', options: [] }] }, toolUseId: 'q', toolCategory: 'question' as const };
     live(call('agent'), { type: 'assistant_tool_use', ...question, uuid: 'cq', parentToolUseId: 'agent' }, { type: 'permission_request', ...question, requestId: 'r' },

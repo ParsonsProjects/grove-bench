@@ -381,6 +381,29 @@ describe('OutputPanel — bookmark jumps', () => {
     await vi.waitFor(() => expect(messageStore.pendingJumpBySession[SID]).toBeUndefined());
   });
 
+  it('goes to the question a call asks, in the view as it was', async () => {
+    const scrolledTo: (string | undefined)[] = [];
+    Element.prototype.scrollIntoView = function (this: HTMLElement) { scrolledTo.push(this.dataset.msgId); };
+    const session = 'jump-to-question';
+    store.activeSessionId = session;
+    messageStore.setHistoryLoaded(session, true);
+    messageStore.setViewMode(session, 'focus');
+    const question = { toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Which?', options: [] }] }, toolUseId: 'q', toolCategory: 'question' as const };
+    messageStore.replayEvents(session, [
+      { type: 'user_message', text: 'ask me', uuid: 'u' },
+      { type: 'assistant_tool_use', ...question, uuid: 'c' },
+      { type: 'permission_request', ...question, requestId: 'r' },
+    ]);
+    render(OutputPanel, { sessionId: session });
+
+    messageStore.requestJump(session, { eventIndex: 1, uuid: null, bookmarkId: '' });
+
+    const asked = messageStore.getMessages(session).find((m) => m.kind === 'question')!.id;
+    await vi.waitFor(() => expect(scrolledTo).toContain(asked));
+    expect(messageStore.getViewMode(session)).toBe('focus');
+    messageStore.destroySession(session);
+  });
+
   it('waits for the thread to be open again when the user switches away mid-jump', async () => {
     Element.prototype.scrollIntoView = vi.fn();
     store.activeSessionId = SID;

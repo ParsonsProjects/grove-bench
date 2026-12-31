@@ -2584,7 +2584,7 @@ class MessageStore {
   async findMessageForEvent(sessionId: string, eventIndex: number): Promise<string | null> {
     const idx = this.sourceIndexBySession.get(sessionId);
     const made = this.getMessages(sessionId).find((m) => !subagentOf(m) && idx?.get(m.id) === eventIndex);
-    if (made) return made.id;
+    if (made) return this.drawnFor(sessionId, made);
     const page = await window.groveBench.getEventHistoryPage(sessionId, 1, eventIndex + 1);
     const event = page.startIndex === eventIndex ? page.events[0] : undefined;
     if (!event) return null;
@@ -2603,8 +2603,7 @@ class MessageStore {
    */
   private async rowOfCall(sessionId: string, toolUseId: string, before: number): Promise<string | null> {
     const madeAt = (m: ChatMessage) => this.sourceIndexBySession.get(sessionId)?.get(m.id) ?? Infinity;
-    // Newest first: what is drawn for the call, a question or its prompt
-    // while it waits.
+    // Newest first.
     const rows = () => this.getMessages(sessionId)
       .filter((m) => 'toolUseId' in m && m.toolUseId === toolUseId && madeAt(m) < before)
       .reverse();
@@ -2616,11 +2615,19 @@ class MessageStore {
     const found = rows();
     const own = found.filter((m) => !subagentOf(m));
     const row = own.find((m) => m.kind === 'question')
-      ?? own.find((m) => m.kind === 'tool_call' && !m.awaitingPermission)
+      ?? own.find((m) => m.kind === 'tool_call')
       ?? own[0];
-    if (row) return row.id;
+    if (row) return this.drawnFor(sessionId, row);
     const parent = found[0] && subagentOf(found[0]);
     return parent ? this.rowOfCall(sessionId, parent, madeAt(found[0])) : null;
+  }
+
+  /** The message drawn for `m`: a call waiting for you isn't (see
+   *  isMessageVisible), its question or permission prompt is. */
+  private drawnFor(sessionId: string, m: ChatMessage): string {
+    if (m.kind !== 'tool_call' || !m.awaitingPermission) return m.id;
+    const asks = this.getMessages(sessionId).findLast((a) => (a.kind === 'question' || a.kind === 'permission') && a.toolUseId === m.toolUseId);
+    return asks?.id ?? m.id;
   }
 
   /** Inverse of findMessageIdForEventIndex: the stable source event index a
