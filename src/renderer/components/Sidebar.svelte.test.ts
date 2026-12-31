@@ -1600,7 +1600,7 @@ describe('Sidebar groups', () => {
     await renderSidebar();
 
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
-    await fireEvent.click(screen.getByText('Close all threads'));
+    await fireEvent.click(screen.getByText('Close all 2 threads'));
     expect(mockGroveBench.closeSession).toHaveBeenCalledWith('api1');
     expect(mockGroveBench.closeSession).toHaveBeenCalledWith('web1');
     expect(store.sessions.map((s) => s.status)).toEqual(['stopped', 'stopped']);
@@ -1610,7 +1610,7 @@ describe('Sidebar groups', () => {
 
     // Nothing open is left to close.
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
-    expect(screen.queryByText('Close all threads')).toBeNull();
+    expect(screen.queryByText(/^Close (all )?\d+ thread/)).toBeNull();
   });
 
   it('asks once before closing a group with a conversation mid-turn, then closes them all', async () => {
@@ -1619,7 +1619,7 @@ describe('Sidebar groups', () => {
     await renderSidebar();
 
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
-    await fireEvent.click(screen.getByText('Close all threads'));
+    await fireEvent.click(screen.getByText('Close all 2 threads'));
     expect(await screen.findByText('Close 2 threads?')).toBeInTheDocument();
     expect(screen.getByText(/1 of them is in the middle of a turn/)).toBeInTheDocument();
     expect(mockGroveBench.closeSession).not.toHaveBeenCalled();
@@ -1636,10 +1636,19 @@ describe('Sidebar groups', () => {
     await renderSidebar();
 
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
-    await fireEvent.click(screen.getByText('Close all threads'));
+    await fireEvent.click(screen.getByText('Close all 2 threads'));
     expect(await screen.findByText(
       /1 of them is in the middle of a turn, and 1 has a background agent still running\. Closing shuts down their agents and terminals before that work is done\./,
     )).toBeInTheDocument();
+  });
+
+  it('counts only the open threads on the menu, the ones it closes', async () => {
+    const group = make('Billing', ['api1', 'web1']);
+    store.sessions = store.sessions.map((s) => (s.id === 'web1' ? { ...s, status: 'stopped' as const } : s));
+    await renderSidebar();
+    await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
+    await fireEvent.click(screen.getByText('Close 1 thread'));
+    expect(mockGroveBench.closeSession.mock.calls).toEqual([['api1']]);
   });
 
   it('counts only the rows the filter shows', async () => {
