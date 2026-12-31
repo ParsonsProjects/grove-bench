@@ -4877,6 +4877,42 @@ describe('a message the usage limit turned away', () => {
   });
 });
 
+describe('a steer given back unread, open in the box when the agent reads it after all', () => {
+  const file = { name: 'a.txt', content: 'hi', type: 'text' as const };
+  const read: AgentEvent = { type: 'user_message', text: 'steer', uuid: 'u-steer', steer: true };
+
+  beforeEach(() => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.ingestEvent(SID, { type: 'steer_returned', steers: [{ uuid: 'u-steer', text: 'steer' }], stopped: true });
+    messageStore.setDraft(SID, 'my draft');
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+  });
+
+  it('puts the draft back in the box', () => {
+    messageStore.ingestEvent(SID, read);
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+    expect(messageStore.promptInsertBySession[SID]).toMatchObject({ text: 'my draft', replace: true });
+    expect(messageStore.promptInsertBySession[SID].putAside).toBeUndefined();
+    expect(promptStash.list(SID)).toEqual([]);
+
+    // Enter queues the draft, as a message of its own.
+    messageStore.submitMessage(SID, { displayText: 'my draft', outgoing: 'my draft' });
+    expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['my draft']);
+  });
+
+  it.each([
+    ['text', () => messageStore.setDraft(SID, 'steer, fixed'), { text: 'steer, fixed', attachments: [] }],
+    ['files', () => messageStore.setAttachments(SID, [file]), { text: 'steer', attachments: [file] }],
+  ])('puts it aside when its %s was changed', (_what, change, aside) => {
+    change();
+    messageStore.ingestEvent(SID, read);
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+    expect(messageStore.getAttachments(SID)).toEqual([]);
+    expect(messageStore.promptInsertBySession[SID].putAside).toBe('all');
+    expect(promptStash.list(SID)).toMatchObject([aside]);
+  });
+});
+
 describe('undoing a queue change after something else happened', () => {
   const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
   const failed: AgentEvent = { type: 'result', subtype: 'error_during_execution', isError: true, errors: ['401'] };

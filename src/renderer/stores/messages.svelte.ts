@@ -1691,11 +1691,37 @@ class MessageStore {
   }
 
   /** End an edit and put back what the box held before it. */
-  private closeQueuedEdit(sessionId: string) {
+  private closeQueuedEdit(sessionId: string, aside: Pick<PromptInsert, 'putAside'> = {}) {
     const edit = this.queuedEditBySession[sessionId];
     if (!edit) return;
     delete this.queuedEditBySession[sessionId];
-    this.putInPrompt(sessionId, edit.stash.text, edit.stash.attachments);
+    this.putInPrompt(sessionId, edit.stash.text, edit.stash.attachments, aside);
+  }
+
+  /** Whether the queued message open in the box was changed there. Emptying
+   *  the box doesn't count: that isn't a message to keep. */
+  private isEditChanged(sessionId: string, item: QueuedMessage): boolean {
+    const text = this.getDraft(sessionId).trim();
+    const files = this.getAttachments(sessionId);
+    if (!text && files.length === 0) return false;
+    return text !== (item.typed?.text ?? item.displayText).trim()
+      || JSON.stringify(files) !== JSON.stringify(item.typed?.attachments ?? []);
+  }
+
+  /** Take queued messages out that the agent has after all, or that aren't
+   *  needed any more. Undo doesn't bring them back. One open in the box
+   *  closes; if it was changed there, that never went, so it is put aside. */
+  private leaveQueue(sessionId: string, gone: (m: QueuedMessage) => boolean) {
+    const items = this.getQueue(sessionId).filter(gone);
+    if (items.length === 0) return;
+    this.setQueue(sessionId, this.getQueue(sessionId).filter((m) => !gone(m)));
+    for (const m of items) this.forgetInQueueUndo(sessionId, m.id);
+    const open = items.find((m) => m.id === this.queuedEditBySession[sessionId]?.id);
+    if (!open) return;
+    const putAside = this.isEditChanged(sessionId, open)
+      ? promptStash.add(sessionId, this.getDraft(sessionId), $state.snapshot<AttachedFile[]>(this.getAttachments(sessionId)))
+      : undefined;
+    this.closeQueuedEdit(sessionId, putAside ? { putAside } : {});
   }
 
   /** Make the box hold exactly `text` and `attachments`, mounted or not. */
@@ -1987,7 +2013,7 @@ class MessageStore {
     // It joins the turn, so what that is about already still stands.
     if (about) this.startedOn(sessionId, [...(this.workingOnBySession[sessionId] ?? []), ...about], about);
     if (steer) this.setSteers(sessionId, steers.filter((s) => s.id !== uuid));
-    if (queued) this.setQueue(sessionId, this.getQueue(sessionId).filter((m) => m.steerUuid !== uuid));
+    this.leaveQueue(sessionId, (m) => m.steerUuid === uuid);
     if (undone) this.forgetInQueueUndo(sessionId, undone.id);
   }
 
@@ -2041,11 +2067,7 @@ class MessageStore {
   /** Dismiss the thread's cut-off turn: it stays as it is, and a Continue
    *  still waiting in the queue goes. Main logs it, so it stays dismissed. */
   dismissCutOff(sessionId: string) {
-    const waiting = this.getQueue(sessionId).find((m) => m.continued);
-    if (waiting) {
-      this.setQueue(sessionId, this.getQueue(sessionId).filter((m) => !m.continued));
-      this.forgetInQueueUndo(sessionId, waiting.id);
-    }
+    this.leaveQueue(sessionId, (m) => m.continued === true);
     this.markCutOffDismissed(sessionId);
     void window.groveBench.dismissCutOff(sessionId).catch(() => {});
   }
@@ -2205,8 +2227,7 @@ class MessageStore {
     const queue = this.getQueue(sessionId);
     const tries = queue.filter((m) => m.turnedAway && sameMessage(m, item));
     if (tries.length > 0) {
-      this.setQueue(sessionId, queue.filter((m) => !tries.includes(m)));
-      for (const t of tries) this.forgetInQueueUndo(sessionId, t.id);
+      this.leaveQueue(sessionId, (m) => tries.includes(m));
       item = { ...item, turnedAway: [...(item.turnedAway ?? []), ...tries.flatMap((t) => t.turnedAway ?? [])] };
     }
     this.startedOn(sessionId, item.about ?? []);
@@ -3666,7 +3687,7 @@ class MessageStore {
     if (!this.sideEffects) return;
     const queue = this.getQueue(sessionId);
     if (!queue.some((m) => m.first)) forgetFirstMessage(sessionId);
-    else if (queue.some((m) => m.first && m.outgoing === text)) this.setQueue(sessionId, queue.filter((m) => !m.first));
+    else if (queue.some((m) => m.first && m.outgoing === text)) this.leaveQueue(sessionId, (m) => m.first === true);
   }
 
   private onUserMessage(sessionId: string, event: Extract<AgentEvent, { type: 'user_message' }>) {
