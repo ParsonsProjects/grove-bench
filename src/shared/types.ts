@@ -722,6 +722,9 @@ export interface GitStatusEntry {
  *  request), from HEAD and never the working files. */
 export type DiffScope = 'working' | 'branch';
 
+/** At most this many of a branch's commits to pick from in Changes. */
+export const MAX_LISTED_COMMITS = 300;
+
 export interface GitStatusOptions {
   scope?: DiffScope;
   /** Base branch (merge-base with HEAD is the comparison point). The
@@ -730,6 +733,9 @@ export interface GitStatusOptions {
   /** `base` is an open pull request's: compare with origin's copy of it, as
    *  GitHub does. */
   asPr?: boolean;
+  /** `branch` scope: list what this one of its commits changed (a full id).
+   *  When the branch no longer has it (amended, rebased), all of them. */
+  commit?: string;
   /** Kill each git command after this many ms, answering with `error`: for
    *  a check the user waits on (the delete and remove-project dialogs). */
   timeout?: number;
@@ -791,12 +797,20 @@ export interface GitStatusResult {
    *  when there is no base to compare with, or it couldn't be read. */
   committed?: number;
   uncommitted?: number;
+  /** A checkpoint comparison: how many files it leaves out, as all that
+   *  changed in them came in with a merge, pull or rebase. */
+  broughtIn?: number;
   /** Uncommitted files in conflict. */
   conflicts?: number;
   /** A merge, rebase, cherry-pick or revert in progress. */
   operation?: GitOperation;
   /** The ref `base` resolved to (`main` or `origin/main`). */
   baseRef?: string;
+  /** `branch` scope: the branch's commits that can be shown by themselves,
+   *  newest first. */
+  commits?: CommitEntry[];
+  /** The one of them `entries` are of, when one was asked for. */
+  commit?: string;
   /** Set when the branch scope could not find a merge base with `base`. */
   scopeError?: string;
   /** Uncommitted scope: what is staged, as git names its content. Given back
@@ -819,6 +833,8 @@ export interface FileDiffOptions {
   base?: string;
   /** As in GitStatusOptions. */
   asPr?: boolean;
+  /** With `base`: what this one commit changed instead (a full id). */
+  commit?: string;
   /** A renamed file's old name, else its diff shows all of it as new. */
   renamedFrom?: string;
   /** Read the thread's worktree of this linked project instead of its own
@@ -2296,7 +2312,7 @@ export interface GroveBenchAPI {
   // `shownDeleted`: the list showed the file as deleted.
   revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void>;
   getFileDiff(sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult>;
-  getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'linkedRepo'>): Promise<FileLinesResult>;
+  getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'commit' | 'linkedRepo'>): Promise<FileLinesResult>;
   stageFile(sessionId: string, filePath: string): Promise<void>;
   unstageFile(sessionId: string, filePath: string): Promise<void>;
   /** Commit what the list showed as staged (`shown`, its `stagedAs`), or

@@ -26,7 +26,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
+import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
 import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
@@ -2058,6 +2058,13 @@ export function registerHandlers() {
     await revertFile(worktree.path, relPath, staged === true, oldPath, shownDeleted === true);
   });
 
+  /** The commit a call names, or undefined for none. */
+  function oneCommit(commit: unknown): string | undefined {
+    if (commit === undefined) return undefined;
+    if (typeof commit !== 'string' || !COMMIT_ID.test(commit)) throw new Error('Not a commit id');
+    return commit;
+  }
+
   ipcMain.handle(IPC.FILE_DIFF, async (_event, sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult> => {
     const worktree = readCheckout(sessionId, opts?.linkedRepo);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
@@ -2069,12 +2076,18 @@ export function registerHandlers() {
     const isImage = !!imageExtFor(relPath);
 
     // Committed: the merge base with the base branch vs HEAD, whatever the
-    // working files hold.
+    // working files hold; or one commit vs the one before it.
     if (opts?.base) {
-      const mb = await resolveMergeBase(worktree.path, opts.base, { asPr: opts.asPr === true });
-      if (!mb) throw new Error(`No merge base with ${opts.base}`);
-      if (isImage) return imageDiff(relPath, imageAt(worktree.path, mb.mergeBase, oldPath), imageAt(worktree.path, 'HEAD', relPath));
-      const diff = await fileDiffBetween(worktree.path, mb.mergeBase, 'HEAD', relPath, renamedFrom);
+      const commit = oneCommit(opts.commit);
+      let from = `${commit}^`;
+      if (!commit) {
+        const mb = await resolveMergeBase(worktree.path, opts.base, { asPr: opts.asPr === true });
+        if (!mb) throw new Error(`No merge base with ${opts.base}`);
+        from = mb.mergeBase;
+      }
+      const to = commit ?? 'HEAD';
+      if (isImage) return imageDiff(relPath, imageAt(worktree.path, from, oldPath), imageAt(worktree.path, to, relPath));
+      const diff = await fileDiffBetween(worktree.path, from, to, relPath, renamedFrom);
       if (diff === null) return patchOverLimit();
       return detectBinaryDiff(diff) ? { kind: 'binary' } : patchResult(diff);
     }
@@ -2123,15 +2136,15 @@ export function registerHandlers() {
   });
 
   // Lines of the new side of a file, for expanding context around hunks:
-  // HEAD's for a committed diff (`base`), the index's for a staged one.
-  ipcMain.handle(IPC.FILE_LINES, async (_event, sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'linkedRepo'>): Promise<FileLinesResult> => {
+  // HEAD's (or the one commit's) for a committed diff (`base`), the index's for a staged one.
+  ipcMain.handle(IPC.FILE_LINES, async (_event, sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'commit' | 'linkedRepo'>): Promise<FileLinesResult> => {
     const worktree = readCheckout(sessionId, opts?.linkedRepo);
     if (!worktree) return null;
     const { relPath, resolved } = sanitizeWorktreeRelPath(worktree.path, filePath);
     try {
       // Git's copy, under the same limits.
       if (staged || opts?.base) {
-        const lines = await blobLines(worktree.path, opts?.base ? 'HEAD' : '', relPath);
+        const lines = await blobLines(worktree.path, opts?.base ? oneCommit(opts.commit) ?? 'HEAD' : '', relPath);
         return lines ? { lines } : null;
       }
       if ((await fs.stat(resolved)).size > MAX_TEXT_FILE_BYTES) return null;
@@ -2416,13 +2429,24 @@ export function registerHandlers() {
         const mb = base ? await resolveMergeBase(cwd, base, { timeout, asPr: opts?.asPr === true }) : null;
         if (mb) {
           // The numstat records come after the raw ones, and neither reads as the other.
-          const diff = await git(['diff', ...DRAWN_DIFF, '--raw', '--no-abbrev', ...(branch ? ['--numstat'] : []), '-z', mb.mergeBase, 'HEAD'], cwd, { timeout });
+          const between = (from: string, to: string) =>
+            git(['diff', ...DRAWN_DIFF, '--raw', '--no-abbrev', ...(branch ? ['--numstat'] : []), '-z', from, to], cwd, { timeout });
+          const diff = await between(mb.mergeBase, 'HEAD');
           committed = parseDiffRaw(diff);
           result.baseRef = mb.ref;
           result.committed = committed.length;
           if (branch) {
             addLineCounts(committed, diff);
             result.entries = committed;
+            const commits = await commitsSince(cwd, mb.ref, { timeout });
+            result.commits = commits;
+            const commit = commits.find((c) => c.sha === opts?.commit)?.sha;
+            if (commit) {
+              const own = await between(`${commit}^`, commit);
+              result.entries = parseDiffRaw(own);
+              addLineCounts(result.entries, own);
+              result.commit = commit;
+            }
           }
         } else if (branch) {
           result.scopeError = base ? `No merge base with ${base}` : 'No base branch';
