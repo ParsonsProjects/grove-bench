@@ -248,7 +248,7 @@ export function attachmentPayload(attached: AttachedFile[]): {
   const files: FileAttachment[] = [];
   for (const f of attached) {
     if (f.type === 'text') {
-      tags.push(buildContentBlock('file', f.name, f.content, f.ref));
+      tags.push(buildContentBlock('file', f.name, f.content, { attached: true, ref: f.ref }));
     } else if (f.type === 'image') {
       // dataUrl format: "data:image/png;base64,iVBOR..."
       const mediaType = dataUrlMediaType(f.dataUrl) || 'image/png';

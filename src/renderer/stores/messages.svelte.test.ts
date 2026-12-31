@@ -4463,7 +4463,8 @@ describe('switching agents with messages queued', () => {
 });
 
 describe('a merged message with attached files and @ references', () => {
-  const block = (path: string, content: string) => `<file path="${path}" length="${content.length}">\n${content}\n</file>`;
+  const block = (path: string, content: string, mark = '') => `<file path="${path}" length="${content.length}"${mark}>\n${content}\n</file>`;
+  const ATTACHED = ' attached="true"';
   const text = (name: string, content: string) => ({ name, content, type: 'text' as const });
   const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
 
@@ -4492,7 +4493,16 @@ describe('a merged message with attached files and @ references', () => {
     expect(shown.text).toBe(typed);
     expect(shown.files).toEqual(files);
     expect(vi.mocked(mockGroveBench.sendMessage).mock.calls.at(-1)![1]).toBe(
-      [block('log.txt', 'BOOM'), block('notes.md', 'a </file> b'), block('a.ts', 'let a'), block('log.txt', 'now')].join('\n') + `\n\n${typed}`);
+      [block('log.txt', 'BOOM', ATTACHED), block('notes.md', 'a </file> b', ATTACHED), block('a.ts', 'let a'), block('log.txt', 'now')].join('\n') + `\n\n${typed}`);
+  });
+
+  it('keeps what was pasted where it was, though it looks like a file block', () => {
+    const pasted = `${block('src/a.ts', 'code')}\n\nwhat is wrong here?`;
+    messageStore.submitMessage(SID, { displayText: 'go', outgoing: 'go' });
+    messageStore.submitMessage(SID, { displayText: 'first', outgoing: 'first', typed: { text: 'first', attachments: [] } });
+    messageStore.submitMessage(SID, { displayText: pasted, outgoing: pasted, typed: { text: pasted, attachments: [] } });
+    expect(messageStore.mergeQueue(SID)).toBe(true);
+    expect(messageStore.getQueue(SID)[0].outgoing).toBe(`first\n\n${pasted}`);
   });
 
   it('comes back whole after a rewind, and in Edit', async () => {

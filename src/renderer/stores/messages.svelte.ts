@@ -1677,7 +1677,7 @@ class MessageStore {
     const merged: QueuedMessage = {
       id: nextId(),
       displayText: join(queue.map((m) => m.displayText)),
-      outgoing: mergeSent(queue.map((m) => m.outgoing)),
+      outgoing: mergeSent(queue.map((m) => m.outgoing), queue.map((m) => m.typed?.text)),
       ...(images.length > 0 ? { images } : {}),
       ...(files.length > 0 ? { files } : {}),
       typed: {

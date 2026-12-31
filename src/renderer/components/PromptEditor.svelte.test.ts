@@ -333,7 +333,7 @@ describe('PromptEditor: attachments', () => {
 
       await fireEvent.input(el, { target: { value: 'What failed?' } });
       await fireEvent.keyDown(el, { key: 'Enter' });
-      const block = (name: string) => `<file path="${name}" length="${LONG.length}">\n${LONG}\n</file>`;
+      const block = (name: string) => `<file path="${name}" length="${LONG.length}" attached="true">\n${LONG}\n</file>`;
       expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe(buildOutgoingMessage([block('pasted-text-2026-03-04-050607.txt'), block('pasted-text-2026-03-04-050607-2.txt')], 'What failed?'));
     });
 
@@ -452,6 +452,24 @@ describe('PromptEditor: @ in pasted code', () => {
   });
 });
 
+describe('PromptEditor: an attached file the text names with an @', () => {
+  it('goes once, and shows as attached, when no file in the project has its name', async () => {
+    messageStore.destroyAllSessions();
+    messageStore.messagesBySession = { [SID]: [] };
+    messageStore.setAttachments(SID, [{ type: 'text', name: 'notes.txt', content: 'mine' }]);
+    vi.mocked(mockGroveBench.sendMessage).mockClear();
+    vi.mocked(mockGroveBench.readFile).mockResolvedValue(null);
+    onTestFinished(() => void vi.mocked(mockGroveBench.readFile).mockResolvedValue(''));
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const el = container.querySelector('textarea')!;
+    await fireEvent.input(el, { target: { value: 'read @notes.txt ' } });
+    await fireEvent.keyDown(el, { key: 'Enter' });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.txt" length="4" attached="true">\nmine\n</file>\n\nread @notes.txt');
+    expect(messageStore.getMessages(SID).at(-1)).toMatchObject({ kind: 'user', text: 'read @notes.txt', files: [{ path: 'notes.txt', content: 'mine' }] });
+  });
+});
+
 describe('PromptEditor: threads and pull requests', () => {
   const READ: PrReference = {
     pr: {
@@ -508,7 +526,7 @@ describe('PromptEditor: threads and pull requests', () => {
     expect(mockGroveBench.getThreadReference).toHaveBeenCalledWith('other');
     await fireEvent.keyDown(box, { key: 'Enter' });
     expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({
-      outgoing: `<file path="Thread: Login 'fix'" length="13" ref="thread:other">\nWhat was said\n</file>\n\ncarry on from "Login 'fix'"`,
+      outgoing: `<file path="Thread: Login 'fix'" length="13" attached="true" ref="thread:other">\nWhat was said\n</file>\n\ncarry on from "Login 'fix'"`,
     }));
   });
 

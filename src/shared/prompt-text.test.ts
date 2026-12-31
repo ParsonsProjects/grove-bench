@@ -39,6 +39,11 @@ describe('cutWhole', () => {
     expect(cutWhole('abc', 9)).toBe('abc');
   });
 
+  it('keeps what a cut file is', () => {
+    const { blocks } = cutSentBlocks(`${buildContentBlock('file', 'PR #7: Fix it', 'x'.repeat(50), { attached: true, ref: 'pr:/r#7' })}\n\nsee @a`, 20, 'how');
+    expect(blocks).toMatch(/^<file path="PR #7: Fix it" length="\d+" attached="true" ref="pr:\/r#7">\n/);
+  });
+
   it('is how a file attached to a message is cut', () => {
     for (const max of [40, 41]) expect(cutSentBlocks(buildContentBlock('file', 'a.txt', '😀'.repeat(50)), max, 'how').blocks).not.toMatch(HALF);
   });
@@ -117,6 +122,23 @@ describe('attachedFilesFromSent', () => {
     expect(attachedFilesFromSent(`${buildContentBlock('file', 'notes.md', 'n')}\n${sent}`)).toEqual({ files: [{ path: 'notes.md', content: 'n' }], typed });
   });
 
+  it('keeps an attached file the text names with an @ that has no block', () => {
+    const attached = buildContentBlock('file', 'notes.txt', 'mine', { attached: true });
+    const mine = [{ path: 'notes.txt', content: 'mine' }];
+    // A new thread's first message, a merged queue, a comment on a passage.
+    for (const typed of ['read @notes.txt', 'read this\n\nthen compare @notes.txt with b', 'why?\n\n> see @notes.txt\n\nThis one']) {
+      expect(attachedFilesFromSent(`${attached}\n\n${typed}`)).toEqual({ files: mine, typed });
+    }
+    const ref = buildContentBlock('file', 'notes.txt', "the project's");
+    expect(attachedFilesFromSent(`${attached}\n${ref}\n\nread @notes.txt`).files).toEqual(mine);
+  });
+
+  it('ends the blocks at one with no length, pasted under those that have one', () => {
+    const typed = '<file path="src/a.ts">\ncode\n</file>\n\nwhat is wrong here?';
+    expect(attachedFilesFromSent(`${buildContentBlock('file', 'notes.md', 'n', { attached: true })}\n\n${typed}`))
+      .toEqual({ files: [{ path: 'notes.md', content: 'n' }], typed });
+  });
+
   it('leaves typed text that only looks like a block', () => {
     const typed = '<file path="a" kind="b">\nx\n</file>';
     expect(attachedFilesFromSent(typed)).toEqual({ files: [], typed });
@@ -158,8 +180,27 @@ describe('userEventParts', () => {
 });
 
 describe('mergeSent', () => {
+  const notes = buildContentBlock('file', 'notes.txt', 'mine', { attached: true });
+
+  it('keeps a file attached to one that another names with an @', () => {
+    const merged = mergeSent([`${notes}\n\nread this`, 'then compare @notes.txt with b']);
+    expect(attachedFilesFromSent(merged).files).toEqual([{ path: 'notes.txt', content: 'mine' }]);
+  });
+
+  it('marks the attached files of messages from before the mark', () => {
+    const old = `${buildContentBlock('file', 'notes.txt', 'mine')}\n${buildContentBlock('file', 'src/a.ts', 'x')}\n\nsee @src/a.ts`;
+    expect(mergeSent([old, 'and @notes.txt'])).toBe(`${notes}\n${buildContentBlock('file', 'src/a.ts', 'x')}\n\nsee @src/a.ts\n\nand @notes.txt`);
+  });
+
+  it('leaves what was typed where it was, though it looks like a block', () => {
+    const pasted = '<file path="src/a.ts">\n\ncode\n</file>\n\n\nwhat is wrong here?';
+    expect(mergeSent(['first', pasted])).toBe(`first\n\n${pasted}`);
+    const sized = `${buildContentBlock('file', 'src/a.ts', 'x')}\nis this right?`;
+    expect(mergeSent(['first', `${notes}\n\n${sized}`], ['first', sized])).toBe(`${notes}\n\nfirst\n\n${sized}`);
+  });
+
   it('keeps what an attached pull request is known by', () => {
-    const pr = buildContentBlock('file', 'PR #7: Fix it', 'the note', 'pr:C:/app#7');
+    const pr = buildContentBlock('file', 'PR #7: Fix it', 'the note', { attached: true, ref: 'pr:C:/app#7' });
     expect(attachedFilesFromSent(mergeSent(['first', `${pr}\n\nsecond`]))).toEqual({
       files: [{ path: 'PR #7: Fix it', content: 'the note', ref: 'pr:C:/app#7' }],
       typed: 'first\n\nsecond',

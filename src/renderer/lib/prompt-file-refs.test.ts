@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
 import { extractAtRefs, buildRefTags, buildOutgoingMessage } from './prompt-file-refs.js';
-import { attachedFilesFromSent, buildContentBlock } from '../../shared/prompt-text.js';
 
 describe('extractAtRefs()', () => {
   it('extracts a single file reference', () => {
@@ -53,12 +52,6 @@ describe('buildRefTags()', () => {
   it('leaves out a reference that names nothing in the project', async () => {
     const readFile = vi.fn(async (p: string) => (p === 'a.ts' ? 'x' : null));
     expect(await buildRefTags(['Override', 'a.ts'], readFile)).toEqual(['<file path="a.ts" length="1">\nx\n</file>']);
-  });
-
-  it('keeps an attached file of the same name apart from one that names nothing', async () => {
-    const [tag] = await buildRefTags(['notes.md'], async () => null, ['notes.md']);
-    const sent = buildOutgoingMessage([buildContentBlock('file', 'notes.md', 'steps'), tag], 'see @notes.md');
-    expect(attachedFilesFromSent(sent).files).toEqual([{ path: 'notes.md', content: 'steps' }]);
   });
 
   it('wraps file content in a <file> tag with the path', async () => {

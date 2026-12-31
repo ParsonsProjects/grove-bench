@@ -452,7 +452,7 @@ describe('attachmentPayload', () => {
       { name: 'b.md', content: 'two', type: 'text' },
       { name: 'spec.pdf', dataUrl: 'data:application/pdf;base64,BBBB', mediaType: 'application/pdf', size: 3, type: 'file' },
     ])).toEqual({
-      tags: ['<file path="a.md" length="3">\none\n</file>', '<file path="b.md" length="3">\ntwo\n</file>'],
+      tags: ['<file path="a.md" length="3" attached="true">\none\n</file>', '<file path="b.md" length="3" attached="true">\ntwo\n</file>'],
       images: [{ name: 'shot.webp', data: 'AAAA', mediaType: 'image/webp' }],
       files: [{ name: 'spec.pdf', data: 'BBBB', mediaType: 'application/pdf' }],
     });

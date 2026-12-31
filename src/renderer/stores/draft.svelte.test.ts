@@ -634,7 +634,7 @@ describe('draftStore.start', () => {
 
     expect(await draftStore.start()).toBe(true);
     // Text files go in the message, images and other files alongside it.
-    const outgoing = '<file path="notes.md" length="5">\nsteps\n</file>\n\nFix the crash';
+    const outgoing = '<file path="notes.md" length="5" attached="true">\nsteps\n</file>\n\nFix the crash';
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(
       'new1',
       outgoing,

@@ -383,7 +383,7 @@
     const outgoing = buildOutgoingMessage(droppedTags, message);
     // The store keeps its place while the files it names are read.
     const whenRead = refs.length > 0
-      ? buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref), attachedFiles.map((f) => f.name))
+      ? buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref))
         .then((refTags) => buildOutgoingMessage([...droppedTags, ...refTags], message))
       : undefined;
     if (steer) messageStore.submitSteer(sessionId, { displayText, outgoing, typed, reading: whenRead });

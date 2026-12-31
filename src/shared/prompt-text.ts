@@ -32,16 +32,19 @@ export function extractAtRefs(text: string): string[] {
 /**
  * Wrap file or folder content in the block the agent receives. `length` lets
  * parseSentPrompt skip exactly the content, which may itself contain a
- * `</file>` line (an XML file, or this very module). `ref` is what an
+ * `</file>` line (an XML file, or this very module). `attached` tells a file
+ * attached to the message from one its text names with an @. `ref` is what an
  * attached thread or pull request is known by (AttachedFile).
  */
-export function buildContentBlock(tag: 'file' | 'folder', path: string, content: string, ref?: string): string {
-  return `<${tag} path="${path}" length="${content.length}"${ref ? ` ref="${ref}"` : ''}>\n${content}\n</${tag}>`;
+export function buildContentBlock(
+  tag: 'file' | 'folder', path: string, content: string, { attached = false, ref }: { attached?: boolean; ref?: string } = {},
+): string {
+  return `<${tag} path="${path}" length="${content.length}"${attached ? ' attached="true"' : ''}${ref ? ` ref="${ref}"` : ''}>\n${content}\n</${tag}>`;
 }
 
-/** A leading block's opening tag. `length` is absent in messages sent before
- *  it was added. */
-const BLOCK_OPEN_RE = /^<(file|folder) path="([^\n]*?)"(?: length="(\d+)"(?: ref="([^"\n]*)")?)?>\n/;
+/** A leading block's opening tag. `length`, and later `attached`, are absent
+ *  in messages sent before they were added. */
+const BLOCK_OPEN_RE = /^<(file|folder) path="([^\n]*?)"(?: length="(\d+)"( attached="true")?(?: ref="([^"\n]*)")?)?>\n/;
 
 /** A leading content block: the file or folder path and what it held. */
 export interface SentBlock {
@@ -50,8 +53,11 @@ export interface SentBlock {
   ref?: string;
 }
 
+/** A block as it is in a message: `sized` when it has a length. */
+type Block = SentBlock & { tag: 'file' | 'folder'; sized: boolean; attached?: true };
+
 /** The leading content block of `text`, and where it ends. */
-function leadingBlock(text: string): (SentBlock & { tag: 'file' | 'folder'; end: number }) | null {
+function leadingBlock(text: string): (Block & { end: number }) | null {
   const open = BLOCK_OPEN_RE.exec(text);
   // Pasted code once left a `"` in the path of a block with a length. Without
   // one it is no block of ours.
@@ -65,15 +71,21 @@ function leadingBlock(text: string): (SentBlock & { tag: 'file' | 'folder'; end:
   if (contentEnd < 0) return null;
   let end = contentEnd + close.length;
   while (text[end] === '\n') end++;
-  return { tag, path: open[2], content: text.slice(start, contentEnd), ...(open[4] ? { ref: open[4] } : {}), end };
+  return {
+    tag, path: open[2], content: text.slice(start, contentEnd), sized: open[3] !== undefined,
+    ...(open[4] ? { attached: true } : {}), ...(open[5] ? { ref: open[5] } : {}), end,
+  };
 }
 
 /** Split a sent message into its leading content blocks (in order) and the
  *  typed text after them. */
-function splitSentPrompt(sent: string): { blocks: (SentBlock & { tag: 'file' | 'folder' })[]; typed: string } {
-  const blocks: (SentBlock & { tag: 'file' | 'folder' })[] = [];
+function splitSentPrompt(sent: string): { blocks: Block[]; typed: string } {
+  const blocks: Block[] = [];
   let typed = sent;
   for (let b = leadingBlock(typed); b; b = leadingBlock(typed)) {
+    // Those a message was sent with all have a length, or all are from before
+    // there was one. Another after them was pasted as text.
+    if (blocks.length > 0 && b.sized !== blocks[0].sized) break;
     const { end, ...block } = b;
     blocks.push(block);
     typed = typed.slice(end);
@@ -94,12 +106,7 @@ export function cutWhole(text: string, max: number): string {
  * What was typed is left as it is, and returned apart.
  */
 export function cutSentBlocks(sent: string, max: number, how: string): { blocks: string; typed: string } {
-  const blocks: (SentBlock & { tag: 'file' | 'folder' })[] = [];
-  let typed = sent;
-  for (let b = leadingBlock(typed); b; b = leadingBlock(typed)) {
-    blocks.push(b);
-    typed = typed.slice(b.end);
-  }
+  const { blocks, typed } = splitSentPrompt(sent);
   // Shared out from the shortest, so what one doesn't need goes to the rest.
   let room = Math.max(0, max - typed.length);
   const shares = new Map<SentBlock, number>();
@@ -113,7 +120,7 @@ export function cutSentBlocks(sent: string, max: number, how: string): { blocks:
     blocks: blocks.map((b) => {
       const share = shares.get(b)!;
       const content = share < b.content.length ? `${cutWhole(b.content, share)}\n[${b.path} is cut here: ${how}]` : b.content;
-      return `${buildContentBlock(b.tag, b.path, content)}\n\n`;
+      return `${buildContentBlock(b.tag, b.path, content, b)}\n\n`;
     }).join(''),
   };
 }
@@ -137,16 +144,19 @@ export function stripFileContext(sent: string): string {
  */
 export function attachedFilesFromSent(sent: string): { files: SentBlock[]; typed: string } {
   const { blocks, typed } = splitSentPrompt(sent);
-  return { files: blocks.slice(0, attachedCount(blocks, typed)).map(({ tag: _tag, ...file }) => file), typed };
+  return { files: attachedBlocks(blocks, typed).map(({ path, content, ref }) => ({ path, content, ...(ref ? { ref } : {}) })), typed };
 }
 
-/** How many of a sent message's blocks are attached files. */
-function attachedCount(blocks: readonly SentBlock[], typed: string): number {
-  if (blocks.length === 0) return 0;
-  // The editor adds one block per @-reference after the attached files. Take
-  // them off the end by count, so an attached file with the same name as a
-  // reference stays. One that couldn't be read is always a reference's, even
-  // if older versions took more of the text for its name.
+/** Those of a sent message's blocks that are attached files. */
+function attachedBlocks(blocks: readonly Block[], typed: string): readonly Block[] {
+  if (blocks.length === 0) return blocks;
+  if (blocks.some((b) => b.attached)) return blocks.filter((b) => b.attached);
+  // None is marked: all are @-references', or the message is from before the
+  // mark, so tell by their names. There is one block per @-reference after
+  // the attached files. Take them off the end by count, so an attached file
+  // with the same name as a reference stays. One that couldn't be read is
+  // always a reference's, even if older versions took more of the text for its
+  // name.
   const refs = new Map<string, number>();
   for (const ref of extractAtRefs(typed)) refs.set(ref, (refs.get(ref) ?? 0) + 1);
   let end = blocks.length;
@@ -156,26 +166,38 @@ function attachedCount(blocks: readonly SentBlock[], typed: string): number {
     refs.set(blocks[end - 1].path, left - 1);
     end--;
   }
-  return end;
+  return blocks.slice(0, end);
 }
 
 /**
  * Several messages as sent, joined into one in the order the editor builds
  * one: every attached file, then every @-reference, then the typed texts with
  * a blank line between them. Joined as they are, the later ones' blocks would
- * read as typed text.
+ * read as typed text. `typed`: what was typed in each, where it is known, as
+ * it may start with something pasted that looks like a block. Otherwise only
+ * blocks with a length are taken for the editor's.
  */
-export function mergeSent(sents: readonly string[]): string {
+export function mergeSent(sents: readonly string[], typed: readonly (string | undefined)[] = []): string {
   const files: string[] = [];
   const refs: string[] = [];
   const texts: string[] = [];
-  for (const sent of sents) {
-    const { blocks, typed } = splitSentPrompt(sent);
-    const attached = attachedCount(blocks, typed);
-    blocks.forEach((b, i) => (i < attached ? files : refs).push(buildContentBlock(b.tag, b.path, b.content, b.ref)));
-    if (typed.trim()) texts.push(typed);
-  }
+  sents.forEach((sent, i) => {
+    const { blocks, text } = splitAtText(sent, typed[i]);
+    const attached = new Set(attachedBlocks(blocks, text));
+    for (const b of blocks) (attached.has(b) ? files : refs).push(buildContentBlock(b.tag, b.path, b.content, { attached: attached.has(b), ref: b.ref }));
+    if (text.trim()) texts.push(text);
+  });
   return [[...files, ...refs].join('\n'), ...texts].filter(Boolean).join('\n\n');
+}
+
+/** A message's blocks and its text, `typed` when that is what it ends in. */
+function splitAtText(sent: string, typed: string | undefined): { blocks: readonly Block[]; text: string } {
+  if (typed !== undefined && sent.endsWith(typed)) {
+    const ahead = splitSentPrompt(sent.slice(0, sent.length - typed.length));
+    if (ahead.typed === '') return { blocks: ahead.blocks, text: typed };
+  }
+  const { blocks, typed: text } = splitSentPrompt(sent);
+  return blocks[0]?.sized ? { blocks, text } : { blocks: [], text: sent };
 }
 
 /** A typed prompt with its attachment names as a leading "[a.ts, b.png] "

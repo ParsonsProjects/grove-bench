@@ -289,7 +289,7 @@ describe('DraftPane drag and drop', () => {
     await fireEvent.input(box, { target: { value: 'Fix the crash' } });
     await fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
-    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5">\nsteps\n</file>\n\nFix the crash');
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5" attached="true">\nsteps\n</file>\n\nFix the crash');
   });
 
   it('leaves dragged text to the message box', async () => {
@@ -364,7 +364,7 @@ describe('DraftPane drag and drop', () => {
     expect(startButton).toHaveAttribute('title', expect.stringMatching(/^Start the thread and send this message\./));
     await fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
-    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5">\nsteps\n</file>');
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5" attached="true">\nsteps\n</file>');
   });
 
   it('keeps a files drag that has no files out of the message box', async () => {
