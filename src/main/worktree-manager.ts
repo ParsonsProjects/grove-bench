@@ -2021,6 +2021,13 @@ export class WorktreeManager {
         // A background delete that just emptied REMOVING_DIR may have
         // removed it between the mkdir and the rename: make it again.
         if (code === 'ENOENT' && attempt === 1 && (await pathExists(from))) continue;
+        // Windows won't move a folder while a file in it is open, if only for
+        // a moment (antivirus, or Grove measuring it). A whole worktree is
+        // deleted in place instead, which tries again itself.
+        if (part && code !== 'ENOENT' && attempt < 4) {
+          await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+          continue;
+        }
         if (code !== 'ENOENT') logger.info(`Could not move ${from} aside (${code ?? String(e)})`);
         return null;
       }
@@ -2107,19 +2114,21 @@ export class WorktreeManager {
   }
 
   /** Delete one folder of a worktree. It is moved out first, so it goes whole
-   *  or not at all: a quit meanwhile leaves the rest to purgeRemoving. False
-   *  when something is using it. */
-  async deleteFolder(wtPath: string, folder: string): Promise<boolean> {
+   *  or not at all: a quit meanwhile leaves the rest to purgeRemoving.
+   *  `inUse` when it can't be moved, `pending` when it was but some of it
+   *  is still on disk, for purgeRemoving. */
+  async deleteFolder(wtPath: string, folder: string): Promise<'deleted' | 'inUse' | 'pending'> {
     const name = `${path.basename(wtPath)}-${++this.deletedFolders}`;
     const moved = await this.moveAside(wtPath, Date.now(), { folder, name });
-    if (!moved) return !(await pathExists(path.join(wtPath, folder)));
+    if (!moved) return (await pathExists(path.join(wtPath, folder))) ? 'inUse' : 'deleted';
     try {
       await removeTree(moved);
     } catch (e) {
       logger.warn(`Could not delete ${moved} yet; the sweep will retry: ${String(e)}`);
+      return 'pending';
     }
     await removeIfEmpty(path.dirname(moved));
-    return true;
+    return 'deleted';
   }
 
   /** Resolves once every background delete started so far has finished. */

@@ -769,13 +769,15 @@ const api: Record<string, unknown> = {
     const packages = freedDemo.has(id) ? 0 : 380 + (id.length * 97) % 900;
     return {
       bytes: (24 + packages * 1.2) * mb,
+      partial: false,
+      sharers: [],
       refilled: packages ? [{ path: 'node_modules', bytes: packages * mb }, { path: 'apps/web/node_modules', bytes: packages * 0.15 * mb }, { path: 'apps/web/.next', bytes: packages * 0.05 * mb }] : [],
     };
   },
   freeThreadSpace: async (id: string) => {
     await new Promise((r) => setTimeout(r, 800));
     freedDemo.add(id);
-    return { failed: [] };
+    return { inUse: [], pending: [] };
   },
   // Branch picker: `main` is checked out in the project folder, so picking it
   // from a worktree conversation shows the refusal.

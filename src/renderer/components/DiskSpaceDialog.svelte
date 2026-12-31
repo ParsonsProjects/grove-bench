@@ -3,6 +3,7 @@
    * What each thread's worktrees take on disk, and deleting the packages and
    * caches in those of closed threads, which stay as they are otherwise.
    */
+  import { untrack } from 'svelte';
   import { canFree, diskSpaceStore, type Measured } from '../stores/diskSpace.svelte.js';
   import { store, type SessionEntry } from '../stores/sessions.svelte.js';
   import { formatFileSize } from '../lib/file-attachments.js';
@@ -11,6 +12,11 @@
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
+
+  $effect(() => {
+    void diskSpaceStore.threads;
+    untrack(() => diskSpaceStore.measureNew());
+  });
 
   let picks = $state<Record<string, boolean>>({});
 
@@ -22,7 +28,7 @@
    *  read are hard to tick. */
   const rows = $derived(measuring || running ? threads : [...threads].sort((a, b) => bytesOf(diskSpaceStore.usage[b.id]) - bytesOf(diskSpaceStore.usage[a.id])));
 
-  const canPick = (s: SessionEntry) => diskSpaceStore.isClosed(s) && canFree(diskSpaceStore.usage[s.id]) > 0;
+  const canPick = (s: SessionEntry) => !diskSpaceStore.openIn(s) && canFree(diskSpaceStore.usage[s.id]) > 0;
   const pickable = $derived(threads.filter(canPick));
   const picked = $derived(pickable.filter((s) => picks[s.id]));
   const pickedBytes = $derived(picked.reduce((sum, s) => sum + canFree(diskSpaceStore.usage[s.id]), 0));
@@ -80,6 +86,7 @@
         {#each rows as thread (thread.id)}
           {@const usage = diskSpaceStore.usage[thread.id]}
           {@const freeable = canFree(usage)}
+          {@const openIn = diskSpaceStore.openIn(thread)}
           {@const problem = diskSpaceStore.problems[thread.id]}
           <li data-disk-row={thread.id}>
             <label class="flex items-center gap-2 px-2 py-1.5 bg-card border border-border {canPick(thread) && !running ? 'cursor-pointer' : ''}">
@@ -99,9 +106,11 @@
                   {:else if usage === 'unread'}
                     couldn't be measured
                   {:else if freeable === 0}
-                    no packages or caches
+                    {usage.partial ? "couldn't look for packages" : 'no packages or caches'}
                   {:else}
-                    {#if !diskSpaceStore.isClosed(thread)}<span class="text-foreground/80" title="Close the thread to delete its packages and caches">still open</span> ·{/if}
+                    {#if openIn}
+                      <span class="text-foreground/80" title="Close {threadLabel(openIn)} to delete these">{openIn.id === thread.id ? 'still open' : 'another thread is open in it'}</span> ·
+                    {/if}
                     <span title={usage.refilled.map((f) => f.path).join('\n')}>{formatFileSize(freeable)} in {namesOf(usage)}</span>
                   {/if}
                 </span>

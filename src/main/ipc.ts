@@ -42,7 +42,7 @@ import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } fro
 import { threadReference } from './thread-reference.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { ProjectCopyFiles, ThreadDiskUsage, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
+import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
@@ -1267,9 +1267,16 @@ export function registerHandlers() {
   ipcMain.handle(IPC.THREAD_DISK_USAGE, async (_event, id: string): Promise<ThreadDiskUsage | null> => {
     const worktrees = await worktreeManager.ownWorktrees(id);
     if (worktrees.length === 0) return null;
-    const usage: ThreadDiskUsage = { bytes: 0, refilled: [] };
+    const sharers = (await worktreeManager.threadsIn(id)).filter((t) => t !== id);
+    const usage: ThreadDiskUsage = { bytes: 0, refilled: [], partial: false, sharers };
     for (const { path: root, repoPath } of worktrees) {
-      const folders = await refilledFolders(root);
+      // Git fails in a linked worktree whose project is gone: its size still
+      // counts, and so do the folders of the others.
+      const folders = await refilledFolders(root).catch((e) => {
+        logger.warn(`Could not list what git ignores in ${root}:`, e);
+        usage.partial = true;
+        return [];
+      });
       const measured = await measureTree({ root, folders });
       usage.bytes += measured.bytes;
       usage.refilled.push(...folders.map((folder, i) => ({ path: folder, ...(repoPath ? { repoPath } : {}), bytes: measured.folders[i] })));
@@ -1277,23 +1284,31 @@ export function registerHandlers() {
     return usage;
   });
 
-  ipcMain.handle(IPC.THREAD_FREE_SPACE, async (_event, id: string): Promise<{ failed: string[] }> => {
+  ipcMain.handle(IPC.THREAD_FREE_SPACE, async (_event, id: string): Promise<FreeSpaceResult> => {
     const threads = await worktreeManager.threadsIn(id);
-    // Asked again before each folder: it can be opened meanwhile.
+    // Asked again before each folder: it can be opened meanwhile. A terminal
+    // can run without an agent, with a dev server in it.
     const refuseOpen = () => {
-      if (threads.some((t) => sessionManager.isLive(t) || sessionManager.hasPendingSetup(t))) throw new Error('The thread is open. Close it first.');
+      const open = threads.filter((t) => sessionManager.isLive(t) || sessionManager.hasPendingSetup(t) || terminalManager.isAlive(t));
+      if (open.includes(id)) throw new Error('The thread is open. Close it first.');
+      if (open.length > 0) throw new Error("Another thread is open in this thread's worktree. Close that one first.");
     };
     refuseOpen();
-    const failed: string[] = [];
-    for (const { path: root } of await worktreeManager.ownWorktrees(id)) {
+    const result: FreeSpaceResult = { inUse: [], pending: [] };
+    for (const { path: root, repoPath } of await worktreeManager.ownWorktrees(id)) {
       // Looked for again, never taken from the window.
-      for (const folder of await refilledFolders(root)) {
+      const folders = await refilledFolders(root).catch((e) => {
+        logger.warn(`Could not list what git ignores in ${root}:`, e);
+        return [];
+      });
+      for (const folder of folders) {
         refuseOpen();
-        if (!(await worktreeManager.deleteFolder(root, folder))) failed.push(folder);
+        const went = await worktreeManager.deleteFolder(root, folder);
+        if (went !== 'deleted') result[went].push({ path: folder, ...(repoPath ? { repoPath } : {}) });
       }
     }
-    logger.info(`Deleted the packages and caches of thread ${id}${failed.length > 0 ? `, except ${failed.join(', ')} (in use)` : ''}`);
-    return { failed };
+    logger.info(`Deleted the packages and caches of thread ${id} (${result.inUse.length} in use, ${result.pending.length} to try again)`);
+    return result;
   });
 
   ipcMain.handle(IPC.BRANCH_RENAME, async (_event, sessionId: string, newBranchName: string) => {
