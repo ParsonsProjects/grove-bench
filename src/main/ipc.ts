@@ -2944,6 +2944,7 @@ export function registerHandlers() {
         isDefault: a.id === defaultId,
         ...(a.stage ? { stage: a.stage } : {}),
         ...(backgroundModel ? { backgroundModel } : {}),
+        ...(a.backgroundModel ? {} : { noCheapModel: true }),
         ...(a.mcp ? { mcp: a.mcp } : {}),
         ...(a.generatedFiles?.length ? { generatedFiles: [...a.generatedFiles] } : {}),
         ...(a.account ? { account: { name: a.account.name, configDir: a.account.configDir, ...(saved.has(a.id) ? {} : { removed: true }) } } : {}),

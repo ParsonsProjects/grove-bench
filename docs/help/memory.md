@@ -30,7 +30,7 @@ Memory is organized into four folders:
 
 ## Auto-Save
 
-Auto-save is off until you turn on **Auto-save project memory** in **Settings → Background work (Tending)**, as it uses your plan or API key. Without it, agents still save notes themselves with their memory tools.
+Auto-save is off until you turn on **Auto-save project memory** in **Settings → Background work (Tending)**, as it uses your plan or API key. For an agent other than Claude Agent, first pick a small **Background model** in **Settings → Grovekeepers (Agents)**: without one, saves use the model the agent starts on by itself, which may be a large one. Without auto-save, agents still save notes themselves with their memory tools.
 
 With it on, a background model reads what's new in a thread and saves what's worth keeping. It runs after a turn finishes, once the thread has three messages from you or a fair amount of work, at most every 3 minutes per thread. It also runs before a `/clear` and when the agent compacts its context. One still waiting for its 3 minutes when you switch the thread to another agent runs right away, on the agent you leave. Each save is one call to the agent's **Background model**, or to a [model API](settings.md#model-api) if you gave it the job. The thread shows a line when something was saved.
 

@@ -21,7 +21,7 @@
   <CheckboxSetting
     setting="memory-auto-save"
     label="Auto-save project memory"
-    description="As a thread goes on, save what was learned about the project, and notes on the thread, to memory. Each save is a call to the agent's background model, on your plan or API key, at most every 3 minutes per thread."
+    description="As a thread goes on, save what was learned about the project, and notes on the thread, to memory. Each save is a call to the agent's background model, on your plan or API key, at most every 3 minutes per thread. Only Claude Agent has a cheap model for this by itself: for another agent, pick one under Grovekeepers (Agents) first."
     bind:checked={settingsStore.draft.memoryAutoSave}
   />
   <NumberSetting

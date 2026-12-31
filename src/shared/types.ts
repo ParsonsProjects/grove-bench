@@ -194,6 +194,9 @@ export interface AgentSummary {
   isDefault?: boolean;
   /** The adapter's own model for background tasks, if it declares one. */
   backgroundModel?: string;
+  /** It declares none: its background tasks run on the model the agent itself
+   *  starts on, unless the user picks one. */
+  noCheapModel?: boolean;
   /** How the agent handles MCP servers. Absent: no MCP support Grove can drive. */
   mcp?: McpSupport;
   /** Untracked files Grove writes into the agent's worktrees for it. */
