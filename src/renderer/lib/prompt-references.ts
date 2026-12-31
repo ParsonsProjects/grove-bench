@@ -7,6 +7,7 @@
 import { store } from '../stores/sessions.svelte.js';
 import { threadLabel } from './thread-label.js';
 import { uniquifyFileName, type AttachedFile } from './file-attachments.js';
+import { drawnLine } from '../../shared/drawn-text.js';
 import { prReference } from './pr-reference.js';
 import type { OpenPrSummary } from '../../shared/types.js';
 
@@ -66,6 +67,15 @@ export function prToken(textBefore: string): { start: number; query: string } | 
   return match ? { start: textBefore.length - match[1].length - 1, query: match[1] } : null;
 }
 
+/** The @ and what follows it, just before the cursor, or null. Not one inside
+ *  a word, such as an e-mail address or node_modules/@types, and only up to
+ *  where extractAtRefs would end a name. After a quote it goes on past
+ *  spaces, until the quote that ends it. */
+export function atToken(textBefore: string): { start: number; query: string } | null {
+  const match = /(?<![\p{L}\p{N}_.+/-])@(?:"([^"<>|?*:\r\n]*)|([^\s"<>|?*:]*))$/u.exec(textBefore);
+  return match ? { start: match.index, query: match[1] ?? match[2] } : null;
+}
+
 /** What a picked thread leaves in the message, for the sentence to read: its
  *  name in quotes, less any @, which would name a file. */
 export function threadMention(id: string): string {
@@ -76,7 +86,7 @@ export function threadMention(id: string): string {
 /** A name on one line, without the quotes that would end it in the message
  *  the agent gets (buildContentBlock). */
 function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').replaceAll('"', "'").trim();
+  return drawnLine(text).replace(/\s+/g, ' ').replaceAll('"', "'");
 }
 
 /** Read a thread to attach. Throws with a message to show. */
@@ -96,7 +106,7 @@ export async function prAttachment(repoPath: string, number: number): Promise<At
 export function withReference(attached: readonly AttachedFile[], added: AttachedFile): AttachedFile[] {
   const ref = added.type === 'text' ? added.ref : undefined;
   const others = attached.filter((f) => !(f.type === 'text' && ref !== undefined && f.ref === ref));
-  return [...others, { ...added, name: uniquifyFileName(added.name, new Set(others.map((f) => f.name))) }];
+  return [...others, { ...added, name: uniquifyFileName(added.name, new Set(others.map((f) => f.name)), { isTitle: true }) }];
 }
 
 /** The id of the thread being dropped, or null when it's something else. */

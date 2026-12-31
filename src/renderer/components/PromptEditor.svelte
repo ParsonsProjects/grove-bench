@@ -6,16 +6,20 @@
   import { comboboxAria, optionId } from '../lib/combobox.js';
   import { interruptTurn } from '../lib/interrupt-turn.js';
   import { promptIndex, sentPrompts, type SentPrompt } from '../lib/prompt-history.js';
+  import { unsentStore } from '../stores/unsent.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
   import type FilePickerPopup from './FilePickerPopup.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
-  import { canCompact } from '../lib/agent-commands.js';
+  import { canCompact, isThreadCommand } from '../lib/agent-commands.js';
   import SlashMenu from './SlashMenu.svelte';
   import ReferencePopup from './ReferencePopup.svelte';
-  import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
+  import { ListSelection } from '../lib/list-selection.svelte.js';
+  import { moveSelection, PICKER_KEYS } from '../lib/file-picker.js';
+  import { matchCommands } from '../lib/slash-list.js';
+  import { atToken, dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
@@ -32,17 +36,16 @@
     filesFromPaste,
     isPlainPaste,
     longPasteNote,
-    attachmentPayload,
   } from '$lib/file-attachments.js';
   import AttachmentChips from './AttachmentChips.svelte';
   import ThreadCommentsBar from './ThreadCommentsBar.svelte';
   import PutAside from './PutAside.svelte';
-  import { promptStash, type Saved } from '../stores/promptStash.svelte.js';
+  import { promptStash, putAsideLabel, type Saved } from '../stores/promptStash.svelte.js';
   import { matchesKey } from '../lib/keyboard-shortcuts.js';
   import { threadCommentStore } from '../stores/threadComments.svelte.js';
   import { commentReply, inThreadOrder } from '../lib/thread-comment-reply.js';
-  import { extractAtRefs, buildRefTags, buildOutgoingMessage } from '$lib/prompt-file-refs.js';
-  import { withAttachmentLabel } from '../../shared/prompt-text.js';
+  import { extractAtRefs, composeMessage } from '$lib/prompt-file-refs.js';
+  import { atRef } from '../../shared/prompt-text.js';
 
   /** `column`: under the Thread tab in Summary or Focus, so the box lines
    *  up with the thread's reading column. */
@@ -105,6 +108,7 @@
     if (req.replace) boxFill++;
     if (req.replaceAttachments) attachedFiles = [...(req.attachments ?? [])];
     else if (req.attachments?.length) attachedFiles = [...attachedFiles, ...req.attachments];
+    if (req.putAside) untrack(() => sayPutAside(req.putAside!, req.planAside ? 'Your plan is put aside' : REPLACED));
     void tick().then(() => { textarea?.focus(); autoResize(); });
   });
   // Asked for the keyboard, by something that closed. A thread still waking
@@ -200,15 +204,28 @@
   let dropMessageTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Slash command autocomplete
-  let commandPickerOpen = $state(false);
-  let commandQuery = $state('');
-  let commandSelectedIndex = $state(0);
+  let commandsWanted = $state(false);
+
+  /** The text as it was last typed. The lists are for that: a message put in
+   *  the box by anything else (Up, a queued one to edit) closes them. */
+  let typedValue = '';
+  $effect.pre(() => {
+    if (value === typedValue) return;
+    untrack(() => {
+      closePicker();
+      closeCommandPicker();
+    });
+  });
+
+  /** What follows a / while the message is that one word. */
+  let commandQuery = $derived(/^\/\S*$/.test(value) ? value.slice(1) : null);
+  let commandPickerOpen = $derived(commandsWanted && commandQuery !== null);
 
   // /compact only for an agent that can summarise the thread.
   let builtinCommands = $derived([
-    ...(canCompact(sessionId) ? [{ name: '/compact', description: 'Compact thread to free context space' }] : []),
-    { name: '/clear', description: 'Clear thread and start fresh' },
-    { name: '/rewind', description: 'Rewind to a previous checkpoint' },
+    ...(canCompact(sessionId) ? [{ name: 'compact', description: 'Compact thread to free context space' }] : []),
+    { name: 'clear', description: 'Clear thread and start fresh' },
+    { name: 'rewind', description: 'Rewind to a previous checkpoint' },
   ]);
 
   // Include custom slash commands from session info
@@ -216,18 +233,15 @@
     const info = messageStore.getSystemInfo(sessionId);
     return info.slashCommands
       .filter((c) => c !== 'compact' && c !== 'clear')
-      .map((c) => ({ name: `/${c}`, description: '' }));
+      .map((c) => ({ name: c, description: '' }));
   });
 
   let allCommands = $derived([...builtinCommands, ...customCommands]);
 
-  let filteredCommands = $derived(
-    commandQuery
-      ? allCommands.filter((c) => c.name.toLowerCase().includes(commandQuery.toLowerCase()))
-      : allCommands,
-  );
+  let filteredCommands = $derived(commandQuery === null ? [] : matchCommands(allCommands, commandQuery));
 
-  let commandRows = $derived(filteredCommands.map((c) => ({ ...c, label: c.name })));
+  let commandRows = $derived(filteredCommands.map((c) => ({ ...c, label: `/${c.name}` })));
+  const commandSelection = new ListSelection(() => (commandPickerOpen ? filteredCommands.map((c) => c.name) : []), () => (commandPickerOpen ? commandQuery : null));
 
   const uid = $props.id();
   const pickerListId = `${uid}-files`;
@@ -237,7 +251,7 @@
   let listAria = $derived(pickerOpen
     ? comboboxAria(true, pickerListId, pickerActiveId)
     : prQuery !== null && prListed ? comboboxAria(true, prListId, prActiveId)
-    : comboboxAria(commandPickerOpen && filteredCommands.length > 0, commandListId, optionId(commandListId, commandSelectedIndex)));
+    : comboboxAria(commandPickerOpen && filteredCommands.length > 0, commandListId, commandSelection.index < 0 ? undefined : optionId(commandListId, commandSelection.index)));
 
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
 
@@ -296,16 +310,17 @@
   /** Send, queue or run what is in the box. False if it stays there. */
   function handleSubmit(opts: { steer?: boolean } = {}): boolean {
     // Sent now, they would be left for the next message.
-    if (reading > 0) {
+    if (reading > 0 || (!queuedEdit && messageStore.isReattaching(sessionId))) {
       showDropMessage('Still reading the attached files. Send again in a moment.', false);
       return false;
     }
     if (!canSend) return false;
     const text = value.trim();
+    const slash = isThreadCommand(sessionId, text);
 
     // A command can't take attachments, and left in the box they would go
     // on their own with the next Enter.
-    if (attachedFiles.length > 0 && (text.startsWith('!') || text.startsWith('/'))) {
+    if (attachedFiles.length > 0 && (text.startsWith('!') || slash)) {
       showDropMessage(`A ${text.startsWith('!') ? 'shell' : 'slash'} command can't take attached files. Remove them, or send them in the next message.`, true);
       return false;
     }
@@ -331,7 +346,7 @@
     }
 
     // Check if it's a slash command
-    if (text.startsWith('/')) {
+    if (slash) {
       messageStore.submitCommand(sessionId, text);
       value = '';
       closePicker();
@@ -352,39 +367,16 @@
     const sent = sendsComments ? inThreadOrder(threadCommentStore.list(sessionId), messageStore.getMessages(sessionId)) : [];
     const message = sent.length > 0 ? commentReply(sent, text) : text;
 
-    // Text files go in the message text; images and other files alongside it
-    const { tags: droppedTags, images, files } = attachmentPayload(attachedFiles);
-
-    const displayText = withAttachmentLabel(attachedFiles.map((f) => f.name), message);
-    // Kept on a queued prompt so Edit can restore it as typed.
-    const typed = { text: message, attachments: $state.snapshot(attachedFiles) };
+    // The store reads the files it names, and keeps its place meanwhile.
+    const item = composeMessage(message, $state.snapshot(attachedFiles), refs);
 
     // Sends now if the agent is idle, otherwise parks the prompt in the
     // queue, or steers it into the running turn. A steer is text only: one
     // with images or other files waits for the turn to end.
-    const steer = opts.steer === true && images.length === 0 && files.length === 0;
+    const steer = opts.steer === true && !item.images && !item.files;
     if (opts.steer && !steer) showDropMessage("Messages with attached images or files can't be steered, so this one waits in the queue.", false);
-    function send(outgoing: string) {
-      if (steer) {
-        messageStore.submitSteer(sessionId, { displayText, outgoing, typed });
-        return;
-      }
-      messageStore.submitMessage(sessionId, {
-        displayText,
-        outgoing,
-        images: images.length > 0 ? images : undefined,
-        files: files.length > 0 ? files : undefined,
-        typed,
-      });
-    }
-
-    if (refs.length > 0) {
-      void buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref)).then((refTags) => {
-        send(buildOutgoingMessage([...droppedTags, ...refTags], message));
-      });
-    } else {
-      send(buildOutgoingMessage(droppedTags, message));
-    }
+    if (steer) messageStore.submitSteer(sessionId, item);
+    else messageStore.submitMessage(sessionId, item);
 
     if (sent.length > 0) threadCommentStore.removeMany(sessionId, sent.map((c) => c.id));
     value = '';
@@ -406,7 +398,7 @@
     value = text;
     messageStore.clearPromptSuggestion(sessionId);
     textarea?.focus();
-    handleInput();
+    autoResize();
   }
 
   // ─── Earlier prompts: Up in the empty box ───
@@ -527,22 +519,32 @@
   function boxIsFree(): boolean {
     if (queuedEdit) showDropMessage('Finish editing the queued message first.', false);
     // Read after the swap, they would join the wrong message.
-    else if (reading > 0) showDropMessage('Still reading the attached files. Try again in a moment.', false);
+    else if (reading > 0 || messageStore.isReattaching(sessionId)) showDropMessage('Still reading the attached files. Try again in a moment.', false);
     else return true;
     return false;
   }
 
-  function warnUnsaved(saved: Saved) {
-    if (saved === 'text') showDropMessage("Put aside. The files put aside in this thread are too big to save, so they won't be there after a restart.", false, 6000);
-    else if (saved === 'part') showDropMessage("Put aside, but there isn't room to save every message put aside in this thread, so a restart would lose some.", true, 6000);
-    else showDropMessage('Put aside. Alt+S in the empty box brings it back.', false);
+  const REPLACED = 'What you had typed is put aside';
+
+  /** `replaced`: what to say when the box holds another message now, so Alt+S
+   *  would put that one aside too. The list has what was put aside. */
+  function sayPutAside(saved: Saved, replaced?: string) {
+    const what = replaced ?? 'Put aside';
+    if (saved === 'text') showDropMessage(`${what}. The files put aside in this thread are too big to save, so they won't be there after a restart.`, false, 6000);
+    else if (saved === 'part') showDropMessage(`${what}, but there isn't room to save every message put aside in this thread, so a restart would lose some.`, true, 6000);
+    else if (replaced) showDropMessage(`${what}. The note button, "${putAsideLabel(promptStash.list(sessionId).length)}", brings it back.`, false, 6000);
+    else showDropMessage(`${what}. Alt+S in the empty box brings it back.`, false);
+    putAsideNote = dropMessage;
   }
+
+  /** The last note that said something was put aside. */
+  let putAsideNote: typeof dropMessage = null;
 
   function putAside() {
     if (!canPutAside || !boxIsFree()) return;
     const saved = promptStash.add(sessionId, value, $state.snapshot(attachedFiles));
     emptyBox();
-    warnUnsaved(saved);
+    sayPutAside(saved);
     refocus();
   }
 
@@ -554,7 +556,8 @@
     emptyBox();
     value = back.item.text;
     attachedFiles = [...back.item.attachments];
-    if (swapping) warnUnsaved(back.saved);
+    if (swapping) sayPutAside(back.saved, REPLACED);
+    else if (dropMessage === putAsideNote) dropMessage = null;
     void tick().then(() => {
       autoResize();
       refocus();
@@ -576,10 +579,6 @@
     return true;
   }
 
-  /** Keys the @ picker takes. Held while its code is still loading, so
-   *  Enter can't send a half-typed @ reference (Escape closes it). */
-  const PICKER_KEYS = new Set(['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
-
   function handleKeydown(e: KeyboardEvent) {
     plainPaste = isPlainPaste(e);
     // Keys that belong to an input method (Japanese, Chinese): Enter there
@@ -594,6 +593,7 @@
         closePicker();
         return;
       }
+      // Its code is still loading: Enter would send the half-typed name.
       if (PICKER_KEYS.has(e.key) && !e.shiftKey) {
         e.preventDefault();
         return;
@@ -604,32 +604,19 @@
 
     // Command picker navigation
     if (commandPickerOpen && filteredCommands.length > 0) {
-      if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        commandSelectedIndex = (commandSelectedIndex + 1) % filteredCommands.length;
+        commandSelection.select(moveSelection(e.key, commandSelection.index, filteredCommands.length)!);
         return;
       }
-      if (e.key === 'ArrowUp') {
+      if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
         e.preventDefault();
-        commandSelectedIndex = (commandSelectedIndex - 1 + filteredCommands.length) % filteredCommands.length;
-        return;
-      }
-      if (e.key === 'Tab' && !e.shiftKey) {
-        e.preventDefault();
-        const cmd = filteredCommands[commandSelectedIndex];
-        if (cmd) {
-          value = cmd.name + ' ';
+        if (!commandSelection.settle()) return;
+        const cmd = filteredCommands[commandSelection.index];
+        if (e.key === 'Enter') selectCommand(cmd);
+        else {
+          value = `/${cmd.name} `;
           closeCommandPicker();
-        }
-        return;
-      }
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        const cmd = filteredCommands[commandSelectedIndex];
-        if (cmd) {
-          value = cmd.name;
-          closeCommandPicker();
-          handleSubmit();
         }
         return;
       }
@@ -649,14 +636,14 @@
       return;
     }
 
-    // Ctrl+C with no selection clears the input (terminal-style)
-    if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
-      const sel = window.getSelection()?.toString() || '';
-      if (!sel && (value.length > 0 || attachedFiles.length > 0)) {
-        e.preventDefault();
-        emptyBox();
-        return;
-      }
+    // Ctrl+C with nothing to copy empties the box, as in a terminal, but
+    // puts the message aside. With Alt it is AltGr, which types a letter.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && matchesKey(e, 'c')
+      && (value.trim() || attachedFiles.length > 0)
+      && textarea.selectionStart === textarea.selectionEnd && !window.getSelection()?.toString()) {
+      e.preventDefault();
+      if (boxIsFree()) putAside();
+      return;
     }
 
     // Tab takes the suggested prompt. Without one, Tab moves focus as usual.
@@ -684,8 +671,18 @@
 
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSubmit({ steer: steersWith(e.altKey) });
+      // Not while it is held: it may have picked from a list just now.
+      if (!e.repeat) handleSubmit({ steer: steersWith(e.altKey) });
     }
+  }
+
+  /** The box was left for something else, not the window for another: the
+   *  lists would stay over the thread, where Escape doesn't reach them. */
+  function handleBlur() {
+    altHeld = false;
+    if (document.activeElement === textarea) return;
+    closePicker();
+    closeCommandPicker();
   }
 
   function handleKeyup(e: KeyboardEvent) {
@@ -709,25 +706,17 @@
   function handleInput() {
     autoResize();
 
-    // Slash command picker
-    if (value.startsWith('/') && !value.includes(' ')) {
-      commandPickerOpen = true;
-      commandQuery = value;
-      commandSelectedIndex = 0;
-    } else {
-      closeCommandPicker();
-    }
+    commandsWanted = true;
 
     const pos = textarea?.selectionStart ?? 0;
     typedTo = pos;
     const textBefore = value.slice(0, pos);
-    // Same characters extractAtRefs accepts: anything but whitespace.
-    const atMatch = textBefore.match(/@(\S*)$/);
+    const at = atToken(textBefore);
 
-    if (atMatch) {
+    if (at) {
       pickerOpen = true;
-      atStartIndex = pos - atMatch[0].length;
-      pickerQuery = atMatch[1];
+      atStartIndex = at.start;
+      pickerQuery = at.query;
     } else {
       closePicker();
     }
@@ -749,13 +738,11 @@
 
   /** A / command or ! shell command, which goes without attachments. */
   function isCommand(text: string): boolean {
-    return /^\s*[/!]/.test(text);
+    return /^\s*!/.test(text) || isThreadCommand(sessionId, text);
   }
 
   function closeCommandPicker() {
-    commandPickerOpen = false;
-    commandQuery = '';
-    commandSelectedIndex = 0;
+    commandsWanted = false;
   }
 
   /** The cursor moved off what was typed: the lists were for that. */
@@ -777,7 +764,7 @@
   }
 
   function selectFile(path: string) {
-    replaceTyped(atStartIndex, `@${path}`);
+    replaceTyped(atStartIndex, atRef(path));
   }
 
   // ─── Threads and pull requests (prompt-references) ───
@@ -815,7 +802,7 @@
   }
 
   function selectCommand(cmd: { name: string }) {
-    value = cmd.name;
+    value = `/${cmd.name}`;
     closeCommandPicker();
     handleSubmit();
   }
@@ -880,6 +867,15 @@
     dropMessageTimer = setTimeout(() => { dropMessage = null; }, ms);
   }
 
+  // Part of the message couldn't be saved for a restart.
+  $effect(() => {
+    if (!onScreen || !unsentStore.notices[sessionId]) return;
+    untrack(() => {
+      const unsaved = unsentStore.takeNotice(sessionId);
+      if (unsaved) showDropMessage(unsaved.text, unsaved.isError, 12_000);
+    });
+  });
+
   function handleDrop(e: DragEvent) {
     e.preventDefault();
     dragOver = null;
@@ -898,18 +894,24 @@
 
   function attachAll(added: File[], pasted = false) {
     if (added.length === 0) return;
+    const fill = boxFill;
     reading++;
     lastRead = lastRead
-      .then(() => attach(added, pasted))
+      .then(() => attach(added, pasted, fill))
       .catch((err) => console.warn('[prompt] could not attach the files:', err))
       .finally(() => { reading--; });
   }
 
-  async function attach(added: File[], pasted: boolean) {
-    // Clipboard images all arrive named "image.png", and text is named to the
-    // second: renamed, so pasting several attaches each one instead of only
-    // the first.
-    const { files, skipped } = await processFiles(added, attachedFiles, { renameDuplicates: pasted, allowImages });
+  async function attach(added: File[], pasted: boolean, fill: number) {
+    // Pasting the same thing twice attaches it twice.
+    const { files, skipped } = await processFiles(added, boxFill === fill ? attachedFiles : [], { renameDuplicates: pasted, allowImages });
+    if (boxFill !== fill && files.length > 0) {
+      promptStash.add(sessionId, '', files);
+      const names = files.map((f) => f.name).join(', ');
+      showDropMessage(`Put aside: ${names}. The message changed while ${files.length === 1 ? 'it was' : 'they were'} read. Alt+S in the empty box brings ${files.length === 1 ? 'it' : 'them'} back.`, false, 6000);
+      putAsideNote = dropMessage;
+      return;
+    }
     if (files.length > 0) attachedFiles = [...attachedFiles, ...files];
     if (skipped.length > 0) showDropMessage(`Skipped: ${skipped.join(', ')}`, true);
     else if (pasted && added[0].type === 'text/plain') showDropMessage(longPasteNote(files[0].name), false, 6000);
@@ -923,7 +925,7 @@
 
   function handlePaste(e: ClipboardEvent) {
     // A command takes no files, so what is pasted after it stays text too.
-    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || /^\s*[/!]/.test(value) });
+    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || isCommand(value) });
     plainPaste = false;
     if (files.length === 0) return;
     e.preventDefault();
@@ -1004,7 +1006,8 @@
       items={commandRows}
       heading="Commands"
       listId={commandListId}
-      bind:selected={commandSelectedIndex}
+      selected={commandSelection.index}
+      onmove={(i: number) => commandSelection.select(i)}
       onpick={(i: number) => selectCommand(filteredCommands[i])}
       class="left-4 w-80"
     />
@@ -1059,11 +1062,12 @@
       bind:this={textarea}
       bind:value
       spellcheck={settingsStore.current.spellcheck}
+      oninputcapture={() => (typedValue = textarea.value)}
       oninput={handleInput}
       onselectionchange={handleSelectionChange}
       onkeydown={handleKeydown}
       onkeyup={handleKeyup}
-      onblur={() => (altHeld = false)}
+      onblur={handleBlur}
       onpaste={handlePaste}
       placeholder={(showSuggestion ? suggestion : null) ?? (queuedEdit
         ? 'Queued message (Enter saves it, Esc cancels)'

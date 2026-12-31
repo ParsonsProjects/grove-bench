@@ -82,6 +82,7 @@
   let switchError = $state('');
   $effect(() => { if (!open) { switchTo = null; switchError = ''; } });
   let running = $derived(messageStore.getIsRunning(sessionId));
+  let hasQueue = $derived(messageStore.getQueue(sessionId).length > 0 || messageStore.getSteers(sessionId).length > 0);
   /** What else a switch stops: 'agents', 'commands' or both, or nothing. */
   let inBackground = $derived(session ? [
     ...(backgroundAgentRunning(session) ? ['agents'] : []),
@@ -111,7 +112,7 @@
     switching = true;
     switchError = '';
     try {
-      await window.groveBench.switchAgent(sessionId, adapterId, transcript);
+      await messageStore.switchAgent(sessionId, adapterId, transcript);
       // Said here for a thread that isn't running, which sends no events: one
       // whose agent was gone starts on the new one (App.svelte).
       if (session) session.agentType = adapterId;
@@ -179,6 +180,7 @@
         It can look up what a long one leaves out.
         That transcript goes to {target.displayName}'s provider.
         {#if running}The turn that is running now stops{inBackground && `, and so do the background ${inBackground} still running`}.
+          {#if hasQueue}What is queued then waits for Resume.{/if}
         {:else if inBackground}The background {inBackground} still running stop.{/if}
       </p>
       {#if switchError}<p class="text-destructive" role="alert">{switchError}</p>{/if}

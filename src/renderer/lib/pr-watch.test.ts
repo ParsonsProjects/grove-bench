@@ -95,6 +95,18 @@ describe('detectPrEvents()', () => {
     expect(detectPrEvents(state, pr({ commentSignature: ['c:1#cc', 'c:2', 'c:3#aa'] }))).toEqual([{ kind: 'new_comments', count: 2, edited: 1 }]);
   });
 
+  it("doesn't count comments hidden on GitHub as new, and does once they are shown", () => {
+    const state = newPrWatchState();
+    const poll = (...commentSignature: string[]) => detectPrEvents(state, pr({ commentSignature }));
+    poll('c:1#aa', 'c:2'); // seed
+    expect(poll('c:1#aa', 'c:2', 'c:3#hidden')).toEqual([]);
+    // One hidden since, which leaves the others as they were.
+    expect(poll('c:1#hidden', 'c:2', 'c:3#hidden')).toEqual([]);
+    expect(poll('c:1#hidden', 'c:2', 'c:3#bb')).toEqual([{ kind: 'new_comments', count: 1, edited: 0 }]);
+    expect(poll('c:1#aa', 'c:2', 'c:3#bb')).toEqual([{ kind: 'new_comments', count: 1, edited: 0 }]);
+    expect(poll('c:1#aa', 'c:2', 'c:3#bb')).toEqual([]);
+  });
+
   it('reseeds when a different PR number appears on the branch', () => {
     const state = newPrWatchState();
     detectPrEvents(state, pr({ number: 10, commentSignature: ['c:1'] })); // seed PR #10

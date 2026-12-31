@@ -90,6 +90,7 @@ src/
   shared/
     types.ts           # Shared types between main/renderer
     shell-command.ts   # Commands to copy into a terminal (installs, sign-ins), a line for each shell
+    drawn-text.ts      # Titles, names and paths others may have written, on one line of what an agent reads
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
     plain-model.ts     # The model API's providers, jobs and address rules, for main and Settings
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)

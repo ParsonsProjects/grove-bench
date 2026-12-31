@@ -34,7 +34,7 @@ import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
 import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showAttachedFileInFolder, showImageInFolder } from './attachments.js';
-import { locateChangedFile, openWorktreeFile, showWorktreeFileInFolder } from './worktree-files.js';
+import { locateChangedFile, openWorktreeFile, readForMessage, showWorktreeFileInFolder } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
 import { JobAttempts } from './job-attempts.js';
 import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
@@ -1047,6 +1047,12 @@ export function registerHandlers() {
     return sessionManager.listSessions();
   });
 
+  // Its setup is asked about first: the thread is in the manifest before that
+  // ends, so one ending just now is found there. A manifest that can't be read
+  // rejects: that isn't a no.
+  ipcMain.handle(IPC.SESSION_EXISTS, async (_event, id: string): Promise<boolean> =>
+    !!sessionManager.getSession(id) || sessionManager.hasPendingSetup(id) || !!(await worktreeManager.getWorktreeOrManifest(id)));
+
   // ─── Thread export ───
 
   /** What a thread is called and where it runs, or null when it is gone. */
@@ -1476,6 +1482,8 @@ export function registerHandlers() {
     opts?: unknown,
   ) => {
     const continued = typeof opts === 'object' && opts !== null && (opts as { continued?: unknown }).continued === true;
+    const tries = typeof opts === 'object' && opts !== null ? (opts as { replaces?: unknown }).replaces : undefined;
+    const replaces = Array.isArray(tries) ? tries.filter((uuid): uuid is string => typeof uuid === 'string') : [];
     // Tell the user the prompt was not delivered, then unlock the renderer
     // so it doesn't stay stuck in "Writing message".
     const notDelivered = (message: string) => {
@@ -1484,7 +1492,7 @@ export function registerHandlers() {
       event.sender.send(channel, { type: 'error', message, undelivered: true });
       event.sender.send(channel, { type: 'process_exit' });
     };
-    sessionManager.sendMessage(sessionId, content, images, files, { continued }).then(
+    sessionManager.sendMessage(sessionId, content, images, files, { continued, ...(replaces.length > 0 ? { replaces } : {}) }).then(
       (ok) => {
         if (ok === 'nothing-to-send') notDelivered('Message not sent: its attachments were left out and nothing was typed.');
         // Session is dead or never connected
@@ -3272,7 +3280,8 @@ export function registerHandlers() {
     return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
   });
 
-  ipcMain.handle(IPC.FILE_READ, async (_event, sessionId: string, filePath: string) => {
+  // A file or folder for an @ reference. Null when there is none by the name.
+  ipcMain.handle(IPC.FILE_READ, async (_event, sessionId: string, filePath: string): Promise<string | null> => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     const resolved = path.resolve(worktree.path, filePath.replace(/\/$/, ''));
@@ -3280,7 +3289,12 @@ export function registerHandlers() {
     if (!path.normalize(resolved).startsWith(path.normalize(worktree.path) + path.sep)) {
       throw new Error('Path traversal not allowed');
     }
-    const stat = await fs.stat(resolved);
+    const stat = await fs.stat(resolved).catch((e: unknown) => {
+      const code = (e as NodeJS.ErrnoException).code ?? '';
+      if (['ENOENT', 'ENOTDIR', 'EINVAL', 'ENAMETOOLONG'].includes(code)) return null;
+      throw e;
+    });
+    if (!stat) return null;
     if (stat.isDirectory()) {
       // Return a listing of the files under this directory
       const prefix = path.relative(worktree.path, resolved).replace(/\\/g, '/');
@@ -3288,17 +3302,7 @@ export function registerHandlers() {
         .filter(f => f.startsWith(prefix ? prefix + '/' : ''));
       return entries.join('\n');
     }
-    // Cap at 100KB, reading no more than that.
-    const maxBytes = 100 * 1024;
-    const handle = await fs.open(resolved, 'r');
-    try {
-      const buf = Buffer.alloc(Math.min(stat.size, maxBytes));
-      const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-      const text = buf.subarray(0, bytesRead).toString('utf-8');
-      return stat.size > maxBytes ? text + '\n... (truncated at 100KB)' : text;
-    } finally {
-      await handle.close();
-    }
+    return readForMessage(resolved, stat.size);
   });
 
   // ─── Auto-updater ───

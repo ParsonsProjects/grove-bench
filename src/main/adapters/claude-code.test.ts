@@ -1327,6 +1327,15 @@ describe('transformMessage()', () => {
     });
   });
 
+  it("marks the CLI's own words for a limit, which are no answer", () => {
+    const said = (error?: string) => transformMessage(sdk({
+      type: 'assistant', uuid: 'a1', parent_tool_use_id: null, ...(error ? { error } : {}),
+      message: { role: 'assistant', content: [{ type: 'text', text: "You've hit your limit" }] },
+    }), makeCtx());
+    expect(said('rate_limit')).toEqual([{ type: 'assistant_text', text: "You've hit your limit", uuid: 'a1', limitNotice: true }]);
+    expect(said()).toEqual([{ type: 'assistant_text', text: "You've hit your limit", uuid: 'a1' }]);
+  });
+
   describe('rate_limit_event', () => {
     const limit = (info: object) => transformMessage(sdk({ type: 'rate_limit_event', rate_limit_info: info }), makeCtx());
 

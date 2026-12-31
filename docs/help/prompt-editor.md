@@ -33,15 +33,31 @@ Once you edit the message or move the cursor, **Up** and **Down** move through i
 Halfway through a message and need to send something else first? Press **Alt+S**. The text and its attachments are put aside, and the box is empty for the other message.
 
 - Press **Alt+S** in the empty box to bring back the latest one.
+- **Ctrl+C** with nothing selected empties the box too, as in a terminal, and puts the message aside.
 - The note button beside the expand button shows how many are put aside. Click it for the list, which also has **Put this message aside**.
 - Click any message in the list to put that one back. If you have something typed, the two swap, so nothing is lost.
+- A file you attached that is still being read when the message in the box changes, as when you edit a queued message, is put aside by itself.
 - **×** deletes one. You can undo that for 5 seconds.
 
 Each thread has its own list, and it is still there after a restart. Large images and files may not be: a note tells you when they are too big to save.
 
+## Unsent Messages
+
+A message you haven't sent is saved on this PC as you type, with its attachments, so it is still in its message box after a restart. That goes for each thread's box, and for a new thread you haven't started: its row is at the top of the sidebar's list. The saved copy goes when you send the message, clear it, or delete the thread.
+
+Large images and files may not be saved, and saved ones may go again when there is no more room: a note in that message box tells you. The text is kept either way.
+
+If a new thread can't start, its first message goes back to the new thread's message box. If you have begun another by then, it waits under **Couldn't start** over the empty message box. Anything else you wrote in it, queued or not, is put aside for the next thread you start.
+
+Closing a new thread before it has started keeps its first message too: it waits in that thread's paused queue, or under **Couldn't start** if the thread couldn't be made.
+
 ## File References
 
-Type `@` followed by a filename to open the file picker. Select a file to reference it in your message — the agent will have that file's content as context.
+Type `@` followed by a filename to open the file picker. Select a file to reference it in your message: the agent will have that file's content as context, up to 100 KB of it. For an image, a PDF or another file that isn't text, it is told what the file is and opens it itself. If the file takes a while to read, the message waits in [the queue](#the-queue) until it has been, for at most 15 seconds.
+
+A path with a space in it, or that ends in a bracket or other punctuation, goes in quotes: `@"My Docs/notes.txt"`. The file picker adds them.
+
+An `@` that names nothing in the project, as in an email address or pasted code, is only text.
 
 ## Threads and Pull Requests
 
@@ -53,7 +69,7 @@ You can attach another thread or a pull request to a message, so the agent knows
 What you pick shows as a chip above the box. Click × to take it off again. In the sent message, click its chip to see exactly what the agent got:
 
 - **A thread** gives its name, project, branch, messages, and the names of the files it changed. It has no tool output. A long thread keeps its first message and its newest ones.
-- **A pull request** gives its title, state, description, list of changed files, and the comments that aren't resolved, as GitHub shows them: text hidden in them isn't sent, and comments from people outside the repository are marked. The agent can read the changes themselves with `gh pr diff`.
+- **A pull request** gives its title, state, description, list of changed files, and the comments that aren't resolved or hidden on GitHub, as GitHub shows them: text hidden in them isn't sent, and comments from people outside the repository are marked. The agent can read the changes themselves with `gh pr diff`.
 
 Both are as they were when you picked them. Pick one again to get a newer copy, which replaces the old one. If the other thread ran on a different agent, attaching it sends its messages to this thread's provider. `/` and `!` commands can't take attachments, so they can't take these either.
 
@@ -67,7 +83,7 @@ Type `/` to see available commands:
 - `/clear` — Clear the thread and start fresh
 - `/rewind` — Rewind to a previous checkpoint
 
-Additional slash commands may be available depending on your agent configuration.
+Additional slash commands may be available depending on your agent configuration. A skill you've just added works before it is listed. A message that starts with a path (`/api/users returns 500`) is an ordinary message.
 
 ## File Attachments
 
@@ -81,9 +97,13 @@ Drag and drop files into the prompt editor, paste an image or a long piece of te
 
 **Long text you paste** (32 KB or more, such as a log) is attached as a text file, named by when you pasted it, instead of filling the box, here and in a new thread's first message. To paste it into the box anyway, press **Ctrl+Shift+V**. After a `/` or `!` command it always goes in the box, as those can't take files.
 
+**Cells you copy from Excel** paste as their text, though Excel puts a picture of them on the clipboard too. To attach the picture, use **Copy as Picture** in Excel, or a screenshot.
+
+Another file with the same name is attached under a new one, such as `index-2.ts`.
+
 One message's attachments can add up to 50 MB. Hover a file's chip to see its size. Click × to remove it before sending.
 
-You don't have to type anything: attachments on their own, such as a pasted screenshot, send as a message. Slash commands and `!` shell commands can't take attachments, so remove them first or send them in the next message. Rewinding to a message puts its attachments back in the box along with its text.
+You don't have to type anything: attachments on their own, such as a pasted screenshot, send as a message. Slash commands and `!` shell commands can't take attachments, so remove them first or send them in the next message. Rewinding to a message puts its attachments back in the box along with its text. What the box held is put aside, as `Alt+S` does.
 
 ## While the Agent is Working
 
@@ -91,7 +111,9 @@ While the agent is processing, the prompt editor shows a stop button (the red sq
 
 You can keep typing while it works. **Enter**, or the send button (a list with a plus while the agent works), adds your message to the queue, and it is sent once the agent is free.
 
-The queue pauses when you stop the agent, rewind, the agent hits its plan's usage limit, a turn ends with an error (your sign-in expired, say), a message can't be delivered, or the agent stops by itself or can't start. That way queued messages don't go out into a turn you interrupted or one that can't run. A new message you send goes ahead of a paused queue. **Resume** in the queue sends the next one when you're ready.
+The queue pauses when you stop the agent, rewind, switch agents while a turn runs, the agent hits its plan's usage limit, a turn ends with an error (your sign-in expired, say), a message can't be delivered, or the agent stops by itself or can't start. That way queued messages don't go out into a turn you interrupted or one that can't run. A new message you send goes ahead of a paused queue. **Resume** in the queue sends the next one when you're ready.
+
+A message that the usage limit turned away before the agent began to answer it isn't lost: it goes back to the front of the paused queue, marked **usage limit**, and leaves the thread until it goes again. That holds for one you typed as well as a queued one, but not for commands. Messages you steered in meanwhile come back too, behind it in their order. If you send the same message again yourself, the one in the queue goes. If the agent had begun to answer, the message stays in the thread as usual.
 
 When a usage limit paused it, the queue shows when the limit resets and offers **Resume at reset**. The messages then go by themselves, one turn each, about a minute after the reset. **Keep paused** takes that back, and so does stopping the agent, rewinding or closing the thread. Grove Bench has to be running at the time (hidden in the tray is fine). If the PC is asleep, they go soon after it wakes, or once you open the thread if its agent didn't survive the sleep. After a restart of Grove Bench the queue is paused again, so turn it on again.
 
@@ -103,16 +125,18 @@ If you scroll up, the **Bottom** button shows how many are queued. If a panel co
 
 Each queued message shows its first line. Click it to see the whole message, and click again to fold it. On each message:
 
-- **Edit** opens it in the message box. It keeps its place in the queue while you edit: **Enter** saves it there, and **Esc** or **Cancel** leaves it as it was. Whatever you had typed in the box comes back afterwards. The message being edited, and the ones behind it, wait until you're done.
+- **Edit** opens it in the message box. It keeps its place in the queue while you edit: **Enter** saves it there, and **Esc** or **Cancel** leaves it as it was. **Edit** on another message, **Send** and **Merge** save your changes first. Whatever you had typed in the box comes back afterwards. The message being edited, and the ones behind it, wait until you're done.
 - The **up and down arrows** change the order.
 - **×** removes it.
 - **Send** (while the agent is idle) sends it now, ahead of the others. A paused queue stays paused for the rest.
 
 With two or more messages queued, **Merge** joins them into one message, in order with a blank line between them, so they go in a single turn. Commands can't be merged. **Clear queue** removes them all.
 
-Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue.
+Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue. It brings back only what they took out: messages you edited, moved or added since stay as they are. If you stopped the agent in the meantime, the queue comes back paused.
 
-The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it.
+The queue is saved, with a message you were editing as you had changed it, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it. If the thread hadn't been made yet, the message waits under **Couldn't start** over the next new thread's message box instead.
+
+Large images and files may not be saved: a note under the queue says so. A message that comes back without some of its files is marked **files gone**. It doesn't go by itself: the queue pauses when it is next. **Edit** it to attach them again, or click **Resume** to send it without.
 
 ### Steering (alpha, Claude only)
 
@@ -120,7 +144,7 @@ Steering gives a message to the agent in the turn it is running now, instead of 
 
 A steered message waits 5 seconds at the top of the queue before it goes, with a pulsing square and **Take back**, which puts it back in the message box. After that it shows **Sent · not read yet** until the agent reads it, and then it appears in the thread where the agent read it, marked **steer**. A steer has no checkpoint of its own, so there is no rewinding to it.
 
-- If the turn ends before a steer goes, it is sent as the next message instead.
+- If the turn ends before a steer goes, it is sent as the next message instead. If the turn failed, the steer waits in the paused queue.
 - If you stop the agent before it reads a steer, the steer goes back to the top of the paused queue, marked **not read**. Stopping then restarts the agent, which takes a moment longer than a normal stop.
 - Only text can be steered: a message with images or other files, and commands, wait in the queue. So does any message while Claude, new to the thread, still has to get its [transcript](status-bar.md), which goes with your next message.
 - Only Claude can be steered so far. For other agents, Enter and Alt+Enter both queue.

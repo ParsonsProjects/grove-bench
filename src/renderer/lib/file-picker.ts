@@ -130,13 +130,17 @@ export function initialItems(files: FileEntry[], changedPaths: string[], limit =
   return { items: all.slice(0, limit), more: Math.max(0, all.length - limit), moreIsLowerBound: false };
 }
 
+/** Keys an open @ list takes, to move and to pick. */
+export const PICKER_KEYS: ReadonlySet<string> = new Set(['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
+
 /** Next selection for a key, wrapping at the ends; null for other keys.
- *  PageUp/PageDown stop at the ends rather than wrap. */
+ *  PageUp/PageDown stop at the ends rather than wrap. From -1 (on no row)
+ *  the arrows go to the first or last. */
 export function moveSelection(key: string, index: number, count: number, page = 8): number | null {
   if (count === 0) return null;
   switch (key) {
     case 'ArrowDown': return (index + 1) % count;
-    case 'ArrowUp': return (index - 1 + count) % count;
+    case 'ArrowUp': return (Math.max(index, 0) - 1 + count) % count;
     case 'PageDown': return Math.min(index + page, count - 1);
     case 'PageUp': return Math.max(index - page, 0);
     default: return null;

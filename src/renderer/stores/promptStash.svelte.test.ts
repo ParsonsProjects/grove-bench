@@ -99,5 +99,7 @@ describe('promptStash', () => {
     const stash = await start();
     expect(stash.list(SID).map((p) => p.text)).toEqual(['ok']);
     expect(stash.list('bad')).toEqual([]);
+    localStorage.setItem('grove-bench:prompt-stash:files', JSON.stringify([{ id: 'a', text: 'ok', attachments: [null, { type: 'image' }, notes] }]));
+    expect(stash.list('files')).toEqual([{ id: 'a', text: 'ok', attachments: [notes] }]);
   });
 });

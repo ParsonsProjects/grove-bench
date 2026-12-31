@@ -133,6 +133,7 @@ describe('message helpers', () => {
 
   it('firstPromptSnippet skips slash commands', () => {
     expect(firstPromptSnippet(messages)).toBe('fix the sidebar');
+    expect(firstPromptSnippet([{ kind: 'user', id: 'u', text: '/api/users returns 500' }, ...messages])).toBe('/api/users returns 500');
   });
 
   it('lastTextSnippet returns the most recent text', () => {

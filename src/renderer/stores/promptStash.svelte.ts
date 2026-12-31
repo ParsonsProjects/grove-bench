@@ -1,4 +1,5 @@
-import type { AttachedFile } from '../lib/file-attachments.js';
+import { isAttachedFile, type AttachedFile } from '../lib/file-attachments.js';
+import { saveFiles, saveText } from '../lib/saved-messages.js';
 
 /**
  * Messages put aside in a thread (Alt+S in the message box), to bring back
@@ -11,6 +12,9 @@ export interface StashedPrompt {
 }
 
 const STORAGE_PREFIX = 'grove-bench:prompt-stash:';
+/** In place of a thread's id: what was written in a thread that didn't
+ *  start, for the next one the user starts (draftStore). */
+export const NEXT_THREAD = 'next-thread';
 /** The most saved over all threads, in characters: with images and files,
  *  and with only the text. localStorage holds about 5 million for the whole
  *  app, and a full one loses other things, such as the saved queue. */
@@ -20,6 +24,12 @@ const MAX_TEXT = 3_000_000;
 /** Whether a thread's list will outlast a restart: all of it, all but some of
  *  its files, or only part of its messages. */
 export type Saved = 'all' | 'text' | 'part';
+
+/** What the message box's note button is called, with `count` put aside. */
+export function putAsideLabel(count: number): string {
+  if (count === 0) return 'Put aside';
+  return count === 1 ? '1 message put aside' : `${count} messages put aside`;
+}
 
 const isEmpty = (p: { text: string; attachments: readonly AttachedFile[] }) => !p.text.trim() && p.attachments.length === 0;
 
@@ -32,7 +42,8 @@ function isStashed(value: unknown): value is StashedPrompt {
 function load(sessionId: string): StashedPrompt[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_PREFIX + sessionId) ?? '[]');
-    return Array.isArray(parsed) ? parsed.filter(isStashed) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isStashed).map((p) => ({ ...p, attachments: p.attachments.filter(isAttachedFile) }));
   } catch {
     return [];
   }
@@ -60,12 +71,7 @@ function persist(sessionId: string, items: StashedPrompt[]): Saved {
     const write = (list: StashedPrompt[], max: number): boolean => {
       const json = JSON.stringify(list);
       if (elsewhere + json.length > max) return false;
-      try {
-        localStorage.setItem(key, json);
-        return true;
-      } catch {
-        return false;
-      }
+      return list.some((p) => p.attachments.length > 0) ? saveFiles(key, json) : saveText(key, json);
     };
     const keeping = (keep: (a: AttachedFile) => boolean) => items
       .map((p) => ({ ...p, attachments: p.attachments.filter(keep) }))
@@ -122,9 +128,23 @@ class PromptStashStore {
     return { item, saved: this.set(sessionId, items.flatMap((p) => (p.id === id ? held : [p]))) };
   }
 
-  /** Give a thread the messages put aside in one that didn't start. */
-  adopt(sessionId: string, items: StashedPrompt[]): void {
+  /** What a thread that hasn't started yet took over, by id. */
+  private adopted = new Map<string, ReadonlySet<string>>();
+
+  /** Give a new thread what waits for the next one (NEXT_THREAD). It goes
+   *  back if the thread is deleted before it has started (settle). */
+  adoptNext(sessionId: string): void {
+    const items = this.list(NEXT_THREAD);
+    if (items.length === 0) return;
+    // Out first: the two together may not fit.
+    this.clear(NEXT_THREAD);
     this.set(sessionId, items);
+    this.adopted.set(sessionId, new Set(items.map((p) => p.id)));
+  }
+
+  /** The thread has started: what it took over is its own now. */
+  settle(sessionId: string): void {
+    this.adopted.delete(sessionId);
   }
 
   remove(sessionId: string, id: string): void {
@@ -139,12 +159,16 @@ class PromptStashStore {
 
   /** Forget a deleted thread's, in storage too. */
   clear(sessionId: string): void {
+    const adopted = this.adopted.get(sessionId);
+    const back = adopted ? this.list(sessionId).filter((p) => adopted.has(p.id)) : [];
+    this.adopted.delete(sessionId);
     this.loaded.delete(sessionId);
     const { [sessionId]: _gone, ...rest } = this.bySession;
     this.bySession = rest;
     try {
       localStorage.removeItem(STORAGE_PREFIX + sessionId);
     } catch { /* ignore */ }
+    if (back.length > 0) this.set(NEXT_THREAD, [...back, ...this.list(NEXT_THREAD)]);
   }
 }
 

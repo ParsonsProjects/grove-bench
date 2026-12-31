@@ -1,4 +1,5 @@
 import { fenceFor } from '../../shared/code-fence.js';
+import { drawnLine } from '../../shared/drawn-text.js';
 import type { ReviewComment } from './diff-types.js';
 
 function fenceLang(filePath: string): string {
@@ -27,7 +28,7 @@ export function buildReviewPrompt(comments: (ReviewComment & { outdated?: boolea
       const ctxNote = c.context ? ` (${c.context})` : '';
       const stagedNote = c.staged ? ' (staged changes)' : '';
       const oldNote = c.outdated ? ' (outdated: the code changed since this comment)' : '';
-      parts.push(`\n### ${filePath}:${where}${sideNote}${ctxNote}${stagedNote}${oldNote}`);
+      parts.push(`\n### ${drawnLine(`${filePath}:${where}${sideNote}${ctxNote}${stagedNote}${oldNote}`)}`);
       const fence = fenceFor(c.snippet);
       if (c.snippet.trim()) parts.push(`${fence}${fenceLang(filePath)}\n${c.snippet}\n${fence}`);
       parts.push(c.body.trim());

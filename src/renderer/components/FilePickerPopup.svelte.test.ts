@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, screen } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
 import FilePickerPopup from './FilePickerPopup.svelte';
@@ -84,6 +84,16 @@ describe('FilePickerPopup', () => {
     expect(selected()).toBe(row);
   });
 
+  it('picks the row clicked with the main button only', async () => {
+    const { onselect } = await renderPicker();
+    const row = screen.getAllByRole('option')[5];
+    await fireEvent.mouseDown(row, { button: 2 });
+    await fireEvent.mouseDown(row, { button: 1 });
+    expect(onselect).not.toHaveBeenCalled();
+    await fireEvent.mouseDown(row);
+    expect(onselect).toHaveBeenCalledExactlyOnceWith('f05.ts');
+  });
+
   it('leaves Shift+Tab, Shift+Enter and Shift+arrows to the prompt', async () => {
     const { component, onselect } = await renderPicker();
     for (const k of ['Tab', 'Enter', 'ArrowDown']) expect(component.handleKeydown(key(k, true))).toBe(false);
@@ -116,6 +126,15 @@ describe('FilePickerPopup: threads', () => {
     component.handleKeydown(key('Enter'));
     expect(onthread).toHaveBeenCalledWith('t1');
     expect(onselect).not.toHaveBeenCalled();
+  });
+
+  it('picks the thread clicked with the main button only', async () => {
+    const { onthread } = await withThreads('f1');
+    const row = screen.getAllByRole('option')[0];
+    await fireEvent.mouseDown(row, { button: 2 });
+    expect(onthread).not.toHaveBeenCalled();
+    await fireEvent.mouseDown(row);
+    expect(onthread).toHaveBeenCalledExactlyOnceWith('t3');
   });
 
   it('keeps its rows and selection when another thread becomes the last used', async () => {

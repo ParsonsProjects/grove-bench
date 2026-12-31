@@ -7,9 +7,10 @@
    * the agent in, a missing git) and the project's follow-ups to start from.
    * Sending the first message starts the thread.
    */
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { store } from '../stores/sessions.svelte.js';
-  import { draftStore } from '../stores/draft.svelte.js';
+  import { draftStore, type Draft } from '../stores/draft.svelte.js';
+  import { isNewThread, unsentStore } from '../stores/unsent.svelte.js';
   import { followUpsStore } from '../stores/followUps.svelte.js';
   import { byFollowUpPriority, isFollowUpOpen } from '../../shared/follow-ups.js';
   import { agentsStore } from '../stores/agents.svelte.js';
@@ -29,7 +30,10 @@
   import DraftWhere from './DraftWhere.svelte';
   import SlashMenu from './SlashMenu.svelte';
   import ReferencePopup from './ReferencePopup.svelte';
-  import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
+  import { ListSelection } from '../lib/list-selection.svelte.js';
+  import { moveSelection } from '../lib/file-picker.js';
+  import { matchCommands } from '../lib/slash-list.js';
+  import { atToken, dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
   import ContextGrove from './ContextGrove.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
@@ -41,6 +45,7 @@
   import XIcon from '@lucide/svelte/icons/x';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { errorMessage } from '../../shared/error-message.js';
+  import { isSlashCommand } from '../../shared/slash-command.js';
   import { comboboxAria, optionId } from '../lib/combobox.js';
   import { keepFocus } from '../lib/return-focus.js';
 
@@ -147,7 +152,7 @@
     if (credentials === 'checking') return 'Checking credentials…';
     if (credentials === 'no-agent') return 'No agent is available to start this thread.';
     if (start?.kind === 'existing' && !start.branch) return 'Pick a branch or pull request first.';
-    if (reading > 0) return 'Reading the attached files…';
+    if (draftStore.reading) return 'Reading the attached files…';
     return draftStore.attachmentProblem;
   });
   const canStart = $derived(!!draft && !startBlocker);
@@ -180,8 +185,11 @@
   });
 
   onMount(() => {
+    void draftStore.checkRestored();
     void agentsStore.load().finally(() => { agentsTried = true; });
     textEl?.focus();
+    if (draftStore.attachFailed) showDropMessage(draftStore.attachFailed, true, 12_000);
+    draftStore.attachFailed = '';
   });
 
   // Focus the message box once credentials are sorted.
@@ -204,11 +212,13 @@
   const allowImages = $derived(agentsStore.supports(agentId, 'imageAttachments'));
   let paneEl = $state<HTMLDivElement | null>(null);
   let dragOver = $state<'files' | 'thread' | null>(null);
-  /** Files still being read. Start waits for them, and each lot is read
-   *  after the one before, so it is checked against those files too. */
-  let reading = $state(0);
-  let lastRead: Promise<void> = Promise.resolve();
   let dropMessage = $state<{ text: string; isError: boolean } | null>(null);
+  /** Something was still being read when this pane opened: the note about it
+   *  went with the pane before. */
+  const wasReading = untrack(() => draftStore.reading);
+  const note = $derived(dropMessage ?? (wasReading && draftStore.reading ? { text: 'Reading the attached files…', isError: false } : null));
+  let gone = false;
+  onDestroy(() => { gone = true; });
   let dropMessageTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Only files and threads: dragged text still drops into the box as usual.
@@ -243,7 +253,7 @@
 
   function handlePaste(e: ClipboardEvent) {
     // A command takes no files, so what is pasted after it stays text too.
-    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || /^\s*\//.test(draft?.text ?? '') });
+    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || isSlashCommand(draft?.text ?? '') });
     plainPaste = false;
     if (files.length === 0) return;
     e.preventDefault();
@@ -259,42 +269,36 @@
 
   function attachAll(added: File[], pasted = false) {
     if (added.length === 0) return;
-    reading++;
-    lastRead = lastRead
-      .then(() => attach(added, pasted))
-      .catch((err) => console.warn('[draft] could not attach the files:', err))
-      .finally(() => { reading--; });
+    draftStore.attachRead((to) => attach(to, added, pasted));
   }
 
-  async function attach(added: File[], pasted: boolean) {
-    // Clipboard images all arrive named "image.png", and text is named to the
-    // second, so a repeat is renamed rather than skipped.
-    const { files, skipped } = await processFiles(added, draftStore.draft?.attachments ?? [], { allowImages, renameDuplicates: pasted });
-    draftStore.addAttachments(files);
+  /** To the draft they were picked for, which may have been discarded since. */
+  async function attach(to: Draft, added: File[], pasted: boolean) {
+    // Pasting the same thing twice attaches it twice.
+    const { files, skipped } = await processFiles(added, to.attachments, { allowImages, renameDuplicates: pasted });
+    draftStore.addAttachments(files, to);
+    if (draftStore.draft !== to) return;
     if (skipped.length > 0) showDropMessage(`Skipped: ${skipped.join(', ')}`, true, 3000);
     else if (pasted && added[0].type === 'text/plain') showDropMessage(longPasteNote(files[0].name), false, 6000);
     refocus();
   }
 
   /** Attach a thread or pull request once it is read, to the draft it was
-   *  picked for, which may have been discarded since. Start waits for it, as
-   *  for a file. */
+   *  picked for, which may have been discarded since. */
   function attachReference(read: () => Promise<AttachedFile>, note: string) {
-    const picking = draftStore.draft;
-    if (!picking) return;
     showDropMessage(note, false, 60_000);
-    reading++;
-    lastRead = lastRead
-      .then(read)
-      .then(
-        (added) => {
-          picking.attachments = withReference(picking.attachments, added);
-          clearTimeout(dropMessageTimer);
-          dropMessage = null;
-        },
-        (e: unknown) => showDropMessage(`Couldn't attach it: ${errorMessage(e)}`, true, 6000),
-      )
-      .finally(() => { reading--; });
+    draftStore.attachRead(async (to) => {
+      try {
+        const added = await read();
+        to.attachments = withReference(to.attachments, added);
+        clearTimeout(dropMessageTimer);
+        dropMessage = null;
+      } catch (e) {
+        const problem = errorMessage(e);
+        if (!gone) showDropMessage(`Couldn't attach it: ${problem}`, true, 6000);
+        else if (draftStore.draft === to) draftStore.attachFailed = `Couldn't attach the thread or pull request you picked: ${problem}`;
+      }
+    });
   }
 
   function showDropMessage(text: string, isError: boolean, ms: number) {
@@ -302,6 +306,16 @@
     dropMessage = { text, isError };
     dropMessageTimer = setTimeout(() => { dropMessage = null; }, ms);
   }
+
+  // Part of the message couldn't be saved for a restart.
+  $effect(() => {
+    const id = Object.keys(unsentStore.notices).find(isNewThread);
+    if (!id) return;
+    untrack(() => {
+      const unsaved = unsentStore.takeNotice(id);
+      if (unsaved) showDropMessage(unsaved.text, unsaved.isError, 12_000);
+    });
+  });
 
   function removeAttachment(index: number) {
     draftStore.removeAttachment(index);
@@ -324,8 +338,7 @@
   let expandedEditorWanted = $state(false);
   let expandedEditor: { focus(): void } | undefined = $state();
   function expand() {
-    slashClosed = true;
-    reference = null;
+    closeLists();
     expandedEditorWanted = true;
     expanded = true;
   }
@@ -367,8 +380,8 @@
    *  (expanding closed it), and the cursor goes to the end. */
   function backToBox() {
     caret = draft?.text.length ?? 0;
+    typedText = draft?.text ?? '';
     slashClosed = false;
-    slashIndex = 0;
     if (slashOpen) void draftStore.loadSkills();
     void focusEnd();
   }
@@ -389,13 +402,13 @@
    *  a / typed before a message already written adds a skill to it. */
   const slashQuery = $derived.by(() => {
     const typed = draft?.text.slice(0, caret) ?? '';
-    return /^\/\S*$/.test(typed) ? typed.slice(1).toLowerCase() : null;
+    return /^\/\S*$/.test(typed) ? typed.slice(1) : null;
   });
   let slashClosed = $state(false);
-  let slashIndex = $state(0);
   const slashOpen = $derived(slashQuery !== null && !slashClosed);
-  const slashSkills = $derived(slashQuery === null ? [] : draftStore.skills.filter((s) => s.name.toLowerCase().includes(slashQuery)));
+  const slashSkills = $derived(slashQuery === null ? [] : matchCommands(draftStore.skills, slashQuery));
   const slashRows = $derived(slashSkills.map((s) => ({ name: s.name, label: `/${s.name}`, description: s.description })));
+  const slashSelection = new ListSelection(() => (slashOpen ? slashSkills.map((s) => s.name) : []), () => (slashOpen ? slashQuery : null));
   const uid = $props.id();
   const slashListId = `${uid}-skills`;
   const referenceListId = `${uid}-references`;
@@ -408,18 +421,30 @@
   /** The open list, for a screen reader. */
   const listAria = $derived(reference
     ? comboboxAria(referencesListed, referenceListId, referenceActiveId)
-    : comboboxAria(slashOpen && slashSkills.length > 0, slashListId, optionId(slashListId, slashIndex)));
+    : comboboxAria(slashOpen && slashSkills.length > 0, slashListId, slashSelection.index < 0 ? undefined : optionId(slashListId, slashSelection.index)));
+
+  /** The text as it was last typed. The lists are for that: text put in the
+   *  box by anything else closes them. */
+  let typedText = '';
+  $effect.pre(() => {
+    if ((draft?.text ?? '') === typedText) return;
+    untrack(closeLists);
+  });
+  function closeLists() {
+    slashClosed = true;
+    reference = null;
+  }
 
   // ─── Threads (@) and pull requests (#) ───
 
   /** The @ or # list to show for the text up to the cursor. A command can't
    *  take what they attach. */
   function referenceAt(typed: string): typeof reference {
-    if (/^\s*\//.test(typed)) return null;
+    if (isSlashCommand(typed)) return null;
     const pr = prToken(typed);
     if (pr) return { kind: 'pr', ...pr };
-    const at = /(?:^|[\s(])@(\S*)$/.exec(typed);
-    return at ? { kind: 'thread', start: typed.length - at[1].length - 1, query: at[1] } : null;
+    const at = atToken(typed);
+    return at ? { kind: 'thread', ...at } : null;
   }
 
   /** Put `text` where what was typed for the list is, and attach what it names. */
@@ -448,10 +473,10 @@
 
   function handleInput(box: HTMLTextAreaElement) {
     const wasOpen = slashOpen;
+    typedText = box.value;
     draftStore.setText(box.value);
     caret = box.selectionStart;
     slashClosed = false;
-    slashIndex = 0;
     reference = referenceAt(box.value.slice(0, caret));
     if (!wasOpen && slashOpen) void draftStore.loadSkills();
   }
@@ -484,13 +509,12 @@
     if (slashSkills.length === 0) return false;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      const step = e.key === 'ArrowDown' ? 1 : -1;
-      slashIndex = (slashIndex + step + slashSkills.length) % slashSkills.length;
+      slashSelection.select(moveSelection(e.key, slashSelection.index, slashSkills.length)!);
       return true;
     }
     if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
       e.preventDefault();
-      pickSlashSkill(slashSkills[Math.min(slashIndex, slashSkills.length - 1)].name);
+      if (slashSelection.settle()) pickSlashSkill(slashSkills[slashSelection.index].name);
       return true;
     }
     return false;
@@ -503,16 +527,13 @@
     if (handleSlashKey(e)) return;
     if (reference && referencePopup?.handleKeydown(e)) return;
     // Tab goes on out of the box: the list would lie over the chat.
-    if (e.key === 'Tab') {
-      slashClosed = true;
-      reference = null;
-    }
+    if (e.key === 'Tab') closeLists();
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      const background = startsInBackground(e);
-      // Held down: the box stays, unlike after Enter.
-      if (background && e.repeat) return;
-      if (canStart) void draftStore.start({ background });
+      // Not while it is held: it may have picked from a list just now, and
+      // Alt+Enter leaves an empty box behind.
+      if (e.repeat) return;
+      if (canStart) void draftStore.start({ background: startsInBackground(e) });
       else if (startBlocker) nudged = true;
     }
   }
@@ -707,7 +728,7 @@
     {#if settingsStore.current.groveCharacters}
       <ContextGrove seed={draft.repoPath} percent={0} animate={false} class="absolute inset-x-0 top-0" />
     {/if}
-    {#if dropMessage}{@render dropNote(dropMessage, 'px-4 pt-2')}{/if}
+    {#if note}{@render dropNote(note, 'px-4 pt-2')}{/if}
     {#if (nudged && startBlocker) || draftStore.error}
       <div class="flex flex-col gap-2 px-4 pt-2">
         {#if nudged && startBlocker}<p class="text-xs text-amber-500" role="status">{startBlocker}</p>{/if}
@@ -725,7 +746,8 @@
           items={slashRows}
           heading="Start with a skill"
           listId={slashListId}
-          bind:selected={slashIndex}
+          selected={slashSelection.index}
+          onmove={(i: number) => slashSelection.select(i)}
           onpick={(i: number) => pickSlashSkill(slashSkills[i].name)}
           listClass="max-h-64"
           class="left-0 w-96 max-w-full"
@@ -767,6 +789,7 @@
           if (box.selectionStart !== caret || box.selectionEnd !== caret) reference = null;
         }}
         onkeydown={handleKeydown}
+        onblur={(e) => { if (document.activeElement !== e.currentTarget) closeLists(); }}
         onpaste={handlePaste}
         spellcheck={settingsStore.current.spellcheck}
         rows="1"
@@ -826,7 +849,7 @@
       returnFocus={backToBox}
     >
       {#snippet above()}
-        {#if dropMessage}{@render dropNote(dropMessage)}{/if}
+        {#if note}{@render dropNote(note)}{/if}
         {#if draft.attachments.length > 0}
           <AttachmentChips files={draft.attachments} onremove={removeAttachment} />
         {/if}

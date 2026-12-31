@@ -190,7 +190,7 @@
    *  screen reader's) picks too, once. */
   function rowActions(select: () => void) {
     return {
-      onmousedown: (e: MouseEvent) => { e.preventDefault(); select(); },
+      onmousedown: (e: MouseEvent) => { e.preventDefault(); if (e.button === 0) select(); },
       onclick: () => { if (!opened) select(); },
     };
   }

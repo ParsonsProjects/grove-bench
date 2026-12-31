@@ -1,5 +1,6 @@
 import { stripFileContext } from './prompt-text.js';
 import { splitSkillLine } from './skill-line.js';
+import { isSlashCommand } from './slash-command.js';
 
 const MAX_LEN = 40;
 
@@ -31,10 +32,10 @@ function cleanPrompt(text: string): string {
   let out = text.replace(/\s+/g, ' ').trim();
   // Drop file context that would otherwise lead (and truncate) the name:
   // - a leading attachment list "[a.ts, b.ts] …" prepended by PromptEditor, and
-  // - leading @-mention file refs ("@src/foo.ts …").
+  // - leading @-mention file refs ("@src/foo.ts …", '@"My Docs/a.txt" …').
   // This keeps the name about the instruction, not the files.
   out = out.replace(/^\[[^\]\n]*\]\s*/, '');
-  out = out.replace(/^(?:@\S+\s*)+/, '');
+  out = out.replace(/^(?:@(?:"[^"]+"|\S+)\s*)+/, '');
   // Strip code/markdown noise: backticks, then leading heading/quote/list
   // markers, then surrounding quotes.
   return out
@@ -74,7 +75,7 @@ function truncate(text: string): string {
  *  (/clear, /compact, …), which make poor names. */
 function namingText(message: string): string | null {
   const text = message?.trim();
-  return text && !text.startsWith('/') ? text : null;
+  return text && !isSlashCommand(text) ? text : null;
 }
 
 /**

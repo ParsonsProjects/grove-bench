@@ -21,7 +21,8 @@
 
   let { sessionId }: { sessionId: string } = $props();
 
-  let queue = $derived(messageStore.getQueue(sessionId));
+  let queue = $derived(messageStore.getShownQueue(sessionId));
+  let saved = $derived(messageStore.queueSavedBySession[sessionId]);
   let paused = $derived(messageStore.isQueuePaused(sessionId));
   // Paused by a plan's usage limit: it can resume by itself at the reset.
   let limitReset = $derived(messageStore.queueLimitReset(sessionId));
@@ -212,8 +213,13 @@
             {#if item.files?.length}
               <span class="text-muted-foreground shrink-0">{item.files.length} file{item.files.length === 1 ? '' : 's'}</span>
             {/if}
+            {#if item.lost}
+              <Badge tone="warning" title="Not attached any more: {item.lost.join(', ')}. There wasn't room to save {item.lost.length === 1 ? 'it' : 'them'} when Grove Bench closed. Edit the message to attach {item.lost.length === 1 ? 'it' : 'them'} again.">files gone</Badge>
+            {/if}
             {#if item.notRead}
               <Badge tone="muted" title="The agent stopped before it read this message">not read</Badge>
+            {:else if item.turnedAway}
+              <Badge tone="muted" title="Your plan's usage limit was reached before the agent began on this message. It goes again when the queue resumes.">usage limit</Badge>
             {:else if item.continued}
               <Badge tone="muted" title="Continue on the cut-off turn: it goes once the agent is ready">continue</Badge>
             {/if}
@@ -236,7 +242,7 @@
                 disabled={!steerable}
                 title={steerable
                   ? 'Steer it into this turn: the agent reads it after its current tool call'
-                  : item.isCommand ? "A command can't be steered: it waits for the turn to end" : "Messages with images or files can't be steered: it waits for the turn to end"}
+                  : item.isCommand ? "A command can't be steered: it waits for the turn to end" : item.turnedAway ? 'It waits for the turn to end' : "Messages with images or files can't be steered: it waits for the turn to end"}
               >Send now</Button>
             {/if}
             <Button
@@ -274,6 +280,11 @@
           </li>
         {/each}
       </ul>
+      {#if saved === 'text'}
+        <p class="mt-1.5 text-xs text-muted-foreground" role="status">Some files here are too big to save, so they won't be there if Grove Bench closes before the agent gets them. The text will be.</p>
+      {:else if saved === 'none'}
+        <p class="mt-1.5 text-xs text-destructive" role="status">There isn't room to save what waits here, so it will be lost if Grove Bench closes before the agent gets it.</p>
+      {/if}
       {#if queue.length > SHOWN && !(edit && edit.position > SHOWN)}
         <Button variant="link" size="inline" class="mt-1.5 text-xs" onclick={() => (showAll = !showAll)}>
           {showAll ? `Show the first ${SHOWN}` : `Show all ${queue.length}`}

@@ -9,8 +9,11 @@ import { arrivalScene } from './arrivalScene.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { groupStore } from './groups.svelte.js';
 import { todoStore } from './todo.svelte.js';
-import { promptStash } from './promptStash.svelte.js';
+import { NEXT_THREAD, promptStash } from './promptStash.svelte.js';
+import { unsentStore } from './unsent.svelte.js';
 import { boardStore } from './board.svelte.js';
+import { forgetConversation } from '../lib/forget-conversation.js';
+import type { FollowUp } from '../../shared/follow-ups.js';
 import type { ControlDescriptor } from '../../shared/types.js';
 
 const modeControl: ControlDescriptor = {
@@ -34,6 +37,7 @@ beforeEach(() => {
   draftStore.discard();
   draftStore.refusedDrafts = [];
   draftStore.forgetSkills();
+  promptStash.clear(NEXT_THREAD);
   // The store picks the new conversation's id; pin it to 'new1', the id the
   // mocked createSession returns. Starting with a message begins its
   // arrival scene.
@@ -56,6 +60,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.mocked(crypto.randomUUID).mockRestore();
+  messageStore.destroySession('new1');
   draftStore.discard();
   groupStore.groups = [];
   store.repos = [];
@@ -605,6 +610,21 @@ describe('draftStore.start', () => {
     expect(arrivalScene.for('new1')).toBeNull();
   });
 
+  it('gives a first message the usage limit turned away back as it was typed', async () => {
+    const attachments = [{ name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' as const }];
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('Fix the crash');
+    draftStore.addAttachments(attachments);
+    expect(await draftStore.start()).toBe(true);
+
+    messageStore.ingestEvent('new1', { type: 'rate_limit', status: 'rejected', resetsAt: Date.now() / 1000 + 3600 });
+    messageStore.ingestEvent('new1', { type: 'result', subtype: 'success', isError: true });
+
+    expect(messageStore.getQueue('new1')).toMatchObject([{ displayText: '[shot.png] Fix the crash', typed: { text: 'Fix the crash', attachments } }]);
+    messageStore.destroySession('new1');
+  });
+
   it('sends dropped files with the first message', async () => {
     const addUserMessage = vi.spyOn(messageStore, 'addUserMessage');
     draftStore.open('/repo/one');
@@ -618,7 +638,7 @@ describe('draftStore.start', () => {
 
     expect(await draftStore.start()).toBe(true);
     // Text files go in the message, images and other files alongside it.
-    const outgoing = '<file path="notes.md" length="5">\nsteps\n</file>\n\nFix the crash';
+    const outgoing = '<file path="notes.md" length="5" attached="true">\nsteps\n</file>\n\nFix the crash';
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(
       'new1',
       outgoing,
@@ -768,12 +788,67 @@ describe('draftStore.start', () => {
     fail(new Error('Branch "feat/x" already exists'));
     expect(await started).toBe(false);
     expect(draftStore.draft?.text).toBe('another');
-    expect(store.error).toContain('already exists. What you put aside in it will be in the next thread you start.');
+    expect(store.error).toContain('already exists. Its message is kept in your next new thread. What else you wrote in it is put aside for the next thread you start.');
 
     createSessionMock().mockResolvedValue({ id: 'new2', branch: 'grove/new2', agentType: 'claude-code' });
     expect(await draftStore.start()).toBe(true);
     expect(promptStash.list('new2').map((p) => p.text)).toEqual(['and then this']);
+    expect(draftStore.refusedDrafts.map((r) => r.draft.text)).toEqual(['hello']);
     promptStash.clear('new2');
+    store.clearError();
+  });
+
+  it('keeps what was queued and typed in a refused thread for the next one, over a restart too', async () => {
+    const ids = ['new1', 'steer', 'new2'];
+    vi.mocked(crypto.randomUUID).mockImplementation(() => ids.shift() as ReturnType<typeof crypto.randomUUID>);
+    const file = { name: 'a.txt', content: 'x', type: 'text' as const };
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    const started = draftStore.start();
+    messageStore.submitMessage('new1', { displayText: '[a.txt] first', outgoing: 'sent', typed: { text: 'first', attachments: [file] } });
+    messageStore.submitCommand('new1', '/compact');
+    messageStore.submitSteer('new1', { displayText: 'steered', outgoing: 'steered' });
+    messageStore.setDraft('new1', 'half typed');
+    // One queued is open in the box, over what was typed there.
+    messageStore.editQueuedMessage('new1', messageStore.getQueue('new1')[0].id);
+    messageStore.setDraft('new1', 'first, edited');
+    fail(new Error('Branch "feat/x" already exists.'));
+    expect(await started).toBe(false);
+
+    expect(draftStore.draft?.text).toBe('hello');
+    expect(draftStore.error).toContain('already exists. What else you wrote in it is put aside for the next thread you start.');
+    expect(JSON.parse(localStorage.getItem(`grove-bench:prompt-stash:${NEXT_THREAD}`)!).map((p: { text: string }) => p.text))
+      .toEqual(['half typed', '/compact', 'first, edited', 'steered']);
+
+    createSessionMock().mockResolvedValue({ id: 'new2', branch: 'grove/new2', agentType: 'claude-code' });
+    expect(await draftStore.start()).toBe(true);
+    expect(promptStash.list('new2').map((p) => p.text)).toEqual(['half typed', '/compact', 'first, edited', 'steered']);
+    expect(promptStash.list('new2')[2].attachments).toEqual([file]);
+    expect(promptStash.list(NEXT_THREAD)).toEqual([]);
+    promptStash.clear('new2');
+  });
+
+  it("keeps a refused thread's first message, files and all, when another was started meanwhile", async () => {
+    const file = { name: 'a.txt', content: 'x', type: 'text' as const };
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('first');
+    draftStore.addAttachments([file]);
+    const started = draftStore.start();
+    draftStore.open('/repo/two');
+    draftStore.setText('second');
+    fail(new Error('No'));
+    expect(await started).toBe(false);
+
+    expect(draftStore.draft?.text).toBe('second');
+    expect(store.error).toContain('Its message is kept in your next new thread.');
+    expect(draftStore.refusedDrafts).toEqual([expect.objectContaining({ error: 'No', draft: expect.objectContaining({ text: 'first', attachments: [file] }) })]);
+    expect(promptStash.list(NEXT_THREAD)).toEqual([]);
     store.clearError();
   });
 
@@ -797,6 +872,43 @@ describe('draftStore.start', () => {
     store.clearError();
   });
 
+  it('leaves the empty next message alone while a file is read for it, until none is', async () => {
+    const file = { name: 'a.txt', content: 'x', type: 'text' as const };
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('first');
+    const started = draftStore.start({ background: true });
+    let read!: (ok: boolean) => void;
+    const attach = () => draftStore.attachRead(async (to) => {
+      if (await new Promise<boolean>((r) => { read = r; })) draftStore.addAttachments([file], to);
+    });
+    attach();
+    await settle();
+
+    fail(new Error('No'));
+    expect(await started).toBe(false);
+    const [refused] = draftStore.refusedDrafts;
+    expect(refused.draft.text).toBe('first');
+    draftStore.takeBack(refused);
+    expect(draftStore.openFollowUp({ id: 'f1', repoPath: '/repo/one', title: 'Later', details: '', status: 'open' } as unknown as FollowUp)).toBe(false);
+    expect(draftStore.refusedDrafts).toHaveLength(1);
+    read(true);
+    await settle();
+    expect(draftStore.draft).toMatchObject({ text: '', attachments: [file] });
+
+    // One that couldn't be read holds nothing up.
+    draftStore.removeAttachment(0);
+    attach();
+    await settle();
+    read(false);
+    await settle();
+    draftStore.takeBack(refused);
+    expect(draftStore.draft?.text).toBe('first');
+    store.clearError();
+  });
+
   it('drops the To do flag of a row flagged while it started, when main refuses', async () => {
     let fail!: (e: Error) => void;
     createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
@@ -816,7 +928,93 @@ describe('draftStore.start', () => {
     }
   });
 
-  it('lets a thread closed before main replied go: no draft back, no message sent', async () => {
+  it("keeps the first message of a thread closed before main replied in its paused queue, ahead of what is there", async () => {
+    let finish!: (v: unknown) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    promptStash.add(NEXT_THREAD, 'from before', []);
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    const started = draftStore.start();
+    messageStore.submitMessage('new1', { displayText: 'then this', outgoing: 'then this' });
+    store.updateStatus('new1', 'stopped');
+    finish({ id: 'new1', branch: 'grove/new1', agentType: 'claude-code' });
+    expect(await started).toBe(true);
+
+    const queue = () => messageStore.getQueue('new1').map((m) => m.outgoing);
+    expect(queue()).toEqual(['hello', 'then this']);
+    expect(messageStore.isQueuePaused('new1')).toBe(true);
+    expect(messageStore.getMessages('new1')).toEqual([]);
+    expect(messageStore.getIsRunning('new1')).toBe(false);
+    expect(arrivalScene.for('new1')).toBeNull();
+    expect(loadQueues().new1.map((m) => m.outgoing)).toEqual(['hello', 'then this']);
+    // It started, so what was put aside before is its own.
+    promptStash.clear('new1');
+    expect(promptStash.list(NEXT_THREAD)).toEqual([]);
+
+    // Opened again it waits for Resume, and goes once.
+    store.updateStatus('new1', 'running');
+    messageStore.ingestEvent('new1', { type: 'system_init', sessionId: 'p1', model: 'opus', tools: [] });
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+    messageStore.resumeQueue('new1');
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith('new1', 'hello', undefined, undefined);
+    expect(queue()).toEqual(['then this']);
+    messageStore.destroySession('new1');
+  });
+
+  it('keeps what was written in a thread closed while it started, when main refuses it', async () => {
+    promptStash.add(NEXT_THREAD, 'from before', []);
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    const started = draftStore.start();
+    messageStore.submitMessage('new1', { displayText: 'then this', outgoing: 'then this' });
+    store.updateStatus('new1', 'stopped');
+    fail(new Error('No'));
+    expect(await started).toBe(false);
+
+    expect(draftStore.refusedDrafts).toMatchObject([{ error: 'No', draft: { text: 'hello', repoPath: '/repo/one' } }]);
+    // Saved already.
+    expect(unsentStore.load(draftStore.refusedDrafts[0].id)?.text).toBe('hello');
+    expect(promptStash.list(NEXT_THREAD).map((p) => p.text)).toEqual(['then this', 'from before']);
+    // Nothing pops up over what the user is doing.
+    expect(draftStore.draft).toBeNull();
+    expect(store.error).toBeNull();
+    expect(loadQueues().new1).toBeUndefined();
+  });
+
+  it('forgets the message of a thread deleted while it starts, and keeps what was put aside before it', async () => {
+    for (const accepted of [true, false]) {
+      let finish!: () => void;
+      createSessionMock().mockReturnValueOnce(new Promise((resolve, reject) => {
+        finish = () => (accepted ? resolve({ id: 'new1', branch: 'grove/new1', agentType: 'claude-code' }) : reject(new Error('This operation was aborted')));
+      }));
+      promptStash.clear(NEXT_THREAD);
+      promptStash.add(NEXT_THREAD, 'from before', []);
+      draftStore.open('/repo/one');
+      await settle();
+      draftStore.setText('hello');
+      const started = draftStore.start();
+      promptStash.add('new1', 'put aside in it', []);
+      // As Delete does it: main is asked, and what is kept goes once it is done.
+      store.deleting = new Set(['new1']);
+      store.updateStatus('new1', 'stopped');
+      finish();
+      await started;
+      forgetConversation('new1');
+      store.deleting = new Set();
+
+      expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      expect(draftStore.refusedDrafts).toEqual([]);
+      expect(loadQueues().new1).toBeUndefined();
+      expect(promptStash.list('new1')).toEqual([]);
+      expect(promptStash.list(NEXT_THREAD).map((p) => p.text)).toEqual(['from before']);
+    }
+  });
+
+  it('opens no draft and shows no error for a thread closed before main replied', async () => {
     let finish!: (v: unknown) => void;
     createSessionMock().mockReturnValueOnce(new Promise((r) => { finish = r; }));
     draftStore.open('/repo/one');
@@ -830,7 +1028,7 @@ describe('draftStore.start', () => {
 
     arrivalScene.end('new1');
 
-    // Deleted while main checked: main stops, and that isn't an error to show.
+    // Main refuses it: that isn't an error to show.
     vi.mocked(crypto.randomUUID).mockReturnValueOnce('new2' as ReturnType<typeof crypto.randomUUID>);
     let fail!: (e: Error) => void;
     createSessionMock().mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
@@ -860,6 +1058,22 @@ describe('draftStore.start', () => {
     expect(await started).toBe(false);
     expect(createSessionMock()).not.toHaveBeenCalled();
     expect(store.sessions.find((s) => s.id === 'new1')).toBeUndefined();
+  });
+
+  it('keeps the message of one closed before main heard of it', async () => {
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    draftStore.setStart({ kind: 'new', branchName: '', baseBranch: '' });
+    let base!: (b: string) => void;
+    mockGroveBench.getDefaultBranch.mockReturnValueOnce(new Promise((r) => { base = r; }));
+    const started = draftStore.start();
+    store.updateStatus('new1', 'stopped');
+    base('main');
+    expect(await started).toBe(false);
+    expect(createSessionMock()).not.toHaveBeenCalled();
+    expect(draftStore.refusedDrafts).toMatchObject([{ error: 'This thread was closed before it started.', draft: { text: 'hello' } }]);
+    expect(draftStore.draft).toBeNull();
   });
 
   it('keeps a draft with a message opened meanwhile, and says what failed in a toast', async () => {
@@ -906,10 +1120,30 @@ describe('draftStore.start', () => {
     arrivalScene.end('new1');
   });
 
+  it("says in the thread when its first message's files won't outlast a restart, unless it started out of sight", async () => {
+    const shot = { name: 'shot.png', dataUrl: `data:image/png;base64,${'A'.repeat(5_300_000)}`, type: 'image' as const };
+    for (const background of [false, true]) {
+      createSessionMock().mockReturnValueOnce(new Promise(() => {}));
+      draftStore.open('/repo/one');
+      await settle();
+      draftStore.setText('look at this');
+      draftStore.addAttachments([shot]);
+      void draftStore.start({ background });
+      expect(loadQueues().new1).toMatchObject([{ typed: { text: 'look at this', attachments: [] }, lost: ['shot.png'] }]);
+      expect(unsentStore.takeNotice('new1')?.text).toEqual(background ? undefined : expect.stringContaining('too big to save'));
+      messageStore.destroySession('new1');
+      arrivalScene.end('new1');
+      draftStore.discard();
+      store.sessions = [];
+    }
+  });
+
   it('will not start with files and a slash command', async () => {
     draftStore.open('/repo/one');
     await settle();
     draftStore.addAttachments([{ name: 'notes.md', content: 'steps', type: 'text' }]);
+    draftStore.setText('/src/app.ts fails');
+    expect(draftStore.attachmentProblem).toBeNull();
     draftStore.setText('/review this');
     expect(draftStore.attachmentProblem).toMatch(/slash command can't take attached files/);
     expect(await draftStore.start()).toBe(false);

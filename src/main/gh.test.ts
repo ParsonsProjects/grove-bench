@@ -606,6 +606,11 @@ describe('commentSignature()', () => {
     expect([comment, review].map((entry) => entry.split('#')[0])).toEqual(['c:C1', 'r:R1']);
   });
 
+  it('marks a comment hidden on GitHub, whatever it says', () => {
+    const comments = [{ id: 'C1', isMinimized: true, authorAssociation: 'MEMBER', body: 'a' }, { id: 'C2', isMinimized: false }];
+    expect(commentSignature(comments, [])).toEqual(['c:C1#hidden', 'c:C2']);
+  });
+
   it('excludes the ignored user\'s own comments and reviews', () => {
     const comments = [
       { id: 'C1', author: { login: 'alan' } },
@@ -799,8 +804,8 @@ describe('prReviewComments()', () => {
     const c = (id: number, over = {}) => ({ id, body: `c${id}`, path: 'a.ts', line: 3, user: { login: 'bob' }, author_association: 'MEMBER', created_at: '2026-01-01T00:00:00Z', html_url: `https://github.com/o/r/pull/42#r${id}`, ...over });
     mockRun.mockImplementation(async (_cmd, args) => printed(
       args.includes('graphql') ? JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [
-        { isResolved: true, comments: { nodes: [{ databaseId: 1 }] } },
-        { isResolved: false, comments: { nodes: [{ databaseId: 3 }] } },
+        { isResolved: true, comments: { nodes: [{ fullDatabaseId: '1' }] } },
+        { isResolved: false, comments: { nodes: [{ fullDatabaseId: '3' }] } },
       ] } } } } })
         : args[1].includes('pulls/42/comments') ? JSON.stringify([c(1), c(2, { in_reply_to_id: 1, user: { login: 'me' } }), c(3, { line: null, original_line: 9 })])
         : '[]',
@@ -818,16 +823,63 @@ describe('prReviewComments()', () => {
 
   it('reads past the first 100 threads for the resolved ones, and keeps those it has if a page fails', async () => {
     const page = (id: number, endCursor: string | null) => JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: {
-      pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes: [{ isResolved: true, comments: { nodes: [{ databaseId: id }] } }],
+      pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: String(id) }] } }],
     } } } } });
     mockRun.mockImplementation(async (_cmd, args) => {
       if (args.includes('graphql')) {
-        if (args.includes('after=two')) throw new Error('timed out');
-        return printed(args.includes('after=one') ? page(2, 'two') : page(1, 'one'));
+        if (args.includes('threads=two')) throw new Error('timed out');
+        return printed(args.includes('threads=one') ? page(2, 'two') : page(1, 'one'));
       }
       return printed(args[1].includes('pulls/42/comments') ? JSON.stringify([1, 2, 3].map((id) => ({ id, body: `c${id}`, path: 'a.ts', line: 3 }))) : '[]');
     });
     expect((await prReviewComments('/repo', 42)).list.map((c) => !!c.resolved)).toEqual([true, true, false]);
+  });
+});
+
+describe('prReviewComments() and what is hidden on GitHub', () => {
+  /** One of each kind, by the id it has there. */
+  const lists = (args: string[]) => printed(
+    args[1].includes('/pulls/42/comments') ? JSON.stringify([{ id: 1, body: 'spam', path: 'a.ts' }, { id: 2, body: 'a reply', path: 'a.ts', in_reply_to_id: 1 }])
+      : args[1].includes('/reviews') ? JSON.stringify([{ id: 1, body: 'off topic', state: 'COMMENTED' }, { id: 2, body: 'a review', state: 'COMMENTED' }])
+      : JSON.stringify([{ id: 1, body: 'open' }, { id: 2, body: 'abuse' }]),
+  );
+  const nodes = (...hidden: boolean[]) => hidden.map((isMinimized, i) => ({ fullDatabaseId: String(i + 1), isMinimized }));
+  const answer = (pr: object) => printed(JSON.stringify({ data: { repository: { pullRequest: pr } } }));
+
+  it('leaves them out, of each kind, and counts them', async () => {
+    mockRun.mockImplementation(async (_cmd, args) => (args.includes('graphql') ? answer({
+      reviewThreads: { nodes: [{ isResolved: false, comments: { nodes: nodes(true, false) } }] },
+      reviews: { nodes: nodes(true, false) },
+      comments: { nodes: nodes(false, true) },
+    }) : lists(args)));
+    const { list, hidden } = await prReviewComments('/repo', 42);
+    expect(list.map((c) => c.body)).toEqual(['a review', 'a reply', 'open']);
+    expect(hidden).toBe(3);
+  });
+
+  it('reads on in each list, from where it got to', async () => {
+    const asked: string[][] = [];
+    mockRun.mockImplementation(async (_cmd, args) => {
+      if (!args.includes('graphql')) return lists(args);
+      asked.push(args.filter((a) => /^(threads|reviews|comments)=/.test(a)));
+      const last = asked.length > 1;
+      return answer({
+        reviews: { pageInfo: { hasNextPage: false, endCursor: last ? null : 'r1' }, nodes: [] },
+        comments: { pageInfo: { hasNextPage: !last, endCursor: last ? 'c2' : 'c1' }, nodes: last ? nodes(false, true) : [] },
+      });
+    });
+    expect((await prReviewComments('/repo', 42)).list.map((c) => c.body)).not.toContain('abuse');
+    expect(asked).toEqual([[], ['reviews=r1', 'comments=c1']]);
+  });
+
+  it("keeps every comment when GitHub doesn't say, and says so", async () => {
+    mockRun.mockImplementation(async (_cmd, args) => {
+      if (args.includes('graphql')) throw new Error('timed out');
+      return lists(args);
+    });
+    const { list, hidden } = await prReviewComments('/repo', 42);
+    expect(list).toHaveLength(6);
+    expect(hidden).toBeNull();
   });
 });
 

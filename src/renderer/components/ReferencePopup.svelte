@@ -7,6 +7,7 @@
    */
   import { untrack } from 'svelte';
   import { moveSelection } from '$lib/file-picker.js';
+  import { ListSelection } from '$lib/list-selection.svelte.js';
   import { knownOpenPrs, openPrs, type OpenPrs } from '$lib/open-prs.js';
   import { prChoices, threadChoices } from '$lib/prompt-references.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
@@ -64,19 +65,19 @@
 
   const shown = $derived(rows.length > 0 || !!error || (kind === 'pr' && !read));
 
-  let selected = $state(0);
+  const selection = new ListSelection(() => rows.map((r) => r.key), () => `${kind} ${query}`);
+  const selected = $derived(selection.index);
   /** An arrow key moved to the row. */
-  let moved = $state(false);
-  const rowsKey = $derived(rows.map((r) => r.key).join('\n'));
+  let moved = false;
   $effect(() => {
-    void rowsKey;
-    selected = 0;
+    void kind;
+    void query;
     moved = false;
   });
 
   $effect(() => {
     listed = rows.length > 0;
-    activeId = rows.length > 0 ? optionId(listId, selected) : undefined;
+    activeId = selected >= 0 ? optionId(listId, selected) : undefined;
   });
 
   let listEl = $state<HTMLDivElement>();
@@ -100,12 +101,16 @@
     const next = moveSelection(e.key, selected, rows.length);
     if (next !== null) {
       e.preventDefault();
-      selected = next;
+      selection.select(next);
       moved = true;
       return true;
     }
+    if (rows.length === 0 || (e.key !== 'Enter' && e.key !== 'Tab')) return false;
+    if (!selection.settle()) {
+      e.preventDefault();
+      return true;
+    }
     const row = rows[selected];
-    if (!row || (e.key !== 'Enter' && e.key !== 'Tab')) return false;
     // "Fixes #12" is mostly an issue: Enter sends that, unless its row was
     // moved to.
     if (row.kind === 'number' && e.key === 'Enter' && !moved) return false;
@@ -116,7 +121,9 @@
 </script>
 
 {#if shown}
-  <div class={cn(menuPanel(), 'absolute bottom-full left-0 right-0 mb-1 z-50 py-0', className)}>
+  <!-- mousedown is cancelled so the scrollbar and heading keep the cursor in the box. -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class={cn(menuPanel(), 'absolute bottom-full left-0 right-0 mb-1 z-50 py-0', className)} onmousedown={(e) => e.preventDefault()}>
     {#if rows.length > 0}
       <div bind:this={listEl} id={listId} role="listbox" aria-label={kind === 'pr' ? 'Pull requests' : 'Threads'} class="max-h-60 overflow-y-auto">
         <SectionLabel role="presentation" class="px-3 pt-1.5 pb-0.5">{kind === 'pr' ? 'Attach a pull request' : 'Attach a thread'}</SectionLabel>
@@ -129,8 +136,8 @@
             aria-selected={i === selected}
             title={row.kind === 'thread' ? row.thread.label : row.kind === 'pr' ? `#${row.pr.number} ${row.pr.title}` : undefined}
             class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selected && menuItemActive)}
-            onmousemove={() => { if (selected !== i) { selected = i; moved = false; } }}
-            onmousedown={(e) => { e.preventDefault(); pick(row); }}
+            onmousemove={() => { if (selected !== i) { selection.select(i); moved = false; } }}
+            onmousedown={(e) => { if (e.button === 0) pick(row); }}
           >
             {#if row.kind === 'thread'}
               <ThreadChoiceRow thread={row.thread} />

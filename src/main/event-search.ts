@@ -1,6 +1,7 @@
 import { subagentParent, type AgentEvent, type EventSearchHit, type SessionPreview } from '../shared/types.js';
 import { stripFileContext, userEventText } from '../shared/prompt-text.js';
 import { oneLine, plainSnippet } from '../shared/plain-text.js';
+import { isSlashCommand } from '../shared/slash-command.js';
 
 export type { EventSearchHit };
 
@@ -112,7 +113,7 @@ export function firstUserPrompt(events: AgentEvent[]): string | null {
   for (const e of events) {
     if (e.type !== 'user_message') continue;
     const typed = stripFileContext(e.text).trim();
-    if (typed && !typed.startsWith('/')) return e.text.trim();
+    if (typed && !isSlashCommand(typed)) return e.text.trim();
   }
   return null;
 }
@@ -128,7 +129,7 @@ export function extractSessionPreview(events: AgentEvent[]): SessionPreview {
   for (const e of events) {
     if (e.type !== 'user_message') continue;
     const text = userEventText(e).trim();
-    if (!text || text.startsWith('/')) continue;
+    if (!text || isSlashCommand(text)) continue;
     // A message that is only markdown syntax has no preview; try the next.
     firstPrompt = plainSnippet(text, PREVIEW_MAX_LEN);
     if (firstPrompt) break;
@@ -140,7 +141,7 @@ export function extractSessionPreview(events: AgentEvent[]): SessionPreview {
     if (subagentParent(e)) continue;
     if (e.type === 'assistant_text' || e.type === 'user_message') {
       const text = (e.type === 'user_message' ? userEventText(e) : e.text).trim();
-      if (!text || (e.type === 'user_message' && text.startsWith('/'))) continue;
+      if (!text || (e.type === 'user_message' && isSlashCommand(text))) continue;
       // A message that is only markdown syntax has no preview; look further back.
       lastText = plainSnippet(text, PREVIEW_MAX_LEN);
       if (lastText) break;

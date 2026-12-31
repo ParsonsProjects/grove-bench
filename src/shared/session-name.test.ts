@@ -23,6 +23,10 @@ describe('deriveSessionName', () => {
     expect(deriveSessionName('  /compact now')).toBeNull();
   });
 
+  it('takes a message that starts with a path', () => {
+    expect(deriveSessionName('/api/users returns 500')).toContain('api/users returns 500');
+  });
+
   it('collapses internal whitespace and newlines', () => {
     expect(deriveSessionName('fix\n\n  the   bug')).toBe('Fix the bug');
   });
@@ -58,6 +62,7 @@ describe('deriveSessionName', () => {
     expect(deriveSessionName('@src/foo.ts refactor the parser')).toBe('Refactor the parser');
     expect(deriveSessionName('@a.ts @b.ts add tests')).toBe('Add tests');
     expect(deriveSessionName('@src/only.ts')).toBeNull();
+    expect(deriveSessionName('@"My Docs/a.txt" @b.ts add tests')).toBe('Add tests');
   });
 
   it('drops filler openers so similar prompts get distinct names', () => {

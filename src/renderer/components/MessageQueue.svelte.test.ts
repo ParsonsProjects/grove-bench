@@ -48,6 +48,23 @@ describe('MessageQueue', () => {
     expect(screen.getByText(/sends when the agent is free/)).toBeInTheDocument();
   });
 
+  it("says when some of what waits won't be there after a restart, and which messages came back without their files", async () => {
+    const note = /too big to save, so they won't be there if Grove Bench closes before the agent gets them/;
+    messageStore.setIsRunning(SID, true);
+    const image = { type: 'image' as const, name: 'shot.png', dataUrl: `data:image/png;base64,${'A'.repeat(5_300_000)}` };
+    messageStore.submitMessage(SID, { displayText: '[shot.png] look', outgoing: 'look', typed: { text: 'look', attachments: [image] } });
+    messageStore.submitMessage(SID, { displayText: 'more', outgoing: 'more' });
+    render(MessageQueue, { props: { sessionId: SID } });
+    expect(screen.getByText(note)).toBeInTheDocument();
+
+    await fireEvent.click(screen.getAllByLabelText('Remove queued message')[0]);
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+    expect(screen.queryByText('files gone')).not.toBeInTheDocument();
+
+    messageStore.queuedBySession = { [SID]: [{ id: '1', displayText: '[shot.png] look', outgoing: 'look', lost: ['shot.png'] }] };
+    expect(await screen.findByText('files gone')).toHaveAttribute('title', expect.stringContaining('shot.png'));
+  });
+
   it('remove button drops just that item', async () => {
     queueTwo();
     render(MessageQueue, { props: { sessionId: SID } });
@@ -184,6 +201,17 @@ describe('MessageQueue', () => {
     render(MessageQueue, { props: { sessionId: SID } });
 
     expect(screen.getByText('not read')).toBeInTheDocument();
+  });
+
+  it('marks a message the usage limit turned away, which waits rather than steers', () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitMessage(SID, { displayText: 'one', outgoing: 'one' });
+    expect(messageStore.canSteerQueued(messageStore.getQueue(SID)[0])).toBe(true);
+    messageStore.queuedBySession = { [SID]: [{ ...messageStore.getQueue(SID)[0], turnedAway: ['u1'] }] };
+    render(MessageQueue, { props: { sessionId: SID } });
+
+    expect(screen.getByText('usage limit')).toBeInTheDocument();
+    expect(messageStore.canSteerQueued(messageStore.getQueue(SID)[0])).toBe(false);
   });
 
   it('shows paused state after Stop and Resume sends the next item', async () => {

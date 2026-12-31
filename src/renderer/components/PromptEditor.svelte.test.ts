@@ -1,4 +1,4 @@
-import type { PrReference } from '../../shared/types.js';
+import type { OpenPrSummary, PrReference } from '../../shared/types.js';
 import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/svelte';
@@ -11,6 +11,7 @@ import { settingsStore } from '../stores/settings.svelte.js';
 import { store as sessionStore } from '../stores/sessions.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { threadCommentStore } from '../stores/threadComments.svelte.js';
+import { unsentStore } from '../stores/unsent.svelte.js';
 import { promptStash } from '../stores/promptStash.svelte.js';
 import type { ChatMessage } from '../stores/messages.svelte.js';
 import { clearOpenPrsForTests } from '../lib/open-prs.js';
@@ -94,7 +95,7 @@ describe('PromptEditor: rewind', () => {
   afterEach(() => cleanup());
 
   it('puts the rewound message in a prompt box that is already showing', async () => {
-    const { container } = render(PromptEditor, { sessionId: SID });
+    const { container, getByText } = render(PromptEditor, { sessionId: SID });
     const el = container.querySelector('textarea')!;
     await fireEvent.input(el, { target: { value: 'half-typed' } });
 
@@ -104,6 +105,22 @@ describe('PromptEditor: rewind', () => {
 
     expect(el.value).toBe('try again');
     expect(messageStore.getDraft(SID)).toBe('try again');
+    // What was typed isn't lost, and the box says where it went.
+    expect(promptStash.list(SID).map((p) => p.text)).toEqual(['half-typed']);
+    expect(getByText('What you had typed is put aside. The note button, "1 message put aside", brings it back.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1 message put aside' })).toBeInTheDocument();
+    promptStash.clear(SID);
+  });
+
+  it('says so when a plan that was still to go is put aside', async () => {
+    const { getByText } = render(PromptEditor, { sessionId: SID });
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'write a plan', uuid: 'cp-1' });
+    messageStore.clearAndSend(SID, 'PLAN');
+    messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'cp-1' });
+    await tick();
+
+    expect(getByText('Your plan is put aside. The note button, "1 message put aside", brings it back.')).toBeInTheDocument();
+    promptStash.clear(SID);
   });
 
   it('puts the rewound message\'s attachments back too, read from their saved copies', async () => {
@@ -118,6 +135,49 @@ describe('PromptEditor: rewind', () => {
     expect(mockGroveBench.readAttachedFile).toHaveBeenCalledWith(SID, file);
     expect(container.querySelector('textarea')!.value).toBe('');
     expect(messageStore.getAttachments(SID)).toEqual([{ name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' }]);
+  });
+
+  it("sends it, or puts it aside, only once its attachments are read", async () => {
+    let read!: (data: string) => void;
+    mockGroveBench.readAttachedFile.mockReturnValueOnce(new Promise((r) => { read = r; }));
+    mockGroveBench.sendMessage.mockClear();
+    render(PromptEditor, { sessionId: SID });
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'look', uuid: 'cp-1', images: [{ file: 'shot.png', name: 'shot.png' }] });
+    messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'cp-1' });
+    await tick();
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+    expect(box.value).toBe('look');
+
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(screen.getByText('Still reading the attached files. Send again in a moment.')).toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 's', code: 'KeyS', altKey: true });
+    expect(screen.getByText('Still reading the attached files. Try again in a moment.')).toBeInTheDocument();
+    expect(box.value).toBe('look');
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+
+    read('AAAA');
+    expect(await screen.findByRole('button', { name: /Remove shot\.png/ })).toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'look', [expect.objectContaining({ data: 'AAAA' })], undefined);
+  });
+});
+
+describe("PromptEditor: a message that can't all be saved for a restart", () => {
+  beforeEach(() => messageStore.destroyAllSessions());
+  afterEach(() => {
+    cleanup();
+    unsentStore.notices = {};
+    sessionStore.activeSessionId = null;
+  });
+
+  it('says so in the thread it is typed in, once that is on screen', async () => {
+    render(PromptEditor, { sessionId: SID });
+    unsentStore.notices = { [SID]: { text: 'Too big to save.', isError: false }, other: { text: 'Its own.', isError: false } };
+    await tick();
+    expect(screen.queryByText('Too big to save.')).toBeNull();
+    sessionStore.activeSessionId = SID;
+    expect(await screen.findByText('Too big to save.')).toBeInTheDocument();
+    expect(Object.keys(unsentStore.notices)).toEqual(['other']);
   });
 });
 
@@ -194,6 +254,24 @@ describe('PromptEditor: editing a queued prompt', () => {
 
     expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['first']);
     expect(messageStore.getQueuedEdit(SID)).toBeNull();
+  });
+
+  it('keeps what the box held saved for a restart all through an edit', async () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitMessage(SID, { displayText: 'queued', outgoing: 'queued', typed: { text: 'queued', attachments: [] } });
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const el = container.querySelector('textarea')!;
+    await fireEvent.input(el, { target: { value: 'half typed' } });
+    unsentStore.flush();
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    await tick();
+    await fireEvent.input(el, { target: { value: 'queued, edited' } });
+    await fireEvent.keyDown(el, { key: 'Enter' });
+    await waitFor(() => expect(el.value).toBe('half typed'));
+
+    // Without waiting for the next write: it never went.
+    expect(unsentStore.load(SID)?.text).toBe('half typed');
+    expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['queued, edited']);
   });
 
   it('puts what the box held aside while a queued message is edited, and back afterwards', async () => {
@@ -291,7 +369,7 @@ describe('PromptEditor: attachments', () => {
 
       await fireEvent.input(el, { target: { value: 'What failed?' } });
       await fireEvent.keyDown(el, { key: 'Enter' });
-      const block = (name: string) => `<file path="${name}" length="${LONG.length}">\n${LONG}\n</file>`;
+      const block = (name: string) => `<file path="${name}" length="${LONG.length}" attached="true">\n${LONG}\n</file>`;
       expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe(buildOutgoingMessage([block('pasted-text-2026-03-04-050607.txt'), block('pasted-text-2026-03-04-050607-2.txt')], 'What failed?'));
     });
 
@@ -329,7 +407,8 @@ describe('PromptEditor: attachments', () => {
     });
   });
 
-  it('clears a box holding only an attachment on Ctrl+C', async () => {
+  it('puts a message that is only an attachment aside on Ctrl+C', async () => {
+    onTestFinished(() => promptStash.clear(SID));
     const { container, queryByText, getByRole } = render(PromptEditor, { sessionId: SID });
     messageStore.requestPromptInsert(SID, '', { attachments: [{ type: 'image', name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' }] });
     await tick();
@@ -338,6 +417,7 @@ describe('PromptEditor: attachments', () => {
 
     expect(queryByText('shot.png')).not.toBeInTheDocument();
     expect(getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(promptStash.list(SID).map((p) => p.attachments.map((f) => f.name))).toEqual([['shot.png']]);
   });
 });
 
@@ -383,6 +463,73 @@ describe('PromptEditor: @ file picker', () => {
 
     expect(textarea.value).toContain('@src/app.ts');
     expect(screen.queryByRole('option')).not.toBeInTheDocument();
+  });
+});
+
+describe('PromptEditor: picking a file whose path has a space', () => {
+  it('names it in quotes, and sends its content', async () => {
+    messageStore.destroyAllSessions();
+    messageStore.messagesBySession = { [SID]: [] };
+    vi.mocked(mockGroveBench.sendMessage).mockClear();
+    mockGroveBench.listFiles.mockResolvedValue(['My Docs/a.txt', 'src/app.ts']);
+    const read = vi.mocked(mockGroveBench.readFile);
+    read.mockResolvedValue('hi');
+    onTestFinished(() => void read.mockReset().mockResolvedValue(''));
+    onTestFinished(() => void cleanup());
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const el = container.querySelector('textarea')!;
+    for (const typed of ['read @a.t', 'read @"My Do']) {
+      el.value = typed;
+      el.setSelectionRange(typed.length, typed.length);
+      await fireEvent.input(el);
+      await fireEvent.mouseDown(await screen.findByTitle('My Docs/a.txt'));
+      expect(el.value).toBe('read @"My Docs/a.txt" ');
+    }
+    await tick();
+    await fireEvent.keyDown(el, { key: 'Enter' });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="My Docs/a.txt" length="2">\nhi\n</file>\n\nread @"My Docs/a.txt"');
+    expect(messageStore.getMessages(SID).at(-1)).toMatchObject({ kind: 'user', text: 'read @"My Docs/a.txt"' });
+  });
+});
+
+describe('PromptEditor: @ in pasted code', () => {
+  it('shows and sends the message as typed', async () => {
+    messageStore.messagesBySession = {};
+    messageStore.queuedBySession = {};
+    messageStore.isReady = { [SID]: true };
+    messageStore.isRunning = { [SID]: false };
+    vi.mocked(mockGroveBench.sendMessage).mockClear();
+    vi.mocked(mockGroveBench.readFile).mockResolvedValue(null);
+    onTestFinished(() => void vi.mocked(mockGroveBench.readFile).mockResolvedValue(''));
+    onTestFinished(() => void cleanup());
+    const typed = 'Why does @app.route("/api") 404?';
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const el = container.querySelector('textarea')!;
+    await fireEvent.input(el, { target: { value: typed } });
+    // The @ list goes at the quote, so Enter sends.
+    await fireEvent.keyDown(el, { key: 'Enter' });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe(typed);
+    expect(messageStore.getMessages(SID).at(-1)).toMatchObject({ kind: 'user', text: typed });
+  });
+});
+
+describe('PromptEditor: an attached file the text names with an @', () => {
+  it('goes once, and shows as attached, when no file in the project has its name', async () => {
+    messageStore.destroyAllSessions();
+    messageStore.messagesBySession = { [SID]: [] };
+    messageStore.setAttachments(SID, [{ type: 'text', name: 'notes.txt', content: 'mine' }]);
+    vi.mocked(mockGroveBench.sendMessage).mockClear();
+    vi.mocked(mockGroveBench.readFile).mockResolvedValue(null);
+    onTestFinished(() => void vi.mocked(mockGroveBench.readFile).mockResolvedValue(''));
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const el = container.querySelector('textarea')!;
+    await fireEvent.input(el, { target: { value: 'read @notes.txt ' } });
+    await fireEvent.keyDown(el, { key: 'Enter' });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.txt" length="4" attached="true">\nmine\n</file>\n\nread @notes.txt');
+    expect(messageStore.getMessages(SID).at(-1)).toMatchObject({ kind: 'user', text: 'read @notes.txt', files: [{ path: 'notes.txt', content: 'mine' }] });
   });
 });
 
@@ -442,7 +589,7 @@ describe('PromptEditor: threads and pull requests', () => {
     expect(mockGroveBench.getThreadReference).toHaveBeenCalledWith('other');
     await fireEvent.keyDown(box, { key: 'Enter' });
     expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({
-      outgoing: `<file path="Thread: Login 'fix'" length="13">\nWhat was said\n</file>\n\ncarry on from "Login 'fix'"`,
+      outgoing: `<file path="Thread: Login 'fix'" length="13" attached="true" ref="thread:other">\nWhat was said\n</file>\n\ncarry on from "Login 'fix'"`,
     }));
   });
 
@@ -456,6 +603,16 @@ describe('PromptEditor: threads and pull requests', () => {
     expect(box.value).toBe('like #12 ');
     expect(await screen.findByText('PR #12: Branch picker')).toBeInTheDocument();
     expect(mockGroveBench.getPrReference).toHaveBeenCalledWith('/repo', 12);
+  });
+
+  it('attaches the pull request clicked with the main button only', async () => {
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('like #picker');
+    const row = await screen.findByRole('option', { name: /Branch picker/ });
+    await fireEvent.mouseDown(row, { button: 2 });
+    expect(box.value).toBe('like #picker');
+    await fireEvent.mouseDown(row);
+    expect(box.value).toBe('like #12 ');
   });
 
   it('sends a number that is no open pull request on Enter, and looks it up on Tab', async () => {
@@ -503,6 +660,28 @@ describe('PromptEditor: threads and pull requests', () => {
     done(READ);
     expect(await screen.findByText(/^PR #12: Branch picker wasn't attached/)).toBeInTheDocument();
     expect(screen.queryByText('PR #12: Branch picker')).not.toBeInTheDocument();
+  });
+
+  it('keeps the pull request chosen when a newer list moves it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => void vi.useRealTimers());
+    const two = [{ ...PR, number: 13, title: 'Tidy up' }, PR];
+    mockGroveBench.listOpenPrs.mockResolvedValueOnce(two);
+    render(PromptEditor, { sessionId: SID });
+    await type('#');
+    expect(await screen.findAllByRole('option')).toHaveLength(2);
+    await type('');
+    vi.setSystemTime(Date.now() + 120_000);
+    let arrive!: (prs: OpenPrSummary[]) => void;
+    mockGroveBench.listOpenPrs.mockReturnValueOnce(new Promise((r) => { arrive = r; }));
+    const box = await type('#');
+    await fireEvent.keyDown(box, { key: 'ArrowDown' });
+    expect(screen.getByRole('option', { selected: true })).toHaveTextContent('Branch picker');
+    arrive([{ ...PR, number: 14, title: 'Newest' }, ...two]);
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3));
+    expect(screen.getByRole('option', { selected: true })).toHaveTextContent('Branch picker');
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box.value).toBe('#12 ');
   });
 
   it('closes the list when the cursor moves off what was typed', async () => {
@@ -1273,6 +1452,7 @@ describe('PromptEditor: messages put aside', () => {
     expect(box().value).toBe('half a\nmessage');
     expect(messageStore.getAttachments(SID)).toEqual([image]);
     expect(aside()).toEqual([]);
+    expect(screen.queryByText(/^Put aside\./)).not.toBeInTheDocument();
   });
 
   it('works on a Russian layout, once while held, and not with Ctrl (AltGr)', async () => {
@@ -1297,6 +1477,8 @@ describe('PromptEditor: messages put aside', () => {
     expect(box().value).toBe('older');
     await waitFor(() => expect(box()).toHaveFocus());
     expect(aside()).toEqual(['newer', 'typed']);
+    // The box isn't empty, so Alt+S wouldn't bring it back.
+    expect(screen.getByText('What you had typed is put aside. The note button, "2 messages put aside", brings it back.')).toBeInTheDocument();
   });
 
   it('has a button in its list too, off with nothing to put aside', async () => {
