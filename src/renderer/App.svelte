@@ -51,6 +51,9 @@
   import { bookmarkStore } from './stores/bookmarks.svelte.js';
   import { groupStore } from './stores/groups.svelte.js';
   import { todoStore } from './stores/todo.svelte.js';
+  import { pinStore } from './stores/pins.svelte.js';
+  import { snoozeStore } from './stores/snooze.svelte.js';
+  import { endSnoozes } from './lib/end-snoozes.js';
   import { followUpsStore } from './stores/followUps.svelte.js';
   import { schedulesStore } from './stores/schedules.svelte.js';
   import { threadCutOff } from './lib/cut-off.js';
@@ -259,6 +262,8 @@
     if (flagsUnread(session, store.activeSessionId)) {
       store.markNeedsAttention(sessionId);
     }
+    // Also while it is on screen, where it isn't unread: you're back at it.
+    snoozeStore.end(sessionId);
     // A turn that worked: its agent may be started again by itself once more.
     if (session.status === 'running' && !lastTurnFailed(messageStore.getMessages(sessionId))) restartedIds.delete(sessionId);
     void autoNameSession(sessionId).then(() => autoNameBranch(sessionId));
@@ -271,6 +276,14 @@
       turnEnds.update(session.id, messageStore.getIsRunning(session.id));
     }
   });
+
+  // Snoozed threads that are due, or have something for you.
+  let snoozeClock = $state(Date.now());
+  onMount(() => {
+    const timer = setInterval(() => { snoozeClock = Date.now(); }, 15_000);
+    return () => clearInterval(timer);
+  });
+  $effect(() => { if (restored) endSnoozes(snoozeClock); });
 
   /** Refresh a session's automatic name: the provider's title when it has
    *  one, else a name from the first prompt. Main decides whether it changes
@@ -620,6 +633,8 @@
     void bookmarkStore.load();
     void groupStore.load();
     void todoStore.load();
+    void pinStore.load();
+    void snoozeStore.load();
     void followUpsStore.load();
     // Listens before the restore ends: main's scheduler starts after it.
     schedulesStore.init();

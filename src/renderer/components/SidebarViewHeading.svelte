@@ -6,7 +6,8 @@
    * skills and New thread; a group's has its menu (right-click), Ungroup and
    * New thread. Other fields' headings fold and count.
    */
-  import { NO_GROUP, type ViewField } from '../../shared/sidebar-views.js';
+  import { NO_GROUP } from '../../shared/sidebar-views.js';
+  import type { HeadingField } from '../lib/thread-views.js';
   import type { TriageCounts } from '../lib/session-triage.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { store } from '../stores/sessions.svelte.js';
@@ -34,7 +35,7 @@
     onnewthread,
     onclosethreads,
   }: {
-    field: ViewField;
+    field: HeadingField;
     value: string;
     label: string;
     /** The threads listed under it. */

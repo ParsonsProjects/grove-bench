@@ -717,6 +717,10 @@ const api: Record<string, unknown> = {
   setUnreadSessions: () => {},
   getTodoSessions: async () => [],
   setTodoSessions: () => {},
+  getPinnedSessions: async () => [],
+  setPinnedSessions: () => {},
+  getSnoozedSessions: async () => ({}),
+  setSnoozedSessions: () => {},
   listSkillSchedules: async () => structuredClone(demoSchedules),
   saveSkillSchedule: async (input: SkillScheduleInput) => {
     const old = demoSchedules.find((s) => s.id === input.id);

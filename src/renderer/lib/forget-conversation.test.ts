@@ -8,6 +8,8 @@ import { promptStash } from '../stores/promptStash.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
 import { todoStore } from '../stores/todo.svelte.js';
+import { pinStore } from '../stores/pins.svelte.js';
+import { snoozeStore } from '../stores/snooze.svelte.js';
 import type { PrInfo } from '../../shared/types.js';
 
 describe('forgetConversation', () => {
@@ -27,6 +29,9 @@ describe('forgetConversation', () => {
     goalStore.errors = { ...goalStore.errors, [id]: 'model busy' };
     todoStore.ready = true;
     todoStore.set(id, true);
+    pinStore.ready = true;
+    pinStore.set(id, true);
+    snoozeStore.resetForTests({ [id]: 1 }, true);
 
     forgetConversation(id);
 
@@ -43,5 +48,7 @@ describe('forgetConversation', () => {
     expect(goalStore.goals).not.toHaveProperty(id);
     expect(goalStore.errors).not.toHaveProperty(id);
     expect(todoStore.has(id)).toBe(false);
+    expect(pinStore.has(id)).toBe(false);
+    expect(snoozeStore.has(id)).toBe(false);
   });
 });

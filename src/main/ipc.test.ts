@@ -43,7 +43,7 @@ const m = vi.hoisted(() => {
       'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
       'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
       'loadSidebarWidth', 'saveSidebarWidth', 'loadCollapsedPanels', 'saveUnreadSessionIds',
-      'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache', 'forgetAgentSignIn',
+      'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'loadPinnedSessionIds', 'savePinnedSessionIds', 'loadSnoozedSessions', 'saveSnoozedSessions', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache', 'forgetAgentSignIn',
     ),
     prerequisites: fns('apiKeyState', 'checkCorePrerequisites', 'checkGh'),
     credentials: fns('canStoreApiKey', 'clearApiKey', 'parseApiKey', 'saveApiKey', 'sealSecret'),
@@ -2718,6 +2718,17 @@ describe('renderer input checks', () => {
     expect(invoke(IPC.APP_STATE_GET_TODO)).toBeNull();
     invoke(IPC.APP_STATE_SET_TODO, ['a']);
     expect(m.appState.saveTodoSessionIds).toHaveBeenCalledWith(['a']);
+  });
+
+  it('app state: pins and snoozes go to app-state, which checks them', () => {
+    m.appState.loadPinnedSessionIds.mockReturnValue(['a']);
+    m.appState.loadSnoozedSessions.mockReturnValue({ b: 5 });
+    expect(invoke(IPC.APP_STATE_GET_PINNED)).toEqual(['a']);
+    expect(invoke(IPC.APP_STATE_GET_SNOOZED)).toEqual({ b: 5 });
+    invoke(IPC.APP_STATE_SET_PINNED, ['c']);
+    invoke(IPC.APP_STATE_SET_SNOOZED, { d: 6 });
+    expect(m.appState.savePinnedSessionIds).toHaveBeenCalledWith(['c']);
+    expect(m.appState.saveSnoozedSessions).toHaveBeenCalledWith({ d: 6 });
   });
 
   it('app state: unread ids must be strings, sidebar widths finite numbers', () => {

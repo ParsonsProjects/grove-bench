@@ -547,6 +547,10 @@ const api: GroveBenchAPI = {
   setUnreadSessions: (ids: string[]) => ipcRenderer.send(IPC.APP_STATE_SET_UNREAD, ids),
   getTodoSessions: () => ipcRenderer.invoke(IPC.APP_STATE_GET_TODO) as Promise<string[] | null>,
   setTodoSessions: (ids: string[]) => ipcRenderer.send(IPC.APP_STATE_SET_TODO, ids),
+  getPinnedSessions: () => ipcRenderer.invoke(IPC.APP_STATE_GET_PINNED) as Promise<string[] | null>,
+  setPinnedSessions: (ids: string[]) => ipcRenderer.send(IPC.APP_STATE_SET_PINNED, ids),
+  getSnoozedSessions: () => ipcRenderer.invoke(IPC.APP_STATE_GET_SNOOZED) as Promise<Record<string, number> | null>,
+  setSnoozedSessions: (snoozed: Record<string, number>) => ipcRenderer.send(IPC.APP_STATE_SET_SNOOZED, snoozed),
 
   // Skill schedules
   listSkillSchedules: () =>

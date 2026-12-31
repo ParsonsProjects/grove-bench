@@ -4,6 +4,7 @@ import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/sv
 
 import GroveEmptyState from './GroveEmptyState.svelte';
 import { store } from '../stores/sessions.svelte.js';
+import { snoozeStore } from '../stores/snooze.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
@@ -147,6 +148,18 @@ describe('GroveEmptyState', () => {
 
     expect(screen.getByText('No open threads')).toBeInTheDocument();
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('says so when every open conversation is snoozed', () => {
+    store.sessions = [{ id: 'a', branch: 'feat-a', repoPath: '/r', status: 'running' }] as any;
+    snoozeStore.resetForTests({ a: 1 }, true);
+    try {
+      render(GroveEmptyState, { variant: 'pick' });
+      expect(screen.getByText('All snoozed')).toBeInTheDocument();
+      expect(screen.queryByText('No open threads')).toBeNull();
+    } finally {
+      snoozeStore.resetForTests();
+    }
   });
 
   it("swaps the lamp for the tab's own props", () => {

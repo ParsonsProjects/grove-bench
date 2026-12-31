@@ -2444,6 +2444,13 @@ export interface GroveBenchAPI {
    *  passing lock), so "none" is never mistaken for the real list. */
   getTodoSessions(): Promise<string[] | null>;
   setTodoSessions(ids: string[]): void;
+  /** Threads pinned to the top of the sidebar, or null as with To do. */
+  getPinnedSessions(): Promise<string[] | null>;
+  setPinnedSessions(ids: string[]): void;
+  /** When each snoozed thread is due back (epoch ms), by thread id, or null
+   *  as with To do. */
+  getSnoozedSessions(): Promise<Record<string, number> | null>;
+  setSnoozedSessions(snoozed: Record<string, number>): void;
 
   // Skill schedules (shared/skill-schedules.ts)
   /** The schedules, or null while app-state.json can't be read (a passing
@@ -3418,6 +3425,10 @@ export const IPC = {
   APP_STATE_SET_UNREAD: 'appState:setUnreadSessions',
   APP_STATE_GET_TODO: 'appState:getTodoSessions',
   APP_STATE_SET_TODO: 'appState:setTodoSessions',
+  APP_STATE_GET_PINNED: 'appState:getPinnedSessions',
+  APP_STATE_SET_PINNED: 'appState:setPinnedSessions',
+  APP_STATE_GET_SNOOZED: 'appState:getSnoozedSessions',
+  APP_STATE_SET_SNOOZED: 'appState:setSnoozedSessions',
   SKILL_SCHEDULES_LIST: 'skillSchedules:list',
   SKILL_SCHEDULES_SAVE: 'skillSchedules:save',
   SKILL_SCHEDULES_DELETE: 'skillSchedules:delete',

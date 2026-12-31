@@ -47,7 +47,7 @@ describe('boardLanes', () => {
   const now = new Date(2026, 5, 10, 12).getTime();
   const fact = (id: string, repoPath: string, more: Partial<ThreadFacts> = {}): ThreadFacts => ({
     id, name: id, branch: `b-${id}`, repoPath, linkedRepos: [], status: 'idle', groupId: null,
-    lastActiveAt: now, createdAt: now, agent: 'claude', pr: null, todo: false, kind: 'worktree', ...more,
+    lastActiveAt: now, createdAt: now, agent: 'claude', pr: null, todo: false, pinned: false, kind: 'worktree', ...more,
   });
   const facts = [
     fact('a', '/web', { groupId: 'g2' }),

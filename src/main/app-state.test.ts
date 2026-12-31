@@ -57,7 +57,7 @@ import {
   loadSkillSuggestionCache, saveSkillSuggestionCache,
   mergeProjects, listProjects, lastAddedProject, rememberProject, forgetProject,
   loadConversationGroups, saveConversationGroups,
-  loadTodoSessionIds, saveTodoSessionIds,
+  loadTodoSessionIds, saveTodoSessionIds, loadPinnedSessionIds, savePinnedSessionIds, loadSnoozedSessions, saveSnoozedSessions,
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
   loadTrashedThreads, saveTrashedThreads,
@@ -1110,5 +1110,37 @@ describe('To do flags', () => {
     expect(syncWrites() + asyncWrites()).toBe(0);
     expect(loadTodoSessionIds()).toEqual(['a']);
     expect(validateAppState({ todoSessionIds: 'nope' }).todoSessionIds).toBeUndefined();
+  });
+});
+
+describe('pinned and snoozed threads', () => {
+  it('are saved with the rest and read back', async () => {
+    const file = useDisk({ schemaVersion: V, todoSessionIds: ['keep'] });
+    expect(loadPinnedSessionIds()).toEqual([]);
+    expect(loadSnoozedSessions()).toEqual({});
+    savePinnedSessionIds(['a']);
+    saveSnoozedSessions({ b: 5 });
+    expect(loadPinnedSessionIds()).toEqual(['a']);
+    expect(loadSnoozedSessions()).toEqual({ b: 5 });
+    vi.advanceTimersByTime(500);
+    await appStateSaved();
+    expect(file.get()).toMatchObject({ pinnedSessionIds: ['a'], snoozedSessions: { b: 5 }, todoSessionIds: ['keep'] });
+  });
+
+  it('are null while the file can\'t be read', () => {
+    useDisk({ schemaVersion: V, pinnedSessionIds: ['a'], snoozedSessions: { b: 5 } });
+    lockReads();
+    expect(loadPinnedSessionIds()).toBeNull();
+    expect(loadSnoozedSessions()).toBeNull();
+  });
+
+  it('ignore junk from the renderer and in the file', () => {
+    useDisk({ schemaVersion: V, pinnedSessionIds: ['a'], snoozedSessions: { b: 5 } });
+    savePinnedSessionIds([1]);
+    saveSnoozedSessions({ b: 'soon' });
+    saveSnoozedSessions(['b']);
+    expect(loadPinnedSessionIds()).toEqual(['a']);
+    expect(loadSnoozedSessions()).toEqual({ b: 5 });
+    expect(validateAppState({ pinnedSessionIds: 1, snoozedSessions: { b: null } })).toMatchObject({ pinnedSessionIds: undefined, snoozedSessions: undefined });
   });
 });
