@@ -160,8 +160,6 @@
   }
 
   let restored = $state(false);
-  /** The saved unread flags were read, so saving them replaces nothing unseen. */
-  let unreadKnown = $state(false);
 
   // Open tabs: live sessions (have a connection) plus restored tabs still
   // waiting to reconnect on first focus. These are persisted so they reopen
@@ -173,16 +171,22 @@
     // no conversation: it lands on the picker, which lists the open tabs.
     // None of them starts its agent until the user opens it, so startup
     // doesn't boot one agent subprocess per tab.
-    const savedOpen = await readSaved('open threads', () => window.groveBench.getOpenTabs());
-    store.openUnknown = !savedOpen;
-    const openSet = new Set(savedOpen);
+    // The unread flags are read with them, both or neither: a flag only shows
+    // on an open thread, so with those unknown none would come back, and
+    // saving that would lose them.
+    const saved = await readSaved('open and unread threads', async () => {
+      const [open, unread] = await Promise.all([window.groveBench.getOpenTabs(), window.groveBench.getUnreadSessions()]);
+      return open && unread && { open, unread };
+    });
+    store.openUnknown = !saved;
+    const openSet = new Set(saved?.open);
     const restoredIds = await restoreWorktrees(openSet);
 
     // Close sessions that the main process still considers live (running or
     // asleep) but that were closed before reload. Only restored ones: a
     // thread started while the restore ran isn't in the saved tabs yet, and
     // closing it here dropped it from the Threads list.
-    for (const session of savedOpen ? store.sessions : []) {
+    for (const session of saved ? store.sessions : []) {
       if (!restoredIds.has(session.id)) continue;
       if ((session.status === 'running' || session.status === 'sleeping') && !openSet.has(session.id)) {
         store.markClosed(session.id);
@@ -197,15 +201,12 @@
     // Bring back the unread flags from the previous run. Not the open
     // thread's: it was opened while the projects loaded, so it has been read.
     // Nor a closed thread's, which counts as dealt with.
-    const unread = await readSaved('unread threads', () => window.groveBench.getUnreadSessions());
-    if (unread) {
-      for (const id of unread) {
-        const session = store.sessions.find((s) => s.id === id);
-        if (id !== store.activeSessionId && session && store.isOpenTab(session)) store.markNeedsAttention(id);
-      }
-      store.awayUnread = unread.filter(away);
-      unreadKnown = true;
+    const unread = saved?.unread ?? [];
+    for (const id of unread) {
+      const session = store.sessions.find((s) => s.id === id);
+      if (id !== store.activeSessionId && session && store.isOpenTab(session)) store.markNeedsAttention(id);
     }
+    store.awayUnread = unread.filter(away);
 
     await forgetGoneThreads().catch((e: unknown) => { console.warn('Could not check which threads are gone:', e); });
 
@@ -357,7 +358,7 @@
   // Persist the unread flags so they survive a restart
   $effect(() => {
     const ids = [...Object.keys(store.needsAttention), ...store.awayUnread];
-    if (restored && unreadKnown) {
+    if (restored && !store.openUnknown) {
       window.groveBench.setUnreadSessions(ids);
     }
   });

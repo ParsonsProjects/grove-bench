@@ -263,6 +263,35 @@ describe('App startup', () => {
     }
   });
 
+  it('keeps the unread flags when they could be read but the open threads couldn\'t', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/api']);
+    mockGroveBench.listWorktrees.mockResolvedValue(['open-1', 'open-2'].map((id) => (
+      { id, branch: `feat-${id}`, repoPath: '/api', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 })));
+    mockGroveBench.listThreadIds.mockResolvedValue(['open-1', 'open-2']);
+    // The file stops being locked just after the last ask for the open ones.
+    getOpenTabs.mockResolvedValue(null);
+    mockGroveBench.getUnreadSessions.mockResolvedValue(['open-1']);
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    mockGroveBench.setUnreadSessions.mockClear();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      render(App);
+      await vi.advanceTimersByTimeAsync(20_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+      flushSync();
+      store.markNeedsAttention('open-2');
+      flushSync();
+      expect(mockGroveBench.setUnreadSessions).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      store.openUnknown = false;
+      store.needsAttention = {};
+      resetLaunch();
+    }
+  });
+
   it('asks again for the open and unread threads while they can\'t be read, and closes and saves nothing if they stay so', async () => {
     const wt = (id: string) => ({ id, branch: `feat-${id}`, repoPath: '/api', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 });
     mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
