@@ -170,7 +170,7 @@ describe('noSubagentsArgs', () => {
   it('adds a policy that denies subagents, for a Gemini CLI thread', () => {
     const gemini = ACP_PRESETS.find((p) => p.id === 'gemini-cli')!;
     expect(gemini.spawnArgs!(env)).toEqual(['--admin-policy', policy()]);
-    expect(fs.readFileSync(policy(), 'utf8')).toMatch(/toolName = "invoke_agent"\ndecision = "deny"\npriority = 999/);
+    expect(fs.readFileSync(policy(), 'utf8')).toMatch(/toolName = \["invoke_agent", "codebase_investigator", "cli_help", "generalist", "browser_agent"\]\ndecision = "deny"\npriority = 999/);
   });
 
   it('passes on the policies the user set, which the argument would replace', () => {

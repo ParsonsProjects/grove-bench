@@ -222,10 +222,12 @@ export function geminiTrustStart(env: Env, cwd: string, skipSettings: boolean): 
 // ─── Subagents ───
 
 /** A subagent runs its own tools, and Gemini CLI's default policy starts one
- *  without asking. 999 is the highest a rule can have. */
+ *  without asking. 999 is the highest a rule can have. `invoke_agent` starts
+ *  any of them since 0.39.0. In 0.36 to 0.38 each is a tool of its own name:
+ *  these are the built-in ones, and the user's own can't be named here. */
 const NO_SUBAGENTS = `# Written by Grove Bench for the Gemini CLI threads it starts.
 [[rule]]
-toolName = "invoke_agent"
+toolName = ["invoke_agent", "codebase_investigator", "cli_help", "generalist", "browser_agent"]
 decision = "deny"
 priority = 999
 denyMessage = "Subagents are turned off in Grove Bench. Do the work yourself."

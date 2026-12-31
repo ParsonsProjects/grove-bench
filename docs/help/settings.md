@@ -83,7 +83,7 @@ OpenCode (`opencode acp`) is built in too, for open models such as DeepSeek. It 
 - **Kiro CLI** signs in with `kiro-cli login`. Kiro documents its `KIRO_API_KEY` for running it without a window (`kiro-cli chat --no-interactive`), not for this use, so there is no key field for it ([Kiro's docs](https://kiro.dev/docs/cli/headless/))
 - **Antigravity CLI** needs version 1.5.0 or later. Run `agy` once in a terminal and sign in with your Google account ([Google's docs](https://antigravity.google/docs/ide/extensions/acp/))
 
-Gemini CLI's subagents are turned off too: they start without asking and run tools of their own. Grove Bench adds a policy for that to your own Gemini policies, which stay as they are. If this computer has policies an administrator set for Gemini CLI, those stay in charge and its subagents stay on. A Gemini CLI older than 0.36 doesn't know this setting and won't start, so update it first.
+Gemini CLI's subagents are turned off too: they start without asking and run tools of their own. Grove Bench adds a policy for that to your own Gemini policies, which stay as they are. From Gemini CLI 0.39 it covers every subagent. In 0.36 to 0.38 it covers only the built-in ones: a subagent you added yourself, or a project's that you accepted in Gemini CLI, still starts without asking, and so does the memory one if you turned that experiment on. If this computer has policies an administrator set for Gemini CLI, those stay in charge and its subagents stay on. A Gemini CLI older than 0.36 doesn't know this setting and won't start, so update it first.
 
 With ACP agents:
 
