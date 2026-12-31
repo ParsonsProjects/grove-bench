@@ -4767,6 +4767,51 @@ describe('a message the usage limit turned away', () => {
     expect(waiting()).toEqual([]);
   });
 
+  /** Steer `text` into the turn; the agent reads it. */
+  const steer = (msg: Parameters<typeof messageStore.submitSteer>[1]): AgentEvent => {
+    messageStore.submitSteer(SID, msg);
+    const { id } = messageStore.getSteers(SID).at(-1)!;
+    messageStore.steersBySession = { [SID]: messageStore.getSteers(SID).map((s) => ({ ...s, phase: 'sent' as const })) };
+    const read: AgentEvent = { type: 'user_message', text: msg.outgoing, uuid: id, steer: true };
+    messageStore.ingestEvent(SID, read);
+    return read;
+  };
+
+  it('brings the steers the agent read meanwhile back behind it, and each goes again in place of its first try', () => {
+    say('go');
+    say('queued');
+    logged('u1');
+    const events = [steer(withFile), steer({ displayText: 'and this', outgoing: 'and this' })];
+    const [first, second] = events.map((e) => (e as { uuid: string }).uuid);
+    expect(shown()).toEqual(['go', 'fix it', 'and this']);
+    for (const e of [limit, notice, failed]) messageStore.ingestEvent(SID, e);
+
+    expect(waiting()).toEqual(['go', withFile.outgoing, 'and this', 'queued']);
+    expect(messageStore.getQueue(SID)[1].typed).toEqual(withFile.typed);
+    expect(shown()).toEqual([]);
+
+    // The log still has them, should Grove Bench close now.
+    messageStore.replayEvents(SID, [{ type: 'user_message', text: 'go', uuid: 'u1' }, ...events, limit, notice, failed]);
+    expect(shown()).toEqual([]);
+
+    for (let i = 0; i < 3; i++) {
+      messageStore.resumeQueue(SID);
+      messageStore.ingestEvent(SID, ended);
+    }
+    expect(calls().slice(1).map((c) => [c[1], c[4]])).toEqual([
+      ['go', { replaces: ['u1'] }], [withFile.outgoing, { replaces: [first] }], ['and this', { replaces: [second] }],
+    ]);
+  });
+
+  it('leaves a steer in the thread once the agent answered', () => {
+    say('go');
+    logged('u1');
+    steer({ displayText: 'and this', outgoing: 'and this' });
+    for (const e of [{ type: 'assistant_text', text: 'On it', uuid: 'a1' } as AgentEvent, limit, notice, failed]) messageStore.ingestEvent(SID, e);
+    expect(waiting()).toEqual([]);
+    expect(shown()).toEqual(['go', 'and this']);
+  });
+
   it("waits once, however often it is tried before the reset", () => {
     messageStore.submitMessage(SID, withFile);
     turnedAway('u1');

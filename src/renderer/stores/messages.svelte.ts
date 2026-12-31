@@ -682,8 +682,9 @@ class MessageStore {
    *  Holds the Agent calls of the background subagents that outlive the stop
    *  (an interrupt): theirs still show. */
   private stoppingSession: Record<string, ReadonlySet<string>> = {};
-  /** The message sent last, while the agent hasn't begun to answer it. */
-  private unanswered: Record<string, Omit<QueuedMessage, 'id'>> = {};
+  /** The message sent last, while the agent hasn't begun to answer it, and
+   *  the steers it has read since. */
+  private unanswered: Record<string, { sent: Omit<QueuedMessage, 'id'>; steers: QueuedMessage[] }> = {};
   /** Threads whose turn the user stopped, until its result comes or main has
    *  the next message. A result before that isn't of that message's turn:
    *  main sent it before it had the message. After that, main says when a
@@ -1974,15 +1975,19 @@ class MessageStore {
 
   /** The agent read a steer: it leaves the waiting rows (and the queue, for
    *  one given back unread before). */
-  private steerRead(sessionId: string, uuid: string) {
+  private steerRead(sessionId: string, uuid: string, text: string) {
     const steers = this.getSteers(sessionId);
-    const about = steers.find((s) => s.id === uuid)?.about ?? this.getQueue(sessionId).find((m) => m.steerUuid === uuid)?.about;
+    const steer = steers.find((s) => s.id === uuid);
+    const queued = this.getQueue(sessionId).find((m) => m.steerUuid === uuid);
+    const undone = this.getQueueUndo(sessionId)?.queue.find((m) => m.steerUuid === uuid);
+    // Should the usage limit turn the turn away, it goes again too.
+    const { notRead: _notRead, steerUuid: _steerUuid, ...again } = steer ? queuedSteer(steer) : queued ?? undone ?? { id: nextId(), displayText: text, outgoing: text };
+    this.unanswered[sessionId]?.steers.push({ ...again, turnedAway: [uuid] });
+    const about = steer?.about ?? queued?.about;
     // It joins the turn, so what that is about already still stands.
     if (about) this.startedOn(sessionId, [...(this.workingOnBySession[sessionId] ?? []), ...about], about);
-    if (steers.some((s) => s.id === uuid)) this.setSteers(sessionId, steers.filter((s) => s.id !== uuid));
-    const queue = this.getQueue(sessionId);
-    if (queue.some((m) => m.steerUuid === uuid)) this.setQueue(sessionId, queue.filter((m) => m.steerUuid !== uuid));
-    const undone = this.getQueueUndo(sessionId)?.queue.find((m) => m.steerUuid === uuid);
+    if (steer) this.setSteers(sessionId, steers.filter((s) => s.id !== uuid));
+    if (queued) this.setQueue(sessionId, this.getQueue(sessionId).filter((m) => m.steerUuid !== uuid));
     if (undone) this.forgetInQueueUndo(sessionId, undone.id);
   }
 
@@ -2224,15 +2229,17 @@ class MessageStore {
 
   /** The usage limit turned `item`, the message sent last, away before the
    *  agent began to answer: put it back at the front of the queue, out of
-   *  the thread. The queue pauses with it (onResult). */
-  private returnTurnedAway(sessionId: string, item: Omit<QueuedMessage, 'id'>) {
+   *  the thread, and the `steers` read meanwhile after it. The queue pauses
+   *  with it (onResult). */
+  private returnTurnedAway(sessionId: string, item: Omit<QueuedMessage, 'id'>, steers: QueuedMessage[]) {
     const msgs = this.getMessages(sessionId);
     const at = msgs.findLastIndex((m) => m.kind === 'user' && !m.steer);
     const uuid = (msgs[at] as ChatUserMessage | undefined)?.uuid;
-    if (at >= 0) this.messagesBySession[sessionId] = msgs.toSpliced(at, 1);
+    const back = new Set(steers.flatMap((s) => s.turnedAway ?? []));
+    this.messagesBySession[sessionId] = msgs.filter((m, i) => i !== at && !(m.kind === 'user' && m.uuid && back.has(m.uuid)));
     // A steer the agent never read that went as a message is an ordinary one.
     const { notRead: _notRead, steerUuid: _steerUuid, first: _first, ...rest } = item;
-    this.putAhead(sessionId, [{ ...rest, id: nextId(), turnedAway: uuid ? [uuid] : item.turnedAway ?? [] }]);
+    this.putAhead(sessionId, [{ ...rest, id: nextId(), turnedAway: uuid ? [uuid] : item.turnedAway ?? [] }, ...steers]);
   }
 
   /** Get all currently pending tool calls with their progress info. */
@@ -2716,7 +2723,7 @@ class MessageStore {
   /** Add a prompt to the display as it goes to main, with its images and
    *  other files. */
   addSentMessage(sessionId: string, msg: Omit<QueuedMessage, 'id'>) {
-    this.unanswered[sessionId] = msg;
+    this.unanswered[sessionId] = { sent: msg, steers: [] };
     this.addUserMessage(
       sessionId,
       msg.outgoing,
@@ -3644,7 +3651,7 @@ class MessageStore {
       const unanswered = this.unanswered[sessionId];
       delete this.unanswered[sessionId];
       this.queueHeldSteers(sessionId, { pause: failed });
-      if (failed && unanswered && this.isRateLimited(sessionId)) this.returnTurnedAway(sessionId, unanswered);
+      if (failed && unanswered && this.isRateLimited(sessionId)) this.returnTurnedAway(sessionId, unanswered.sent, unanswered.steers);
       this.sendMessageAfterClear(sessionId, event.isError);
       if (failed) this.pauseQueue(sessionId);
     }
@@ -3665,15 +3672,18 @@ class MessageStore {
   private onUserMessage(sessionId: string, event: Extract<AgentEvent, { type: 'user_message' }>) {
     // A steer the agent read: it leaves the waiting rows and joins the
     // thread here, where it was read. Never stamped onto a sent prompt.
+    // Unless the usage limit turned it away, and it waits in the queue to go
+    // again.
+    const waits = event.uuid && this.getQueue(sessionId).some((m) => m.turnedAway?.includes(event.uuid!));
     if (event.steer) {
-      if (event.uuid) this.steerRead(sessionId, event.uuid);
+      if (waits) return;
+      if (event.uuid) this.steerRead(sessionId, event.uuid, event.text);
       this.pushMessage(sessionId, { ...userMessage(event.text, event.images, event.files, event.at), uuid: event.uuid, steer: true });
       return;
     }
     this.firstMessageSent(sessionId, event.text);
     if (this._replayBuffer === null) delete this.stoppedTurns[sessionId];
-    // The usage limit turned it away, and it waits in the queue to go again.
-    if (event.uuid && this.getQueue(sessionId).some((m) => m.turnedAway?.includes(event.uuid!))) return;
+    if (waits) return;
     // When replay-user-messages is enabled, the SDK replays user messages
     // with UUIDs. We stamp the UUID onto the most recent user message
     // that doesn't already have one. Text matching is unreliable because
