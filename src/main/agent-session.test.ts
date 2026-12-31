@@ -3631,13 +3631,17 @@ describe('AgentSessionManager.closeSession()', () => {
 
 describe('AgentSessionManager close/destroy during setup', () => {
   /** A setup (worktree, npm install) that creates the session when released. */
-  function pendingSetup(id: string) {
+  function pendingSetup(id: string, abort?: AbortController) {
     let release!: () => void;
-    const gate = new Promise<void>((r) => { release = r; });
+    const gate = new Promise<void>((r, reject) => {
+      release = r;
+      abort?.signal.addEventListener('abort', () => reject(new Error('Setup stopped')));
+    });
     const setup = gate.then(() => sessionManager.createSession({
       id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
     }));
-    sessionManager.trackPendingSetup(id, setup);
+    setup.catch(() => {});
+    sessionManager.trackPendingSetup(id, setup, abort);
     return { release, setup };
   }
 
@@ -3699,6 +3703,63 @@ describe('AgentSessionManager close/destroy during setup', () => {
     expect(middle?.destroying).toBe(true);
     expect(sessionManager.getSession(id)).toBeDefined();
     expect(sessionManager.getSession(id)).not.toBe(middle);
+    await sessionManager.destroySession(id);
+  });
+
+  // Neither ends if the setup isn't stopped: it is never released.
+  it.each([
+    ['deleting', (id: string) => sessionManager.destroySession(id)],
+    ['quitting', () => sessionManager.closeAll()],
+  ] as const)('%s stops the setup of a thread closed and opened again meanwhile', async (_how, end) => {
+    for (const times of [1, 2]) {
+      const id = `test-stop-reopened-${_how}-${times}`;
+      const abort = new AbortController();
+      const { setup } = pendingSetup(id, abort);
+      for (let i = 0; i < times; i++) {
+        void sessionManager.closeSession(id);
+        reopen(id).catch(() => {});
+      }
+      await end(id);
+
+      await expect(setup).rejects.toThrow('Setup stopped');
+      expect(abort.signal.aborted).toBe(true);
+      expect(sessionManager.getSession(id)).toBeUndefined();
+      expect(sessionManager.pendingSetupCount).toBe(0);
+    }
+  });
+
+  it('an old setup\'s end leaves the thread opened again, and what follows it, alone', async () => {
+    const id = 'test-reopen-own-setup';
+    const abort = new AbortController();
+    const { release } = pendingSetup(id, abort);
+    void sessionManager.closeSession(id);
+    const second = reopen(id);
+    // A new thread's setup follows its checks as a step of its own.
+    const next = pendingSetup(id, new AbortController());
+    release();
+    next.release();
+    // Closed again by then: that is for the one opened again, too.
+    const closing = sessionManager.closeSession(id);
+    expect(sessionManager.hasPendingSetup(id)).toBe(true);
+    await second;
+    await closing;
+
+    expect(sessionManager.getSession(id)).toBeUndefined();
+    expect(sessionManager.pendingSetupCount).toBe(0);
+    expect(abort.signal.aborted).toBe(false);
+  });
+
+  it('a stopped setup doesn\'t stop the thread opened again', async () => {
+    const id = 'test-reopen-after-abort';
+    const abort = new AbortController();
+    const { setup } = pendingSetup(id, abort);
+    void sessionManager.closeSession(id);
+    const second = reopen(id);
+    abort.abort();
+    await expect(setup).rejects.toThrow('Setup stopped');
+    await second;
+
+    expect(sessionManager.getSession(id)?.destroying).toBe(false);
     await sessionManager.destroySession(id);
   });
 
