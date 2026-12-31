@@ -12,6 +12,8 @@
   import { installFreezeWatch } from './lib/freeze-watch.js';
   import { attentionCount, renderBadgeDataUrl } from './lib/attention-badge.js';
   import { restoreWorktrees } from './lib/restore-worktrees.js';
+  import { forgetGoneThreads } from './lib/forget-gone-threads.js';
+  import { readSaved } from './stores/saved-thread-state.svelte.js';
   import { startIdleManager } from './lib/idle-manager.js';
   import { wakeScene } from './stores/wakeScene.svelte.js';
   import { arrivalScene } from './stores/arrivalScene.svelte.js';
@@ -158,6 +160,8 @@
   }
 
   let restored = $state(false);
+  /** The saved unread flags were read, so saving them replaces nothing unseen. */
+  let unreadKnown = $state(false);
 
   // Open tabs: live sessions (have a connection) plus restored tabs still
   // waiting to reconnect on first focus. These are persisted so they reopen
@@ -165,44 +169,45 @@
   let openTabs = $derived(store.sessions.filter((s) => store.isOpenTab(s)));
 
   async function restoreApp() {
-    const restoredIds = await restoreWorktrees();
-
-    // Previously-open tabs come back in the Conversations list
-    const persistedOpenTabs = await window.groveBench.getOpenTabs();
-    const openSet = new Set(persistedOpenTabs);
+    // Previously-open tabs come back in the Conversations list. Startup opens
+    // no conversation: it lands on the picker, which lists the open tabs.
+    // None of them starts its agent until the user opens it, so startup
+    // doesn't boot one agent subprocess per tab.
+    const savedOpen = await readSaved('open threads', () => window.groveBench.getOpenTabs());
+    store.openUnknown = !savedOpen;
+    const openSet = new Set(savedOpen);
+    const restoredIds = await restoreWorktrees(openSet);
 
     // Close sessions that the main process still considers live (running or
     // asleep) but that were closed before reload. Only restored ones: a
     // thread started while the restore ran isn't in the saved tabs yet, and
     // closing it here dropped it from the Threads list.
-    for (const session of store.sessions) {
+    for (const session of savedOpen ? store.sessions : []) {
       if (!restoredIds.has(session.id)) continue;
       if ((session.status === 'running' || session.status === 'sleeping') && !openSet.has(session.id)) {
-        store.updateStatus(session.id, 'stopped');
+        store.markClosed(session.id);
         window.groveBench.closeSession(session.id).catch(() => {});
       }
     }
 
-    // Startup opens no conversation: it lands on the picker, which lists the
-    // open tabs. None of them starts its agent until the user opens it, so
-    // startup doesn't boot one agent subprocess per tab. The deferred marks
-    // are set before `restored` flips so the open-tabs persistence effect
-    // never writes a partial list.
-    for (const id of openSet) {
-      const session = store.sessions.find((s) => s.id === id);
-      if (session?.status === 'stopped') store.deferResume(id);
-    }
+    // Those that didn't load stay open for when they do.
+    const away = (id: string) => !store.sessions.some((s) => s.id === id);
+    store.awayOpen = [...openSet].filter(away);
 
     // Bring back the unread flags from the previous run. Not the open
     // thread's: it was opened while the projects loaded, so it has been read.
     // Nor a closed thread's, which counts as dealt with.
-    try {
-      const unread = await window.groveBench.getUnreadSessions();
+    const unread = await readSaved('unread threads', () => window.groveBench.getUnreadSessions());
+    if (unread) {
       for (const id of unread) {
         const session = store.sessions.find((s) => s.id === id);
         if (id !== store.activeSessionId && session && store.isOpenTab(session)) store.markNeedsAttention(id);
       }
-    } catch { /* best-effort */ }
+      store.awayUnread = unread.filter(away);
+      unreadKnown = true;
+    }
+
+    await forgetGoneThreads().catch((e: unknown) => { console.warn('Could not check which threads are gone:', e); });
 
     // Scheduled runs can count the threads they started from now on.
     schedulesStore.markRestored();
@@ -344,15 +349,15 @@
 
   // Persist live session IDs so they reopen/resume on restart
   $effect(() => {
-    if (restored) {
-      window.groveBench.setOpenTabs(openTabs.map((s) => s.id));
+    if (restored && !store.openUnknown) {
+      window.groveBench.setOpenTabs([...openTabs.map((s) => s.id), ...store.awayOpen]);
     }
   });
 
   // Persist the unread flags so they survive a restart
   $effect(() => {
-    const ids = Object.keys(store.needsAttention);
-    if (restored) {
+    const ids = [...Object.keys(store.needsAttention), ...store.awayUnread];
+    if (restored && unreadKnown) {
       window.groveBench.setUnreadSessions(ids);
     }
   });
@@ -470,6 +475,12 @@
   // Sessions with a resume in flight (Set, not a single id, so resumes of
   // different sessions don't clobber each other's tracking).
   let resumingIds = new Set<string>();
+  // How often each thread had been closed when its agent was last started
+  // here (store.closeCount).
+  let closesAtStart = new Map<string, number>();
+  /** The user closed the thread after its agent was started: whatever that
+   *  agent still reports is no news of an open thread. */
+  const closedSinceStart = (id: string) => store.closeCount(id) > (closesAtStart.get(id) ?? 0);
   // Sessions whose last auto-resume failed. A failure here used to block the
   // tab's auto-resume permanently; instead we clear it when the user navigates
   // (back) to the tab, so a transient failure retries on explicit re-selection.
@@ -503,12 +514,18 @@
    *  wake-from-sleep handler (each only for the focused tab). */
   function resumeStoppedSession(session: { id: string; repoPath: string; status: string } | null | undefined) {
     if (!session || session.status !== 'stopped' || appClosing) return;
-    if (resumingIds.has(session.id) || failedResumeIds.has(session.id)) return;
     const sessionId = session.id;
+    // Closed while its agent was starting and opened again: started again
+    // too. Main closes the first one, then starts this one.
+    if ((resumingIds.has(sessionId) && !closedSinceStart(sessionId)) || failedResumeIds.has(sessionId)) return;
+    const closes = store.closeCount(sessionId);
+    const closed = () => store.closeCount(sessionId) !== closes;
+    closesAtStart.set(sessionId, closes);
     resumingIds.add(sessionId);
     // Its agent is shown asleep, so the walk opens with it waking up.
     if (sessionId === store.activeSessionId) untrack(() => wakeScene.start(sessionId, 'stopped'));
     window.groveBench.resumeSession(sessionId, session.repoPath).then((result) => {
+      if (closed()) return;
       store.updateStatus(result.id, 'running');
       store.clearDeferredResume(sessionId);
       connectingIds.add(sessionId);
@@ -517,17 +534,19 @@
       // set before history replay, resulting in an empty chat.
       failedResumeIds.delete(sessionId);
     }).catch((e: unknown) => {
+      if (closed()) return;
       store.setError(errorMessage(e));
       failedResumeIds.add(sessionId);
       void agentsStore.load().then(() => {
         const thread = store.sessions.find((s) => s.id === sessionId);
-        if (!thread?.agentType || thread.status !== 'stopped' || !agentsStore.loaded || agentsStore.get(thread.agentType)) return;
+        if (closed() || !thread?.agentType || thread.status !== 'stopped' || !agentsStore.loaded || agentsStore.get(thread.agentType)) return;
         goneAgents.set(sessionId, thread.agentType);
         downIds.add(sessionId);
         store.updateStatus(sessionId, 'error');
       });
     }).finally(() => {
-      resumingIds.delete(sessionId);
+      // Not when another start has taken over since.
+      if (closesAtStart.get(sessionId) === closes) resumingIds.delete(sessionId);
     });
   }
 
@@ -659,6 +678,7 @@
     reviewRequestsStore.start(() => store.repos);
 
     const unsub = window.groveBench.onSessionStatus((sessionId, status) => {
+      if (status !== 'stopped' && closedSinceStart(sessionId)) return;
       const connecting = connectingIds.delete(sessionId);
       const before = store.sessions.find((s) => s.id === sessionId)?.status;
       // Closing or deleting a thread marks it stopped here before main does

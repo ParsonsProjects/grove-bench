@@ -30,6 +30,9 @@ export interface AgentSignInRecord {
   checkedAt: number;
 }
 
+/** Examples kept from dismissed suggestions, newest last. */
+const MAX_DISMISSED_EVIDENCE = 200;
+
 export interface SkillSuggestionCache {
   suggestions: SkillSuggestion[];
   /** Suggestion ids the user dismissed — never resurface these. */
@@ -364,6 +367,15 @@ function pick<T>(get: (state: AppState) => T): T {
   return structuredClone(get(currentState() ?? DEFAULT_STATE));
 }
 
+/** pick for what the renderer saves back whole (open threads, views, folds):
+ *  null while the file can't be read, as the defaults would then be written
+ *  over what it has. A missing or damaged file has nothing to keep, and
+ *  reads as the defaults. */
+function pickSaved<T>(get: (state: AppState) => T): T | null {
+  const state = currentState();
+  return state && structuredClone(get(state));
+}
+
 export function loadAppState(): AppState {
   return pick((state) => state);
 }
@@ -569,6 +581,7 @@ export function resetAppStateForTests(): void {
   inFlight = null;
   usageSnapshots = null;
   dailySpend = undefined;
+  dailySpendRead = false;
 }
 
 // ─── Fields ───
@@ -580,8 +593,8 @@ function setSoon<K extends keyof AppState>(key: K, value: AppState[K]): void {
 
 // Loads copy only the field they return, not the whole state (loadAppState).
 
-export function loadOpenTabs(): string[] {
-  return pick((state) => state.openTabIds);
+export function loadOpenTabs(): string[] | null {
+  return pickSaved((state) => state.openTabIds);
 }
 
 export function saveOpenTabs(ids: string[]): void {
@@ -599,8 +612,8 @@ export function saveSessionSort(sort: SessionSortState): void {
 /** The Board's saved views. Before any are saved, the starter Board views
  *  with the old layout's sort, opened on the one for its old lanes, so the
  *  Board looks as it did. */
-export function loadBoardViews(): BoardViewsState {
-  return pick((state) => state.boardViews ?? {
+export function loadBoardViews(): BoardViewsState | null {
+  return pickSaved((state) => state.boardViews ?? {
     views: starterBoardViews(state.boardLayout?.sort),
     activeId: starterBoardViewId(state.boardLayout?.lanes ?? 'none'),
   });
@@ -622,8 +635,8 @@ function starterOrder(sort: SessionSortState): StarterOrder {
  *  date (upgradeStarterViews). Before any are saved, the starter views, with
  *  the old sections' Name / Age order carried over so the sidebar looks as
  *  it did. */
-export function loadSidebarViews(): SidebarViewsState {
-  return pick((state) => (state.sidebarViews && { ...state.sidebarViews, views: upgradeStarterViews(state.sidebarViews.views) }) ?? {
+export function loadSidebarViews(): SidebarViewsState | null {
+  return pickSaved((state) => (state.sidebarViews && { ...state.sidebarViews, views: upgradeStarterViews(state.sidebarViews.views) }) ?? {
     views: starterViews(starterOrder(state.sessionSort ?? DEFAULT_STATE.sessionSort)),
     activeId: DEFAULT_VIEW_ID,
   });
@@ -638,8 +651,8 @@ export function saveSidebarViews(views: unknown): void {
 
 /** Folded headings per view. Before any are saved, the Projects view takes
  *  the projects folded in the old Projects section. */
-export function loadSidebarViewFolds(): SidebarViewFolds {
-  return pick((state) => state.sidebarViewFolds ?? { projects: { ...state.collapsedRepos } });
+export function loadSidebarViewFolds(): SidebarViewFolds | null {
+  return pickSaved((state) => state.sidebarViewFolds ?? { projects: { ...state.collapsedRepos } });
 }
 
 export function saveSidebarViewFolds(folds: unknown): void {
@@ -655,8 +668,8 @@ export function saveSidebarWidth(width: number): void {
   setSoon('sidebarWidth', width);
 }
 
-export function loadCollapsedPanels(): CollapsedPanels {
-  return pick((state) => state.collapsedPanels ?? {});
+export function loadCollapsedPanels(): CollapsedPanels | null {
+  return pickSaved((state) => state.collapsedPanels ?? {});
 }
 
 export function saveCollapsedPanels(panels: unknown): void {
@@ -664,8 +677,8 @@ export function saveCollapsedPanels(panels: unknown): void {
   if (parsed.success) setSoon('collapsedPanels', parsed.data);
 }
 
-export function loadCollapsedFollowUpProjects(): string[] {
-  return pick((state) => state.collapsedFollowUpProjects ?? []);
+export function loadCollapsedFollowUpProjects(): string[] | null {
+  return pickSaved((state) => state.collapsedFollowUpProjects ?? []);
 }
 
 /** Paths from the renderer: anything else (or a bad list) isn't saved. */
@@ -674,8 +687,8 @@ export function saveCollapsedFollowUpProjects(repoPaths: unknown): void {
   if (parsed.success) setSoon('collapsedFollowUpProjects', [...new Set(parsed.data)]);
 }
 
-export function loadUnreadSessionIds(): string[] {
-  return pick((state) => state.unreadSessionIds ?? []);
+export function loadUnreadSessionIds(): string[] | null {
+  return pickSaved((state) => state.unreadSessionIds ?? []);
 }
 
 export function saveUnreadSessionIds(ids: string[]): void {
@@ -722,11 +735,23 @@ export function loadSkillSuggestionCache(repoPath: string): SkillSuggestionCache
   return pick((state) => state.skillSuggestions?.[repoPath] ?? null);
 }
 
-/** Saved straight away: analysis runs are rare. */
+/** Saved straight away: analysis runs are rare. What was dismissed before
+ *  stays so, also when `cache` was made while the file couldn't be read. */
 export function saveSkillSuggestionCache(repoPath: string, cache: SkillSuggestionCache): void {
   change((state) => {
-    state.skillSuggestions = { ...(state.skillSuggestions ?? {}), [repoPath]: cache };
-  }, 0, `skillSuggestions:${repoPath}`);
+    const saved = state.skillSuggestions?.[repoPath];
+    const dismissedIds = [...new Set([...(saved?.dismissedIds ?? []), ...cache.dismissedIds])];
+    const evidence = [...new Set([...(saved?.dismissedEvidence ?? []), ...(cache.dismissedEvidence ?? [])])].slice(-MAX_DISMISSED_EVIDENCE);
+    state.skillSuggestions = {
+      ...(state.skillSuggestions ?? {}),
+      [repoPath]: {
+        ...cache,
+        suggestions: cache.suggestions.filter((s) => !dismissedIds.includes(s.id)),
+        dismissedIds,
+        ...(evidence.length > 0 ? { dismissedEvidence: evidence } : {}),
+      },
+    };
+  }, 0);
 }
 
 /** The answers for one project's own agent settings, by fingerprint. None
@@ -831,10 +856,25 @@ export function saveUsageSnapshot(adapterId: string, usage: ProviderUsage): void
 
 /** Kept apart once read, like usageSnapshots: every turn's result adds to it. */
 let dailySpend: DailySpend | null | undefined;
+/** `dailySpend` has the file's record. Until it could be read, only what was
+ *  spent meanwhile, which is added to the record then. */
+let dailySpendRead = false;
+
+/** What was spent on the same day in two records; else the later one. */
+function addSpends(saved: DailySpend | null, since: DailySpend | null): DailySpend | null {
+  if (!saved || !since || saved.day !== since.day) return since ?? saved;
+  const allowanceUsd = Math.max(saved.allowanceUsd ?? 0, since.allowanceUsd ?? 0);
+  return { day: since.day, usd: saved.usd + since.usd, ...(allowanceUsd > 0 ? { allowanceUsd } : {}) };
+}
 
 /** Today's spend record as last saved (any day; the caller checks it). */
 export function loadDailySpend(): DailySpend | null {
-  if (dailySpend === undefined) dailySpend = pick((state) => state.dailySpend ?? null);
+  // Tried once, then only looked at again once something else has read the file.
+  if (dailySpend === undefined || (!dailySpendRead && memory)) {
+    const state = dailySpend === undefined ? currentState() : memory;
+    dailySpend = addSpends(structuredClone(state?.dailySpend ?? null), dailySpend ?? null);
+    dailySpendRead = !!state;
+  }
   return dailySpend;
 }
 
@@ -848,20 +888,32 @@ export function saveTrayIntroduced(): void {
   setSoon('trayIntroduced', true);
 }
 
-/** Threads whose worktrees the sweep put in the trash. */
-export function loadTrashedThreads(): TrashedThread[] {
-  return pick((state) => state.trashedThreads ?? []);
+/** Threads whose worktrees the sweep put in the trash, or null while the
+ *  file can't be read. */
+export function loadTrashedThreads(): TrashedThread[] | null {
+  return pickSaved((state) => state.trashedThreads ?? []);
 }
 
-/** Saved within SAVE_DELAY_MS; quitting writes what is pending. */
-export function saveTrashedThreads(threads: TrashedThread[]): void {
-  setSoon('trashedThreads', threads);
+/** Change that list as it is when the change applies: at once, or once the
+ *  file can be read again. Saved within SAVE_DELAY_MS; quitting writes what
+ *  is pending. */
+export function updateTrashedThreads(mutate: (threads: TrashedThread[]) => TrashedThread[]): void {
+  change((state) => { state.trashedThreads = mutate(structuredClone(state.trashedThreads ?? [])); }, SAVE_DELAY_MS);
 }
 
 /** Saved within SAVE_DELAY_MS: a turn ends in every thread that is running. */
 export function saveDailySpend(spend: DailySpend): void {
   dailySpend = spend;
-  setSoon('dailySpend', spend);
+  if (dailySpendRead || memory) {
+    dailySpendRead = true;
+    setSoon('dailySpend', spend);
+    return;
+  }
+  change((state) => {
+    dailySpend = addSpends(state.dailySpend ?? null, spend);
+    dailySpendRead = true;
+    state.dailySpend = dailySpend ?? undefined;
+  }, SAVE_DELAY_MS, 'dailySpend');
 }
 
 /** The saved groups, or null when the file exists but can't be read right

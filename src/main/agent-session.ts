@@ -279,6 +279,12 @@ class AgentSessionManager {
   /** Sessions closeSession() is still shutting down, keyed by id. They are
    *  already out of `sessions`; reopening or destroying one waits on this. */
   private closing = new Map<string, Promise<void>>();
+  /** The last closeSession() of a thread still being set up, keyed by id,
+   *  until that setup has ended and its agent is gone. Opening the thread
+   *  again waits on this. */
+  private closesWaiting = new Map<string, Promise<void>>();
+  /** Setups (as in pendingSetups) that wait for such a close themselves. */
+  private reopens = new WeakSet<Promise<void>>();
   private eventListeners = new Map<string, ((event: AgentEvent) => void)[]>();
 
   private events = new SessionEventStore();
@@ -1584,6 +1590,19 @@ class AgentSessionManager {
       this.pendingSetups.delete(id);
       if (this.pendingSetupAborts.get(id) === abort) this.pendingSetupAborts.delete(id);
     });
+  }
+
+  /** What opening the thread again must wait for: it was closed while it was
+   *  still being set up, so the agent of that setup is yet to be stopped. */
+  waitingClose(id: string): Promise<void> | undefined {
+    return this.closesWaiting.get(id);
+  }
+
+  /** trackPendingSetup for a thread opened again after such a close, which
+   *  mustn't take this setup for the one it waits for. */
+  trackReopen(id: string, setup: Promise<unknown>): void {
+    this.trackPendingSetup(id, setup);
+    this.reopens.add(this.pendingSetups.get(id)!);
   }
 
   /** Whether a setup for `id` is still in flight (see trackPendingSetup). */
@@ -3069,14 +3088,12 @@ class AgentSessionManager {
   closeSession(id: string, cutOff?: CutOffReason): Promise<void> {
     // Closed before it was up: say so, rather than leave the run waiting.
     perfSteps.fail(id, 'closed');
-    const inFlight = this.closing.get(id);
-    if (inFlight) return inFlight;
     const session = this.sessions.get(id);
     if (!session) {
       // Still being set up (new worktree, dependency install, resume): close
       // it once it exists, or setup would start an agent after the close.
       const setup = this.pendingSetups.get(id);
-      return setup ? setup.then(() => this.closeSession(id, cutOff)) : Promise.resolve();
+      return setup ? this.closeAfterSetup(id, setup, cutOff) : this.closing.get(id) ?? Promise.resolve();
     }
 
     // Out of the map at once so a reopen can't reattach to the dying agent;
@@ -3101,6 +3118,23 @@ class AgentSessionManager {
     return closed;
   }
 
+  /** Close a thread once `setup`, and any step that follows it, has ended.
+   *  Not one that opens the thread again: that waits for this close. */
+  private closeAfterSetup(id: string, setup: Promise<void>, cutOff?: CutOffReason): Promise<void> {
+    const closed = (async () => {
+      for (let step: Promise<void> | undefined = setup; step;) {
+        await step;
+        const next = this.sessions.has(id) ? undefined : this.pendingSetups.get(id);
+        step = next && next !== step && !this.reopens.has(next) ? next : undefined;
+      }
+      if (this.sessions.has(id)) await this.closeSession(id, cutOff);
+    })().finally(() => {
+      if (this.closesWaiting.get(id) === closed) this.closesWaiting.delete(id);
+    });
+    this.closesWaiting.set(id, closed);
+    return closed;
+  }
+
   async destroySession(id: string): Promise<void> {
     perfSteps.fail(id, 'deleted');
     // Setup still running (new worktree, dependency install, resume): stop
@@ -3109,6 +3143,7 @@ class AgentSessionManager {
     this.pendingSetupAborts.get(id)?.abort();
     await this.pendingSetups.get(id);
     // A close still shutting the agent down finishes first.
+    await this.closesWaiting.get(id);
     await this.closing.get(id);
     const session = this.sessions.get(id);
     // No note is written to Project Memory here. It used to write a short

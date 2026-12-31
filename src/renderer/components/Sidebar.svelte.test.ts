@@ -1710,7 +1710,7 @@ describe('Sidebar groups', () => {
     await renderSidebar();
 
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
-    await fireEvent.click(screen.getByText('Close all threads'));
+    await fireEvent.click(screen.getByText('Close all 2 threads'));
     expect(mockGroveBench.closeSession).toHaveBeenCalledWith('api1');
     expect(mockGroveBench.closeSession).toHaveBeenCalledWith('web1');
     expect(store.sessions.map((s) => s.status)).toEqual(['stopped', 'stopped']);
@@ -1720,7 +1720,7 @@ describe('Sidebar groups', () => {
 
     // Nothing open is left to close.
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
-    expect(screen.queryByText('Close all threads')).toBeNull();
+    expect(screen.queryByText(/^Close (all )?\d+ thread/)).toBeNull();
   });
 
   it('asks once before closing a group with a conversation mid-turn, then closes them all', async () => {
@@ -1729,7 +1729,7 @@ describe('Sidebar groups', () => {
     await renderSidebar();
 
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
-    await fireEvent.click(screen.getByText('Close all threads'));
+    await fireEvent.click(screen.getByText('Close all 2 threads'));
     expect(await screen.findByText('Close 2 threads?')).toBeInTheDocument();
     expect(screen.getByText(/1 of them is in the middle of a turn/)).toBeInTheDocument();
     expect(mockGroveBench.closeSession).not.toHaveBeenCalled();
@@ -1746,10 +1746,19 @@ describe('Sidebar groups', () => {
     await renderSidebar();
 
     await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
-    await fireEvent.click(screen.getByText('Close all threads'));
+    await fireEvent.click(screen.getByText('Close all 2 threads'));
     expect(await screen.findByText(
       /1 of them is in the middle of a turn, and 1 has a background agent still running\. Closing shuts down their agents and terminals before that work is done\./,
     )).toBeInTheDocument();
+  });
+
+  it('counts only the open threads on the menu, the ones it closes', async () => {
+    const group = make('Billing', ['api1', 'web1']);
+    store.sessions = store.sessions.map((s) => (s.id === 'web1' ? { ...s, status: 'stopped' as const } : s));
+    await renderSidebar();
+    await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
+    await fireEvent.click(screen.getByText('Close 1 thread'));
+    expect(mockGroveBench.closeSession.mock.calls).toEqual([['api1']]);
   });
 
   it('counts only the rows the filter shows', async () => {
@@ -1770,6 +1779,8 @@ describe('Sidebar clean-up dialog', () => {
   const longAgo = Date.now() - 30 * DAY;
 
   beforeEach(() => {
+    pinStore.ready = true;
+    todoStore.ready = true;
     store.repos = ['/repo-a'];
     store.sessions = [
       { id: 'live', branch: 'feat-live', repoPath: '/repo-a', status: 'running', displayName: 'Live one' },
@@ -1792,6 +1803,8 @@ describe('Sidebar clean-up dialog', () => {
   });
 
   afterEach(() => {
+    pinStore.ready = false;
+    todoStore.ready = false;
     store.prerequisites = null;
     mockGroveBench.getPrs.mockReset();
     mockGroveBench.getPrs.mockResolvedValue([]);
@@ -1813,6 +1826,25 @@ describe('Sidebar clean-up dialog', () => {
     expect(await screen.findByTestId('cleanup-pr-nopr')).toHaveTextContent('no PR');
     // Running sessions are not candidates, so no gh call is spent on them.
     expect(mockGroveBench.getPrs).not.toHaveBeenCalledWith('live');
+  });
+
+  it('is off while what you keep is not read, so nothing you kept is offered', async () => {
+    render(Sidebar);
+    const broom = screen.getByTitle(/^Clean up old threads/);
+    expect(broom).toBeEnabled();
+    store.openUnknown = true;
+    try {
+      await tick();
+      expect(broom).toBeDisabled();
+      expect(broom).toHaveAttribute('title', expect.stringContaining("couldn't read which threads are open"));
+    } finally {
+      store.openUnknown = false;
+    }
+    await tick();
+    expect(broom).toBeEnabled();
+    pinStore.ready = false;
+    await tick();
+    expect(broom).toBeDisabled();
   });
 
   it('leaves pinned threads unticked, and says why', async () => {
@@ -2823,6 +2855,34 @@ describe('Sidebar remove project', () => {
     }
   });
 
+  it("forgets the threads that go with a missing project's folder, and keeps those that come back with it", async () => {
+    store.sessions = store.sessions.filter((s) => s.repoPath !== '/repo-a');
+    store.setMissingProject('/repo-a', true);
+    groupStore.groups = [
+      { id: 'g1', name: 'Release', sessionIds: ['d1', 'w1', 'other'] },
+      { id: 'g2', name: 'Only there', sessionIds: ['d1'] },
+    ];
+    groupStore.ready = true;
+    pinStore.ids = ['d1', 'w1'];
+    pinStore.ready = true;
+    store.awayOpen = ['d1', 'w1'];
+    // Main still has the one with its own copy of the project.
+    mockGroveBench.listThreadIds.mockResolvedValueOnce(['w1', 'other']);
+    try {
+      await openRemoveDialog();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+      await waitFor(() => expect(pinStore.ids).toEqual(['w1']));
+      expect(groupStore.groups.map((g) => [g.name, g.sessionIds])).toEqual([['Release', ['w1', 'other']]]);
+      expect(store.awayOpen).toEqual(['w1']);
+    } finally {
+      store.setMissingProject('/repo-a', false);
+      store.awayOpen = [];
+      groupStore.groups = [];
+      pinStore.ids = [];
+      pinStore.ready = false;
+    }
+  });
+
   it('refuses to remove a project a thread in another project works in, before deleting anything', async () => {
     store.sessions = [
       ...store.sessions,
@@ -3342,6 +3402,24 @@ describe('Sidebar views', () => {
     await waitFor(() => expect(document.activeElement).toBe(picker()));
   });
 
+  it('doesn\'t save the order of the starter views while they stand in for ones that can\'t be read', async () => {
+    const views = starterViews();
+    views[0] = { ...views[0], order: 'name', dir: 'asc' };
+    sidebarViewsStore.views = views;
+    const load = vi.spyOn(sidebarViewsStore, 'load').mockImplementation(async () => {
+      sidebarViewsStore.readFailed = true;
+      sidebarViewsStore.ready = true;
+    });
+    try {
+      await renderSidebar();
+      await waitFor(() => expect(store.sessionSort).toEqual({ key: 'name', dir: 'asc' }));
+      expect(mockGroveBench.setSessionSort).not.toHaveBeenCalled();
+    } finally {
+      load.mockRestore();
+      sidebarViewsStore.readFailed = false;
+    }
+  });
+
   it('lists open threads on the rail in the view\'s order, where it has one, and saves it', async () => {
     const views = starterViews();
     views[0] = { ...views[0], order: 'name', dir: 'asc' };
@@ -3784,8 +3862,16 @@ describe('Sidebar from the keyboard', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Rename Thread' });
     expect(within(dialog).getByRole('textbox', { name: 'Thread name' })).toHaveValue('Beta');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    await fireEvent.click(screen.getByTitle('Clean up old threads'));
-    expect(await screen.findByRole('spinbutton', { name: 'Inactive for' })).toBeInTheDocument();
+    pinStore.ready = true;
+    todoStore.ready = true;
+    try {
+      await tick();
+      await fireEvent.click(screen.getByTitle('Clean up old threads'));
+      expect(await screen.findByRole('spinbutton', { name: 'Inactive for' })).toBeInTheDocument();
+    } finally {
+      pinStore.ready = false;
+      todoStore.ready = false;
+    }
   });
 });
 

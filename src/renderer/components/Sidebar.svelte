@@ -95,6 +95,7 @@
   import { watchHeldCtrl } from '../lib/held-ctrl.js';
   import { resizeByKey } from '../lib/resize-keys.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { forgetGoneThreads } from '../lib/forget-gone-threads.js';
   import { splitSkillLine } from '../../shared/skill-line.js';
   import { deriveSessionName } from '../../shared/session-name.js';
   import { onMount, untrack, tick } from 'svelte';
@@ -448,6 +449,10 @@
     return pr && pr !== 'unknown' ? pr : null;
   }
 
+  /** Which threads are open, pinned or to do isn't read, so an old one can't
+   *  be told from one you keep. */
+  const cleanupOff = $derived(store.openUnknown || !pinStore.ready || !todoStore.ready);
+
   function openCleanup() {
     // A run under way: show its progress, with the choices it was started with.
     if (cleaningUp) {
@@ -675,8 +680,7 @@
     store.clearNeedsAttention(id);
     // Back to the landing screen rather than jumping into another conversation.
     if (store.activeSessionId === id) store.activeSessionId = null;
-    store.updateStatus(id, 'stopped');
-    store.clearDeferredResume(id);
+    store.markClosed(id);
     // Opening it again shouldn't send its queue.
     messageStore.keepQueuePaused(id);
     terminalStore.markClosed(id);
@@ -968,8 +972,7 @@
 
     // Mark stopped immediately so the tab closes right away, and not as one
     // that reconnects when opened: Back (Alt+Left) would go to it.
-    store.updateStatus(id, 'stopped');
-    store.clearDeferredResume(id);
+    store.markClosed(id);
 
     // Deactivate so the auto-resume $effect doesn't bring the tab back, and
     // land on the landing screen rather than another conversation.
@@ -1139,6 +1142,8 @@
     try {
       await window.groveBench.removeRepo(repoPath);
       store.removeRepo(repoPath);
+      // Threads that weren't listed, as its folder is missing, went too.
+      void forgetGoneThreads().catch((e: unknown) => { console.warn('Could not check which threads are gone:', e); });
       // Its tile, which asked, is gone. From its heading, the list finds
       // the keyboard's next place itself (followRow).
       if (!inList) void keepFocus(...['[data-project-tile="all"]', '[data-view-picker]'].map((s) => () => sidebar?.querySelector(s)));
@@ -1248,7 +1253,8 @@
       const current = store.sessionSort;
       if (current.key === sort.key && current.dir === sort.dir) return;
       store.sessionSort = sort;
-      window.groveBench.setSessionSort(sort);
+      // Not from the starter views, standing in for ones that couldn't be read.
+      if (!sidebarViewsStore.readFailed) window.groveBench.setSessionSort(sort);
     });
   });
   let viewCtx = $derived(viewContext(now));
@@ -1722,7 +1728,9 @@
       variant="quiet"
       size="sm"
       class="px-2 shrink-0"
-      title={cleaningUp ? `Removing old threads: ${cleanupStore.settled} of ${cleanupStore.total} done` : 'Clean up old threads'}
+      disabled={cleanupOff}
+      title={cleanupOff ? "Clean up old threads: Grove Bench couldn't read which threads are open, pinned or to do. Restart it to try again."
+        : cleaningUp ? `Removing old threads: ${cleanupStore.settled} of ${cleanupStore.total} done` : 'Clean up old threads'}
       aria-busy={cleaningUp}
     >
       {#if cleaningUp}

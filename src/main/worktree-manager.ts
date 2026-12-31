@@ -8,7 +8,7 @@ import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from 
 import { removeTree } from './remove-tree.js';
 import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, PermissionMode, ThreadContextUsage, TrashedThread, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
 import { isPermissionMode, TRASH_RETENTION_MS } from '../shared/types.js';
-import { loadTrashedThreads, saveTrashedThreads } from './app-state.js';
+import { loadTrashedThreads, updateTrashedThreads } from './app-state.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
 import { adapterRegistry } from './adapters/index.js';
 import type { AutoNameDecision, DisplayNameSource, DisplayNameState } from './session-auto-name.js';
@@ -1454,69 +1454,82 @@ export class WorktreeManager {
     return cleaned;
   }
 
+  /**
+   * A project's threads. One git no longer lists the worktree of is left
+   * out. Git failing says nothing about them: they are listed as recorded
+   * then, marked `unchecked`. Throws when the manifest can't be read, which
+   * isn't "no threads" either.
+   */
   async list(repoPath: string): Promise<WorktreeInfo[]> {
-    try {
-      const manifest = await this.loadManifest();
-      // A folder project isn't a git repository: only its direct
-      // conversations are listed, and they need no git.
-      const output = await git(['worktree', 'list', '--porcelain'], repoPath).catch(() => '');
-      const gitWorktrees = parseWorktreeList(output);
+    const manifest = await this.loadManifest();
+    // A folder project isn't a git repository: only its direct
+    // conversations are listed, and they need no git.
+    let gitError: unknown;
+    const gitWorktrees = await git(['worktree', 'list', '--porcelain'], repoPath)
+      .then(parseWorktreeList, (e: unknown) => { gitError = e; return null; });
 
-      const entries: WorktreeInfo[] = [];
+    const entries: WorktreeInfo[] = [];
 
-      // Return manifest entries for this repo that git still knows about
-      for (const [id, entry] of Object.entries(manifest)) {
-        if (entry.repoPath !== repoPath) continue;
-        if (entry.pendingRemoval) continue;
+    // Return manifest entries for this repo that git still knows about
+    for (const [id, entry] of Object.entries(manifest)) {
+      if (entry.repoPath !== repoPath) continue;
+      if (entry.pendingRemoval) continue;
 
-        // Direct sessions don't create their own worktree on disk. Plain ones
-        // run on the repo checkout; attached ones carry an explicit path to the
-        // worktree they share.
-        if (entry.direct) {
-          entries.push({
-            id,
-            path: entry.path ?? repoPath,
-            branch: entry.branch,
-            repoPath,
-            createdAt: entry.createdAt,
-            lastActiveAt: entry.lastActiveAt,
-            direct: true,
-            ...(entry.noGit ? { noGit: true } : {}),
-            displayName: entry.displayName ?? null,
-            agentType: agentTypeOf(entry),
-            ...linksOf(entry),
-          });
-          continue;
-        }
-
-        const wtPath = this.checkoutPath(id, entry);
-        const block = await findListed(gitWorktrees, wtPath).catch(() => undefined);
-        if (!block) continue;
-
-        // Get branch from git porcelain output for accuracy
-        let branch = entry.branch;
-        const branchLine = block.split('\n').find((l) => l.startsWith('branch '));
-        if (branchLine) {
-          branch = branchLine.replace('branch refs/heads/', '');
-        }
-
+      // Direct sessions don't create their own worktree on disk. Plain ones
+      // run on the repo checkout; attached ones carry an explicit path to the
+      // worktree they share.
+      if (entry.direct) {
         entries.push({
           id,
-          path: wtPath,
-          branch,
+          path: entry.path ?? repoPath,
+          branch: entry.branch,
           repoPath,
           createdAt: entry.createdAt,
           lastActiveAt: entry.lastActiveAt,
+          direct: true,
+          ...(entry.noGit ? { noGit: true } : {}),
           displayName: entry.displayName ?? null,
           agentType: agentTypeOf(entry),
           ...linksOf(entry),
         });
+        continue;
       }
 
-      return entries;
-    } catch {
-      return [];
+      const wtPath = this.checkoutPath(id, entry);
+      const block = gitWorktrees && await findListed(gitWorktrees, wtPath).catch((e: unknown) => { gitError = e; return null; });
+      if (block === undefined) continue;
+      if (block === null) logger.warn(`Could not check whether git lists ${wtPath}; listing ${id} as recorded: ${String(gitError)}`);
+
+      // Get branch from git porcelain output for accuracy
+      let branch = entry.branch;
+      const branchLine = block?.split('\n').find((l) => l.startsWith('branch '));
+      if (branchLine) {
+        branch = branchLine.replace('branch refs/heads/', '');
+      }
+
+      entries.push({
+        id,
+        path: wtPath,
+        branch,
+        repoPath,
+        createdAt: entry.createdAt,
+        lastActiveAt: entry.lastActiveAt,
+        displayName: entry.displayName ?? null,
+        agentType: agentTypeOf(entry),
+        ...linksOf(entry),
+        ...(block === null ? { unchecked: true } : {}),
+      });
     }
+
+    return entries;
+  }
+
+  /** The id of every thread the manifest has, listed or not: one in a
+   *  project whose folder isn't there is still kept. Throws when the
+   *  manifest can't be read. */
+  async threadIds(): Promise<string[]> {
+    const manifest = await this.loadManifest();
+    return Object.keys(manifest).filter((id) => !manifest[id].pendingRemoval);
   }
 
   /** Drop the direct threads of a project being removed. With its folder not
@@ -2104,35 +2117,38 @@ export class WorktreeManager {
    *  the thread is gone and where its files are. */
   private async trashThreadFolder(name: string, repoPath: string, dirPath: string): Promise<void> {
     const moved = await this.moveToTrash(dirPath);
-    saveTrashedThreads([...loadTrashedThreads(), { name, repoPath, path: moved }]);
+    updateTrashedThreads((all) => [...all, { name, repoPath, path: moved }]);
     this.onThreadsTrashed?.();
   }
 
   /** The threads in the trash the user hasn't closed the notice of. */
   trashedThreads(): TrashedThread[] {
-    return loadTrashedThreads().filter((t) => !t.dismissed);
+    return (loadTrashedThreads() ?? []).filter((t) => !t.dismissed);
   }
 
   /** The user can see the notice: the folders' last week starts now, for
    *  those not shown before. */
   trashedThreadsShown(now = Date.now()): TrashedThread[] {
-    const all = loadTrashedThreads();
-    if (all.some((t) => t.shownAt === undefined)) saveTrashedThreads(all.map((t) => ({ ...t, shownAt: t.shownAt ?? now })));
+    if (loadTrashedThreads()?.some((t) => t.shownAt === undefined)) {
+      updateTrashedThreads((all) => all.map((t) => ({ ...t, shownAt: t.shownAt ?? now })));
+    }
     return this.trashedThreads();
   }
 
   dismissTrashedThreads(): void {
-    saveTrashedThreads(loadTrashedThreads().map((t) => ({ ...t, shownAt: t.shownAt ?? Date.now(), dismissed: true })));
+    // Not one the notice couldn't show: only those in the list now.
+    if (!loadTrashedThreads()) return;
+    updateTrashedThreads((all) => all.map((t) => ({ ...t, shownAt: t.shownAt ?? Date.now(), dismissed: true })));
   }
 
   /** Forget the threads whose folders are no longer in the trash. One whose
    *  trash isn't there either (a drive not connected) stays. */
   private async forgetPurged(): Promise<void> {
     const gone = new Set<string>();
-    for (const t of loadTrashedThreads()) {
+    for (const t of loadTrashedThreads() ?? []) {
       if (!(await pathExists(t.path)) && await pathExists(path.dirname(t.path))) gone.add(t.path);
     }
-    if (gone.size > 0) saveTrashedThreads(loadTrashedThreads().filter((t) => !gone.has(t.path)));
+    if (gone.size > 0) updateTrashedThreads((all) => all.filter((t) => !gone.has(t.path)));
   }
 
   /** Delete trashed folders older than TRASH_RETENTION_MS, from the trash
@@ -2142,7 +2158,10 @@ export class WorktreeManager {
   async purgeTrash(now = Date.now()): Promise<number> {
     // A manifest that can't be read still leaves the data folder's trash.
     const manifest = await this.loadManifest().catch((): ReadonlyManifest => ({}));
-    const told = new Map(loadTrashedThreads().map((t) => [pathKey(t.path), t.shownAt ?? Infinity]));
+    const trashed = loadTrashedThreads();
+    // Which ones the user was told of can't be read: nothing goes until it can.
+    if (!trashed) return 0;
+    const told = new Map(trashed.map((t) => [pathKey(t.path), t.shownAt ?? Infinity]));
     let purged = 0;
     for (const root of this.worktreeRoots(manifest)) {
       const trash = path.join(root, TRASH_DIR);

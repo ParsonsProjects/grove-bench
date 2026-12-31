@@ -55,7 +55,7 @@ All read data the renderer already has. "Bucket" is how a group heading is made.
 A heading is more than a label when the field has actions today:
 
 - **Project** headings keep the colour square, attention counts, **+** (new thread), the clock (scheduled skills) and the bin (remove project). When a view is grouped by Project, every project is listed, even with no threads, so its **+** is reachable. That is the Projects starter view's "show empty groups".
-- **Group** headings keep **+** (new thread in the group), the right-click menu (Close all threads, Rename, Ungroup) and the Ungroup button.
+- **Group** headings keep **+** (new thread in the group), the right-click menu (Close all 3 threads, Rename, Ungroup) and the Ungroup button.
 - Other headings: name, count and attention counts only.
 
 **Add a project** moves to the view menu, and to a last row in any view grouped by Project.

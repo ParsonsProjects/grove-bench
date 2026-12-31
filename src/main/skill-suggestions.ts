@@ -383,15 +383,12 @@ export function getCachedSuggestions(repoPath: string): SkillSuggestion[] {
   return loadSkillSuggestionCache(repoPath)?.suggestions ?? [];
 }
 
-/** Examples kept from dismissed suggestions, newest last. */
-const MAX_DISMISSED_EVIDENCE = 200;
-
 export function dismissSuggestion(repoPath: string, suggestionId: string): void {
   const cache = loadSkillSuggestionCache(repoPath) ?? { suggestions: [], dismissedIds: [], analyzedAt: 0 };
   if (!cache.dismissedIds.includes(suggestionId)) cache.dismissedIds.push(suggestionId);
   const evidence = cache.suggestions.find((s) => s.id === suggestionId)?.evidence ?? [];
   if (evidence.length > 0) {
-    cache.dismissedEvidence = [...new Set([...(cache.dismissedEvidence ?? []), ...evidence])].slice(-MAX_DISMISSED_EVIDENCE);
+    cache.dismissedEvidence = [...(cache.dismissedEvidence ?? []), ...evidence];
   }
   cache.suggestions = cache.suggestions.filter((s) => s.id !== suggestionId);
   saveSkillSuggestionCache(repoPath, cache);

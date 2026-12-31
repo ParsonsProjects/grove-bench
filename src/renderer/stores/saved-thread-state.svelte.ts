@@ -3,6 +3,24 @@
 const LOAD_RETRY_MS = 1000;
 const LOAD_ATTEMPTS = 5;
 
+/** Read something app-state.json holds that is saved back whole, asking again
+ *  while the file can't be read (main answers null). Null when it stayed
+ *  unreadable: then nothing may be saved this run, as that would replace
+ *  what the file still has. */
+export async function readSaved<T>(label: string, read: () => Promise<T | null>, retryMs = LOAD_RETRY_MS): Promise<T | null> {
+  for (let attempt = 1; attempt <= LOAD_ATTEMPTS; attempt++) {
+    try {
+      const value = await read();
+      if (value) return value;
+    } catch (e) {
+      console.warn(`[${label}] could not load:`, e);
+    }
+    if (attempt < LOAD_ATTEMPTS) await new Promise((r) => setTimeout(r, retryMs));
+  }
+  console.warn(`[${label}] app-state.json stayed unreadable; changes won't be saved until Grove Bench restarts`);
+  return null;
+}
+
 interface SavedAs<T> {
   /** For the log. */
   label: string;
@@ -29,21 +47,11 @@ export class SavedThreadState<T extends object> {
     this.value = as.empty;
   }
 
-  async load(retryMs = LOAD_RETRY_MS): Promise<void> {
-    for (let attempt = 1; attempt <= LOAD_ATTEMPTS; attempt++) {
-      try {
-        const value = await this.as.read();
-        if (value) {
-          this.value = value;
-          this.ready = true;
-          return;
-        }
-      } catch (e) {
-        console.warn(`[${this.as.label}] could not load:`, e);
-      }
-      if (attempt < LOAD_ATTEMPTS) await new Promise((r) => setTimeout(r, retryMs));
-    }
-    console.warn(`[${this.as.label}] app-state.json stayed unreadable; off until the next launch`);
+  async load(retryMs?: number): Promise<void> {
+    const value = await readSaved(this.as.label, this.as.read, retryMs);
+    if (!value) return;
+    this.value = value;
+    this.ready = true;
   }
 
   /** Apply and save a change. Refused until the saved value has been read. */

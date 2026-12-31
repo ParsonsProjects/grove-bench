@@ -42,7 +42,7 @@ A group is a few threads that belong to one piece of work, usually one per proje
 - **Start a group**: right-click a thread and choose **New Group…**, or choose **New group** in the view menu. Starting a group from the view menu opens a new thread, and the group is made when you send its first message.
 - **Add a thread**: right-click it and choose **Add to** the group, or click **+** on the group's heading to start a new one in it. A new one opens in a project the group has nothing in yet, and starts on the same branch name as the others, so the work has one branch name in every project. If the project already has that branch, the thread continues on it, unless something else has it checked out (another thread, or the project folder itself): then Grove Bench says so and you pick another name. You can change the project or branch before you send the first message, or click **✕** next to the group's name at the bottom of the message box to start it outside the group. Starting a new thread from a project's **+** instead also takes it out of the group.
 - **Leave a group**: right-click the thread and choose **Remove from** the group. A thread is in at most one group, so **Move to** puts it in another.
-- **Finish**: right-click the group's heading and choose **Close all threads**, which closes each of its open threads (see Closed threads below). **Rename group** is there too. **Ungroup** (also the two-box button on the heading) removes the group and keeps its threads.
+- **Finish**: right-click the group's heading and choose **Close all 3 threads** (however many are open), which closes each of them (see Closed threads below). **Rename group** is there too. **Ungroup** (also the two-box button on the heading) removes the group and keeps its threads.
 
 Groups are short-lived. A group goes away when its last thread leaves it or is deleted. A grouped thread shows its group's name on its second line, except in a view grouped by group, where the heading says it. Groups don't share memory, skills or settings: those still belong to each project.
 
@@ -179,7 +179,9 @@ Grove Bench also starts on the landing screen. The threads you had open are list
 
 ### When a project's folder isn't there
 
-If a project's folder isn't found when Grove Bench starts, such as one on a drive that isn't connected, the project stays in the list and says so, and its threads aren't listed. They are kept: connect the drive or put the folder back, then restart Grove Bench. Removing the project meanwhile also deletes its threads that run in the project folder.
+If a project's folder isn't found when Grove Bench starts, such as one on a drive that isn't connected, the project stays in the list and says so, and its threads aren't listed. They are kept: connect the drive or put the folder back, then restart Grove Bench, and they are back as they were, open, unread or snoozed. Removing the project meanwhile also deletes its threads that run in the project folder.
+
+If git doesn't answer for a project when Grove Bench starts, its threads are listed as they were last time, and a message says so.
 
 ### When a project was deleted and cloned again
 

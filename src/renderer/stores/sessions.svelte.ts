@@ -85,6 +85,16 @@ class SessionStore {
    *  reconnect the first time the user focuses them. */
   deferredResume = $state<Record<string, boolean>>({});
 
+  /** Which threads were open couldn't be read (app-state.json is locked), so
+   *  they all look closed. That isn't saved, and nothing is deleted for it. */
+  openUnknown = $state(false);
+
+  /** Threads that were open, and unread, when Grove Bench last ran but didn't
+   *  load this time (their project's folder is missing, say). Saved with the
+   *  loaded ones, so they come back as they were. */
+  awayOpen = $state.raw<string[]>([]);
+  awayUnread = $state.raw<string[]>([]);
+
   /** Threads being deleted: shown as stopped, like closed ones, until main is
    *  done. */
   deleting = $state.raw<ReadonlySet<string>>(new Set());
@@ -154,6 +164,21 @@ class SessionStore {
       this.deferredResume = next;
     }
   }
+
+  /** The user closed the thread (or is deleting it): stopped, and not an open
+   *  tab. Counted, so an agent that was still starting for it, which reports
+   *  in after this, can be told from one started since. */
+  markClosed(id: string) {
+    this.closeCounts.set(id, this.closeCount(id) + 1);
+    this.updateStatus(id, 'stopped');
+    this.clearDeferredResume(id);
+  }
+
+  /** How many times the thread was closed this run. */
+  closeCount(id: string): number {
+    return this.closeCounts.get(id) ?? 0;
+  }
+  private readonly closeCounts = new Map<string, number>();
 
   get activeSession() {
     return this.sessions.find((s) => s.id === this.activeSessionId) ?? null;
@@ -273,6 +298,8 @@ class SessionStore {
     this.removeFromRecentlyClosed(id);
     this.clearNeedsAttention(id);
     this.clearDeferredResume(id);
+    if (this.awayOpen.includes(id)) this.awayOpen = this.awayOpen.filter((x) => x !== id);
+    if (this.awayUnread.includes(id)) this.awayUnread = this.awayUnread.filter((x) => x !== id);
     // Back to the landing screen rather than jumping into another conversation.
     if (this.activeSessionId === id) this.activeSessionId = null;
     this.lastLeftAt.delete(id);

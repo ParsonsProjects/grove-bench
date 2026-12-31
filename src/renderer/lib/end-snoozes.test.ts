@@ -54,6 +54,16 @@ describe('endSnoozes', () => {
     expect(mockGroveBench.notify).not.toHaveBeenCalled();
   });
 
+  it('ends that of a closed thread, but not of one that only looks closed', () => {
+    store.sessions = [{ ...store.sessions[0], status: 'stopped' }];
+    store.openUnknown = true;
+    endSnoozes(NOW);
+    expect(snoozeStore.has('a')).toBe(true);
+    store.openUnknown = false;
+    endSnoozes(NOW);
+    expect(snoozeStore.has('a')).toBe(false);
+  });
+
   it('brings one back early when it failed', () => {
     store.sessions = [{ ...store.sessions[0], status: 'error' }];
     endSnoozes(NOW);
