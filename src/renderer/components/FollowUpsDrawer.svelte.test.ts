@@ -453,6 +453,19 @@ describe('FollowUpsDrawer', () => {
     expect(again.container.querySelector<HTMLElement>('aside > .overflow-y-auto')!.scrollTop).toBe(140);
   });
 
+  it('takes the second of two quick clicks for the same one, not the next that moved up', async () => {
+    mockGroveBench.setFollowUpDone.mockClear();
+    mockGroveBench.closeFollowUp.mockClear();
+    followUpsStore.list = [fu()];
+    render(FollowUpsDrawer);
+    for (const name of ['Done', 'Close follow-up Add tests for refresh']) {
+      await fireEvent.click(screen.getByRole('button', { name }), { detail: 1 });
+      await fireEvent.click(screen.getByRole('button', { name }), { detail: 2 });
+    }
+    expect(mockGroveBench.setFollowUpDone).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.closeFollowUp).toHaveBeenCalledTimes(1);
+  });
+
   it('closes on Esc', async () => {
     render(FollowUpsDrawer);
     await fireEvent.keyDown(screen.getByRole('complementary', { name: 'Follow-ups' }), { key: 'Escape' });

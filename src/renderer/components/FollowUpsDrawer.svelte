@@ -30,6 +30,7 @@
   import { keepFocus } from '../lib/return-focus.js';
   import { heldFocus, nearestLeft, pickerHasEscape, type HeldFocus } from '../lib/list-focus.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
+  import { firstClick } from '../lib/first-click.js';
   import { nameList } from '../lib/name-list.js';
   import { openNewFollowUp } from '../lib/new-follow-up.js';
   import { followUpEndedBranch, followUpPriority, followUpPrompt, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
@@ -213,7 +214,7 @@
     onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); void keepIt(f); } }}
   >
     <span class="mr-auto">Delete it for good?</span>
-    <Button variant="outline-destructive" size="2xs" onclick={() => { asking = null; void run(() => followUpsStore.remove(f.id)); }} aria-label="Delete {f.title} for good">Delete</Button>
+    <Button variant="outline-destructive" size="2xs" onclick={firstClick(() => { asking = null; void run(() => followUpsStore.remove(f.id)); })} aria-label="Delete {f.title} for good">Delete</Button>
     <Button variant="subtle" size="2xs" autofocus onclick={() => keepIt(f)}>Keep it</Button>
   </div>
 {/snippet}
@@ -278,7 +279,7 @@
       <Button
         variant="subtle"
         size="2xs"
-        onclick={() => run(() => followUpsStore.setDone(f.id, true))}
+        onclick={firstClick(() => void run(() => followUpsStore.setDone(f.id, true)))}
         title="Mark this follow-up done: the work is finished"
       >Done</Button>
       <!-- Named for the follow-up, so it isn't taken for the ✕ that
@@ -286,7 +287,7 @@
       <Button
         variant="subtle"
         size="2xs"
-        onclick={() => run(() => followUpsStore.close(f.id))}
+        onclick={firstClick(() => void run(() => followUpsStore.close(f.id)))}
         title="Close this follow-up without doing it: it isn't needed, or won't be done. You can reopen it."
         aria-label="Close follow-up {f.title}"
       >Close</Button>
@@ -346,14 +347,14 @@
         <Button
           variant="quiet"
           size="2xs"
-          onclick={() => run(() => followUpsStore.setDone(f.id, true))}
+          onclick={firstClick(() => void run(() => followUpsStore.setDone(f.id, true)))}
           title="Mark this follow-up done: the work is finished"
           aria-label="Mark {f.title} done"
         >Done</Button>
         <Button
           variant="quiet"
           size="2xs"
-          onclick={() => run(() => followUpsStore.close(f.id))}
+          onclick={firstClick(() => void run(() => followUpsStore.close(f.id)))}
           title="Close this follow-up without doing it: it isn't needed, or won't be done. You can reopen it."
           aria-label="Close follow-up {f.title}"
         >Close</Button>
@@ -393,7 +394,7 @@
       <Button
         variant="subtle"
         size="2xs"
-        onclick={() => run(() => followUpsStore.setDone(f.id, false))}
+        onclick={firstClick(() => void run(() => followUpsStore.setDone(f.id, false)))}
         title="Open it again"
       >Reopen</Button>
       <Button

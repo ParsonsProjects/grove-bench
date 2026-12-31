@@ -383,6 +383,19 @@ describe('BoardPane follow-ups', () => {
     expect(mockGroveBench.closeFollowUp).toHaveBeenCalledWith('f1');
   });
 
+  it('takes the second of two quick clicks for the same one, not the next that moved up', async () => {
+    mockGroveBench.setFollowUpDone.mockClear();
+    mockGroveBench.closeFollowUp.mockClear();
+    followUpsStore.list = [fu('f1')];
+    render(BoardPane);
+    for (const name of ['Done', 'Close']) {
+      await fireEvent.click(screen.getByRole('button', { name }), { detail: 1 });
+      await fireEvent.click(screen.getByRole('button', { name }), { detail: 2 });
+    }
+    expect(mockGroveBench.setFollowUpDone).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.closeFollowUp).toHaveBeenCalledTimes(1);
+  });
+
   it("opens the New follow-up dialog from the column's +", async () => {
     render(BoardPane);
     await fireEvent.click(screen.getByRole('button', { name: 'New follow-up' }));
