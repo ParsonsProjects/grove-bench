@@ -86,6 +86,29 @@ describe('DraftPane', () => {
     await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(id, 'Fix API-12 login crash', undefined, undefined));
   });
 
+  it('starts in the background on Alt+Enter, leaving an empty draft in its place', async () => {
+    render(DraftPane);
+    const box = screen.getByLabelText('First message');
+    expect(screen.getByRole('button', { name: 'Start' })).toHaveAttribute('title', expect.stringContaining('Alt+Enter starts it in the background'));
+    await fireEvent.input(box, { target: { value: 'Fix the crash' } });
+    await fireEvent.keyDown(box, { key: 'Enter', altKey: true });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(store.activeSessionId).toBeNull();
+    expect(draftStore.draft).toMatchObject({ repoPath: '/repo/one', text: '' });
+    await waitFor(() => expect(screen.getByLabelText('First message')).toHaveValue(''));
+  });
+
+  it('needs a message to send to several models', async () => {
+    render(DraftPane);
+    draftStore.toggleAlsoTo({ agentId: 'claude-code', model: 'haiku', label: 'Haiku' });
+    const start = screen.getByRole('button', { name: 'Start' });
+    await waitFor(() => expect(start).toBeDisabled());
+    expect(start).toHaveAttribute('title', 'Write the message to send to all 2 first.');
+    await fireEvent.input(screen.getByLabelText('First message'), { target: { value: 'Fix the crash' } });
+    expect(start).toBeEnabled();
+    expect(start).toHaveAttribute('title', expect.stringContaining('Start 2 threads and send this message to each'));
+  });
+
   it('keeps Shift+Enter as a new line', async () => {
     render(DraftPane);
     await fireEvent.keyDown(screen.getByLabelText('First message'), { key: 'Enter', shiftKey: true });
@@ -306,7 +329,7 @@ describe('DraftPane drag and drop', () => {
     await screen.findByText('notes.md');
     const startButton = screen.getByRole('button', { name: 'Start' });
     expect(startButton).toBeEnabled();
-    expect(startButton).toHaveAttribute('title', 'Start the thread and send this message');
+    expect(startButton).toHaveAttribute('title', expect.stringMatching(/^Start the thread and send this message\./));
     await fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
     expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5">\nsteps\n</file>');

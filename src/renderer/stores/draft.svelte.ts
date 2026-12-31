@@ -23,6 +23,7 @@ import { saveFirstMessage } from '../lib/queue-storage.js';
 import { findControl } from '../lib/control-shortcuts.js';
 import { attachmentPayload, type AttachedFile } from '../lib/file-attachments.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
+import { branchFor, MAX_ALSO_TO, sameTarget, threadLabels, type AlsoTo } from '../lib/also-send.js';
 import { trackEvent } from '../lib/analytics.js';
 import { followUpsStore } from './followUps.svelte.js';
 import { followUpPrompt, type FollowUp } from '../../shared/follow-ups.js';
@@ -72,6 +73,9 @@ export interface Draft {
   /** The follow-up this draft was started from (openFollowUp): the thread
    *  is noted against it once it starts. */
   followUpId?: string;
+  /** More agents and models the first message goes to, each in a thread of
+   *  its own. As ticked: `alsoTo` leaves out those that don't apply now. */
+  alsoTo?: AlsoTo[];
 }
 
 /** Whether a draft has a first message to send: something typed, or
@@ -172,6 +176,10 @@ class DraftStore {
   /** Counts the times the draft was asked for, so one already on screen
    *  puts the keyboard back in its message box (DraftPane). */
   focusRequest = $state(0);
+
+  /** What Start in background last started, until its toast goes or one of
+   *  them is opened (BackgroundStartToast). */
+  startedOutOfSight = $state<{ ids: string[] } | null>(null);
 
   /** Guards against an older agent-info load landing after a newer one. */
   private infoRequest = 0;
@@ -521,6 +529,42 @@ class DraftStore {
     return control;
   }
 
+  /** Why the draft can only go to one agent as it is set up, or null. Each
+   *  thread needs a branch of its own, made for it. */
+  get oneAgentOnly(): string | null {
+    const d = this.draft;
+    if (!d) return null;
+    if (sessionStore.isFolderProject(d.repoPath)) return "This project isn't a git repository, so its threads would share one folder";
+    if (d.start.kind !== 'new') return 'Each thread needs a branch of its own: pick New branch first';
+    if (onGroupBranch(d)) return "Only one thread can be on the group's branch: give this one another name first";
+    return null;
+  }
+
+  /** What the draft starts on, as one of the agents it is sent to. */
+  get ownTarget(): AlsoTo {
+    const agentId = this.draft?.agentId ?? '';
+    const model = this.effectiveModel;
+    const label = this.models.find((m) => m.value === model)?.label || model || agentsStore.get(agentId)?.displayName || agentId;
+    return { agentId, model, label };
+  }
+
+  /** The other agents and models Start sends the message to: those ticked,
+   *  less the draft's own and any that can't be used now. */
+  get alsoTo(): AlsoTo[] {
+    if (!this.draft?.alsoTo || this.oneAgentOnly) return [];
+    const own = this.ownTarget;
+    return this.draft.alsoTo.filter((t) => !sameTarget(t, own) && this.offeredAgent(t.agentId));
+  }
+
+  /** Send the message to another agent or model as well, or no longer. */
+  toggleAlsoTo(target: AlsoTo): void {
+    const d = this.draft;
+    if (!d) return;
+    const picked = this.alsoTo;
+    if (picked.some((t) => sameTarget(t, target))) d.alsoTo = picked.filter((t) => !sameTarget(t, target));
+    else if (picked.length < MAX_ALSO_TO) d.alsoTo = [...picked, target];
+  }
+
   /** Where the draft runs. The mode stays as it is: a PR starts on the
    *  saved default like any branch (it used to switch to Plan, but a branch
    *  with an open PR is only listed as the PR, so your own branches did too). */
@@ -638,8 +682,12 @@ class DraftStore {
    *  Its row is in the sidebar from the moment this is called, under an id
    *  picked here, while main checks the branch and sets up. Returns whether
    *  it started; if main refuses, the row goes and the draft comes back with
-   *  the error. */
-  async start(): Promise<boolean> {
+   *  the error.
+   *  Its other agents (`alsoTo`) get a thread each once the first is under
+   *  way, so what main refuses for every one is said once, on the draft.
+   *  In the `background` the threads don't take the screen: an empty draft
+   *  set up the same way does. */
+  async start({ background = false } = {}): Promise<boolean> {
     const draft = this.draft;
     if (!draft) return false;
     // A copy: changes made to the draft object later must not leak into the
@@ -647,6 +695,8 @@ class DraftStore {
     const d = $state.snapshot(draft);
     if (d.start.kind === 'existing' && !d.start.branch) return false;
     if (this.attachmentProblem) return false;
+    const alsoTo = $state.snapshot(this.alsoTo);
+    if (alsoTo.length > 0 && !hasMessage(d)) return false;
     if (!sessionStore.repos.includes(d.repoPath)) {
       this.error = 'This project was removed. Pick another project at the bottom of the message box.';
       return false;
@@ -657,8 +707,23 @@ class DraftStore {
       this.error = `${name} is turned off. Turn it on in Settings → Agents, or pick another agent at the bottom of the message box.`;
       return false;
     }
-    this.discard();
-    const started = await this.launch(d, (message, onScreen) => {
+    // One message to several models would give their threads much the same
+    // automatic name, so each is named after its model. One thread is named
+    // as usual.
+    const own = this.ownTarget;
+    const labels = threadLabels([own, ...alsoTo], (id) => agentsStore.get(id)?.displayName ?? id);
+    const task = deriveSessionName(d.text.trim());
+    const nameOf = (label: string) => (task ? `${label}: ${task}` : label);
+    // The mode shown, for all of them: main falls back to an agent's own
+    // default when it doesn't have it.
+    const mode = this.controlValue(CONTROL_IDS.permissionMode);
+    if (background) this.startAnew(d);
+    else this.discard();
+    let refused = false;
+    // Named after its model, so it is started on that one, not on whatever
+    // the default is by then.
+    const started = await this.launch(alsoTo.length > 0 ? { ...d, model: own.model } : d, (message, onScreen) => {
+      refused = true;
       // Back to the draft, message and all, unless one with a message or
       // files has been opened since: that one is kept and the error goes in
       // a toast.
@@ -667,11 +732,54 @@ class DraftStore {
         this.error = message;
         void this.loadAgentInfo();
       }
-      if (this.draft !== draft || !onScreen) {
+      if (this.draft !== draft || !(onScreen || this.visible)) {
         sessionStore.setError(`The thread couldn't start: ${message}`);
       }
-    });
-    return started !== null;
+    }, { focus: !background, ...(alsoTo.length > 0 ? { name: nameOf(labels[0]) } : {}) });
+    if (refused) return false;
+    const others = alsoTo.map((target, i) => ({ ...target, label: labels[i + 1], name: nameOf(labels[i + 1]) }));
+    const ids = [started, ...await this.startOthers(d, others, mode, started)].filter((id) => id !== null);
+    if (background && ids.length > 0) this.startedOutOfSight = { ids };
+    return ids.length > 0;
+  }
+
+  /** Start a draft's other threads, one after the other, out of sight. The
+   *  ones main refuses are said together once all have been tried. `first`
+   *  is the thread started before them, if it wasn't closed meanwhile. */
+  private async startOthers(d: Draft, targets: (AlsoTo & { name: string })[], mode: string, first: string | null): Promise<string[]> {
+    const ids: string[] = [];
+    const errors: string[] = [];
+    // A group the draft starts is made with its first thread: the rest join it.
+    let groupId = d.groupId;
+    let last = first;
+    for (const { agentId, model, label, name } of targets) {
+      if (d.newGroupName && last) groupId = groupStore.groupOf(last)?.id;
+      const start = d.start.kind === 'new' && d.start.branchName.trim()
+        ? { ...d.start, branchName: branchFor(d.start.branchName.trim(), label) }
+        : d.start;
+      const { newGroupName, ...rest } = d;
+      const id = await this.launch({
+        ...rest, agentId, model, start,
+        // Another agent's controls are its own, but for the mode.
+        controls: { ...(agentId === d.agentId ? d.controls : {}), ...(mode ? { [CONTROL_IDS.permissionMode]: mode } : {}) },
+        ...(groupId ? { groupId } : newGroupName ? { newGroupName } : {}),
+      }, (message) => { errors.push(`${label}: ${message}`); }, { focus: false, name });
+      if (id) ids.push(id);
+      last = id ?? last;
+    }
+    if (errors.length > 0) {
+      sessionStore.setError(`${errors.length === 1 ? "One thread couldn't" : `${errors.length} threads couldn't`} start. ${errors.join(' ')}`);
+    }
+    return ids;
+  }
+
+  /** An empty draft in place of one just started in the background, in the
+   *  same project with the same agent settings, for the next message. */
+  private startAnew(d: Draft): void {
+    this.draft = { repoPath: d.repoPath, agentId: d.agentId, model: d.model, controls: d.controls, start: defaultStart(d.repoPath), text: '', attachments: [] };
+    this.error = '';
+    this.focusRequest++;
+    void this.prefillBaseBranch(d.repoPath);
   }
 
   /**
@@ -724,15 +832,18 @@ class DraftStore {
       }
       error = message;
       if (!setup.quiet) sessionStore.setError(`The thread couldn't start: ${message}`);
-    }, setup.focus ?? true);
+    }, { focus: setup.focus });
     return id ? { id } : { error };
   }
 
   /** Add the thread's row, create it in main and send `d.text` (with its
    *  attachments) as its first message once main has it. `refused` runs when
    *  main refuses a thread that is still open, with whether its row was on
-   *  screen. The new thread's id, or null when it didn't start. */
-  private async launch(d: Draft, refused: (message: string, onScreen: boolean) => void, focus = true): Promise<string | null> {
+   *  screen. `name` is one to keep, rather than a stand-in for the automatic
+   *  one. The new thread's id, or null when it didn't start. */
+  private async launch(
+    d: Draft, refused: (message: string, onScreen: boolean) => void, { focus = true, name }: { focus?: boolean; name?: string } = {},
+  ): Promise<string | null> {
     const text = d.text.trim();
     // Text files go in the message text; images and other files alongside it.
     const { tags, images, files } = attachmentPayload(d.attachments);
@@ -747,7 +858,7 @@ class DraftStore {
     const id = crypto.randomUUID().slice(0, 8);
     // Name the row from the message straight away; the automatic name
     // replaces it after the first reply.
-    const placeholderName = text ? deriveSessionName(text) : null;
+    const placeholderName = name ?? (text ? deriveSessionName(text) : null);
     // The row replaces the draft's now, not once main's checks are done:
     // they run git a few times, which takes a while on Windows. Every thread
     // shows as starting until main says otherwise.
@@ -794,7 +905,7 @@ class DraftStore {
         dropRow(id);
         return null;
       }
-      const opts = { ...this.buildOpts(d, baseBranch), id };
+      const opts = { ...this.buildOpts(d, baseBranch), id, ...(name ? { displayName: name } : {}) };
       const result = await window.groveBench.createSession(opts);
       const mode = d.start.kind === 'folder' ? 'direct' : d.start.kind;
       trackEvent('session_created', {

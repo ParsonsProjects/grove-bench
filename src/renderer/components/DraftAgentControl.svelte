@@ -12,6 +12,7 @@
   import { controlSummary } from '../lib/control-hint.js';
   import { controlForKey, controlSpoken } from '../lib/control-shortcuts.js';
   import AgentSettingsPanel from './AgentSettingsPanel.svelte';
+  import DraftAlsoTo from './DraftAlsoTo.svelte';
   import AgentSettingsTrigger from './AgentSettingsTrigger.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
 
@@ -48,6 +49,7 @@
       {modelLabel}
       mode={summary.mode}
       details={summary.details}
+      more={draftStore.alsoTo.length}
       {open}
       onclick={() => open = !open}
     />
@@ -65,5 +67,6 @@
       valueOf={(id: string) => draftStore.controlValue(id)}
       oncontrol={(id: string, value: string) => draftStore.setControl(id, value)}
     />
+    <DraftAlsoTo agents={offered} />
   {/if}
 </StatusBarPopover>

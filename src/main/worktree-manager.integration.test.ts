@@ -69,6 +69,15 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
+describe('making a thread with a name, with real git', () => {
+  it('keeps it as one the user gave, so automatic naming leaves it', async () => {
+    const manager = new WorktreeManager();
+    await manager.create({ repoPath: repo, branchName: 'n1', id: 'b1', displayName: 'Opus: Fix it' });
+    expect(readManifest().b1).toMatchObject({ displayName: 'Opus: Fix it', displayNameSource: 'user' });
+    expect(await manager.getDisplayNameState('b1')).toEqual({ displayName: 'Opus: Fix it', source: 'user' });
+  });
+});
+
 describe('switching branch while an operation is unfinished, with real git', () => {
   const at = (cwd: string, message: string, text: string) => {
     fs.writeFileSync(path.join(cwd, 'a.txt'), text);

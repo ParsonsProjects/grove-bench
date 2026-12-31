@@ -22,6 +22,8 @@ export interface WorktreeConfig {
   id?: string;
   /** Which adapter will run in this worktree (for generating agent-specific settings). */
   adapterType?: string;
+  /** The thread's name, kept as one the user gave it. */
+  displayName?: string;
 }
 
 /** A folder the user picked to add as a project. A folder outside any git
@@ -104,6 +106,10 @@ export interface CreateSessionOpts {
   /** Starting values for the agent's other controls (effort, thinking, …),
    *  keyed by control id. Values the model doesn't offer are ignored. */
   controls?: Record<string, string>;
+  /** The thread's name, kept as one the user gave it: a message sent to
+   *  several models names each thread after its model. For a thread in its
+   *  own worktree; one in the project folder is named as usual. */
+  displayName?: string;
 }
 
 /** 'sleeping': an open conversation whose agent process was shut down after

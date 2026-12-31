@@ -150,7 +150,7 @@ Use the user-facing words in any new UI text, help page or doc. See `docs/projec
 - **Beside it** (`SideDock.svelte`): one panel at a time, for Changes, Branch, Terminal, Preview and Files or for the Focus panel, a subagent and bookmarks. Under 760px, or at full width, it covers the chat
 - **The Branch tab** (`PrPanel.svelte`): the branch (switched at the top) and under it its pull request, from push to merged, for the thread's project or a linked one (`ProjectSwitch`, shared with Changes). `PrCheckout` draws one: the checks (`PrChecks`) and the comments to read and send to the agent (`PrComments`) scroll; the next step stays at the foot (`PrFoot`). Asks to the agent (`AgentAsk`) queue while it works. The header's `PrButton` opens it and keeps every project's PR polled. `prStore` and main's PR and push calls are keyed by checkout id (`src/shared/checkout-id.ts`): the thread's id, or that and the linked project's folder
 - **The Files tab** (`FilesPanel.svelte`): the files you attached, the agent made and tools returned (`threadItemsStore`). The activity popup's Files row opens it
-- **A new thread** (`DraftPane.svelte`): the same layout, empty. The message box's foot has the agent's settings (`DraftAgentControl`) and where it runs (`DraftWhere`)
+- **A new thread** (`DraftPane.svelte`): the same layout, empty. The message box's foot has the agent's settings (`DraftAgentControl`, whose `DraftAlsoTo` sends the message to more models, a thread each) and where it runs (`DraftWhere`)
 - Popups that hold settings are a line each (`PopupRow.svelte`), never columns
 - A row's actions (close, rename, export...) live in `Sidebar.svelte`, which hands them to the header through `threadActions.svelte.ts`
 

@@ -467,6 +467,146 @@ describe('draftStore other projects the thread works in', () => {
   });
 });
 
+describe('sending to other agents and models too', () => {
+  const haiku = { agentId: 'claude-code', model: 'haiku', label: 'Haiku' };
+  const codex = { agentId: 'codex', model: 'gpt', label: 'GPT' };
+  const created = () => createSessionMock().mock.calls.map(([opts]) => opts as Record<string, unknown>);
+  const rows = () => store.sessions.map((s) => s.displayName);
+  interface Opts { id: string; adapterType: string; model: string }
+  const confirm = (o: Opts) => Promise.resolve({ id: o.id, branch: `grove/${o.id}`, agentType: o.adapterType });
+  /** What main does with each thread it is asked for. */
+  const onCreate = (reply: (o: Opts) => Promise<unknown>) => {
+    (mockGroveBench as unknown as { createSession: unknown }).createSession = vi.fn(reply);
+  };
+
+  beforeEach(async () => {
+    let n = 0;
+    vi.mocked(crypto.randomUUID).mockImplementation(() => `id${++n}` as ReturnType<typeof crypto.randomUUID>);
+    onCreate(confirm);
+    store.clearError();
+    draftStore.startedOutOfSight = null;
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setModel('opus');
+    draftStore.setText('Fix the login');
+  });
+
+  it('starts a thread for each, named after its model, and opens the first', async () => {
+    draftStore.setControl('permissionMode', 'plan');
+    draftStore.setControl('effort', 'high');
+    draftStore.toggleAlsoTo(haiku);
+    draftStore.toggleAlsoTo(codex);
+    expect(await draftStore.start()).toBe(true);
+
+    expect(created()).toMatchObject([
+      { adapterType: 'claude-code', model: 'opus', displayName: 'Opus: Fix the login', permissionMode: 'plan', controls: { effort: 'high' } },
+      { adapterType: 'claude-code', model: 'haiku', displayName: 'Haiku: Fix the login', permissionMode: 'plan', controls: { effort: 'high' } },
+      { adapterType: 'codex', model: 'gpt', displayName: 'GPT: Fix the login', permissionMode: 'plan' },
+    ]);
+    // Another agent's effort levels are its own.
+    expect(created()[2].controls ?? {}).not.toHaveProperty('effort');
+    expect(mockGroveBench.sendMessage.mock.calls.map(([, text]) => text)).toEqual(['Fix the login', 'Fix the login', 'Fix the login']);
+    expect(store.activeSessionId).toBe(created()[0].id);
+    expect(rows().sort()).toEqual(['GPT: Fix the login', 'Haiku: Fix the login', 'Opus: Fix the login']);
+    expect(draftStore.startedOutOfSight).toBeNull();
+  });
+
+  it('gives a thread of its own no name to keep', async () => {
+    await draftStore.start();
+    expect(created()).toHaveLength(1);
+    expect(created()[0]).not.toHaveProperty('displayName');
+  });
+
+  it('puts the model on the end of a branch name typed for the first', async () => {
+    draftStore.setStart({ kind: 'new', branchName: 'fix/login', baseBranch: 'main' });
+    draftStore.toggleAlsoTo(haiku);
+    await draftStore.start();
+    expect(created().map((o) => o.branchName)).toEqual(['fix/login', 'fix/login-haiku']);
+  });
+
+  it('starts none of the others when main refuses the first, and gives the draft back whole', async () => {
+    createSessionMock().mockRejectedValueOnce(new Error('No'));
+    draftStore.toggleAlsoTo(haiku);
+    expect(await draftStore.start()).toBe(false);
+    expect(created()).toHaveLength(1);
+    expect(draftStore.error).toBe('No');
+    expect(draftStore.draft?.text).toBe('Fix the login');
+    expect(draftStore.alsoTo).toEqual([haiku]);
+  });
+
+  it('says which of the others were refused, and starts the rest', async () => {
+    onCreate((o) => (o.model === 'haiku' ? Promise.reject(new Error('No room.')) : confirm(o)));
+    draftStore.toggleAlsoTo(haiku);
+    draftStore.toggleAlsoTo(codex);
+    expect(await draftStore.start()).toBe(true);
+    expect(store.error).toBe("One thread couldn't start. Haiku: No room.");
+    expect(rows().sort()).toEqual(['GPT: Fix the login', 'Opus: Fix the login']);
+    expect(draftStore.draft).toBeNull();
+  });
+
+  it('still starts the others when the first is closed while it starts', async () => {
+    let finish!: () => void;
+    onCreate((o) => (o.model === 'haiku' ? confirm(o) : new Promise((r) => { finish = () => r(confirm(o)); })));
+    draftStore.toggleAlsoTo(haiku);
+    const started = draftStore.start();
+    store.updateStatus(created()[0].id as string, 'stopped');
+    finish();
+    await started;
+    expect(created().map((o) => o.model)).toEqual(['opus', 'haiku']);
+  });
+
+  it('puts them all in the group the draft starts', async () => {
+    groupStore.ready = true;
+    draftStore.draft!.newGroupName = 'Login';
+    draftStore.toggleAlsoTo(haiku);
+    draftStore.toggleAlsoTo(codex);
+    await draftStore.start();
+    expect(groupStore.groups).toMatchObject([{ name: 'Login', sessionIds: created().map((o) => o.id) }]);
+    expect(created()).toHaveLength(3);
+  });
+
+  it('leaves out the draft\'s own model, agents turned off and more than four', () => {
+    for (const model of ['a', 'b', 'c', 'd', 'e']) draftStore.toggleAlsoTo({ agentId: 'codex', model, label: model });
+    expect(draftStore.alsoTo.map((t) => t.model)).toEqual(['a', 'b', 'c', 'd']);
+    draftStore.toggleAlsoTo({ agentId: 'codex', model: 'a', label: 'a' });
+    expect(draftStore.alsoTo.map((t) => t.model)).toEqual(['b', 'c', 'd']);
+    agentsStore.list = agentsStore.list.map((a) => (a.id === 'codex' ? { ...a, stage: 'alpha' as const } : a));
+    expect(draftStore.alsoTo).toEqual([]);
+
+    draftStore.toggleAlsoTo(haiku);
+    draftStore.setModel('haiku');
+    expect(draftStore.alsoTo).toEqual([]);
+  });
+
+  it('goes to one agent only where the threads would share a branch or folder', async () => {
+    draftStore.toggleAlsoTo(haiku);
+    draftStore.setStart({ kind: 'folder' });
+    expect(draftStore.oneAgentOnly).toMatch(/branch of its own/);
+    expect(draftStore.alsoTo).toEqual([]);
+    await draftStore.start();
+    expect(created()).toHaveLength(1);
+  });
+
+  it('starts them all in the background, with an empty draft on the same settings in place', async () => {
+    draftStore.toggleAlsoTo(haiku);
+    expect(await draftStore.start({ background: true })).toBe(true);
+    expect(store.activeSessionId).toBeNull();
+    expect(draftStore.visible).toBe(true);
+    expect(draftStore.draft).toMatchObject({ repoPath: '/repo/one', agentId: 'claude-code', text: '' });
+    expect(draftStore.effectiveModel).toBe('opus');
+    expect(draftStore.alsoTo).toEqual([]);
+    expect(draftStore.startedOutOfSight?.ids).toEqual(created().map((o) => o.id));
+  });
+
+  it('brings a refused message back into the empty draft', async () => {
+    createSessionMock().mockRejectedValueOnce(new Error('No'));
+    expect(await draftStore.start({ background: true })).toBe(false);
+    expect(draftStore.draft?.text).toBe('Fix the login');
+    expect(draftStore.error).toBe('No');
+    expect(store.error).toBeNull();
+  });
+});
+
 describe('draftStore.cycleControl', () => {
   it('steps to the next option and round again, by id or by what the control stands in for', async () => {
     mockGroveBench.getAdapterControls.mockResolvedValue([

@@ -27,6 +27,7 @@
   import MemoryToast from './components/MemoryToast.svelte';
   import CleanupToast from './components/CleanupToast.svelte';
   import TrashedThreadsToast from './components/TrashedThreadsToast.svelte';
+  import BackgroundStartToast from './components/BackgroundStartToast.svelte';
   import DoneToast from './components/DoneToast.svelte';
   import CutOffToast from './components/CutOffToast.svelte';
   import { sessionPreviewStore } from './stores/sessionPreviews.svelte.js';
@@ -962,6 +963,7 @@
   <CleanupToast />
   <TrashedThreadsToast />
   <DoneToast />
+  <BackgroundStartToast />
   <CutOffToast
     threads={cutOffToastThreads}
     onContinueAll={continueAllCutOffs}

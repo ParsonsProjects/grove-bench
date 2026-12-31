@@ -134,6 +134,13 @@
    *  project is a plain folder; with an older git, rewinding fails. */
   const gitMissing = $derived(!!store.prerequisites && !gitReady(store.prerequisites));
 
+  /** How many more agents and models the message goes to. */
+  const alsoTo = $derived(draftStore.alsoTo.length);
+  /** What Start does, in words, for its tooltip. */
+  const startTitle = $derived(alsoTo > 0
+    ? `Start ${alsoTo + 1} threads and send this message to each`
+    : `Start the thread${draftStore.sendsMessage ? ' and send this message' : ''}`);
+
   /** Why Start is off, in words, for its tooltip and for Enter. */
   const startBlocker = $derived.by(() => {
     if (!draft) return null;
@@ -142,6 +149,7 @@
     if (credentials === 'no-agent') return 'No agent is available to start this thread.';
     if (start?.kind === 'existing' && !start.branch) return 'Pick a branch or pull request first.';
     if (reading > 0) return 'Reading the attached files…';
+    if (alsoTo > 0 && !draftStore.sendsMessage) return `Write the message to send to all ${alsoTo + 1} first.`;
     return draftStore.attachmentProblem;
   });
   const canStart = $derived(!!draft && !startBlocker);
@@ -326,19 +334,26 @@
   /** Start from the larger editor. Closed first: starting takes the draft,
    *  and this pane with it, away. When Start is off, why shows in the
    *  editor, which covers the note over the box. */
-  function startExpanded() {
+  function startExpanded(background = false) {
     if (!canStart) {
       if (startBlocker) nudged = true;
       return;
     }
     expanded = false;
-    void draftStore.start();
+    void draftStore.start({ background });
+  }
+  /** Alt+Enter, in either box. */
+  function startsInBackground(e: KeyboardEvent): boolean {
+    return e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing;
   }
   function handleExpandedKeydown(e: KeyboardEvent) {
     plainPaste = isPlainPaste(e);
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing) {
       e.preventDefault();
       startExpanded();
+    } else if (startsInBackground(e)) {
+      e.preventDefault();
+      startExpanded(true);
     }
   }
   /** Why Start is off, said in the editor. What to do about credentials or
@@ -496,7 +511,7 @@
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (canStart) void draftStore.start();
+      if (canStart) void draftStore.start({ background: startsInBackground(e) });
       else if (startBlocker) nudged = true;
     }
   }
@@ -762,9 +777,9 @@
         <Button
           variant="default"
           size="icon-sm"
-          onclick={() => draftStore.start()}
+          onclick={(e: MouseEvent) => draftStore.start({ background: e.altKey })}
           disabled={!canStart}
-          title={startBlocker ?? `Start the thread${draftStore.sendsMessage ? ' and send this message' : ''}`}
+          title={startBlocker ?? `${startTitle}. Alt+Enter starts ${alsoTo > 0 ? 'them' : 'it'} in the background`}
           aria-label="Start"
         >
           <ArrowUpIcon />
@@ -812,11 +827,14 @@
           {/if}
         </span>
         <Button variant="subtle" size="sm" onclick={() => (expanded = false)}>Done</Button>
+        <Button variant="subtle" size="sm" onclick={() => startExpanded(true)} disabled={!canStart} title={expandedBlocker ?? 'Start without opening the thread, and write another (Alt+Enter)'}>
+          Start in background
+        </Button>
         <Button
           size="sm"
-          onclick={startExpanded}
+          onclick={() => startExpanded()}
           disabled={!canStart}
-          title={expandedBlocker ?? `Start the thread${draft.text.trim() ? ' and send this message' : ''}`}
+          title={expandedBlocker ?? startTitle}
         >
           Start
         </Button>
