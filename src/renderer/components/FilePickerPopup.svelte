@@ -204,7 +204,7 @@
           title="Attach {thread.label}"
           class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selectedIndex && menuItemActive)}
           onmousemove={() => { if (selectedIndex !== i) selection.select(i); }}
-          onmousedown={() => pick(i)}
+          onmousedown={(e) => { if (e.button === 0) pick(i); }}
         >
           <ThreadChoiceRow {thread} />
         </div>
@@ -228,7 +228,7 @@
           title={item.entry.path}
           class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selectedIndex && menuItemActive)}
           onmousemove={() => { if (selectedIndex !== i) selection.select(i); }}
-          onmousedown={() => pick(i)}
+          onmousedown={(e) => { if (e.button === 0) pick(i); }}
         >
           {#if item.entry.isDir}<FolderIcon class="size-3 text-muted-foreground" aria-hidden="true" />{:else}<FileIcon class="size-3 text-muted-foreground" aria-hidden="true" />{/if}
           <span class="shrink-0 text-foreground">{item.entry.filename}{item.entry.isDir ? '/' : ''}</span>

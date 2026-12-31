@@ -137,7 +137,7 @@
             title={row.kind === 'thread' ? row.thread.label : row.kind === 'pr' ? `#${row.pr.number} ${row.pr.title}` : undefined}
             class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selected && menuItemActive)}
             onmousemove={() => { if (selected !== i) { selection.select(i); moved = false; } }}
-            onmousedown={() => pick(row)}
+            onmousedown={(e) => { if (e.button === 0) pick(row); }}
           >
             {#if row.kind === 'thread'}
               <ThreadChoiceRow thread={row.thread} />

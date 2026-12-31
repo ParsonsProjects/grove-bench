@@ -1202,7 +1202,7 @@
                     role="option"
                     aria-selected={i === dropdownIndex}
                     tabindex="-1"
-                    onmousedown={() => selectDropdownEntry(entry)}
+                    onmousedown={(e) => { if (e.button === 0) selectDropdownEntry(entry); else e.preventDefault(); }}
                     onmouseenter={() => dropdownIndex = i}
                     class="{menuItem()} {i === dropdownIndex ? menuItemActive : ''}"
                   >

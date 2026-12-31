@@ -417,3 +417,19 @@ describe('A change that the lines as drawn hide', () => {
     expect(reviewStore.getComments(SID)[0].snippet).toBe(code);
   });
 });
+
+describe('The files listed as you filter', () => {
+  it('open with the main button only', async () => {
+    const { row, shows, getByRole } = open([entry('a.ts'), entry('b.ts')]);
+    await shows('new a.ts');
+    const filter = getByRole('combobox', { name: 'Filter files' });
+    await fireEvent.focus(filter);
+    await fireEvent.input(filter, { target: { value: 'b.ts' } });
+    const listed = getByRole('option', { name: /b\.ts/ });
+    // Cancelled, so the box keeps the keyboard and the list stays.
+    expect(await fireEvent.mouseDown(listed, { button: 2 })).toBe(false);
+    expect(row('b.ts:false')).not.toHaveAttribute('aria-current');
+    await fireEvent.mouseDown(listed);
+    expect(row('b.ts:false')).toHaveAttribute('aria-current', 'true');
+  });
+});

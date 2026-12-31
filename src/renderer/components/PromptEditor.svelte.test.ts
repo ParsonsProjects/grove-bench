@@ -524,6 +524,16 @@ describe('PromptEditor: threads and pull requests', () => {
     expect(mockGroveBench.getPrReference).toHaveBeenCalledWith('/repo', 12);
   });
 
+  it('attaches the pull request clicked with the main button only', async () => {
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('like #picker');
+    const row = await screen.findByRole('option', { name: /Branch picker/ });
+    await fireEvent.mouseDown(row, { button: 2 });
+    expect(box.value).toBe('like #picker');
+    await fireEvent.mouseDown(row);
+    expect(box.value).toBe('like #12 ');
+  });
+
   it('sends a number that is no open pull request on Enter, and looks it up on Tab', async () => {
     const submit = sentTo();
     render(PromptEditor, { sessionId: SID });

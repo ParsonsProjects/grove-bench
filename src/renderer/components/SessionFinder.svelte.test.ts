@@ -216,6 +216,14 @@ describe('SessionFinder', () => {
     expect(onclose).toHaveBeenCalledWith('s2');
   });
 
+  it('opens nothing on a right-click', async () => {
+    const onclose = vi.fn();
+    render(SessionFinder, { onclose });
+    await typeQuery('parser');
+    await fireEvent.mouseDown(snippetMark('parser'), { button: 2 });
+    expect(onclose).not.toHaveBeenCalled();
+  });
+
   it('does not run a content search for queries under 2 characters', async () => {
     render(SessionFinder, { onclose: vi.fn() });
     await typeQuery('p');
