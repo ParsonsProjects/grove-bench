@@ -25,6 +25,12 @@ const MAX_TEXT = 3_000_000;
  *  its files, or only part of its messages. */
 export type Saved = 'all' | 'text' | 'part';
 
+/** What the message box's note button is called, with `count` put aside. */
+export function putAsideLabel(count: number): string {
+  if (count === 0) return 'Put aside';
+  return count === 1 ? '1 message put aside' : `${count} messages put aside`;
+}
+
 const isEmpty = (p: { text: string; attachments: readonly AttachedFile[] }) => !p.text.trim() && p.attachments.length === 0;
 
 function isStashed(value: unknown): value is StashedPrompt {

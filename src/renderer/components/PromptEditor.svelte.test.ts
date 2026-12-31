@@ -107,7 +107,8 @@ describe('PromptEditor: rewind', () => {
     expect(messageStore.getDraft(SID)).toBe('try again');
     // What was typed isn't lost, and the box says where it went.
     expect(promptStash.list(SID).map((p) => p.text)).toEqual(['half-typed']);
-    expect(getByText('What you had typed is put aside. Alt+S in the empty box brings it back.')).toBeInTheDocument();
+    expect(getByText('What you had typed is put aside. The note button, "1 message put aside", brings it back.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1 message put aside' })).toBeInTheDocument();
     promptStash.clear(SID);
   });
 
@@ -1385,6 +1386,7 @@ describe('PromptEditor: messages put aside', () => {
     expect(box().value).toBe('half a\nmessage');
     expect(messageStore.getAttachments(SID)).toEqual([image]);
     expect(aside()).toEqual([]);
+    expect(screen.queryByText(/^Put aside\./)).not.toBeInTheDocument();
   });
 
   it('works on a Russian layout, once while held, and not with Ctrl (AltGr)', async () => {
@@ -1409,6 +1411,8 @@ describe('PromptEditor: messages put aside', () => {
     expect(box().value).toBe('older');
     await waitFor(() => expect(box()).toHaveFocus());
     expect(aside()).toEqual(['newer', 'typed']);
+    // The box isn't empty, so Alt+S wouldn't bring it back.
+    expect(screen.getByText('What you had typed is put aside. The note button, "2 messages put aside", brings it back.')).toBeInTheDocument();
   });
 
   it('has a button in its list too, off with nothing to put aside', async () => {
