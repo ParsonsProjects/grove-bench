@@ -257,6 +257,42 @@ describe('EventSearchIndex', () => {
     expect(searchEvents(events, 'migrate')).toEqual(hits);
   });
 
+  describe('a call whose input changes', () => {
+    const plan = (id: string, ...entries: string[]): AgentEvent => ({ type: 'tool_update', toolUseId: id, toolInput: { entries } });
+    const start = (id: string): AgentEvent => ({ type: 'assistant_tool_use', toolName: 'plan', toolInput: {}, toolUseId: id, uuid: id });
+    const events: AgentEvent[] = [
+      { type: 'user_message', text: 'the parser is broken' },
+      start('p'),
+      plan('p', 'fix the parser: pending', 'old step'),
+      plan('p', 'fix the parser: working'),
+      plan('p', 'fix the parser: done', 'new step'),
+      { type: 'tool_result', toolUseId: 'p', content: 'parser done' },
+    ];
+    const found = (query: string, of = events, limit = 100) =>
+      searchEvents(of, query, limit, { mode: 'words' }).map((h) => (h.wordsApart ? [h.eventIndex, 'apart'] : h.eventIndex));
+
+    it('is found once, in its newest version, and its result by itself', () => {
+      expect(found('parser')).toEqual([5, 4, 0]);
+      expect(found('parser', events, 3)).toEqual([5, 4, 0]);
+    });
+
+    it('is found by what only one version says', () => {
+      expect(found('old step')).toEqual([2]);
+      expect(found('working')).toEqual([3]);
+      expect(found('new step')).toEqual([4]);
+    });
+
+    it('is found by the version holding the words as typed, over a newer one holding them apart', () => {
+      const versions = [start('p'), plan('p', 'run the tests'), plan('p', 'tests: run')];
+      expect(found('run the tests', versions)).toEqual([1]);
+      expect(found('run tests', versions)).toEqual([[2, 'apart']]);
+    });
+
+    it('is another call when the agent uses its id again', () => {
+      expect(found('parser', [start('p'), plan('p', 'the parser'), start('p'), plan('p', 'the parser')])).toEqual([3, 1]);
+    });
+  });
+
   it('indexes only events appended since the last call, keeping absolute indices', () => {
     const index = new EventSearchIndex();
     index.append(events.slice(0, 2));
