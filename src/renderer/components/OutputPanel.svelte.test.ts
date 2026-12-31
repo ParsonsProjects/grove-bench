@@ -404,6 +404,39 @@ describe('OutputPanel — bookmark jumps', () => {
     messageStore.destroySession(session);
   });
 
+  it.each([
+    ['goes to the reply', ['the answer']],
+    ['goes to neither of two replies', ['the answer', 'more of it']],
+  ])('%s for a bookmark with the place of the thinking that has its uuid', async (_what, replies) => {
+    const scrolledTo: (string | undefined)[] = [];
+    Element.prototype.scrollIntoView = function (this: HTMLElement) { scrolledTo.push(this.dataset.msgId); };
+    const session = `shared-uuid-${replies.length}`;
+    store.activeSessionId = session;
+    messageStore.setHistoryLoaded(session, true);
+    messageStore.setViewMode(session, 'focus');
+    messageStore.replayEvents(session, [
+      { type: 'user_message', text: 'ask', uuid: 'u' },
+      { type: 'thinking', thinking: 'let me see', uuid: 'both' },
+      ...replies.map((text) => ({ type: 'assistant_text' as const, text, uuid: 'both' })),
+    ]);
+    mockGroveBench.findEventIndexByUuid.mockResolvedValue(1);
+    render(OutputPanel, { sessionId: session });
+
+    messageStore.requestJump(session, { eventIndex: 1, uuid: 'both', bookmarkId: '' });
+
+    await vi.waitFor(() => expect(messageStore.pendingJumpBySession[session]).toBeUndefined());
+    if (replies.length === 1) {
+      const reply = messageStore.getMessages(session).find((m) => m.kind === 'text')!.id;
+      await vi.waitFor(() => expect(scrolledTo).toContain(reply));
+    } else {
+      expect(await screen.findByText("Couldn't find this message in the thread")).toBeInTheDocument();
+      expect(scrolledTo).toEqual([]);
+    }
+    expect(messageStore.getViewMode(session)).toBe('focus');
+    mockGroveBench.findEventIndexByUuid.mockReset().mockResolvedValue(null);
+    messageStore.destroySession(session);
+  });
+
   it('waits for the thread to be open again when the user switches away mid-jump', async () => {
     Element.prototype.scrollIntoView = vi.fn();
     store.activeSessionId = SID;

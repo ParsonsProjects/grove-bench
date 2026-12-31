@@ -624,8 +624,18 @@
     // Switched away meanwhile: this chat stands still, so the target may not
     // be in it yet. A bookmark's jump waits until it's open again.
     if (!found || !threadOpen) return false;
-    if (uuid && !allMessages.some((m) => m.id === found && 'uuid' in m && m.uuid === uuid)) return false;
-    const id = await revealMessage(found);
+    if (uuid && !messagesOf(uuid).some((m) => m.id === found)) return false;
+    await showMessage(found);
+    return true;
+  }
+
+  function messagesOf(uuid: string): ChatMessage[] {
+    return thread.filter((m) => 'uuid' in m && m.uuid === uuid);
+  }
+
+  /** Reveal a message, ring it and scroll to it. */
+  async function showMessage(target: string) {
+    const id = await revealMessage(target);
     currentMatchId = id;
     // Stop following new output, or the next streamed chunk snaps back to the
     // bottom before the smooth scroll has moved far enough to say so itself.
@@ -638,7 +648,6 @@
       if (fold) fold.open = true;
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
-    return true;
   }
 
   /** Draw a message of the thread, whatever the view leaves out of it (rows
@@ -764,6 +773,17 @@
           finishJump(req);
           return;
         }
+      }
+      // Some agents give their thinking and their reply one uuid, and older
+      // bookmarks on the reply have the thinking's place, the first with it.
+      // From there on everything is loaded: go to the reply if it's the only
+      // message with the uuid.
+      const named = ei != null && threadOpen ? messagesOf(req.uuid) : [];
+      if (named.length === 1) {
+        await showMessage(named[0].id);
+        clearHighlightOnInteraction = true;
+        finishJump(req);
+        return;
       }
     }
 
