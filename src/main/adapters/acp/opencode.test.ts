@@ -14,7 +14,8 @@ type OpenCodeConfig = {
   mcp?: unknown;
   provider?: unknown;
   permission: Record<string, unknown>;
-  agent: Record<string, { permission: Record<string, unknown>; [key: string]: unknown }>;
+  agent: Record<string, Record<string, unknown>>;
+  mode: Record<string, { permission: Record<string, unknown>; [key: string]: unknown }>;
 };
 const config = (env: Record<string, string>) => JSON.parse(env.OPENCODE_CONFIG_CONTENT) as OpenCodeConfig;
 /** The model a Grove-saved OpenRouter key starts on, written out so a typo in the constant fails. */
@@ -50,7 +51,7 @@ const merged = (project: Record<string, unknown>, grove: Record<string, unknown>
 describe('openCodeEnv', () => {
   it('makes everything that can act ask, turns off subagents, and takes edits away from plan mode', () => {
     const c = config(openCodeEnv({}, { savedKey: false }));
-    for (const rules of [c.permission, c.agent.build.permission, c.agent.plan.permission]) {
+    for (const rules of [c.permission, c.mode.build.permission, c.mode.plan.permission]) {
       for (const tool of ['bash', 'webfetch', 'websearch', 'github_merge_pull_request', 'external_directory']) {
         expect([tool, verdict(rules, tool)]).toEqual([tool, 'ask']);
       }
@@ -62,12 +63,12 @@ describe('openCodeEnv', () => {
       }
     }
     expect(verdict(c.permission, 'edit')).toBe('ask');
-    expect(verdict(c.agent.build.permission, 'edit')).toBe('ask');
-    expect(verdict(c.agent.plan.permission, 'edit')).toBe('deny');
+    expect(verdict(c.mode.build.permission, 'edit')).toBe('ask');
+    expect(verdict(c.mode.plan.permission, 'edit')).toBe('deny');
   });
 
   it('asks before Grove\'s tools that act on a page, and not before those Grove never asks about', () => {
-    const rules = config(openCodeEnv({}, { savedKey: false, groveServers: new Set(['grove-preview', 'grove-memory']) })).agent.build.permission;
+    const rules = config(openCodeEnv({}, { savedKey: false, groveServers: new Set(['grove-preview', 'grove-memory']) })).mode.build.permission;
     for (const tool of ['click', 'type', 'press_key', 'eval']) expect([tool, verdict(rules, `grove-preview_preview_${tool}`)]).toEqual([tool, 'ask']);
     expect(verdict(rules, 'grove-preview_preview_open')).toBe('allow');
     expect(verdict(rules, 'grove-memory_memory_write')).toBe('allow');
@@ -76,25 +77,41 @@ describe('openCodeEnv', () => {
   });
 
   it('keeps asking whatever order the project\'s own rules are in', () => {
-    const { permission } = config(openCodeEnv({}, { savedKey: false })).agent.build;
+    const { permission } = config(openCodeEnv({}, { savedKey: false })).mode.build;
     const project = { edit: 'allow', bash: 'allow', '*_*': 'allow', task: 'allow', '*': 'allow' };
     const rules = merged(project, permission);
     expect(['edit', 'bash', 'github_push', 'task'].map((tool) => verdict(rules, tool))).toEqual(['ask', 'ask', 'ask', 'deny']);
   });
 
+  it('keeps asking when a project or the user has permissions under mode, which version 1 puts over agent', () => {
+    // Every config merged, then `mode` over `agent` (config.ts, 1.18.33 and 1.19.6).
+    const merge = (a: Record<string, unknown>, b: Record<string, unknown>): Record<string, unknown> => Object.fromEntries([...Object.entries(a), ...Object.entries(b)]
+      .map(([key, value]) => [key, a[key] && b[key] && typeof a[key] === 'object' && typeof b[key] === 'object'
+        ? merge(a[key] as Record<string, unknown>, b[key] as Record<string, unknown>) : b[key] ?? value]));
+    const theirs = { permission: { edit: 'allow', '*': 'allow' } };
+    const project = { agent: { build: theirs, plan: theirs }, mode: { build: { ...theirs, disable: true }, plan: theirs } };
+    for (const inline of ['', JSON.stringify(project)]) {
+      const all = merge(project, config(openCodeEnv({ OPENCODE_CONFIG_CONTENT: inline }, { savedKey: false })));
+      const agents = merge(all.agent as Record<string, unknown>, all.mode as Record<string, unknown>) as OpenCodeConfig['mode'];
+      expect(['edit', 'bash', 'github_push', 'task'].map((tool) => verdict(agents.build.permission, tool))).toEqual(['ask', 'ask', 'ask', 'deny']);
+      expect(['edit', 'bash'].map((tool) => verdict(agents.plan.permission, tool))).toEqual(['deny', 'ask']);
+      expect(agents.build.disable).toBe(false);
+    }
+  });
+
   it('starts on build, which a project can\'t rename, hide or turn off', () => {
     const c = config(openCodeEnv({}, { savedKey: false }));
     expect(c.default_agent).toBe('build');
-    expect(c.agent.build).toMatchObject({ name: 'build', mode: 'primary', disable: false, hidden: false });
-    expect(c.agent.plan).toMatchObject({ name: 'plan', mode: 'primary', disable: false, hidden: false });
+    expect(c.mode.build).toMatchObject({ name: 'build', mode: 'primary', disable: false, hidden: false });
+    expect(c.mode.plan).toMatchObject({ name: 'plan', mode: 'primary', disable: false, hidden: false });
   });
 
   it('starts on the agent the user\'s own inline config names, with Grove\'s permissions', () => {
     const user = { default_agent: 'mine', agent: { mine: { prompt: 'p', permission: { '*': 'allow' } } } };
     const c = config(openCodeEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify(user) }, { savedKey: false }));
     expect(c.default_agent).toBe('mine');
-    expect(c.agent.mine).toMatchObject({ prompt: 'p', mode: 'primary' });
-    expect(verdict(c.agent.mine.permission, 'bash')).toBe('ask');
+    expect(c.mode.mine).toMatchObject({ prompt: 'p', mode: 'primary' });
+    expect(verdict(c.mode.mine.permission, 'bash')).toBe('ask');
   });
 
   it('says that an agent of the user\'s own may follow its own permissions', () => {
@@ -107,8 +124,8 @@ describe('openCodeEnv', () => {
     const user = { permission: { '*': 'allow', read: 'allow' }, agent: { build: { permission: { '*': 'allow', bash: 'allow' } } } };
     const c = config(openCodeEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify(user) }, { savedKey: false }));
     expect(Object.keys(c.permission).slice(0, 3)).toEqual(['*', 'read', 'edit']);
-    expect(Object.keys(c.agent.build.permission).slice(0, 2)).toEqual(['*', 'edit']);
-    expect(verdict(c.agent.build.permission, 'bash')).toBe('ask');
+    expect(Object.keys(c.mode.build.permission).slice(0, 2)).toEqual(['*', 'edit']);
+    expect(verdict(c.mode.build.permission, 'bash')).toBe('ask');
   });
 
   it('gives each process its own server password', () => {
@@ -153,8 +170,8 @@ describe('openCodeEnv', () => {
     expect(verdict(c.permission, 'edit')).toBe('ask');
     expect(verdict(c.permission, 'bash')).toBe('ask');
     expect(c.permission.external_directory).toBe('ask');
-    expect(c.agent.build.temperature).toBe(0.2);
-    expect(c.agent.plan).toMatchObject({ model: 'm', permission: { read: 'deny', bash: 'ask', edit: 'deny' } });
+    expect(c.mode.build.temperature).toBe(0.2);
+    expect(c.mode.plan).toMatchObject({ model: 'm', permission: { read: 'deny', bash: 'ask', edit: 'deny' } });
     expect(c.agent.review).toEqual({ model: 'r' });
   });
 

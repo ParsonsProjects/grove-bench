@@ -10,7 +10,9 @@
  *   mode or the user. Its own read-only tools (read, grep, glob, list, lsp,
  *   todo, skill) keep the user's rules. It sets them on the build and plan
  *   agents too, because agent-level permissions in a project's opencode.json
- *   win over the top level.
+ *   win over the top level. They are under `mode`, the older name for
+ *   `agent`: version 1 puts every config's `mode` over every `agent`, so
+ *   under `agent` a project's `mode` would undo them.
  * - A project's opencode.json can name another agent to start on
  *   (default_agent), or take build away, so both are set here. The user's
  *   other agents can still be picked, and can have permissions of their own:
@@ -37,7 +39,9 @@
  * OPENCODE_CONFIG_CONTENT the user already set.
  *
  * Read in the source of OpenCode 1.19.6 (opencode-ai) and 2.7.0
- * (@opencode/cli): config/config.ts, agent/agent.ts and permission/.
+ * (@opencode/cli): config/config.ts, agent/agent.ts and permission/. What
+ * their `debug agent` says of a project with rules of its own was compared,
+ * for 1.18.33 too.
  */
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -68,7 +72,9 @@ function grovePermission(groveServers: ReadonlySet<GroveServerName>, edit: 'ask'
   ];
   // Version 1 merges the configs key by key, and a key the project's config
   // has too keeps its place there, before a `*` that would undo it. So each
-  // rule comes again under a pattern no config has: `?dit` for `edit`.
+  // rule comes again under a pattern configs don't have: `?dit` for `edit`.
+  // That covers configs that mean no harm. One that does can load a plugin,
+  // which asks for nothing, so the help says to use projects you trust.
   const again = rules.map(([key, action]): [string, string] => [`?${key.startsWith('*') ? key : key.slice(1)}`, action]);
   return Object.fromEntries([...rules, ...again]);
 }
@@ -124,20 +130,23 @@ export function openCodeEnv(
     // Unset or not JSON: start from nothing.
   }
   const agents = isRecord(base.agent) ? base.agent : {};
+  const modes = isRecord(base.mode) ? base.mode : {};
   const start = typeof base.default_agent === 'string' && base.default_agent ? base.default_agent : BUILD;
   const asking = grovePermission(groveServers, 'ask');
   const agent = (name: string, permission: RawRecord): RawRecord => {
-    const own = isRecord(agents[name]) ? agents[name] : {};
+    const own = { ...(isRecord(agents[name]) ? agents[name] : {}), ...(isRecord(modes[name]) ? modes[name] : {}) };
     // Version 1 fails to start when it can't start on default_agent, and
     // picks an agent by its `name`, which a config can change.
     const usable = { disable: false, hidden: false, mode: 'primary' };
     return { ...usable, ...own, ...(name === start ? usable : {}), name, permission: withGrovePermission(own.permission, permission) };
   };
+  const ours = { [BUILD]: agent(BUILD, asking), [start]: agent(start, asking), [PLAN]: agent(PLAN, grovePermission(groveServers, 'deny')) };
   const config: RawRecord = {
     ...base,
     default_agent: start,
     permission: withGrovePermission(base.permission, asking),
-    agent: { ...agents, [BUILD]: agent(BUILD, asking), [start]: agent(start, asking), [PLAN]: agent(PLAN, grovePermission(groveServers, 'deny')) },
+    agent: Object.fromEntries(Object.entries(agents).filter(([name]) => !(name in ours))),
+    mode: { ...modes, ...ours },
     ...(savedKey && !base.model ? { model: OPENCODE_DEFAULT_MODEL } : {}),
     ...(savedKey && !base.small_model ? { small_model: OPENCODE_DEFAULT_MODEL } : {}),
     ...(savedKey ? { provider: withSavedKey(base.provider) } : {}),
