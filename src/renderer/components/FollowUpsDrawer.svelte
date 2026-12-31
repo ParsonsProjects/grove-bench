@@ -31,6 +31,7 @@
   import { heldFocus, nearestLeft, pickerHasEscape, type HeldFocus } from '../lib/list-focus.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
   import { nameList } from '../lib/name-list.js';
+  import { openNewFollowUp } from '../lib/new-follow-up.js';
   import { followUpEndedBranch, followUpPriority, followUpPrompt, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
   import CopyButton from './CopyButton.svelte';
   import FollowUpPriorityPicker from './FollowUpPriorityPicker.svelte';
@@ -424,7 +425,7 @@
         <Button
           variant="quiet"
           size="icon-2xs"
-          onclick={() => { followUpsStore.notice = null; followUpsStore.openAdd(picked ?? store.activeSession?.repoPath ?? draftStore.draft?.repoPath ?? ''); }}
+          onclick={() => { followUpsStore.notice = null; openNewFollowUp(); }}
           title="New follow-up: work for a later thread"
           aria-label="New follow-up"
         ><PlusIcon /></Button>

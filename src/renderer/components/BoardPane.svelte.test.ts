@@ -87,6 +87,7 @@ afterEach(() => {
   store.sessions = [];
   store.repos = [];
   store.activeSessionId = null;
+  pickedProjectStore.pick(null);
   messageStore.isRunning = {};
   messageStore.messagesBySession = {};
   prStore.prsBySession = {};
@@ -378,6 +379,30 @@ describe('BoardPane follow-ups', () => {
     render(BoardPane);
     await fireEvent.click(screen.getByRole('button', { name: 'New follow-up' }));
     expect(followUpsStore.addingIn).toEqual({ repoPath: '' });
+    followUpsStore.closeAdd();
+  });
+
+  it('adds one to the project picked in the tiles, from the column and from the empty board', async () => {
+    pickedProjectStore.pick('/api');
+    render(BoardPane);
+    await fireEvent.click(screen.getByRole('button', { name: 'New follow-up' }));
+    expect(followUpsStore.addingIn).toEqual({ repoPath: '/api' });
+    followUpsStore.closeAdd();
+
+    cleanup();
+    store.sessions = [];
+    render(BoardPane);
+    expect(screen.getByText('No open threads')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'New follow-up' }));
+    expect(followUpsStore.addingIn).toEqual({ repoPath: '/api' });
+    followUpsStore.closeAdd();
+  });
+
+  it('adds one to the project of the thread last open, with none picked', async () => {
+    store.activeSessionId = store.sessions.find((s) => s.repoPath === '/web')!.id;
+    render(BoardPane);
+    await fireEvent.click(screen.getByRole('button', { name: 'New follow-up' }));
+    expect(followUpsStore.addingIn).toEqual({ repoPath: '/web' });
     followUpsStore.closeAdd();
   });
 
