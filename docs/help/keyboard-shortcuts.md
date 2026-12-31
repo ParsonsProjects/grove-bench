@@ -105,6 +105,7 @@ These work in a thread and in a new thread's draft.
 | `Ctrl+,` | Open or close Settings |
 | `Enter` | Send message |
 | `Shift+Enter` | New line in prompt editor |
+| `Alt+Enter` | In a new thread, start it [in the background](getting-started.md#start-in-the-background). While the agent works, [steer](prompt-editor.md#steering-alpha-claude-only) it, or queue if Enter steers |
 | `Ctrl+Enter` | Send message, or start the new thread, from the larger editor (where `Enter` adds a line). In a comment box in the thread, save the comment (`Escape` cancels it) |
 | `Tab` | Use the suggested next prompt (shown in the empty prompt editor) |
 | `Ctrl+Shift+V` | Paste [long text](prompt-editor.md#file-attachments) into the message instead of attaching it as a file |

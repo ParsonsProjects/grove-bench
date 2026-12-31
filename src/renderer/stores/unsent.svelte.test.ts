@@ -284,3 +284,36 @@ describe("the new thread's message over a restart", () => {
     });
   });
 });
+
+describe('a message whose thread could not start', () => {
+  it('waits over the empty box after a restart too, until it is taken back', async () => {
+    const file = { name: 'a.txt', content: 'x', type: 'text' as const };
+    let app = await startApp();
+    let fail!: (e: Error) => void;
+    mockGroveBench.createSession.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    app.draftStore.open('/repo/two');
+    await settle();
+    app.draftStore.setText('first');
+    app.draftStore.addAttachments([file]);
+    const started = app.draftStore.start();
+    app.draftStore.open('/repo/one');
+    app.draftStore.setText('second');
+    fail(new Error('No'));
+    await started;
+    close();
+
+    app = await startApp();
+    expect(app.draftStore.draft?.text).toBe('second');
+    expect(app.messageStore.draftBySession).toEqual({});
+    const [refused] = app.draftStore.refusedDrafts;
+    expect(refused).toMatchObject({ error: 'No', draft: { repoPath: '/repo/two', text: 'first', attachments: [file] } });
+
+    app.draftStore.setText('');
+    app.draftStore.takeBack(refused);
+    await settle();
+    close();
+    app = await startApp();
+    expect(app.draftStore.draft).toMatchObject({ repoPath: '/repo/two', text: 'first', attachments: [file] });
+    expect(app.draftStore.refusedDrafts).toEqual([]);
+  });
+});

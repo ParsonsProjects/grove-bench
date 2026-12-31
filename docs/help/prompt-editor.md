@@ -47,7 +47,7 @@ A message you haven't sent is saved on this PC as you type, with its attachments
 
 Large images and files may not be saved: a note tells you when they are too big. The text is kept either way.
 
-If a new thread can't start, its first message goes back to the new thread's message box. Anything else you wrote in it, queued or not, is put aside for the next thread you start. So is the first message, if you have begun another new thread by then.
+If a new thread can't start, its first message goes back to the new thread's message box. If you have begun another by then, it waits under **Couldn't start** over the empty message box. Anything else you wrote in it, queued or not, is put aside for the next thread you start.
 
 ## File References
 

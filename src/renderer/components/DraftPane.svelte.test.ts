@@ -53,6 +53,8 @@ beforeEach(async () => {
   (mockGroveBench as unknown as { createSession: ReturnType<typeof vi.fn> }).createSession = vi.fn()
     .mockResolvedValue({ id: 'new1', branch: 'grove/new1', agentType: 'claude-code' });
   draftStore.discard();
+  draftStore.refusedDrafts = [];
+  store.clearError();
   draftStore.forgetSkills();
   draftStore.open('/repo/one');
   await settle();
@@ -85,6 +87,58 @@ describe('DraftPane', () => {
     // The thread's id is picked by the draft store and sent with the create.
     const { id } = createSessionMock().mock.calls[0][0];
     await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(id, 'Fix API-12 login crash', undefined, undefined));
+  });
+
+  it('starts in the background on Alt+Enter, leaving an empty draft in its place', async () => {
+    render(DraftPane);
+    const box = screen.getByLabelText('First message');
+    expect(screen.getByRole('button', { name: 'Start' })).toHaveAttribute('title', expect.stringContaining('Alt+Enter starts it in the background'));
+    await fireEvent.input(box, { target: { value: 'Fix the crash' } });
+    await fireEvent.keyDown(box, { key: 'Enter', altKey: true });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(store.activeSessionId).toBeNull();
+    expect(draftStore.draft).toMatchObject({ repoPath: '/repo/one', text: '' });
+    await waitFor(() => expect(screen.getByLabelText('First message')).toHaveValue(''));
+  });
+
+  it('starts one thread when Alt+Enter is held or pressed twice', async () => {
+    render(DraftPane);
+    const box = screen.getByLabelText('First message');
+    await fireEvent.input(box, { target: { value: 'Fix the crash' } });
+    await fireEvent.keyDown(box, { key: 'Enter', altKey: true });
+    await fireEvent.keyDown(box, { key: 'Enter', altKey: true, repeat: true });
+    await fireEvent.keyDown(box, { key: 'Enter', altKey: true });
+    await settle();
+    expect(createSessionMock()).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a refused message over the empty box, and puts it back with why', async () => {
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
+    render(DraftPane);
+    const box = () => screen.getByLabelText('First message');
+    const listed = () => screen.queryByRole('region', { name: "Couldn't start" });
+    await fireEvent.input(box(), { target: { value: 'Fix the crash' } });
+    await fireEvent.keyDown(box(), { key: 'Enter', altKey: true });
+    await fireEvent.input(box(), { target: { value: 'Next job' } });
+    fail(new Error('No such branch'));
+    await waitFor(() => expect(draftStore.refusedDrafts).toHaveLength(1));
+    expect(listed()).toBeNull();
+    await fireEvent.input(box(), { target: { value: '' } });
+    await fireEvent.click(await within((await waitFor(() => { expect(listed()).not.toBeNull(); return listed(); }))!).findByRole('button', { name: 'Fix the crash' }));
+    expect(box()).toHaveValue('Fix the crash');
+    expect(screen.getByRole('alert')).toHaveTextContent('No such branch');
+    expect(listed()).toBeNull();
+  });
+
+  it('starts in the background on Alt+Enter from the larger editor too', async () => {
+    render(DraftPane);
+    await fireEvent.input(screen.getByLabelText('First message'), { target: { value: 'Fix the crash' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Expand the message box' }));
+    await fireEvent.keyDown(within(await screen.findByRole('dialog')).getByRole('textbox'), { key: 'Enter', altKey: true });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(store.activeSessionId).toBeNull();
+    expect(draftStore.draft?.text).toBe('');
   });
 
   it('keeps Shift+Enter as a new line', async () => {
@@ -307,7 +361,7 @@ describe('DraftPane drag and drop', () => {
     await screen.findByText('notes.md');
     const startButton = screen.getByRole('button', { name: 'Start' });
     expect(startButton).toBeEnabled();
-    expect(startButton).toHaveAttribute('title', 'Start the thread and send this message');
+    expect(startButton).toHaveAttribute('title', expect.stringMatching(/^Start the thread and send this message\./));
     await fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
     expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5">\nsteps\n</file>');
@@ -734,6 +788,19 @@ describe('DraftPane follow-ups', () => {
     expect(screen.getByLabelText<HTMLTextAreaElement>('First message').value).toContain('Why high');
     expect(listed()).toBeNull();
     expect(createSessionMock()).not.toHaveBeenCalled();
+  });
+
+  it('leaves out one whose thread is still starting', async () => {
+    followUpsStore.list = [add('a'), add('b')] as never;
+    let finish!: (v: unknown) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    render(DraftPane);
+    await fireEvent.click(within(listed()!).getByRole('button', { name: 'Do a' }));
+    await fireEvent.keyDown(screen.getByLabelText('First message'), { key: 'Enter', altKey: true });
+    await waitFor(() => expect(within(listed()!).getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Do b']));
+    finish({ id: 'new1', branch: 'b', agentType: 'claude-code' });
+    // Main's list says it from here on.
+    await waitFor(() => expect(draftStore.followUpsTaken).toEqual([]));
   });
 
   it('goes once you write something of your own', async () => {

@@ -8,6 +8,11 @@ export interface Unsent {
 
 /** In place of a thread's id: the new thread's first message. */
 export const NEW_THREAD = 'new-thread';
+/** What the id starts with for one that couldn't start (draftStore). */
+export const REFUSED_THREAD = 'refused-thread:';
+
+/** Whether an id is a new thread's message, not that of a thread's box. */
+export const isNewThread = (id: string): boolean => id === NEW_THREAD || id.startsWith(REFUSED_THREAD);
 
 const TEXT_PREFIX = 'grove-bench:unsent:';
 const FILES_PREFIX = 'grove-bench:unsent-files:';
@@ -125,11 +130,20 @@ class UnsentStore {
     try {
       for (const key of keysWith(TEXT_PREFIX)) {
         const id = key.slice(TEXT_PREFIX.length);
-        const message = id === NEW_THREAD ? null : this.load(id);
+        const message = isNewThread(id) ? null : this.load(id);
         if (message) out[id] = { text: message.text, attachments: message.attachments };
       }
     } catch { /* storage is turned off */ }
     return out;
+  }
+
+  /** The ids of the saved messages whose thread couldn't start, oldest first. */
+  refusedIds(): string[] {
+    try {
+      return keysWith(TEXT_PREFIX + REFUSED_THREAD).map((key) => key.slice(TEXT_PREFIX.length)).toSorted();
+    } catch {
+      return [];
+    }
   }
 
   private write(id: string, message: Unsent): void {
