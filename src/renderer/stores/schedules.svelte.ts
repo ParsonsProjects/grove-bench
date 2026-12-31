@@ -1,5 +1,5 @@
 import { CONTROL_IDS } from '../../shared/types.js';
-import { MAX_FAILED_OPEN, skillRunPrompt, type ScheduleRunReport, type SkillRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+import { MAX_FAILED_OPEN, skillMissingReason, skillRunPrompt, type ScheduleRunReport, type SkillMissing, type SkillRun, type SkillRunTarget, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { draftStore, type ThreadStart } from './draft.svelte.js';
 import { agentsStore } from './agents.svelte.js';
@@ -103,12 +103,22 @@ class SchedulesStore {
   }
 
   /** Whether the schedule's skill is one Grove turned off for its agent
-   *  (Claude Code), so a thread started for it couldn't use it. A skill
-   *  that's gone is told in the thread it starts: only the agent's own list
-   *  knows its plugin skills. */
+   *  (Claude Code), so a thread started for it couldn't use it. */
   turnedOff(schedule: Pick<SkillSchedule, 'agentId' | 'skill'>): boolean {
     return agentsStore.loaded && agentsStore.supports(schedule.agentId, 'skills')
       && (settingsStore.current.disabledSkills ?? []).includes(schedule.skill);
+  }
+
+  /** Why a new thread wouldn't have a run's skill. Null when it would, or
+   *  when that can't be told: the run then goes ahead, and its thread warns
+   *  if the agent has no such skill. */
+  async missing({ repoPath, agentId, skill, start, fromFile }: SkillRunTarget): Promise<SkillMissing | null> {
+    try {
+      return await window.groveBench.skillMissing({ repoPath, agentId, skill, start, ...(fromFile ? { fromFile } : {}) });
+    } catch (err) {
+      console.warn(`[schedules] couldn't check the skill "${skill}":`, err);
+      return null;
+    }
   }
 
   /** Start a thread that runs the skill, on its own agent only. A refusal
@@ -144,7 +154,8 @@ class SchedulesStore {
     const key = skillRunKey(run);
     this.startingSkills = [...this.startingSkills, key];
     try {
-      const result = await this.startRun(run, true);
+      const missing = await this.missing(run);
+      const result = missing ? { error: skillMissingReason(missing) } : await this.startRun(run, true);
       if ('error' in result) sessionStore.setError(`Skill "${run.skill}" didn't start a thread: ${sentence(result.error)}`);
       return 'id' in result;
     } finally {
@@ -224,6 +235,17 @@ class SchedulesStore {
         await this.record(schedule.id, { skipped });
         return false;
       }
+    }
+    const missing = await this.missing(schedule);
+    if (missing) {
+      const skipped = skillMissingReason(missing);
+      if (scheduled) {
+        this.notifyNoStart(schedule, skipped);
+        await this.record(schedule.id, { skipped });
+      } else {
+        sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(skipped)}`);
+      }
+      return false;
     }
     const result = await this.startRun(schedule, !scheduled);
     if ('error' in result) {

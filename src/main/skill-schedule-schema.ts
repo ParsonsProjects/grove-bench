@@ -27,6 +27,7 @@ const fields = {
   note: z.string().max(MAX_NOTE_LENGTH, `Keep the note under ${MAX_NOTE_LENGTH} characters`),
   start: z.enum(['new', 'folder']),
   permissionMode: z.union([z.enum(PERMISSION_MODES), z.literal('')]),
+  fromFile: z.boolean().optional().catch(undefined),
   timing: timingSchema,
   maxOpen: z.number({ error: 'Enter how many open threads to allow' }).int('Use a whole number of threads').min(1, 'Allow at least 1 open thread').max(MAX_OPEN_LIMIT, `Allow at most ${MAX_OPEN_LIMIT} open threads`),
   paused: z.boolean(),

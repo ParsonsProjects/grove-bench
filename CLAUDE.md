@@ -47,6 +47,8 @@ src/
     follow-ups.ts      # Work agents leave for later threads (follow-ups.json), for the grove-followups tools, the Follow-ups drawer and the board's Follow-ups column
     skill-schedules.ts # Skills run in a new thread on a schedule (docs/skill-schedules-plan.md)
     skill-sharing.ts   # Skills every agent can use: .agents/skills, with links in .claude/skills for Claude Code
+    skill-folders.ts   # Where a skills folder that may be a link really is, so nothing is written outside the project
+    skill-check.ts     # Whether a new thread would have the skill it is to run, on the base branch or in the project folder
     settings.ts        # User settings
     prerequisites.ts   # Git/Claude detection & version checks
     catalogs.ts        # ACP Registry and models.dev, fetched daily (install commands, model sizes)
@@ -94,6 +96,7 @@ src/
     shell-command.ts   # Commands to copy into a terminal (installs, sign-ins), a line for each shell
     drawn-text.ts      # Titles, names and paths others may have written, on one line of what an agent reads
     project-settings.ts # One project's own settings over the ones for all: base branch, naming rule, permission mode, files to copy
+    grove-prompts.ts   # Which messages Grove wrote (its buttons, skill runs), so skill suggestions leave them out
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
     plain-model.ts     # The model API's providers, jobs and address rules, for main and Settings
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)

@@ -2,7 +2,7 @@ import type { ToolView } from './tool-view.js';
 import type { GitConflictCode } from './git-conflicts.js';
 import type { LimitKind } from './limits.js';
 import type { ThreadItems } from './thread-items.js';
-import type { ScheduleRunReport, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
+import type { ScheduleRunReport, SkillMissing, SkillRunTarget, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
 import type { CiLogTail } from './ci-log.js';
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.js';
 import type { PreviewEmulation } from './preview-emulation.js';
@@ -2294,6 +2294,9 @@ export interface GroveBenchAPI {
   /** The skills an agent can see in a project, without a thread: for running
    *  or scheduling one. Empty for an agent Grove can't list skills for. */
   listAgentSkills(agentId: string, repoPath: string): Promise<SkillInfo[]>;
+  /** Why a new thread started for a skill wouldn't have it. Null when it
+   *  would, or when that can't be told. May fetch the base branch. */
+  skillMissing(run: SkillRunTarget): Promise<SkillMissing | null>;
   /** Author a new skill in the shared folder, linked for Claude Code when
    *  the session's agent is Claude Code. Project scope writes into the
    *  session's worktree; user scope applies to all repos. */
@@ -3499,6 +3502,7 @@ export const IPC = {
   AGENT_MCP_LIST: 'agent:mcpList',
   SKILLS_LIST: 'skills:list',
   SKILLS_LIST_FOR_AGENT: 'skills:listForAgent',
+  SKILLS_MISSING: 'skills:missing',
   SKILLS_ADD: 'skills:add',
   SKILLS_READ: 'skills:read',
   SKILLS_SAVE: 'skills:save',

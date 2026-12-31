@@ -60,7 +60,7 @@ describe('ThreadSkills', () => {
     render(ThreadSkills, { sessionId: 't1' });
     await fireEvent.click(await screen.findByRole('button', { name: 'Run triage in a new thread' }));
     expect(runSkill).toHaveBeenCalledWith(expect.objectContaining({
-      repoPath: '/repo', agentId: 'gemini-cli', skill: 'triage', note: '', start: 'new', permissionMode: '',
+      repoPath: '/repo', agentId: 'gemini-cli', skill: 'triage', note: '', start: 'new', permissionMode: '', fromFile: true,
     }));
     await waitFor(() => expect(skillsPanelStore.open).toBe(false));
     runSkill.mockRestore();

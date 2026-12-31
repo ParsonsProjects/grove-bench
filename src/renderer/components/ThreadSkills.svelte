@@ -353,6 +353,7 @@
       note: '',
       start: store.isFolderProject(repoPath) ? 'folder' : 'new',
       permissionMode: '',
+      fromFile: skill.source !== 'session',
     });
     if (started) skillsPanelStore.close();
   }

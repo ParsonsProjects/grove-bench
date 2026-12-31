@@ -245,6 +245,7 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.SKILLS_LIST, sessionId, fallbackPath),
   listAgentSkills: (agentId: string, repoPath: string) =>
     ipcRenderer.invoke(IPC.SKILLS_LIST_FOR_AGENT, agentId, repoPath),
+  skillMissing: (run: import('../shared/skill-schedules.js').SkillRunTarget) => ipcRenderer.invoke(IPC.SKILLS_MISSING, run),
   addSkill: (sessionId: string, fallbackPath: string, def: unknown) =>
     ipcRenderer.invoke(IPC.SKILLS_ADD, sessionId, fallbackPath, def),
   readSkill: (sessionId: string, fallbackPath: string, skillPath: string) =>

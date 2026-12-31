@@ -40,6 +40,7 @@ beforeEach(() => {
   schedulesStore.list = [];
   schedulesStore.starting = {};
   startThreadFor.mockResolvedValue({ id: 'new1' });
+  mockGroveBench.skillMissing.mockResolvedValue(null);
   mockGroveBench.recordSkillScheduleRun.mockImplementation(async (id: string, outcome: object) => ({ ...schedule({ id }), lastOutcome: { at: 1, ...outcome } }));
 });
 
@@ -198,6 +199,30 @@ describe('schedulesStore.run', () => {
     schedulesStore.starting = { s1: 'schedule' };
     expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(false);
     expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('s1', { skipped: 'the last run was still starting' });
+  });
+
+  it("skips a due run whose skill a new thread wouldn't have, noting it and telling once", async () => {
+    mockGroveBench.skillMissing.mockResolvedValue({ why: 'base', base: 'main' });
+    const skipped = "the skill isn't on main, which new branches start from. Commit it and merge it there first";
+    const due = schedule({ fromFile: true });
+    expect(await schedulesStore.run(due, { scheduled: true })).toBe(false);
+    expect(await schedulesStore.run({ ...due, lastOutcome: { at: 1, skipped } }, { scheduled: true })).toBe(false);
+    expect(mockGroveBench.skillMissing).toHaveBeenCalledWith({ repoPath: due.repoPath, agentId: due.agentId, skill: due.skill, start: due.start, fromFile: true });
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenLastCalledWith(due.id, { skipped });
+    expect(mockGroveBench.notify).toHaveBeenCalledTimes(1);
+    expect(sessionStore.error).toBeNull();
+
+    // Pressed by hand, it says so there and then.
+    expect(await schedulesStore.run(due)).toBe(false);
+    expect(sessionStore.error).toContain("didn't start a thread: the skill isn't on main");
+    expect(await schedulesStore.runSkill({ ...due, note: '' })).toBe(false);
+    expect(startThreadFor).not.toHaveBeenCalled();
+  });
+
+  it("runs a skill that couldn't be checked, as its thread warns if it's missing", async () => {
+    mockGroveBench.skillMissing.mockRejectedValue(new Error('git is busy'));
+    expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(true);
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
   });
 
   it('starts one thread for two clicks on Run now, also while the agents still load', async () => {

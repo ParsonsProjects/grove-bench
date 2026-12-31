@@ -22,7 +22,7 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { moveFocus } from '../lib/return-focus.js';
-  import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type ScheduleTiming, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+  import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, skillMissingReason, type ScheduleTiming, type SkillMissing, type SkillScheduleInput } from '../../shared/skill-schedules.js';
   import { projectSettings, savedPermissionMode } from '../../shared/project-settings.js';
   import { CONTROL_IDS, type ControlOption, type PermissionMode, type SkillInfo } from '../../shared/types.js';
 
@@ -67,6 +67,11 @@
     editing.skill && !offered.some((s) => s.name === editing.skill)
       ? [{ name: editing.skill, description: 'Not found in this project now', source: 'project' as const }, ...offered]
       : offered,
+  );
+  /** Whether the skill is a file Grove found, now or when it was picked. */
+  const fromFile = $derived(
+    (skills.list ?? []).some((s) => s.name === editing.skill)
+    || (!!initial?.fromFile && initial.skill === editing.skill && initial.agentId === editing.agentId),
   );
   const skillsLoaded = $derived(skills.agentId === editing.agentId && skills.list !== null);
 
@@ -163,6 +168,20 @@
       .catch(() => { if (skills.agentId === agentId) skills = { agentId, list: [], failed: true }; });
   }
 
+  /** Why the runs as set now wouldn't have the skill; undefined until it's
+   *  checked, which can take a fetch from GitHub. */
+  let missing = $state<SkillMissing | null | undefined>(undefined);
+  let checking: Promise<SkillMissing | null> | null = null;
+  $effect(() => {
+    const { agentId, skill, start } = editing;
+    missing = undefined;
+    checking = null;
+    if (!skill || !skillsLoaded) return;
+    const check = schedulesStore.missing({ repoPath, agentId, skill, start, fromFile });
+    checking = check;
+    void check.then((found) => { if (checking === check) missing = found; });
+  });
+
   function setAgent(agentId: string) {
     if (agentId === editing.agentId) return;
     editing.agentId = agentId;
@@ -187,7 +206,13 @@
     saving = true;
     formError = '';
     try {
-      await schedulesStore.save(editing);
+      const { fromFile: _, ...fields } = editing;
+      await schedulesStore.save({ ...fields, ...(fromFile ? { fromFile } : {}) });
+      // Saved before the check was done: said once it is.
+      if (missing === undefined) {
+        const { skill } = fields;
+        void checking?.then((found) => { if (found) store.setError(`Runs of "${skill}" will be skipped for now: ${skillMissingReason(found)}.`); });
+      }
       skillsPanelStore.formDirty = false;
       onclose();
     } catch (e) {
@@ -243,6 +268,12 @@
   {:else if skillsLoaded && skillChoices.length === 0}
     <Notice tone="info">
       <p>{agentName(editing.agentId)} has no skills in this project{managed ? ' that are turned on' : ''}. Add a <code>SKILL.md</code> to one of its skills folders, then open this again.</p>
+    </Notice>
+  {/if}
+
+  {#if missing}
+    <Notice tone="warning">
+      <p>Runs will be skipped for now: {skillMissingReason(missing)}{missing.why === 'base' ? ', or run it in the project folder, which has it' : ''}.</p>
     </Notice>
   {/if}
 

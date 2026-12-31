@@ -358,6 +358,7 @@ const mockGroveBench = {
   onPtyExit: vi.fn(() => () => {}),
   listSkills: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').SkillInfo[])),
   listAgentSkills: vi.fn((_agentId: string, _repoPath: string) => Promise.resolve([] as import('../../shared/types.js').SkillInfo[])),
+  skillMissing: vi.fn((_run: import('../../shared/skill-schedules.js').SkillRunTarget) => Promise.resolve(null as import('../../shared/skill-schedules.js').SkillMissing | null)),
   addSkill: vi.fn(() => notMocked('addSkill')),
   readSkill: vi.fn((_sessionId: string, _fallbackPath: string, _skillPath: string) => notMocked('readSkill') as Promise<import('../../shared/types.js').SkillFile>),
   saveSkill: vi.fn((_sessionId: string, _fallbackPath: string, _skillPath: string, _expected: string, _content: string) => notMocked('saveSkill') as Promise<import('../../shared/types.js').SkillInfo>),

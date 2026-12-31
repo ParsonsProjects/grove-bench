@@ -36,6 +36,7 @@ import {
   deleteSchedule, listSchedules, recordScheduleRun, resetSkillSchedulerForTests, saveSchedule,
   startSkillScheduler, stopSkillScheduler, takeDue,
 } from './skill-schedules.js';
+import { skillSchedulesSchema } from './skill-schedule-schema.js';
 import { IPC } from '../shared/types.js';
 
 const HOUR = 3_600_000;
@@ -66,6 +67,12 @@ describe('saveSchedule', () => {
     expect(schedule).toMatchObject({ skill: 'work-linear-issue', scheduledFrom: 1000, checkedThrough: 1000, sessionIds: [] });
     expect(listSchedules()).toEqual([schedule]);
     expect(saved.writes).toEqual([true]);
+  });
+
+  it('keeps whether the skill was a file, and does without on a schedule from before', () => {
+    expect(saveSchedule(input({ fromFile: true }), 1000).fromFile).toBe(true);
+    const old = saveSchedule(input(), 1000);
+    expect(skillSchedulesSchema.parse([{ ...old, fromFile: true }, old]).map((s) => s.fromFile)).toEqual([true, undefined]);
   });
 
   it('keeps the timing position and history when only the note changes', () => {

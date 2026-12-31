@@ -559,6 +559,7 @@ const api: Record<string, unknown> = {
   onSettingsChanged: () => () => {},
   listSkills: async () => DEMO_SKILLS,
   listAgentSkills: async () => DEMO_SKILLS,
+  skillMissing: async () => null,
   addSkill: async (_sid: string, _fallback: string, def: { name: string; description: string; scope: string }) => {
     const root = def.scope === 'project' ? 'C:/dev/grove-bench' : 'C:/Users/demo';
     const skill = {

@@ -49,6 +49,24 @@ export interface SkillRun {
   start: 'new' | 'folder';
   /** Mode to start in; '' for the agent's saved default. */
   permissionMode: PermissionMode | '';
+  /** The skill was a file Grove could read when it was picked, so when none
+   *  is there any more it is gone. Without it, one Grove doesn't find may be
+   *  a plugin's or the agent's own. */
+  fromFile?: boolean;
+}
+
+/** What says whether a new thread would have a run's skill. */
+export type SkillRunTarget = Pick<SkillRun, 'repoPath' | 'agentId' | 'skill' | 'start' | 'fromFile'>;
+
+/** Why it wouldn't (main/skill-check.ts): the project folder has the skill
+ *  but the base branch doesn't, or it isn't anywhere now. */
+export type SkillMissing = { why: 'base'; base: string } | { why: 'gone' };
+
+/** That reason, to follow "Skipped:" or "didn't start a thread:". */
+export function skillMissingReason(missing: SkillMissing): string {
+  return missing.why === 'base'
+    ? `the skill isn't on ${missing.base}, which new branches start from. Commit it and merge it there first`
+    : "the skill isn't in the project or in your own skills folders any more";
 }
 
 /** What the user sets for a schedule. */
