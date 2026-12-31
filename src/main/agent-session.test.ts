@@ -105,6 +105,7 @@ vi.mock('./memory-autosave.js', () => ({
   triggerAutoSave: vi.fn(),
   triggerTurnAutoSave: vi.fn().mockResolvedValue(undefined),
   cancelAutoSave: vi.fn(),
+  saveAfterSwitch: vi.fn(),
   deleteEmptyNotes: vi.fn(),
 }));
 
@@ -7986,6 +7987,20 @@ describe('AgentSessionManager.switchAgent', () => {
     expect(ends(got)).toEqual(['process_exit', 'agent_changed']);
     expect(ends(sessionManager.getSession('sw-no-result')!.eventHistory)).toEqual(['process_exit', 'agent_changed']);
     await sessionManager.destroySession('sw-no-result');
+  });
+
+  it('saves what still waits to be saved to memory once the switch is in the history', async () => {
+    const { saveAfterSwitch, cancelAutoSave } = await import('./memory-autosave.js');
+    otherAgent();
+    await sessionManager.createSession({ id: 'sw-save', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession('sw-save')?.queryHandle).toBeTruthy());
+    let atSave: string[] = [];
+    vi.mocked(saveAfterSwitch).mockImplementationOnce((id) => { atSave = [id, ...sessionManager.getEventHistory(id).map((e) => e.type)]; });
+    await sessionManager.switchAgent('sw-save', 'other', { transcript: false });
+    expect(atSave[0]).toBe('sw-save');
+    expect(atSave).toContain('agent_changed');
+    expect(cancelAutoSave).not.toHaveBeenCalledWith('sw-save');
+    await sessionManager.destroySession('sw-save');
   });
 
   it('keeps the mode with the new agent, but for an Auto its new threads would not start in', async () => {

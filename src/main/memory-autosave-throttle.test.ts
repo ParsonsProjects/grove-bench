@@ -45,6 +45,7 @@ import {
   extractJsonObject,
   cancelAutoSave,
   planTurnAutoSave,
+  saveAfterSwitch,
   triggerAutoSave,
   triggerTurnAutoSave,
   _resetForTests,
@@ -494,6 +495,65 @@ describe('when a save runs', () => {
     expect(saved).toEqual([]);
     expect(mockMemory.writeMemoryFile).not.toHaveBeenCalled();
     expect(adapter.generateText).toHaveBeenCalledTimes(1);
+  });
+
+  describe('and the thread is switched to another agent', () => {
+    const other = { id: 'other', displayName: 'Other', generateText: vi.fn<(...args: unknown[]) => Promise<string>>() };
+    const switched = { type: 'agent_changed', from: 'mock', to: 'other', transcript: false } as unknown as AgentEvent;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      other.generateText.mockResolvedValue(EMPTY_RESULT);
+      adapterRegistry.get.mockImplementation((id: string) => (id === 'other' ? other : adapter));
+    });
+
+    /** A thread with a save waiting for the interval to pass. */
+    async function waiting() {
+      const events = makeEvents(3);
+      const o = { ...opts(events).o, adapterType: 'mock' };
+      await triggerTurnAutoSave(o);
+      events.push({ type: 'user_message', text: 'LAST TURN' } as unknown as AgentEvent, ...makeEvents(0, MIN_NEW_EVENTS));
+      await triggerTurnAutoSave(o);
+      expect(adapter.generateText).toHaveBeenCalledTimes(1);
+      return { events, o };
+    }
+
+    it('runs the one that waits at once, on the agent it was for', async () => {
+      const { events } = await waiting();
+      events.push(switched, { type: 'user_message', text: 'FOR THE NEW AGENT' } as unknown as AgentEvent);
+      saveAfterSwitch('s1');
+      expect(adapter.generateText).toHaveBeenCalledTimes(2);
+      expect(transcript(1)).toContain('LAST TURN');
+      expect(transcript(1)).not.toContain('FOR THE NEW AGENT');
+
+      // Once: neither its time nor the new agent's next turn sends it again.
+      await vi.advanceTimersByTimeAsync(MIN_SAVE_INTERVAL_MS);
+      events.push(...makeEvents(3, 20));
+      await triggerTurnAutoSave({ ...opts(events).o, adapterType: 'other' });
+      expect(adapter.generateText).toHaveBeenCalledTimes(2);
+      expect(other.generateText).toHaveBeenCalledTimes(1);
+      expect(String(other.generateText.mock.calls[0][1])).toContain('FOR THE NEW AGENT');
+      expect(String(other.generateText.mock.calls[0][1])).not.toContain('LAST TURN');
+    });
+
+    it('runs one queued behind another on its own agent, up to the switch', async () => {
+      const answer = heldReply();
+      const events = makeEvents(3);
+      const o = { ...opts(events).o, adapterType: 'mock' };
+      const first = triggerTurnAutoSave(o);
+      events.push(...makeEvents(0, MIN_NEW_EVENTS));
+      triggerAutoSave(o);
+      events.push(switched, { type: 'user_message', text: 'FOR THE NEW AGENT' } as unknown as AgentEvent, ...makeEvents(3, 20));
+      void triggerTurnAutoSave({ ...o, adapterType: 'other' });
+      answer();
+      await first;
+      await vi.advanceTimersByTimeAsync(MIN_SAVE_INTERVAL_MS);
+      expect(adapter.generateText).toHaveBeenCalledTimes(2);
+      expect(transcript(1)).toContain('more 7');
+      expect(transcript(1)).not.toContain('FOR THE NEW AGENT');
+      expect(other.generateText).toHaveBeenCalledTimes(1);
+      expect(String(other.generateText.mock.calls[0][1])).toContain('FOR THE NEW AGENT');
+    });
   });
 
   it('gives a slow model as long as the gap between two saves', async () => {

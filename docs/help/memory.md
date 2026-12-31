@@ -32,7 +32,7 @@ Memory is organized into four folders:
 
 Auto-save is off until you turn on **Auto-save project memory** in **Settings → Background work (Tending)**, as it uses your plan or API key. Without it, agents still save notes themselves with their memory tools.
 
-With it on, a background model reads what's new in a thread and saves what's worth keeping. It runs after a turn finishes, once the thread has three messages from you or a fair amount of work, at most every 3 minutes per thread. It also runs before a `/clear` and when the agent compacts its context. Each save is one call to the agent's **Background model**, or to a [model API](settings.md#model-api) if you gave it the job. The thread shows a line when something was saved.
+With it on, a background model reads what's new in a thread and saves what's worth keeping. It runs after a turn finishes, once the thread has three messages from you or a fair amount of work, at most every 3 minutes per thread. It also runs before a `/clear` and when the agent compacts its context. One still waiting for its 3 minutes when you switch the thread to another agent runs right away, on the agent you leave. Each save is one call to the agent's **Background model**, or to a [model API](settings.md#model-api) if you gave it the job. The thread shows a line when something was saved.
 
 A save may take up to 3 minutes (5 on a model API you run yourself). If three in a row fail in a thread, Grove Bench stops trying there and the thread says why. It starts again when you pick another background model, give the job to a model API or take it back, when **Try it** works for the model API, or when you restart Grove Bench. If a save works in another thread, this one gets one more try.
 

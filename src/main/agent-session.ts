@@ -3558,7 +3558,6 @@ class AgentSessionManager {
     const asked = session.eventHistory.length;
     // The old agent mustn't keep editing while the new one starts.
     if (this.isMidTurn(id)) await this.interruptQuery(id, { keepUnsent: true });
-    memoryAutosave.cancelAutoSave(id);
 
     const previous = session.adapter;
     const swap = async () => {
@@ -3614,6 +3613,8 @@ class AgentSessionManager {
         if (!ended.has(t.taskId)) session.emit?.({ type: 'task_notification', taskId: t.taskId, taskStatus: 'stopped', summary: t.description, outputFile: '' });
       }
       for (const e of switchEvents(previous, adapter, opts.transcript, left, !!back)) session.emit?.(e);
+      // In the background, on the old agent.
+      memoryAutosave.saveAfterSwitch(id);
     };
 
     // The swap happens once the old agent is closed and its event loop has

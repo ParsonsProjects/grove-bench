@@ -79,9 +79,9 @@ interface ThreadSaves {
   running: AbortController | null;
   /** Asked for while one was running: they go next. Usually one, but a
    *  /clear gives the thread a new history, and the old one still counts. */
-  queue: { opts: AutoSaveOptions; now: boolean }[];
+  queue: { opts: SaveRequest; now: boolean }[];
   /** A turn's save waiting for the interval to pass. */
-  deferred: { timer: ReturnType<typeof setTimeout>; opts: AutoSaveOptions } | null;
+  deferred: { timer: ReturnType<typeof setTimeout>; opts: SaveRequest } | null;
   last: LastSave | null;
 }
 
@@ -664,13 +664,19 @@ export interface AutoSaveOptions {
   onGivenUp?: (message: string) => void;
 }
 
+interface SaveRequest extends AutoSaveOptions {
+  /** How long `events` was when the save was asked for. A switch to another
+   *  agent after that ends what it reads: the rest is for the new agent. */
+  asked: number;
+}
+
 /**
  * Save now, for a compaction or a /clear: the agent is about to lose its
  * context, so this isn't throttled. Skipped when nothing happened since the
  * last save.
  */
 export function triggerAutoSave(opts: AutoSaveOptions): void {
-  void requestSave(opts, true);
+  void requestSave({ ...opts, asked: opts.events.length }, true);
 }
 
 /**
@@ -680,7 +686,7 @@ export function triggerAutoSave(opts: AutoSaveOptions): void {
  * is skipped, and what there was is read by the next one.
  */
 export function triggerTurnAutoSave(opts: AutoSaveOptions): Promise<void> {
-  return requestSave(opts, false);
+  return requestSave({ ...opts, asked: opts.events.length }, false);
 }
 
 /** The thread's last save, if it was of this history: this run's, or the one
@@ -731,23 +737,27 @@ export function planTurnAutoSave(
 }
 
 /** `now`: not throttled. Never rejects. */
-async function requestSave(opts: AutoSaveOptions, now: boolean): Promise<void> {
-  const { sessionId, events } = opts;
+async function requestSave(request: SaveRequest, now: boolean): Promise<void> {
+  const { sessionId } = request;
   // Asked again when a deferred or queued save's time comes, so turning the
   // setting off stops those too.
   if (settings.getSettings().memoryAutoSave === false) return;
   const saves = savesOf(sessionId);
 
   if (saves.running) {
-    const queued = saves.queue.find(q => q.opts.events === events);
+    const queued = saves.queue.find(q => q.opts.events === request.events && q.opts.adapterType === request.adapterType);
     if (queued) {
-      queued.opts = opts;
+      queued.opts = request;
       queued.now ||= now;
     } else {
-      saves.queue.push({ opts, now });
+      saves.queue.push({ opts: request, now });
     }
     return;
   }
+
+  const switched = request.events.findIndex((e, i) => i >= request.asked && e.type === 'agent_changed');
+  const events = switched === -1 ? request.events : request.events.slice(0, switched);
+  const opts: AutoSaveOptions = { ...request, events };
 
   const activity = eventsSinceAgentChange(events).filter(isActivity);
   const turns = activity.filter(e => e.type === 'user_message').length;
@@ -762,11 +772,11 @@ async function requestSave(opts: AutoSaveOptions, now: boolean): Promise<void> {
     if (plan.action === 'skip') return;
     if (plan.action === 'defer') {
       if (saves.deferred) {
-        saves.deferred.opts = opts;
+        saves.deferred.opts = request;
         return;
       }
       const deferred = saves.deferred = {
-        opts,
+        opts: request,
         timer: setTimeout(() => {
           saves.deferred = null;
           void requestSave(deferred.opts, true);
@@ -816,7 +826,7 @@ async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions, source: Te
     }
     failures.delete(sessionId);
     workedOn.set(who, (workedOn.get(who) ?? 0) + 1);
-    // Rewound, deleted or handed to another agent meanwhile, or turned off.
+    // Rewound or deleted meanwhile, or turned off.
     if (controller.signal.aborted || settings.getSettings().memoryAutoSave === false) return;
 
     const { written, conflict } = applyExtraction(repoPath, extraction, notePath);
@@ -839,8 +849,22 @@ async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions, source: Te
 }
 
 /**
+ * The thread was switched to another agent: a save waiting for its time runs
+ * now, on the agent it was asked for on, as the new one's saves read only
+ * what came after the switch. One running or queued behind it goes on.
+ */
+export function saveAfterSwitch(sessionId: string): void {
+  const saves = threads.get(sessionId);
+  if (!saves?.deferred) return;
+  const { timer, opts } = saves.deferred;
+  clearTimeout(timer);
+  saves.deferred = null;
+  void requestSave(opts, true);
+}
+
+/**
  * Drop a thread's saves: the one waiting, and the one running, which writes
- * nothing any more. For a rewind, a delete and a switch to another agent.
+ * nothing any more. For a rewind and a delete.
  */
 export function cancelAutoSave(sessionId: string): void {
   const saves = threads.get(sessionId);
