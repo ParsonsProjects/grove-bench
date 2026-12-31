@@ -74,6 +74,10 @@ export interface ToolView {
   /** What changes in the files of `morePaths`, as far as the agent said. */
   moreEdits?: ToolFileEdit[];
   command?: string;
+  /** Where `command` runs, when that isn't known to be the thread's folder:
+   *  the folder as the agent gives it, or '' when it doesn't say. What a
+   *  command does can depend on it, so only the user approves such a call. */
+  otherFolder?: string;
   pattern?: string;
   url?: string;
   query?: string;

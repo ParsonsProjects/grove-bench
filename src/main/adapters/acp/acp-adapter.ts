@@ -110,8 +110,9 @@ export interface AcpAgentDefinition {
    *  act without asking though Grove set the agent to ask, or null. */
   modeNote?(mode: { id: string; name: string }): string | null;
   /** A call as the protocol has fields for it, from an agent that says what
-   *  it is in a way of its own. `version` is what the agent calls itself. */
-  readCall?(call: AcpToolCall, version: string | undefined): AcpToolCall;
+   *  it is in a way of its own. `version` is what the agent calls itself,
+   *  `cwd` the thread's folder. */
+  readCall?(call: AcpToolCall, version: string | undefined, cwd: string): AcpToolCall;
   /** For an agent that asks about MCP calls with a title only: whether it
    *  shows all of a call's arguments, so a yes to it can count for the call. */
   titleShowsArguments?: TitleShowsArguments;
@@ -1797,7 +1798,7 @@ class AcpQuery {
     if (!update?.toolCallId) return;
     const id = update.toolCallId;
     const prev = this.tools.get(id);
-    const call = mergeToolCall(prev, this.def.readCall?.(update, this.init?.agentInfo?.version ?? undefined) ?? update);
+    const call = mergeToolCall(prev, this.def.readCall?.(update, this.init?.agentInfo?.version ?? undefined, this.config.cwd) ?? update);
     this.tools.set(id, call);
     // A late update to a call that already ended changes nothing shown.
     if (prev && !this.openTools.has(id)) return;

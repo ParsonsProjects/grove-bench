@@ -1511,21 +1511,35 @@ describe('AcpAdapter', () => {
   it('checks Gemini CLI\'s commands against the rules, from the title it sends them in', async () => {
     const { readCall } = ACP_PRESETS.find((p) => p.id === 'gemini-cli')!;
     /** Whether the user was asked, and what came of it. */
-    const run = async (version: string, overrides: Partial<AdapterConfig>) => {
-      const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'no' }));
+    const here = `titled-exec npm test in [current working directory ${cwd}] (Run the tests)`;
+    const run = async (version: string, overrides: Partial<AdapterConfig>, text = here) => {
+      const onPermissionRequest = vi.fn(async (_req: PermissionRequest): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'no' }));
       const agent = { ...def(), readCall, env: { FAKE_ACP_SCENARIO: 'default', FAKE_ACP_VERSION: version } };
       const handle = await new AcpAdapter(agent).start(config({ onPermissionRequest, ...overrides }));
       await until(handle, 'system_init');
-      handle.sendMessage({ text: 'titled-exec' });
+      handle.sendMessage({ text });
       const result = (await until(handle, 'result')).find((e) => e.type === 'tool_result') as { isError: boolean };
       handle.close();
+      folders.push(...onPermissionRequest.mock.calls.map(([req]) => req.toolView?.otherFolder));
       return { asked: onPermissionRequest.mock.calls.length, ran: !result.isError };
     };
+    const folders: Array<string | undefined> = [];
     const allow = { toolAllowRules: [{ pattern: 'shell(npm test)' }] };
     expect(await run('0.74.1', allow)).toEqual({ asked: 0, ran: true });
     expect(await run('0.74.1', { toolDenyRules: [{ pattern: 'shell(npm *)' }] })).toEqual({ asked: 0, ran: false });
     // One that may cut or describe it proves nothing.
     expect(await run('0.30.0', allow)).toEqual({ asked: 1, ran: false });
+
+    // In another folder, or one it doesn't name, it may do something else:
+    // the user is asked, and told where. A deny rule still counts, and so
+    // does an allow rule for every command.
+    folders.length = 0;
+    for (const text of ['titled-exec npm test in [in sub] (Run the tests)', 'titled-exec']) {
+      expect(await run('0.74.1', allow, text)).toEqual({ asked: 1, ran: false });
+      expect(await run('0.74.1', { toolDenyRules: [{ pattern: 'shell(npm *)' }] }, text)).toEqual({ asked: 0, ran: false });
+      expect(await run('0.74.1', { toolAllowRules: [{ pattern: 'shell' }] }, text)).toEqual({ asked: 0, ran: true });
+    }
+    expect(folders).toEqual(['sub', '']);
   });
 
   it('takes the install command from the ACP Registry, and context sizes from models.dev', async () => {

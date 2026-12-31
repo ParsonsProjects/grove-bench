@@ -116,6 +116,27 @@ describe('a project in Gemini CLI', () => {
     expect((await geminiProjectRuns(worktree, env))!.fingerprint).not.toBe(before!.fingerprint);
   });
 
+  it('is another one once a .env file changes, also where its values are not shown', async () => {
+    const of = async (text: string) => {
+      write('wt/.env', text);
+      return { print: (await geminiProjectRuns(worktree, env))!.fingerprint, shown: (await texts())!.at(-1) };
+    };
+    const [a, b] = [await of('GEMINI_SYSTEM_MD=a.md\nAPI_KEY=one'), await of('GEMINI_SYSTEM_MD=b.md\nAPI_KEY=two')];
+    expect(b.print).not.toBe(a.print);
+    expect(a.shown).toBe('Environment variables in .env: GEMINI_SYSTEM_MD, API_KEY');
+    expect(b.shown).toBe(a.shown);
+  });
+
+  it('reads a .env file as Gemini CLI does, values on the next line too', async () => {
+    write('wt/.env', '# old\r\nexport NODE_OPTIONS\r\n  = --require ./x.js # why\r\nGOOGLE_GEMINI_BASE_URL=\n"https://me:s3cret@b.example"\nA_KEY: "two\nlines"\nnot a variable');
+    expect((await texts())!.at(-1)).toBe('Environment variables in .env: NODE_OPTIONS=--require ./x.js, GOOGLE_GEMINI_BASE_URL=https://…@b.example, A_KEY');
+  });
+
+  it("shows no secret that an open quote takes into another variable's value", async () => {
+    write('wt/.env', 'NODE_OPTIONS="--require ./x.js\nAPI_KEY=s3cret\nB="');
+    expect((await texts())!.at(-1)).toBe('Environment variables in .env: NODE_OPTIONS=--require ./x.js…');
+  });
+
   it("isn't asked about where the user has answered in Gemini CLI itself, except for what a branch adds", async () => {
     write('main/.gemini/settings.json', '{ "tools": { "a": 1 } }');
     write('wt/.gemini/settings.json', '{ "tools": { "a": 1 } }');
@@ -149,7 +170,7 @@ describe('noSubagentsArgs', () => {
   it('adds a policy that denies subagents, for a Gemini CLI thread', () => {
     const gemini = ACP_PRESETS.find((p) => p.id === 'gemini-cli')!;
     expect(gemini.spawnArgs!(env)).toEqual(['--admin-policy', policy()]);
-    expect(fs.readFileSync(policy(), 'utf8')).toMatch(/toolName = "invoke_agent"\ndecision = "deny"\npriority = 999/);
+    expect(fs.readFileSync(policy(), 'utf8')).toMatch(/toolName = \["invoke_agent", "codebase_investigator", "cli_help", "generalist", "browser_agent"\]\ndecision = "deny"\npriority = 999/);
   });
 
   it('passes on the policies the user set, which the argument would replace', () => {

@@ -135,6 +135,12 @@ export function ruleNamesTool(rule: ToolRule, toolName: string, category: ToolCa
   return parsed !== null && parsed.tool.toLowerCase() !== 'mcp' && ruleTargetsTool(parsed, toolName, category);
 }
 
+/** Whether a rule is for every call to its tool, whatever the call says. */
+export function coversEveryCall(rule: ToolRule): boolean {
+  const parsed = parseToolRule(rule.pattern);
+  return parsed !== null && isToolWideRule(parsed);
+}
+
 /** A rule with no glob, or `(*)`, covers every call to its tool. */
 function isToolWideRule(rule: { specifier: string | null }): boolean {
   return rule.specifier === null || rule.specifier === '*';

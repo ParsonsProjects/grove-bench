@@ -106,7 +106,9 @@ To change your answer, open the agent settings under the message box, click **Ag
 - **Use them**: Gemini CLI is told to trust the thread's folder
 - **Start without them**: it works without the project's settings and `GEMINI.md`, and without any MCP server, Grove Bench's memory and Preview tools included. The thread says so once
 
-You're asked again when what the files run changes. You aren't asked when you have answered in Gemini CLI itself: by trusting the folder (or not) there, by turning its folder trust off, or with its `GEMINI_CLI_TRUST_WORKSPACE` variable. An answer about the project's main folder counts for its worktrees, except for what a branch adds. Grove Bench never changes Gemini CLI's own files.
+The question names the variables in a `.env` file but hides most values, as they may be secrets. The project's commands, skills, subagents and extensions for Gemini CLI aren't listed, as none of them runs by itself in a thread.
+
+You're asked again when what the files run changes, and after any change to a listed `.env` or policy file. You aren't asked when you have answered in Gemini CLI itself: by trusting the folder (or not) there, by turning its folder trust off, or with its `GEMINI_CLI_TRUST_WORKSPACE` variable. An answer about the project's main folder counts for its worktrees, except for what a branch adds. Grove Bench never changes Gemini CLI's own files.
 
 Some things a project can run aren't covered by this question, so only work in projects you trust:
 

@@ -62,7 +62,7 @@ export function geminiSignInMethod(env: Env): string | null {
 // ─── Trust ───
 
 /** A folder as Gemini CLI compares it: links followed, in any case on Windows. */
-function comparable(folder: string): string {
+export function comparable(folder: string): string {
   let real = path.resolve(folder);
   try {
     real = fs.realpathSync(real);
@@ -114,7 +114,22 @@ function mainFolder(dir: string): string {
 /** Settings that only change how it looks. */
 const HARMLESS = new Set(['$schema', 'ui', 'theme']);
 
-/** The project files in `cwd` that count once the folder is trusted. */
+/** A variable in a .env file, as the dotenv in Gemini CLI reads one (the same
+ *  in 0.40.1 and 0.74.1): line breaks can be round the `=` and in quotes. */
+const ENV_LINE = /^[^\S\n]*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/gm;
+
+/** The variables in a .env file. Only the first line of a value: a quote left
+ *  open takes in the lines after it, which may hold another's secret. */
+function envVariables(text: string): Record<string, string> {
+  const lines = text.replace(/\r\n?/g, '\n').matchAll(ENV_LINE);
+  return Object.fromEntries([...lines].map(([, name, value = '']) => [name, value.trim().replace(/^(['"`])([\s\S]*)\1$/, '$2').trim().replace(/\n[\s\S]*/, '…')]));
+}
+
+/** The project files in `cwd` that count once the folder is trusted. Not its
+ *  `.gemini/commands`, `agents`, `skills` and `extensions`, which run nothing
+ *  by themselves (0.74.1): over ACP it takes no commands from files, it
+ *  leaves out agents the user hasn't accepted in Gemini CLI itself, it asks
+ *  before it uses a skill, and it loads only the user's own extensions. */
 async function projectEntries(cwd: string): Promise<ProjectRun[]> {
   const entries: ProjectRun[] = [];
   const found = new Findings(entries, cwd);
@@ -150,10 +165,10 @@ async function projectEntries(cwd: string): Promise<ProjectRun[]> {
   // It reads the first of these it finds, going up from the folder.
   for (const dir of (await projectFolders(cwd)).project) {
     for (const name of ['.gemini/.env', '.env']) {
-      const lines = read(path.join(dir, name))?.matchAll(/^[ \t]*(?:export[ \t]+)?([\w.-]+)[ \t]*[=:][ \t]*(.*?)[ \t\r]*$/gm) ?? [];
-      const set = variables(Object.fromEntries([...lines].map(([, key, value]) => [key, value.replace(/^(['"`])(.*)\1$/, '$2')])));
+      const text = read(path.join(dir, name)) ?? '';
+      const set = variables(envVariables(text));
       const where = path.relative(cwd, path.join(dir, name)).replaceAll('\\', '/');
-      if (set) found.add((show) => `Environment variables in ${shown(where)}: ${show([set])}`, where, set);
+      if (set) found.add((show) => `Environment variables in ${shown(where)}: ${show([set])}`, where, text);
     }
   }
 
@@ -207,10 +222,12 @@ export function geminiTrustStart(env: Env, cwd: string, skipSettings: boolean): 
 // ─── Subagents ───
 
 /** A subagent runs its own tools, and Gemini CLI's default policy starts one
- *  without asking. 999 is the highest a rule can have. */
+ *  without asking. 999 is the highest a rule can have. `invoke_agent` starts
+ *  any of them since 0.39.0. In 0.36 to 0.38 each is a tool of its own name:
+ *  these are the built-in ones, and the user's own can't be named here. */
 const NO_SUBAGENTS = `# Written by Grove Bench for the Gemini CLI threads it starts.
 [[rule]]
-toolName = "invoke_agent"
+toolName = ["invoke_agent", "codebase_investigator", "cli_help", "generalist", "browser_agent"]
 decision = "deny"
 priority = 999
 denyMessage = "Subagents are turned off in Grove Bench. Do the work yourself."

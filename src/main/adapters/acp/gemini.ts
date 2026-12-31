@@ -18,6 +18,8 @@
  */
 import { groveToolOf } from '../../../shared/grove-tools.js';
 import { checkKeyWithGet, type KeyCheckFetch } from '../key-check.js';
+import { comparable } from './gemini-settings.js';
+import { firstText } from './mapping.js';
 import type { AcpToolCall } from './protocol.js';
 
 /** Lists models, which any working key may do (Gemini API, models.list). */
@@ -36,8 +38,9 @@ export async function verifyGeminiKey(
 /**
  * Versions whose title for a command is the command itself, whole: 0.40.1 to
  * 0.74.1 were read (getDisplayTitle in tools/shell.ts returns
- * `params.command`, and nothing cuts it on its way out). Rules and Read-safe
- * trust that title, so a version nobody has read stays out.
+ * `params.command`, and nothing cuts it on its way out). Deny rules read that
+ * title, and allow rules and Read-safe trust it when the command runs in the
+ * thread's folder (commandFolder), so a version nobody has read stays out.
  */
 const TITLE_IS_COMMAND = { from: 40, to: 74 };
 
@@ -47,14 +50,32 @@ function titleIsCommand(version: string | undefined): boolean {
 }
 
 /**
+ * Where a command runs (AcpToolCall.otherFolder). The model can name a folder
+ * (`dir_path`), which isn't in the title but in the text with it:
+ * `[in <dir_path>]`, or `[current working directory <its own>]` without one.
+ * The model's description of the command and `[background]` come after, so how
+ * the text starts is Gemini CLI's own word (getContextualDetails in
+ * tools/shell.ts, 0.40.1 to 0.74.1; the text is with the call since 0.43.0).
+ */
+function commandFolder(call: AcpToolCall, cwd: string): string | false {
+  const text = firstText(call.content) ?? '';
+  const own = /^\[current working directory ([^\]]+)\]/.exec(text)?.[1];
+  if (own && comparable(own) === comparable(cwd)) return false;
+  // A name with brackets could end anywhere: then all of the text is shown.
+  return /^\[(?:in|current working directory) ([^\]]*)\](?: \([^\]]*\))?(?: \[background\])?$/.exec(text)?.[1] ?? text;
+}
+
+/**
  * A call with what Gemini CLI says outside the protocol's fields. It sends
  * no name and no input, only a title. That is the command for a call of kind
  * `execute`, which only its shell tool has; a request about an MCP tool names
- * the server and the tool in `_meta` (acpSession.ts, 0.74.1).
+ * the server and the tool in `_meta` (acpSession.ts, 0.74.1). The text of a
+ * call that has ended is what the command wrote, not where it ran.
  */
-export function readGeminiCall(call: AcpToolCall, version: string | undefined): AcpToolCall {
+export function readGeminiCall(call: AcpToolCall, version: string | undefined, cwd: string): AcpToolCall {
   if (call.kind === 'execute' && call.title && call.rawInput == null && titleIsCommand(version)) {
-    return { ...call, rawInput: { command: call.title } };
+    const ended = call.status === 'completed' || call.status === 'failed';
+    return { ...call, rawInput: { command: call.title }, ...(ended ? {} : { otherFolder: commandFolder(call, cwd) }) };
   }
   const meta = call._meta?.['gemini-cli'] as { mcp?: { server_name?: unknown; tool_name?: unknown } } | undefined;
   const { server_name: server, tool_name: tool } = meta?.mcp ?? {};
@@ -77,16 +98,22 @@ function titleValue(value: unknown): string {
  * (formatToolDescription in mcp-tool.ts, 0.74.1), or the tool's display name
  * without any. A value that itself reads like another argument could be two
  * different calls, so it doesn't count. Nor does any other way of writing it.
+ * It adds a field to every tool, `wait_for_previous`, which only sets the
+ * order it runs calls in (tools.ts). The title shows it, but Grove's server
+ * leaves out what isn't one of the tool's `fields`, so it isn't in `args`.
  */
 export function geminiTitleShows(title: string, tool: string, args: Record<string, unknown>, fields: readonly string[]): boolean {
   const given = Object.entries(args).filter(([, v]) => v !== undefined);
-  if (given.length === 0) return groveToolOf(title)?.tool === tool;
+  if (given.length === 0 && groveToolOf(title)?.tool === tool) return true;
   if (!title.startsWith(`${tool}(`) || !title.endsWith(')')) return false;
   const parts = given.map(([key, value]) => ({ text: `${key}: ${titleValue(value)}`, value: titleValue(value) }));
-  if (parts.some((p) => fields.some((f) => p.value.includes(`, ${f}: `)))) return false;
+  if (parts.some((p) => [...fields, 'wait_for_previous'].some((f) => p.value.includes(`, ${f}: `)))) return false;
   const inOrder = (rest: string, left: typeof parts): boolean => left.some((p) => {
     const others = left.filter((o) => o !== p);
     return others.length === 0 ? rest === p.text : rest.startsWith(`${p.text}, `) && inOrder(rest.slice(p.text.length + 2), others);
   });
-  return inOrder(title.slice(tool.length + 1, -1), parts);
+  const shown = title.slice(tool.length + 1, -1);
+  if (inOrder(shown, parts)) return true;
+  return !fields.includes('wait_for_previous')
+    && ['true', 'false'].some((value) => inOrder(shown, [...parts, { text: `wait_for_previous: ${value}`, value }]));
 }

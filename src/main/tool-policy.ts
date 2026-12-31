@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ToolCategory, ToolRule } from '../shared/types.js';
 import type { ToolView } from '../shared/tool-view.js';
-import { checkToolRules, denyMightHide, isPathInside, ruleNamesTool, type ShellSyntax } from './agent-utils.js';
+import { checkToolRules, coversEveryCall, denyMightHide, isPathInside, ruleNamesTool, type ShellSyntax } from './agent-utils.js';
 import { isAutoAllowedGroveTool } from './adapters/grove-tools.js';
 import type { GroveServerName } from '../shared/grove-tools.js';
 import type { AdapterConfig } from './adapters/types.js';
@@ -156,9 +156,11 @@ type RuleVerdict = { behavior: 'deny'; pattern: string } | { behavior: 'allow' }
 
 /** The user's rules. Chained shell commands are split first (checkToolRules),
  *  so an allow has to match every command in the chain, and every file of a
- *  call that names several. */
+ *  call that names several. A command in another folder may do something else
+ *  there: an allow rule that names it says nothing, one for every command does. */
 function ruleVerdict(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'toolAllowRules' | 'toolDenyRules'>): RuleVerdict {
-  const { toolAllowRules, toolDenyRules } = ctx;
+  const { toolDenyRules } = ctx;
+  const toolAllowRules = call.view.otherFolder === undefined ? ctx.toolAllowRules : ctx.toolAllowRules.filter(coversEveryCall);
   const check = (specifier: string, shell?: ShellSyntax) =>
     checkToolRules(toolAllowRules, toolDenyRules, call.toolName, specifier, call.category, shell);
   let verdicts: RuleVerdict[];
