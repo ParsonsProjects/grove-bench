@@ -19,7 +19,7 @@ With **Show grove characters** on, a small pixel agent shows the state instead, 
 | 🔵 Blue | Pulsing | **Starting** | Thread is initializing |
 | 🔵 Blue | Pulsing | **Installing** | Dependencies are being installed |
 | 🟢 Green | Flashing | **Finished a turn** | The agent finished while you were in another thread, or you marked it unread. If a background agent was still running, it shows once that's done too |
-| 🔴 Red | None | **Error** | The thread's last turn ended with an error (the line under its name says **Ended with an error**), or its agent couldn't start, or stopped by itself in the middle of a turn (it crashed, say). It stays red until another turn runs |
+| 🔴 Red | None | **Error** | The thread's last turn ended with an error (the line under its name says **Ended with an error**), or its agent couldn't start (the line says why), or stopped by itself in the middle of a turn (it crashed, say). It stays red until another turn runs |
 | ⚪ Light gray | None | **Ready** | Thread is active and idle, waiting for input |
 | ⚫ Gray, hollow | None | **Sleeping** | Idle for a while, so its agent was shut down to save memory and CPU, still open from when Grove Bench last closed, or its agent stopped by itself while it had nothing to do. Still open; wakes when you open it |
 | ⚫ Gray, hollow | None | **Closed** | You closed the thread |

@@ -23,6 +23,12 @@ describe('sessionSubtitle', () => {
     expect(sessionSubtitle({ ...base, isRunning: false, pendingTool: 'question' })?.text).toBe('Waiting for your answer');
   });
 
+  it("says why an agent couldn't start over a turn cut off before that, unless the thread is at work again", () => {
+    const base = { activity: IDLE, pendingTool: null, lastText: null, firstPrompt: null, cutOff: true, startError: 'spawn failed' };
+    expect(sessionSubtitle({ ...base, isRunning: false })).toEqual({ text: 'spawn failed', tone: 'failed' });
+    expect(sessionSubtitle({ ...base, isRunning: true })).toEqual({ text: 'Working…', tone: 'working' });
+  });
+
   it('says a turn failed, unless the thread is at work again', () => {
     const base = { activity: IDLE, pendingTool: null, lastText: 'Running the suite.', firstPrompt: null, failed: true };
     expect(sessionSubtitle({ ...base, isRunning: false })).toEqual({ text: 'Ended with an error', tone: 'failed' });
