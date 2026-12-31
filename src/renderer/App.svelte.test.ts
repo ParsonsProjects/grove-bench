@@ -15,6 +15,7 @@ import { followUpsStore } from './stores/followUps.svelte.js';
 import { agentMonitorStore } from './stores/agentMonitor.svelte.js';
 import { commandPaletteStore } from './stores/commandPalette.svelte.js';
 import { previewStore } from './stores/preview.svelte.js';
+import { snoozeStore } from './stores/snooze.svelte.js';
 import { TURN_SETTLE_MS } from './lib/turn-end.js';
 import { AGENTS_ENDED_MS } from './lib/os-notify.js';
 import { sessionSpriteState } from './lib/session-sprite-state.js';
@@ -63,6 +64,26 @@ describe('App startup', () => {
     // Both stay listed as open, and neither starts its agent until opened.
     expect(store.deferredResume).toEqual({ a: true, b: true });
     expect(mockGroveBench.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('brings back a snoozed thread that fell due while the app was closed, and keeps the rest', async () => {
+    const settings = JSON.parse(JSON.stringify(settingsStore.current));
+    mockGroveBench.getSettings.mockResolvedValue(settings);
+    mockGroveBench.listRepos.mockResolvedValue(['/repo']);
+    mockGroveBench.listWorktrees.mockResolvedValue([
+      { id: 'due', branch: 'feat-a', repoPath: '/repo', path: '/wt/a', createdAt: 1, lastActiveAt: 1 },
+      { id: 'later', branch: 'feat-b', repoPath: '/repo', path: '/wt/b', createdAt: 2, lastActiveAt: 2 },
+    ]);
+    getOpenTabs.mockResolvedValue(['due', 'later']);
+    const later = Date.now() + 3_600_000;
+    mockGroveBench.getSnoozedSessions.mockResolvedValueOnce({ due: 1, later });
+    try {
+      render(App);
+      await vi.waitFor(() => expect(store.needsAttention).toEqual({ due: true }), { timeout: 5000 });
+      expect(snoozeStore.all).toEqual({ later });
+    } finally {
+      snoozeStore.resetForTests();
+    }
   });
 
   it('keeps a thread started while the restore runs', async () => {

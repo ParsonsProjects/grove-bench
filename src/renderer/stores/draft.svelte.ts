@@ -12,6 +12,8 @@ import { boardStore } from './board.svelte.js';
 import { groupStore } from './groups.svelte.js';
 import { promptStash, type StashedPrompt } from './promptStash.svelte.js';
 import { todoStore } from './todo.svelte.js';
+import { pinStore } from './pins.svelte.js';
+import { snoozeStore } from './snooze.svelte.js';
 import { messageStore } from './messages.svelte.js';
 import { arrivalScene } from './arrivalScene.svelte.js';
 import { agentsStore } from './agents.svelte.js';
@@ -854,7 +856,10 @@ class DraftStore {
 /** Take away the row start() added, and what the thread showed. */
 function dropRow(id: string): void {
   sessionStore.removeSession(id);
-  todoStore.forget(id); // it can be flagged while it starts
+  // It can be flagged, pinned or snoozed while it starts.
+  todoStore.forget(id);
+  pinStore.forget(id);
+  snoozeStore.end(id);
   messageStore.destroySession(id);
   promptStash.clear(id);
   arrivalScene.end(id);

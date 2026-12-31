@@ -116,8 +116,13 @@
 {:else}
   <div bind:this={pickEl} class="relative z-10 flex flex-col items-center text-center px-6 py-6 max-h-full overflow-y-auto">
     {#if picks.length === 0}
-      <p class="font-pixel text-base mb-2 text-foreground/90">No open threads</p>
-      <p class="text-xs text-muted-foreground">Pick one under Projects in the sidebar to open it again.</p>
+      {#if store.snoozedConversations.length > 0}
+        <p class="font-pixel text-base mb-2 text-foreground/90">All snoozed</p>
+        <p class="text-xs text-muted-foreground">Every open thread is snoozed. The count at the foot of the sidebar lists them.</p>
+      {:else}
+        <p class="font-pixel text-base mb-2 text-foreground/90">No open threads</p>
+        <p class="text-xs text-muted-foreground">Pick one under Projects in the sidebar to open it again.</p>
+      {/if}
     {:else}
       <p class="font-pixel text-base mb-6 text-foreground/90">Pick a thread</p>
       <div class="flex flex-wrap justify-center gap-x-6 gap-y-5 max-w-4xl">

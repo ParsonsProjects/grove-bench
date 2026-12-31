@@ -2,6 +2,8 @@ import { untrack } from 'svelte';
 import type { PrerequisiteStatus, SessionStatus } from '../../shared/types.js';
 import { sortSessions, DEFAULT_SORT, type SessionSortState } from '../lib/session-sort.js';
 import { ThreadHistory, type HistoryStep } from './threadHistory.svelte.js';
+import { pinStore } from './pins.svelte.js';
+import { snoozeStore } from './snooze.svelte.js';
 
 interface SessionEntry {
   id: string;
@@ -97,13 +99,20 @@ class SessionStore {
     return this.sessions.length;
   }
 
-  /** The sidebar's Conversations list before its triage filter: open tabs,
-   *  in the sidebar's sort order. */
+  /** The open threads the rail, the landing and the board list: open tabs in
+   *  the sidebar's sort order, pinned ones first. Snoozed ones are left out,
+   *  but for the one on screen. */
   get openConversations(): SessionEntry[] {
-    return sortSessions(
-      this.sessions.filter((s) => this.isOpenTab(s)),
+    const open = sortSessions(
+      this.sessions.filter((s) => this.isOpenTab(s) && (!snoozeStore.has(s.id) || s.id === this.activeSessionId)),
       this.sessionSort,
     );
+    return [...open.filter((s) => pinStore.has(s.id)), ...open.filter((s) => !pinStore.has(s.id))];
+  }
+
+  /** The open threads that openConversations leaves out. */
+  get snoozedConversations(): SessionEntry[] {
+    return this.sessions.filter((s) => this.isOpenTab(s) && snoozeStore.has(s.id) && s.id !== this.activeSessionId);
   }
 
   get canCreate() {

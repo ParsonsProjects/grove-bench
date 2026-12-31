@@ -156,7 +156,7 @@
    *  hides them all (the column says so). */
   const followUpsHidden = $derived(!viewShowsFollowUps(view));
 
-  const openThreadIds = $derived(new Set(store.openConversations.map((s) => s.id)));
+  const openThreadIds = $derived(new Set(store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id)));
 
   const allFollowUps = $derived(boardFollowUps(followUpsStore.list, pickedProjectStore.path ? [pickedProjectStore.path] : store.repos, (id) => openThreadIds.has(id)).map(
     ({ followUp, startedBefore }): FollowUpItem => ({
@@ -306,8 +306,13 @@
 
   {#if empty}
     <div class="flex-1 flex flex-col items-center justify-center gap-2 p-6 text-center">
-      <p class="font-pixel text-base text-foreground/90">No open threads</p>
-      <p class="text-xs text-muted-foreground">Start one with New thread in the sidebar (Ctrl+N), or add a follow-up for later. Their cards show up here.</p>
+      {#if store.snoozedConversations.some((s) => pickedProjectStore.includes(s))}
+        <p class="font-pixel text-base text-foreground/90">All snoozed</p>
+        <p class="text-xs text-muted-foreground">Every open thread here is snoozed. The count at the foot of the sidebar lists them.</p>
+      {:else}
+        <p class="font-pixel text-base text-foreground/90">No open threads</p>
+        <p class="text-xs text-muted-foreground">Start one with New thread in the sidebar (Ctrl+N), or add a follow-up for later. Their cards show up here.</p>
+      {/if}
       {#if canAddFollowUp}
         <Button variant="subtle" size="xs" onclick={() => followUpsStore.openAdd()}>
           <PlusIcon />New follow-up

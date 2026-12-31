@@ -3,6 +3,8 @@
   import { menuPanel, menuItem, menuItemActive, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { cn } from '$lib/utils.js';
   import TodoMark from './TodoMark.svelte';
+  import PinIcon from '@lucide/svelte/icons/pin';
+  import AlarmClockIcon from '@lucide/svelte/icons/alarm-clock';
 
   interface ContextMenuItem {
     label: string;
@@ -235,6 +237,10 @@
       {:else if item.icon === 'todo'}
         <!-- The sidebar row's To do mark, in the 12px slot the others take. -->
         <span class="w-3 shrink-0 flex justify-center"><TodoMark /></span>
+      {:else if item.icon === 'pin'}
+        <PinIcon size={12} />
+      {:else if item.icon === 'snooze'}
+        <AlarmClockIcon size={12} />
       {:else if item.icon === 'unread'}
         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
       {:else if item.icon === 'link'}

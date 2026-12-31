@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { localStorageMock, mockGroveBench } from '../__mocks__/setup.js';
+import { pinStore } from './pins.svelte.js';
+import { snoozeStore } from './snooze.svelte.js';
 import { store } from './sessions.svelte.js';
 import type { SessionStatus } from '../../shared/types.js';
 
@@ -198,6 +200,20 @@ describe('SessionStore', () => {
       expect(store.openConversations.map((s) => s.id)).toEqual(['a', 'b', 'c']);
       store.sessionSort = { key: 'age', dir: 'desc' };
       expect(store.openConversations.map((s) => s.id)).toEqual(['c', 'a', 'b']);
+    });
+
+    it('puts pinned ones first and leaves out snoozed ones, but for the one on screen', () => {
+      store.sessions = ['a', 'b', 'c', 'd'].map((id) => makeSession({ id, branch: id, status: 'running' }));
+      pinStore.ids = ['c'];
+      snoozeStore.resetForTests({ a: 1, b: 1 });
+      store.activeSessionId = 'b';
+      try {
+        expect(store.openConversations.map((s) => s.id)).toEqual(['c', 'b', 'd']);
+      } finally {
+        pinStore.ids = [];
+        snoozeStore.resetForTests();
+        store.activeSessionId = null;
+      }
     });
   });
 

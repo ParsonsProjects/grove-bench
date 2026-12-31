@@ -20,6 +20,8 @@ import { AGENT_SPRITES } from '../lib/agent-sprite.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import { groupStore } from '../stores/groups.svelte.js';
 import { todoStore } from '../stores/todo.svelte.js';
+import { pinStore } from '../stores/pins.svelte.js';
+import { snoozeStore } from '../stores/snooze.svelte.js';
 import { cleanupStore } from '../stores/cleanup.svelte.js';
 import { followUpsStore } from '../stores/followUps.svelte.js';
 import { memoryStore } from '../stores/memory.svelte.js';
@@ -988,6 +990,183 @@ describe('Sidebar finishing a thread', () => {
   });
 });
 
+describe('Sidebar pins and snoozes', () => {
+  const HOUR = 3_600_000;
+
+  beforeEach(() => {
+    store.repos = ['/repo-a', '/repo-b'];
+    store.sessions = [
+      { id: 'one', branch: 'feat-1', repoPath: '/repo-a', status: 'running', displayName: 'Alpha', lastActiveAt: 3 },
+      { id: 'two', branch: 'feat-2', repoPath: '/repo-b', status: 'running', displayName: 'Bravo', lastActiveAt: 2 },
+      { id: 'three', branch: 'feat-3', repoPath: '/repo-b', status: 'running', displayName: 'Charlie', lastActiveAt: 1 },
+    ] as any;
+    store.activeSessionId = null;
+    store.needsAttention = {};
+    pinStore.ids = [];
+    pinStore.ready = true;
+    snoozeStore.resetForTests({}, true);
+  });
+
+  afterEach(() => {
+    store.needsAttention = {};
+    pinStore.ids = [];
+    pinStore.ready = false;
+    snoozeStore.resetForTests();
+    threadActionsStore.finished = null;
+  });
+
+  const list = () => within(document.querySelector<HTMLElement>('[data-view-list]')!);
+  const names = () => list().getAllByText(/^(Alpha|Bravo|Charlie)$/).map((el) => el.textContent);
+  const choose = async (name: string, item: string) => {
+    await fireEvent.contextMenu(list().getByText(name));
+    await fireEvent.click(screen.getByText(item));
+  };
+
+  it('pins a thread to the top from its menu, and unpins it', async () => {
+    await renderSidebar();
+    expect(names()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    await choose('Charlie', 'Pin to Top');
+    expect(mockGroveBench.setPinnedSessions).toHaveBeenLastCalledWith(['three']);
+    expect(names()).toEqual(['Charlie', 'Alpha', 'Bravo']);
+    expect(list().getByRole('img', { name: 'Pinned' })).toBeInTheDocument();
+    await choose('Charlie', 'Unpin');
+    expect(names()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+  });
+
+  it('lists pinned threads under their own heading, with the project it takes them from', async () => {
+    pinStore.ids = ['three'];
+    useView('projects');
+    await renderSidebar();
+    const headings = [...document.querySelectorAll('[data-view-heading]')].map((h) => h.getAttribute('data-view-heading'));
+    expect(headings).toEqual(['pinned', 'project', 'project']);
+    expect(names()).toEqual(['Charlie', 'Alpha', 'Bravo']);
+    // The heading says it: no mark on the row.
+    expect(list().queryByRole('img', { name: 'Pinned' })).toBeNull();
+  });
+
+  it('snoozes a thread: off the list and the chips, with a count at the foot that lists it', async () => {
+    await renderSidebar();
+    await choose('Bravo', 'Snooze…');
+    const before = Date.now();
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /In an hour/ }));
+
+    expect(snoozeStore.until('two')).toBeGreaterThanOrEqual(before + HOUR - 60_000);
+    expect(threadActionsStore.finished).toMatchObject({ id: 'two', label: 'Bravo', snoozed: { wasOpen: false } });
+    expect(names()).toEqual(['Alpha', 'Charlie']);
+    expect(screen.getByRole('group', { name: 'Filter threads' })).toHaveTextContent('Idle 2');
+
+    await fireEvent.click(screen.getByRole('button', { name: '1 snoozed' }));
+    expect(names()).toEqual(['Bravo']);
+    expect(document.querySelector('[data-row-snoozed]')).toHaveTextContent(/^until /);
+    await choose('Bravo', 'End Snooze');
+    expect(mockGroveBench.setSnoozedSessions).toHaveBeenLastCalledWith({});
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(names()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    expect(screen.queryByRole('button', { name: /snoozed/ })).toBeNull();
+  });
+
+  it('goes on from the open thread to one that has something new', async () => {
+    store.activeSessionId = 'one';
+    store.needsAttention = { three: true };
+    await renderSidebar();
+    await choose('Alpha', 'Snooze…');
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Tomorrow/ }));
+    expect(store.activeSessionId).toBe('three');
+    expect(threadActionsStore.finished?.snoozed?.wasOpen).toBe(true);
+  });
+
+  it('keeps an unread flag from bringing the thread straight back', async () => {
+    store.needsAttention = { two: true };
+    await renderSidebar();
+    await choose('Bravo', 'Snooze…');
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Tomorrow/ }));
+    expect(store.needsAttention).toEqual({});
+    // For Undo to put back.
+    expect(threadActionsStore.finished?.snoozed?.wasUnread).toBe(true);
+  });
+
+  it('says where a project\'s threads are when they are all pinned or snoozed', async () => {
+    pinStore.ids = ['one'];
+    snoozeStore.resetForTests({ two: Date.now() + HOUR }, true);
+    useView('projects');
+    await renderSidebar();
+    const group = (repo: string) => document.querySelector(`[data-view-group="${repo}"]`);
+    expect(group('/repo-a')).toHaveTextContent('1 pinned');
+    expect(screen.queryByText('No threads in this project')).toBeNull();
+    pinStore.ids = ['one', 'three'];
+    await tick();
+    expect(group('/repo-b')).toHaveTextContent('1 pinned, 1 snoozed');
+  });
+
+  it('shortens the counts at the foot in a narrow sidebar once a thread is snoozed', async () => {
+    mockGroveBench.getSidebarWidth.mockResolvedValueOnce(240);
+    await renderSidebar();
+    const closed = () => screen.getByRole('button', { name: '0 closed' });
+    expect(closed()).toHaveTextContent('0 closed');
+    snoozeStore.resetForTests({ two: Date.now() + HOUR }, true);
+    await tick();
+    expect(closed().textContent?.trim()).toBe('0');
+    expect(screen.getByRole('button', { name: '1 snoozed' }).textContent?.trim()).toBe('1');
+  });
+
+  it('says how many are snoozed when that empties the list', async () => {
+    snoozeStore.resetForTests({ one: Date.now() + HOUR, two: Date.now() + HOUR, three: Date.now() + HOUR }, true);
+    await renderSidebar();
+    expect(screen.getByText('No threads in this view (3 snoozed)')).toBeInTheDocument();
+  });
+
+  it('takes a time you pick, if it is still to come', async () => {
+    await renderSidebar();
+    await choose('Bravo', 'Snooze…');
+    const dialog = within(await screen.findByRole('dialog'));
+    const snooze = dialog.getByRole('button', { name: 'Snooze' });
+    expect(snooze).toBeDisabled();
+    await fireEvent.input(dialog.getByLabelText('Another time'), { target: { value: '2020-01-01T09:00' } });
+    await fireEvent.submit(snooze.closest('form')!);
+    expect(dialog.getByRole('alert')).toBeInTheDocument();
+    expect(snoozeStore.has('two')).toBe(false);
+
+    await fireEvent.input(dialog.getByLabelText('Another time'), { target: { value: '2099-01-01T09:00' } });
+    expect(dialog.queryByRole('alert')).toBeNull();
+    await fireEvent.submit(snooze.closest('form')!);
+    expect(snoozeStore.until('two')).toBe(new Date(2099, 0, 1, 9).getTime());
+  });
+
+  it('still lists a snoozed thread while it is on screen, and under To do', async () => {
+    snoozeStore.resetForTests({ one: Date.now() + HOUR, two: Date.now() + HOUR }, true);
+    todoStore.ids = ['two'];
+    todoStore.ready = true;
+    store.activeSessionId = 'one';
+    try {
+      await renderSidebar();
+      expect(names()).toEqual(['Alpha', 'Charlie']);
+      await fireEvent.click(screen.getByTitle('To do: 1'));
+      expect(names()).toContain('Bravo');
+    } finally {
+      todoStore.ids = [];
+      todoStore.ready = false;
+    }
+  });
+
+  it('offers no snooze for a closed thread, one that failed, or before the saved ones are read', async () => {
+    store.sessions = store.sessions.map((s) => (s.id === 'one' ? { ...s, status: 'error' } : s.id === 'two' ? { ...s, status: 'stopped' } : s));
+    useView('projects');
+    await renderSidebar();
+    for (const name of ['Alpha', 'Bravo']) {
+      await fireEvent.contextMenu(list().getByText(name));
+      expect(screen.getByText('Pin to Top')).toBeInTheDocument();
+      expect(screen.queryByText('Snooze…')).toBeNull();
+      await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    }
+    snoozeStore.ready = false;
+    pinStore.ready = false;
+    await fireEvent.contextMenu(list().getByText('Charlie'));
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    expect(screen.queryByText('Snooze…')).toBeNull();
+    expect(screen.queryByText('Pin to Top')).toBeNull();
+  });
+});
+
 describe('Sidebar follow-up flags', () => {
   beforeEach(() => {
     store.repos = ['/repo-a', '/repo-b'];
@@ -1524,6 +1703,21 @@ describe('Sidebar clean-up dialog', () => {
     expect(await screen.findByTestId('cleanup-pr-nopr')).toHaveTextContent('no PR');
     // Running sessions are not candidates, so no gh call is spent on them.
     expect(mockGroveBench.getPrs).not.toHaveBeenCalledWith('live');
+  });
+
+  it('leaves pinned threads unticked, and says why', async () => {
+    pinStore.ready = true;
+    pinStore.ids = ['nopr'];
+    try {
+      await openDialog();
+      await waitFor(() => expect(screen.getByLabelText(/Open one/)).toBeChecked());
+      expect(screen.getByLabelText(/No PR one/)).not.toBeChecked();
+      expect(screen.getByTestId('cleanup-pinned-nopr')).toHaveTextContent('pinned');
+      expect(screen.getByRole('button', { name: 'Select all except 1 pinned' })).toBeInTheDocument();
+    } finally {
+      pinStore.ids = [];
+      pinStore.ready = false;
+    }
   });
 
   describe('with threads marked To do', () => {

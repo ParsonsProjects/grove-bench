@@ -4,6 +4,7 @@ import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-li
 
 import BoardPane from './BoardPane.svelte';
 import { store } from '../stores/sessions.svelte.js';
+import { snoozeStore } from '../stores/snooze.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
 import { groupStore } from '../stores/groups.svelte.js';
@@ -266,6 +267,17 @@ describe('BoardPane', () => {
       expect(within(work).getByRole('img', { name: 'Working' })).toBeInTheDocument();
     } finally {
       settingsStore.current.groveCharacters = before;
+    }
+  });
+
+  it('says so when every open thread is snoozed', () => {
+    snoozeStore.resetForTests(Object.fromEntries(store.sessions.map((s) => [s.id, 1])), true);
+    try {
+      render(BoardPane);
+      expect(screen.getByText('All snoozed')).toBeInTheDocument();
+      expect(screen.queryByText('No open threads')).toBeNull();
+    } finally {
+      snoozeStore.resetForTests();
     }
   });
 
