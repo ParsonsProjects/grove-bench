@@ -61,6 +61,24 @@
   /** The Archived folder is closed until asked for: it can hold many notes. */
   let archivedOpen = $state(false);
 
+  /** What is typed over the file list. Files with each of its words in their
+   *  title, path or description are listed. */
+  let filter = $state('');
+  let filterInput = $state<HTMLElement | null>(null);
+  const words = $derived(filter.toLowerCase().split(/\s+/).filter(Boolean));
+  const filtering = $derived(words.length > 0);
+  const matches = (...texts: (string | undefined)[]) => {
+    const text = texts.join('\n').toLowerCase();
+    return words.every((w) => text.includes(w));
+  };
+  const listed = $derived.by(() => {
+    const groups = memoryStore.filesByFolder;
+    return memoryStore.folders
+      .map((folder) => ({ folder, files: groups[folder].filter((f) => matches(f.title, f.relativePath, f.description)) }))
+      .filter((g) => g.files.length > 0);
+  });
+  const listedArchived = $derived(memoryStore.archived.filter((n) => matches(n.title, n.originalPath, n.description)));
+
   // Where the keyboard goes when the control it was on goes away.
   let editBox = $state<HTMLTextAreaElement | null>(null);
   let editButton = $state<HTMLElement | null>(null);
@@ -124,6 +142,7 @@
       if (unsaved || (loaded && dialogOpen)) return;
       loaded = true;
       edit = null;
+      filter = '';
       // What a toast says is in the panel too.
       memoryStore.toast = null;
       void memoryStore.loadForRepo(memoryStore.takeRequestedRepo() ?? repo);
@@ -252,6 +271,7 @@
       memoryStore.error = null;
     } else {
       createdFile = true;
+      filter = ''; // so the list shows it
       showNewFile = false;
     }
   }
@@ -280,7 +300,7 @@
   }
 
   function switchRepo(repoPath: string) {
-    leaveEdit(() => void memoryStore.loadForRepo(repoPath), () => document.getElementById('memory-project'));
+    leaveEdit(() => { filter = ''; void memoryStore.loadForRepo(repoPath); }, () => document.getElementById('memory-project'));
   }
 
   async function deleteNotes(repo: string, notes: OldNote[]) {
@@ -322,10 +342,14 @@
   <Dialog.Content
     class="sm:max-w-4xl h-[min(90vh,52rem)] flex flex-col"
     onEscapeKeydown={(e: KeyboardEvent) => {
-      // A second Escape answers the question with Cancel.
-      if (!asking) return;
-      e.preventDefault();
-      keepEditing();
+      if (asking) {
+        // A second Escape answers the question with Cancel.
+        e.preventDefault();
+        keepEditing();
+      } else if (filter && document.activeElement === filterInput) {
+        e.preventDefault();
+        filter = '';
+      }
     }}
     onkeydown={saveOnCtrlS}
   >
@@ -415,10 +439,26 @@
           {#if memoryStore.files.length === 0 && memoryStore.archived.length === 0}
             <p class="text-xs text-muted-foreground">{memoryStore.loading ? 'Loading...' : 'No memory files yet. Click + to create one.'}</p>
           {:else}
-            {#each memoryStore.folders as folder (folder)}
+            <!-- Stays in sight above a long list -->
+            <div class="sticky top-0 z-10 bg-background pb-2">
+              <Input
+                type="search"
+                bind:ref={filterInput}
+                bind:value={filter}
+                placeholder="Filter files"
+                aria-label="Filter memory files"
+                spellcheck={false}
+                autocomplete="off"
+                class="h-7 text-xs"
+              />
+            </div>
+            {#if listed.length === 0 && listedArchived.length === 0}
+              <p class="text-xs text-muted-foreground" role="status">No file has {words.length === 1 ? 'that word' : 'all those words'} in its name, title or description.</p>
+            {/if}
+            {#each listed as { folder, files } (folder)}
               <div class="mb-2">
                 <span class="text-xs font-medium text-muted-foreground">{folder}/</span>
-                {#each memoryStore.filesByFolder[folder] as file (file.relativePath)}
+                {#each files as file (file.relativePath)}
                   {@render treeRow(
                     file.relativePath,
                     file.title || (file.relativePath.split('/').pop()?.replace('.md', '') ?? file.relativePath),
@@ -429,16 +469,17 @@
                 {/each}
               </div>
             {/each}
-            {#if memoryStore.archived.length > 0}
-              <details class="mb-2" bind:open={archivedOpen}>
+            {#if listedArchived.length > 0}
+              <!-- A filter opens it, and leaves it as it was after. -->
+              <details class="mb-2" bind:open={() => archivedOpen || filtering, (o: boolean) => { if (!filtering) archivedOpen = o; }}>
                 <summary
                   class="text-xs font-medium text-muted-foreground cursor-pointer select-none hover:text-foreground"
                   title="Old thread notes, archived when they expired. Agents find them with memory_search, so delete any that are wrong."
                 >
-                  archived/ ({memoryStore.archived.length})
+                  archived/ ({listedArchived.length})
                 </summary>
-                {#if archivedOpen}
-                  {#each memoryStore.archived as note (note.relativePath)}
+                {#if archivedOpen || filtering}
+                  {#each listedArchived as note (note.relativePath)}
                     {@render treeRow(
                       note.relativePath,
                       note.title,

@@ -50,7 +50,16 @@
 </script>
 
 <Dialog.Root open={true} onOpenChange={(o) => { if (!o) onclose(); }}>
-  <Dialog.Content class="sm:max-w-lg max-h-[90vh] flex flex-col">
+  <Dialog.Content
+    class="sm:max-w-lg max-h-[90vh] flex flex-col"
+    onEscapeKeydown={(e: KeyboardEvent) => {
+      // Goes back from the question. Once it's answered, Escape closes: the
+      // restore carries on.
+      if (!askingId || memoryStore.restoring) return;
+      e.preventDefault();
+      closeQuestion();
+    }}
+  >
     <Dialog.Header>
       <Dialog.Title>Memory backups</Dialog.Title>
       <Dialog.Description>

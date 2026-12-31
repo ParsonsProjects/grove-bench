@@ -47,6 +47,15 @@
     picks = {};
   }
 
+  function pickAll(on: boolean) {
+    picks = Object.fromEntries(notes.map((n) => [n.path, on]));
+  }
+
+  function closeQuestion() {
+    asking = null;
+    void moveFocus(() => deleteButton);
+  }
+
   const countNotes = (n: number) => `${n} ${n === 1 ? 'note' : 'notes'}`;
 
   function question(list: OldNote[]): string {
@@ -56,7 +65,15 @@
 </script>
 
 <Dialog.Root open={true} onOpenChange={(o) => { if (!o) onclose(); }}>
-  <Dialog.Content class="sm:max-w-lg max-h-[90vh] flex flex-col">
+  <Dialog.Content
+    class="sm:max-w-lg max-h-[90vh] flex flex-col"
+    onEscapeKeydown={(e: KeyboardEvent) => {
+      // Goes back from the question, and closes only without one.
+      if (!asking) return;
+      e.preventDefault();
+      closeQuestion();
+    }}
+  >
     <Dialog.Header>
       <Dialog.Title>Clean up thread notes</Dialog.Title>
       <Dialog.Description>
@@ -92,7 +109,14 @@
     {:else if notes.length === 0}
       <p class="text-xs text-muted-foreground">No thread notes older than {cutoff} {cutoff === 1 ? 'day' : 'days'}.</p>
     {:else}
-      <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-auto">
+      <div class="flex items-center gap-2 text-xs text-muted-foreground">
+        <span class="flex-1">{picked.length} of {countNotes(notes.length)} selected</span>
+        <Button size="2xs" variant="link" disabled={!!asking || picked.length === notes.length} onclick={() => pickAll(true)}>Select all</Button>
+        <Button size="2xs" variant="link" disabled={!!asking || picked.length === 0} onclick={() => pickAll(false)}>Select none</Button>
+      </div>
+      <!-- Keeps room for a note or two in a small window, where the dialog
+           scrolls. -->
+      <div class="flex min-h-28 flex-1 flex-col gap-1 overflow-auto">
         {#each notes as note (note.path)}
           <label class="flex items-center gap-2 px-2 py-1.5 bg-card border border-border cursor-pointer">
             <Checkbox checked={isPicked(note)} disabled={!!asking} onCheckedChange={(v) => { picks[note.path] = v === true; }} />
@@ -110,7 +134,7 @@
 
     {#if asking}
       {@const list = asking}
-      <Confirm message={question(list)} confirm="Delete" size="sm" onconfirm={() => ondelete(list)} oncancel={() => { asking = null; void moveFocus(() => deleteButton); }} />
+      <Confirm message={question(list)} confirm="Delete" size="sm" onconfirm={() => ondelete(list)} oncancel={closeQuestion} />
     {:else}
       <Dialog.Footer>
         <Button size="sm" variant="subtle" onclick={onclose}>Cancel</Button>

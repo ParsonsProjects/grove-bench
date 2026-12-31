@@ -440,6 +440,55 @@ describe('MemoryPanel', () => {
     await run.finish({ skippedReason: 'cancelled' });
   });
 
+  describe('the filter over the files', () => {
+    const NOTE = {
+      relativePath: '_pruned-sessions/1-sessions__spike.md', originalPath: 'sessions/spike.md', title: 'Spike', description: 'Tried worker threads',
+      updatedAt: '', archivedAt: '2026-04-01T00:00:00.000Z',
+    };
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[data-path]')].map((row) => row.dataset.path);
+    const search = () => screen.findByRole('searchbox', { name: 'Filter memory files' });
+
+    async function openPanel() {
+      mockGroveBench.memoryList.mockResolvedValue([
+        { ...file('architecture/ipc.md'), title: 'How the bridge works' },
+        { ...file('repo/overview.md'), description: 'Worker threads and what they do' },
+        file('sessions/fix.md'),
+      ]);
+      mockGroveBench.memoryListArchived.mockResolvedValue([NOTE]);
+      const onclose = vi.fn();
+      render(MemoryPanel, { open: true, onclose });
+      await screen.findByText('archived/ (1)');
+      return onclose;
+    }
+
+    it('finds files by name, title and description, archived ones too', async () => {
+      await openPanel();
+      expect(rows()).toHaveLength(3);
+      await fireEvent.input(await search(), { target: { value: 'IPC' } });
+      expect(rows()).toEqual(['architecture/ipc.md']);
+      await fireEvent.input(await search(), { target: { value: 'bridge how' } });
+      expect(rows()).toEqual(['architecture/ipc.md']);
+      await fireEvent.input(await search(), { target: { value: 'threads' } });
+      expect(rows()).toEqual(['repo/overview.md', NOTE.relativePath]);
+      await fireEvent.input(await search(), { target: { value: 'nothing like it' } });
+      expect(rows()).toEqual([]);
+      expect(screen.getByText(/No file has all those words/)).toBeInTheDocument();
+    });
+
+    it('is cleared by Escape before the panel closes, and leaves the archive closed again', async () => {
+      const onclose = await openPanel();
+      const box = await search();
+      box.focus();
+      await fireEvent.input(box, { target: { value: 'threads' } });
+      await fireEvent.keyDown(box, { key: 'Escape' });
+      expect(onclose).not.toHaveBeenCalled();
+      expect(box).toHaveValue('');
+      expect(rows()).toEqual(['architecture/ipc.md', 'repo/overview.md', 'sessions/fix.md']);
+      await fireEvent.keyDown(box, { key: 'Escape' });
+      expect(onclose).toHaveBeenCalled();
+    });
+  });
+
   describe('Clean up notes', () => {
     const ticked = () => screen.getAllByRole('checkbox').filter((b) => b.getAttribute('aria-checked') === 'true').length;
 
@@ -482,6 +531,28 @@ describe('MemoryPanel', () => {
       await screen.findByRole('alert');
       await fireEvent.click(screen.getAllByRole('button', { name: 'Cancel' })[0]);
       await waitFor(() => expect(screen.getByRole('button', { name: 'Delete 1 note' })).toHaveFocus());
+      expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
+    });
+
+    it('ticks and unticks every note at once', async () => {
+      await openCleanup([file('sessions/undated.md', null), file('sessions/old.md', 90), file('sessions/older.md', 99)]);
+      expect(ticked()).toBe(2);
+      await fireEvent.click(await byName('Select none'));
+      expect(ticked()).toBe(0);
+      expect(await byName('Delete 0 notes')).toBeDisabled();
+      await fireEvent.click(await byName('Select all'));
+      expect(ticked()).toBe(3);
+      expect(await byName('Delete 3 notes')).toBeEnabled();
+    });
+
+    it('goes back from the question on Escape, and closes on the next one', async () => {
+      await openCleanup([file('sessions/old.md', 90)]);
+      await fireEvent.click(await byName('Delete 1 note'));
+      await fireEvent.keyDown(await screen.findByRole('alert'), { key: 'Escape' });
+      const button = await byName('Delete 1 note');
+      await waitFor(() => expect(button).toHaveFocus());
+      await fireEvent.keyDown(button, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Clean up thread notes' })).toBeNull());
       expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
     });
 
@@ -680,6 +751,17 @@ describe('MemoryPanel', () => {
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Memory backups' })).toBeNull());
       restored({ restored: false, error: 'EBUSY: locked', filesChanged: [] });
       expect(await screen.findByText("Couldn't restore the backup: EBUSY: locked")).toBeInTheDocument();
+    });
+
+    it('goes back from the question on Escape', async () => {
+      mockGroveBench.memoryListBackups.mockResolvedValueOnce([BACKUP]);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.activeRepo).toBe('/repo-a'));
+      await fireEvent.click(await byName('Backups'));
+      await fireEvent.click(await byName(`Restore the backup from ${date}`));
+      await fireEvent.keyDown(await screen.findByRole('alert'), { key: 'Escape' });
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Memory backups' })).toBeInTheDocument();
     });
   });
 });

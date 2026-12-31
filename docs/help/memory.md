@@ -78,13 +78,13 @@ Neither can be used while a compaction is running on the project. If one fails a
 
 The Memory panel shows a budget meter (**Agent prompt budget**): how much of the 16 KB memory budget the conventions and the index take in the agent's system prompt, and when the last compaction changed something. If the index outgrows the budget, the meter says how many files were left out of it, and opens to list them. The agent can still find those with `memory_search` or `memory_list`, but only if it thinks to look, so compact or clean up when you see it.
 
-**Clean up notes** lists thread notes older than a cutoff (a whole number of days, 1 or more) so you can check exactly what will be removed before deleting it. Archived notes are listed too, marked as archived. Notes with no known date come first, unticked. This deletes memory files only: your threads in the sidebar are never touched. Unlike compaction, deleting thread notes is permanent, as backups don't include them. (To remove old *threads*, use **Clean up old threads** in the sidebar.)
+**Clean up notes** lists thread notes older than a cutoff (a whole number of days, 1 or more) so you can check exactly what will be removed before deleting it. Archived notes are listed too, marked as archived. Notes with no known date come first, unticked. **Select all** and **Select none** tick or untick the whole list. This deletes memory files only: your threads in the sidebar are never touched. Unlike compaction, deleting thread notes is permanent, as backups don't include them. (To remove old *threads*, use **Clean up old threads** in the sidebar.)
 
 **Auto-save project memory** (off by default) and **Compaction timeout** are in **Settings → Background work (Tending)**.
 
 ## Managing Memory
 
-- **Browse** — Select a project and click through folders and files to read their contents
+- **Browse** — Select a project and click through folders and files to read their contents. **Filter files** over the list finds them by name, title or description, archived ones too
 - **Edit** — Click **Edit** to change a memory file. `Ctrl+S` saves. Saving sets the `updatedAt` in its frontmatter. Leaving with unsaved changes asks first, and if an agent or a compaction changed the file meanwhile, Save asks before writing over it
 - **Create** — Use the + button to add a new memory file. A name that's already taken is refused, as is one Windows doesn't allow: no `< > : " | ? *`, no dot or space at the end, and no device names such as `con`
 - **Delete** — Remove outdated or incorrect memory files
