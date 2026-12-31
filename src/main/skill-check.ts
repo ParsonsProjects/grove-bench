@@ -7,11 +7,13 @@
  * can't be read, git fails or a link leads elsewhere, the run goes ahead and
  * the thread itself warns (missingSkill in session-skills.ts).
  */
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { chosenBaseBranch } from '../shared/project-settings.js';
 import type { SkillMissing, SkillRunTarget } from '../shared/skill-schedules.js';
 import { matchCopyFiles } from './copy-files.js';
 import { FETCH_TIMEOUT_MS, branchHasRemote, getDefaultBranch, git, isAncestor, localBranchExists, localRef, remoteTrackingRef } from './git.js';
+import { sameCase } from './real-folders.js';
 import { getSettings } from './settings.js';
 import { SHARED_SKILLS_DIR, isSkillLink, parseSkillFrontmatter, readSkillFolders, skillsRoot, type SkillDirs, type SkillScope } from './skills.js';
 import { worktreeManager } from './worktree-manager.js';
@@ -39,63 +41,95 @@ async function onDisk(repoPath: string, dirs: SkillDirs, scope: SkillScope, skil
   };
 }
 
-/** Whether a commit may have the skill in one of the project's folders.
- *  False only when it surely hasn't: a link or a submodule on the way may
- *  lead to it. */
-async function inCommit(repoPath: string, ref: string, folders: readonly string[], skill: string): Promise<boolean> {
-  const dirs = folders.map(gitPath);
-  const parents = [...new Set(dirs.flatMap((dir) => dir.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))))];
-  const [above, inside] = await Promise.all([
-    git(['ls-tree', '-z', ref, '--', ...parents], repoPath),
-    git(['ls-tree', '-r', '-z', ref, '--', ...dirs], repoPath),
-  ]);
-  const manifests: string[] = [];
-  for (const entry of (above + inside).split('\0')) {
-    const [, mode, file] = /^(\d+) [^\t]*\t(.*)$/s.exec(entry) ?? [];
-    if (!file) continue;
-    const dir = dirs.find((d) => file.startsWith(`${d}/`));
-    const depth = dir ? file.slice(dir.length + 1).split('/') : [];
-    if ((mode === '120000' || mode === '160000') && depth.length < 2) return true;
-    if (depth.length === 2 && depth[1] === 'SKILL.md') manifests.push(file);
-  }
-  if (manifests.length === 0) return false;
+interface TreeEntry {
+  mode: string;
+  oid: string;
+  file: string;
+}
 
-  // Each manifest's name and whether it's a link, in one go.
-  const lines = await git([
-    'grep', '--no-color', '--no-line-number', '--no-column', '-I', '-z', '-e', '^name:', '-e', 'grove-bench:skill-link', ref, '--', ...manifests.map((m) => `:(literal)${m}`),
-  ], repoPath).catch((err: { exitCode?: number }) => {
-    if (err.exitCode === 1) return ''; // no line matched
-    throw err;
+async function lsTree(repoPath: string, ref: string, ...args: string[]): Promise<TreeEntry[]> {
+  const out = await git(['ls-tree', '-z', ref, ...args], repoPath);
+  return out.split('\0').flatMap((entry) => {
+    const [, mode, oid, file] = /^(\d+) \S+ (\S+)\t(.*)$/s.exec(entry) ?? [];
+    return file ? [{ mode, oid, file }] : [];
   });
-  const texts = new Map<string, string[]>();
-  for (const line of lines.split('\n')) {
-    const at = line.indexOf('\0');
-    if (at === -1) continue;
-    const file = line.slice(ref.length + 1, at);
-    texts.set(file, [...texts.get(file) ?? [], line.slice(at + 1).trimEnd()]);
+}
+
+/** A link or a submodule, which may lead to anything. */
+const leadsElsewhere = ({ mode }: TreeEntry) => mode === '120000' || mode === '160000';
+
+/** `folders` as a commit spells them, walked down by name as ls-tree has no
+ *  way to ignore case. Null when one leads elsewhere. */
+async function foldersInCommit(repoPath: string, ref: string, folders: readonly string[]): Promise<string[] | null> {
+  const found: string[] = [];
+  let open = folders.map((folder) => ({ at: '', rest: gitPath(folder).split('/') }));
+  while (open.length > 0) {
+    const inside = [...new Set(open.map(({ at }) => at))].filter(Boolean).map((at) => `${at}/`);
+    const entries = await lsTree(repoPath, ref, ...(inside.length > 0 ? ['--', ...inside] : []));
+    const next: typeof open = [];
+    for (const { at, rest: [name, ...rest] } of open) {
+      for (const entry of entries.filter((e) => sameCase(e.file) === sameCase(at ? `${at}/${name}` : name))) {
+        if (leadsElsewhere(entry)) return null;
+        if (rest.length > 0) next.push({ at: entry.file, rest });
+        else found.push(entry.file);
+      }
+    }
+    open = next;
   }
-  return manifests.some((file) => {
-    const text = texts.get(file) ?? [];
-    if (isSkillLink(text.join('\n'))) return false;
-    const name = text.find((line) => line.startsWith('name:'));
-    return ((name && parseSkillFrontmatter(`---\n${name}\n---\n`).name) || file.split('/').at(-2)) === skill;
+  return [...new Set(found)];
+}
+
+/** The text of each blob, in order. */
+async function readBlobs(repoPath: string, oids: readonly string[]): Promise<string[]> {
+  if (oids.length === 0) return [];
+  const mark = `blob-${randomUUID()}`;
+  const out = await git(['cat-file', `--batch=${mark}`], repoPath, { input: `${oids.join('\n')}\n` });
+  const texts = out.split(`${mark}\n`).slice(1);
+  if (texts.length !== oids.length) throw new Error('git could not read every skill');
+  return texts;
+}
+
+/** Whether a worktree at a commit may have the skill in one of the project's
+ *  folders. False only when it surely hasn't. `fromMain` is the agent's own
+ *  folder when the project folder has the skill there: without a folder like
+ *  it in the worktree, the agent reads that one (SkillDirs.fromMain). */
+async function inCommit(repoPath: string, ref: string, folders: readonly string[], skill: string, fromMain: string | null): Promise<boolean> {
+  const dirs = await foldersInCommit(repoPath, ref, folders);
+  if (!dirs) return true;
+  const inside = dirs.length > 0 ? await lsTree(repoPath, ref, '-r', '--', ...dirs) : [];
+  const manifests: TreeEntry[] = [];
+  for (const entry of inside) {
+    const dir = dirs.find((d) => entry.file.startsWith(`${d}/`));
+    const depth = dir ? entry.file.slice(dir.length + 1).split('/') : [];
+    if (leadsElsewhere(entry) && depth.length < 2) return true;
+    if (depth.length === 2 && sameCase(depth[1]) === sameCase('SKILL.md')) manifests.push(entry);
+  }
+  // Any shared skill there gets a link in the agent's folder, which makes it.
+  if (fromMain && manifests.length === 0 && !dirs.some((d) => sameCase(d) === sameCase(gitPath(fromMain)))) return true;
+
+  const texts = await readBlobs(repoPath, manifests.map((m) => m.oid));
+  return manifests.some((manifest, i) => {
+    const text = texts[i] ?? '';
+    if (isSkillLink(text)) return false;
+    const { name } = parseSkillFrontmatter(text);
+    return name ? name === skill : sameCase(manifest.file.split('/').at(-2)!) === sameCase(skill);
   });
 }
 
 /** Whether a worktree made from `base` may have the skill. It starts as
  *  WorktreeManager.pullBaseBranch says: from the local branch, or from
  *  origin's when that has only more. */
-async function onBase(repoPath: string, base: string, folders: readonly string[], skill: string): Promise<boolean> {
+async function onBase(repoPath: string, base: string, has: (ref: string) => Promise<boolean>): Promise<boolean> {
   const hasLocal = await localBranchExists(repoPath, base);
-  if (hasLocal && await inCommit(repoPath, localRef(base), folders, skill)) return true;
-  if (!(await branchHasRemote(repoPath, base))) return !hasLocal && inCommit(repoPath, base, folders, skill);
+  if (hasLocal && await has(localRef(base))) return true;
+  if (!(await branchHasRemote(repoPath, base))) return !hasLocal && has(base);
   // Merged on GitHub, it may not be here yet: a new thread fetches first.
   const fetched = await git(['fetch', 'origin', localRef(base)], repoPath, { timeout: FETCH_TIMEOUT_MS }).then(() => true, () => false);
   const remote = await remoteTrackingRef(repoPath, base);
   if (!remote) return !hasLocal;
   const ref = `refs/remotes/${remote}`;
   if (hasLocal && !(fetched && await isAncestor(repoPath, localRef(base), ref))) return false;
-  return inCommit(repoPath, ref, folders, skill);
+  return has(ref);
 }
 
 /** Why a new thread started for a skill wouldn't have it, or null when it
@@ -113,10 +147,17 @@ export async function skillMissing(dirs: SkillDirs, { repoPath, skill, start, fr
   if (start === 'folder') return { why: 'gone' };
 
   const base = chosenBaseBranch(getSettings(), repoPath) || await getDefaultBranch(repoPath);
-  if (await onBase(repoPath, base, foldersOf(dirs, 'project'), skill)) return null;
-  if (!here) return { why: 'gone' };
   // Untracked files the user has copied into each worktree.
-  const { files } = await matchCopyFiles(repoPath, await worktreeManager.copyPatterns(repoPath));
-  const copied = project.folders.some((folder) => files.includes(gitPath(path.relative(repoPath, path.join(folder, 'SKILL.md')))));
-  return copied ? null : { why: 'base', base };
+  const { files } = here ? await matchCopyFiles(repoPath, await worktreeManager.copyPatterns(repoPath)) : { files: [] };
+  const copied = files.map(sameCase);
+  const inProject = (file: string) => sameCase(gitPath(path.relative(repoPath, file)));
+  if (project.folders.some((folder) => copied.includes(inProject(path.join(folder, 'SKILL.md'))))) return null;
+
+  const folders = foldersOf(dirs, 'project');
+  const [own] = dirs.project;
+  // Copied files make the folder too.
+  const fromMain = dirs.fromMain && project.folders.some((folder) => inProject(path.dirname(folder)) === sameCase(gitPath(own)))
+    && !copied.some((file) => folders.some((dir) => file.startsWith(`${sameCase(gitPath(dir))}/`)));
+  if (await onBase(repoPath, base, (ref) => inCommit(repoPath, ref, folders, skill, fromMain ? own : null))) return null;
+  return here ? { why: 'base', base } : { why: 'gone' };
 }

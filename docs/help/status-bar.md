@@ -270,7 +270,7 @@ The **Skills** row says how many skills the thread's agent can use and how many 
 
 - when its time passed more than 15 minutes ago, as Grove Bench was closed or the computer was asleep. Only the latest time counts: runs missed before it aren't caught up
 - while as many of its threads as you set are still open, or three of its threads that failed are. Close or delete them and it goes on
-- when its thread wouldn't have the skill. A thread on a new branch starts from the base branch, so a skill you haven't committed and merged there isn't in it yet: merge it, or set **Runs in** to **Project folder**. The form says so when you pick such a skill, and **Run** in **This thread** says it too
+- when its thread wouldn't have the skill. A thread on a new branch starts from the base branch, so a skill you haven't committed and merged there isn't in it yet: merge it, or set **Runs in** to **Project folder**. Claude Code needs neither when the base branch has no skills at all, for example because `.claude/skills` is in `.gitignore`: it then reads the ones in your project folder. The form says so when you pick such a skill, and **Run** in **This thread** says it too
 
 **Run now** on a schedule's card starts one straight away, whatever is open.
 

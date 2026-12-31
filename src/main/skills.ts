@@ -36,6 +36,10 @@ export interface SkillDirs {
    *  Code ("personal over project", code.claude.com/docs/en/skills).
    *  Otherwise the project's wins, as in Gemini CLI (workspace over user). */
   userFirst?: boolean;
+  /** In a worktree without the project folder below, the agent reads the main
+   *  checkout's: Claude Code since 2.1.277 ("Untracked skills, agents, and
+   *  commands", code.claude.com/docs/en/worktrees). */
+  fromMain?: boolean;
   /** Other user folders that see personal shared skills only through links:
    *  every Claude account's (each its own agent), filled in by IPC. Grove
    *  keeps a link in each, as in the agent's own, so a personal skill
@@ -53,6 +57,7 @@ export const CLAUDE_SKILL_DIRS: SkillDirs = {
   project: [path.join('.claude', 'skills')],
   user: [path.join('.claude', 'skills')],
   userFirst: true,
+  fromMain: true,
 };
 
 /** The Agent Skills folder every agent Grove knows reads except Claude Code,

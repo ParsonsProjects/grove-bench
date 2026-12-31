@@ -65,3 +65,9 @@ export function fileInTheWay(dir: string): string | null {
     }
   }
 }
+
+/** A name to compare one from git with one on disk by: Windows finds a file
+ *  whatever the case, and git keeps the case it was committed in. */
+export function sameCase(name: string): string {
+  return process.platform === 'win32' ? name.toLowerCase() : name;
+}

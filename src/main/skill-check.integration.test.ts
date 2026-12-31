@@ -16,6 +16,12 @@ vi.mock('./logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
+vi.mock('./real-folders.js', async (original) => {
+  const real = await original<typeof import('./real-folders.js')>();
+  return { ...real, sameCase: vi.fn(real.sameCase) };
+});
+
+import { sameCase } from './real-folders.js';
 import { skillMissing } from './skill-check.js';
 import { CLAUDE_SKILL_DIRS, SHARED_SKILL_DIRS, skillLinkContent, skillLinkTarget } from './skills.js';
 import { getSettings, resetSettingsCache, saveSettings } from './settings.js';
@@ -62,12 +68,15 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(sameCase).mockReset();
   resetSettingsCache();
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
 });
 
 describe('skillMissing', () => {
   it("says a skill that isn't committed is missing from a new branch, and there in the project folder", async () => {
+    write(repo, '.claude/skills/committed/SKILL.md', manifest('committed'));
+    commitAll(repo);
     write(repo, '.claude/skills/triage/SKILL.md', manifest('triage'));
     expect(await check('triage')).toEqual({ why: 'base', base: 'main' });
     expect(await check('triage', { start: 'folder' })).toBeNull();
@@ -111,6 +120,8 @@ describe('skillMissing', () => {
   it("finds a skill merged on origin since the last fetch, as a new thread fetches first", async () => {
     const other = path.join(tmp, 'other');
     const bare = path.join(tmp, 'bare.git');
+    write(repo, '.claude/skills/committed/SKILL.md', manifest('committed'));
+    commitAll(repo);
     git(tmp, 'clone', '-q', '--bare', repo, bare);
     git(repo, 'remote', 'add', 'origin', bare);
     git(repo, 'fetch', '-q', 'origin');
@@ -126,6 +137,52 @@ describe('skillMissing', () => {
     write(repo, 'README.md', 'y\n');
     git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-am', 'local');
     expect(await check('triage')).toEqual({ why: 'base', base: 'main' });
+  });
+
+  it("counts one Claude Code reads from the project folder, as the worktree has no skills folder of its own", async () => {
+    write(repo, '.gitignore', '.claude/\n');
+    commitAll(repo);
+    write(repo, '.claude/skills/mine/SKILL.md', manifest('mine'));
+    write(repo, '.agents/skills/shared/SKILL.md', manifest('shared'));
+    expect(await check('mine')).toBeNull();
+    // Its link would be read there too, but not the skill it stands for.
+    write(repo, '.claude/skills/shared/SKILL.md', skillLinkContent(manifest('shared'), 'shared', skillLinkTarget('project', 'shared')));
+    expect(await check('shared')).toEqual({ why: 'base', base: 'main' });
+    // An agent that reads only the worktree's.
+    write(repo, '.other/skills/theirs/SKILL.md', manifest('theirs'));
+    expect(await check('theirs', {}, { project: [path.join('.other', 'skills')], user: [] })).toEqual({ why: 'base', base: 'main' });
+    // Files copied there make the folder, and so does Grove's link to a
+    // shared skill the base branch has.
+    write(repo, '.claude/skills/copied/SKILL.md', manifest('copied'));
+    saveSettings({ ...getSettings(), projectSettings: { [repo]: { copyFiles: ['.claude/skills/copied/SKILL.md'] } } });
+    expect(await check('mine')).toEqual({ why: 'base', base: 'main' });
+    saveSettings({ ...getSettings(), projectSettings: {} });
+    expect(await check('mine')).toBeNull();
+    commitAll(repo);
+    expect(await check('mine')).toEqual({ why: 'base', base: 'main' });
+  });
+
+  it('takes a name only from the frontmatter, wherever it is written there', async () => {
+    write(repo, '.claude/skills/ci/SKILL.md', '---\ndescription: d\n---\n\nWrite this:\n\nname: Build\n');
+    write(repo, '.claude/skills/folder/SKILL.md', '---\nname:\n  triage\ndescription: d\n---\n\nDo it.\n');
+    commitAll(repo);
+    expect(await check('ci')).toBeNull();
+    expect(await check('triage')).toBeNull();
+  });
+
+  it("finds a skill whatever the case its file and folders were committed in, on Windows", async () => {
+    write(repo, '.claude/skills/triage/SKILL.md', manifest('triage'));
+    const blob = git(repo, 'hash-object', '-w', '.claude/skills/triage/SKILL.md');
+    const commitAs = (file: string) => {
+      git(repo, 'rm', '-rq', '--cached', '--ignore-unmatch', '.Claude', '.claude');
+      git(repo, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},${file}`);
+      git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', file);
+    };
+    vi.mocked(sameCase).mockImplementation((name) => name.toLowerCase());
+    for (const file of ['.claude/skills/triage/skill.md', '.Claude/Skills/triage/SKILL.md']) {
+      commitAs(file);
+      expect(await check('triage')).toBeNull();
+    }
   });
 
   it('counts one the user has copied into each new worktree', async () => {

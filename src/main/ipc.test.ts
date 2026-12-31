@@ -3236,7 +3236,7 @@ describe('adapters, skills and MCP config', () => {
     // Another agent's thread is told what Claude Code's folders have.
     m.worktreeManager.getAdapterType.mockResolvedValue('gemini-cli');
     expect(await invoke(IPC.SKILLS_SHARING, 's1', '/repo')).toEqual({ toShare: [{ name: 'own' }] });
-    expect(sharing.skillSharing).toHaveBeenLastCalledWith('/wt', { project: [path.join('.claude', 'skills')], user: [path.join('.claude', 'skills')], userFirst: true, userLinks: [] });
+    expect(sharing.skillSharing).toHaveBeenLastCalledWith('/wt', { project: [path.join('.claude', 'skills')], user: [path.join('.claude', 'skills')], userFirst: true, fromMain: true, userLinks: [] });
   });
 
   it("reads, saves and opens a skill in the thread's agent's folders and project root", async () => {
