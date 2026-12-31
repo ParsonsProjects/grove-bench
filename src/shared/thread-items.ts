@@ -126,6 +126,8 @@ export function threadFileKey(f: ThreadFile): string {
 export function threadItems(events: readonly AgentEvent[]): ThreadItems {
   let tasks: ThreadTask[] = [];
   let tasksEventIndex: number | null = null;
+  /** The tasks from before the last change of agent or conversation. */
+  let earlierTasks = new Set<string>();
   /** Tool names by call id: a tool_update may leave its name out. */
   const toolNames = new Map<string, string>();
   /** Calls a subagent made, whose updates are its own. */
@@ -182,8 +184,13 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         if (call) {
           taskCalls.delete(event.toolUseId);
           if (!event.isError) {
-            const next = applyTaskCall(tasks, call.toolName, call.input, event.content);
+            // An agent that carries on numbers its tasks on. A number the
+            // list already has says it began again, so the old ones go.
+            const made = call.toolName === 'TaskCreate' ? TASK_CREATED_RE.exec(event.content)?.[1] : undefined;
+            const restarted = made !== undefined && earlierTasks.has(made);
+            const next = applyTaskCall(restarted ? tasks.filter((t) => !earlierTasks.has(t.id)) : tasks, call.toolName, call.input, event.content);
             if (next) setTasks(next, i);
+            if (next && restarted) earlierTasks = new Set();
           }
         }
         if (subagent) break;
@@ -207,6 +214,14 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
       // An answer to the agent's question.
       case 'permission_resolved': {
         addAttached(event, i);
+        break;
+      }
+      case 'agent_changed': {
+        earlierTasks = new Set(tasks.map((t) => t.id));
+        break;
+      }
+      case 'status': {
+        if (event.newConversation) earlierTasks = new Set(tasks.map((t) => t.id));
         break;
       }
       case 'files_made': {

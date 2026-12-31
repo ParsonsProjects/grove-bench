@@ -123,6 +123,33 @@ describe('threadItems tasks', () => {
     expect(threadItems(events).tasksEventIndex).toBe(3);
   });
 
+  const switched: AgentEvent = { type: 'agent_changed', from: 'claude-code', to: 'claude-work', fromName: 'Claude Code', toName: 'Claude (work)', transcript: false };
+  const afresh: AgentEvent = { type: 'status', message: 'Starting afresh.', newConversation: true };
+  const created = (id: number, subject: string): AgentEvent[] => {
+    const call = use('TaskCreate', { subject, description: 'd' });
+    return [call, result(idOf(call), `Task #${id} created successfully: ${subject}`)];
+  };
+  const contents = (events: AgentEvent[]) => threadItems(events).tasks.map((t) => t.content);
+
+  it.each([['another agent', switched], ['a new conversation', afresh]])('starts the list again when %s numbers its tasks from the start', (_, change) => {
+    const old = [...created(1, 'old 1'), ...created(2, 'old 2'), ...created(3, 'old 3')];
+    expect(contents([...old, change])).toEqual(['old 1', 'old 2', 'old 3']);
+    expect(contents([...old, change, ...created(1, 'new 1')])).toEqual(['new 1']);
+    expect(contents([...old, change, ...created(1, 'new 1'), ...created(2, 'new 2')])).toEqual(['new 1', 'new 2']);
+  });
+
+  it('keeps the tasks made since the change when a later number shows the list began again', () => {
+    const drop = use('TaskUpdate', { taskId: '1', status: 'deleted' });
+    expect(contents([
+      ...created(1, 'old 1'), ...created(2, 'old 2'), ...created(3, 'old 3'), drop, result(idOf(drop), 'Updated task #1 deleted'),
+      afresh, ...created(1, 'new 1'), ...created(2, 'new 2'),
+    ])).toEqual(['new 1', 'new 2']);
+  });
+
+  it('keeps the old tasks when the agent after the change numbers on from them', () => {
+    expect(contents([...created(1, 'old 1'), ...created(2, 'old 2'), switched, ...created(3, 'next')])).toEqual(['old 1', 'old 2', 'next']);
+  });
+
   it('has no list when the agent kept none', () => {
     expect(threadItems([use('Bash', { command: 'ls' })])).toEqual({ tasks: [], tasksEventIndex: null, files: [] });
   });
