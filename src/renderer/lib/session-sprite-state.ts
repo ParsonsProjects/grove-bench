@@ -7,6 +7,13 @@ import { agentSpriteState, type AgentSpriteState } from './agent-sprite.js';
 import { lastTurnFailed } from './turns.js';
 import { sessionRepoColor } from './session-repo-color.js';
 
+/** Whether nothing goes on in a thread until you do something: answer its
+ *  agent, or say what to do with a turn cut off when Grove Bench stopped.
+ *  The sidebar, the board, the taskbar badge and Done all go by this. */
+export function threadWaitsForYou(sessionId: string): boolean {
+  return messageStore.needsInput(sessionId) || threadCutOff(sessionId) !== null;
+}
+
 /** Whether an open thread's last turn ended with an error. It stays so until
  *  another runs: looking at it doesn't put it right. Read from its messages,
  *  so a thread not opened since Grove Bench started doesn't say. */
@@ -28,8 +35,7 @@ export function sessionSpriteState(session: { id: string; status: SessionStatus 
   return agentSpriteState({
     destroying,
     status: waitingTab ? 'sleeping' : session.status,
-    // A turn cut off when Grove Bench stopped waits on the user too.
-    hasPending: messageStore.needsInput(session.id) || threadCutOff(session.id) !== null,
+    hasPending: threadWaitsForYou(session.id),
     isRunning: messageStore.getIsRunning(session.id),
     backgroundAgent: backgroundAgentRunning(session),
     failed: threadFailed(session),

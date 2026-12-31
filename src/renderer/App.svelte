@@ -17,7 +17,7 @@
   import { arrivalScene } from './stores/arrivalScene.svelte.js';
   import { installTooltips } from './lib/tooltip.js';
   import { sessionRepoColor } from './lib/session-repo-color.js';
-  import { sessionSpriteState } from './lib/session-sprite-state.js';
+  import { sessionSpriteState, threadWaitsForYou } from './lib/session-sprite-state.js';
   import { TurnEndWatcher, flagsUnread } from './lib/turn-end.js';
   import { lastTurnFailed } from './lib/turns.js';
   import { notifyAgentEnded, notifyOs } from './lib/os-notify.js';
@@ -367,8 +367,7 @@
     const enabled = settingsStore.current.notifyTaskbarBadge;
     const attention = attentionCount(
       store.sessions,
-      // A turn cut off when Grove Bench stopped waits on the user too.
-      (s) => messageStore.needsInput(s.id) || threadCutOff(s.id) !== null,
+      (s) => threadWaitsForYou(s.id),
       (s) => store.isUnread(s),
     );
     const count = enabled ? attention : 0;

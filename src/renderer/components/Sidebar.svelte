@@ -81,7 +81,7 @@
   import type { ShipStage } from '../lib/ship-track.js';
   import ShipIcon from './ShipIcon.svelte';
   import { forgetConversation } from '$lib/forget-conversation.js';
-  import { sessionSpriteState } from '../lib/session-sprite-state.js';
+  import { sessionSpriteState, threadWaitsForYou } from '../lib/session-sprite-state.js';
   import AgentSprite from './AgentSprite.svelte';
   import StatusDot from './StatusDot.svelte';
   import { mapLimit } from '../lib/map-limit.js';
@@ -729,7 +729,7 @@
 
   function openNextThread(from: string) {
     store.activeSessionId = nextThread(projectSessions, from, {
-      waiting: (s) => store.isOpenTab(s) && messageStore.needsInput(s.id),
+      waiting: (s) => store.isOpenTab(s) && threadWaitsForYou(s.id),
       unread: (s) => store.isUnread(s),
     });
   }

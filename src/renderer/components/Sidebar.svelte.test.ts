@@ -973,6 +973,17 @@ describe('Sidebar finishing a thread', () => {
     expect(store.activeSessionId).toBeNull();
   });
 
+  it('opens a thread whose turn was cut off before one with news, but not a closed one', async () => {
+    store.needsAttention = { s2: true };
+    const cutOff = [{ kind: 'user', id: 'u1', text: 'Go' }, { kind: 'cut_off', id: 'c1', reason: 'quit' }];
+    messageStore.messagesBySession = { s3: cutOff, s4: cutOff } as any;
+    await renderSidebar();
+    threadActionsStore.finish('s1');
+    expect(store.activeSessionId).toBe('s3');
+    threadActionsStore.finish('s3');
+    expect(store.activeSessionId).toBe('s2');
+  });
+
   it('asks first while the agent is working, and stays put on Cancel', async () => {
     store.needsAttention = { s2: true };
     messageStore.isRunning = { s1: true };
