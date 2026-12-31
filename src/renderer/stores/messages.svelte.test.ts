@@ -2239,6 +2239,14 @@ describe('loadContextUsage', () => {
     expect(messageStore.getContextWindow(SID)).toBe(1_000_000);
   });
 
+  it('takes whose window it is from main, over what the replayed page said', async () => {
+    messageStore.setModelOverride(SID, 'small');
+    messageStore.replayEvents(SID, [{ type: 'result', subtype: 'success', isError: false, contextWindow: 1_000_000 }]);
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 12, cacheReadTokens: 0, cacheCreationTokens: 0, contextWindow: 1_000_000, windowModel: 'big' });
+    await messageStore.loadContextUsage(SID);
+    expect(messageStore.reportedWindow(SID)).toEqual({ size: 1_000_000, model: 'big' });
+  });
+
   it('keeps live figures that came while it was asked for, and is quiet when there are none', async () => {
     let answer!: (u: import('../../shared/types.js').ThreadContextUsage | null) => void;
     mockGroveBench.getContextUsage.mockReturnValueOnce(new Promise((r) => { answer = r; }));

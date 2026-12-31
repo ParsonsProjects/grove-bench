@@ -20,6 +20,18 @@ describe('nextContextUsage', () => {
     expect(nextContextUsage(prev, { type: 'result', subtype: 'success', isError: false })).toBe(prev);
     expect(nextContextUsage(null, { type: 'result', subtype: 'success', isError: false, contextWindow: 200_000 })).toBeNull();
   });
+
+  it('says which model the window was named for, until a result names another', () => {
+    const prev = { inputTokens: 1, cacheReadTokens: 2, cacheCreationTokens: 3 };
+    const named = nextContextUsage(prev, { type: 'result', subtype: 'success', isError: false, contextWindow: 1_000_000 }, 'big');
+    expect(named).toEqual({ ...prev, contextWindow: 1_000_000, windowModel: 'big' });
+    // Changed since, with no result of its own yet.
+    expect(nextContextUsage(named, { type: 'usage', inputTokens: 9, outputTokens: 1 }, 'small')).toMatchObject({ contextWindow: 1_000_000, windowModel: 'big' });
+    expect(nextContextUsage(named, { type: 'result', subtype: 'success', isError: false }, 'small')).toBe(named);
+    expect(nextContextUsage(named, { type: 'result', subtype: 'success', isError: false, contextWindow: 200_000 }, 'small')).toMatchObject({ contextWindow: 200_000, windowModel: 'small' });
+    expect(sameContextUsage(named, { ...named!, windowModel: 'small' })).toBe(false);
+    expect(parseContextUsage(JSON.parse(JSON.stringify(named)))).toEqual(named);
+  });
 });
 
 describe('sameContextUsage', () => {

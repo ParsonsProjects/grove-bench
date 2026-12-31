@@ -7,6 +7,7 @@ import StatusBar from './StatusBar.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
+import { agentModelsStore } from '../stores/agentModels.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { rateLimitStore } from '../stores/rateLimit.svelte.js';
 import { usageStore } from '../stores/usage.svelte.js';
@@ -439,6 +440,27 @@ describe('StatusBar context popover closes on Escape', () => {
     expect(later).not.toHaveBeenCalled();
     agentsStore.list = [];
     agentsStore.loaded = false;
+  });
+});
+
+describe("StatusBar context after a change of model", () => {
+  afterEach(async () => {
+    messageStore.destroySession(ACTIVE);
+    vi.mocked(window.groveBench.getModels).mockResolvedValue([]);
+    await agentModelsStore.load(undefined);
+  });
+
+  it("measures against the new model's window before its first result", async () => {
+    const models = [{ id: 'claude-opus-5-5', label: 'Opus 5.5', contextWindow: 1_000_000 }, { id: 'claude-haiku-4-5', label: 'Haiku 4.5', contextWindow: 200_000 }];
+    vi.mocked(window.groveBench.getModels).mockResolvedValue(models);
+    messageStore.setModelOverride(ACTIVE, 'claude-opus-5-5');
+    messageStore.ingestEvent(ACTIVE, { type: 'usage', inputTokens: 150_000, outputTokens: 1 });
+    messageStore.ingestEvent(ACTIVE, { type: 'result', subtype: 'success', isError: false, contextWindow: 1_000_000 });
+    render(StatusBar, { props: { sessionId: ACTIVE } });
+    expect(await screen.findByRole('button', { name: /^Context 15% used/ })).toBeInTheDocument();
+
+    messageStore.setModelOverride(ACTIVE, 'claude-haiku-4-5');
+    expect(await screen.findByRole('button', { name: /^Context 75% used/ })).toBeInTheDocument();
   });
 });
 

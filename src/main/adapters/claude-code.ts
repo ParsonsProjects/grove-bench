@@ -243,6 +243,10 @@ interface MessageContext {
   /** Shown when the API refuses the sign-in. CLAUDE_AUTH_ERROR_MESSAGE when
    *  unset; an account agent names its own. */
   authErrorMessage?: string;
+  /** The model the main agent is on: the one a turn starts with, or the one
+   *  that replied (a fallback). `picked`: set by the user since the turn
+   *  under way started, so its replies may be the last model's. */
+  model?: { id: string; picked?: boolean };
 }
 
 /** Claude Code's running totals by model (the SDK's modelUsage). */
@@ -255,6 +259,25 @@ type ClaudeModelUsage = Record<string, {
   costUSD?: number;
   canonicalModel?: string;
 }>;
+
+/** The context window of the model the main agent is on, from a result's
+ *  `modelUsage`. That counts from the query's start, so after a change of
+ *  model the old one can lead it for many turns. With no model known, the
+ *  entry that did most: helper models (Haiku for titles) are in it too.
+ *  Undefined for a model just picked that hasn't replied yet. */
+function mainContextWindow(modelUsage: ClaudeModelUsage, model: MessageContext['model']): number | undefined {
+  type Entry = ClaudeModelUsage[string];
+  const total = (u: Entry) => (u.inputTokens ?? 0) + (u.outputTokens ?? 0) + (u.cacheReadInputTokens ?? 0) + (u.cacheCreationInputTokens ?? 0);
+  const biggest = (entries: Entry[]) => entries.reduce<Entry | undefined>((best, u) => (best && total(best) >= total(u) ? best : u), undefined);
+  if (model) {
+    const base = baseModelId(model.id);
+    const own = modelUsage[model.id] ?? biggest(Object.entries(modelUsage)
+      .filter(([key, u]) => baseModelId(key) === base || (!!u.canonicalModel && baseModelId(u.canonicalModel) === base))
+      .map(([, u]) => u));
+    if (own || model.picked) return own?.contextWindow;
+  }
+  return biggest(Object.values(modelUsage))?.contextWindow;
+}
 
 /** `modelUsage` as running totals: each model's, and all of them together.
  *  Input counts what the model read from cache. Each model is shown under
@@ -558,6 +581,7 @@ export function transformMessage(
   switch (message.type) {
     case 'system': {
       if (message.subtype === 'init') {
+        if (message.model) ctx.model = { id: message.model };
         events.push({
           type: 'system_init',
           sessionId: message.session_id,
@@ -772,6 +796,12 @@ export function transformMessage(
       // carry a parent_tool_use_id and would cause the status-bar values to
       // fluctuate wildly as their smaller contexts overwrite the main context size.
       const usage = message.message?.usage;
+      if (!subagent.parentToolUseId) {
+        // Kept when it's the same model: a reply leaves out the "[1m]". The
+        // CLI's own messages name no model ("<synthetic>").
+        const id = message.message?.model;
+        if (id && !id.startsWith('<') && !ctx.model?.picked && (!ctx.model || baseModelId(ctx.model.id) !== baseModelId(id))) ctx.model = { id };
+      }
       if (usage && !subagent.parentToolUseId) {
         events.push({
           type: 'usage',
@@ -809,24 +839,9 @@ export function transformMessage(
     }
 
     case 'result': {
-      // modelUsage can contain entries for helper models (e.g. Haiku used
-      // internally for title generation) alongside the session's main model.
-      // Pick the entry that did the bulk of the token work — the first key is
-      // not reliably the conversation model, and helper entries would report
-      // the wrong context window (e.g. Haiku's 200k for an Opus session).
       const modelUsage = message.modelUsage as ClaudeModelUsage | undefined;
-      const mainUsage = modelUsage
-        ? Object.values(modelUsage).reduce<(typeof modelUsage)[string] | undefined>((best, u) => {
-            const total = (u.inputTokens ?? 0) + (u.outputTokens ?? 0)
-              + (u.cacheReadInputTokens ?? 0) + (u.cacheCreationInputTokens ?? 0);
-            const bestTotal = best
-              ? (best.inputTokens ?? 0) + (best.outputTokens ?? 0)
-                + (best.cacheReadInputTokens ?? 0) + (best.cacheCreationInputTokens ?? 0)
-              : -1;
-            return total > bestTotal ? u : best;
-          }, undefined)
-        : undefined;
-      const contextWindow = mainUsage?.contextWindow;
+      const contextWindow = modelUsage && mainContextWindow(modelUsage, ctx.model);
+      if (ctx.model?.picked) ctx.model = { id: ctx.model.id };
       events.push({
         type: 'result',
         subtype: message.subtype,
@@ -3080,6 +3095,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
       async setModel(model: string) {
         await q.setModel(model);
+        ctx.model = { id: model, picked: true };
         // A model with no Thinking control (one that always thinks, or one
         // the SDK hasn't described) leaves the user no way to lift an Off or
         // a fixed budget kept from the last model, and the models that always

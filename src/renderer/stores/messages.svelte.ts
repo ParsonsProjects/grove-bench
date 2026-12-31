@@ -619,6 +619,8 @@ class MessageStore {
 
   /** Context window size per session (from result's modelUsage, or default 200k) */
   contextWindowBySession = $state<Record<string, number>>({});
+  /** The model each thread was on when its window was reported. */
+  private windowModelBySession = $state<Record<string, string | undefined>>({});
 
 
 
@@ -1311,7 +1313,10 @@ class MessageStore {
         cacheCreationTokens: saved.cacheCreationTokens,
         ...(saved.noCacheSplit ? { noCacheSplit: true } : {}),
       };
-      if (saved.contextWindow) this.contextWindowBySession[sessionId] = saved.contextWindow;
+      if (saved.contextWindow) {
+        this.contextWindowBySession[sessionId] = saved.contextWindow;
+        this.windowModelBySession[sessionId] = saved.windowModel;
+      }
     } catch (e) {
       console.warn('[loadContextUsage] failed:', e);
     }
@@ -1340,6 +1345,12 @@ class MessageStore {
 
   getContextWindow(sessionId: string): number {
     return this.contextWindowBySession[sessionId] ?? 200_000;
+  }
+
+  /** The window the thread's latest result named, and for which model. */
+  reportedWindow(sessionId: string): { size: number; model?: string } | undefined {
+    const size = this.contextWindowBySession[sessionId];
+    return size ? { size, model: this.windowModelBySession[sessionId] } : undefined;
   }
 
   getActivity(sessionId: string) {
@@ -3820,6 +3831,7 @@ class MessageStore {
     this.toolProgressBySession[sessionId] = {};
     if (event.contextWindow) {
       this.contextWindowBySession[sessionId] = event.contextWindow;
+      this.windowModelBySession[sessionId] = this.modelBySession[sessionId];
     }
     this.pushMessage(sessionId, {
       kind: 'result',
@@ -4452,7 +4464,7 @@ class MessageStore {
       this.isRunning, this.activityBySession,
       this.toolProgressBySession, this.isReady, this.historyLoaded, this.modelBySession,
       this.modeBySession, this.controlsBySession, this.usageBySession,
-      this.systemInfoBySession, this.mcpLiveBySession, this.contextWindowBySession,
+      this.systemInfoBySession, this.mcpLiveBySession, this.contextWindowBySession, this.windowModelBySession,
       this.promptSuggestionBySession,
       this.activeTabBySession, this.viewModeBySession,
       this.draftBySession, this.attachmentsBySession, this.preservedEditHistory, this.paginationBySession,

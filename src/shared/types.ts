@@ -361,6 +361,9 @@ export interface ThreadContextUsage {
   /** A count of the whole context (after a compaction), not split by cache. */
   noCacheSplit?: boolean;
   contextWindow?: number;
+  /** The thread's model when its result named the window. One saved by an
+   *  older version has none. */
+  windowModel?: string;
 }
 
 /** One model's part of a turn: its tokens (as TokenCounts) and, when the

@@ -403,7 +403,7 @@ class AgentSessionManager {
    *  or a compaction's count comes (no reply follows that one). Not on every
    *  reply: a turn has dozens. */
   private noteContextUsage(session: ManagedSession, event: Extract<AgentEvent, { type: 'usage' | 'result' }>): void {
-    session.contextUsage = nextContextUsage(session.contextUsage ?? null, event);
+    session.contextUsage = nextContextUsage(session.contextUsage ?? null, event, session.model);
     if (event.type === 'result' || event.noCacheSplit) void this.saveContextUsage(session);
   }
 

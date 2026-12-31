@@ -320,7 +320,7 @@ A line under the choices says what **Apply** will do. When a personal and a proj
 
 ## Context
 
-**Context N%** and a bar of pixel blocks show how much of the agent's context window has been used. Each block is 20% (5% in the popup), and the block the usage is partway through shows dimmed. In a narrower bar the word **Context** goes first, then the blocks, leaving the percentage. Context is what the agent can hold in mind at once: your messages, its replies, files it read and command output. Near the limit, Claude Code clears old tool output first, then summarises the thread, so details from early on can be lost ([How Claude Code works](https://code.claude.com/docs/en/how-claude-code-works#when-context-fills-up)).
+**Context N%** and a bar of pixel blocks show how much of the agent's context window has been used. Each block is 20% (5% in the popup), and the block the usage is partway through shows dimmed. In a narrower bar the word **Context** goes first, then the blocks, leaving the percentage. Context is what the agent can hold in mind at once: your messages, its replies, files it read and command output. Pick another model and it's measured against that model's window at once. Near the limit, Claude Code clears old tool output first, then summarises the thread, so details from early on can be lost ([How Claude Code works](https://code.claude.com/docs/en/how-claude-code-works#when-context-fills-up)).
 
 | Usage | Color | Meaning |
 |-------|-------|---------|

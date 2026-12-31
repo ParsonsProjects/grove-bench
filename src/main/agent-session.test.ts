@@ -2288,7 +2288,7 @@ describe('AgentSessionManager limits', () => {
     expect(worktreeManager.saveContextUsage).not.toHaveBeenCalled();
     mockAdapter.control!.emitEvent({ type: 'usage', inputTokens: 12, outputTokens: 5, cacheReadTokens: 42_000, cacheCreationTokens: 1_000 });
     mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false, contextWindow: 1_000_000 });
-    const figures = { inputTokens: 12, cacheReadTokens: 42_000, cacheCreationTokens: 1_000, contextWindow: 1_000_000 };
+    const figures = { inputTokens: 12, cacheReadTokens: 42_000, cacheCreationTokens: 1_000, contextWindow: 1_000_000, windowModel: sessionManager.getSession('test-context')!.model };
     await vi.waitFor(() => expect(worktreeManager.saveContextUsage).toHaveBeenCalledWith('test-context', figures));
     expect(await sessionManager.contextUsage('test-context')).toEqual(figures);
 
@@ -2300,7 +2300,7 @@ describe('AgentSessionManager limits', () => {
     // A compaction's count comes with no reply after it: saved at once.
     mockAdapter.control!.emitEvent({ type: 'usage', inputTokens: 9_000, outputTokens: 0, noCacheSplit: true });
     await vi.waitFor(() => expect(worktreeManager.saveContextUsage).toHaveBeenLastCalledWith('test-context', {
-      inputTokens: 9_000, cacheReadTokens: 0, cacheCreationTokens: 0, noCacheSplit: true, contextWindow: 1_000_000,
+      inputTokens: 9_000, cacheReadTokens: 0, cacheCreationTokens: 0, noCacheSplit: true, contextWindow: 1_000_000, windowModel: figures.windowModel,
     }));
 
     // /clear empties the context: forgotten, here and in the manifest.
