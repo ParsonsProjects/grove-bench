@@ -1,22 +1,28 @@
 import { subagentParent, type AgentEvent, type EventSearchHit, type SessionPreview } from '../shared/types.js';
 import { lastTurnFailedIn } from '../shared/last-turn.js';
 import { stripFileContext, userEventText } from '../shared/prompt-text.js';
-import { oneLine, plainSnippet } from '../shared/plain-text.js';
+import { oneLine, plainSnippet, stripMarkdown } from '../shared/plain-text.js';
 import { isSlashCommand } from '../shared/slash-command.js';
+import type { ToolView } from '../shared/tool-view.js';
 
 export type { EventSearchHit };
 
-/** Collect string/number leaves from a tool-input object (bounded, for search indexing). */
-function flattenInput(input: unknown, depth = 0): string {
-  if (depth > 4 || input == null) return '';
-  if (typeof input === 'string' || typeof input === 'number') return String(input);
-  if (Array.isArray(input)) return input.map((v) => flattenInput(v, depth + 1)).join(' ');
-  if (typeof input === 'object') {
-    return Object.values(input as Record<string, unknown>)
-      .map((v) => flattenInput(v, depth + 1))
-      .join(' ');
-  }
-  return '';
+/** The strings and numbers in a tool's input, however it nests them (bounded:
+ *  a question's options are five deep). */
+function leaves(input: unknown, depth = 0): string[] {
+  if (depth > 6 || input == null) return [];
+  if (typeof input === 'string' || typeof input === 'number') return [String(input)];
+  return typeof input === 'object' ? Object.values(input).flatMap((v) => leaves(v, depth + 1)) : [];
+}
+
+/** What a tool call shows: its name, its input, and what only its view says
+ *  (some agents send no input, or a title of their own). */
+function callText(call: { toolName?: string; toolInput?: unknown; toolView?: ToolView }): string {
+  const input = [call.toolName ?? '', ...leaves(call.toolInput)].filter(Boolean).join(' ');
+  if (!call.toolView) return input;
+  const { path, morePaths, edits, write, moreEdits, command, pattern, url, query, summary, questions, prompt } = call.toolView;
+  const more = leaves([path, morePaths, edits, write, moreEdits, command, pattern, url, query, summary, questions, prompt]);
+  return [input, ...more.filter((part) => part && !input.includes(part))].filter(Boolean).join(' ');
 }
 
 /** Display label for a matched event, mirroring how the renderer categorises messages. */
@@ -60,13 +66,12 @@ export function searchableEventText(event: AgentEvent): string {
     case 'thinking':
       return event.thinking;
     case 'assistant_tool_use':
-      return `${event.toolName} ${flattenInput(event.toolInput)}`;
     case 'tool_update':
-      return `${event.toolName ?? ''} ${flattenInput(event.toolInput)}`.trim();
+      return callText(event);
     case 'tool_result':
       return event.content;
     case 'permission_request':
-      return `${event.toolName} ${flattenInput(event.toolInput)} ${event.planText ?? ''}`;
+      return `${callText(event)} ${event.planText ?? ''}`.trim();
     case 'result':
       return [event.result ?? '', ...(event.errors ?? [])].join(' ');
     case 'status':
@@ -79,6 +84,22 @@ export function searchableEventText(event: AgentEvent): string {
     default:
       return '';
   }
+}
+
+/** Marks inside a line, which part the words the thread shows side by side. */
+const INLINE_MARKS = /[`*~]|\]\(|<http/;
+/** Longer lines are kept as they are: the rules for emphasis take time by the
+ *  square of a line. Splits so that every other part is one. */
+const LONG_LINE = /^(.{4001,})$/m;
+
+/** The words of a Markdown message as the thread shows them, when that isn't
+ *  how they are written: someone looking for "Run npm test" sees no ticks. */
+function plainText(event: AgentEvent, text: string): string | undefined {
+  const markdown = event.type === 'user_message' || event.type === 'assistant_text' || event.type === 'tool_use_summary'
+    || (event.type === 'permission_request' && !!event.planText);
+  if (!markdown || !INLINE_MARKS.test(text)) return undefined;
+  const plain = text.split(LONG_LINE).map((part, i) => (i % 2 ? part : stripMarkdown(part))).join('');
+  return plain === text ? undefined : plain;
 }
 
 /** Whether the turn that ended well at `i` gives as its result the reply just
@@ -250,6 +271,8 @@ function makeHit(text: string, terms: readonly Term[], eventIndex: number, kind:
 /** An event's text, as an index keeps it. */
 interface IndexedText {
   text: string;
+  /** Its words without their Markdown (plainText), when that differs. */
+  plain?: string;
   eventIndex: number;
   kind: string;
   /** For a tool call or an update to one: the index of the call's first
@@ -269,12 +292,13 @@ function collectHits(query: CompiledQuery, limit: number, texts: readonly Indexe
   const apart: EventSearchHit[] = [];
   const calls = new Map<number, EventSearchHit>();
   for (let k = texts.length - 1; k >= 0 && together.length < limit; k--) {
-    const { text, eventIndex, kind, call } = texts[k];
+    const { text, plain, eventIndex, kind, call } = texts[k];
     const newer = call === undefined ? undefined : calls.get(call);
     if (newer && !newer.wordsApart) continue;
     let hit: EventSearchHit | null = null;
-    if (query.phrase.raw.test(text)) {
-      hit = makeHit(text, [query.phrase], eventIndex, kind);
+    const typed = query.phrase.raw.test(text) ? text : plain !== undefined && query.phrase.raw.test(plain) ? plain : null;
+    if (typed !== null) {
+      hit = makeHit(typed, [query.phrase], eventIndex, kind);
       if (hit) {
         together.push(hit);
         if (newer) apart.splice(apart.indexOf(newer), 1);
@@ -341,8 +365,9 @@ export class EventSearchIndex {
         this.calls.set(event.toolUseId, { at: call, text });
       }
       if (!text) continue;
-      this.texts.push({ text, eventIndex: i, kind: eventKind(event), ...(call !== undefined ? { call } : {}) });
-      this.chars += text.length;
+      const plain = plainText(event, text);
+      this.texts.push({ text, ...(plain !== undefined ? { plain } : {}), eventIndex: i, kind: eventKind(event), ...(call !== undefined ? { call } : {}) });
+      this.chars += text.length + (plain?.length ?? 0);
     }
     this.indexedCount = events.length;
   }
