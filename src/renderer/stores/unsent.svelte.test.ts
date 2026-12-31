@@ -285,6 +285,25 @@ describe("a thread's message box over a restart", () => {
     unsentStore.flush();
     expect(unsentStore.load(SID)?.text).toBe('half typed');
   });
+
+  it('comes back when the thread was rewound to it and the app died at once', async () => {
+    const said = { type: 'user_message', text: 'old', uuid: 'u1' } as const;
+    const rewound = { type: 'rewind', toMessageId: 'u1' } as const;
+    let app = await startApp();
+    app.messageStore.ingestEvent(SID, said);
+    app.messageStore.ingestEvent(SID, rewound);
+
+    app = await startApp();
+    app.messageStore.replayEvents(SID, [said, rewound]);
+    expect(app.messageStore.getDraft(SID)).toBe('old');
+
+    // Emptied since, it stays so.
+    app.messageStore.setDraft(SID, '');
+    close();
+    app = await startApp();
+    app.messageStore.replayEvents(SID, [said, rewound]);
+    expect(app.messageStore.getDraft(SID)).toBe('');
+  });
 });
 
 describe("the new thread's message over a restart", () => {

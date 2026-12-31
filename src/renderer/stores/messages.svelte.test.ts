@@ -2582,8 +2582,8 @@ describe('ingestEvent — rewind', () => {
     messageStore.replayEvents(SID, events);
     const msgs = messageStore.getMessages(SID);
 
-    // After rewind to cp-1, the first prompt is removed (placed into draft),
-    // then "third" is added as the new prompt
+    // After rewind to cp-1, the first prompt is removed, then "third" is
+    // added as the new prompt
     const userMsgs = msgs.filter((m) => m.kind === 'user');
     expect(userMsgs).toHaveLength(1);
     expect((userMsgs[0] as any).text).toBe('third');
@@ -2599,7 +2599,7 @@ describe('ingestEvent — rewind', () => {
       { type: 'user_message', text: 'first', uuid: 'cp-1' },
       { type: 'rewind', toMessageId: 'cp-1' },
     ] as AgentEvent[]);
-    expect(messageStore.getDraft(SID)).toBe('first');
+    expect(messageStore.getDraft(SID)).toBe('');
     expect(messageStore.promptInsertBySession[SID]).toBeUndefined();
 
     messageStore.ingestEvent(SID, { type: 'user_message', text: 'second', uuid: 'cp-2' });
@@ -4591,9 +4591,20 @@ describe('a rewind with something in the message box', () => {
   });
 
   it('leaves the box alone when an old rewind is played back', () => {
+    const old: AgentEvent[] = [{ type: 'user_message', text: 'first', uuid: 'cp-1' }, { type: 'rewind', toMessageId: 'cp-1' }];
+    const box = () => [messageStore.getDraft(SID), messageStore.getAttachments(SID)];
     messageStore.setDraft(SID, 'half-typed');
-    messageStore.replayEvents(SID, [{ type: 'user_message', text: 'first', uuid: 'cp-1' }, { type: 'rewind', toMessageId: 'cp-1' }]);
-    expect(messageStore.getDraft(SID)).toBe('half-typed');
+    messageStore.replayEvents(SID, old);
+    expect(box()).toEqual(['half-typed', []]);
+
+    // Nor is its text put beside files, or in an empty box.
+    messageStore.setDraft(SID, '');
+    messageStore.setAttachments(SID, [file]);
+    messageStore.replayEvents(SID, old);
+    expect(box()).toEqual(['', [file]]);
+    messageStore.setAttachments(SID, []);
+    messageStore.replayEvents(SID, old);
+    expect(box()).toEqual(['', []]);
   });
 });
 

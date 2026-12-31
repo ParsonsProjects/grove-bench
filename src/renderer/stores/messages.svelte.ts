@@ -1355,8 +1355,7 @@ class MessageStore {
    *  is open in it, that is what the box held before: the queue has the
    *  message. */
   private saveUnsent(sessionId: string) {
-    // A replayed page is old news, and so is what a rewind in it put back.
-    if (!this.sideEffects || this._replayBuffer !== null) return;
+    if (!this.sideEffects) return;
     unsentStore.save(sessionId, () => this.queuedEditBySession[sessionId]?.stash
       ?? { text: this.getDraft(sessionId), attachments: this.attachmentsBySession[sessionId] ?? NO_FILES });
   }
@@ -3704,16 +3703,13 @@ class MessageStore {
     const rewindIdx = msgs.findLastIndex(
       (m) => m.kind === 'user' && m.uuid === event.toMessageId,
     );
-    // Live, the prompt box may be showing: it keeps its own copy of the
-    // text, so tell it too. A replayed rewind is old news: only the draft,
-    // when there is none.
+    // Only a live one puts the message back in the box: a replayed rewind is
+    // old news, and what it put back then was saved (unsentStore) or has gone.
     const live = this._replayBuffer === null && this.sideEffects;
     if (rewindIdx >= 0) {
-      // Remove the rewind target message and place its text into the input
       const rewindMsg = msgs[rewindIdx] as ChatUserMessage;
       this.setMessagesForMutation(sessionId, msgs.slice(0, rewindIdx));
       if (live) this.returnToPrompt(sessionId, rewindMsg);
-      else if (!this.getDraft(sessionId)) this.setDraft(sessionId, rewindMsg.text);
       this.showThread(sessionId);
     } else if (live) {
       // A live rewind to a message in a history page not loaded yet: every
@@ -3741,6 +3737,8 @@ class MessageStore {
         .then((attachments) => this.replacePrompt(sessionId, msg.text, attachments));
     } else {
       this.replacePrompt(sessionId, msg.text);
+      // The box has the only copy now.
+      unsentStore.flush();
     }
   }
 
