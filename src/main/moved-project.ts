@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { projectName } from '../shared/follow-ups.js';
 import type { LeftBehind } from '../shared/types.js';
 import { followUpsOf, listFollowUps, moveFollowUps } from './follow-ups.js';
+import { within } from './within.js';
 import { hasMemory, listMemoryFiles, memoryMovingFrom, memoryProjects, moveMemory, samePath, settleMemoryMove } from './memory.js';
 
 /**
@@ -11,16 +13,27 @@ import { hasMemory, listMemoryFiles, memoryMovingFrom, memoryProjects, moveMemor
  * same folder name whose folder is gone.
  */
 
-/** Only when the disk says so: a drive that can't be read right now isn't a
- *  folder that is gone. */
-async function isGone(dir: string): Promise<boolean> {
-  try {
-    await fs.stat(dir);
-    return false;
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    return code === 'ENOENT' || code === 'ENOTDIR';
-  }
+/** How long to wait for one: a share that is offline can take tens of
+ *  seconds to say so. */
+const CHECK_MS = 2000;
+
+/** Gone only when the disk says so and its drive is there: for a drive that
+ *  isn't connected Windows gives the same error as for a deleted folder. */
+async function whereIs(dir: string): Promise<'there' | 'gone' | 'unknown'> {
+  let found: 'there' | 'gone' | 'unknown' = 'unknown';
+  const check = async () => {
+    try {
+      await fs.stat(dir);
+      found = 'there';
+    } catch (e) {
+      const { code } = e as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return;
+      await fs.stat(path.parse(dir).root);
+      found = 'gone';
+    }
+  };
+  await within(check().catch(() => { /* its drive isn't there */ }), CHECK_MS);
+  return found;
 }
 
 /** What a project just added can bring over, or null: it has memory or
@@ -41,7 +54,7 @@ export async function leftBehind(repoPath: string): Promise<LeftBehind | null> {
     seen.push(from);
     const files = listMemoryFiles(from);
     const followUps = followUpsOf(from);
-    if (files.length + followUps.length === 0 || !await isGone(from)) continue;
+    if (files.length + followUps.length === 0 || await whereIs(from) !== 'gone') continue;
     const changedAt = Math.max(...files.map((f) => Date.parse(f.touchedAt) || 0), ...followUps.map((f) => f.createdAt));
     if (!best || changedAt > best.changedAt) best = { from, notes: files.length, followUps: followUps.length, changedAt };
   }
@@ -51,7 +64,9 @@ export async function leftBehind(repoPath: string): Promise<LeftBehind | null> {
 /** Move the memory and follow-ups of `from` to `to`. Never into some that
  *  are there. When it fails half way, doing it again does the rest. */
 export async function bringOver(from: string, to: string): Promise<void> {
-  if (!await isGone(from)) throw new Error(`${from} is there again, so nothing was moved.`);
+  const where = await whereIs(from);
+  if (where === 'there') throw new Error(`${from} is there again, so nothing was moved.`);
+  if (where === 'unknown') throw new Error(`${from} can't be checked just now, as its drive may not be connected, so nothing was moved.`);
   const halfway = memoryMovingFrom(to);
   const moved = halfway !== null && samePath(halfway, from);
   if ((!moved && hasMemory(to)) || followUpsOf(to).length > 0) {

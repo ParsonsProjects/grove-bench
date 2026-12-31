@@ -169,3 +169,37 @@ describe('bringOver', () => {
     expect(await fresh.leftBehind(NEW)).toBeNull();
   });
 });
+
+describe("a folder that can't be told to be gone", () => {
+  /** The drive it was on isn't connected: Windows says ENOENT for that too. */
+  const unplugged = () => {
+    const { root } = path.parse(OLD);
+    const stat = fs.promises.stat;
+    return vi.spyOn(fs.promises, 'stat').mockImplementation(((p: fs.PathLike) => (p === root
+      ? Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })) : stat(p))));
+  };
+
+  it("isn't offered while its drive isn't there, and is once it is", async () => {
+    note(OLD, 'repo/overview.md');
+    const spy = unplugged();
+    expect(await leftBehind(NEW)).toBeNull();
+    await expect(bringOver(OLD, NEW)).rejects.toThrow(/can't be checked just now/);
+    expect(memory.hasMemory(OLD)).toBe(true);
+    spy.mockRestore();
+    expect(await leftBehind(NEW)).toEqual({ from: OLD, notes: 1, followUps: 0 });
+  });
+
+  it("isn't waited for long: a share that is offline takes a while to say so", async () => {
+    note(OLD, 'repo/overview.md');
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(fs.promises, 'stat').mockReturnValue(new Promise(() => {}));
+      let found: unknown = 'still waiting';
+      void leftBehind(NEW).then((result) => { found = result; });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(found).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
