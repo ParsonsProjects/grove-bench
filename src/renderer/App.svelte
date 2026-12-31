@@ -180,7 +180,7 @@
     for (const session of store.sessions) {
       if (!restoredIds.has(session.id)) continue;
       if ((session.status === 'running' || session.status === 'sleeping') && !openSet.has(session.id)) {
-        store.updateStatus(session.id, 'stopped');
+        store.markClosed(session.id);
         window.groveBench.closeSession(session.id).catch(() => {});
       }
     }
@@ -470,6 +470,12 @@
   // Sessions with a resume in flight (Set, not a single id, so resumes of
   // different sessions don't clobber each other's tracking).
   let resumingIds = new Set<string>();
+  // How often each thread had been closed when its agent was last started
+  // here (store.closeCount).
+  let closesAtStart = new Map<string, number>();
+  /** The user closed the thread after its agent was started: whatever that
+   *  agent still reports is no news of an open thread. */
+  const closedSinceStart = (id: string) => store.closeCount(id) > (closesAtStart.get(id) ?? 0);
   // Sessions whose last auto-resume failed. A failure here used to block the
   // tab's auto-resume permanently; instead we clear it when the user navigates
   // (back) to the tab, so a transient failure retries on explicit re-selection.
@@ -503,12 +509,18 @@
    *  wake-from-sleep handler (each only for the focused tab). */
   function resumeStoppedSession(session: { id: string; repoPath: string; status: string } | null | undefined) {
     if (!session || session.status !== 'stopped' || appClosing) return;
-    if (resumingIds.has(session.id) || failedResumeIds.has(session.id)) return;
     const sessionId = session.id;
+    // Closed while its agent was starting and opened again: started again
+    // too. Main closes the first one, then starts this one.
+    if ((resumingIds.has(sessionId) && !closedSinceStart(sessionId)) || failedResumeIds.has(sessionId)) return;
+    const closes = store.closeCount(sessionId);
+    const closed = () => store.closeCount(sessionId) !== closes;
+    closesAtStart.set(sessionId, closes);
     resumingIds.add(sessionId);
     // Its agent is shown asleep, so the walk opens with it waking up.
     if (sessionId === store.activeSessionId) untrack(() => wakeScene.start(sessionId, 'stopped'));
     window.groveBench.resumeSession(sessionId, session.repoPath).then((result) => {
+      if (closed()) return;
       store.updateStatus(result.id, 'running');
       store.clearDeferredResume(sessionId);
       connectingIds.add(sessionId);
@@ -517,17 +529,19 @@
       // set before history replay, resulting in an empty chat.
       failedResumeIds.delete(sessionId);
     }).catch((e: unknown) => {
+      if (closed()) return;
       store.setError(errorMessage(e));
       failedResumeIds.add(sessionId);
       void agentsStore.load().then(() => {
         const thread = store.sessions.find((s) => s.id === sessionId);
-        if (!thread?.agentType || thread.status !== 'stopped' || !agentsStore.loaded || agentsStore.get(thread.agentType)) return;
+        if (closed() || !thread?.agentType || thread.status !== 'stopped' || !agentsStore.loaded || agentsStore.get(thread.agentType)) return;
         goneAgents.set(sessionId, thread.agentType);
         downIds.add(sessionId);
         store.updateStatus(sessionId, 'error');
       });
     }).finally(() => {
-      resumingIds.delete(sessionId);
+      // Not when another start has taken over since.
+      if (closesAtStart.get(sessionId) === closes) resumingIds.delete(sessionId);
     });
   }
 
@@ -659,6 +673,7 @@
     reviewRequestsStore.start(() => store.repos);
 
     const unsub = window.groveBench.onSessionStatus((sessionId, status) => {
+      if (status !== 'stopped' && closedSinceStart(sessionId)) return;
       const connecting = connectingIds.delete(sessionId);
       const before = store.sessions.find((s) => s.id === sessionId)?.status;
       // Closing or deleting a thread marks it stopped here before main does

@@ -17,7 +17,7 @@ const m = vi.hoisted(() => {
   return {
     sessionManager: fns(
       'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
-      'closeSession', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'listSessions', 'renameSession',
+      'closeSession', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'listSessions', 'renameSession',
       'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
@@ -1028,6 +1028,25 @@ describe('conversation lifecycle', () => {
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({
       id: 's1', cwd: wt, resumeSessionId: 'prov-1', model: 'opus', savedMode: 'plan', adapterType: 'codex', savedLimits: { spendUsd: 2.5, allowanceUsd: 5 },
     }));
+  });
+
+  it('SESSION_RESUME of a thread closed while it started waits for that, then starts a new agent', async () => {
+    let closed!: () => void;
+    m.sessionManager.waitingClose.mockReturnValueOnce(new Promise<void>((r) => { closed = r; }));
+    // The agent about to be closed: not one to reattach to.
+    m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'starting' });
+    m.sessionManager.createSession.mockResolvedValue({ id: 's1', branch: 'feat', agentType: 'claude-code' });
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
+
+    const result = invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    expect(m.sessionManager.trackReopen).toHaveBeenCalledWith('s1', result);
+    await flush();
+    expect(m.sessionManager.reattachWindow).not.toHaveBeenCalled();
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    closed();
+    await result;
+    expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1' }));
   });
 
   it('SESSION_RESUME fails when the worktree is gone', async () => {

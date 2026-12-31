@@ -675,8 +675,7 @@
     store.clearNeedsAttention(id);
     // Back to the landing screen rather than jumping into another conversation.
     if (store.activeSessionId === id) store.activeSessionId = null;
-    store.updateStatus(id, 'stopped');
-    store.clearDeferredResume(id);
+    store.markClosed(id);
     // Opening it again shouldn't send its queue.
     messageStore.keepQueuePaused(id);
     terminalStore.markClosed(id);
@@ -960,8 +959,7 @@
 
     // Mark stopped immediately so the tab closes right away, and not as one
     // that reconnects when opened: Back (Alt+Left) would go to it.
-    store.updateStatus(id, 'stopped');
-    store.clearDeferredResume(id);
+    store.markClosed(id);
 
     // Deactivate so the auto-resume $effect doesn't bring the tab back, and
     // land on the landing screen rather than another conversation.

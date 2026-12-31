@@ -3651,6 +3651,84 @@ describe('AgentSessionManager close/destroy during setup', () => {
     expect(mockAdapter.lastHandle?.close).toHaveBeenCalled();
   });
 
+  /** Open the thread again after closing it, as SESSION_RESUME does. */
+  function reopen(id: string) {
+    const closing = sessionManager.waitingClose(id);
+    expect(closing).toBeDefined();
+    const setup = closing!.then(() => sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    }));
+    sessionManager.trackReopen(id, setup);
+    return setup;
+  }
+
+  it('closing one still being set up spares the agent of the thread opened again', async () => {
+    const id = 'test-close-reopen';
+    const { release, setup } = pendingSetup(id);
+    const closing = sessionManager.closeSession(id);
+    const reopened = reopen(id);
+    release();
+    await setup;
+    const first = sessionManager.getSession(id);
+    await closing;
+    await reopened;
+
+    expect(first?.destroying).toBe(true);
+    const second = sessionManager.getSession(id);
+    expect(second).toBeDefined();
+    expect(second).not.toBe(first);
+    expect(second!.destroying).toBe(false);
+    expect(sessionManager.waitingClose(id)).toBeUndefined();
+    await sessionManager.destroySession(id);
+  });
+
+  it('closing it again closes the one opened again, but not one opened after that', async () => {
+    const id = 'test-close-reopen-twice';
+    const { release } = pendingSetup(id);
+    void sessionManager.closeSession(id);
+    const second = reopen(id);
+    const closing = sessionManager.closeSession(id);
+    const third = reopen(id);
+    release();
+    await second;
+    const middle = sessionManager.getSession(id);
+    await closing;
+    await third;
+
+    expect(middle?.destroying).toBe(true);
+    expect(sessionManager.getSession(id)).toBeDefined();
+    expect(sessionManager.getSession(id)).not.toBe(middle);
+    await sessionManager.destroySession(id);
+  });
+
+  it('closes a thread opened again while its old agent was still shutting down', async () => {
+    const id = 'test-close-closing';
+    const start = () => sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    await start();
+    const first = sessionManager.closeSession(id);
+    sessionManager.trackPendingSetup(id, start());
+    await sessionManager.closeSession(id);
+    await first;
+
+    expect(sessionManager.getSession(id)).toBeUndefined();
+    expect(sessionManager.pendingSetupCount).toBe(0);
+  });
+
+  it('opening one again whose first setup failed still starts it', async () => {
+    const id = 'test-close-failed-reopen';
+    let fail!: (e: Error) => void;
+    sessionManager.trackPendingSetup(id, new Promise((_r, reject) => { fail = reject; }));
+    void sessionManager.closeSession(id);
+    const reopened = reopen(id);
+    fail(new Error('no worktree'));
+    await reopened;
+
+    expect(sessionManager.getSession(id)).toBeDefined();
+    await sessionManager.destroySession(id);
+  });
+
   it('destroying a conversation still being set up waits and destroys what setup created', async () => {
     const { release, setup } = pendingSetup('test-destroy-setup');
     let destroyed = false;

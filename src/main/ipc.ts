@@ -836,9 +836,13 @@ export function registerHandlers() {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) throw new Error('No window found');
 
+    // Closed while it was still starting, and opened again: what is there is
+    // about to be closed, so this starts a new agent once it has gone.
+    const closing = sessionManager.waitingClose(id);
+
     // Its agent is up (or asleep, or starting): just reattach the window so
     // events flow to the new webContents.
-    const existing = sessionManager.getSession(id);
+    const existing = closing ? undefined : sessionManager.getSession(id);
     if (existing && existing.status !== 'stopped' && existing.status !== 'error') {
       sessionManager.reattachWindow(id, win);
       return { id: existing.id, branch: existing.branch };
@@ -855,6 +859,7 @@ export function registerHandlers() {
     perfSteps.begin(id, 'resume', startedAt);
     if (existing) perfSteps.step(id, 'close old agent');
     const resumePromise = (async () => {
+      await closing;
       const worktree = await worktreeManager.getWorktreeOrManifest(id);
       if (!worktree) {
         throw new Error(`Worktree ${id} not found`);
@@ -892,7 +897,8 @@ export function registerHandlers() {
       return { id: session.id, branch: session.branch, agentType: session.agentType };
     })();
     resumePromise.catch(() => perfSteps.fail(id, 'resume failed'));
-    sessionManager.trackPendingSetup(id, resumePromise);
+    if (closing) sessionManager.trackReopen(id, resumePromise);
+    else sessionManager.trackPendingSetup(id, resumePromise);
     return resumePromise;
   });
 
