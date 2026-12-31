@@ -2728,6 +2728,34 @@ describe('Sidebar remove project', () => {
     }
   });
 
+  it("forgets the threads that go with a missing project's folder, and keeps those that come back with it", async () => {
+    store.sessions = store.sessions.filter((s) => s.repoPath !== '/repo-a');
+    store.setMissingProject('/repo-a', true);
+    groupStore.groups = [
+      { id: 'g1', name: 'Release', sessionIds: ['d1', 'w1', 'other'] },
+      { id: 'g2', name: 'Only there', sessionIds: ['d1'] },
+    ];
+    groupStore.ready = true;
+    pinStore.ids = ['d1', 'w1'];
+    pinStore.ready = true;
+    store.awayOpen = ['d1', 'w1'];
+    // Main still has the one with its own copy of the project.
+    mockGroveBench.listThreadIds.mockResolvedValueOnce(['w1', 'other']);
+    try {
+      await openRemoveDialog();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+      await waitFor(() => expect(pinStore.ids).toEqual(['w1']));
+      expect(groupStore.groups.map((g) => [g.name, g.sessionIds])).toEqual([['Release', ['w1', 'other']]]);
+      expect(store.awayOpen).toEqual(['w1']);
+    } finally {
+      store.setMissingProject('/repo-a', false);
+      store.awayOpen = [];
+      groupStore.groups = [];
+      pinStore.ids = [];
+      pinStore.ready = false;
+    }
+  });
+
   it('refuses to remove a project a thread in another project works in, before deleting anything', async () => {
     store.sessions = [
       ...store.sessions,

@@ -95,6 +95,7 @@
   import { watchHeldCtrl } from '../lib/held-ctrl.js';
   import { resizeByKey } from '../lib/resize-keys.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { forgetGoneThreads } from '../lib/forget-gone-threads.js';
   import { splitSkillLine } from '../../shared/skill-line.js';
   import { deriveSessionName } from '../../shared/session-name.js';
   import { onMount, untrack, tick } from 'svelte';
@@ -1133,6 +1134,8 @@
     try {
       await window.groveBench.removeRepo(repoPath);
       store.removeRepo(repoPath);
+      // Threads that weren't listed, as its folder is missing, went too.
+      void forgetGoneThreads().catch((e: unknown) => { console.warn('Could not check which threads are gone:', e); });
       // Its tile, which asked, is gone. From its heading, the list finds
       // the keyboard's next place itself (followRow).
       if (!inList) void keepFocus(...['[data-project-tile="all"]', '[data-view-picker]'].map((s) => () => sidebar?.querySelector(s)));
