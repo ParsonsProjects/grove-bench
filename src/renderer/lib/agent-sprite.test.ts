@@ -9,6 +9,9 @@ describe('agentSpriteState', () => {
     expect(agentSpriteState({ ...base, status: 'error', hasPending: true })).toBe('error');
     expect(agentSpriteState({ ...base, status: 'starting', isRunning: true })).toBe('starting');
     expect(agentSpriteState({ ...base, status: 'installing' })).toBe('installing');
+    // The project's settings are asked about before the agent has started.
+    expect(agentSpriteState({ ...base, status: 'starting', hasPending: true })).toBe('permission');
+    expect(agentSpriteState({ ...base, status: 'installing', hasPending: true })).toBe('permission');
     expect(agentSpriteState({ ...base, hasPending: true, isRunning: true })).toBe('permission');
     expect(agentSpriteState({ ...base, isRunning: true, needsAttention: true })).toBe('working');
     expect(agentSpriteState({ ...base, backgroundAgent: true, needsAttention: true })).toBe('working');
