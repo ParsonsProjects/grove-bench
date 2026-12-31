@@ -1,3 +1,4 @@
+import { HIDDEN_MARK } from '../../shared/comment-signature.js';
 import type { PrInfo } from '../../shared/types.js';
 
 /** Per-session detection state for PR watching. Mutated by detectPrEvents. */
@@ -41,7 +42,11 @@ export function detectPrEvents(state: PrWatchState, pr: PrInfo | null): PrWatchE
     state.alertedFailureSha = undefined;
   }
 
-  const sig = pr.commentSignature ?? [];
+  const all = pr.commentSignature ?? [];
+  const hidden = new Set(all.filter((id) => id.endsWith(HIDDEN_MARK)).map(commentOf));
+  const sig = all.filter((id) => !hidden.has(commentOf(id)));
+  // Shown again later, one is new, also if it was seen before it was hidden.
+  if (hidden.size > 0) state.seenComments = new Set([...state.seenComments].filter((id) => !hidden.has(commentOf(id))));
   const failed = (pr.checks?.failed ?? 0) > 0;
 
   if (!state.seeded) {

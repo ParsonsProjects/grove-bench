@@ -535,6 +535,29 @@ describe('The Branch button and tab', () => {
       await waitFor(() => expect(within(comments()).queryByText(/There are more than fit here/)).toBeNull());
     });
 
+    it('counts those hidden on GitHub', async () => {
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment()], more: false, hidden: 2 });
+      await renderWithPrs(pr());
+      await openBranch();
+      expect(await within(comments()).findByText("2 hidden on GitHub aren't shown.")).toBeInTheDocument();
+    });
+
+    it("says when GitHub couldn't say which are hidden, here and to the agent", async () => {
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment()], more: false, hidden: null });
+      await renderWithPrs(pr());
+      await openBranch();
+      expect(await within(comments()).findByText("Some of these may be hidden on GitHub, which couldn't be checked.")).toBeInTheDocument();
+      const ask = vi.spyOn(messageStore, 'submitAbout').mockReturnValue('sent');
+      try {
+        prStore.sendComments(ACTIVE, [comment()]);
+        await prStore.addressReviewsWithAgent(ACTIVE);
+        expect(ask).toHaveBeenCalledTimes(2);
+        for (const [, prompt] of ask.mock.calls) expect(prompt).toContain('Some of these may be hidden on GitHub');
+      } finally {
+        ask.mockRestore();
+      }
+    });
+
     it('shows the code a comment is on', async () => {
       vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment({ hunk: ' const a = 1;\n+const b = 2;' })], more: false });
       await renderWithPrs(pr());

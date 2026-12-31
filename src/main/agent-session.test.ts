@@ -4274,6 +4274,41 @@ describe('AgentSessionManager turn state for a loading history', () => {
       await sessionManager.destroySession('test-stop-then-send');
     });
 
+    it("doesn't end a turn that isn't in the history yet, when the next prompt is on its way", async () => {
+      const { session } = await startSession('test-stop-next-coming');
+      const release = holdCheckpoint(session);
+      const first = sessionManager.sendMessage('test-stop-next-coming', 'oops');
+      await vi.waitFor(() => expect(session.eventHistory.at(-1)?.type).toBe('user_message'));
+      let interrupted!: () => void;
+      vi.mocked(session.queryHandle!.interrupt!).mockImplementationOnce(() => new Promise<void>((r) => { interrupted = r; }));
+      const stopping = sessionManager.interruptQuery('test-stop-next-coming');
+      const second = sessionManager.sendMessage('test-stop-next-coming', 'what I meant');
+      release(true);
+      expect(await first).toBe('stopped');
+      interrupted();
+      await stopping;
+
+      expect(await second).toBe(true);
+      expect(session.eventHistory.some((e) => e.type === 'process_exit')).toBe(false);
+      await sessionManager.destroySession('test-stop-next-coming');
+    });
+
+    it('nor when the adapter drops it', async () => {
+      const { session } = await startSession('test-stop-dropped-next');
+      await sessionManager.sendMessage('test-stop-dropped-next', 'oops');
+      let interrupted!: () => void;
+      vi.mocked(session.queryHandle!.interrupt!).mockImplementationOnce(() => new Promise((r) => { interrupted = () => r('unsent'); }));
+      const stopping = sessionManager.interruptQuery('test-stop-dropped-next');
+      const second = sessionManager.sendMessage('test-stop-dropped-next', 'what I meant');
+      interrupted();
+      await stopping;
+
+      expect(await second).toBe(true);
+      expect(session.eventHistory.some((e) => e.type === 'process_exit')).toBe(false);
+      expect(sessionManager.turnState('test-stop-dropped-next').midTurn).toBe(true);
+      await sessionManager.destroySession('test-stop-dropped-next');
+    });
+
     it('keeps it from an agent still starting, and from the one started in its place', async () => {
       let open!: () => void;
       mockAdapter.startGate = new Promise<void>((r) => { open = r; });
@@ -4354,6 +4389,101 @@ describe('AgentSessionManager turn state for a loading history', () => {
       expect(other.handles.flatMap((h) => vi.mocked(h.sendMessage).mock.calls.map(([m]) => m.text))).toEqual(['run the tests']);
       await sessionManager.destroySession('test-switch-unsent');
     });
+  });
+
+  describe('says whose result it is when a message was sent after the Stop', () => {
+    const results = (session: ManagedSession) => session.eventHistory.flatMap((e) => (e.type === 'result' ? [!!e.overtaken] : []));
+    const end = () => mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+
+    it("the stopped turn's, reported late", async () => {
+      const { session } = await startSession('test-late-result');
+      await sessionManager.sendMessage('test-late-result', 'oops');
+      await sessionManager.interruptQuery('test-late-result');
+      await sessionManager.sendMessage('test-late-result', 'what I meant');
+
+      end();
+      await vi.waitFor(() => expect(results(session)).toEqual([true]));
+      expect(sessionManager.turnState('test-late-result').midTurn).toBe(true);
+      end();
+      await vi.waitFor(() => expect(results(session)).toEqual([true, false]));
+      expect(sessionManager.turnState('test-late-result').midTurn).toBe(false);
+      await sessionManager.destroySession('test-late-result');
+    });
+
+    it("the new one's, when the stopped prompt never reached the agent, which reports nothing for it", async () => {
+      const { session } = await startSession('test-unsent-result');
+      const release = holdCheckpoint(session);
+      const first = sessionManager.sendMessage('test-unsent-result', 'oops');
+      await vi.waitFor(() => expect(session.eventHistory.at(-1)?.type).toBe('user_message'));
+      await sessionManager.interruptQuery('test-unsent-result');
+      release(true);
+      await first;
+      await sessionManager.sendMessage('test-unsent-result', 'what I meant');
+
+      end();
+      await vi.waitFor(() => expect(results(session)).toEqual([false]));
+      await sessionManager.destroySession('test-unsent-result');
+    });
+
+    it("the new one's, when the agent says its turn begins and reported none for the stopped one", async () => {
+      const { session } = await startSession('test-no-result');
+      await sessionManager.sendMessage('test-no-result', 'oops');
+      await sessionManager.interruptQuery('test-no-result');
+      await sessionManager.sendMessage('test-no-result', 'what I meant');
+      mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 'mock-session-id', model: 'mock-model', tools: [] });
+
+      end();
+      await vi.waitFor(() => expect(results(session)).toEqual([false]));
+      expect(sessionManager.turnState('test-no-result').midTurn).toBe(false);
+      await sessionManager.destroySession('test-no-result');
+    });
+
+    it("a turn's that had ended, while its files were listed", async () => {
+      const { session } = await startSession('test-ended-result');
+      await sessionManager.sendMessage('test-ended-result', 'make a chart');
+      turnFiles.found = [{ path: 'chart.png', absPath: '/repo/chart.png', kind: 'image', size: 70 }];
+      let listed!: () => void;
+      turnFiles.listing = new Promise<void>((r) => { listed = r; });
+      end();
+      await vi.waitFor(() => expect(turnFiles.instances[0]?.finished).toBe(true));
+      await sessionManager.interruptQuery('test-ended-result');
+      await sessionManager.sendMessage('test-ended-result', 'now a table');
+      listed();
+
+      await vi.waitFor(() => expect(results(session)).toEqual([true]));
+      end();
+      await vi.waitFor(() => expect(results(session)).toEqual([true, false]));
+      await sessionManager.destroySession('test-ended-result');
+    });
+  });
+
+  it('puts a message sent again in place of the try a usage limit turned away', async () => {
+    const { session } = await startSession('test-sent-again');
+    const texts = () => session.eventHistory.flatMap((e) => (e.type === 'user_message' ? [e.text] : []));
+    await sessionManager.sendMessage('test-sent-again', 'hello');
+    await sessionManager.sendMessage('test-sent-again', 'fix it');
+    const first = session.eventHistory.findLast((e) => e.type === 'user_message')!.uuid!;
+
+    await sessionManager.sendMessage('test-sent-again', 'fix it', undefined, undefined, { replaces: [first] });
+
+    expect(texts()).toEqual(['hello', 'fix it']);
+    expect(session.eventHistory.some((e) => 'uuid' in e && e.uuid === first)).toBe(false);
+    await sessionManager.destroySession('test-sent-again');
+  });
+
+  it('gives the window each older event once after a message in them was sent again', async () => {
+    const id = 'test-sent-again-pages';
+    const { session } = await startSession(id);
+    for (const text of ['hello', 'fix it', 'newer']) await sessionManager.sendMessage(id, text);
+    const before = [...session.eventHistory];
+    const first = before.find((e) => e.type === 'user_message' && e.text === 'fix it') as Extract<AgentEvent, { type: 'user_message' }>;
+    const shown = sessionManager.getEventHistoryPage(id, before.length - before.indexOf(first) - 1);
+
+    await sessionManager.sendMessage(id, 'fix it', undefined, undefined, { replaces: [first.uuid!] });
+
+    const older = sessionManager.getEventHistoryPage(id, 200, shown.startIndex);
+    expect([...older.events.filter((e) => e.type !== 'sent_again'), ...shown.events]).toEqual(before.filter((e) => e !== first));
+    await sessionManager.destroySession(id);
   });
 
   it('ends the turn a prompt began when the agent refuses it', async () => {
@@ -6084,10 +6214,11 @@ describe('AgentSessionManager.rewindFiles()', () => {
     expect(remainingUserMsgs).toHaveLength(1);
     expect((remainingUserMsgs[0] as any).text).toBe('First message');
 
-    // Images only the rewound turns showed are deleted: pruned against what's left.
+    // Images only the rewound turns showed are deleted: pruned against what's
+    // left, and the message itself, which goes back in the message box.
     const [prunedId, keptEvents] = attachments.pruneAttachments.mock.calls.at(-1) as unknown as [string, AgentEvent[]];
     expect(prunedId).toBe('test-rewind-history');
-    expect(keptEvents.filter((e) => e.type === 'user_message').map((e: any) => e.text)).toEqual(['First message']);
+    expect(keptEvents.filter((e) => e.type === 'user_message').map((e: any) => e.text)).toEqual(['First message', 'Second message']);
 
     await sessionManager.destroySession('test-rewind-history');
   });
@@ -6126,6 +6257,11 @@ describe('AgentSessionManager.rewindFiles()', () => {
     );
     expect(rewindEvent).toBeDefined();
     expect(rewindEvent![1]).toMatchObject({ type: 'rewind', toMessageId: uuid });
+    // The window gets the whole message, for a rewind to one it hasn't loaded.
+    // The log doesn't: the rewind took that message out of it.
+    expect(rewindEvent![1].message).toEqual({ text: 'Hello' });
+    expect(session!.eventHistory.filter((e) => e.type === 'rewind')).toEqual([{ type: 'rewind', toMessageId: uuid }]);
+    expect(JSON.stringify(session!.eventHistory)).not.toContain('Hello');
 
     await sessionManager.destroySession('test-rewind-emit');
   });
@@ -7630,6 +7766,23 @@ describe('AgentSessionManager.switchAgent', () => {
     }
   });
 
+  it("ends the stopped turn when the old agent never reports its result, so the new one isn't shown working", async () => {
+    otherAgent();
+    const window = makeMockWindow();
+    await sessionManager.createSession({ id: 'sw-no-result', branch: 'main', cwd: '/repo', repoPath: '/repo', window, adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession('sw-no-result')?.queryHandle).toBeTruthy());
+    await sessionManager.sendMessage('sw-no-result', 'run the tests');
+
+    // The mock's interrupt stops it without a result.
+    await sessionManager.switchAgent('sw-no-result', 'other', { transcript: false });
+
+    const ends = (events: (AgentEvent | undefined)[]) => events.flatMap((e) => (e && ['result', 'process_exit', 'agent_changed'].includes(e.type) ? [e.type] : []));
+    const got = (window._send.mock.calls as unknown[][]).map((c) => c[1] as AgentEvent | undefined);
+    expect(ends(got)).toEqual(['process_exit', 'agent_changed']);
+    expect(ends(sessionManager.getSession('sw-no-result')!.eventHistory)).toEqual(['process_exit', 'agent_changed']);
+    await sessionManager.destroySession('sw-no-result');
+  });
+
   it('keeps the mode with the new agent, but for an Auto its new threads would not start in', async () => {
     const { worktreeManager } = await import('./worktree-manager.js');
     otherAgent();
@@ -7978,11 +8131,11 @@ describe('AgentSessionManager.switchAgent', () => {
       await send('/review');
       await says(reply);
       await says(result());
-      await send('/deploy is broken');
+      await send('/api/deploy is broken');
       const sent = texts(other);
       expect(sent[0]).toBe('/review');
       expect(sent[1]).toMatch(NOTE);
-      expect(sent[1]).toMatch(/\n\/deploy is broken$/);
+      expect(sent[1]).toMatch(/\n\/api\/deploy is broken$/);
       await sessionManager.destroySession('sw-due-command');
     });
 

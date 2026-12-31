@@ -31,12 +31,34 @@ describe('extractAtRefs()', () => {
     expect(extractAtRefs('an @ alone, or @.')).toEqual([]);
   });
 
-  it('stops at whitespace (paths with spaces are not supported)', () => {
+  it('stops at whitespace, unless the path is in quotes', () => {
     expect(extractAtRefs('@my file.ts')).toEqual(['my']);
+    expect(extractAtRefs('see (@"My Docs/a.txt"), @"docs/LICENSE(MIT)" and @"My Docs/".')).toEqual(['My Docs/a.txt', 'docs/LICENSE(MIT)', 'My Docs/']);
+  });
+});
+
+describe('extractAtRefs() on pasted code', () => {
+  it('ends a name at a character no Windows name has', () => {
+    expect(extractAtRefs('@app.route("/api") <button @click="save">')).toEqual(['app.route(', 'click=']);
+    expect(extractAtRefs('see @src/a.ts:12, or @src/b.ts|x')).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
+  it('leaves out a string that names no file in the project', () => {
+    expect(extractAtRefs('@"C:\\temp\\a b.txt" @"\\\\srv\\x" @"/etc" @"..\\x" @"." @" " @"done. " @"%@: " @"a\nb"')).toEqual([]);
+  });
+
+  it('keeps a drive, and leaves out an alias', () => {
+    expect(extractAtRefs('@C:\\wt\\a.ts')).toEqual(['C:\\wt\\a.ts']);
+    expect(extractAtRefs('import { cn } from "@/lib/utils"')).toEqual([]);
   });
 });
 
 describe('buildRefTags()', () => {
+  it('leaves out a reference that names nothing in the project', async () => {
+    const readFile = vi.fn(async (p: string) => (p === 'a.ts' ? 'x' : null));
+    expect(await buildRefTags(['Override', 'a.ts'], readFile)).toEqual(['<file path="a.ts" length="1">\nx\n</file>']);
+  });
+
   it('wraps file content in a <file> tag with the path', async () => {
     const readFile = vi.fn().mockResolvedValue('const x = 1;');
     const tags = await buildRefTags(['src/a.ts'], readFile);

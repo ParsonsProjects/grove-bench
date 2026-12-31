@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
-import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, answering, canReadThread, clearedHistory, eventsAgentMaySee, eventsSinceAgentChange, handoffChars, handoffNote, instructionsDue, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, answering, canReadThread, clearedHistory, eventsAgentMaySee, eventsSinceAgentChange, handoffChars, handoffNote, instructionsDue, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { buildContentBlock } from '../shared/prompt-text.js';
 import { goalInputFromEvents } from './session-goal.js';
 
@@ -45,19 +45,7 @@ describe('pendingHandoff', () => {
     expect(answering([asked, { ...said, parentToolUseId: 't1' }])).toBe(false);
   });
 
-  it("takes only the agent's own commands for one, or what looks like one until it has listed them", () => {
-    expect(isSlashCommand('/review the change', ['review'])).toBe(true);
-    expect(isSlashCommand('/review the change', ['compact'])).toBe(false);
-    expect(isSlashCommand('/clear', ['compact'])).toBe(true);
-    expect(isSlashCommand('/review the change')).toBe(true);
-    expect(isSlashCommand('/src/app.ts fails')).toBe(false);
-  });
-
-  it('knows slash commands and the last switch', () => {
-    expect(isSlashCommand('/clear')).toBe(true);
-    expect(isSlashCommand('  /compact now')).toBe(true);
-    expect(isSlashCommand('a/b test')).toBe(false);
-    expect(isSlashCommand('/ not a command')).toBe(false);
+  it('knows the last switch', () => {
     expect(lastAgentChange([switched(true), { type: 'user_message', text: 'x' }, switched(false)])?.transcript).toBe(false);
     expect(lastAgentChange([])).toBeNull();
   });

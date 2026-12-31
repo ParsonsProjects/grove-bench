@@ -382,7 +382,9 @@ export type AgentEvent =
   | { type: 'system_init'; sessionId: string; model: string; tools: string[]; agents?: string[]; skills?: string[]; slashCommands?: string[]; mcpServers?: { name: string; status: string }[] }
   // parentToolUseId: set when a subagent produced the event, to the id of the
   // Agent call that started it. See subagentParent().
-  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string }
+  /** `limitNotice`: the agent's program saying that a limit was reached, in
+   *  place of an answer. */
+  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string; limitNotice?: true }
   | { type: 'assistant_tool_use'; toolName: string; toolInput: unknown; toolUseId: string; uuid: string; toolCategory?: ToolCategory; toolView?: ToolView; parentToolUseId?: string }
   /** More about a tool call the agent already reported: a title, its input
    *  or its edits once known (ACP agents fill a call in as it runs). Only
@@ -414,8 +416,9 @@ export type AgentEvent =
    *  (agent-handoff.ts). `promptRefused`: a dropped prompt the agent itself
    *  turned down, not one that was stopped or that a connection, sign-in or
    *  usage limit failed. `refusedTranscript`: that prompt carried the
-   *  transcript. */
-  | { type: 'result'; promptDropped?: true; promptRefused?: true; tookTranscript?: true; refusedTranscript?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
+   *  transcript. `overtaken`: the next message had joined the history
+   *  already, so its turn is under way and this is not its end. */
+  | { type: 'result'; overtaken?: true; promptDropped?: true; promptRefused?: true; tookTranscript?: true; refusedTranscript?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
   | { type: 'permission_request'; toolName: string; toolInput: unknown; toolUseId: string; requestId: string; decisionReason?: string; suggestions?: unknown[]; isPlanExecution?: boolean; toolCategory?: ToolCategory; toolView?: ToolView; planText?: string }
   | { type: 'thinking'; thinking: string; uuid: string; parentToolUseId?: string }
   | { type: 'partial_text'; text: string }
@@ -457,6 +460,10 @@ export type AgentEvent =
    *  (turn_cut_off_dismissed). `at`: when, if known (epoch ms). */
   | { type: 'turn_cut_off'; reason: CutOffReason; at?: number }
   | { type: 'turn_cut_off_dismissed' }
+  /** Only in the history: a message was here that has gone again since, in
+   *  place of this try (sendMessage's `replaces`). It holds the place, as the
+   *  window asks for older events, and jumps to one, by their index. */
+  | { type: 'sent_again' }
   // Rate limiting
   /** `extraUsage`: the plan's own limit is reached but requests go on,
    *  billed as extra usage (overage). Present only when true. */
@@ -534,8 +541,10 @@ export type AgentEvent =
   | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' | 'withdrawn' }
   // Memory auto-save status
   | { type: 'memory_autosave'; status: 'started' | 'completed' | 'skipped'; filesWritten?: string[] }
-  // Rewind checkpoint
-  | { type: 'rewind'; toMessageId: string; conversationOnly?: boolean; filesOnly?: boolean }
+  /** Rewind checkpoint. `message`: the message it went back to, for the
+   *  message box, as the window may not have loaded that far. Sent to the
+   *  window only: the log just lost that message. */
+  | { type: 'rewind'; toMessageId: string; conversationOnly?: boolean; filesOnly?: boolean; message?: { text: string; images?: StoredImage[]; files?: StoredFile[] } }
   // Git has no user.name/user.email for this conversation's checkout, so the
   // agent's commits will likely fail. Emitted at most once per conversation.
   | { type: 'git_identity_missing' };
@@ -1005,7 +1014,8 @@ export interface PrInfo {
    *  Absent when none, and without failingRuns (then every failing check is
    *  one of these). */
   otherFailingChecks?: string[];
-  /** Opaque ids of conversation comments + submitted reviews — diffed to detect new feedback. */
+  /** Opaque ids of conversation comments + submitted reviews, diffed to detect
+   *  new feedback. One hidden on GitHub ends in HIDDEN_MARK. */
   commentSignature?: string[];
   /** Branch the PR merges from. Not always the session's recorded branch: the
    *  agent may open a PR from another branch it checked out in the session. */
@@ -1193,6 +1203,9 @@ export interface PrReviewComments {
   list: PrReviewComment[];
   /** GitHub may have more: it filled a page with one kind of them. */
   more: boolean;
+  /** How many were left out as hidden on GitHub (spam, off-topic, outdated and
+   *  so on). Null when it didn't say of all of them, so some may be in `list`. */
+  hidden?: number | null;
 }
 
 export interface PrCreateOpts {
@@ -1999,6 +2012,9 @@ export interface GroveBenchAPI {
   /** Close (or reopen) the goal bar for one conversation. */
   setConversationGoalHidden(sessionId: string, hidden: boolean): Promise<ConversationGoal | null>;
   listSessions(): Promise<SessionInfo[]>;
+  /** Whether main has a thread, or is setting it up. Rejects when it can't
+   *  tell. */
+  hasThread(sessionId: string): Promise<boolean>;
 
   // Worktree operations
   listWorktrees(repoPath: string): Promise<WorktreeInfo[]>;
@@ -2028,7 +2044,7 @@ export interface GroveBenchAPI {
 
   // Agent I/O (replaces terminal I/O)
   /** `opts.continued`: Continue on a cut-off turn sends it (cut-off.ts). */
-  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean }): void;
+  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean; replaces?: string[] }): void;
   /** Dismiss the turn a thread had cut off (cut-off.ts). False when there was
    *  nothing to dismiss, or no thread. */
   dismissCutOff(sessionId: string): Promise<boolean>;
@@ -2256,7 +2272,7 @@ export interface GroveBenchAPI {
 
   // File operations (for @ file picker)
   listFiles(sessionId: string): Promise<string[]>;
-  readFile(sessionId: string, filePath: string): Promise<string>;
+  readFile(sessionId: string, filePath: string): Promise<string | null>;
   openInEditor(sessionId: string, filePath: string, line?: number, opts?: { linkedRepo?: string }): Promise<void>;
 
   // File revert (for changes review). `renamedFrom`: a rename's old path,
@@ -3306,6 +3322,7 @@ export const IPC = {
   SESSION_GOAL_REFRESH: 'session:refreshGoal',
   SESSION_GOAL_HIDE: 'session:setGoalHidden',
   SESSION_LIST: 'session:list',
+  SESSION_EXISTS: 'session:exists',
   WORKTREE_LIST: 'worktree:list',
   WORKTREE_LIST_REPOS: 'worktree:listRepos',
   BRANCH_LIST: 'branch:list',

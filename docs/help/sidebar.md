@@ -183,7 +183,7 @@ A new clone doesn't know the copies (worktrees) your threads worked in, so those
 
 ## Starting threads and adding projects
 
-- **New thread**: the **New** button over the list (or `Ctrl+N`) starts a draft in the project picked in the tiles, or else the open thread's. The draft has a row at the top of the list until you send its first message or discard it, and **New** goes back to it. Each project heading also has its own **+**, which starts a thread in that project
+- **New thread**: the **New** button over the list (or `Ctrl+N`) starts a draft in the project picked in the tiles, or else the open thread's. The draft has a row at the top of the list until you send its first message or discard it, and **New** goes back to it. One with a message in it is still there after a restart, or when you remove its project: pick another project for it, then send it. Each project heading also has its own **+**, which starts a thread in that project
 - **Add a project**: the **Add** tile, a row in the view menu, and the last row of a view grouped by project
 
 ## At the foot

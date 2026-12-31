@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { forgetFirstMessage, forgetQueue, loadQueues, saveFirstMessage, saveQueue } from './queue-storage.js';
 import type { QueuedMessage } from '../stores/messages.svelte.js';
+import { attachmentPayload, type AttachedFile } from './file-attachments.js';
+import { buildOutgoingMessage } from './prompt-file-refs.js';
 
 const item = (id: string, text = id): QueuedMessage => ({ id, displayText: text, outgoing: text });
 
@@ -71,12 +73,59 @@ describe('queue-storage', () => {
     warn.mockRestore();
   });
 
+  describe('attachments there is no room for', () => {
+    const typed = (item: QueuedMessage, attachments: AttachedFile[]): QueuedMessage => ({ ...item, typed: { text: item.outgoing, attachments } });
+    const big: AttachedFile = { type: 'image', name: 'big.png', dataUrl: `data:image/png;base64,${'A'.repeat(5_300_000)}` };
+    const small: AttachedFile = { type: 'image', name: 'small.png', dataUrl: 'data:image/png;base64,BBBB' };
+
+    it('are left out, the largest first, and named on the message that had them', () => {
+      expect(saveQueue('a', [item('one'), typed(item('two'), [big, small]), typed(item('three'), [small])])).toBe('text');
+
+      const [one, two, three] = loadQueues().a;
+      expect(one).toEqual(item('one'));
+      expect(two).toMatchObject({ outgoing: 'two', typed: { text: 'two', attachments: [small] }, lost: ['big.png'], images: [{ name: 'small.png', data: 'BBBB' }] });
+      expect(three.lost).toBeUndefined();
+      expect(three.images).toHaveLength(1);
+      // Saved again, it still says so.
+      expect(saveQueue('a', [two])).toBe('all');
+      expect(loadQueues().a).toEqual([two]);
+    });
+
+    it("are left out of a new thread's first message", () => {
+      const { id: _id, ...first } = typed(item('x', 'look at this'), [big]);
+      expect(saveFirstMessage('a', first)).toBe('text');
+      expect(loadQueues().a).toEqual([{ ...first, id: 'first-a', first: true, typed: { text: 'look at this', attachments: [] }, lost: ['big.png'] }]);
+    });
+
+    it('go from what is sent too, for a text file, which is in it', () => {
+      const log: AttachedFile = { type: 'text', name: 'log.txt', content: `$& ${'x'.repeat(3_000_000)}` };
+      const outgoing = buildOutgoingMessage(attachmentPayload([log]).tags, 'why?');
+      expect(saveQueue('a', [{ id: '1', displayText: '[log.txt] why?', outgoing, typed: { text: 'why?', attachments: [log] } }])).toBe('text');
+      expect(loadQueues().a).toEqual([{ id: '1', displayText: '[log.txt] why?', outgoing: 'why?', typed: { text: 'why?', attachments: [] }, lost: ['log.txt'] }]);
+    });
+
+    it('leave no old copy behind when the text has no room either', () => {
+      saveQueue('a', [item('gone already')]);
+      const setItem = vi.mocked(localStorage.setItem);
+      const real = setItem.getMockImplementation()!;
+      setItem.mockImplementation(() => { throw new Error('QuotaExceededError'); });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(saveQueue('a', [typed(item('two'), [small])])).toBe('none');
+      } finally {
+        setItem.mockImplementation(real);
+        warn.mockRestore();
+      }
+      expect(loadQueues()).toEqual({});
+    });
+  });
+
   it('skips damaged entries, other versions and items that are not messages', () => {
     localStorage.setItem('grove-bench:queue:bad', '{not json');
     localStorage.setItem('grove-bench:queue:old', JSON.stringify({ v: 0, items: [item('1')] }));
-    localStorage.setItem('grove-bench:queue:mixed', JSON.stringify({ v: 1, items: [item('2'), { id: 3 }, null] }));
+    localStorage.setItem('grove-bench:queue:mixed', JSON.stringify({ v: 1, items: [item('2'), { id: 3 }, null, { ...item('5'), lost: 'x' }, { ...item('6'), lost: [1, 'a.png'] }] }));
     localStorage.setItem('grove-bench:other', JSON.stringify({ v: 1, items: [item('4')] }));
 
-    expect(loadQueues()).toEqual({ mixed: [item('2')] });
+    expect(loadQueues()).toEqual({ mixed: [item('2'), item('5'), { ...item('6'), lost: ['a.png'] }] });
   });
 });

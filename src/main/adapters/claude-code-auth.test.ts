@@ -346,7 +346,7 @@ describe('a refused sign-in mid-conversation', () => {
       uuid: 'u1',
       message: { content: [{ type: 'text', text: 'Rate limited' }] },
     }), { toolUseMap: new Map() });
-    expect(events).toEqual([{ type: 'assistant_text', text: 'Rate limited', uuid: 'u1' }]);
+    expect(events).toEqual([{ type: 'assistant_text', text: 'Rate limited', uuid: 'u1', limitNotice: true }]);
   });
 
   it('points to the Agents settings by their plain name', () => {

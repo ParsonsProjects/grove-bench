@@ -83,6 +83,10 @@ class SessionStore {
    *  reconnect the first time the user focuses them. */
   deferredResume = $state<Record<string, boolean>>({});
 
+  /** Threads being deleted: shown as stopped, like closed ones, until main is
+   *  done. */
+  deleting = $state.raw<ReadonlySet<string>>(new Set());
+
   /** Conversation ordering (name/age, asc/desc). Loaded and persisted by the
    *  sidebar via app-state; kept here so the landing lists conversations in
    *  the same order. */

@@ -1,6 +1,7 @@
 import { agentsStore } from '../stores/agents.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
+import { isSlashCommand } from '../../shared/slash-command.js';
 import type { AgentSummary } from '../../shared/types.js';
 
 /** The agent a thread runs on, once the agent list has loaded. */
@@ -20,4 +21,10 @@ export function canCompact(sessionId: string): boolean {
  *  until the agent list loads, as the rewind itself still works. */
 export function canRewindThread(sessionId: string): boolean {
   return threadAgent(sessionId)?.capabilities.rewind !== false;
+}
+
+/** Whether a message to a thread is a / command, by main's rule: one its
+ *  agent has or may have, not a path that only starts with a slash. */
+export function isThreadCommand(sessionId: string, text: string): boolean {
+  return isSlashCommand(text, messageStore.getSystemInfo(sessionId).slashCommands);
 }

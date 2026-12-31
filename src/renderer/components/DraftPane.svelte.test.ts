@@ -4,11 +4,12 @@ import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-li
 import { mockGroveBench } from '../__mocks__/setup.js';
 import DraftPane from './DraftPane.svelte';
 import { clearOpenPrsForTests } from '../lib/open-prs.js';
+import { NEW_THREAD, unsentStore } from '../stores/unsent.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { followUpsStore } from '../stores/followUps.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
-import type { AgentPrerequisiteStatus, AgentSummary, PrerequisiteStatus } from '../../shared/types.js';
+import type { AgentPrerequisiteStatus, AgentSummary, PrerequisiteStatus, PrReference } from '../../shared/types.js';
 
 const claude: AgentSummary = { id: 'claude-code', displayName: 'Claude Agent', capabilities: { permissionModes: true }, isDefault: true };
 const codex: AgentSummary = { id: 'codex', displayName: 'Codex', capabilities: {} };
@@ -288,7 +289,7 @@ describe('DraftPane drag and drop', () => {
     await fireEvent.input(box, { target: { value: 'Fix the crash' } });
     await fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
-    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5">\nsteps\n</file>\n\nFix the crash');
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5" attached="true">\nsteps\n</file>\n\nFix the crash');
   });
 
   it('leaves dragged text to the message box', async () => {
@@ -363,7 +364,7 @@ describe('DraftPane drag and drop', () => {
     expect(startButton).toHaveAttribute('title', expect.stringMatching(/^Start the thread and send this message\./));
     await fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
-    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5">\nsteps\n</file>');
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="notes.md" length="5" attached="true">\nsteps\n</file>');
   });
 
   it('keeps a files drag that has no files out of the message box', async () => {
@@ -889,6 +890,51 @@ describe('DraftPane: threads and pull requests', () => {
     await waitFor(() => expect(draftStore.discarded?.attachments).toHaveLength(1));
     draftStore.undoDiscard();
     expect(draftStore.draft?.attachments.map((a) => a.name)).toEqual(['Thread: Login fix']);
+  });
+
+  it("says when the message can't all be saved for a restart", async () => {
+    render(DraftPane);
+    unsentStore.notices = { [NEW_THREAD]: { text: 'Too big to save.', isError: false } };
+    expect(await screen.findByText('Too big to save.')).toBeInTheDocument();
+    expect(unsentStore.notices).toEqual({});
+  });
+
+  describe('when another thread is opened while a pull request is read', () => {
+    async function pickAndLeave() {
+      let read!: { done: (r: PrReference) => void; fail: (e: Error) => void };
+      mockGroveBench.getPrReference.mockReturnValueOnce(new Promise((done, fail) => { read = { done, fail }; }));
+      const pane = render(DraftPane);
+      const box = screen.getByLabelText<HTMLTextAreaElement>('First message');
+      await fireEvent.input(box, { target: { value: 'Fix the comments on #12' } });
+      await screen.findByRole('option', { name: /Branch picker/ });
+      await fireEvent.keyDown(box, { key: 'Enter' });
+      await waitFor(() => expect(mockGroveBench.getPrReference).toHaveBeenCalled());
+      pane.unmount();
+      return read;
+    }
+    const pressEnter = () => fireEvent.keyDown(screen.getByLabelText('First message'), { key: 'Enter' });
+
+    it('still waits for it, and says so', async () => {
+      const read = await pickAndLeave();
+      render(DraftPane);
+      expect(screen.getByText('Reading the attached files…')).toBeInTheDocument();
+      await pressEnter();
+      expect(createSessionMock()).not.toHaveBeenCalled();
+
+      read.done({ pr: { number: 12, title: 'Branch picker', body: '', author: 'sam', state: 'OPEN', isDraft: false, url: '', baseRefName: 'main', headRefName: 'x', additions: 0, deletions: 0, changedFiles: 0, files: [] }, comments: null });
+      await screen.findByText('PR #12: Branch picker');
+      expect(screen.queryByText('Reading the attached files…')).toBeNull();
+      await pressEnter();
+      await waitFor(() => expect(createSessionMock()).toHaveBeenCalled());
+    });
+
+    it('says when you are back that it could not be read', async () => {
+      const read = await pickAndLeave();
+      read.fail(new Error('gh is not signed in'));
+      await waitFor(() => expect(draftStore.reading).toBe(false));
+      render(DraftPane);
+      expect(await screen.findByText("Couldn't attach the thread or pull request you picked: gh is not signed in")).toBeInTheDocument();
+    });
   });
 
   it('closes the list when the cursor moves off what was typed', async () => {

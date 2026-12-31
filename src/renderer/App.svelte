@@ -211,6 +211,7 @@
     window.groveBench.notifyRestoreComplete();
 
     void findCutOffs();
+    void draftStore.recoverUnstarted();
 
     // Bring stopped conversations' names up to date too (provider titles,
     // and names from the older heuristic). One at a time, in the background.

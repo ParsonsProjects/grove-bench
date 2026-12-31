@@ -81,6 +81,16 @@ export type AttachedFile =
 
 export type AttachmentKind = AttachedFile['type'];
 
+/** Whether something read back from storage is an attachment. */
+export function isAttachedFile(value: unknown): value is AttachedFile {
+  if (!value || typeof value !== 'object') return false;
+  const f = value as Record<string, unknown>;
+  if (typeof f.name !== 'string') return false;
+  if (f.type === 'text') return typeof f.content === 'string';
+  if (typeof f.dataUrl !== 'string') return false;
+  return f.type === 'image' || (f.type === 'file' && typeof f.mediaType === 'string' && typeof f.size === 'number');
+}
+
 export interface ProcessedFiles {
   files: AttachedFile[];
   skipped: string[];
@@ -120,24 +130,36 @@ export function validateFileSize(file: { name: string; size: number }, kind: Att
   return null;
 }
 
-/** Make `name` unique against `taken` by appending a counter before the
- *  extension: image.png → image-2.png → image-3.png. */
-export function uniquifyFileName(name: string, taken: Set<string>): string {
-  if (!taken.has(name)) return name;
+/** A file name before its extension, and the extension with its dot. */
+function splitExtension(name: string): [base: string, ext: string] {
   const dot = name.lastIndexOf('.');
-  const base = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : '';
+  return dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+}
+
+/** Make `name` unique against `taken` by appending a counter before the
+ *  extension: image.png → image-2.png → image-3.png. A title has none, only
+ *  dots of its own. */
+export function uniquifyFileName(name: string, taken: Set<string>, { isTitle = false } = {}): string {
+  if (!taken.has(name)) return name;
+  const [base, ext] = isTitle ? [name, ''] : splitExtension(name);
   for (let i = 2; ; i++) {
     const candidate = `${base}-${i}${ext}`;
     if (!taken.has(candidate)) return candidate;
   }
 }
 
+/** The files attached from ones called `name`: that one, and beside it those
+ *  uniquifyFileName gave a counter. */
+function attachedFrom(name: string, attached: readonly AttachedFile[]): AttachedFile[] {
+  if (!attached.some((f) => f.name === name)) return [];
+  const [base, ext] = splitExtension(name);
+  return attached.filter((f) => f.name === name
+    || (f.name.startsWith(`${base}-`) && f.name.endsWith(ext) && /^\d+$/.test(f.name.slice(base.length + 1, f.name.length - ext.length))));
+}
+
 export interface ProcessFilesOptions {
-  /** When a file's name collides with an existing attachment, rename it
-   *  (image.png → image-2.png) instead of silently skipping it. Clipboard
-   *  images all arrive named "image.png", so pasting must rename — otherwise
-   *  every paste after the first is dropped. */
+  /** Attach a file again that is there already, name and content, under
+   *  another name: for a paste, where asking twice means wanting two. */
   renameDuplicates?: boolean;
   /** False when the conversation's agent can't take images: they are
    *  attached as files instead, which it gets by path. */
@@ -157,8 +179,9 @@ function readFile(file: File, as: 'text' | 'dataUrl'): Promise<string | null> {
 
 /**
  * Process a FileList into attached files. Returns a promise because files are read asynchronously.
- * `existing` is used to detect duplicates: by default a same-named file is skipped;
- * with `renameDuplicates` it is attached under a uniquified name instead.
+ * `existing` are those attached already: the same file again is skipped, unless
+ * `renameDuplicates` is set. Another by the same name (two folders' index.ts, or a
+ * clipboard image, always "image.png") is attached as index-2.ts.
  */
 export function processFiles(
   files: FileList | File[],
@@ -185,11 +208,7 @@ export function processFiles(
       continue;
     }
 
-    let name = file.name;
-    if (takenNames.has(name)) {
-      if (!options.renameDuplicates) continue;
-      name = uniquifyFileName(name, takenNames);
-    }
+    const name = uniquifyFileName(file.name, takenNames);
     if (total + file.size > MAX_TOTAL_SIZE) {
       skipped.push(`${file.name} (over the 50MB limit for one message)`);
       continue;
@@ -202,6 +221,8 @@ export function processFiles(
     promises.push(readFile(file, kind === 'text' ? 'text' : 'dataUrl').then((read) => {
       if (read === null) {
         skipped.push(`${file.name} (could not be read)`);
+      } else if (!options.renameDuplicates && attachedFrom(file.name, existing).some((f) => (f.type === 'text' ? f.content : f.dataUrl) === read)) {
+        // The same file again: one is enough.
       } else if (kind === 'text') {
         result.push({ name, content: read, type: 'text' });
       } else if (kind === 'image') {
@@ -227,7 +248,7 @@ export function attachmentPayload(attached: AttachedFile[]): {
   const files: FileAttachment[] = [];
   for (const f of attached) {
     if (f.type === 'text') {
-      tags.push(buildContentBlock('file', f.name, f.content));
+      tags.push(buildContentBlock('file', f.name, f.content, { attached: true, ref: f.ref }));
     } else if (f.type === 'image') {
       // dataUrl format: "data:image/png;base64,iVBOR..."
       const mediaType = dataUrlMediaType(f.dataUrl) || 'image/png';
@@ -249,7 +270,7 @@ export async function reattach(
   read: (file: string) => Promise<string | null>,
 ): Promise<AttachedFile[]> {
   const readSafely = (file: string) => read(file).catch(() => null);
-  const texts: AttachedFile[] = (msg.files ?? []).map((f) => ({ name: f.path, content: f.content, type: 'text' }));
+  const texts: AttachedFile[] = (msg.files ?? []).map((f) => ({ name: f.path, content: f.content, type: 'text', ...(f.ref ? { ref: f.ref } : {}) }));
   const images = await Promise.all((msg.images ?? []).map(async (img): Promise<AttachedFile | null> => {
     if ('dataUrl' in img) return { name: img.name, dataUrl: img.dataUrl, type: 'image' };
     if (!('file' in img)) return null;
@@ -326,12 +347,21 @@ function pastedTextName(at: Date): string {
   return `pasted-text-${day}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}.txt`;
 }
 
-/** What a paste attaches: its images, or its text when that is long. None
- *  when it pastes into the box as usual, as all text does with `keepText`. */
+/** Whether a paste has words of its own beside any image. Cells copied from
+ *  Excel, for one, come with a picture of them. An address alone beside an
+ *  image's HTML is where the image was copied from. */
+function hasWords(data: DataTransfer): boolean {
+  const text = data.getData('text/plain').trim();
+  return text !== '' && (/\s/.test(text) || !/<img\b/i.test(data.getData('text/html')));
+}
+
+/** What a paste attaches: its text when that is long, or its images when it
+ *  has no text. None when it pastes into the box as usual, as all text does
+ *  with `keepText`. */
 export function filesFromPaste(data: DataTransfer | null, { keepText = false } = {}): File[] {
   if (!data) return [];
-  const images = extractClipboardImages(data);
-  if (images.length > 0 || keepText) return images;
+  if (!hasWords(data)) return extractClipboardImages(data);
+  if (keepText) return [];
   const text = data.getData('text/plain');
   // A character is at most 3 bytes: nearly every paste stops here.
   if (text.length * 3 < LONG_PASTE_SIZE) return [];

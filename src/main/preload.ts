@@ -49,6 +49,7 @@ const api: GroveBenchAPI = {
   setConversationGoalHidden: (sessionId: string, hidden: boolean) =>
     ipcRenderer.invoke(IPC.SESSION_GOAL_HIDE, sessionId, hidden),
   listSessions: () => ipcRenderer.invoke(IPC.SESSION_LIST),
+  hasThread: (sessionId) => ipcRenderer.invoke(IPC.SESSION_EXISTS, sessionId),
 
   // Worktree operations
   listWorktrees: (repoPath: string) => ipcRenderer.invoke(IPC.WORKTREE_LIST, repoPath),
@@ -76,7 +77,7 @@ const api: GroveBenchAPI = {
     content: string,
     images?: import('../shared/types.js').ImageAttachment[],
     files?: import('../shared/types.js').FileAttachment[],
-    opts?: { continued?: boolean },
+    opts?: { continued?: boolean; replaces?: string[] },
   ) => ipcRenderer.send(IPC.AGENT_SEND, sessionId, content, images, files, opts),
   dismissCutOff: (sessionId: string) => ipcRenderer.invoke(IPC.SESSION_DISMISS_CUT_OFF, sessionId) as Promise<boolean>,
   /** Send a message into the turn that is running now (Claude Code). Says

@@ -4,7 +4,7 @@
    * thread (Alt+S), and the list of them. Clicking one puts it back in the
    * box.
    */
-  import { promptStash, type StashedPrompt } from '../stores/promptStash.svelte.js';
+  import { promptStash, putAsideLabel, type StashedPrompt } from '../stores/promptStash.svelte.js';
   import StatusBarPopover from './StatusBarPopover.svelte';
   import { keepFocus } from '$lib/return-focus.js';
   import { toastTimer } from '$lib/toast-timer.js';
@@ -52,7 +52,7 @@
     act();
   }
 
-  let label = $derived(items.length === 0 ? 'Put aside' : items.length === 1 ? '1 message put aside' : `${items.length} messages put aside`);
+  let label = $derived(putAsideLabel(items.length));
 </script>
 
 <StatusBarPopover bind:open class="shrink-0" panelClass="w-96" label="Put aside">

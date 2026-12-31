@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '../__mocks__/setup.js';
 import { store } from '../stores/sessions.svelte.js';
-import { prChoices, prToken, threadChoices, threadMention, withReference } from './prompt-references.js';
-import type { AttachedFile } from './file-attachments.js';
+import { atToken, prChoices, prToken, threadChoices, threadMention, withReference } from './prompt-references.js';
+import { attachmentPayload, reattach, type AttachedFile } from './file-attachments.js';
+import { buildOutgoingMessage } from './prompt-file-refs.js';
+import { attachedFilesFromSent } from '../../shared/prompt-text.js';
 
 const session = (id: string, displayName: string, repoPath = '/shop', lastActiveAt = 1) =>
   ({ id, branch: `grove/${id}`, repoPath, status: 'stopped' as const, displayName, lastActiveAt });
@@ -60,6 +62,20 @@ it('prToken reads a # that starts a word', () => {
   expect(prToken('#12 done')).toBeNull();
 });
 
+it('atToken reads an @ that starts a word', () => {
+  expect(atToken('see @src/a')).toEqual({ start: 4, query: 'src/a' });
+  expect(atToken('@')).toEqual({ start: 0, query: '' });
+  expect(atToken('("@a')).toEqual({ start: 2, query: 'a' });
+  expect(atToken('@node_modules/@types')).toEqual({ start: 0, query: 'node_modules/@types' });
+  expect(atToken('mail me@example.com')).toBeNull();
+  expect(atToken('zoë@example.com')).toBeNull();
+  expect(atToken('node_modules/@types')).toBeNull();
+  expect(atToken('@a done')).toBeNull();
+  expect(atToken('see @"My Docs/a')).toEqual({ start: 4, query: 'My Docs/a' });
+  expect(atToken('see @"My Docs/a.txt"')).toBeNull();
+  expect(atToken('see @"My Docs/a.txt" and')).toBeNull();
+});
+
 it('threadMention leaves out what would name a file or end the quotes', () => {
   store.sessions = [session('a', 'Use @types/node\nfor "x"')];
   expect(threadMention('a')).toBe('"Use types/node for \'x\'"');
@@ -72,4 +88,18 @@ it('withReference replaces the same one and tells two of a name apart', () => {
   const one = withReference([file], ref('thread:a', 'old'));
   expect(withReference(one, ref('thread:a', 'new'))).toEqual([file, ref('thread:a', 'new')]);
   expect(withReference(one, ref('thread:b', 'x')).map((f) => f.name)).toEqual(['a.txt', 'Thread: Login', 'Thread: Login-2']);
+});
+
+it('withReference counts after the whole title, which may end in a version', () => {
+  const ref = (n: number): AttachedFile => ({ type: 'text', name: 'Thread: Bump lodash to 4.17.21', content: '', ref: `thread:${n}` });
+  expect(withReference([ref(1)], ref(2)).map((f) => f.name)).toEqual(['Thread: Bump lodash to 4.17.21', 'Thread: Bump lodash to 4.17.21-2']);
+});
+
+it('withReference replaces one that came back with a rewound message', async () => {
+  const ref = (content: string): AttachedFile => ({ type: 'text', name: 'PR #7: Login', content, ref: 'pr:C:\\shop#7' });
+  const { tags } = attachmentPayload([ref('old')]);
+  const { files } = attachedFilesFromSent(buildOutgoingMessage(tags, 'Look at this'));
+  const back = await reattach({ files }, async () => null);
+  expect(back).toEqual([ref('old')]);
+  expect(withReference(back, ref('new'))).toEqual([ref('new')]);
 });

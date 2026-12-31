@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { attachedFilesFromSent, buildContentBlock, cutSentBlocks, cutWhole, displayTextFromSent, parseSentPrompt, stripFileContext, userEventParts, userEventText } from './prompt-text.js';
+import { atRef, attachedFilesFromSent, buildContentBlock, cutSentBlocks, cutWhole, displayTextFromSent, extractAtRefs, mergeSent, parseSentPrompt, stripFileContext, userEventParts, userEventText } from './prompt-text.js';
 
 /** Half of a character that takes two. */
 const HALF = /\p{Surrogate}/u;
@@ -31,12 +31,34 @@ describe('parseSentPrompt', () => {
   });
 });
 
+describe('atRef', () => {
+  it('reads back as the path, in quotes only when it has to be', () => {
+    for (const path of ['src/a.ts', 'src/', 'app/(site)/[id].tsx', 'node_modules/@types/node/', '@types/a.ts', '.github/x.yml', '.env']) {
+      expect(atRef(path)).toBe(`@${path}`);
+    }
+    for (const path of ['My Docs/a.txt', 'My Docs/', 'docs/LICENSE(MIT)', 'notes!', "it's/a b.md", 'a @b/c d.ts']) {
+      expect(atRef(path)).toBe(`@"${path}"`);
+      expect(extractAtRefs(`see ${atRef(path)}, then ${atRef(path)}.`)).toEqual([path, path]);
+    }
+  });
+
+  it('leaves the file it names out of what was attached', () => {
+    const sent = `${buildContentBlock('file', 'My Docs/a.txt', 'x')}\n\nsee @"My Docs/a.txt"`;
+    expect(attachedFilesFromSent(sent)).toEqual({ files: [], typed: 'see @"My Docs/a.txt"' });
+  });
+});
+
 describe('cutWhole', () => {
   it('never leaves half a character', () => {
     expect(cutWhole('ab😀c', 3)).toBe('ab');
     expect(cutWhole('ab😀c', 4)).toBe('ab😀');
     expect(cutWhole('abc', 2)).toBe('ab');
     expect(cutWhole('abc', 9)).toBe('abc');
+  });
+
+  it('keeps what a cut file is', () => {
+    const { blocks } = cutSentBlocks(`${buildContentBlock('file', 'PR #7: Fix it', 'x'.repeat(50), { attached: true, ref: 'pr:/r#7' })}\n\nsee @a`, 20, 'how');
+    expect(blocks).toMatch(/^<file path="PR #7: Fix it" length="\d+" attached="true" ref="pr:\/r#7">\n/);
   });
 
   it('is how a file attached to a message is cut', () => {
@@ -110,6 +132,35 @@ describe('attachedFilesFromSent', () => {
     expect(attachedFilesFromSent(sent).files).toEqual([{ path: 'notes.md', content: 'n' }]);
   });
 
+  it('reads a message older versions saved with a quote in a path', () => {
+    const typed = 'Why does @app.route("/api") 404 in @src/a.ts:12?';
+    const sent = `<file path="app.route("/api" length="16">\n(could not read)\n</file>\n<file path="src/a.ts:12" length="16">\n(could not read)\n</file>\n\n${typed}`;
+    expect(attachedFilesFromSent(sent)).toEqual({ files: [], typed });
+    expect(attachedFilesFromSent(`${buildContentBlock('file', 'notes.md', 'n')}\n${sent}`)).toEqual({ files: [{ path: 'notes.md', content: 'n' }], typed });
+  });
+
+  it('keeps an attached file the text names with an @ that has no block', () => {
+    const attached = buildContentBlock('file', 'notes.txt', 'mine', { attached: true });
+    const mine = [{ path: 'notes.txt', content: 'mine' }];
+    // A new thread's first message, a merged queue, a comment on a passage.
+    for (const typed of ['read @notes.txt', 'read this\n\nthen compare @notes.txt with b', 'why?\n\n> see @notes.txt\n\nThis one']) {
+      expect(attachedFilesFromSent(`${attached}\n\n${typed}`)).toEqual({ files: mine, typed });
+    }
+    const ref = buildContentBlock('file', 'notes.txt', "the project's");
+    expect(attachedFilesFromSent(`${attached}\n${ref}\n\nread @notes.txt`).files).toEqual(mine);
+  });
+
+  it('ends the blocks at one with no length, pasted under those that have one', () => {
+    const typed = '<file path="src/a.ts">\ncode\n</file>\n\nwhat is wrong here?';
+    expect(attachedFilesFromSent(`${buildContentBlock('file', 'notes.md', 'n', { attached: true })}\n\n${typed}`))
+      .toEqual({ files: [{ path: 'notes.md', content: 'n' }], typed });
+  });
+
+  it('leaves typed text that only looks like a block', () => {
+    const typed = '<file path="a" kind="b">\nx\n</file>';
+    expect(attachedFilesFromSent(typed)).toEqual({ files: [], typed });
+  });
+
   it('returns no files for a plain prompt', () => {
     expect(attachedFilesFromSent('plain prompt')).toEqual({ files: [], typed: 'plain prompt' });
   });
@@ -142,5 +193,34 @@ describe('userEventParts', () => {
     const sent = `${buildContentBlock('file', 'a.ts', 'x')}\n\n  fix it`;
     expect(userEventParts({ text: sent, images: [{ name: 'shot.png' }, {}], files: [{ name: 'spec.pdf' }] }))
       .toEqual({ typed: '  fix it', names: ['a.ts', 'shot.png', 'spec.pdf'] });
+  });
+});
+
+describe('mergeSent', () => {
+  const notes = buildContentBlock('file', 'notes.txt', 'mine', { attached: true });
+
+  it('keeps a file attached to one that another names with an @', () => {
+    const merged = mergeSent([`${notes}\n\nread this`, 'then compare @notes.txt with b']);
+    expect(attachedFilesFromSent(merged).files).toEqual([{ path: 'notes.txt', content: 'mine' }]);
+  });
+
+  it('marks the attached files of messages from before the mark', () => {
+    const old = `${buildContentBlock('file', 'notes.txt', 'mine')}\n${buildContentBlock('file', 'src/a.ts', 'x')}\n\nsee @src/a.ts`;
+    expect(mergeSent([old, 'and @notes.txt'])).toBe(`${notes}\n${buildContentBlock('file', 'src/a.ts', 'x')}\n\nsee @src/a.ts\n\nand @notes.txt`);
+  });
+
+  it('leaves what was typed where it was, though it looks like a block', () => {
+    const pasted = '<file path="src/a.ts">\n\ncode\n</file>\n\n\nwhat is wrong here?';
+    expect(mergeSent(['first', pasted])).toBe(`first\n\n${pasted}`);
+    const sized = `${buildContentBlock('file', 'src/a.ts', 'x')}\nis this right?`;
+    expect(mergeSent(['first', `${notes}\n\n${sized}`], ['first', sized])).toBe(`${notes}\n\nfirst\n\n${sized}`);
+  });
+
+  it('keeps what an attached pull request is known by', () => {
+    const pr = buildContentBlock('file', 'PR #7: Fix it', 'the note', { attached: true, ref: 'pr:C:/app#7' });
+    expect(attachedFilesFromSent(mergeSent(['first', `${pr}\n\nsecond`]))).toEqual({
+      files: [{ path: 'PR #7: Fix it', content: 'the note', ref: 'pr:C:/app#7' }],
+      typed: 'first\n\nsecond',
+    });
   });
 });
