@@ -639,9 +639,10 @@ export function registerHandlers() {
     // renderer subscribes after they were sent.
     prelaunchEvents.set(id, []);
     const emitPrelaunch = (evt: import('../shared/types.js').AgentEvent) => {
-      prelaunchEvents.get(id)?.push(evt);
+      const events = prelaunchEvents.get(id);
+      events?.push(evt);
       if (!win.isDestroyed()) {
-        win.webContents.send(`${IPC.AGENT_EVENT}:${id}`, evt);
+        win.webContents.send(`${IPC.AGENT_EVENT}:${id}`, evt, ...(events ? [events.length - 1] : []));
       }
     };
 

@@ -3,6 +3,7 @@ import type { AdapterEvent, AgentAdapter, AgentQueryHandle, AdapterConfig, Permi
 import { SETUP_QUIT, type ManagedSession } from './session-types.js';
 import type { PermissionMode } from '../shared/types.js';
 import { IPC, PERMISSION_TIMEOUT_MINUTES, type AgentEvent, type AgentSystemInfo, type McpServerInfo } from '../shared/types.js';
+import { TRANSIENT_EVENT_TYPES } from '../shared/live-events.js';
 import * as fs from 'node:fs';
 import path from 'node:path';
 import { perfSteps } from './perf-steps.js';
@@ -1363,7 +1364,7 @@ describe('AgentSessionManager event processing', () => {
       const { onSaved } = save.mock.calls[0][0];
       onSaved!(['repo/a.md']);
       expect(sessionManager.getEventHistory('test-turn-save-line').at(-1)).toEqual(saved);
-      expect(win._send).toHaveBeenCalledWith('agent:event:test-turn-save-line', saved);
+      expect(win._send).toHaveBeenCalledWith('agent:event:test-turn-save-line', saved, sessionManager.getEventHistory('test-turn-save-line').length - 1);
       expect(worktreeManager.updateLastActive).not.toHaveBeenCalled();
 
       // The thread was closed and opened again before the save finished
@@ -2159,7 +2160,7 @@ describe('AgentSessionManager limits', () => {
     expect(vi.mocked(mockAdapter.lastHandle!.stopTask!).mock.calls).toEqual([['a1']]);
     expect(mockAdapter.lastHandle!.interrupt).not.toHaveBeenCalled();
     // The window hears the stop is over, as after an interrupt.
-    expect(win._send).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'mode_sync' }));
+    expect(win._send).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'mode_sync' }), expect.any(Number));
 
     await sessionManager.destroySession('test-limit-agent');
   });
@@ -6266,6 +6267,37 @@ describe('AgentSessionManager.rewindFiles()', () => {
     await sessionManager.destroySession('test-rewind-emit');
   });
 
+  it('sends each kept event with its place in the history, after a rewind and a /clear too', async () => {
+    const id = 'test-event-index';
+    const win = makeMockWindow();
+    /** Events sent with an index that isn't their place in the history then. */
+    const misplaced: unknown[] = [];
+    win._send.mockImplementation((channel: string, event: AgentEvent, index?: number) => {
+      if (channel !== `agent:event:${id}`) return;
+      const history = sessionManager.getEventHistory(id);
+      const right = TRANSIENT_EVENT_TYPES.has(event.type) ? index === undefined
+        : index === history.length - 1 && history[index].type === event.type;
+      if (!right) misplaced.push([event, index]);
+    });
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 's', model: 'm', tools: [] });
+    await sessionManager.sendMessage(id, 'Hello');
+    mockAdapter.control!.emitEvent({ type: 'assistant_text', text: 'Hi', uuid: 'a1' });
+    sessionManager.injectEvent(id, { type: 'status', message: 'noted' });
+    await vi.waitFor(() => expect(sessionManager.getEventHistory(id)).toContainEqual({ type: 'assistant_text', text: 'Hi', uuid: 'a1' }));
+    const sent = sessionManager.getEventHistory(id).find((e) => e.type === 'user_message')!;
+    await sessionManager.rewindFiles(id, (sent as { uuid: string }).uuid);
+    expect(win._send.mock.calls.some(([, event]: [string, AgentEvent]) => event?.type === 'rewind')).toBe(true);
+
+    sessionManager.clearEventHistory(id);
+    sessionManager.injectEvent(id, { type: 'status', message: 'after the clear' });
+    expect(win._send).toHaveBeenCalledWith(`agent:event:${id}`, { type: 'status', message: 'after the clear' }, expect.any(Number));
+    expect(misplaced).toEqual([]);
+
+    await sessionManager.destroySession(id);
+  });
+
   it('filesOnly restores the working tree and leaves the conversation, history and refs alone', async () => {
     const win = makeMockWindow();
     await sessionManager.createSession({
@@ -7486,7 +7518,7 @@ describe('AgentSessionManager session controls', () => {
     expect((await sessionManager.getControls('ctl-mode-default')).values).not.toHaveProperty('permissionMode');
     const sync = { type: 'mode_sync', mode: 'acceptEdits', source: 'session' };
     expect(sessionManager.getEventHistory('ctl-mode-default')).toContainEqual(sync);
-    expect(win.webContents.send).toHaveBeenCalledWith(`${IPC.AGENT_EVENT}:ctl-mode-default`, sync);
+    expect(win.webContents.send).toHaveBeenCalledWith(`${IPC.AGENT_EVENT}:ctl-mode-default`, sync, sessionManager.getEventHistory('ctl-mode-default').findIndex((e) => e.type === 'mode_sync'));
     await vi.waitFor(() => expect(mockAdapter.lastConfig).not.toBeNull());
     expect(mockAdapter.lastConfig?.permissionMode).toBe('acceptEdits');
 

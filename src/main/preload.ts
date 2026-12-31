@@ -114,10 +114,10 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.USAGE_SUMMARY, since) as Promise<import('../shared/types.js').UsageSummary>,
   exportUsage: (since: number | null) =>
     ipcRenderer.invoke(IPC.USAGE_EXPORT, since) as Promise<string | null>,
-  onAgentEvent: (sessionId: string, callback: (event: import('../shared/types.js').AgentEvent) => void) => {
+  onAgentEvent: (sessionId: string, callback: (event: import('../shared/types.js').AgentEvent, index?: number) => void) => {
     const channel = `${IPC.AGENT_EVENT}:${sessionId}`;
-    const handler = (_event: Electron.IpcRendererEvent, data: import('../shared/types.js').AgentEvent) =>
-      callback(data);
+    const handler = (_event: Electron.IpcRendererEvent, data: import('../shared/types.js').AgentEvent, index?: number) =>
+      callback(data, index);
     ipcRenderer.on(channel, handler);
     return () => {
       ipcRenderer.removeListener(channel, handler);

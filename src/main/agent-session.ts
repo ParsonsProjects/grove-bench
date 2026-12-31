@@ -336,7 +336,7 @@ class AgentSessionManager {
       if (event.type === 'usage' || event.type === 'result') this.noteContextUsage(session, event);
       else if ((event.type === 'status' && event.newConversation) || (event.type === 'agent_changed' && event.returned)) this.resetContextUsage(session);
 
-      this.deliver(session, event);
+      this.deliver(session, event, TRANSIENT_EVENT_TYPES.has(event.type) ? undefined : session.eventHistory.length - 1);
     };
     session.emit = emit;
     return emit;
@@ -425,8 +425,9 @@ class AgentSessionManager {
     }
   }
 
-  /** Pass an event to the session's listeners and its window. */
-  private deliver(session: ManagedSession, event: AgentEvent): void {
+  /** Pass an event to the session's listeners and its window, with its index
+   *  in the history when it is kept there. */
+  private deliver(session: ManagedSession, event: AgentEvent, index?: number): void {
     const { id } = session;
     // Notify registered listeners (used for progress events)
     const listeners = this.eventListeners.get(id);
@@ -438,7 +439,7 @@ class AgentSessionManager {
 
     const w = session.window;
     if (!w.isDestroyed()) {
-      w.webContents.send(`${IPC.AGENT_EVENT}:${id}`, event);
+      w.webContents.send(`${IPC.AGENT_EVENT}:${id}`, event, ...(index === undefined ? [] : [index]));
     }
   }
 
@@ -3453,7 +3454,7 @@ class AgentSessionManager {
     // After the text streamed before it, as emit does.
     this.flushStream(session);
     this.events.append(session, event);
-    this.deliver(session, event);
+    this.deliver(session, event, session.eventHistory.length - 1);
   }
 
   /** Start a search request (see SessionEventStore.beginSearch). Returns a
@@ -3681,7 +3682,7 @@ class AgentSessionManager {
     this.deliver(session, !target ? rewound : {
       ...rewound,
       message: { text: target.text, ...(target.images && { images: target.images }), ...(target.files && { files: target.files }) },
-    });
+    }, session.eventHistory.length - 1);
     // Rewinding to before a switch takes its marker out of the log, which is
     // what keeps the earlier agent's turns away from this agent's background
     // tasks (agent-handoff.ts): put it back, after the rewind point. Not when

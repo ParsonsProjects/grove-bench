@@ -1696,6 +1696,9 @@ describe('history', () => {
     expect(texts(older)).toEqual(['Installing dependencies…', 'h0']);
     expect(texts(invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 1) as EventHistoryPage)).toEqual(['Creating worktree…']);
 
+    // The setup status was sent with its place in it.
+    expect(win.webContents.send.mock.calls.filter(([channel]) => channel === `${IPC.AGENT_EVENT}:${id}`).map(([, , index]) => index)).toEqual([0, 1]);
+
     // Search hits land in the same index space.
     m.sessionManager.searchEventHistory.mockReturnValue([{ eventIndex: 1 }]);
     expect(invoke(IPC.AGENT_HISTORY_SEARCH, id, 'h1', 10)[0].eventIndex).toBe(3);
