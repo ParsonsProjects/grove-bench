@@ -365,26 +365,22 @@
     // with images or other files waits for the turn to end.
     const steer = opts.steer === true && images.length === 0 && files.length === 0;
     if (opts.steer && !steer) showDropMessage("Messages with attached images or files can't be steered, so this one waits in the queue.", false);
-    function send(outgoing: string) {
-      if (steer) {
-        messageStore.submitSteer(sessionId, { displayText, outgoing, typed });
-        return;
-      }
+    const outgoing = buildOutgoingMessage(droppedTags, message);
+    // The store keeps its place while the files it names are read.
+    const whenRead = refs.length > 0
+      ? buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref))
+        .then((refTags) => buildOutgoingMessage([...droppedTags, ...refTags], message))
+      : undefined;
+    if (steer) messageStore.submitSteer(sessionId, { displayText, outgoing, typed, reading: whenRead });
+    else {
       messageStore.submitMessage(sessionId, {
         displayText,
         outgoing,
         images: images.length > 0 ? images : undefined,
         files: files.length > 0 ? files : undefined,
         typed,
+        reading: whenRead,
       });
-    }
-
-    if (refs.length > 0) {
-      void buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref)).then((refTags) => {
-        send(buildOutgoingMessage([...droppedTags, ...refTags], message));
-      });
-    } else {
-      send(buildOutgoingMessage(droppedTags, message));
     }
 
     if (sent.length > 0) threadCommentStore.removeMany(sessionId, sent.map((c) => c.id));

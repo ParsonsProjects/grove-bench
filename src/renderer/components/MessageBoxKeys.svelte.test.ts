@@ -102,3 +102,80 @@ describe('a message that starts with a path', () => {
     submit.mockRestore();
   });
 });
+
+describe('a message that names a file', () => {
+  /** Reads that finish when the test says so. */
+  function slowReads() {
+    const done: ((text: string) => void)[] = [];
+    mockGroveBench.readFile.mockImplementation(() => new Promise<string>((r) => { done.push(r); }));
+    return done;
+  }
+
+  it('keeps its place ahead of the messages after it', async () => {
+    const done = slowReads();
+    render(PromptEditor, { sessionId: SID });
+    await type('first @src/app.ts ');
+    await press('Enter');
+    await type('second');
+    await press('Enter');
+    expect(messageBox().value).toBe('');
+    done[0]('the code');
+
+    await waitFor(() => expect(sentTexts()).toHaveLength(1));
+    expect(sentTexts()[0]).toBe('<file path="src/app.ts" length="8">\nthe code\n</file>\n\nfirst @src/app.ts');
+    await waitFor(() => expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['second']));
+  });
+
+  it('saves a queued message at once, which goes when its file is read, and leaves what is typed since', async () => {
+    const done = slowReads();
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    await type('queued');
+    await press('Enter');
+    await type('my draft');
+    const { id } = messageStore.getQueue(SID)[0];
+    messageStore.editQueuedMessage(SID, id);
+    await waitFor(() => expect(messageBox().value).toBe('queued'));
+    await type('queued, see @src/app.ts ');
+    await press('Enter');
+
+    await waitFor(() => expect(messageBox().value).toBe('my draft'));
+    await type('my draft, longer');
+    messageStore.setIsRunning(SID, false);
+    messageStore.flushQueue(SID);
+    expect(messageStore.sendQueuedNow(SID, id)).toBe(false);
+    expect(sentTexts()).toEqual([]);
+
+    done[0]('the code');
+    await waitFor(() => expect(sentTexts()).toHaveLength(1));
+    expect(sentTexts()[0]).toContain('the code\n</file>\n\nqueued, see @src/app.ts');
+    expect(messageBox().value).toBe('my draft, longer');
+    expect(messageStore.getQueue(SID)).toEqual([]);
+  });
+
+  it('goes without a file that never finishes reading', async () => {
+    slowReads();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      render(PromptEditor, { sessionId: SID });
+      await type('see @src/app.ts ');
+      await press('Enter');
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(sentTexts()).toHaveLength(1);
+      expect(sentTexts()[0]).toContain('(could not read)');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't go to a thread deleted meanwhile", async () => {
+    const done = slowReads();
+    render(PromptEditor, { sessionId: SID });
+    await type('see @src/app.ts ');
+    await press('Enter');
+    messageStore.destroySession(SID);
+    done[0]('the code');
+    await new Promise((r) => setTimeout(r));
+    expect(sentTexts()).toEqual([]);
+  });
+});

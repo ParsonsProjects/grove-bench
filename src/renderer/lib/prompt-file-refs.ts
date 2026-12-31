@@ -12,6 +12,18 @@
 export { extractAtRefs } from '../../shared/prompt-text.js';
 import { buildContentBlock } from '../../shared/prompt-text.js';
 
+/** The longest a message waits for one file, such as one on a network drive
+ *  that is gone: the messages after it wait too. */
+const READ_LIMIT_MS = 15_000;
+
+function withinLimit(read: Promise<string>): Promise<string> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    read,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Took too long')), READ_LIMIT_MS); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Read each @-reference and wrap it in a `<file>`/`<folder>` tag. Unreadable
  * refs (typos, or false positives like the domain of an e-mail address) still
@@ -26,7 +38,7 @@ export async function buildRefTags(
     refs.map(async (ref) => {
       const tag = ref.endsWith('/') ? 'folder' : 'file';
       try {
-        return buildContentBlock(tag, ref, await readFile(ref));
+        return buildContentBlock(tag, ref, await withinLimit(readFile(ref)));
       } catch {
         return buildContentBlock(tag, ref, '(could not read)');
       }
