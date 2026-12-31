@@ -4439,6 +4439,74 @@ describe('switching agents with messages queued', () => {
   });
 });
 
+describe('undoing a queue change after something else happened', () => {
+  const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+  const failed: AgentEvent = { type: 'result', subtype: 'error_during_execution', isError: true, errors: ['401'] };
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const sent = () => vi.mocked(mockGroveBench.sendMessage).mock.calls.map(([, text]) => text);
+  const waiting = () => messageStore.getQueue(SID).map((m) => m.outgoing);
+  const idOf = (text: string) => messageStore.getQueue(SID).find((m) => m.outgoing === text)!.id;
+
+  beforeEach(() => {
+    say('go');
+    for (const text of ['a', 'b', 'c']) say(text);
+  });
+
+  it.each([
+    ['a Stop', () => messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true })],
+    ['a failed turn', () => messageStore.ingestEvent(SID, failed)],
+    ['the agent ending', () => messageStore.ingestEvent(SID, { type: 'process_exit' })],
+  ])('brings the queue back paused after %s, and sends nothing', (_what, happen) => {
+    messageStore.clearQueue(SID);
+    happen();
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['a', 'b', 'c']);
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+    expect(sent()).toEqual(['go']);
+  });
+
+  it('leaves the queue going when the user resumed it since', () => {
+    messageStore.removeQueuedMessage(SID, idOf('c'));
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+    messageStore.resumeQueue(SID);
+    messageStore.undoQueueChange(SID);
+
+    expect(messageStore.isQueuePaused(SID)).toBe(false);
+    expect(waiting()).toEqual(['b', 'c']);
+  });
+
+  it('keeps what was edited and moved since, and puts the message back where it was', () => {
+    messageStore.removeQueuedMessage(SID, idOf('b'));
+    messageStore.editQueuedMessage(SID, idOf('c'));
+    say('c, fixed');
+    say('d');
+    messageStore.moveQueuedMessage(SID, idOf('d'), -1);
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['a', 'b', 'd', 'c, fixed']);
+  });
+
+  it("doesn't bring back a steer the agent read after all", () => {
+    messageStore.ingestEvent(SID, { type: 'steer_returned', steers: [{ uuid: 'u-steer', text: 'steer' }], stopped: true });
+    messageStore.removeQueuedMessage(SID, idOf('a'));
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'steer', uuid: 'u-steer', steer: true });
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('still splits a merge again, ahead of what was queued since', () => {
+    messageStore.mergeQueue(SID);
+    say('d');
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['a', 'b', 'c', 'd']);
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a']);
+  });
+});
+
 describe('loadOlderEvents replays only messages', () => {
   const ID = 'older-page';
   const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;

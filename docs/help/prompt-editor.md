@@ -110,7 +110,7 @@ Each queued message shows its first line. Click it to see the whole message, and
 
 With two or more messages queued, **Merge** joins them into one message, in order with a blank line between them, so they go in a single turn. Commands can't be merged. **Clear queue** removes them all.
 
-Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue.
+Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue. It brings back only what they took out: messages you edited, moved or added since stay as they are. If you stopped the agent in the meantime, the queue comes back paused.
 
 The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it.
 

@@ -1618,8 +1618,10 @@ class MessageStore {
     this.queueUndoBySession = { ...this.queueUndoBySession, [sessionId]: { ...undo, queue: undo.queue.filter((m) => m.id !== id) } };
   }
 
-  /** Put the queue back as it was before the last Remove, Clear queue or
-   *  Merge. Messages queued since stay, after the ones that come back. */
+  /** Bring back what the last Remove, Clear queue or Merge took out of the
+   *  queue, each after the message it followed. The others stay as they are
+   *  now, edited or moved since, and paused if a stop or a failed turn paused
+   *  it meanwhile. */
   undoQueueChange(sessionId: string) {
     const undo = this.queueUndoBySession[sessionId];
     if (!undo) return;
@@ -1628,9 +1630,12 @@ class MessageStore {
     // An edit of a message Undo takes out (a merge's) has nothing to save to.
     const edit = this.queuedEditBySession[sessionId];
     if (edit && added.has(edit.id)) this.closeQueuedEdit(sessionId);
-    const back = new Set(undo.queue.map((m) => m.id));
-    const since = this.getQueue(sessionId).filter((m) => !back.has(m.id) && !added.has(m.id));
-    this.setQueue(sessionId, [...undo.queue, ...since]);
+    const queue = this.getQueue(sessionId).filter((m) => !added.has(m.id));
+    undo.queue.forEach((m, i) => {
+      if (queue.some((q) => q.id === m.id)) return;
+      queue.splice(i === 0 ? 0 : queue.findIndex((q) => q.id === undo.queue[i - 1].id) + 1, 0, m);
+    });
+    this.setQueue(sessionId, queue);
     if (undo.paused && undo.queue.length > 0) {
       this.queuePausedBySession = { ...this.queuePausedBySession, [sessionId]: true };
       if (undo.resumeAt !== null && this.getQueueResumeAt(sessionId) === null) this.resumeQueueAt(sessionId, undo.resumeAt);
@@ -1765,6 +1770,8 @@ class MessageStore {
     if (steers.some((s) => s.id === uuid)) this.setSteers(sessionId, steers.filter((s) => s.id !== uuid));
     const queue = this.getQueue(sessionId);
     if (queue.some((m) => m.steerUuid === uuid)) this.setQueue(sessionId, queue.filter((m) => m.steerUuid !== uuid));
+    const undone = this.getQueueUndo(sessionId)?.queue.find((m) => m.steerUuid === uuid);
+    if (undone) this.forgetInQueueUndo(sessionId, undone.id);
   }
 
   /** Main gave back steers the agent never read (steer_returned). */
@@ -1836,6 +1843,7 @@ class MessageStore {
    *  queued item if idle. The user's call: it goes out even while limited. */
   resumeQueue(sessionId: string) {
     this.unpauseQueue(sessionId);
+    this.pauseQueueUndo(sessionId, false);
     this.flushQueue(sessionId, { resumed: true });
   }
 
@@ -1939,10 +1947,17 @@ class MessageStore {
     this.dispatch(sessionId, next);
   }
 
-  /** Hold what is queued until the user resumes it. */
+  /** Hold what is queued until the user resumes it, and what Undo would bring
+   *  back to the queue. */
   pauseQueue(sessionId: string) {
+    this.pauseQueueUndo(sessionId, true);
     if (this.getQueue(sessionId).length === 0) return;
     this.queuePausedBySession = { ...this.queuePausedBySession, [sessionId]: true };
+  }
+
+  private pauseQueueUndo(sessionId: string, paused: boolean) {
+    const undo = this.queueUndoBySession[sessionId];
+    if (undo && undo.paused !== paused) this.queueUndoBySession = { ...this.queueUndoBySession, [sessionId]: { ...undo, paused } };
   }
 
   /** The agent has a message: the turn is about `all`, `added` just now. */
