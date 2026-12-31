@@ -459,8 +459,11 @@ export type AgentEvent =
   // parentToolUseId: set when a subagent produced the event, to the id of the
   // Agent call that started it. See subagentParent().
   /** `limitNotice`: the agent's program saying that a limit was reached, in
-   *  place of an answer. */
-  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string; limitNotice?: true }
+   *  place of an answer. `unfinished`: a reply as far as it was streamed when
+   *  its turn ended (stopped, cut off), with no uuid. If the agent sends the
+   *  whole of it after all, that takes its place in the history, and comes to
+   *  the window with the same index. */
+  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string; limitNotice?: true; unfinished?: true }
   | { type: 'assistant_tool_use'; toolName: string; toolInput: unknown; toolUseId: string; uuid: string; toolCategory?: ToolCategory; toolView?: ToolView; parentToolUseId?: string }
   /** More about a tool call the agent already reported: a title, its input
    *  or its edits once known (ACP agents fill a call in as it runs). Only

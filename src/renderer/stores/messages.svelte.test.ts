@@ -230,6 +230,116 @@ describe('ingestEvent — text streaming', () => {
     }
   });
 
+  describe('a reply shown in part before the whole of it comes', () => {
+    const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;
+    const user = (text: string) => ev({ type: 'user_message', text, uuid: `u-${text}` });
+    const partial = (text: string) => { messageStore.ingestEvent(SID, { type: 'partial_text', text }); messageStore.flushStreamBuffers(); };
+    const whole = ev({ type: 'assistant_text', text: 'Hello world', uuid: 'w1' });
+    const kept = ev({ type: 'assistant_text', text: 'Hello ', uuid: '', unfinished: true });
+    const ended = ev({ type: 'result', subtype: 'success', isError: false });
+    const asks = ev({ type: 'permission_request', toolName: 'Bash', toolInput: {}, toolUseId: 't1', requestId: 'r1' });
+    const shown = () => messageStore.getMessages(SID).map((m) => (m.kind === 'text' || m.kind === 'user' ? `${m.kind}: ${m.text}` : m.kind));
+    /** Send one, as main does, with its place in the history. */
+    const send = (event: AgentEvent, index: number) => (messageStore as unknown as { ingestLive(id: string, e: unknown): void }).ingestLive(SID, { event, index });
+    /** What the thread shows once it is opened again on `events`. */
+    const reopened = (events: AgentEvent[]) => {
+      messageStore.clearSession(SID);
+      messageStore.replayEvents(SID, events);
+      return shown();
+    };
+    const textIds = () => messageStore.getMessages(SID).filter((m) => m.kind === 'text').map((m) => m.id);
+
+    it('shows it once after a Stop, when the agent sends the whole', () => {
+      send(user('go'), 0);
+      partial('Hello ');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      const [id] = textIds();
+      partial('wor');
+      send(whole, 1);
+      send(ended, 2);
+      expect(textIds()).toEqual([id]);
+      expect(messageStore.getEventIndexForMessageId(SID, id)).toBe(1);
+      const live = shown();
+      expect(live).toEqual(['user: go', 'text: Hello world', 'result']);
+      expect(reopened([user('go'), whole, ended])).toEqual(live);
+    });
+
+    it('puts it after a prompt that came in the middle of it, as when reopened', () => {
+      send(user('go'), 0);
+      partial('Hel');
+      send(asks, 1);
+      const [id] = textIds();
+      partial('lo ');
+      send(ev({ type: 'files_kept', reason: 'bring_back', copy: 'c' }), 2);
+      partial('world');
+      send(whole, 3);
+      expect(textIds()).toEqual([id]);
+      const live = shown();
+      expect(live).toEqual(['user: go', 'permission', 'files_kept', 'text: Hello world']);
+      expect(reopened([user('go'), asks, ev({ type: 'files_kept', reason: 'bring_back', copy: 'c' }), whole])).toEqual(live);
+    });
+
+    it('stays ahead of the next message while main has yet to get that', () => {
+      send(user('go'), 0);
+      partial('Hello ');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      messageStore.addUserMessage(SID, 'next');
+      send(whole, 1);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'user: next']);
+    });
+
+    it("becomes what main kept of it, and then the whole one where that was", () => {
+      send(user('go'), 0);
+      partial('Hello ');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      const [id] = textIds();
+      send(kept, 1);
+      send(ended, 2);
+      expect(messageStore.getIsRunning(SID)).toBe(false);
+      expect(textIds()).toEqual([id]);
+      expect(shown()).toEqual(['user: go', 'text: Hello ', 'result']);
+
+      send(whole, 1);
+      expect(messageStore.getIsRunning(SID)).toBe(false);
+      expect(textIds()).toEqual([id]);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'result']);
+      expect(messageStore.getMessages(SID)[1]).toMatchObject({ uuid: 'w1' });
+    });
+
+    it('takes the whole one after the thread was opened again', () => {
+      messageStore.replayEvents(SID, [user('go'), kept, ended]);
+      send(whole, 1);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'result']);
+    });
+
+    it.each([
+      ['the whole one', [user('go'), whole, user('next')]],
+      ['the unfinished one', [user('go'), kept, user('next')]],
+    ])('shows it once when both came while the history loaded, and that has %s', (_name, page) => {
+      let live!: (e: AgentEvent, index: number) => void;
+      vi.mocked(window.groveBench.onAgentEvent).mockImplementationOnce((_id, cb) => { live = cb; return () => {}; });
+      messageStore.subscribe(SID);
+      messageStore.holdLiveEvents(SID);
+      live(kept, 1);
+      live(user('next'), 2);
+      live(whole, 1);
+      messageStore.replayEvents(SID, page);
+      messageStore.releaseLiveEvents(SID, page);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'user: next']);
+    });
+
+    it("doesn't take another reply for the rest of it", () => {
+      send(user('go'), 0);
+      partial('Hello ');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      send(kept, 1);
+      send(user('next'), 2);
+      partial('Hello world');
+      send(whole, 3);
+      expect(shown()).toEqual(['user: go', 'text: Hello ', 'user: next', 'text: Hello world']);
+    });
+  });
+
   it('applies buffered deltas before a non-streaming event is processed', () => {
     messageStore.ingestEvent(SID, { type: 'partial_text', text: 'buffered' });
     messageStore.ingestEvent(SID, { type: 'activity', activity: 'generating' });

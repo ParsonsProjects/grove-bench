@@ -189,6 +189,10 @@ export interface ManagedSession {
    *  Kept on the session, not the emitter: a stop makes a new emitter while
    *  the old run's deltas may still be held. */
   streamDeltas?: StreamDeltas;
+  /** The text streamed since the main agent's last whole one, which only the
+   *  window has: written to the history if its turn ends first (`logged`, see
+   *  keepUnfinishedReply). */
+  unfinishedReply?: { text: string; logged?: Extract<AgentEvent, { type: 'assistant_text' }> };
   /** Counter for permission request IDs; persists across stopQuery restarts
    *  but not a new ManagedSession, so the ids also carry a random part. */
   permRequestCounter: number;

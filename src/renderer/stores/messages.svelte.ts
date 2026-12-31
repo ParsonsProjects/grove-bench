@@ -22,7 +22,7 @@ import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue, type QueueSaved
 import { buildRefTags, composeMessage, extractAtRefs, withRefTags } from '../lib/prompt-file-refs.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
-import { liveEventsMissingFrom } from '../../shared/live-events.js';
+import { finishesReply, liveEventsMissingFrom } from '../../shared/live-events.js';
 import { CONTINUE_PROMPT } from '../../shared/cut-off.js';
 import { isSlashCommand } from '../../shared/slash-command.js';
 import { agentCallInput, isAgentCall, isMessageVisible, subagentOf, threadMessages, type MessageViewMode } from '../lib/message-view.js';
@@ -553,6 +553,11 @@ function openCutOffIn(msgs: readonly ChatMessage[]): ChatCutOffMessage | null {
   return null;
 }
 
+/** A prompt that main hasn't logged yet (its uuid comes with that). */
+function isUnsentPrompt(m: ChatMessage): boolean {
+  return m.kind === 'user' && !m.uuid;
+}
+
 /** An event as it arrives, with its index in the thread's history, or null
  *  when the history doesn't keep it. */
 interface LiveEvent { event: AgentEvent; index: number | null }
@@ -737,6 +742,11 @@ class MessageStore {
   /** Threads whose agent ended in the middle of a turn, or with a background
    *  agent at work. App reads it once main says the agent has gone. */
   private endedAtWork: Record<string, boolean> = {};
+
+  /** The reply that shows in part, as something else came while it streamed
+   *  or its turn ended: its messages and their text (see showReply). `index`:
+   *  main kept it in the history, there. */
+  private shownReply: Record<string, { ids: string[]; text: string; index?: number }> = {};
 
   /** Set when a user message has been submitted but the agent hasn't responded
    *  yet. Lets onSystemInit know not to clear isRunning — otherwise a query that
@@ -2733,14 +2743,48 @@ class MessageStore {
   private flushStreamingText(sessionId: string) {
     const text = this.streamingText[sessionId];
     if (text) {
+      const id = nextId();
       this.pushMessage(sessionId, {
         kind: 'text',
-        id: nextId(),
+        id,
         text,
         uuid: '',
       }, false);
       this.streamingText[sessionId] = '';
+      const shown = this.shownReply[sessionId];
+      this.shownReply[sessionId] = shown && shown.index === undefined
+        ? { ids: [...shown.ids, id], text: shown.text + text }
+        : { ids: [id], text };
     }
+  }
+
+  /** Add a text the main agent sent. When part of it shows already, that
+   *  message becomes it and keeps its id, so scroll, bookmarks and comments
+   *  stay with it. It goes where the thread has it when opened again: last, or
+   *  where main kept the unfinished one. */
+  private showReply(sessionId: string, event: Extract<AgentEvent, { type: 'assistant_text' }>) {
+    const shown = this.shownReply[sessionId];
+    const index = this._currentEventIndex;
+    const kept = shown?.index !== undefined;
+    const continues = !!shown && (kept ? shown.index === index : finishesReply(event.text, shown.text));
+    // One main kept, or that ends such a one, is of a turn that is over.
+    if (!event.unfinished && !(kept && continues)) this.setIsRunning(sessionId, true);
+    this.streamingText[sessionId] = '';
+    const msgs = continues ? this.getMessagesForMutation(sessionId) : [];
+    const at = continues ? msgs.findIndex((m) => m.id === shown.ids[0]) : -1;
+    const msg: ChatTextMessage = { kind: 'text', id: at >= 0 ? msgs[at].id : nextId(), text: event.text, uuid: event.uuid };
+    if (at < 0) {
+      this.pushMessage(sessionId, msg);
+    } else {
+      this.stampSource(sessionId, msg.id);
+      const rest = msgs.filter((m) => !shown.ids.includes(m.id));
+      let to = kept ? at : rest.length;
+      // Main has yet to get these, so they come after it.
+      while (!kept && to > 0 && isUnsentPrompt(rest[to - 1])) to--;
+      this.setMessagesForMutation(sessionId, rest.toSpliced(to, 0, msg));
+    }
+    if (event.unfinished && index !== null) this.shownReply[sessionId] = { ids: [msg.id], text: event.text, index };
+    else delete this.shownReply[sessionId];
   }
 
   /**
@@ -2982,15 +3026,8 @@ class MessageStore {
 
       case 'assistant_text':
         // assistant_text is the finalized version of what partial_text was streaming.
-        // Clear streaming text (it was a preview) and push the finalized message.
-        this.setIsRunning(sessionId, true);
-        this.streamingText[sessionId] = '';
-        this.pushMessage(sessionId, {
-          kind: 'text',
-          id: nextId(),
-          text: event.text,
-          uuid: event.uuid,
-        });
+        // Clear streaming text (it was a preview) and show the finalized message.
+        this.showReply(sessionId, event);
         break;
 
       case 'partial_text':
@@ -3476,6 +3513,7 @@ class MessageStore {
     this.noteContextChange(sessionId);
     this.setMessagesForMutation(sessionId, []);
     this.streamingText[sessionId] = '';
+    delete this.shownReply[sessionId];
     delete this.usageBySession[sessionId];
     delete this.paginationBySession[sessionId];
     this.orphanReplayEvents.delete(sessionId);
@@ -4052,6 +4090,7 @@ class MessageStore {
     }
     this.isRunning[sessionId] = false;
     this.streamingText[sessionId] = '';
+    delete this.shownReply[sessionId];
     this.streamingThinking[sessionId] = '';
     // A rewind rewrites history; queued follow-ups may no longer make sense.
     this.pauseQueue(sessionId);
@@ -4442,6 +4481,7 @@ class MessageStore {
     delete this.stoppingSession[sessionId];
     delete this.stoppedTurns[sessionId];
     delete this.askedWhileStopping[sessionId];
+    delete this.shownReply[sessionId];
     delete this.userExplicitMode[sessionId];
     this.streamBuf.delete(sessionId);
     // Preserve isRunning and isReady — caller controls these based on main's
@@ -4502,7 +4542,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
@@ -4543,7 +4583,15 @@ class MessageStore {
   /** Stop holding and show the held events the replayed page doesn't have.
    *  Without a page (it failed to load), show them all. */
   releaseLiveEvents(sessionId: string, page: readonly AgentEvent[] | null) {
-    const live = this.heldLive.get(sessionId);
+    const from = this.olderEventCount(sessionId);
+    // A whole reply goes in an unfinished one's place in the history, so the
+    // page can have either out of the order they came in.
+    const inPage = ({ event, index }: LiveEvent) => {
+      const there = event.type === 'assistant_text' && index !== null ? page?.[index - from] : undefined;
+      return there?.type === 'assistant_text' && event.type === 'assistant_text'
+        && (event.unfinished ? finishesReply(there.text, event.text) : there.uuid === event.uuid && there.text === event.text);
+    };
+    const live = this.heldLive.get(sessionId)?.filter((e) => !inPage(e));
     this.heldLive.delete(sessionId);
     if (!live?.length) return;
     const held = live.map(({ event }) => event);

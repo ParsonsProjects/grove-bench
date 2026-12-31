@@ -9699,7 +9699,8 @@ describe('AgentSessionManager streamed text and thinking', () => {
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_MS);
 
     expect(sent(win).slice(before)).toEqual([
-      'partial_thinking:Need tests', 'partial_text:Running them', 'assistant_tool_use', 'partial_text:Done',
+      // The text was never sent whole, so what came of it is kept.
+      'partial_thinking:Need tests', 'partial_text:Running them', 'assistant_text', 'assistant_tool_use', 'partial_text:Done',
     ]);
     await destroy('stream-order');
   });
@@ -9818,8 +9819,8 @@ describe('AgentSessionManager streamed text and thinking', () => {
     control.finish();
     await processed();
 
-    // Cut off mid-turn, so the thread says so.
-    expect(sent(win).slice(-4)).toEqual(['partial_text:last', 'error', 'process_exit', 'status:stopped']);
+    // Cut off mid-turn, so the thread says so, and keeps what it wrote.
+    expect(sent(win).slice(-5)).toEqual(['partial_text:last', 'assistant_text', 'error', 'process_exit', 'status:stopped']);
     await destroy('stream-exit');
   });
 
@@ -9836,6 +9837,124 @@ describe('AgentSessionManager streamed text and thinking', () => {
     expect(deltasSent(win)).toEqual(['partial_text:before the crash']);
     expect(after.indexOf('partial_text:before the crash')).toBeLessThan(after.indexOf('error'));
     await destroy('stream-error');
+  });
+
+  describe('a reply that never got finished', () => {
+    const unfinished = (text: string) => ({ type: 'assistant_text', text, uuid: '', unfinished: true });
+    const kept = (id: string) => sessionManager.getEventHistory(id).filter((e) => ['user_message', 'assistant_text', 'result', 'turn_cut_off', 'process_exit', 'error'].includes(e.type));
+    const types = (id: string) => kept(id).map((e) => e.type);
+    const stoppedResult = { type: 'result', subtype: 'success', isError: false } as AgentEvent;
+
+    it('is kept as far as it was streamed when its turn ends', async () => {
+      const { control } = await startSession('part-stop');
+      await sessionManager.sendMessage('part-stop', 'go');
+      control.emitEvent({ type: 'partial_text', text: 'Half ' });
+      control.emitEvent({ type: 'partial_text', text: 'a sentence' });
+      await processed();
+      await sessionManager.interruptQuery('part-stop');
+      control.emitEvent({ ...stoppedResult });
+      await vi.waitFor(() => expect(types('part-stop')).toContain('result'));
+
+      expect(kept('part-stop')).toMatchObject([{ type: 'user_message' }, unfinished('Half a sentence'), { type: 'result' }]);
+      await destroy('part-stop');
+    });
+
+    it('comes before the message sent after the stop, and the whole one takes its place if it comes after all', async () => {
+      const { win, control } = await startSession('part-late');
+      await sessionManager.sendMessage('part-late', 'go');
+      control.emitEvent({ type: 'partial_text', text: 'Half ' });
+      await processed();
+      await sessionManager.interruptQuery('part-late');
+      control.emitEvent({ type: 'partial_text', text: 'a sent' });
+      await processed();
+      await sessionManager.sendMessage('part-late', 'and this');
+      expect(kept('part-late')).toMatchObject([{ type: 'user_message' }, unfinished('Half a sent'), { type: 'user_message', text: 'and this' }]);
+      const at = sessionManager.getEventHistory('part-late').findIndex((e) => e.type === 'assistant_text');
+
+      const whole = { type: 'assistant_text', text: 'Half a sentence', uuid: 'w1' } as const;
+      control.emitEvent({ ...whole });
+      await processed();
+      expect(kept('part-late')).toMatchObject([{ type: 'user_message' }, whole, { type: 'user_message', text: 'and this' }]);
+      expect(kept('part-late')[1]).not.toHaveProperty('unfinished');
+      expect(win._send.mock.calls.at(-1)?.slice(1)).toEqual([whole, at]);
+
+      // The next reply is its own, even one that starts the same.
+      control.emitEvent({ type: 'partial_text', text: 'Half a sentence more' });
+      control.emitEvent({ type: 'assistant_text', text: 'Half a sentence more', uuid: 'w2' });
+      await processed();
+      expect(kept('part-late').at(-1)).toMatchObject({ uuid: 'w2' });
+      await destroy('part-late');
+    });
+
+    it("doesn't take the next reply for the rest of a stopped one it starts like", async () => {
+      const { control } = await startSession('part-next');
+      await sessionManager.sendMessage('part-next', 'go');
+      control.emitEvent({ type: 'partial_text', text: "I'll" });
+      await processed();
+      await sessionManager.interruptQuery('part-next');
+      await sessionManager.sendMessage('part-next', 'and this');
+      control.emitEvent({ type: 'partial_text', text: "I'll do it" });
+      control.emitEvent({ type: 'assistant_text', text: "I'll do it", uuid: 'w2' });
+      await processed();
+
+      expect(kept('part-next')).toMatchObject([{ type: 'user_message' }, unfinished("I'll"), { type: 'user_message' }, { uuid: 'w2' }]);
+      await destroy('part-next');
+    });
+
+    it('is left out when the whole one came before the end, or it holds nothing', async () => {
+      const { control } = await startSession('part-whole');
+      control.emitEvent({ type: 'partial_text', text: 'All of' });
+      control.emitEvent({ type: 'assistant_text', text: 'All of it', uuid: 'w1' });
+      control.emitEvent({ ...stoppedResult });
+      control.emitEvent({ type: 'partial_text', text: '\n\n' });
+      control.emitEvent({ ...stoppedResult });
+      await vi.waitFor(() => expect(types('part-whole').filter((t) => t === 'result')).toHaveLength(2));
+
+      expect(types('part-whole')).toEqual(['assistant_text', 'result', 'result']);
+      await destroy('part-whole');
+    });
+
+    it("is kept when the agent's process goes, ahead of why", async () => {
+      const { control } = await startSession('part-crash');
+      await sessionManager.sendMessage('part-crash', 'go');
+      control.emitEvent({ type: 'partial_text', text: 'Half' });
+      await processed();
+      control.error(new Error('agent crashed'));
+      await vi.waitFor(() => expect(types('part-crash')).toContain('process_exit'));
+
+      expect(kept('part-crash')).toMatchObject([{ type: 'user_message' }, unfinished('Half'), { type: 'error' }, { type: 'process_exit' }]);
+      await destroy('part-crash');
+    });
+
+    it('is kept when Grove Bench quits, or Windows ends its session', async () => {
+      const a = await startSession('part-quit');
+      await sessionManager.sendMessage('part-quit', 'go');
+      a.control.emitEvent({ type: 'partial_text', text: 'Half' });
+      const b = await startSession('part-windows');
+      await sessionManager.sendMessage('part-windows', 'go');
+      b.control.emitEvent({ type: 'partial_text', text: 'Half' });
+      await processed();
+      const histories = ['part-quit', 'part-windows'].map((id) => sessionManager.getSession(id)!.eventHistory);
+
+      sessionManager.noteWorking();
+      await sessionManager.closeSession('part-quit', 'quit');
+      sessionManager.endWithWindows();
+
+      for (const history of histories) expect(history.slice(-3)).toMatchObject([unfinished('Half'), { type: 'turn_cut_off' }, { type: 'process_exit' }]);
+      await destroy('part-windows');
+    });
+
+    it('goes with the turns a rewind or a /clear takes away', async () => {
+      const { control } = await startSession('part-rewind');
+      await sessionManager.sendMessage('part-rewind', 'go');
+      const asked = kept('part-rewind')[0] as { uuid: string };
+      control.emitEvent({ type: 'partial_text', text: 'Half' });
+      await processed();
+      await sessionManager.rewindFiles('part-rewind', asked.uuid);
+
+      expect(types('part-rewind')).not.toContain('assistant_text');
+      await destroy('part-rewind');
+    });
   });
 
   // Every status goes on its own channel (sendStatus), so each must send what
