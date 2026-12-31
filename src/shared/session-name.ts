@@ -1,3 +1,4 @@
+import { followUpTitleOf } from './follow-ups.js';
 import { stripFileContext } from './prompt-text.js';
 import { splitSkillLine } from './skill-line.js';
 import { isSlashCommand } from './slash-command.js';
@@ -95,7 +96,7 @@ export function deriveSessionName(firstUserMessage: string): string | null {
     const task = nameCore(asked.rest);
     return truncate(task ? `${asked.skill}: ${task}` : asked.skill);
   }
-  const core = nameCore(text);
+  const core = nameCore(followUpTitleOf(text) ?? text);
   return core ? truncate(core) : null;
 }
 

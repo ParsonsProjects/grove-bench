@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { isSlashCommand } from './slash-command.js';
 import { applyFollowUpsChange, followUpEndedAt, followUpPrompt, isAboutFollowUp, isFollowUpOpen, projectName, type FollowUp } from './follow-ups.js';
 
 const fu = (id: string, extra: Partial<FollowUp> = {}): FollowUp => ({ id, repoPath: '/r', title: id, details: '', createdAt: 0, ...extra });
@@ -65,6 +66,20 @@ describe('followUpPrompt', () => {
     expect(text).toContain('It was added in the thread "Web work" (branch feat/x in project web).');
     expect(followUpPrompt(fu('a1b2c3', { fromLabel: 'Web work', fromRepoPath: '/web' }))).toContain('"Web work" (in project web).');
     expect(followUpPrompt(fu('a1b2c3', { fromRepoPath: '/web' }))).toContain('(This is follow-up a1b2c3. It was added from project web.');
+  });
+
+  it.each(['/settings shows a blank page', '/compact', '!important is ignored', '#123 is back', '$PATH is wrong', '@types/node is old', '-v prints nothing'])(
+    'never starts as a command, for %j', (title) => {
+      const text = followUpPrompt(fu('a1b2c3', { title }));
+      expect(text).toMatch(/^Follow-up: /);
+      expect(text).toContain(title);
+      expect(isSlashCommand(text)).toBe(false);
+    });
+
+  it('starts with the title of any other', () => {
+    for (const title of ['Fix it', 'été', '`foo()` returns null', '"Save" is cut off', '2 tests fail']) {
+      expect(followUpPrompt(fu('a1b2c3', { title })).startsWith(title)).toBe(true);
+    }
   });
 
   it('tells the agent how to finish it, or close it if it is not needed', () => {

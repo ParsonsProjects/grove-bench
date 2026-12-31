@@ -167,6 +167,11 @@ export function followUpOriginDetail(f: Pick<FollowUp, 'fromBranch' | 'fromRepoP
   return project ? ` (in ${project})` : '';
 }
 
+/** Goes before a title in a first message that would start with a sign: an
+ *  agent can read a leading /, ! or # as a command, and that thread would run
+ *  it, or say there is no such command, instead of doing the work. */
+const FOLLOW_UP_OPENER = 'Follow-up: ';
+
 /** The first message of a thread started from a follow-up: the title, the
  *  details, and a line telling the agent which follow-up it is, so it can
  *  mark it done, or close it if it turns out not to be needed. You can edit
@@ -174,10 +179,19 @@ export function followUpOriginDetail(f: Pick<FollowUp, 'fromBranch' | 'fromRepoP
 export function followUpPrompt(f: Pick<FollowUp, 'id' | 'title' | 'details' | 'fromLabel' | 'fromBranch' | 'fromRepoPath'>): string {
   const from = f.fromLabel ? ` It was added in the thread "${f.fromLabel}"${followUpOriginDetail(f)}.`
     : f.fromRepoPath ? ` It was added from project ${projectName(f.fromRepoPath)}.` : '';
-  const parts = [f.title.trim(), f.details.trim()].filter(Boolean);
+  const title = f.title.trim();
+  const parts = [/^[^\p{L}\p{N}"'`([]/u.test(title) ? FOLLOW_UP_OPENER + title : title, f.details.trim()].filter(Boolean);
   parts.push(`(This is follow-up ${f.id}.${from} When it's done, mark it done with followup_done. `
     + "If it turns out it isn't needed, close it with followup_close and say why.)");
   return parts.join('\n\n');
+}
+
+/** The title in a followUpPrompt, for the thread's name: the first line of a
+ *  message that says which follow-up it is. Null for any other message. */
+export function followUpTitleOf(text: string): string | null {
+  if (!/\n\n\(This is follow-up \S+\. /.test(text)) return null;
+  const line = text.slice(0, text.indexOf('\n'));
+  return line.startsWith(FOLLOW_UP_OPENER) ? line.slice(FOLLOW_UP_OPENER.length) : line;
 }
 
 /** Whether a first message is still about the follow-up it was opened from
