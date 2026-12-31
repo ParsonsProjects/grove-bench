@@ -537,6 +537,7 @@ const api: Record<string, unknown> = {
       fileCount: nonSession.length,
       sessionNoteCount: memoryFiles.length - nonSession.length,
       fullFiles: conventions.map(f => f.relativePath),
+      unloadedConventions: [],
       unlistedFiles: ['sessions/spike-notes.md', 'sessions/perf-audit.md'],
       lastCompactedAt: new Date(now - 7 * 60 * min).toISOString(),
       lastFilesChanged: 2,

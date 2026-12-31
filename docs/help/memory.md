@@ -9,7 +9,7 @@ Memory files are markdown documents organized into folders. They are stored per 
 When a thread starts, the agent gets:
 
 - **conventions/ in full**, up to 6 KB, newest first (by `updatedAt`, or when the file was last changed if it has none). These are the rules it should always follow.
-- **An index** of every other file, conventions past those 6 KB included: one line each with its path, title and description. The agent reads a file with `memory_read` when its topic matters to the task.
+- **An index** of every other file: one line each with its path, title and description. The agent reads a file with `memory_read` when its topic matters to the task. Conventions past those 6 KB come first in it, under a heading that says they weren't loaded and are rules too. Whether the agent reads one is still up to it, so keep conventions short.
 
 A project with no notes yet starts with its first thread: the agent is told how to save notes, and to write down the project's basics (tech stack, how to build and test it) once its work has shown it them. It isn't told to explore the project only for that.
 

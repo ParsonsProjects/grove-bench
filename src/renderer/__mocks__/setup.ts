@@ -298,7 +298,7 @@ const mockGroveBench = {
   memoryUndoCompaction: vi.fn(() => Promise.resolve({ restored: false, filesChanged: [] } as import('../../shared/types.js').MemoryRestoreStatus)),
   memoryStats: vi.fn(() => Promise.resolve({
     promptBytes: 0, budgetBytes: 16 * 1024, fileCount: 0, sessionNoteCount: 0,
-    fullFiles: [], unlistedFiles: [], lastCompactedAt: null,
+    fullFiles: [], unloadedConventions: [], unlistedFiles: [], lastCompactedAt: null,
   } as import('../../shared/types.js').MemoryStatsResult)),
   memoryBackupPreview: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').MemoryBackupFile[])),
   memoryReadBackupFile: vi.fn(() => Promise.resolve(null as string | null)),

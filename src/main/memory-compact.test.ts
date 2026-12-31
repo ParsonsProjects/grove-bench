@@ -154,6 +154,39 @@ describe('memory prompt', () => {
     expect(plan.indexed.map(i => i.entry.relativePath)).toEqual(['conventions/b.md']);
   });
 
+  it('names conventions past the cap as not loaded, first in the index', () => {
+    writeMemory('repo/overview.md', 'Overview', 'x');
+    writeMemory('conventions/a.md', 'A', 'a'.repeat(4 * 1024), '2026-02-01T00:00:00Z');
+    writeWithDescription('conventions/b.md', 'B', 'How errors are shown', 'b'.repeat(4 * 1024), '2026-01-01T00:00:00Z');
+
+    const prompt = memory.getMemoryForSystemPrompt(REPO);
+
+    const heading = prompt.indexOf('Conventions NOT loaded above');
+    const rule = prompt.indexOf('- conventions/b.md: B. How errors are shown');
+    expect(heading).toBeGreaterThan(-1);
+    expect(rule).toBeGreaterThan(heading);
+    expect(prompt.indexOf('- repo/overview.md: Overview')).toBeGreaterThan(rule);
+    expect(prompt).not.toContain('only conventions/ is loaded in full above');
+    expect(memory.getMemoryStats(REPO).unloadedConventions).toEqual(['conventions/b.md']);
+  });
+
+  it('lists a convention past the cap even when the index outgrows the budget', () => {
+    for (let i = 0; i < 200; i++) {
+      writeWithDescription(`repo/note-${String(i).padStart(3, '0')}.md`, 'A long note title '.repeat(5), 'd'.repeat(100), 'x');
+    }
+    writeMemory('conventions/big.md', 'Big', 'b'.repeat(7 * 1024));
+
+    expect(memory.getMemoryForSystemPrompt(REPO)).toContain('- conventions/big.md: Big');
+  });
+
+  it('says nothing about conventions left out when all of them are loaded', () => {
+    writeMemory('conventions/a.md', 'A', 'rule');
+    writeWithDescription('conventions/empty.md', 'Empty', 'All it says', '');
+
+    expect(memory.getMemoryForSystemPrompt(REPO)).not.toContain('NOT loaded');
+    expect(memory.getMemoryStats(REPO).unloadedConventions).toEqual([]);
+  });
+
   it('orders the index by folder, then newest first, with thread notes last', () => {
     writeMemory('sessions/s.md', 'S', 'x');
     writeMemory('architecture/old.md', 'Old', 'x', '2025-01-01T00:00:00Z');

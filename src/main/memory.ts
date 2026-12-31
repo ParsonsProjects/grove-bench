@@ -413,8 +413,12 @@ export function deleteArchivedNote(repoPath: string, relativePath: string): bool
 export interface MemoryPromptPlan {
   /** conventions/ files loaded in full, newest first. */
   full: Array<{ entry: MemoryEntry; body: string }>;
-  /** Files listed in the index, thread notes last. */
+  /** Files listed in the index: conventions that aren't in `full` first,
+   *  thread notes last. */
   indexed: Array<{ entry: MemoryEntry; line: string }>;
+  /** conventions/ files whose text isn't in the prompt: past
+   *  FULL_CONVENTIONS_BYTES, or not readable just then. */
+  unloaded: string[];
   /** Files past the budget: the agent finds them only with memory_list. */
   unlisted: string[];
   /** Bytes the full files and index lines take in the prompt. */
@@ -469,8 +473,11 @@ const bytesOf = (text: string) => Buffer.byteLength(text, 'utf-8');
 
 export function planMemoryPrompt(repoPath: string, files: MemoryEntry[] = listMemoryFiles(repoPath)): MemoryPromptPlan {
   const entries = [...files].sort(byIndexOrder);
-  const plan: MemoryPromptPlan = { full: [], indexed: [], unlisted: [], bytes: 0 };
+  const plan: MemoryPromptPlan = { full: [], indexed: [], unloaded: [], unlisted: [], bytes: 0 };
 
+  // Rules the agent must know to read, so ahead of the rest: the end of the
+  // index is what the budget cuts.
+  const unloaded: MemoryEntry[] = [];
   const toIndex: MemoryEntry[] = [];
   let fullBytes = 0;
   for (const entry of entries) {
@@ -478,27 +485,29 @@ export function planMemoryPrompt(repoPath: string, files: MemoryEntry[] = listMe
       toIndex.push(entry);
       continue;
     }
-    let body = '';
+    let body: string | null = null;
     try {
       body = stripFrontmatter(readMemoryFile(repoPath, entry.relativePath) ?? '');
     } catch {
       // Locked since it was listed: the index still names it
     }
-    const size = bytesOf(body);
-    // One with no text may still have a description, which the index shows
-    if (body && fullBytes + size <= FULL_CONVENTIONS_BYTES) {
+    const size = bytesOf(body ?? '');
+    if (body === '') {
+      // One with no text may still have a description, which the index shows
+      toIndex.push(entry);
+    } else if (body !== null && fullBytes + size <= FULL_CONVENTIONS_BYTES) {
       plan.full.push({ entry, body });
       fullBytes += size;
     } else {
-      toIndex.push(entry);
+      unloaded.push(entry);
     }
   }
-  toIndex.sort(byIndexOrder);
+  plan.unloaded = unloaded.map(e => e.relativePath);
 
   // Stop at the first line that doesn't fit, so what's left out is always
   // the end of the list (oldest thread notes first), never a file in between.
   let indexBytes = 0;
-  for (const entry of toIndex) {
+  for (const entry of [...unloaded, ...toIndex]) {
     const line = indexLine(entry);
     const size = bytesOf(line) + 1;
     if (plan.unlisted.length === 0 && fullBytes + indexBytes + size <= MAX_SYSTEM_PROMPT_BYTES) {
@@ -524,6 +533,8 @@ export interface MemoryStats {
   sessionNoteCount: number;
   /** conventions/ files loaded in full. */
   fullFiles: string[];
+  /** conventions/ files that aren't: agents only see their index line. */
+  unloadedConventions: string[];
   /** Files not listed in the index; the agent finds them only with memory_list. */
   unlistedFiles: string[];
 }
@@ -539,6 +550,7 @@ export function getMemoryStats(repoPath: string): MemoryStats {
     fileCount: entries.length - sessionNoteCount,
     sessionNoteCount,
     fullFiles: plan.full.map(f => f.entry.relativePath),
+    unloadedConventions: plan.unloaded,
     unlistedFiles: plan.unlisted,
   };
 }
@@ -560,13 +572,18 @@ export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thre
       + plan.full.map(({ entry, body }) => `### ${entry.title}\n${body}\n(File: ${entry.relativePath})`).join('\n\n'));
   }
 
-  const lasting = plan.indexed.filter(i => !isSessionNote(i.entry));
+  const unloaded = plan.indexed.filter(i => plan.unloaded.includes(i.entry.relativePath));
+  const lasting = plan.indexed.filter(i => !isSessionNote(i.entry) && !unloaded.includes(i));
   const notes = plan.indexed.filter(i => isSessionNote(i.entry));
   if (plan.indexed.length > 0 || plan.unlisted.length > 0) {
     let index = '## Index\n\n'
       + 'Read a file with memory_read when its topic touches your task, before you start on it. '
       + 'This list was taken when the thread started; memory_list shows the current files.';
-    if (lasting.length > 0) index += '\n\n' + lasting.map(i => i.line).join('\n');
+    if (unloaded.length > 0) {
+      index += '\n\nConventions NOT loaded above, as they didn\'t fit. They are rules to follow too, so read the ones that touch your task before you start on it:\n'
+        + unloaded.map(i => i.line).join('\n');
+    }
+    if (lasting.length > 0) index += (unloaded.length > 0 ? '\n\nOther files:\n' : '\n\n') + lasting.map(i => i.line).join('\n');
     if (notes.length > 0) {
       index += `\n\nThread notes (sessions/, archived after ${SESSION_NOTE_MAX_AGE_DAYS} days):\n`
         + notes.map(i => i.line).join('\n');
@@ -589,7 +606,7 @@ export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thre
 via the grove-memory MCP server to manage persistent notes about this project.
 These tools are your PRIMARY memory system — prefer them over any built-in memory.
 
-${entries.length === 0 ? 'This project has no memory files yet.' : `READING: only conventions/ is loaded in full above. Every other file is listed in the index by path, title and description: use memory_read on the ones that matter for your task.
+${entries.length === 0 ? 'This project has no memory files yet.' : `READING: conventions/ is the only folder loaded in full above${plan.unloaded.length > 0 ? ', except the conventions the index lists first' : ''}. Every other file is listed in the index by path, title and description: use memory_read on the ones that matter for your task.
 memory_search finds files by the words in them: use it when the index doesn't show which file covers something, or for a fact you expect memory to hold. It also searches archived thread notes (sessions/ notes archived after ${SESSION_NOTE_MAX_AGE_DAYS} days), which may be out of date, so check them against the code.`}
 
 SAVING: save to memory without being asked.
@@ -601,7 +618,7 @@ ${entries.every(isSessionNote) ? `- Nothing here says what this project is yet. 
 
 WHERE THINGS GO:
 - repo/: overview, tech stack, project structure.
-- conventions/: rules to always follow (naming, patterns, user corrections). Loaded in full into every thread, so keep it short.
+- conventions/: rules to always follow (naming, patterns, user corrections). Up to ${FULL_CONVENTIONS_BYTES / 1024} KB of them load in full into every thread, so keep them short.
 - architecture/: data flow, modules and decisions that last and span features.
 - sessions/: notes about one feature, task, bug or investigation, and plans. They are archived after ${SESSION_NOTE_MAX_AGE_DAYS} days (at most ${MAX_SESSION_NOTES} are kept), so anything specific to one piece of work goes here, not in architecture/.
 - Memory files use markdown with YAML frontmatter: title, description (one line, under 100 characters, shown in the index so future threads know when to read the file) and updatedAt.

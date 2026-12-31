@@ -3224,6 +3224,7 @@ export interface MemoryStatsResult {
   fileCount: number;         // non-session files
   sessionNoteCount: number;
   fullFiles: string[];       // conventions/ files loaded in full
+  unloadedConventions: string[]; // conventions/ files past the 6 KB that loads in full: agents only see their index line
   unlistedFiles: string[];   // files past the budget, left out of the index
   lastCompactedAt: string | null;
   lastFilesChanged?: number;
