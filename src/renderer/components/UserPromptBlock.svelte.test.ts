@@ -14,6 +14,11 @@ afterEach(() => {
   markdownPreviewStore.close();
 });
 
+it('shows the tags you wrote as you wrote them', () => {
+  const { container } = render(UserPromptBlock, { sessionId: SID, text: 'Make the <b>Save</b> button in <form> **green**' });
+  expect(container.querySelector('.markdown-content')).toHaveTextContent('Make the <b>Save</b> button in <form> green');
+});
+
 describe('UserPromptBlock attachments', () => {
   // The lightbox loads on first use (LazyImageLightbox). Load it here once,
   // since transforming it cold can take longer than a test waits for the

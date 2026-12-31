@@ -78,7 +78,7 @@
       <SentFiles {sessionId} files={attachments} />
     {/if}
     {#if text.trim()}
-      <MarkdownBlock content={text} />
+      <MarkdownBlock content={text} tags="none" />
     {/if}
   </div>
   {#if steer}

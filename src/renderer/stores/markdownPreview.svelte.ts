@@ -15,18 +15,23 @@ class MarkdownPreviewStore {
   /** The folder its relative links and images are read from: a worktree
    *  file's own (the worktree itself when empty). */
   baseDir = $state('');
+  /** `content` is a Markdown file's, not a message's: the notes it hides in
+   *  HTML comments stay hidden. */
+  isFile = $state(false);
   /** Set when `content` is a text file to show as numbered lines rather
    *  than Markdown: its path, and the lines a link pointed at in it. */
   code = $state<{ path: string; lines: LineRange | null } | null>(null);
   /** When it was last opened (dock.svelte: nextOpening). */
   opening = $state(0);
 
-  show(content: string, title = 'Preview', sessionId?: string, baseDir = '', threadId = sessionId): void {
+  /** `baseDir` is given for a file, '' too. */
+  show(content: string, title = 'Preview', sessionId?: string, baseDir?: string, threadId = sessionId): void {
     this.content = content;
     this.title = title;
     this.sessionId = sessionId;
     this.threadId = threadId;
-    this.baseDir = baseDir;
+    this.baseDir = baseDir ?? '';
+    this.isFile = baseDir !== undefined;
     this.code = null;
     this.open = true;
     this.opening = nextOpening();

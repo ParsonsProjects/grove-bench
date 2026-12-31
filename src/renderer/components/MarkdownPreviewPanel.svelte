@@ -84,7 +84,7 @@
         <!-- eslint-disable-next-line svelte/no-at-html-tags -- codeFileHtml escapes each line, or sanitizes highlight.js output with DOMPurify -->
         <div class="code-file text-xs font-mono" style:--gutter="{Math.max(2, String(codeView.lineCount).length)}ch">{@html codeView.html}</div>
       {:else}
-        <MarkdownBlock content={markdownPreviewStore.content} sessionId={markdownPreviewStore.sessionId} baseDir={markdownPreviewStore.baseDir} />
+        <MarkdownBlock content={markdownPreviewStore.content} sessionId={markdownPreviewStore.sessionId} baseDir={markdownPreviewStore.baseDir} tags={markdownPreviewStore.isFile ? 'file' : undefined} />
       {/if}
     </div>
   </aside>
