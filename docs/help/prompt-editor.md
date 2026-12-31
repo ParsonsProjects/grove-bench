@@ -120,7 +120,7 @@ Steering gives a message to the agent in the turn it is running now, instead of 
 
 A steered message waits 5 seconds at the top of the queue before it goes, with a pulsing square and **Take back**, which puts it back in the message box. After that it shows **Sent · not read yet** until the agent reads it, and then it appears in the thread where the agent read it, marked **steer**. A steer has no checkpoint of its own, so there is no rewinding to it.
 
-- If the turn ends before a steer goes, it is sent as the next message instead.
+- If the turn ends before a steer goes, it is sent as the next message instead. If the turn failed, the steer waits in the paused queue.
 - If you stop the agent before it reads a steer, the steer goes back to the top of the paused queue, marked **not read**. Stopping then restarts the agent, which takes a moment longer than a normal stop.
 - Only text can be steered: a message with images or other files, and commands, wait in the queue. So does any message while Claude, new to the thread, still has to get its [transcript](status-bar.md), which goes with your next message.
 - Only Claude can be steered so far. For other agents, Enter and Alt+Enter both queue.

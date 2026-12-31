@@ -4507,6 +4507,61 @@ describe('undoing a queue change after something else happened', () => {
   });
 });
 
+describe('a turn that ends with a steer in its hold', () => {
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const sent = () => vi.mocked(mockGroveBench.sendMessage).mock.calls.map(([, text]) => text);
+
+  it('holds the steer when the turn failed, as it does the queue', () => {
+    say('go');
+    messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' });
+    messageStore.ingestEvent(SID, { type: 'result', subtype: 'error_during_execution', isError: true, errors: ['401'] });
+
+    expect(sent()).toEqual(['go']);
+    expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['steer']);
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+  });
+});
+
+describe('Resume straight after Stop, before the stopped turn reports', () => {
+  const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+  const synced: AgentEvent = { type: 'mode_sync', mode: 'default', source: 'session' };
+  const init: AgentEvent = { type: 'system_init', sessionId: 'p1', model: 'opus', tools: [] };
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const sent = () => vi.mocked(mockGroveBench.sendMessage).mock.calls.map(([, text]) => text);
+
+  beforeEach(() => {
+    for (const text of ['go', 'a', 'b']) say(text);
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+  });
+
+  it.each([
+    ['before main says the stop is done', [ended, synced]],
+    ['after', [synced, ended]],
+  ])('sends one message, and still shows its turn, when that comes %s', (_when, events) => {
+    messageStore.resumeQueue(SID);
+    for (const e of events) messageStore.ingestEvent(SID, e);
+
+    expect(sent()).toEqual(['go', 'a']);
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+    messageStore.ingestEvent(SID, init);
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+
+  it("ends the new turn on its own result when the stopped one never reports", () => {
+    messageStore.resumeQueue(SID);
+    for (const e of [synced, init, ended]) messageStore.ingestEvent(SID, e);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+
+  it('counts the stopped result as an end when nothing was sent since', () => {
+    messageStore.ingestEvent(SID, ended);
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+});
+
 describe('loadOlderEvents replays only messages', () => {
   const ID = 'older-page';
   const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;

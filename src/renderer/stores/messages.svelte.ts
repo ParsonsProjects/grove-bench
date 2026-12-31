@@ -620,6 +620,9 @@ class MessageStore {
    *  Holds the Agent calls of the background subagents that outlive the stop
    *  (an interrupt): theirs still show. */
   private stoppingSession: Record<string, ReadonlySet<string>> = {};
+  /** Threads whose turn the user stopped and whose result hasn't come. With
+   *  another message sent since, that result says nothing about its turn. */
+  private stoppedTurns: Record<string, true> = {};
   /** MCP and limit questions that came during a stop background subagents
    *  outlive. They don't say who asks, so they wait for its end: the ones
    *  still open then are shown (see onModeSync). */
@@ -2379,6 +2382,7 @@ class MessageStore {
    *  is the one that starts in its place. */
   markSessionStopped(sessionId: string, opts?: { byUser?: boolean; keepBackground?: boolean; agentGone?: boolean }) {
     if (opts?.byUser) {
+      if (this.getIsRunning(sessionId)) this.stoppedTurns[sessionId] = true;
       this.userStops.set(sessionId, this.userStopCount(sessionId) + 1);
       this.keepQueuePaused(sessionId);
     }
@@ -2763,6 +2767,7 @@ class MessageStore {
           // it starts the agent again.
           this.pauseQueue(sessionId);
         }
+        if (this._replayBuffer === null) delete this.stoppedTurns[sessionId];
         this.settleReplayedToolCalls(sessionId, true);
         this.flushStreamingText(sessionId);
         this.streamingThinking[sessionId] = '';
@@ -2976,6 +2981,9 @@ class MessageStore {
     if (!this.awaitingResponse[sessionId]) {
       this.setIsRunning(sessionId, false);
     }
+    // The next turn begins once the stop is done (onModeSync), so the stopped
+    // one can't report any more.
+    if (!this.stoppingSession[sessionId]) delete this.stoppedTurns[sessionId];
     delete this.stoppingSession[sessionId];
     delete this.userExplicitMode[sessionId];
     this.modelBySession[sessionId] = event.model;
@@ -3323,6 +3331,12 @@ class MessageStore {
   }
 
   private onResult(sessionId: string, event: Extract<AgentEvent, { type: 'result' }>) {
+    // The stopped turn's, with the next message (Resume, say) already on its
+    // way: that one's turn is only starting.
+    if (this._replayBuffer === null && this.stoppedTurns[sessionId]) {
+      delete this.stoppedTurns[sessionId];
+      if (this.awaitingResponse[sessionId]) return;
+    }
     // Desktop notification anchored to the SDK's authoritative end-of-turn
     // event (live only) — a crashed or stopped session never produces one, so
     // it can't claim a turn "finished" that actually died. Main gates on
@@ -3370,12 +3384,13 @@ class MessageStore {
     // Turn finished — the agent is free for the next queued prompt. A steer
     // still in its hold missed the turn, so it goes next. Not for a result
     // replayed from history: the steer belongs to the turn running now.
-    if (this._replayBuffer === null) this.queueHeldSteers(sessionId);
-    if (this._replayBuffer === null) this.sendMessageAfterClear(sessionId, event.isError);
     // A turn that failed (a sign-in that expired, the service down) would
     // likely fail for each one queued, until none are left. Not one the user
     // stopped: that paused the queue, and they may have resumed it since.
-    if (event.isError && this._replayBuffer === null && !this.stoppingSession[sessionId]) this.pauseQueue(sessionId);
+    const failed = event.isError && !this.stoppingSession[sessionId];
+    if (this._replayBuffer === null) this.queueHeldSteers(sessionId, { pause: failed });
+    if (this._replayBuffer === null) this.sendMessageAfterClear(sessionId, event.isError);
+    if (failed && this._replayBuffer === null) this.pauseQueue(sessionId);
     this.flushQueue(sessionId);
   }
 
@@ -3904,7 +3919,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.stoppingSession, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
