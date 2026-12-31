@@ -162,8 +162,7 @@ class MemoryStore {
     if (this.eventsSubscribed) return;
     this.eventsSubscribed = true;
     window.groveBench.onMemoryCompactEvent((e) => this.handleCompactionEvent(e));
-    const { onMemoryChanged } = window.groveBench as { onMemoryChanged?: (cb: (repoPath: string) => void) => () => void };
-    onMemoryChanged?.((repo) => void this.follow(repo));
+    window.groveBench.onMemoryChanged((repo) => void this.follow(repo));
   }
 
   /** The project being read again because its memory changed, and whether it

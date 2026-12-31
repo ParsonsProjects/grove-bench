@@ -44,6 +44,30 @@ describe('MemoryPanel', () => {
     expect(await screen.findByRole('combobox', { name: 'Folder' })).toBeInTheDocument();
   });
 
+  it('says beside a convention when a change to it reaches open threads', async () => {
+    const entry = (relativePath: string) => ({ relativePath, title: relativePath, folder: relativePath.split('/')[0], updatedAt: '', touchedAt: '' });
+    mockGroveBench.memoryList.mockResolvedValue([entry('conventions/css.md'), entry('repo/overview.md')]);
+    mockGroveBench.memoryRead.mockImplementation((_repo: string, path: string) => Promise.resolve(`text of ${path}`));
+    render(MemoryPanel, { open: true, onclose: vi.fn() });
+    const open = async (path: string) => {
+      await fireEvent.click(await waitFor(() => {
+        const row = document.querySelector(`[data-path="${path}"]`);
+        if (!row) throw new Error(`${path} isn't listed yet`);
+        return row;
+      }));
+      await screen.findByText(`text of ${path}`);
+    };
+    const note = /A thread that is open gets a change with its next message after a \/clear/;
+
+    await open('repo/overview.md');
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+    await open('conventions/css.md');
+    expect(screen.getByText(note)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(await screen.findByRole('textbox', { name: 'Edit conventions/css.md' })).toBeInTheDocument();
+    expect(screen.getByText(note)).toBeInTheDocument();
+  });
+
   describe('Archived folder', () => {
     const NOTE = {
       relativePath: '_pruned-sessions/1775001600000-sessions__fix-ipc.md',
@@ -444,8 +468,8 @@ describe('MemoryPanel', () => {
   it('names the conventions too long to be loaded in full', async () => {
     const stats = { promptBytes: 100, budgetBytes: 16_384, fileCount: 3, sessionNoteCount: 0, fullFiles: ['conventions/css.md'], unlistedFiles: [], lastCompactedAt: null };
     mockGroveBench.memoryStats
-      .mockResolvedValueOnce({ ...stats, unloadedConventions: ['conventions/tests.md', 'conventions/git.md'] } as never)
-      .mockResolvedValueOnce({ ...stats, unloadedConventions: [] } as never);
+      .mockResolvedValueOnce({ ...stats, unloadedConventions: ['conventions/tests.md', 'conventions/git.md'] })
+      .mockResolvedValueOnce({ ...stats, unloadedConventions: [] });
     render(MemoryPanel, { open: true, onclose: vi.fn() });
     expect(await screen.findByText('2 conventions are too long to be loaded in full')).toBeInTheDocument();
     expect(screen.getByText(/conventions\/tests\.md, conventions\/git\.md/)).toBeInTheDocument();
@@ -505,15 +529,12 @@ describe('MemoryPanel', () => {
   describe('while an agent changes the memory', () => {
     /** What main sends when a project's memory changed. */
     let changed: (repoPath: string) => void = () => {};
-    const api = mockGroveBench as unknown as { onMemoryChanged?: unknown };
-    const real = api.onMemoryChanged;
     beforeEach(() => {
-      api.onMemoryChanged = vi.fn((cb: typeof changed) => { changed = cb; return () => {}; });
+      mockGroveBench.onMemoryChanged.mockImplementationOnce((cb) => { changed = cb; return () => {}; });
       // Subscribes once in the app's life, whatever ran before this
       (memoryStore as unknown as { eventsSubscribed: boolean }).eventsSubscribed = false;
       memoryStore.init();
     });
-    afterEach(() => { api.onMemoryChanged = real; });
 
     const rows = () => [...document.querySelectorAll<HTMLElement>('[data-path]')].map((row) => row.dataset.path);
     async function openOn(content: string) {

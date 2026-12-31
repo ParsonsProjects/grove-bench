@@ -322,7 +322,7 @@
 
   // ─── Budget meter ───
   /** Files in conventions/ there was no room for in full. */
-  const unloadedConventions = $derived((memoryStore.stats as { unloadedConventions?: string[] } | null)?.unloadedConventions ?? []);
+  const unloadedConventions = $derived(memoryStore.stats?.unloadedConventions ?? []);
   const budgetPct = $derived(memoryStore.stats
     ? Math.min(100, Math.round((memoryStore.stats.promptBytes / memoryStore.stats.budgetBytes) * 100))
     : 0);
@@ -519,6 +519,14 @@
           {/if}
         </div>
 
+        {#snippet reaches(path: string)}
+          {#if path.toLowerCase().startsWith('conventions/')}
+            <p class="text-xs text-muted-foreground mb-2">
+              New threads get this at once. A thread that is open gets a change with its next message after a /clear, or after its agent starts again.
+            </p>
+          {/if}
+        {/snippet}
+
         <!-- File content area -->
         <div class="flex-1 min-w-0 flex flex-col overflow-hidden">
           {#if edit}
@@ -531,6 +539,7 @@
                 </Button>
               </div>
             </div>
+            {@render reaches(edit.path)}
             {#if asking}
               {@const question = asking}
               <Confirm
@@ -564,7 +573,9 @@
               </div>
             </div>
 
-            {#if file.archived}
+            {#if !file.archived}
+              {@render reaches(file.path)}
+            {:else}
               <p class="text-xs text-muted-foreground mb-2">
                 Thread note{selectedArchivedNote ? `, archived ${formatDay(selectedArchivedNote.archivedAt)}` : ', archived'}.
                 Read-only. Agents can still find it by searching memory and may take it as current, so delete it if it's wrong.
