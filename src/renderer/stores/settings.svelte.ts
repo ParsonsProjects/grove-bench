@@ -37,6 +37,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   projectSettings: {},
   theme: 'system',
   alwaysOnTop: false,
+  logLevel: 'debug',
   autoDownloadUpdates: true,
   repoColors: {},
   groveCharacters: true,

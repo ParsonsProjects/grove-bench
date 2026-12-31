@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
+import type { LogLevel } from '../shared/types.js';
 import { createRotatingLog } from './rotating-log.js';
 
 const MAX_FILES = 5;
@@ -8,15 +9,21 @@ const MAX_SIZE = 10 * 1024 * 1024; // 10MB
 /** Build fingerprint, written at the top of each log stream. */
 const BUILD_FINGERPRINT = '2d52bc0cc68e';
 
-type Level = 'debug' | 'info' | 'warn' | 'error';
+type Level = LogLevel | 'error';
 const LEVEL_RANK: Record<Level, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 
-/** Minimum level written to disk. Override with GROVE_LOG_LEVEL=info|warn|error. */
-function resolveMinLevel(): Level {
+/** GROVE_LOG_LEVEL=debug|info|warn|error, which goes over the setting. */
+function envLevel(): Level | null {
   const env = (process.env.GROVE_LOG_LEVEL || '').toLowerCase();
-  return env in LEVEL_RANK ? (env as Level) : 'debug';
+  return Object.hasOwn(LEVEL_RANK, env) ? (env as Level) : null;
 }
-const minLevel = resolveMinLevel();
+/** Minimum level written to disk. Everything, until the settings are read. */
+let minLevel: Level = envLevel() ?? 'debug';
+
+/** Settings > Diagnostics: what to write from now on. */
+export function setLogLevel(level: LogLevel): void {
+  minLevel = envLevel() ?? level;
+}
 
 let logDir: string;
 
@@ -29,14 +36,14 @@ export function getLogDir(): string {
   return logDir;
 }
 
-function getLogPath(): string {
+export function appLogPath(): string {
   return path.join(getLogDir(), 'grove-bench.log');
 }
 
 /** The log file, rotated by size (rotating-log.ts), each stream headed with
  *  the build it came from. */
 const logFile = createRotatingLog({
-  path: getLogPath,
+  path: appLogPath,
   maxSize: MAX_SIZE,
   maxFiles: MAX_FILES,
   header: () => formatMessage('INFO', `build ${BUILD_FINGERPRINT}`),

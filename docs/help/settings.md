@@ -189,13 +189,13 @@ Small jobs normally start the thread's own agent for one short reply. A model AP
    - **Next prompt suggestions**: sends your messages and the agent's last reply, when **Also suggest with other agents** is on. Claude Code still makes its own
 
 - A ticked job sends its text to that provider whichever agent the thread is on. Everything else stays on the thread's agent, memory compaction and skill suggestions included
-- If the model API fails, or has no model picked, the job fails: nothing is sent to the agent instead. A commit message or a refreshed goal shows the error, and the thread says so when saving to memory failed three times in a row; the others are in the app log
+- If the model API fails, or has no model picked, the job fails: nothing is sent to the agent instead. A commit message or a refreshed goal shows the error, and the thread says so when saving to memory failed three times in a row; the others are in the [app log](#field-notes-diagnostics)
 - Changing the provider or the address clears the model and the ticks, so you choose again what the new one gets
 - Your project's instruction files (such as `CLAUDE.md`) aren't sent, so rules you keep there for commit messages or branch names don't apply. The **Branch naming rule** in Settings does
 - A local model needs room: give it at least 32,000 tokens of context. Ollama gives 4,000 on a graphics card with less than 24 GB of memory unless you raise it ([Ollama: context length](https://docs.ollama.com/context-length)), and then only sees part of a large commit
 - A job gets up to a minute (memory notes three), or five on Ollama, LM Studio or another server
 - Branch names, thread goals, memory notes and suggestions stop being tried in a thread after a few failures. **Try it** working starts them again
-- It isn't counted in the Usage dialog or the spend limits. Each request's tokens are in the app log
+- It isn't counted in the Usage dialog or the spend limits. Each request's tokens are in the [app log](#field-notes-diagnostics), unless it keeps only warnings and errors
 
 ## Tool shed (MCP servers)
 
@@ -228,7 +228,9 @@ Browse and manage MCP server plugins that extend the agent's capabilities. Plugi
 
 ## Field notes (Diagnostics)
 
-For tracking down slowness. Nothing here leaves your computer.
+For finding out what went wrong, and for tracking down slowness. Nothing here leaves your computer.
 
+- **Read the app log**: what Grove Bench did and what went wrong, such as why a background job failed. **Show app log** opens it, newest first; so does **App log** in the [command palette](keyboard-shortcuts.md#command-palette). Show only **Warnings** or **Errors**, or type words to look for. **Copy** takes every entry that matches, also those further down than it shows, and **Show in folder** selects the file (`grove-bench.log`). Only the newest part, about 1 MB, is read here; the folder has the rest. It can hold file paths, branch names and command output, so look it over before you send any of it to someone
+- **What the app log keeps**: **Everything** (the default), **No debug lines**, or **Warnings and errors**, from the moment you change it. Keep everything if you mean to report a problem. The log never takes more than about 50 MB either way. The `GROVE_LOG_LEVEL` environment variable (`debug`, `info`, `warn` or `error`) goes over this setting
 - **Performance log**: freezes (when the app stopped responding, and what it was doing), how long each new thread, resume and wake took step by step, how long each memory compaction call took, and a summary every 10 minutes are written to `performance.log` in the logs folder. The summary includes how much memory the agents use, with everything they started (MCP servers, shells, dev servers), by program, and the largest of those processes. **Show performance log** opens the folder with it selected. Send it along when reporting something slow, or when the app uses a lot of memory
 - **Record a performance trace**: records what every part of the app does for 10 seconds and saves it as a file. Start it, then do the slow thing, such as starting a new thread. Open the file at ui.perfetto.dev. It holds timings, file paths and page addresses, not thread text. The newest 5 are kept

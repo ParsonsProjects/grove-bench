@@ -686,6 +686,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.send(IPC.APP_REPORT_TIMING, report),
   logIdle: (line: string) => ipcRenderer.send(IPC.APP_LOG_IDLE, line),
   recordPerformanceTrace: () => ipcRenderer.invoke(IPC.PERF_RECORD_TRACE),
+  readAppLog: () => ipcRenderer.invoke(IPC.APP_LOG_READ),
+  showAppLog: () => ipcRenderer.invoke(IPC.APP_LOG_SHOW),
   showPerformanceFile: (which: 'log' | 'trace') => ipcRenderer.invoke(IPC.PERF_SHOW_FILE, which),
 
   // Taskbar attention badge

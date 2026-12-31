@@ -5,6 +5,7 @@ import { memoryStore } from '../stores/memory.svelte.js';
 import { bookmarkStore } from '../stores/bookmarks.svelte.js';
 import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { boardStore } from '../stores/board.svelte.js';
+import { appLogStore } from '../stores/appLog.svelte.js';
 import { diskSpaceStore } from '../stores/diskSpace.svelte.js';
 import { helpStore } from '../stores/help.svelte.js';
 import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
@@ -13,7 +14,7 @@ import { SETTINGS_SECTIONS } from './settings-search.js';
 /**
  * The pages the finder and the command palette (lib/app-commands.ts) can go
  * to beside threads: a project's Follow-ups, Memory and Skills, the board,
- * Bookmarks, Disk space, Help and each part of Settings.
+ * Bookmarks, Disk space, the App log, Help and each part of Settings.
  * So a page you rarely use is a few letters away ("mem api") and needs no
  * button of its own.
  */
@@ -49,6 +50,7 @@ export function allPages(): FinderPage[] {
     ...(settingsStore.current.boardView ? [{ id: 'board', label: 'Board', showing: boardStore.open, open: () => boardStore.show() }] : []),
     { id: 'bookmarks', label: 'Bookmarks', open: () => bookmarkStore.showDrawer() },
     { id: 'disk-space', label: 'Disk space', open: () => diskSpaceStore.show() },
+    { id: 'app-log', label: 'App log', open: () => appLogStore.show() },
     { id: 'help', label: 'Help', open: () => helpStore.show() },
     ...SETTINGS_SECTIONS.map((s) => ({ id: `settings:${s.id}`, label: `Settings: ${s.label}`, open: () => settingsStore.openAt(s.id) })),
   ];
