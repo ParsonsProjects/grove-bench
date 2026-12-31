@@ -129,6 +129,16 @@ describe('extractJsonObject', () => {
     expect(extractJsonObject(text)).toBe('{"content":"see {this} and \\"that}\\""}');
   });
 
+  it('finds it after text with braces, or a small object, of its own', () => {
+    const answer = '{"files":[],"sessionNote":null}';
+    expect(extractJsonObject(`The user prefers \`import { x }\` and {"type":"module"}.\n\`\`\`json\n${answer}\n\`\`\`\nI left {"files":[]} out.`)).toBe(answer);
+  });
+
+  it("doesn't take a piece of an object that was cut off or isn't JSON", () => {
+    expect(extractJsonObject('{"files":[{"action":"skip","path":"a.md"}, {"action":')).toBeNull();
+    expect(extractJsonObject('{"files":[{"action":"skip"},]}')).toBeNull();
+  });
+
   it('returns null when there is no balanced object', () => {
     expect(extractJsonObject('no json here')).toBeNull();
     expect(extractJsonObject('{"unterminated": 1')).toBeNull();

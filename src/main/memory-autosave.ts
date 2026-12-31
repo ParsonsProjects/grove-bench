@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { logger } from './logger.js';
 import * as memory from './memory.js';
+import { searchWords } from './memory-search.js';
 import * as memoryCompact from './memory-compact.js';
 import * as settings from './settings.js';
 import { subagentParent, type AgentEvent, type MemoryEntry } from '../shared/types.js';
@@ -158,7 +159,8 @@ export function memoryFilesTouched(events: AgentEvent[]): string[] {
   return paths;
 }
 
-/** Folder names and common words that say nothing about a file's topic. */
+/** Folder names and common words that say nothing about a file's topic, on
+ *  top of the ones searchWords leaves out. */
 const IGNORED_WORDS = new Set([
   'repo', 'conventions', 'architecture', 'sessions', 'memory', 'note', 'notes', 'file', 'files',
   'this', 'that', 'with', 'from', 'have', 'will', 'into', 'when', 'what', 'which', 'there', 'their',
@@ -166,13 +168,13 @@ const IGNORED_WORDS = new Set([
   'some', 'more', 'other', 'each', 'does', 'used', 'uses', 'using', 'make', 'need', 'like', 'just',
 ]);
 
-/** Distinct words of four letters or more, camelCase split, lower case. */
+/** Chinese, Japanese and Korean, whose words are often two characters. */
+const SHORT_WORDS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+/** Distinct words as memory search splits them, in any alphabet. Shorter
+ *  than four letters they say little, but where words are that short. */
 function topicWords(text: string): Set<string> {
-  const words = new Set<string>();
-  for (const w of text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)) {
-    if (w.length >= 4 && !IGNORED_WORDS.has(w)) words.add(w);
-  }
-  return words;
+  return new Set(searchWords(text).filter(w => (w.length >= 4 || SHORT_WORDS.test(w)) && !IGNORED_WORDS.has(w)));
 }
 
 export interface ExtractionContext {
@@ -477,8 +479,7 @@ interface Extraction {
 /** The model's reply, without the entries that aren't in the format asked
  *  for, so one bad entry doesn't cost the rest. Throws when none of it is. */
 function parseExtraction(reply: string): ExtractionResult {
-  // The first balanced object, so fences or trailing commentary don't waste
-  // the whole extraction.
+  // So fences or text around it don't waste the whole extraction.
   const jsonText = extractJsonObject(reply);
   if (!jsonText) throw new Error('its answer was not in the format asked for');
   const raw = JSON.parse(jsonText) as { files?: unknown; sessionNote?: unknown };

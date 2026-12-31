@@ -807,6 +807,15 @@ describe('compactMemory', () => {
     });
   });
 
+  it('reads a plan and a merge after text with braces of its own', async () => {
+    writeMemory('repo/a.md', 'A', 'a body');
+    const json = (reply: unknown) => `They say \`import { x }\`.\n${JSON.stringify(reply)}`;
+    mockAdapter.generateText.mockReset()
+      .mockResolvedValueOnce(json(groupOf('repo/a.md')))
+      .mockResolvedValueOnce(json({ files: [{ action: 'update', path: 'repo/a.md', content: 'a tidied', reason: 'tidied' }] }));
+    expect((await compactMemory({ repoPath: REPO })).changes).toEqual([{ action: 'update', path: 'repo/a.md', reason: 'tidied' }]);
+  });
+
   it('leaves files untouched when the plan is not JSON', async () => {
     writeMemory('repo/overview.md', 'Overview', 'important fact');
     mockAdapter.generateText.mockResolvedValue('not json at all');
