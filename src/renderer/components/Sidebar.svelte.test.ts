@@ -2780,6 +2780,28 @@ describe('Sidebar remove project', () => {
     await waitFor(() => expect(removeRepo).toHaveBeenCalledWith('/repo-a'));
   });
 
+  it('keeps a new thread with a message when its project goes, and drops an empty one', async () => {
+    store.sessions = store.sessions.filter((s) => s.repoPath !== '/repo-a');
+    try {
+      draftStore.open('/repo-a');
+      draftStore.setText('Fix the login bug');
+      await openRemoveDialog();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+      await waitFor(() => expect(store.repos).toEqual(['/repo-b']));
+      expect(draftStore.draft?.text).toBe('Fix the login bug');
+
+      cleanup();
+      store.repos = ['/repo-a', '/repo-b'];
+      draftStore.setText('');
+      await openRemoveDialog();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+      await waitFor(() => expect(store.repos).toEqual(['/repo-b']));
+      expect(draftStore.draft).toBeNull();
+    } finally {
+      draftStore.discard();
+    }
+  });
+
   it('only holds Remove for a failed commits check when the branches go too', async () => {
     mockGroveBench.getBranchCommits.mockImplementation((async (id: string) => (
       id === 'w1' ? { commits: [], error: 'fatal: bad object' } : { commits: [] }

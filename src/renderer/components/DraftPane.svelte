@@ -10,6 +10,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { store } from '../stores/sessions.svelte.js';
   import { draftStore, type Draft } from '../stores/draft.svelte.js';
+  import { NEW_THREAD, unsentStore } from '../stores/unsent.svelte.js';
   import { followUpsStore } from '../stores/followUps.svelte.js';
   import { byFollowUpPriority, isFollowUpOpen } from '../../shared/follow-ups.js';
   import { agentsStore } from '../stores/agents.svelte.js';
@@ -174,6 +175,7 @@
   });
 
   onMount(() => {
+    void draftStore.checkRestored();
     void agentsStore.load().finally(() => { agentsTried = true; });
     textEl?.focus();
     if (draftStore.attachFailed) showDropMessage(draftStore.attachFailed, true, 12_000);
@@ -293,6 +295,14 @@
     dropMessage = { text, isError };
     dropMessageTimer = setTimeout(() => { dropMessage = null; }, ms);
   }
+
+  // Part of the message couldn't be saved for a restart.
+  $effect(() => {
+    const unsaved = unsentStore.notice;
+    if (unsaved?.id !== NEW_THREAD) return;
+    unsentStore.notice = null;
+    untrack(() => showDropMessage(unsaved.text, unsaved.isError, 12_000));
+  });
 
   function removeAttachment(index: number) {
     draftStore.removeAttachment(index);

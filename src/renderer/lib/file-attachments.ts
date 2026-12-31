@@ -81,6 +81,16 @@ export type AttachedFile =
 
 export type AttachmentKind = AttachedFile['type'];
 
+/** Whether something read back from storage is an attachment. */
+export function isAttachedFile(value: unknown): value is AttachedFile {
+  if (!value || typeof value !== 'object') return false;
+  const f = value as Record<string, unknown>;
+  if (typeof f.name !== 'string') return false;
+  if (f.type === 'text') return typeof f.content === 'string';
+  if (typeof f.dataUrl !== 'string') return false;
+  return f.type === 'image' || (f.type === 'file' && typeof f.mediaType === 'string' && typeof f.size === 'number');
+}
+
 export interface ProcessedFiles {
   files: AttachedFile[];
   skipped: string[];

@@ -39,6 +39,12 @@ Halfway through a message and need to send something else first? Press **Alt+S**
 
 Each thread has its own list, and it is still there after a restart. Large images and files may not be: a note tells you when they are too big to save.
 
+## Unsent Messages
+
+A message you haven't sent is saved on this PC as you type, with its attachments, so it is still in its message box after a restart. That goes for each thread's box, and for a new thread you haven't started: its row is at the top of the sidebar's list. The saved copy goes when you send the message, clear it, or delete the thread.
+
+Large images and files may not be saved: a note tells you when they are too big. The text is kept either way.
+
 If a new thread can't start, its first message goes back to the new thread's message box. Anything else you wrote in it, queued or not, is put aside for the next thread you start. So is the first message, if you have begun another new thread by then.
 
 ## File References

@@ -1,4 +1,4 @@
-import type { AttachedFile } from '../lib/file-attachments.js';
+import { isAttachedFile, type AttachedFile } from '../lib/file-attachments.js';
 
 /**
  * Messages put aside in a thread (Alt+S in the message box), to bring back
@@ -35,7 +35,8 @@ function isStashed(value: unknown): value is StashedPrompt {
 function load(sessionId: string): StashedPrompt[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_PREFIX + sessionId) ?? '[]');
-    return Array.isArray(parsed) ? parsed.filter(isStashed) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isStashed).map((p) => ({ ...p, attachments: p.attachments.filter(isAttachedFile) }));
   } catch {
     return [];
   }

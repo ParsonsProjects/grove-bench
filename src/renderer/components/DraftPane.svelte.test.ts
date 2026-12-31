@@ -4,6 +4,7 @@ import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-li
 import { mockGroveBench } from '../__mocks__/setup.js';
 import DraftPane from './DraftPane.svelte';
 import { clearOpenPrsForTests } from '../lib/open-prs.js';
+import { NEW_THREAD, unsentStore } from '../stores/unsent.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { followUpsStore } from '../stores/followUps.svelte.js';
@@ -822,6 +823,13 @@ describe('DraftPane: threads and pull requests', () => {
     await waitFor(() => expect(draftStore.discarded?.attachments).toHaveLength(1));
     draftStore.undoDiscard();
     expect(draftStore.draft?.attachments.map((a) => a.name)).toEqual(['Thread: Login fix']);
+  });
+
+  it("says when the message can't all be saved for a restart", async () => {
+    render(DraftPane);
+    unsentStore.notice = { id: NEW_THREAD, text: 'Too big to save.', isError: false };
+    expect(await screen.findByText('Too big to save.')).toBeInTheDocument();
+    expect(unsentStore.notice).toBeNull();
   });
 
   describe('when another thread is opened while a pull request is read', () => {

@@ -158,7 +158,12 @@ function createWindow() {
   // to a shutdown/restart of the system or a user logout"), so what a quit
   // saves is saved here, synchronously. The turns cut off go first: app-state
   // is at most half a second behind, and each write leaves its file whole.
-  mainWindow.on('query-session-end', () => sessionManager.noteWorking());
+  // Chromium writes what the window saved (unsent messages, the queue) a few
+  // seconds late, and may not get to it once the session ends.
+  mainWindow.on('query-session-end', () => {
+    sessionManager.noteWorking();
+    mainWindow?.webContents.session.flushStorageData();
+  });
   mainWindow.on('session-end', () => {
     quitReason = 'windows';
     closeToTray.markQuitting();

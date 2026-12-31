@@ -14,7 +14,8 @@ import { NEXT_THREAD, promptStash } from './promptStash.svelte.js';
 import { todoStore } from './todo.svelte.js';
 import { pinStore } from './pins.svelte.js';
 import { snoozeStore } from './snooze.svelte.js';
-import { messageStore, type Unsent } from './messages.svelte.js';
+import { messageStore } from './messages.svelte.js';
+import { NEW_THREAD, unsentStore, type Unsent } from './unsent.svelte.js';
 import { arrivalScene } from './arrivalScene.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
@@ -137,8 +138,36 @@ const defaultStart = (repo: string, groupId?: string): DraftStart =>
     ? { kind: 'folder' }
     : newBranchStart(groupId ? groupStore.sharedBranch(groupId, repo) : '');
 
+/** The draft with a message left from the last run, or null. What it names
+ *  (its project, agent, branch) may be gone since: see checkRestored, and
+ *  start(), which says so. */
+function savedDraft(): Draft | null {
+  const saved = unsentStore.load(NEW_THREAD);
+  if (!saved) return null;
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
+  const texts = (v: unknown) => Object.entries(v && typeof v === 'object' ? v : {}).filter((e): e is [string, string] => typeof e[1] === 'string');
+  const s = saved.start as Record<string, unknown> | null | undefined;
+  const pr = s?.pr as Record<string, unknown> | undefined;
+  const start: DraftStart = s?.kind === 'folder' ? { kind: 'folder' }
+    : s?.kind === 'existing' ? {
+      kind: 'existing', branch: text(s.branch),
+      ...(typeof pr?.number === 'number' ? { pr: { number: pr.number, title: text(pr.title) } } : {}),
+    }
+    : { kind: 'new', branchName: text(s?.branchName), baseBranch: text(s?.baseBranch) };
+  const linked = texts(saved.linkedRepos).map(([, repo]) => repo);
+  return {
+    repoPath: text(saved.repoPath), agentId: text(saved.agentId), model: text(saved.model),
+    controls: Object.fromEntries(texts(saved.controls)), start, text: saved.text, attachments: saved.attachments,
+    ...(text(saved.groupId) ? { groupId: text(saved.groupId) } : {}),
+    ...(text(saved.newGroupName) ? { newGroupName: text(saved.newGroupName) } : {}),
+    ...(linked.length > 0 ? { linkedRepos: linked } : {}),
+    ...(text(saved.followUpId) ? { followUpId: text(saved.followUpId) } : {}),
+  };
+}
+
 class DraftStore {
-  draft = $state<Draft | null>(null);
+  /** Saved as it changes, so a restart brings back one with a message. */
+  draft = $state<Draft | null>(savedDraft());
   error = $state('');
   /** Models and controls the draft's agent offers (controls for the model
    *  the draft would start on). */
@@ -166,8 +195,38 @@ class DraftStore {
   discarded = $state<Draft | null>(null);
 
   /** Set aside for the landing (the title bar logo, Ctrl+G): kept, but not
-   *  shown until its sidebar row opens it again or a thread opens. */
-  aside = $state(false);
+   *  shown until its sidebar row opens it again or a thread opens. So is
+   *  one brought back from the last run. */
+  aside = $state(!!this.draft);
+  /** The draft is from the last run, and not checked yet (checkRestored). */
+  private restored = !!this.draft;
+
+  constructor() {
+    $effect.root(() => {
+      $effect(() => {
+        // Anything in it.
+        void $state.snapshot(this.draft);
+        unsentStore.save(NEW_THREAD, () => ({ text: '', attachments: [], ...(this.draft && hasMessage(this.draft) ? this.draft : {}) }));
+      });
+    });
+  }
+
+  /** Look up what a draft from the last run needs, once it is on screen. */
+  async checkRestored(): Promise<void> {
+    if (!this.restored) return;
+    this.restored = false;
+    await agentsStore.load();
+    const d = this.draft;
+    if (!d) return;
+    const gone = d.agentId;
+    if (agentsStore.loaded && gone && !agentsStore.get(gone)) {
+      this.setAgent(agentsStore.defaultId ?? '');
+      if (d.agentId !== gone) this.error = `The agent you picked for this message (${gone}) was removed, so it starts on ${agentsStore.get(d.agentId)?.displayName ?? d.agentId}. You can pick another at the bottom of the message box.`;
+    }
+    void this.loadAgentInfo();
+    void this.prefillBaseBranch(d.repoPath);
+    void this.refreshKind(d.repoPath);
+  }
 
   /** Counts the times the draft was asked for, so one already on screen
    *  puts the keyboard back in its message box (DraftPane). */

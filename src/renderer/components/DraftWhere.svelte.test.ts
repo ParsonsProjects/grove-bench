@@ -65,6 +65,15 @@ describe('DraftWhere', () => {
     await waitFor(() => expect(picker()).not.toBeInTheDocument());
   });
 
+  it('lets the one project left be picked when the draft\'s own was removed', async () => {
+    store.repos = ['/repo/two'];
+    render(DraftWhere);
+    await fireEvent.click(screen.getByTitle(/Where this thread runs/));
+    await fireEvent.click(screen.getByRole('button', { name: /^Project one/ }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'two' }));
+    expect(draftStore.draft?.repoPath).toBe('/repo/two');
+  });
+
   it('says what sending will do, and lets the project and branch be changed', async () => {
     render(DraftWhere);
     await fireEvent.click(screen.getByRole('button', { name: 'Where this thread runs: one, new branch' }));
