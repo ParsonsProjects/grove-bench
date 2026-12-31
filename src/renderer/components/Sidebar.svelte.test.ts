@@ -2556,6 +2556,23 @@ describe('Sidebar delete conversation', () => {
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('It worked in the project folder itself, so no files are deleted.');
+  });
+
+  it('names the thread it deletes, whatever it worked in', async () => {
+    store.activeSessionId = null;
+    useView('projects');
+    const base = { id: 's2', branch: 'fix-parser', displayName: 'Mend the parser', repoPath: '/repo-a', status: 'stopped' };
+    for (const [over, words] of [
+      [{}, 'This removes Mend the parser and its copy of the project (the worktree for fix-parser).'],
+      [{ direct: true }, 'This stops Mend the parser and removes it. It worked in the project folder on fix-parser, so no files are deleted.'],
+      [{ direct: true, noGit: true }, 'This stops Mend the parser and removes it. It worked in the project folder itself, so no files are deleted.'],
+    ] as const) {
+      store.sessions = [{ ...base, ...over }] as any;
+      render(Sidebar);
+      await fireEvent.click(await screen.findByTitle('Delete thread'));
+      expect((await screen.findByRole('dialog')).textContent?.replace(/\s+/g, ' ')).toContain(words);
+      cleanup();
+    }
     expect(screen.queryByText('Also delete the branch')).toBeNull();
   });
 

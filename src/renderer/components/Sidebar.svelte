@@ -2733,18 +2733,19 @@
 {#if confirmDestroyId}
   {@const session = store.sessions.find(s => s.id === confirmDestroyId)}
   {@const branch = session?.branch ?? 'unknown'}
+  {#snippet name()}{#if session}<span class="text-foreground font-medium">{sessionRowLabel(session)}</span>{:else}the thread{/if}{/snippet}
   <Dialog.Root open={true} onOpenChange={(o) => { if (!o) confirmDestroyId = null; }}>
     <Dialog.Content class="max-w-sm">
       <Dialog.Header>
         <Dialog.Title>Delete thread?</Dialog.Title>
         <Dialog.Description>
           {#if session?.noGit}
-            This stops the thread and removes it. It worked in the project folder itself, so no files are deleted.
+            This stops {@render name()} and removes it. It worked in the project folder itself, so no files are deleted.
           {:else if session?.direct}
-            This stops the thread and removes it. It worked in the project folder on
+            This stops {@render name()} and removes it. It worked in the project folder on
             <span class="text-foreground font-medium">{branch}</span>, so no files are deleted.
           {:else}
-            This removes the thread and its copy of the project (the worktree for
+            This removes {@render name()} and its copy of the project (the worktree for
             <span class="text-foreground font-medium">{branch}</span>).
           {/if}
         </Dialog.Description>
