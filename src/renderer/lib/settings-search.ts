@@ -7,6 +7,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'agents', grove: 'Grovekeepers', label: 'Agents', description: 'Sign-in, models and defaults for each agent, and settings for all of them.' },
   { id: 'permissions', grove: 'The gate', label: 'Permissions', description: 'What agents may do without asking you first.' },
   { id: 'git', grove: 'Branches & roots', label: 'Git & worktrees', description: 'How new threads get their branch and worktree.' },
+  { id: 'projects', grove: 'Plots', label: 'Projects', description: "One project's own settings, where it differs from the rest." },
   { id: 'notifications', grove: 'Bells', label: 'Notifications', description: 'Desktop notifications and taskbar alerts.' },
   { id: 'limits', grove: 'Fences', label: 'Limits & alerts', description: 'Plan usage alerts, and limits on spend and long turns that pause a thread to ask you.' },
   { id: 'usage', grove: 'The harvest', label: 'Usage', description: 'Cost, tokens and agent time across every thread and model.' },
@@ -75,6 +76,12 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: 'notify-test', section: 'notifications', label: 'Send a test notification', keywords: 'check working focus assist do not disturb' },
   { id: 'taskbar-flash', section: 'notifications', label: 'Flash the taskbar button' },
   { id: 'taskbar-badge', section: 'notifications', label: 'Badge the taskbar icon', keywords: 'count' },
+
+  { id: 'project', section: 'projects', label: 'Project', keywords: 'repository per project own settings' },
+  { id: 'project-base-branch', section: 'projects', label: "A project's base branch", keywords: 'main master develop per project' },
+  { id: 'project-branch-rule', section: 'projects', label: "A project's branch naming rule", keywords: 'ticket prefix per project' },
+  { id: 'project-permission-mode', section: 'projects', label: "A project's permission mode", keywords: 'ask plan edit auto read-safe default per project' },
+  { id: 'project-copy-files', section: 'projects', label: 'Files to copy into new worktrees', keywords: '.env environment npmrc untracked ignored config secrets' },
 
   { id: 'plan-usage-alert', section: 'limits', label: 'Plan usage alert', keywords: 'rate limit 5-hour weekly percent warning runway' },
   { id: 'thread-spend-limit', section: 'limits', label: 'Spend limit per thread', keywords: 'cost budget dollars money cap pause' },

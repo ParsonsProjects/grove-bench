@@ -13,7 +13,7 @@
   const folderTooLong = $derived(!folderError && worktreeFolderTooLong(settingsStore.draft.worktreeFolder));
 </script>
 
-<SettingsGroup title="New branches">
+<SettingsGroup title="New branches" description="For every project. One project can have its own, under Projects.">
   <SettingRow
     setting="default-base-branch"
     label="Default base branch"

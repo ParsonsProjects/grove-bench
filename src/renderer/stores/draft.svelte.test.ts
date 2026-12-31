@@ -1169,6 +1169,28 @@ describe('draftStore review fixes', () => {
     expect(draftStore.buildOpts(draftStore.draft!, '').permissionMode).toBeUndefined();
   });
 
+  it("shows the project's own mode and base branch", async () => {
+    settingsStore.current = {
+      ...settingsStore.current, defaultBaseBranch: 'develop', adapterDefaults: { 'claude-code': { permissionMode: 'acceptEdits' } },
+      projectSettings: { '/repo/one': { baseBranch: 'next', permissionModes: { 'claude-code': 'plan' } } },
+    };
+    try {
+      draftStore.open('/repo/one');
+      await settle();
+      expect(draftStore.controlValue('permissionMode')).toBe('plan');
+      expect(draftStore.draft?.start).toMatchObject({ kind: 'new', baseBranch: 'next' });
+      // Main applies the same one: only what is picked is sent.
+      expect(draftStore.buildOpts(draftStore.draft!, 'next').permissionMode).toBeUndefined();
+
+      draftStore.open('/repo/two');
+      await settle();
+      expect(draftStore.controlValue('permissionMode')).toBe('acceptEdits');
+      expect(draftStore.draft?.start).toMatchObject({ kind: 'new', baseBranch: 'develop' });
+    } finally {
+      settingsStore.current = { ...settingsStore.current, defaultBaseBranch: '', projectSettings: {} };
+    }
+  });
+
   it('refuses to start in a project that was removed', async () => {
     draftStore.open('/repo/one');
     await settle();

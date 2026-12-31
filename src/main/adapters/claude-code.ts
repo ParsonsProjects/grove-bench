@@ -35,6 +35,7 @@ import { mayUseProjectSettings } from '../project-trust.js';
 import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
 import { nonNegative } from '../../shared/limits.js';
+import { WRITTEN_BY_GROVE } from '../../shared/project-settings.js';
 import { attachedFilesNote } from './file-attachments.js';
 import { SteerTracker, STEER_HOLD_MS, type SteerObservation } from './claude-steers.js';
 import { ScheduleTracker } from './claude-schedules.js';
@@ -2087,7 +2088,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   // status` (DESIGN.md, "Allowed: the user's own Claude subscription").
   readonly cliSignIn: CliSignInDescriptor;
   readonly mcp = CLAUDE_MCP_SUPPORT;
-  readonly generatedFiles = ['.claude/settings.local.json'];
+  readonly generatedFiles = WRITTEN_BY_GROVE;
   readonly capabilities: AgentCapabilities = {
     permissions: true,
     permissionModes: true,

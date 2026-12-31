@@ -8,6 +8,7 @@
   import { helpStore } from '../stores/help.svelte.js';
   import { usageReportStore } from '../stores/usageReport.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { projectSettingsStore } from '../stores/projectSettings.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -20,6 +21,7 @@
   import AgentSettings from './settings/AgentSettings.svelte';
   import PermissionSettings from './settings/PermissionSettings.svelte';
   import GitSettings from './settings/GitSettings.svelte';
+  import ProjectSettings from './settings/ProjectSettings.svelte';
   import NotificationSettings from './settings/NotificationSettings.svelte';
   import LimitSettings from './settings/LimitSettings.svelte';
   import UsageReport from './UsageReport.svelte';
@@ -108,6 +110,12 @@
     untrack(() => { if (content) content.scrollTop = 0; });
   });
 
+  /** The project Settings > Projects shows has branches and worktrees. */
+  function projectHasGit(): boolean {
+    const repo = projectSettingsStore.path;
+    return !!repo && !store.isFolderProject(repo) && !store.isMissingProject(repo);
+  }
+
   /** Settings that only show in some setups, and when they do: search
    *  shouldn't offer a row that isn't there. */
   const SHOWN_WHEN: Record<string, () => boolean> = {
@@ -116,6 +124,11 @@
     'alpha-agents': () => agentsStore.list.some((a) => a.stage === 'alpha'),
     'claude-accounts': () => agentsStore.list.some((a) => a.capabilities.accounts && !a.account),
     'project-colors': () => store.repos.length > 0,
+    project: () => store.repos.length > 0,
+    'project-permission-mode': () => store.repos.length > 0,
+    'project-base-branch': projectHasGit,
+    'project-branch-rule': projectHasGit,
+    'project-copy-files': projectHasGit,
   };
   const results = $derived(
     searchSettings(query, visibleSections.map((s) => s.id)).filter((e) => SHOWN_WHEN[e.id]?.() ?? true),
@@ -300,6 +313,8 @@
                   <PermissionSettings ongoto={showSection} onhelp={openHelp} />
                 {:else if s.id === 'git'}
                   <GitSettings />
+                {:else if s.id === 'projects'}
+                  <ProjectSettings ongoto={showSection} />
                 {:else if s.id === 'notifications'}
                   <NotificationSettings />
                 {:else if s.id === 'limits'}

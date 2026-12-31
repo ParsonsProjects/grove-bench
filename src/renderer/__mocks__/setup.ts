@@ -1,6 +1,6 @@
 import { afterAll, vi } from 'vitest';
 import { configure } from '@testing-library/svelte';
-import type { GroveBenchAPI, OpenWorktreeFileResult, PrActionResult, PrUpdateResult, ThreadTurnState } from '../../shared/types.js';
+import type { GroveBenchAPI, ProjectCopyFiles, OpenWorktreeFileResult, PrActionResult, PrUpdateResult, ThreadTurnState } from '../../shared/types.js';
 import type { ThreadItems } from '../../shared/thread-items.js';
 import { DEFAULT_VIEW_ID, starterViews } from '../../shared/sidebar-views.js';
 import { DEFAULT_BOARD_VIEW_ID, starterBoardViews } from '../../shared/board-views.js';
@@ -112,6 +112,7 @@ const mockGroveBench = {
   gitCherryPick: vi.fn(() => Promise.resolve({ success: true } as import('../../shared/types.js').GitOpResult)),
   gitSquash: vi.fn(() => Promise.resolve({ success: true } as import('../../shared/types.js').GitOpResult)),
   getDefaultBranch: vi.fn(() => Promise.resolve('main')),
+  projectCopyFiles: vi.fn((_repoPath: string, patterns: string[] | null) => Promise.resolve({ patterns: patterns ?? ['.env'], files: [] as string[], tracked: 0, more: false, unignored: [] as string[] } as ProjectCopyFiles)),
   addRepo: vi.fn(() => Promise.resolve(null as import('../../shared/types.js').PickedProject | null)),
   rememberRepo: vi.fn(() => Promise.resolve()),
   repoKind: vi.fn(() => Promise.resolve('git' as import('../../shared/types.js').ProjectKind)),

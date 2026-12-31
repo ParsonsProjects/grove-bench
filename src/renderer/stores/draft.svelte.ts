@@ -20,6 +20,7 @@ import { NEW_THREAD, REFUSED_THREAD, unsentStore, type Unsent } from './unsent.s
 import { arrivalScene } from './arrivalScene.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { savedPermissionMode } from '../../shared/project-settings.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
 import { loadFirstSetup, saveFirstMessage } from '../lib/queue-storage.js';
 import { findControl } from '../lib/control-shortcuts.js';
@@ -722,7 +723,9 @@ class DraftStore {
     const offered = (v: string | undefined): v is string => !!v && descriptor.options.some((o) => o.value === v);
     const picked = d.controls[controlId];
     if (offered(picked)) return picked;
-    const saved = settingsStore.current.adapterDefaults?.[d.agentId]?.[controlId];
+    const saved = controlId === CONTROL_IDS.permissionMode
+      ? savedPermissionMode(settingsStore.current, d.repoPath, d.agentId)
+      : settingsStore.current.adapterDefaults?.[d.agentId]?.[controlId];
     return offered(saved) ? saved : descriptor.default;
   }
 
