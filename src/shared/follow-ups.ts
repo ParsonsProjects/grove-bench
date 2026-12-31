@@ -179,3 +179,18 @@ export function followUpPrompt(f: Pick<FollowUp, 'id' | 'title' | 'details' | 'f
     + "If it turns out it isn't needed, close it with followup_close and say why.)");
   return parts.join('\n\n');
 }
+
+/** Whether a first message is still about the follow-up it was opened from
+ *  (followUpPrompt), however you reworded it: it names it, has most of its
+ *  title's words, or a line of its details. */
+export function isAboutFollowUp(text: string, f: Pick<FollowUp, 'id' | 'title' | 'details'>): boolean {
+  const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  const has = new Set(words(text));
+  if (has.has(f.id.toLowerCase())) return true;
+  const all = [...new Set(words(f.title))];
+  // Short ones ("add", "the") are in any message.
+  const long = all.filter((w) => w.length > 3);
+  const title = long.length > 0 ? long : all;
+  if (title.filter((w) => has.has(w)).length * 2 > title.length) return true;
+  return f.details.split('\n').map((line) => line.trim()).some((line) => line.length >= 20 && text.includes(line));
+}

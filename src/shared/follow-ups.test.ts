@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyFollowUpsChange, followUpEndedAt, followUpPrompt, isFollowUpOpen, projectName, type FollowUp } from './follow-ups.js';
+import { applyFollowUpsChange, followUpEndedAt, followUpPrompt, isAboutFollowUp, isFollowUpOpen, projectName, type FollowUp } from './follow-ups.js';
 
 const fu = (id: string, extra: Partial<FollowUp> = {}): FollowUp => ({ id, repoPath: '/r', title: id, details: '', createdAt: 0, ...extra });
 
@@ -33,6 +33,29 @@ describe('projectName', () => {
   it("is the folder's name, whichever slashes the path uses", () => {
     expect(projectName('C:\\Code\\grove-bench')).toBe('grove-bench');
     expect(projectName('/home/me/api/')).toBe('api');
+  });
+});
+
+describe('isAboutFollowUp', () => {
+  const f = fu('a1b2c3', { title: 'Add tests for the token refresh', details: 'Where: src/auth.ts\nCover the path where it has expired.' });
+
+  it.each([
+    ['as it was written', followUpPrompt(f)],
+    ['with its own words over it', `Do this one first, please.\n\n${followUpPrompt(f)}`],
+    ['naming it', 'Something else to start with (follow-up a1b2c3)'],
+    ['with the title reworded', 'Write the tests that token refresh still needs'],
+    ['with only its details', 'Cover the path where it has expired.'],
+  ])('is, %s', (_how, text) => {
+    expect(isAboutFollowUp(text, f)).toBe(true);
+  });
+
+  it.each(['', 'Add a dark theme', 'Fix the tests on Windows', 'Where: the sidebar'])('is not, for %j', (text) => {
+    expect(isAboutFollowUp(text, f)).toBe(false);
+  });
+
+  it('goes by every word of a title of short ones', () => {
+    expect(isAboutFollowUp('Please fix it all', fu('x', { title: 'Fix it' }))).toBe(true);
+    expect(isAboutFollowUp('Is it done?', fu('x', { title: 'Fix it' }))).toBe(false);
   });
 });
 

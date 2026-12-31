@@ -40,7 +40,7 @@ Click **Start thread**. The new thread opens in the follow-up's project with the
 
 If you are already writing a new thread, Grove Bench shows that one instead and leaves your message as it is. Send or discard it, then start the follow-up.
 
-Once the thread starts, the follow-up says **Started in** with a link to it, and the button becomes **Start another**. If that thread is closed before the work is done, the follow-up says **Started before** instead, as it does on the board.
+Once the thread starts, the follow-up says **Started in** with a link to it, and the button becomes **Start another**. If you replaced its message with something else before sending, the thread isn't linked to it. If that thread is closed before the work is done, the follow-up says **Started before** instead, as it does on the board.
 
 ## Marking one done
 

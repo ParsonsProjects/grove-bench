@@ -28,7 +28,7 @@ import { attachmentPayload, isAttachedFile, type AttachedFile } from '../lib/fil
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 import { trackEvent } from '../lib/analytics.js';
 import { followUpsStore } from './followUps.svelte.js';
-import { followUpPrompt, type FollowUp } from '../../shared/follow-ups.js';
+import { followUpPrompt, isAboutFollowUp, type FollowUp } from '../../shared/follow-ups.js';
 import { buildReviewPrPrompt } from '../lib/pr-prompt.js';
 import type { OpenPrSummary } from '../../shared/types.js';
 
@@ -839,6 +839,12 @@ class DraftStore {
       const name = agentsStore.get(d.agentId)?.displayName ?? d.agentId;
       this.error = `${name} is turned off. Turn it on in Settings → Agents, or pick another agent at the bottom of the message box.`;
       return false;
+    }
+    // Emptied and used for other work: that thread isn't working on it.
+    const followUp = d.followUpId && followUpsStore.list.find((f) => f.id === d.followUpId);
+    if (followUp && !isAboutFollowUp(d.text, followUp)) {
+      delete d.followUpId;
+      delete draft.followUpId;
     }
     if (background) this.startAnew(d);
     else this.discard();

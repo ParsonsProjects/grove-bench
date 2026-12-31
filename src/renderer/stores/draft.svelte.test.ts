@@ -12,6 +12,7 @@ import { todoStore } from './todo.svelte.js';
 import { NEXT_THREAD, promptStash } from './promptStash.svelte.js';
 import { unsentStore } from './unsent.svelte.js';
 import { boardStore } from './board.svelte.js';
+import { followUpsStore } from './followUps.svelte.js';
 import { forgetConversation } from '../lib/forget-conversation.js';
 import type { FollowUp } from '../../shared/follow-ups.js';
 import type { ControlDescriptor } from '../../shared/types.js';
@@ -1564,6 +1565,22 @@ describe('draftStore.openFollowUp', () => {
     await settle();
     expect(await draftStore.start()).toBe(true);
     expect(mockGroveBench.followUpStarted).toHaveBeenCalledWith('a1b2c3', 'new1');
+  });
+
+  it("doesn't note a thread whose message has become about something else, but does one only reworded", async () => {
+    followUpsStore.list = [followUp];
+    draftStore.openFollowUp(followUp);
+    draftStore.setText('Try a dark theme');
+    await settle();
+    expect(await draftStore.start()).toBe(true);
+    expect(mockGroveBench.followUpStarted).not.toHaveBeenCalled();
+
+    draftStore.openFollowUp(followUp);
+    draftStore.setText('Please write the tests for refresh()');
+    await settle();
+    expect(await draftStore.start()).toBe(true);
+    expect(mockGroveBench.followUpStarted).toHaveBeenCalledWith('a1b2c3', 'new1');
+    followUpsStore.list = [];
   });
 
   it('drops the link when the draft moves to another project', async () => {
