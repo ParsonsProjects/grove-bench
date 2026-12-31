@@ -356,6 +356,32 @@ describe('done, close, reopen, started and remove', () => {
   });
 });
 
+describe('many that ended lately', () => {
+  /** Open ones an agent can finish, and what it does it with. */
+  const openOnes = (count: number) => Array.from({ length: count }, (_, i) => addFollowUp({ repoPath: '/repo', title: `t${i}`, details: '' }).followUp.id);
+  const ops = followUpOperationsFor(thread, projects);
+
+  it('keeps every one an agent closed, however many it closes', () => {
+    const ids = openOnes(FOLLOW_UP_LIMITS.endedPerProject + 20);
+    for (const id of ids) ops.close(id);
+    expect(saved().map((f) => f.id)).toEqual(ids);
+  });
+
+  it('stops an agent, not you, once a project has as many as are kept', () => {
+    const now = Date.now();
+    disk = JSON.stringify(Array.from({ length: FOLLOW_UP_LIMITS.lateEndedPerProject }, (_, i) => (
+      { id: `e${i}`, repoPath: '/repo', title: `ended ${i}`, details: '', createdAt: 0, closedAt: now })));
+    const [first, second] = openOnes(2);
+    expect(() => ops.close(first)).toThrow(`so ${first} was left open`);
+    expect(() => ops.done(first)).toThrow(`so ${first} was left open`);
+    closeFollowUp(first);
+    markFollowUpDone(second);
+    expect(saved()).toHaveLength(FOLLOW_UP_LIMITS.lateEndedPerProject + 2);
+    const elsewhere = addFollowUp({ repoPath: '/work/other', title: 'other', details: '' }).followUp;
+    expect(ops.close(elsewhere.id).closedAt).toBeDefined();
+  });
+});
+
 describe('followUpOperationsFor', () => {
   it("adds under the thread's name and branch as they are at the time", async () => {
     const live = { ...thread };

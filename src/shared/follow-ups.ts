@@ -151,8 +151,12 @@ export const FOLLOW_UP_LIMITS = {
   /** Open follow-ups one project can have: an agent that adds one per
    *  file it touched is told to stop. */
   openPerProject: 100,
-  /** Done and closed follow-ups kept per project, together, newest first. */
+  /** Done and closed follow-ups kept per project, together, newest first,
+   *  on top of every one that ended in the last two weeks. */
   endedPerProject: 50,
+  /** Done and closed in the last two weeks in one project: with this many,
+   *  agents can't finish or close more, as none of them would ever go. */
+  lateEndedPerProject: 300,
 } as const;
 
 /** Where the thread that added it was, in brackets: its branch, and its

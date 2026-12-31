@@ -52,7 +52,7 @@ When the thread's agent finishes the work, it marks the follow-up done and says 
 
 Agents close follow-ups too, when one of their project's turns out not to be needed or you tell them to drop it, and they say why. Grove Bench notes the branch, as for one done. They are told to close another project's only when you ask. An agent that later finishes the work of a closed one can still mark it done.
 
-Grove Bench keeps the 50 most recent done and closed follow-ups in each project, counted together.
+Grove Bench keeps the 50 most recent done and closed follow-ups in each project, counted together, and every one from the last two weeks, so nothing an agent closes goes before you've had time to look. Once a project has 300 from the last two weeks, agents can't finish or close more in it, but you can.
 
 **Delete** removes a follow-up for good, so it asks first.
 

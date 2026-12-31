@@ -134,6 +134,17 @@ describe('followUpToolHandlers', () => {
     ].join('\n'));
   });
 
+  it("lists only each project's latest done and closed ones, and says how many more there are", async () => {
+    const ended = (repoPath: string, count: number) => Array.from({ length: count }, (_, i) => (
+      followUp({ id: `${repoPath}${i}`, repoPath, title: `${repoPath}-${i}-`, doneAt: NOW - i })));
+    const ops = fakeOps({ list: vi.fn(async () => [followUp(), ...ended('a', 53), ...ended('b', 2)]) });
+    const listed = textOf(await followUpToolHandlers(ops, () => NOW).list({ includeDone: true, project: 'all' }));
+    expect(listed).toContain('a-49-');
+    expect(listed).not.toContain('a-50-');
+    expect(listed).toContain('b-1-');
+    expect(listed).toContain('3 more, done or closed before these, not listed.');
+  });
+
   it('cuts long details when it lists several, and shows one in full by id', async () => {
     const long = 'x'.repeat(300);
     const ops = fakeOps({ list: vi.fn(async () => [followUp({ details: long }), followUp({ id: 'ffffff', title: 'Old', details: 'short' })]) });

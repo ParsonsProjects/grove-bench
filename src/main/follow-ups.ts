@@ -124,7 +124,8 @@ function forUpdate(): FollowUp[] {
 }
 
 /** Keep `next`, whose new or changed entries are `upserted`: drop the
- *  oldest done and closed ones past the cap in each project, save, and tell
+ *  oldest done and closed ones past the cap in each project, but none that
+ *  ended lately (an agent can close a whole list at once), save, and tell
  *  the windows what changed. Throws when it can't be saved, leaving the list
  *  as it was, so no one is told a change was made that a restart would lose. */
 function save(next: FollowUp[], upserted: FollowUp[]): void {
@@ -135,10 +136,11 @@ function save(next: FollowUp[], upserted: FollowUp[]): void {
     list.push(f);
     endedByRepo.set(f.repoPath, list);
   }
+  const now = Date.now();
   const dropped = new Set<string>();
   for (const ended of endedByRepo.values()) {
     ended.sort((a, b) => (followUpEndedAt(b) ?? 0) - (followUpEndedAt(a) ?? 0));
-    for (const f of ended.slice(FOLLOW_UP_LIMITS.endedPerProject)) dropped.add(f.id);
+    for (const f of ended.slice(FOLLOW_UP_LIMITS.endedPerProject)) if (!endedLately(f, now)) dropped.add(f.id);
   }
   const kept = dropped.size > 0 ? next.filter((f) => !dropped.has(f.id)) : next;
   try {
@@ -182,7 +184,8 @@ function oneLine(text: string, max: number): string {
 }
 
 /** How recently a follow-up must have been done or closed to stop an agent
- *  adding it again (addFollowUp), and to be listed in the system prompt. */
+ *  adding it again (addFollowUp), to be listed in the system prompt, and to
+ *  be kept however many ended after it (save). */
 const RECENTLY_ENDED_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** Done or closed within RECENTLY_ENDED_MS of `now`. */
@@ -434,6 +437,18 @@ function forListing(list: readonly FollowUp[], includeDone: boolean | undefined)
   return [...open, ...ended];
 }
 
+/** Throws, for an agent about to finish or close the open one with `id`,
+ *  when its project has as many that ended lately as are kept. */
+function roomToEnd(id: string): void {
+  const list = forUpdate();
+  const f = find(list, id);
+  if (!isFollowUpOpen(f)) return;
+  const now = Date.now();
+  if (list.filter((x) => x.repoPath === f.repoPath && endedLately(x, now)).length < FOLLOW_UP_LIMITS.lateEndedPerProject) return;
+  throw new Error(`${FOLLOW_UP_LIMITS.lateEndedPerProject} follow-ups were done or closed in this project in the last two weeks, the most Grove Bench keeps, `
+    + `so ${f.id} was left open. Tell the user, who can mark it done or close it in the Follow-ups drawer.`);
+}
+
 /** A thread's view of follow-ups, as its agent's tools use them
  *  (FollowUpOperations): read from `thread` at each call, so a follow-up is
  *  recorded under the thread's name and branch at the time. Every project's
@@ -477,8 +492,14 @@ export function followUpOperationsFor(
       const repoPath = resolveProject(named, listed, removed);
       return forListing(all.filter((f) => f.repoPath === repoPath), includeDone);
     },
-    done: (id, note) => markFollowUpDone(id, { sessionId: thread.id, note, branchIn }),
-    close: (id, reason) => closeFollowUp(id, { sessionId: thread.id, reason, branchIn }),
+    done: (id, note) => {
+      roomToEnd(id);
+      return markFollowUpDone(id, { sessionId: thread.id, note, branchIn });
+    },
+    close: (id, reason) => {
+      roomToEnd(id);
+      return closeFollowUp(id, { sessionId: thread.id, reason, branchIn });
+    },
   };
 }
 

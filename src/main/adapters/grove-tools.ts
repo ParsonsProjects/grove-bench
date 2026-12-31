@@ -246,6 +246,18 @@ function describeFollowUp(f: FollowUp, now: number, full: boolean, withProject =
   return lines.join('\n');
 }
 
+/** `list` with only the latest done and closed ones of each project: a list of
+ *  all that are kept could fill an agent's context. */
+function withoutOldEnded(list: readonly FollowUp[]): FollowUp[] {
+  const ended = new Map<string, number>();
+  return list.filter((f) => {
+    if (isFollowUpOpen(f)) return true;
+    const count = (ended.get(f.repoPath) ?? 0) + 1;
+    ended.set(f.repoPath, count);
+    return count <= FOLLOW_UP_LIMITS.endedPerProject;
+  });
+}
+
 /** Tool bodies, separate from the tool definitions so they can be tested alone. */
 export function followUpToolHandlers(ops: FollowUpOperations, now: () => number = Date.now) {
   return {
@@ -285,7 +297,8 @@ export function followUpToolHandlers(ops: FollowUpOperations, now: () => number 
         return text(describeFollowUp(one, at, true, true));
       }
       const named = project?.trim();
-      const list = await ops.list({ includeDone, project: named });
+      const found = await ops.list({ includeDone, project: named });
+      const list = withoutOldEnded(found);
       if (list.length === 0) {
         const what = includeDone ? 'follow-ups' : 'open follow-ups';
         if (!named) return text(`This project has no ${what}.`);
@@ -293,8 +306,11 @@ export function followUpToolHandlers(ops: FollowUpOperations, now: () => number 
       }
       const listed = list.map((f) => describeFollowUp(f, at, false, !!named)).join('\n\n');
       const cut = list.some((f) => f.details.length > FOLLOW_UP_LIMITS.detailsInList);
-      return text(cut ? `${listed}\n\nDetails longer than ${FOLLOW_UP_LIMITS.detailsInList} characters are cut here; `
-        + 'call followup_list with an id to read one in full.' : listed);
+      const older = found.length - list.length;
+      return text(listed
+        + (older > 0 ? `\n\n${older} more, done or closed before these, not listed.` : '')
+        + (cut ? `\n\nDetails longer than ${FOLLOW_UP_LIMITS.detailsInList} characters are cut here; `
+          + 'call followup_list with an id to read one in full.' : ''));
     }),
 
     done: ({ id, note }: { id: string; note?: string }) => guarded(async () => {
