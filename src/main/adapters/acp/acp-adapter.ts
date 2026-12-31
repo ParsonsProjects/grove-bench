@@ -1276,7 +1276,11 @@ class AcpQuery {
 
   private instructions(): string | null {
     const text = this.config.customSystemPrompt || this.config.appendSystemPrompt;
-    return text?.trim() ? `Instructions from Grove Bench, the app running this conversation:\n\n${text.trim()}` : null;
+    // They name Grove's tools, which an agent in a folder it doesn't trust
+    // doesn't get: without this it looks for them.
+    const off = this.mcp && this.mcpOff
+      ? `In this conversation you can't use the tools these instructions name (${this.mcp.endpoints.map((e) => e.name).join(', ')}): skip what they ask you to do with them.\n\n` : '';
+    return text?.trim() ? `Instructions from Grove Bench, the app running this conversation:\n\n${off}${text.trim()}` : null;
   }
 
   /** `fresh`: a new session, so its values are the agent's defaults. */

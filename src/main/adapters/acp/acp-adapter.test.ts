@@ -998,6 +998,21 @@ describe('AcpAdapter', () => {
     expect(warnings).toEqual([expect.objectContaining({ level: 'warning', message: expect.stringContaining('Not trusted.') })]);
   });
 
+  it("says in the instructions that Grove's tools are off when the agent starts no MCP server", async () => {
+    const start = (_env: object, _cwd: string, skip: boolean) => (skip ? { env: {}, mcpOff: 'Not trusted.' } : { env: {} });
+    const adapter = new AcpAdapter({ ...def(), projectTrust: { runs: async () => null, start } });
+    const told = async (skipProjectSettings: boolean) => {
+      const handle = await adapter.start(config({ memoryOperations: memoryOperations(), skipProjectSettings, appendSystemPrompt: 'Save with memory_write.' }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'echo' });
+      const reply = (await until(handle, 'result')).find((e) => e.type === 'assistant_text');
+      handle.close();
+      return reply?.type === 'assistant_text' ? reply.text : '';
+    };
+    expect(await told(true)).toMatch(/you can't use.*grove-memory[\s\S]*Save with memory_write\./);
+    expect(await told(false)).not.toContain("you can't use");
+  });
+
   it("doesn't clear a thread onto project settings the user hasn't answered about", async () => {
     const adapter = new AcpAdapter({ ...def(), projectTrust: { runs: async () => null, start: () => ({ env: {} }) } });
     const handle = await adapter.start(config({ onProjectSettingsChange: async () => false }));
