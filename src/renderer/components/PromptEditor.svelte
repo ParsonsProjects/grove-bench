@@ -15,6 +15,9 @@
   import { canCompact, isThreadCommand } from '../lib/agent-commands.js';
   import SlashMenu from './SlashMenu.svelte';
   import ReferencePopup from './ReferencePopup.svelte';
+  import { ListSelection } from '../lib/list-selection.svelte.js';
+  import { moveSelection, PICKER_KEYS } from '../lib/file-picker.js';
+  import { matchCommands } from '../lib/slash-list.js';
   import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -200,15 +203,28 @@
   let dropMessageTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Slash command autocomplete
-  let commandPickerOpen = $state(false);
-  let commandQuery = $state('');
-  let commandSelectedIndex = $state(0);
+  let commandsWanted = $state(false);
+
+  /** The text as it was last typed. The lists are for that: a message put in
+   *  the box by anything else (Up, a queued one to edit) closes them. */
+  let typedValue = '';
+  $effect.pre(() => {
+    if (value === typedValue) return;
+    untrack(() => {
+      closePicker();
+      closeCommandPicker();
+    });
+  });
+
+  /** What follows a / while the message is that one word. */
+  let commandQuery = $derived(/^\/\S*$/.test(value) ? value.slice(1) : null);
+  let commandPickerOpen = $derived(commandsWanted && commandQuery !== null);
 
   // /compact only for an agent that can summarise the thread.
   let builtinCommands = $derived([
-    ...(canCompact(sessionId) ? [{ name: '/compact', description: 'Compact thread to free context space' }] : []),
-    { name: '/clear', description: 'Clear thread and start fresh' },
-    { name: '/rewind', description: 'Rewind to a previous checkpoint' },
+    ...(canCompact(sessionId) ? [{ name: 'compact', description: 'Compact thread to free context space' }] : []),
+    { name: 'clear', description: 'Clear thread and start fresh' },
+    { name: 'rewind', description: 'Rewind to a previous checkpoint' },
   ]);
 
   // Include custom slash commands from session info
@@ -216,18 +232,15 @@
     const info = messageStore.getSystemInfo(sessionId);
     return info.slashCommands
       .filter((c) => c !== 'compact' && c !== 'clear')
-      .map((c) => ({ name: `/${c}`, description: '' }));
+      .map((c) => ({ name: c, description: '' }));
   });
 
   let allCommands = $derived([...builtinCommands, ...customCommands]);
 
-  let filteredCommands = $derived(
-    commandQuery
-      ? allCommands.filter((c) => c.name.toLowerCase().includes(commandQuery.toLowerCase()))
-      : allCommands,
-  );
+  let filteredCommands = $derived(commandQuery === null ? [] : matchCommands(allCommands, commandQuery));
 
-  let commandRows = $derived(filteredCommands.map((c) => ({ ...c, label: c.name })));
+  let commandRows = $derived(filteredCommands.map((c) => ({ ...c, label: `/${c.name}` })));
+  const commandSelection = new ListSelection(() => (commandPickerOpen ? filteredCommands.map((c) => c.name) : []), () => (commandPickerOpen ? commandQuery : null));
 
   const uid = $props.id();
   const pickerListId = `${uid}-files`;
@@ -237,7 +250,7 @@
   let listAria = $derived(pickerOpen
     ? comboboxAria(true, pickerListId, pickerActiveId)
     : prQuery !== null && prListed ? comboboxAria(true, prListId, prActiveId)
-    : comboboxAria(commandPickerOpen && filteredCommands.length > 0, commandListId, optionId(commandListId, commandSelectedIndex)));
+    : comboboxAria(commandPickerOpen && filteredCommands.length > 0, commandListId, commandSelection.index < 0 ? undefined : optionId(commandListId, commandSelection.index)));
 
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
 
@@ -403,7 +416,7 @@
     value = text;
     messageStore.clearPromptSuggestion(sessionId);
     textarea?.focus();
-    handleInput();
+    autoResize();
   }
 
   // ─── Earlier prompts: Up in the empty box ───
@@ -573,10 +586,6 @@
     return true;
   }
 
-  /** Keys the @ picker takes. Held while its code is still loading, so
-   *  Enter can't send a half-typed @ reference (Escape closes it). */
-  const PICKER_KEYS = new Set(['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
-
   function handleKeydown(e: KeyboardEvent) {
     plainPaste = isPlainPaste(e);
     // Keys that belong to an input method (Japanese, Chinese): Enter there
@@ -591,6 +600,7 @@
         closePicker();
         return;
       }
+      // Its code is still loading: Enter would send the half-typed name.
       if (PICKER_KEYS.has(e.key) && !e.shiftKey) {
         e.preventDefault();
         return;
@@ -601,32 +611,19 @@
 
     // Command picker navigation
     if (commandPickerOpen && filteredCommands.length > 0) {
-      if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        commandSelectedIndex = (commandSelectedIndex + 1) % filteredCommands.length;
+        commandSelection.select(moveSelection(e.key, commandSelection.index, filteredCommands.length)!);
         return;
       }
-      if (e.key === 'ArrowUp') {
+      if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
         e.preventDefault();
-        commandSelectedIndex = (commandSelectedIndex - 1 + filteredCommands.length) % filteredCommands.length;
-        return;
-      }
-      if (e.key === 'Tab' && !e.shiftKey) {
-        e.preventDefault();
-        const cmd = filteredCommands[commandSelectedIndex];
-        if (cmd) {
-          value = cmd.name + ' ';
+        if (!commandSelection.settle()) return;
+        const cmd = filteredCommands[commandSelection.index];
+        if (e.key === 'Enter') selectCommand(cmd);
+        else {
+          value = `/${cmd.name} `;
           closeCommandPicker();
-        }
-        return;
-      }
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        const cmd = filteredCommands[commandSelectedIndex];
-        if (cmd) {
-          value = cmd.name;
-          closeCommandPicker();
-          handleSubmit();
         }
         return;
       }
@@ -685,6 +682,15 @@
     }
   }
 
+  /** The box was left for something else, not the window for another: the
+   *  lists would stay over the thread, where Escape doesn't reach them. */
+  function handleBlur() {
+    altHeld = false;
+    if (document.activeElement === textarea) return;
+    closePicker();
+    closeCommandPicker();
+  }
+
   function handleKeyup(e: KeyboardEvent) {
     if (e.key === 'Alt') altHeld = false;
   }
@@ -706,14 +712,7 @@
   function handleInput() {
     autoResize();
 
-    // Slash command picker
-    if (value.startsWith('/') && !value.includes(' ')) {
-      commandPickerOpen = true;
-      commandQuery = value;
-      commandSelectedIndex = 0;
-    } else {
-      closeCommandPicker();
-    }
+    commandsWanted = true;
 
     const pos = textarea?.selectionStart ?? 0;
     typedTo = pos;
@@ -750,9 +749,7 @@
   }
 
   function closeCommandPicker() {
-    commandPickerOpen = false;
-    commandQuery = '';
-    commandSelectedIndex = 0;
+    commandsWanted = false;
   }
 
   /** The cursor moved off what was typed: the lists were for that. */
@@ -812,7 +809,7 @@
   }
 
   function selectCommand(cmd: { name: string }) {
-    value = cmd.name;
+    value = `/${cmd.name}`;
     closeCommandPicker();
     handleSubmit();
   }
@@ -1008,7 +1005,8 @@
       items={commandRows}
       heading="Commands"
       listId={commandListId}
-      bind:selected={commandSelectedIndex}
+      selected={commandSelection.index}
+      onmove={(i: number) => commandSelection.select(i)}
       onpick={(i: number) => selectCommand(filteredCommands[i])}
       class="left-4 w-80"
     />
@@ -1063,11 +1061,12 @@
       bind:this={textarea}
       bind:value
       spellcheck={settingsStore.current.spellcheck}
+      oninputcapture={() => (typedValue = textarea.value)}
       oninput={handleInput}
       onselectionchange={handleSelectionChange}
       onkeydown={handleKeydown}
       onkeyup={handleKeyup}
-      onblur={() => (altHeld = false)}
+      onblur={handleBlur}
       onpaste={handlePaste}
       placeholder={(showSuggestion ? suggestion : null) ?? (queuedEdit
         ? 'Queued message (Enter saves it, Esc cancels)'

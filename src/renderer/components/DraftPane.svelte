@@ -29,6 +29,9 @@
   import DraftWhere from './DraftWhere.svelte';
   import SlashMenu from './SlashMenu.svelte';
   import ReferencePopup from './ReferencePopup.svelte';
+  import { ListSelection } from '../lib/list-selection.svelte.js';
+  import { moveSelection } from '../lib/file-picker.js';
+  import { matchCommands } from '../lib/slash-list.js';
   import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
   import ContextGrove from './ContextGrove.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -322,8 +325,7 @@
   let expandedEditorWanted = $state(false);
   let expandedEditor: { focus(): void } | undefined = $state();
   function expand() {
-    slashClosed = true;
-    reference = null;
+    closeLists();
     expandedEditorWanted = true;
     expanded = true;
   }
@@ -358,8 +360,8 @@
    *  (expanding closed it), and the cursor goes to the end. */
   function backToBox() {
     caret = draft?.text.length ?? 0;
+    typedText = draft?.text ?? '';
     slashClosed = false;
-    slashIndex = 0;
     if (slashOpen) void draftStore.loadSkills();
     void focusEnd();
   }
@@ -380,13 +382,13 @@
    *  a / typed before a message already written adds a skill to it. */
   const slashQuery = $derived.by(() => {
     const typed = draft?.text.slice(0, caret) ?? '';
-    return /^\/\S*$/.test(typed) ? typed.slice(1).toLowerCase() : null;
+    return /^\/\S*$/.test(typed) ? typed.slice(1) : null;
   });
   let slashClosed = $state(false);
-  let slashIndex = $state(0);
   const slashOpen = $derived(slashQuery !== null && !slashClosed);
-  const slashSkills = $derived(slashQuery === null ? [] : draftStore.skills.filter((s) => s.name.toLowerCase().includes(slashQuery)));
+  const slashSkills = $derived(slashQuery === null ? [] : matchCommands(draftStore.skills, slashQuery));
   const slashRows = $derived(slashSkills.map((s) => ({ name: s.name, label: `/${s.name}`, description: s.description })));
+  const slashSelection = new ListSelection(() => (slashOpen ? slashSkills.map((s) => s.name) : []), () => (slashOpen ? slashQuery : null));
   const uid = $props.id();
   const slashListId = `${uid}-skills`;
   const referenceListId = `${uid}-references`;
@@ -399,7 +401,19 @@
   /** The open list, for a screen reader. */
   const listAria = $derived(reference
     ? comboboxAria(referencesListed, referenceListId, referenceActiveId)
-    : comboboxAria(slashOpen && slashSkills.length > 0, slashListId, optionId(slashListId, slashIndex)));
+    : comboboxAria(slashOpen && slashSkills.length > 0, slashListId, slashSelection.index < 0 ? undefined : optionId(slashListId, slashSelection.index)));
+
+  /** The text as it was last typed. The lists are for that: text put in the
+   *  box by anything else closes them. */
+  let typedText = '';
+  $effect.pre(() => {
+    if ((draft?.text ?? '') === typedText) return;
+    untrack(closeLists);
+  });
+  function closeLists() {
+    slashClosed = true;
+    reference = null;
+  }
 
   // ─── Threads (@) and pull requests (#) ───
 
@@ -439,10 +453,10 @@
 
   function handleInput(box: HTMLTextAreaElement) {
     const wasOpen = slashOpen;
+    typedText = box.value;
     draftStore.setText(box.value);
     caret = box.selectionStart;
     slashClosed = false;
-    slashIndex = 0;
     reference = referenceAt(box.value.slice(0, caret));
     if (!wasOpen && slashOpen) void draftStore.loadSkills();
   }
@@ -475,13 +489,12 @@
     if (slashSkills.length === 0) return false;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      const step = e.key === 'ArrowDown' ? 1 : -1;
-      slashIndex = (slashIndex + step + slashSkills.length) % slashSkills.length;
+      slashSelection.select(moveSelection(e.key, slashSelection.index, slashSkills.length)!);
       return true;
     }
     if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
       e.preventDefault();
-      pickSlashSkill(slashSkills[Math.min(slashIndex, slashSkills.length - 1)].name);
+      if (slashSelection.settle()) pickSlashSkill(slashSkills[slashSelection.index].name);
       return true;
     }
     return false;
@@ -494,10 +507,7 @@
     if (handleSlashKey(e)) return;
     if (reference && referencePopup?.handleKeydown(e)) return;
     // Tab goes on out of the box: the list would lie over the chat.
-    if (e.key === 'Tab') {
-      slashClosed = true;
-      reference = null;
-    }
+    if (e.key === 'Tab') closeLists();
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (canStart) void draftStore.start();
@@ -700,7 +710,8 @@
           items={slashRows}
           heading="Start with a skill"
           listId={slashListId}
-          bind:selected={slashIndex}
+          selected={slashSelection.index}
+          onmove={(i: number) => slashSelection.select(i)}
           onpick={(i: number) => pickSlashSkill(slashSkills[i].name)}
           listClass="max-h-64"
           class="left-0 w-96 max-w-full"
@@ -742,6 +753,7 @@
           if (box.selectionStart !== caret || box.selectionEnd !== caret) reference = null;
         }}
         onkeydown={handleKeydown}
+        onblur={(e) => { if (document.activeElement !== e.currentTarget) closeLists(); }}
         onpaste={handlePaste}
         spellcheck={settingsStore.current.spellcheck}
         rows="1"

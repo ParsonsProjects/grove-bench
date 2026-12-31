@@ -57,6 +57,8 @@ describe('moveSelection', () => {
   it('wraps with the arrow keys', () => {
     expect(moveSelection('ArrowDown', 4, 5)).toBe(0);
     expect(moveSelection('ArrowUp', 0, 5)).toBe(4);
+    expect(moveSelection('ArrowDown', -1, 5)).toBe(0);
+    expect(moveSelection('ArrowUp', -1, 5)).toBe(4);
   });
 
   it('pages without wrapping', () => {

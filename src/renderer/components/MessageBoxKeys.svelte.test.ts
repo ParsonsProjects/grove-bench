@@ -274,3 +274,178 @@ describe('Ctrl+C with nothing selected', () => {
     await waitFor(() => expect(messageBox().value).toBe('my draft'));
   });
 });
+
+describe('the lists over a thread\'s box', () => {
+  const submitCommand = () => {
+    const submit = vi.spyOn(messageStore, 'submitCommand').mockReturnValue('sent');
+    onTestFinished(() => submit.mockRestore());
+    return submit;
+  };
+
+  it('close when the box is given other text, so Enter runs nothing on it', async () => {
+    const submit = submitCommand();
+    commands('review');
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    await type('queued');
+    await press('Enter');
+    await type('/re');
+    expect(listed()).toContain('/review');
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    await waitFor(() => expect(messageBox().value).toBe('queued'));
+    expect(listed()).toEqual([]);
+    await press('Enter');
+    expect(submit).not.toHaveBeenCalled();
+    expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['queued']);
+  });
+
+  it('close when text is added to what was typed', async () => {
+    const submit = submitCommand();
+    commands('review');
+    render(PromptEditor, { sessionId: SID });
+    for (const [typed, row] of [['/re', '/review'], ['see @app', 'app.ts src/']] as const) {
+      await type(typed);
+      await waitFor(() => expect(listed()).toContain(row));
+      messageStore.requestPromptInsert(SID, 'a passage');
+      await waitFor(() => expect(messageBox().value).toBe(`${typed}\na passage`));
+      expect(listed()).toEqual([]);
+    }
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('stay closed for a suggestion taken with Tab', async () => {
+    messageStore.promptSuggestionBySession = { [SID]: '/clear' };
+    render(PromptEditor, { sessionId: SID });
+    messageBox().focus();
+    await press('Tab');
+    expect(messageBox().value).toBe('/clear');
+    expect(listed()).toEqual([]);
+  });
+
+  it('close when the box is left, and stay for another window', async () => {
+    commands('review');
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('/re');
+    await fireEvent.blur(box);
+    expect(listed()).not.toEqual([]);
+    box.blur();
+    await tick();
+    expect(listed()).toEqual([]);
+
+    await type('see @app');
+    await waitFor(() => expect(listed()).not.toEqual([]));
+    // The scrollbar and headings don't take the cursor from the box.
+    expect(await fireEvent.mouseDown(screen.getByRole('listbox'))).toBe(false);
+    box.blur();
+    await tick();
+    expect(listed()).toEqual([]);
+  });
+
+  it('put the command of that name first, then those that start with it', async () => {
+    const submit = submitCommand();
+    commands('code-review', 'review-pr', 'review');
+    render(PromptEditor, { sessionId: SID });
+    await type('/review');
+    expect(listed()).toEqual(['/review', '/review-pr', '/code-review']);
+    await press('Enter');
+    expect(submit).toHaveBeenCalledExactlyOnceWith(SID, '/review');
+  });
+
+  it('keep the row chosen when commands arrive, and never pick one unseen', async () => {
+    const submit = submitCommand();
+    render(PromptEditor, { sessionId: SID });
+    await type('/re');
+    expect(chosen()).toEqual(['/rewind Rewind to a previous checkpoint']);
+    commands('re', 'review');
+    await tick();
+    expect(listed()[0]).toBe('/re');
+    expect(chosen()).toEqual(['/rewind Rewind to a previous checkpoint']);
+
+    await press('ArrowDown');
+    expect(chosen()).toEqual(['/review']);
+    commands('re', 'release');
+    await tick();
+    expect(chosen()).toEqual([]);
+    await press('Enter');
+    expect(submit).not.toHaveBeenCalled();
+    expect(chosen()).toEqual(['/re']);
+    await press('Enter');
+    expect(submit).toHaveBeenCalledExactlyOnceWith(SID, '/re');
+  });
+
+  it('start over when more is typed', async () => {
+    commands('review', 'review-pr');
+    render(PromptEditor, { sessionId: SID });
+    await type('/r');
+    await press('ArrowDown');
+    expect(chosen()).toEqual(['/review']);
+    await type('/rev');
+    await press('ArrowDown');
+    expect(chosen()).toEqual(['/review-pr']);
+    await type('/revi');
+    expect(chosen()).toEqual(['/review']);
+  });
+
+  it('keep the file chosen when a newer listing moves it', async () => {
+    render(PromptEditor, { sessionId: SID });
+    await type('@app');
+    await waitFor(() => expect(chosen()).toEqual(['app.ts src/']));
+    await type('');
+    let arrive!: (paths: string[]) => void;
+    mockGroveBench.listFiles.mockReturnValueOnce(new Promise((r) => { arrive = r; }));
+    await type('@app');
+    await waitFor(() => expect(chosen()).toEqual(['app.ts src/']));
+    arrive(['app', 'src/app.ts', 'src/apple.ts']);
+    await waitFor(() => expect(listed()[0]).toBe('app'));
+    expect(chosen()).toEqual(['app.ts src/']);
+    await press('Enter');
+    expect(messageBox().value).toBe('@src/app.ts ');
+  });
+});
+
+describe("the lists over a new thread's box", () => {
+  const skill = (name: string) => ({ name, description: '', source: 'project' as const });
+
+  beforeEach(async () => {
+    sessionStore.sessions = [];
+    agentsStore.list = [{ id: 'claude-code', displayName: 'Claude Agent', capabilities: {}, isDefault: true }];
+    agentsStore.loaded = true;
+    mockGroveBench.listAgentSkills.mockResolvedValue(['code-review', 'review-pr', 'review'].map(skill));
+    draftStore.forgetSkills();
+    draftStore.open('/repo/one');
+    render(DraftPane);
+    await waitFor(() => expect(draftStore.skills).toHaveLength(3));
+  });
+  afterEach(() => { mockGroveBench.listAgentSkills.mockResolvedValue([]); });
+
+  it('put the skill of that name first, and keep the row chosen when skills arrive', async () => {
+    await type('/review');
+    expect(listed()).toEqual(['/review', '/review-pr', '/code-review']);
+    await press('ArrowDown');
+    expect(chosen()).toEqual(['/review-pr']);
+    draftStore.skills = ['review-all', 'review-pr'].map(skill);
+    await tick();
+    expect(listed()).toEqual(['/review-all', '/review-pr']);
+    expect(chosen()).toEqual(['/review-pr']);
+    draftStore.skills = [skill('review-all')];
+    await tick();
+    expect(chosen()).toEqual([]);
+    await press('Enter');
+    expect(messageBox().value).toBe('/review');
+    expect(chosen()).toEqual(['/review-all']);
+  });
+
+  it('close when the box is given other text, or left', async () => {
+    await type('/re');
+    expect(listed()).not.toEqual([]);
+    draftStore.setText('/review the parser');
+    await tick();
+    expect(listed()).toEqual([]);
+
+    const box = await type('/re');
+    expect(listed()).not.toEqual([]);
+    box.blur();
+    await tick();
+    expect(listed()).toEqual([]);
+  });
+});
