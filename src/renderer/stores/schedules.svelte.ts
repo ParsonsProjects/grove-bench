@@ -84,9 +84,9 @@ class SchedulesStore {
 
   /** Tell a user in another app that a scheduled run started no thread. Once
    *  for the same reason in a row: an hourly schedule would say it all night. */
-  private notifyNoStart(schedule: SkillSchedule, reason: string): void {
+  private notifyNoStart(schedule: SkillSchedule, reason: string, opts?: { said: boolean }): void {
     if (reason === (schedule.lastOutcome?.error ?? schedule.lastOutcome?.skipped)) return;
-    notifyScheduleFailed(`Scheduled skill "${schedule.skill}"`, `Didn't start a thread: ${sentence(reason)}`);
+    notifyScheduleFailed(`Scheduled skill "${schedule.skill}"`, `Didn't start a thread: ${sentence(reason)}`, opts);
   }
 
   /** Whether the schedule's skill is one Grove turned off for its agent
@@ -192,7 +192,7 @@ class SchedulesStore {
       const result = await this.startRun(schedule, !scheduled);
       if ('error' in result) {
         sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
-        if (scheduled) this.notifyNoStart(schedule, result.error);
+        if (scheduled) this.notifyNoStart(schedule, result.error, { said: true });
         await this.record(schedule.id, { error: result.error });
         return false;
       }

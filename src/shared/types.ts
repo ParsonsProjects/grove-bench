@@ -2669,7 +2669,9 @@ export interface GroveBenchAPI {
   setAttentionBadge(count: number, dataUrl: string | null, attention?: number): void;
 
   // OS notifications
-  notify(req: OsNotificationRequest): void;
+  /** Show it on the desktop while the window is unfocused. True when the
+   *  window is focused instead, and may say it to a screen reader. */
+  notify(req: OsNotificationRequest): Promise<boolean>;
   /** Show a sample notification now, whatever the focus and settings. */
   testNotification(): Promise<TestNotificationResult>;
   /** Fired when the user clicks an OS notification — jump to that session. */

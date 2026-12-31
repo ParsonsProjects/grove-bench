@@ -23,7 +23,7 @@
 
 <SettingsGroup
   title="Desktop notifications"
-  description="Shown only while the Grove Bench window isn't focused. Clicking one opens the thread."
+  description="Shown only while the Grove Bench window isn't focused. Clicking one opens the thread. While it is focused, screen readers read them out instead."
 >
   <CheckboxSetting setting="notify-turn-complete" label="Agent finishes a turn, stops before it has, or can't start" bind:checked={settingsStore.draft.notifyOnTurnComplete} />
   <CheckboxSetting setting="notify-permission" label="Agent is waiting on a permission, question or limit" bind:checked={settingsStore.draft.notifyOnPermission} />

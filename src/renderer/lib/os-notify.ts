@@ -1,4 +1,5 @@
 import type { OsNotificationRequest } from '../../shared/types.js';
+import { announcer } from '../stores/announcer.svelte.js';
 import { store as sessionStore } from '../stores/sessions.svelte.js';
 
 /** Human-readable label for a session: display name, else branch (a
@@ -9,23 +10,31 @@ export function sessionLabel(sessionId: string): string {
   return session.displayName || session.branch || 'New thread';
 }
 
-/** Fire-and-forget desktop notification request. Main gates on window focus
- *  and settings; this gates on the session still being open — a closed or
- *  removed session has nothing actionable behind the toast. */
+/** Fire-and-forget: a desktop notification, or while the window is focused a
+ *  line for a screen reader, as only the sidebar shows it then. Main gates
+ *  on window focus and settings; this gates on the session still being
+ *  open — a closed or removed session has nothing actionable behind it. */
 export function notifyOs(kind: OsNotificationRequest['kind'], sessionId: string, body: string): void {
   const session = sessionStore.sessions.find((s) => s.id === sessionId);
   if (!session || !sessionStore.isOpenTab(session)) return;
-  send({ kind, sessionId, title: sessionLabel(sessionId), body });
+  const title = sessionLabel(sessionId);
+  const here = sessionStore.activeSessionId === sessionId;
+  // Read out already: the plan usage toast, and the open thread's own
+  // requests (WorkspacePane).
+  const said = kind === 'plan_usage' || (here && kind === 'permission_request');
+  void send({ kind, sessionId, title, body }, said ? null : here ? body : `${title}: ${body}`);
 }
 
-/** The same for a scheduled run that started no thread. */
-export function notifyScheduleFailed(title: string, body: string): void {
-  send({ kind: 'schedule_failed', title, body });
+/** The same for a scheduled run that started no thread. `said`: an error in
+ *  the app reads it out already. */
+export function notifyScheduleFailed(title: string, body: string, { said = false } = {}): void {
+  void send({ kind: 'schedule_failed', title, body }, said ? null : `${title}: ${body}`);
 }
 
-function send(req: OsNotificationRequest): void {
+async function send(req: OsNotificationRequest, spoken: string | null): Promise<void> {
   try {
-    window.groveBench.notify(req);
+    const announce = await window.groveBench.notify(req);
+    if (announce && spoken !== null) announcer.say(spoken);
   } catch { /* notifications are best-effort */ }
 }
 

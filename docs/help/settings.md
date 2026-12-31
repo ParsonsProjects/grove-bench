@@ -131,9 +131,10 @@ What one project does differently. Pick the project at the top, or right-click i
 
 ## Bells (Notifications)
 
-- **Desktop notifications**: Native OS notifications, shown only while the window is unfocused: when an agent finishes a turn, stops before it has finished or can't start, when a scheduled skill can't start its thread, when an agent is waiting on a permission, a question or a limit, on PR activity (new CI failures, review comments), and when plan usage reaches your alert level (see **Fences (Limits & alerts)** below). Clicking a notification jumps to its thread, if it has one
+- **Desktop notifications**: Native OS notifications, shown only while the window is unfocused: when an agent finishes a turn, stops before it has finished or can't start, when a scheduled skill can't start its thread, when an agent is waiting on a permission, a question or a limit, on PR activity (new CI failures, review comments), and when plan usage reaches your alert level (see **Fences (Limits & alerts)** below). Clicking a notification jumps to its thread, if it has one. While the window is focused, a screen reader reads them out instead, with the same switches
 - **Flash the taskbar button**: The taskbar button also flashes; it stops as soon as the window regains focus
 - **Badge the taskbar icon**: Show how many threads need you as a count on an amber square over the taskbar icon
+- **Window title**: The taskbar and `Alt+Tab` show the open thread's name, with its state before it when there is one to tell (**Working**, **Waiting for you**, **Error**), and in brackets how many threads need you, such as `(2) Working · Fix the login · Grove Bench`. It has no setting
 - **Send a test notification**: Shows one straight away, even with the Grove Bench window in front. If it doesn't appear, Windows is holding it back: check **Settings > System > Notifications** in Windows, where Grove Bench needs to be allowed and **Do not disturb** (Focus assist on Windows 10) turned off
 
 ## Fences (Limits & alerts)

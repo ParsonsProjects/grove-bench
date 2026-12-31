@@ -98,7 +98,7 @@ vi.mock('./worktree-submodules.js', async (importOriginal) => ({
   submoduleCommits: vi.fn(),
 }));
 vi.mock('./commit-message.js', () => ({ generateCommitMessage: vi.fn() }));
-vi.mock('./notifications.js', () => ({ showOsNotification: vi.fn() }));
+vi.mock('./notifications.js', () => ({ showOsNotification: vi.fn(), shouldAnnounce: vi.fn() }));
 vi.mock('./auto-updater.js', () => ({ applyUpdateSettings: vi.fn(), checkForUpdate: vi.fn(), downloadUpdate: vi.fn(), getUpdateState: vi.fn(), restartToUpdate: vi.fn() }));
 vi.mock('./attention-badge.js', () => ({ applyAttentionBadge: vi.fn() }));
 vi.mock('./spellcheck.js', () => ({ replaceMisspelling: vi.fn(), addWordToDictionary: vi.fn() }));
@@ -135,6 +135,7 @@ vi.mock('./session-goal.js', async (importOriginal) => ({
 }));
 
 import { ipcMain, BrowserWindow, dialog, shell } from 'electron';
+import { shouldAnnounce, showOsNotification } from './notifications.js';
 import { IPC } from '../shared/types.js';
 import { checkoutId } from '../shared/checkout-id.js';
 import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionPreview } from '../shared/types.js';
@@ -3373,5 +3374,19 @@ describe('Claude accounts', () => {
   it('turns an account away without registering it', async () => {
     await expect(Promise.resolve().then(() => invoke(IPC.CLAUDE_ACCOUNT_ADD, { name: 'Work', configDir: '' }))).rejects.toThrow(/already have an account/);
     expect(m.registerClaudeAccount).not.toHaveBeenCalled();
+  });
+});
+
+describe('notifications', () => {
+  it('asks the focused window to say it, and shows it on the desktop otherwise', async () => {
+    const isFocused = vi.fn(() => true);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ ...win, isDestroyed: () => false, isFocused } as never);
+    vi.mocked(shouldAnnounce).mockImplementation((_settings, _kind, focused) => focused);
+    const req = { kind: 'turn_complete', sessionId: 's1', title: 't', body: 'b' };
+    expect(await invoke(IPC.NOTIFY_SHOW, req)).toBe(true);
+    expect(showOsNotification).not.toHaveBeenCalled();
+    isFocused.mockReturnValue(false);
+    expect(await invoke(IPC.NOTIFY_SHOW, req)).toBe(false);
+    expect(showOsNotification).toHaveBeenCalledExactlyOnceWith(expect.anything(), req, expect.anything());
   });
 });

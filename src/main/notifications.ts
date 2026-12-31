@@ -18,6 +18,17 @@ export function kindEnabled(settings: GroveBenchSettings, kind: OsNotificationRe
   }
 }
 
+/** Whether the window says it to a screen reader instead. Main knows the
+ *  focus best: with the keyboard in the Preview tab's page, the window's own
+ *  document says it has none. */
+export function shouldAnnounce(
+  settings: GroveBenchSettings,
+  kind: OsNotificationRequest['kind'],
+  windowFocused: boolean,
+): boolean {
+  return windowFocused && kindEnabled(settings, kind);
+}
+
 /** OS notifications only fire while the window is unfocused — a focused user
  *  already sees the in-app indicators (attention flash, alert chips). */
 export function shouldNotify(
