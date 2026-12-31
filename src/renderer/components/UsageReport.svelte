@@ -95,7 +95,8 @@
       : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   };
 
-  let empty = $derived(summary !== null && summary.total.turns === 0);
+  // Not by the turns: what an agent used between turns has a cost and no turn.
+  let empty = $derived(summary !== null && summary.byThread.length === 0);
   let emptyText = $derived.by(() => {
     if (summary?.backfilling) return 'Nothing added up yet.';
     if (range === 'all') return 'No turns recorded yet.';

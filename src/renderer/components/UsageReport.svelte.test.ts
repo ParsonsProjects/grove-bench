@@ -203,6 +203,20 @@ describe('UsageReport', () => {
     await waitFor(() => expect(screen.getByTestId('usage-empty')).toHaveTextContent('No turns recorded yet.'));
   });
 
+  it('shows and exports what was used between turns, in a range without one', async () => {
+    const used = totals(0.4, 90_000, 200, 0, 0);
+    api().getUsageSummary.mockResolvedValue(summary({
+      total: used,
+      byModel: [{ model: 'claude-opus-5-5', agent: 'claude-code', ...used }],
+      byThread: [{ thread: 't1', title: 'Fix the parser', repoPath: '/code/app', agent: 'claude-code', removed: false, lastAt: Date.now(), ...used }],
+      byDay: [{ day: localDay(Date.now()), ...used }],
+    }));
+    render(UsageReport);
+    expect(await screen.findByTestId('usage-totals')).toHaveTextContent('$0.40');
+    expect(screen.queryByTestId('usage-empty')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
+  });
+
   it('asks again while older threads are being added up', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     api().getUsageSummary.mockResolvedValueOnce(summary({ backfilling: true }));
