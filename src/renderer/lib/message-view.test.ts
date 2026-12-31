@@ -143,6 +143,10 @@ describe('isMessageVisible', () => {
     expect(isMessageVisible({ kind: 'git_identity_missing', id: '4' }, 'focus')).toBe(true);
   });
 
+  it('in focus mode shows warnings, unlike other system messages', () => {
+    expect(isMessageVisible({ kind: 'system', id: '1', text: "Gemini CLI can't take images, so the attached image was left out.", level: 'warning' }, 'focus')).toBe(true);
+  });
+
   it('in focus mode shows only unresolved permissions', () => {
     expect(isMessageVisible(permission('1', false), 'focus')).toBe(true);
     expect(isMessageVisible(permission('2', true), 'focus')).toBe(false);
