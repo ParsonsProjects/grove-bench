@@ -32,7 +32,7 @@
   import { ListSelection } from '../lib/list-selection.svelte.js';
   import { moveSelection } from '../lib/file-picker.js';
   import { matchCommands } from '../lib/slash-list.js';
-  import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
+  import { atToken, dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
   import ContextGrove from './ContextGrove.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
@@ -423,8 +423,8 @@
     if (isSlashCommand(typed)) return null;
     const pr = prToken(typed);
     if (pr) return { kind: 'pr', ...pr };
-    const at = /(?:^|[\s(])@(\S*)$/.exec(typed);
-    return at ? { kind: 'thread', start: typed.length - at[1].length - 1, query: at[1] } : null;
+    const at = atToken(typed);
+    return at ? { kind: 'thread', ...at } : null;
   }
 
   /** Put `text` where what was typed for the list is, and attach what it names. */

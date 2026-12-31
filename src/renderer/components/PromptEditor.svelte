@@ -18,7 +18,7 @@
   import { ListSelection } from '../lib/list-selection.svelte.js';
   import { moveSelection, PICKER_KEYS } from '../lib/file-picker.js';
   import { matchCommands } from '../lib/slash-list.js';
-  import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
+  import { atToken, dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
@@ -718,13 +718,12 @@
     const pos = textarea?.selectionStart ?? 0;
     typedTo = pos;
     const textBefore = value.slice(0, pos);
-    // Same characters extractAtRefs accepts: anything but whitespace.
-    const atMatch = textBefore.match(/@(\S*)$/);
+    const at = atToken(textBefore);
 
-    if (atMatch) {
+    if (at) {
       pickerOpen = true;
-      atStartIndex = pos - atMatch[0].length;
-      pickerQuery = atMatch[1];
+      atStartIndex = at.start;
+      pickerQuery = at.query;
     } else {
       closePicker();
     }

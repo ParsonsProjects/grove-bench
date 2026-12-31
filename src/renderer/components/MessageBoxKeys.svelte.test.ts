@@ -428,6 +428,14 @@ describe('the lists over a thread\'s box', () => {
     await press('Enter');
     await waitFor(() => expect(sentTexts()).toHaveLength(1));
   });
+
+  it("don't open for an @ inside a word", async () => {
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('ask me@app');
+    expect(box).not.toHaveAttribute('role', 'combobox');
+    await press('Enter');
+    await waitFor(() => expect(sentTexts()).toHaveLength(1));
+  });
 });
 
 describe("the lists over a new thread's box", () => {

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '../__mocks__/setup.js';
 import { store } from '../stores/sessions.svelte.js';
-import { prChoices, prToken, threadChoices, threadMention, withReference } from './prompt-references.js';
+import { atToken, prChoices, prToken, threadChoices, threadMention, withReference } from './prompt-references.js';
 import type { AttachedFile } from './file-attachments.js';
 
 const session = (id: string, displayName: string, repoPath = '/shop', lastActiveAt = 1) =>
@@ -58,6 +58,17 @@ it('prToken reads a # that starts a word', () => {
   expect(prToken('##')).toBeNull();
   expect(prToken('https://x.dev/a#b')).toBeNull();
   expect(prToken('#12 done')).toBeNull();
+});
+
+it('atToken reads an @ that starts a word', () => {
+  expect(atToken('see @src/a')).toEqual({ start: 4, query: 'src/a' });
+  expect(atToken('@')).toEqual({ start: 0, query: '' });
+  expect(atToken('("@a')).toEqual({ start: 2, query: 'a' });
+  expect(atToken('@node_modules/@types')).toEqual({ start: 0, query: 'node_modules/@types' });
+  expect(atToken('mail me@example.com')).toBeNull();
+  expect(atToken('zoë@example.com')).toBeNull();
+  expect(atToken('node_modules/@types')).toBeNull();
+  expect(atToken('@a done')).toBeNull();
 });
 
 it('threadMention leaves out what would name a file or end the quotes', () => {
