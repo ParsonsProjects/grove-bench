@@ -444,6 +444,8 @@ User clicks "X" on agent pane OR closes app
       → If even that fails: log warning, flag for manual cleanup on next startup
 ```
 
+The Disk space dialog frees space without removing a thread. For a closed one it deletes the folders git ignores that a package manager or a tool fills again (`refilledFolders` in `src/main/disk-usage.ts`), each moved to `.removing` first as above, so a folder goes whole or not at all.
+
 Deleting many threads at once (Clean Up Old Threads) runs one after another,
 each returning once its folder has moved, so the wait isn't the deletes'.
 The sweep finishes a delete that a quit cut short, and deletes anything in

@@ -329,6 +329,8 @@ export class ThreadBranchMovedError extends Error {
 
 export class WorktreeManager {
   private worktrees = new Map<string, WorktreeInfo>();
+  /** Counts deleteFolder's folders, for a name each. */
+  private deletedFolders = 0;
   /** What waits for a worktree to be registered (whenRegistered), by id. */
   private registrationWaiters = new Map<string, Set<(info: WorktreeInfo) => void>>();
   /** Ids whose worktree directory is being created: on disk before it is in
@@ -2016,21 +2018,30 @@ export class WorktreeManager {
    *  (<root>/<hash>/<id>), to be deleted in the background, under a name
    *  no longer than <hash>/<id> was (removingName). Null when it can't be
    *  moved (a file in it is held open, or it isn't there): remove() then
-   *  deletes it in place, as it did before. */
-  private async moveAside(wtPath: string, now = Date.now()): Promise<string | null> {
+   *  deletes it in place, as it did before. With `part`, moves only that
+   *  folder of it, under `name`. */
+  private async moveAside(wtPath: string, now = Date.now(), part?: { folder: string; name: string }): Promise<string | null> {
+    const from = part ? path.join(wtPath, part.folder) : wtPath;
     const dir = path.join(rootOf(wtPath), REMOVING_DIR);
-    const dest = path.join(dir, removingName(path.basename(wtPath), now));
+    const dest = path.join(dir, removingName(part?.name ?? path.basename(wtPath), now));
     for (let attempt = 1; ; attempt++) {
       try {
         await fs.mkdir(dir, { recursive: true });
-        await fs.rename(wtPath, dest);
+        await fs.rename(from, dest);
         return dest;
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
         // A background delete that just emptied REMOVING_DIR may have
         // removed it between the mkdir and the rename: make it again.
-        if (code === 'ENOENT' && attempt === 1 && (await pathExists(wtPath))) continue;
-        if (code !== 'ENOENT') logger.info(`Could not move ${wtPath} aside (${code ?? String(e)}); deleting it in place`);
+        if (code === 'ENOENT' && attempt === 1 && (await pathExists(from))) continue;
+        // Windows won't move a folder while a file in it is open, if only for
+        // a moment (antivirus, or Grove measuring it). A whole worktree is
+        // deleted in place instead, which tries again itself.
+        if (part && code !== 'ENOENT' && attempt < 4) {
+          await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+          continue;
+        }
+        if (code !== 'ENOENT') logger.info(`Could not move ${from} aside (${code ?? String(e)})`);
         return null;
       }
     }
@@ -2097,6 +2108,40 @@ export class WorktreeManager {
       await removeIfEmpty(dir);
     }
     return purged;
+  }
+
+  /** The worktrees made for a thread, its own first: none for one that runs in
+   *  the project folder or in another thread's worktree. */
+  async ownWorktrees(id: string): Promise<Array<{ path: string; repoPath?: string }>> {
+    const info = await this.getWorktreeOrManifest(id);
+    if (!info || info.direct || path.basename(info.path) !== id) return [];
+    const all = [{ path: info.path }, ...(info.linked ?? []).map((l) => ({ path: l.path, repoPath: l.repoPath }))];
+    const there = await Promise.all(all.map((w) => pathExists(w.path)));
+    return all.filter((_, i) => there[i]);
+  }
+
+  /** The thread, and any that works in its worktree. */
+  async threadsIn(id: string): Promise<string[]> {
+    const info = await this.getWorktreeOrManifest(id);
+    return info ? this.sharersOfPath(id, info.path) : [id];
+  }
+
+  /** Delete one folder of a worktree. It is moved out first, so it goes whole
+   *  or not at all: a quit meanwhile leaves the rest to purgeRemoving.
+   *  `inUse` when it can't be moved, `pending` when it was but some of it
+   *  is still on disk, for purgeRemoving. */
+  async deleteFolder(wtPath: string, folder: string): Promise<'deleted' | 'inUse' | 'pending'> {
+    const name = `${path.basename(wtPath)}-${++this.deletedFolders}`;
+    const moved = await this.moveAside(wtPath, Date.now(), { folder, name });
+    if (!moved) return (await pathExists(path.join(wtPath, folder))) ? 'inUse' : 'deleted';
+    try {
+      await removeTree(moved);
+    } catch (e) {
+      logger.warn(`Could not delete ${moved} yet; the sweep will retry: ${String(e)}`);
+      return 'pending';
+    }
+    await removeIfEmpty(path.dirname(moved));
+    return 'deleted';
   }
 
   /** Resolves once every background delete started so far has finished. */

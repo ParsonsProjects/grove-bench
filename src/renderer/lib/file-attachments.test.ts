@@ -468,6 +468,7 @@ describe('formatFileSize', () => {
     expect(formatFileSize(512)).toBe('512 B');
     expect(formatFileSize(12 * 1024)).toBe('12 KB');
     expect(formatFileSize(3.4 * 1024 * 1024)).toBe('3.4 MB');
+    expect(formatFileSize(2.5 * 1024 ** 3)).toBe('2.5 GB');
   });
 });
 

@@ -14,7 +14,7 @@ const isFile = (file: string) => fs.stat(file).then((s) => s.isFile(), () => fal
 
 /** Says whether a file is in a folder that is a link: its files can be outside
  *  the project. Git on Windows goes into a junction as if it were a folder. */
-function linkCheck(repoPath: string): (file: string) => Promise<boolean> {
+export function linkCheck(repoPath: string): (file: string) => Promise<boolean> {
   const seen = new Map<string, Promise<boolean>>();
   const inLink = (file: string): Promise<boolean> => {
     const dir = path.posix.dirname(file);
