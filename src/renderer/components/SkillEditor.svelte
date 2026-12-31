@@ -5,8 +5,9 @@
    * a skill's SKILL.md as text, frontmatter and all, so fields the Add Skill
    * form doesn't know (allowed-tools, model, ...) stay as they are. Save
    * writes it back (skills.ts saveSkillFile), unless the file changed since
-   * it was read or the text renames the skill. Leaving with unsaved changes
-   * asks first, whether by Back, Cancel, Escape, the other tab or closing
+   * it was read (then it offers to save over it, or to reload, which asks
+   * first) or the text renames the skill. Leaving with unsaved changes asks
+   * first, whether by Back, Cancel, Escape, the other tab or closing
    * the drawer (skillsPanelStore.unlessUnsaved).
    */
   import { onMount } from 'svelte';
@@ -35,6 +36,8 @@
   /** The file changed on disk after it was read, so Save can't go ahead. */
   let stale = $state(false);
   let saving = $state(false);
+  /** Reload asks before it drops the text. */
+  let askingReload = $state(false);
   let textarea = $state<HTMLTextAreaElement | null>(null);
 
   /** Main's message, without Electron's "Error invoking remote method" wrapper. */
@@ -61,14 +64,23 @@
     }
   }
 
-  async function save() {
+  /** Read the file again: at once with nothing to lose, else once asked. */
+  function reload() {
+    if (skillsPanelStore.unsaved) askingReload = true;
+    else void load();
+  }
+
+  /** Save the text: against the file as it was read, or `over` the one that
+   *  is there now. */
+  async function save(over = false) {
     const current = skillsPanelStore.edit;
-    // Not while "Discard your changes?" waits for an answer.
-    if (!current?.file || !current.skill.path || saving || !skillsPanelStore.unsaved || skillsPanelStore.pendingDiscard) return;
+    // Not while a question about the changes waits for an answer.
+    if (!current?.file || !current.skill.path || saving || !skillsPanelStore.unsaved || skillsPanelStore.pendingDiscard || askingReload) return;
     saving = true;
     error = '';
     try {
-      await window.groveBench.saveSkill(current.sessionId, repoPath, current.skill.path, current.file.content, current.text);
+      const expected = over ? (await window.groveBench.readSkill(current.sessionId, repoPath, current.skill.path)).content : current.file.content;
+      await window.groveBench.saveSkill(current.sessionId, repoPath, current.skill.path, expected, current.text);
       // Its name or description may have changed in a new thread's list.
       draftStore.forgetSkills();
       // The list comes back, reading the skills again.
@@ -76,9 +88,10 @@
     } catch (e) {
       error = message(e);
       // Main says why in words only, so read the file again to tell a
-      // change on disk (Reload helps) from a problem with the text.
+      // change on disk (Save over it or Reload) from a problem with the text.
       const now = await window.groveBench.readSkill(current.sessionId, repoPath, current.skill.path).catch(() => null);
-      stale = !!now && now.content !== current.file.content;
+      stale = !over && !!now && now.content !== current.file.content;
+      if (stale) error = `${current.skill.name}'s SKILL.md changed after you opened it. Save your version over it, or reload to see the change.`;
     } finally {
       saving = false;
     }
@@ -97,6 +110,13 @@
   /** Ctrl+S saves, as in an editor, wherever the focus is in it. The key's
    *  code is for a layout where S types another letter. */
   function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && askingReload) {
+      // Answers the question, before it leaves the editor.
+      e.preventDefault();
+      e.stopPropagation();
+      askingReload = false;
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 's' || e.code === 'KeyS')) {
       e.preventDefault();
       void save();
@@ -107,7 +127,8 @@
   // Discard this editor goes, and the list takes the keyboard.)
   let asked = false;
   $effect(() => {
-    if (skillsPanelStore.pendingDiscard) {
+    if (skillsPanelStore.pendingDiscard) askingReload = false;
+    if (skillsPanelStore.pendingDiscard || askingReload) {
       asked = true;
     } else if (asked) {
       asked = false;
@@ -160,8 +181,11 @@
     {#if error}
       <Notice tone="danger" class="break-words">
         {#snippet actions()}
+          {#if stale}
+            <Button variant="link" size="2xs" onclick={() => save(true)} title="Replace the file with your version. The change made to it meanwhile is lost">Save over it</Button>
+          {/if}
           {#if stale || !edit.file}
-            <Button variant="link" size="2xs" onclick={load} title={edit.file ? 'Read SKILL.md again. Your changes here are dropped.' : 'Try reading SKILL.md again'}>Reload</Button>
+            <Button variant="link" size="2xs" onclick={reload} title={edit.file ? 'Read SKILL.md again, dropping your changes' : 'Try reading SKILL.md again'}>Reload</Button>
           {/if}
         {/snippet}
         {error}
@@ -174,6 +198,13 @@
         confirm="Discard"
         onconfirm={() => skillsPanelStore.discardChanges()}
         oncancel={() => { skillsPanelStore.pendingDiscard = null; }}
+      />
+    {:else if askingReload}
+      <Confirm
+        message="Reload {edit.skill.name}? Your changes here are dropped."
+        confirm="Drop them and reload"
+        onconfirm={() => { askingReload = false; void load(); }}
+        oncancel={() => { askingReload = false; }}
       />
     {:else}
       <div class="flex items-center gap-2">
@@ -188,7 +219,7 @@
         <Button
           variant="subtle-primary"
           size="xs"
-          onclick={save}
+          onclick={() => save()}
           busy={saving}
           disabled={!edit.file || !skillsPanelStore.unsaved}
           title="Save SKILL.md (Ctrl+S)"

@@ -97,7 +97,7 @@ describe('SkillEditor', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/^SKILL\.md can't be empty$/);
   });
 
-  it('keeps the text and says why when Save is refused, offering Reload only if the file changed', async () => {
+  it('keeps the text and says why when Save is refused, offering to reload or save over it only if the file changed', async () => {
     mockGroveBench.saveSkill.mockRejectedValue(new Error('Keep the name "triage": renaming a skill isn\'t supported here'));
     open();
     const renamed = text.replace('name: triage', 'name: sort');
@@ -105,6 +105,7 @@ describe('SkillEditor', () => {
     await fireEvent.click(saveButton());
     expect(await screen.findByRole('alert')).toHaveTextContent('Keep the name "triage"');
     expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save over it' })).toBeNull();
     expect(await textbox()).toHaveValue(renamed);
 
     // The agent changed the file meanwhile: Reload reads it again.
@@ -112,9 +113,29 @@ describe('SkillEditor', () => {
     mockGroveBench.saveSkill.mockRejectedValue(new Error("triage's SKILL.md changed after you opened it."));
     mockGroveBench.readSkill.mockResolvedValue({ path: listed, content: agentEdit });
     await fireEvent.click(saveButton());
+    // It asks first: a click there would lose what was typed.
     await fireEvent.click(await screen.findByRole('button', { name: 'Reload' }));
+    expect(screen.getByText('Reload triage? Your changes here are dropped.')).toBeInTheDocument();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+    expect(skillsPanelStore.pendingDiscard).toBeNull();
+    expect(await textbox()).toHaveValue(renamed);
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Drop them and reload' }));
     await waitFor(async () => expect(await textbox()).toHaveValue(agentEdit));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('saves over a file that changed meanwhile when asked to, against what is there now', async () => {
+    const agentEdit = text.replace('Label', 'Tag');
+    const mine = `${text}Mine.\n`;
+    mockGroveBench.saveSkill.mockRejectedValueOnce(new Error("triage's SKILL.md changed after you opened it.")).mockResolvedValue(triage);
+    open();
+    await fireEvent.input(await textbox(), { target: { value: mine } });
+    mockGroveBench.readSkill.mockResolvedValue({ path: listed, content: agentEdit });
+    await fireEvent.click(saveButton());
+    await fireEvent.click(await screen.findByRole('button', { name: 'Save over it' }));
+    await waitFor(() => expect(skillsPanelStore.edit).toBeNull());
+    expect(mockGroveBench.saveSkill).toHaveBeenLastCalledWith('t1', '/repo', listed, agentEdit, mine);
   });
 
   it('says when the file can\'t be read, with Reload to try again', async () => {
