@@ -861,6 +861,25 @@ describe('AcpAdapter', () => {
       }
     }, SPAWNS_TIMEOUT_MS);
 
+    it.each([{}, { keepsUnfinishedPrompts: true } as const])('sends them again after a limit hit before any answer, and not after one hit later (%o)', async (extra) => {
+      const { handle, turn } = await open(extra);
+      const unread = (await turn('limit max_tokens')).at(-1);
+      expect(unread).toMatchObject({ isError: true, promptDropped: true });
+      expect(unread).toMatchObject({ errors: ['Fake Agent hit a token limit before it answered. The message, or the thread so far, may be too big for the model. Send a shorter message, or /clear to start over.'] });
+      expect((await turn('limit max_turn_requests')).at(-1)).toMatchObject({ promptDropped: true });
+      const later = (await turn('limit max_tokens text')).at(-1);
+      expect(later).toMatchObject({ isError: true, errors: ['Fake Agent hit its output token limit.'] });
+      expect(later).not.toHaveProperty('promptDropped');
+      expect((await turn('limit max_tokens plan')).at(-1)).not.toHaveProperty('promptDropped');
+      expect(told(await turn('echo'))).toBe(false);
+      handle.close();
+
+      const again = await open(extra);
+      await again.turn('limit max_tokens');
+      expect(told(await again.turn('echo'))).toBe(true);
+      again.handle.close();
+    }, SPAWNS_TIMEOUT_MS);
+
     it('takes them as read once an agent that keeps such prompts has begun its answer', async () => {
       const { handle, turn, stopped } = await open({ keepsUnfinishedPrompts: true });
       expect((await turn('fail')).at(-1)).toMatchObject({ promptDropped: true });
@@ -1560,6 +1579,13 @@ describe('AcpAdapter', () => {
       const other = path.join(attachmentsDir, '..', 'grove-other', 'a.pdf');
       expect(await turn('read-links', [other])).toEqual({ reply: behavior === 'allow' ? 'proceed_once' : 'cancel', rows: [other], ends: [behavior === 'deny'] });
       expect(asked).toMatchObject([{ toolView: { kind: 'read', path: other } }]);
+      handle.close();
+    });
+
+    it("doesn't take that request for the start of an answer", async () => {
+      const { handle } = await open();
+      handle.sendMessage({ text: 'read-links limit', files: [file(saved)] });
+      expect((await until(handle, 'result')).at(-1)).toMatchObject({ isError: true, promptDropped: true });
       handle.close();
     });
 

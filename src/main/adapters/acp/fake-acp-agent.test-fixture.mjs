@@ -23,7 +23,7 @@
 // FAKE_ACP_PIDS: a file for its pid and that of a process it starts, which
 // outlives it unless its whole tree is killed.
 // Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
-// 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'mode-text', 'state', 'refuse', 'fail',
+// 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'mode-text', 'state', 'refuse', 'limit <stop reason>', 'fail',
 // 'fail-late', 'cost', 'cached-cost', 'read-links' (with files), 'steps [...]'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
 import { createInterface } from 'node:readline';
@@ -114,6 +114,14 @@ async function prompt(params) {
     return { stopReason: 'end_turn' };
   }
   if (last === 'refuse') return { stopReason: 'refusal' };
+  // Runs into a limit ('limit max_tokens'), with some of its answer or a plan
+  // sent first ('limit max_tokens text').
+  if (last?.startsWith('limit ')) {
+    const [, stopReason, first] = last.split(' ');
+    if (first === 'text') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me see' } });
+    if (first === 'plan') update(sid, { sessionUpdate: 'plan', entries: [{ content: 'Look', priority: 'high', status: 'pending' }] });
+    return { stopReason };
+  }
   if (last === 'fail' || last === 'fail-late') {
     // Like an agent on ACP's TypeScript SDK: the cause is only in the data.
     if (last === 'fail-late') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me see' } });
@@ -241,9 +249,10 @@ async function prompt(params) {
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'p1', status: answer.outcome.optionId === 'ok' ? 'completed' : 'failed' });
     return { stopReason: 'end_turn' };
   }
-  if (last === undefined && params.prompt[0]?.text === 'read-links') {
+  if (last === undefined && text.startsWith('read-links')) {
     // Like Gemini CLI: asks to read each linked file before the model gets
-    // the prompt, and says nothing more about it.
+    // the prompt, and says nothing more about it. With 'read-links limit',
+    // the prompt is then too big.
     const out = [];
     for (const { uri } of params.prompt.filter((b) => b.type === 'resource_link')) {
       const file = uri.slice('file://'.length);
@@ -258,6 +267,7 @@ async function prompt(params) {
       });
       out.push(answer.outcome.optionId);
     }
+    if (text.endsWith(' limit')) return { stopReason: 'max_tokens' };
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: out.join() } });
     return { stopReason: 'end_turn' };
   }

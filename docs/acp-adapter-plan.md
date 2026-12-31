@@ -60,8 +60,8 @@ Code: `src/main/adapters/acp/`.
   ahead of the first prompt of each new session, since ACP has no system prompt.
   Not ahead of a slash command, which must lead. They count as given once a
   turn ends without `promptDropped`, which the adapter sets on the result of a
-  prompt that failed, was refused or was stopped: agents such as Gemini CLI
-  take those out of the conversation. After a restart, `instructionsDue` reads
+  prompt that failed, was refused, was stopped or hit a limit before any
+  answer: agents such as Gemini CLI take those out of the conversation. After a restart, `instructionsDue` reads
   the same from the history.
 - **`/clear`** is a `session/new` in the same process. The model and the
   agent's controls are set again before the thread hears of the new session,

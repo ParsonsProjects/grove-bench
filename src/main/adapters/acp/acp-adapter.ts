@@ -1397,8 +1397,11 @@ class AcpQuery {
       }
     }
     // An agent that refuses takes the prompt out of its conversation (the
-    // protocol says so). One that ran into a limit has read it.
-    const dropped = stopReason === 'refusal'
+    // protocol says so). One that ran into a limit has read it if it began to
+    // answer. Without that the prompt may never have reached the model: Gemini
+    // CLI 0.74.1 leaves one out that is too big for the context.
+    const unread = (stopReason === 'max_tokens' || stopReason === 'max_turn_requests') && !this.replied;
+    const dropped = stopReason === 'refusal' || unread
       || ((error !== null || stopReason === 'cancelled') && !(this.def.keepsUnfinishedPrompts && this.replied));
     if (!dropped && !isSlashCommand(message.text, this.commands)) this.pendingInstructions = null;
     this.flushText();
@@ -1406,7 +1409,9 @@ class AcpQuery {
     const failed = error !== null || stopReason === 'refusal' || stopReason === 'max_tokens' || stopReason === 'max_turn_requests';
     const reason = error
       ?? (stopReason === 'refusal' ? `${this.def.displayName} refused to continue.`
-        : stopReason === 'max_tokens' ? `${this.def.displayName} hit its output token limit.`
+        : stopReason === 'max_tokens' ? unread
+          ? `${this.def.displayName} hit a token limit before it answered. The message, or the thread so far, may be too big for the model. Send a shorter message, or /clear to start over.`
+          : `${this.def.displayName} hit its output token limit.`
           : stopReason === 'max_turn_requests' ? `${this.def.displayName} hit its limit of model requests for one turn.`
             : null);
     this.emit({
@@ -1923,6 +1928,7 @@ class AcpQuery {
   private onPlan(entries: AcpPlanEntry[]): void {
     const input = { entries };
     const toolView = { kind: 'other' as const, summary: planSummary(entries) };
+    this.replied = true;
     this.noteLate();
     // A plan sent after the turn that had one ended is a new turn's.
     if (this.planCallId && !this.openTools.has(this.planCallId)) this.planCallId = null;

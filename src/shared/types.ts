@@ -405,8 +405,8 @@ export type AgentEvent =
   /** `at`: when the turn ended (epoch ms), stamped by main; older history
    *  has none. `models`: the turn's tokens and cost by model, the thread's
    *  main model first. `sessionModels`: each model's running totals, to
-   *  resume from (Claude Code). `promptDropped`: the prompt failed or was
-   *  stopped, and the agent may have forgotten it. `tookTranscript`: the agent
+   *  resume from (Claude Code). `promptDropped`: the prompt failed, was
+   *  stopped or hit a limit unanswered, and the agent may have forgotten it. `tookTranscript`: the agent
    *  got the transcript it was due after a switch in this turn, and kept it
    *  (agent-handoff.ts). */
   | { type: 'result'; promptDropped?: true; tookTranscript?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
