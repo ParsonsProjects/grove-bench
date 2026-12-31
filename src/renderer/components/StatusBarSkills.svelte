@@ -19,6 +19,7 @@
     count = $bindable(0),
     enabled = $bindable(0),
     suggestions = $bindable(0),
+    listed = $bindable('loading'),
   }: {
     sessionId: string;
     /** Every skill the agent has. */
@@ -27,6 +28,9 @@
     enabled?: number;
     /** Suggested skills from your threads (Claude Code only). */
     suggestions?: number;
+    /** Whether the skills were read: until then, or when they couldn't be,
+     *  a count of none says nothing. */
+    listed?: 'loading' | 'loaded' | 'failed';
   } = $props();
 
   let systemInfo = $derived(messageStore.getSystemInfo(sessionId));
@@ -45,7 +49,11 @@
   async function refresh() {
     try {
       diskSkills = await window.groveBench.listSkills(sessionId, repoPath) ?? [];
-    } catch { /* keep the last snapshot */ }
+      listed = 'loaded';
+    } catch {
+      // Keeps the last snapshot, if there is one.
+      if (listed === 'loading') listed = 'failed';
+    }
     try {
       suggestionCount = repoPath ? (await window.groveBench.getSkillSuggestions(repoPath) ?? []).length : 0;
     } catch { /* keep the last count */ }

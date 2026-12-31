@@ -21,7 +21,7 @@ import { perfLine } from './perf-log.js';
 import { worktreeManager } from './worktree-manager.js';
 import * as settings from './settings.js';
 import * as memory from './memory.js';
-import * as memorySearch from './memory-search.js';
+import { memoryOperationsFor } from './memory-operations.js';
 import * as memoryAutosave from './memory-autosave.js';
 import * as memoryCompact from './memory-compact.js';
 import * as followUps from './follow-ups.js';
@@ -29,7 +29,7 @@ import { adapterRegistry } from './adapters/index.js';
 import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-accounts.js';
 import { removedAgentMessage } from './adapters/acp/agent-ids.js';
 import { goneAgentName } from '../shared/acp-agents.js';
-import type { AdapterConfig, AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMessage } from './adapters/types.js';
+import type { AdapterConfig, AgentAdapter, AgentQueryHandle, LinkedFolder, MemoryOperations, ProjectRuns, UserMessage } from './adapters/types.js';
 import { savedPermissionMode } from '../shared/project-settings.js';
 import { checkProjectSettings, forgetProjectAnswers, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
@@ -268,6 +268,11 @@ async function killAgentTree(handle: AgentQueryHandle, id: string): Promise<void
     logger.warn(`Couldn't kill the agent process tree for ${id}:`, e);
   }
 }
+
+/** What an agent whose conversation may hold an older note on the project's
+ *  conventions was told: like none of them, so its next message says what they
+ *  are now. */
+const UNSURE_CONVENTIONS = 'unsure';
 
 class AgentSessionManager {
   /** How long destroySession waits once the agent is stopped, so Windows
@@ -556,6 +561,7 @@ class AgentSessionManager {
     );
     this.saveMode(id, effectivePermissionMode);
     // Archive expired thread notes first, so the memory index never lists them.
+    memoryAutosave.deleteEmptyNotes(repoPath);
     memoryCompact.expireSessionNotes(repoPath);
     // Path rules, linked projects, project memory, caveman mode and the
     // user's own addition.
@@ -574,6 +580,7 @@ class AgentSessionManager {
       otherProjects: unlinkedProjects(otherProjects, opts.linked ?? []),
     });
     const effectiveAppendPrompt = joinAppendedPrompt(appendParts);
+    const promptConventions = memory.conventionsDigest(repoPath) ?? UNSURE_CONVENTIONS;
 
     // Ensure memory directory exists for this repo
     memory.ensureRepoMemory(repoPath);
@@ -607,6 +614,7 @@ class AgentSessionManager {
       pendingPermissions: new Map(),
       pendingElicitations: new Map(),
       alwaysAllowedTools: new Set(),
+      memorySeen: new Map(),
       providerSessionId: opts.resumeSessionId || null,
       pendingResumeAt: null,
       model: initialModel,
@@ -620,6 +628,9 @@ class AgentSessionManager {
       permissionMode: effectivePermissionMode,
       appendSystemPrompt: effectiveAppendPrompt,
       appendPromptSizes: promptPartSizes(appendParts),
+      promptConventions,
+      runConventions: promptConventions,
+      toldConventions: opts.resumeSessionId ? null : '',
       userAppendPrompt,
       customSystemPrompt: opts.customSystemPrompt ?? null,
       allowedTools: opts.allowedTools ? new Set(opts.allowedTools) : null,
@@ -845,6 +856,23 @@ class AgentSessionManager {
 
     // An agent that can't resume starts a new conversation each time.
     const freshConversation = !(caps.resume && session.providerSessionId);
+    // One that starts over, or from an earlier message, forgot files it read.
+    if (freshConversation || resumeAtUuid) session.memorySeen.clear();
+    const repeatInstructions = !!session.providerSessionId && instructionsDue(session.eventHistory);
+    session.runConventions = session.promptConventions;
+    if (freshConversation || (repeatInstructions && caps.instructionsByMessage)) {
+      this.freshInstructions(session);
+    } else {
+      if (session.toldConventions === null) {
+        const told = await worktreeManager.getToldConventions(id).catch(() => undefined);
+        // A thread last open before this was kept: as if told the ones of now.
+        if (told || !caps.instructionsByMessage) session.toldConventions = told ?? '';
+        else this.toldConventions(session, memory.conventionsDigest(session.repoPath) ?? UNSURE_CONVENTIONS);
+      }
+      // A rewind may cut the message that told it.
+      if (resumeAtUuid) this.conventionsForgotten(session, 'part');
+      else this.noteNewConventions(session);
+    }
     // Those the last agent had scheduled for itself that this one brings back.
     const scheduledPrompts = freshConversation ? [] : await resumedPrompts(lastScheduledPrompts(session.eventHistory), session.worktreePath, projectSettings.use);
 
@@ -876,6 +904,7 @@ class AgentSessionManager {
       model: session.model,
       permissionMode: session.permissionMode,
       appendSystemPrompt: session.appendSystemPrompt,
+      freshInstructions: () => this.freshInstructions(session),
       customSystemPrompt: session.customSystemPrompt,
       allowedTools: session.allowedTools,
       disabledSkills: disabledSkills ?? null,
@@ -888,15 +917,9 @@ class AgentSessionManager {
         : session.sandbox ?? (session.permissionMode === 'readSafe' ? readSafeSandbox([session.worktreePath, ...session.linked.map((l) => l.path)]) : null),
       skipProjectSettings: !projectSettings.use,
       onProjectSettingsChange: this.projectSettingsWatch(session, projectSettings.runs, emit),
-      memoryOperations: {
-        list: () => memory.listMemoryFiles(session.repoPath),
-        read: (p) => memory.readMemoryFile(session.repoPath, p),
-        write: (p, c) => memory.writeMemoryFile(session.repoPath, p, c),
-        delete: (p) => memory.deleteMemoryFile(session.repoPath, p),
-        search: (query, options) => memorySearch.searchMemory(session.repoPath, query, options),
-      },
+      memoryOperations: this.memoryOperations(session),
       followUpOperations: followUps.followUpOperationsFor(session, async () => listProjects(await worktreeManager.listRepos())),
-      repeatInstructions: !!session.providerSessionId && instructionsDue(session.eventHistory),
+      repeatInstructions,
       threadOperations: canReadThread(session.eventHistory) ? { read: (range) => readThread(session.eventHistory, range) } : null,
       previewOperations: currentSettings.previewAgentTools
         ? previewManager.operationsFor(id, session.worktreePath, session.repoPath)
@@ -928,6 +951,7 @@ class AgentSessionManager {
         : beforeToolUse(this.limitGate(session), toolUseId, signal)),
     };
     session.runConfig = config;
+    session.runConventions = session.promptConventions;
     session.takenLinks.clear();
     if (session.otherProjects) {
       const host = this.projectLinksHost(session, emit, (made, told) => this.takeLink(session, handle, made, told));
@@ -1198,6 +1222,10 @@ class AgentSessionManager {
         if (event.type === 'compact_boundary') {
           this.sayTakenLinks(session);
           session.compacted = { postTokens: event.postTokens };
+          // Its summary holds no file's full text, and may leave out a note
+          // on conventions.
+          session.memorySeen.clear();
+          this.conventionsForgotten(session, 'part');
           memoryAutosave.triggerAutoSave(this.autoSaveOptions(session));
           // After compaction, remind the agent to re-read its plan/todo from memory:
           // only files this thread read or wrote, not other threads' plans in the project.
@@ -1316,20 +1344,29 @@ class AgentSessionManager {
     }
   }
 
-  /** What a memory auto-save reads, and the line it leaves in the thread when
-   *  it saved something. A save can outlive the session it started in, so the
-   *  line goes to the thread as it is by then (closed and reopened, say). */
+  /** What a memory auto-save reads, and the line it leaves in the thread: the
+   *  files it saved, if any, and how far it read. A save can outlive the
+   *  session it started in, so the line goes to the thread as it is by then
+   *  (closed and reopened, say). */
   private autoSaveOptions(session: ManagedSession): memoryAutosave.AutoSaveOptions {
-    const { id } = session;
+    const { id, eventHistory: events } = session;
+    const line = (read: memoryAutosave.ReadSoFar, filesWritten?: string[]) => {
+      const last = read.savedTo - 1;
+      const now = this.sessions.get(id) ?? session;
+      // Not how far it read of a history that a /clear took away since.
+      const same = JSON.stringify(now.eventHistory[last]) === JSON.stringify(events[last]);
+      if (filesWritten) now.emit?.({ type: 'memory_autosave', status: 'completed', filesWritten, ...(same ? read : { savedTo: 0 }) });
+      else if (same) now.emit?.({ type: 'memory_autosave', status: 'skipped', ...read });
+    };
     return {
       sessionId: id,
       repoPath: session.repoPath,
-      events: session.eventHistory,
+      events,
       branchName: session.branch,
       adapterType: session.adapter.id,
-      onSaved: (filesWritten) => {
-        (this.sessions.get(id) ?? session).emit?.({ type: 'memory_autosave', status: 'completed', filesWritten });
-      },
+      onSaved: (filesWritten, read) => line(read, filesWritten),
+      onNothingNew: (read) => line(read),
+      onGivenUp: (message) => (this.sessions.get(id) ?? session).emit?.({ type: 'status', level: 'warning', message }),
     };
   }
 
@@ -1991,8 +2028,10 @@ class AgentSessionManager {
         const withNote = !command && !(turnRunning && session.handoffSent?.handle === queryHandle)
           && pendingHandoff(session.eventHistory) !== null;
         const note = withNote ? this.handoffNote(session, uuid) : '';
-        // A project linked or unlinked since the last message.
-        const linkNote = command ? null : session.linkNote ?? null;
+        // A project linked or unlinked since the last message, and
+        // conventions changed since the agent was given them.
+        const { conventionsNote } = session;
+        const linkNote = command ? null : `${session.linkNote ?? ''}${conventionsNote?.text ?? ''}` || null;
         const text = `${linkNote ?? ''}${content}`;
         const message: UserMessage = {
           text: `${note}${text}`,
@@ -2018,6 +2057,10 @@ class AgentSessionManager {
         if (turnRunning) session.promptBehindTurn = queryHandle;
         session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
         if (linkNote) session.linkNote = null;
+        if (linkNote && conventionsNote) {
+          session.conventionsNote = null;
+          this.toldConventions(session, conventionsNote.digest);
+        }
         if (session.promptsBeforeInit?.handle === queryHandle) session.promptsBeforeInit.prompts.push(message);
         logger.debug(`[sendMessage] session=${id} sent successfully`);
         // Update last-active timestamp (fire-and-forget)
@@ -2885,6 +2928,77 @@ class AgentSessionManager {
     session.linkNote = `${session.linkNote ?? ''}${note}`;
   }
 
+  /**
+   * Instructions for a conversation that starts afresh, with the project's
+   * conventions as they are now. Built again only when those changed: the
+   * same text keeps the provider's prompt cache.
+   */
+  private freshInstructions(session: ManagedSession): string | null {
+    const now = memory.conventionsDigest(session.repoPath);
+    if (now !== null && now !== session.promptConventions) this.rebuildAppendPrompt(session);
+    session.conventionsNote = null;
+    this.toldConventions(session, session.adapter.capabilities.instructionsByMessage ? session.promptConventions : '');
+    return session.appendSystemPrompt;
+  }
+
+  /**
+   * An agent goes on in a conversation: when the project's conventions aren't
+   * the ones it knows, its next message carries them. Its system prompt stays
+   * as it was: a new one would make the provider read the whole conversation
+   * again, uncached, and an agent that has it with its first message would
+   * never see it. While they can't be read it is told nothing.
+   */
+  private noteNewConventions(session: ManagedSession): void {
+    const digest = memory.conventionsDigest(session.repoPath);
+    const text = digest === null || digest === this.knownConventions(session) ? null : memory.conventionsNote(session.repoPath);
+    session.conventionsNote = digest !== null && text !== null ? { digest, text } : null;
+  }
+
+  /** The conventions the agent goes by: the last it was told in its
+   *  conversation, else those of the system prompt it runs with. */
+  private knownConventions(session: ManagedSession): string {
+    return session.toldConventions || session.runConventions;
+  }
+
+  /** The agent forgot what its conversation said, but not its system prompt:
+   *  all of it (/clear), or part (a compaction, a rewind), which may leave an
+   *  older note standing. One without gets its instructions again itself
+   *  (freshInstructions). */
+  private conventionsForgotten(session: ManagedSession, what: 'all' | 'part'): void {
+    if (session.adapter.capabilities.instructionsByMessage) return;
+    this.toldConventions(session, what === 'part' && session.toldConventions ? UNSURE_CONVENTIONS : '');
+    this.noteNewConventions(session);
+  }
+
+  /** The agent's conversation now says the conventions `digest` stands for,
+   *  or nothing of them (''). Kept with the thread, as a restart of Grove
+   *  Bench gives it a new system prompt but the same conversation. */
+  private toldConventions(session: ManagedSession, digest: string): void {
+    session.toldConventions = digest;
+    worktreeManager.saveToldConventions(session.id, digest).catch((e) => {
+      logger.warn(`Failed to record the conventions ${session.id} was told:`, e);
+    });
+  }
+
+  /** The agent's memory tools. What it changes in conventions/ itself, it
+   *  needn't be told. */
+  private memoryOperations(session: ManagedSession): MemoryOperations {
+    const ops = memoryOperationsFor(session.repoPath, session.memorySeen);
+    const own = <T>(relativePath: string, change: () => T): T => {
+      if (!memory.memoryPathKey(relativePath).startsWith('conventions/')) return change();
+      const knew = memory.conventionsDigest(session.repoPath) === this.knownConventions(session);
+      const result = change();
+      const now = memory.conventionsDigest(session.repoPath);
+      if (knew && now !== null) this.toldConventions(session, now);
+      return result;
+    };
+    return {
+      ...ops,
+      write: (relativePath, content) => own(relativePath, () => ops.write(relativePath, content)),
+      delete: (relativePath) => own(relativePath, () => ops.delete(relativePath)),
+    };
+  }
+
   /** Grove's part of the system prompt, built again from what it is made of
    *  now: the thread's linked projects (as its agent is told about them),
    *  memory, follow-ups, caveman mode and the user's own addition. */
@@ -2900,6 +3014,7 @@ class AgentSessionManager {
     });
     session.appendSystemPrompt = joinAppendedPrompt(parts);
     session.appendPromptSizes = promptPartSizes(parts);
+    session.promptConventions = memory.conventionsDigest(session.repoPath) ?? UNSURE_CONVENTIONS;
   }
 
   /** What the project's own agent settings run, and whether this start may
@@ -3658,7 +3773,6 @@ class AgentSessionManager {
     const asked = session.eventHistory.length;
     // The old agent mustn't keep editing while the new one starts.
     if (this.isMidTurn(id)) await this.interruptQuery(id, { keepUnsent: true });
-    memoryAutosave.cancelAutoSave(id);
 
     const previous = session.adapter;
     const swap = async () => {
@@ -3690,8 +3804,11 @@ class AgentSessionManager {
       // Tool names are the old agent's: an "always allow" for its Bash says
       // nothing about the new one's commands.
       session.alwaysAllowedTools.clear();
+      session.memorySeen.clear();
       // The session it had belongs to the old agent.
       session.providerSessionId = back?.sessionId ?? null;
+      // What its own conversation said of the conventions isn't known now.
+      this.toldConventions(session, back ? UNSURE_CONVENTIONS : '');
       session.pendingResumeAt = null;
       session.handoffSent = undefined;
       // So do its commands, which say what a message to it is (isSlashCommand).
@@ -3714,6 +3831,8 @@ class AgentSessionManager {
         if (!ended.has(t.taskId)) session.emit?.({ type: 'task_notification', taskId: t.taskId, taskStatus: 'stopped', summary: t.description, outputFile: '' });
       }
       for (const e of switchEvents(previous, adapter, opts.transcript, left, !!back)) session.emit?.(e);
+      // In the background, on the old agent.
+      memoryAutosave.saveAfterSwitch({ ...this.autoSaveOptions(session), adapterType: previous.id });
     };
 
     // The swap happens once the old agent is closed and its event loop has
@@ -4040,6 +4159,8 @@ class AgentSessionManager {
     const now = handle.getSessionId();
     session.providerSessionId = now && now !== session.providerSessionId ? now : null;
     session.pendingResumeAt = null;
+    session.memorySeen.clear();
+    this.conventionsForgotten(session, 'all');
     worktreeManager.saveProviderSessionId(session.id, session.providerSessionId ?? '').catch((e) => {
       logger.warn(`Failed to persist provider session ID for ${session.id}:`, e);
     });

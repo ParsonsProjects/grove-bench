@@ -121,6 +121,24 @@ describe('SettingsPanel opened at a section', () => {
   });
 });
 
+describe('SettingsPanel background models', () => {
+  it('says what Default is for an agent with no cheap model of its own, there and at auto-save', async () => {
+    agentsStore.list = [claude, { id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {}, noCheapModel: true }];
+    await openAgentSection();
+    expect(await screen.findByText(/Default is the model Gemini CLI starts on by itself/)).toBeInTheDocument();
+    expect(screen.queryByText(/Default is the model Claude Agent/)).not.toBeInTheDocument();
+
+    await openSection('Background work');
+    expect(await screen.findByText(/for another agent, pick one under Grovekeepers \(Agents\) first/)).toBeInTheDocument();
+  });
+
+  it('says which background jobs a model API can do, and which stay on the agent', async () => {
+    await renderPanel();
+    await openSection('Background work');
+    expect(await screen.findByText(/Compaction and skill suggestions always stay on the agent/)).toHaveTextContent(/Memory notes and thread goals can go to a model API instead/);
+  });
+});
+
 describe('SettingsPanel usage', () => {
   it('closes as a thread opens from its row, with the keyboard for its message box', async () => {
     const used = { usd: 1, input: 10, output: 1, ms: 1000, turns: 1 };
@@ -252,6 +270,56 @@ describe('SettingsPanel auto-save', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(lastSaved().spellcheck).toBe(false));
     expect(await screen.findByText('All changes saved')).toBeInTheDocument();
+  });
+
+  describe('a key pasted but not saved', () => {
+    const foot = () => screen.getByRole('button', { name: 'Help' }).parentElement!;
+    beforeEach(() => { settingsStore.panelOpen = true; });
+    afterEach(() => {
+      settingsStore.panelOpen = false;
+      settingsStore.unsavedKeys.clear();
+      store.prerequisites = null;
+    });
+
+    it('is never passed off as saved, for the model API', async () => {
+      mockGroveBench.getSettings.mockResolvedValue({ ...settings(), plainModel: { provider: 'openai', baseUrl: '', model: 'small', jobs: [] } });
+      await renderPanel();
+      await openSection('Background work');
+      const field = await screen.findByLabelText('API key');
+      await fireEvent.input(field, { target: { value: 'sk-pasted' } });
+      await fireEvent.click(screen.getByRole('checkbox', { name: 'Commit messages' }));
+      await waitFor(() => expect(lastSaved().plainModel.jobs).toEqual(['commitMessages']));
+      await waitFor(() => expect(foot()).toHaveTextContent("The OpenAI API key isn't saved yet. Click Save key beside it."));
+      expect(foot()).not.toHaveTextContent('All changes saved');
+      expect(JSON.stringify(mockGroveBench.saveSettings.mock.calls)).not.toContain('sk-pasted');
+
+      await openSection('Git & worktrees');
+      await waitFor(() => expect(foot()).toHaveTextContent("The OpenAI API key you pasted wasn't saved."));
+
+      await openSection('Background work');
+      await fireEvent.input(await screen.findByLabelText('API key'), { target: { value: 'sk-again' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Save key' }));
+      await waitFor(() => expect(foot()).toHaveTextContent('All changes saved'));
+      expect(mockGroveBench.savePlainModelKey).toHaveBeenCalledWith({ provider: 'openai', baseUrl: '' }, 'sk-again');
+    });
+
+    it('is never passed off as saved, for an agent, also when it is refused after leaving', async () => {
+      store.prerequisites = {
+        git: { available: true },
+        agents: { 'claude-code': { available: true, apiKey: { label: 'Anthropic API key', helpUrl: 'https://example.com', saved: false, canStore: true } } },
+      };
+      let refuse!: (e: Error) => void;
+      mockGroveBench.setApiKey.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+      await renderPanel();
+      await openSection('Agents');
+      await fireEvent.input(await screen.findByLabelText('Anthropic API key'), { target: { value: 'sk-pasted' } });
+      expect(await screen.findByText("This key isn't saved yet. Click Save key to use it.")).toBeInTheDocument();
+      await waitFor(() => expect(foot()).toHaveTextContent("The Anthropic API key isn't saved yet."));
+      await fireEvent.click(screen.getByRole('button', { name: 'Save key' }));
+      await openSection('Git & worktrees');
+      refuse(new Error('Anthropic refused this key.'));
+      await waitFor(() => expect(foot()).toHaveTextContent("The Anthropic API key you pasted wasn't saved."));
+    });
   });
 
   it('says so when Settings closes on a change it could not save', async () => {

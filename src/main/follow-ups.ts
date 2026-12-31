@@ -7,8 +7,9 @@
  * adds it. An agent's tools reach every project's follow-ups, not only its
  * own thread's project (followUpOperationsFor).
  */
+import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { app } from 'electron';
 import {
   ALL_PROJECTS,
@@ -25,6 +26,7 @@ import {
   type FollowUpPriority,
   type FollowUpsChange,
 } from '../shared/follow-ups.js';
+import { withoutHidden } from '../shared/drawn-text.js';
 import type { LinkedCheckout } from '../shared/types.js';
 import type { FollowUpOperations } from './adapters/types.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
@@ -45,9 +47,22 @@ function without(f: FollowUp, key: keyof FollowUp): FollowUp {
   return rest as FollowUp;
 }
 
+/** What an agent or a thread wrote in one. */
+const TEXTS = ['title', 'details', 'fromLabel', 'fromBranch', 'doneNote', 'doneBranch', 'closeReason', 'closedBranch'] as const;
+
+/** `f` with nothing in its texts that you wouldn't see: the next agent reads
+ *  them. */
+function withShownText(f: FollowUp): FollowUp {
+  const shown = { ...f };
+  for (const key of TEXTS) if (isString(shown[key])) shown[key] = withoutHidden(shown[key]);
+  if (!shown.title.trim()) shown.title = 'Untitled';
+  return shown;
+}
+
 /** The entries of the file that are follow-ups; anything else is dropped.
  *  A priority that isn't one is dropped too, leaving the follow-up normal,
- *  and so is a branch that isn't text, as agents and the drawer show it. */
+ *  and so is a branch that isn't text, as agents and the drawer show it.
+ *  One saved before what you can't see was left out loses it here. */
 function validEntries(value: unknown): FollowUp[] {
   if (!Array.isArray(value)) return [];
   return value.filter((f): f is FollowUp => !!f && typeof f === 'object'
@@ -59,20 +74,54 @@ function validEntries(value: unknown): FollowUp[] {
       if (kept.priority !== undefined && !isFollowUpPriority(kept.priority)) kept = without(kept, 'priority');
       if (kept.doneBranch !== undefined && !isString(kept.doneBranch)) kept = without(kept, 'doneBranch');
       if (kept.closedBranch !== undefined && !isString(kept.closedBranch)) kept = without(kept, 'closedBranch');
-      return kept;
+      return withShownText(kept);
     });
 }
 
-/** The saved list (empty when missing or damaged), or null when the file
- *  exists but can't be read right now. */
+/** Copy follow-ups.json beside itself, under a name its content gives: the
+ *  same file read at several launches makes one copy. Throws when it can't. */
+function keepCopy(): void {
+  const hash = createHash('sha1').update(fs.readFileSync(filePath())).digest('hex').slice(0, 8);
+  const copy = path.join(path.dirname(filePath()), `follow-ups-copy-${hash}.json`);
+  fs.copyFileSync(filePath(), copy);
+  logger.warn(`[follow-ups] not everything in follow-ups.json could be read; kept a copy at ${copy}`);
+}
+
+/** The copies kept of a file that couldn't be read in full, for the drawer to
+ *  name: a damaged one, or one another version saved in its own way. */
+export function followUpsCopies(): string[] {
+  const dir = path.dirname(filePath());
+  try {
+    return fs.readdirSync(dir).filter((f) => /^follow-ups-copy-[0-9a-f]{8}\.json$/.test(f)).map((f) => path.join(dir, f));
+  } catch {
+    return [];
+  }
+}
+
+/** The saved list (empty when missing), or null when the file exists but
+ *  can't be read right now. What can't be understood in it is left out, once
+ *  the file is copied: the next save replaces it. Null too while it can't be
+ *  copied, so that nothing is saved over it. */
 function readFile(): FollowUp[] | null {
   const read = readJsonFile(filePath());
   if (read.kind === 'unreadable') return null;
-  return read.kind === 'ok' ? validEntries(read.value) : [];
+  if (read.kind === 'missing') return [];
+  const value = read.kind === 'ok' ? read.value : null;
+  const entries = validEntries(value);
+  if (!Array.isArray(value) || entries.length < value.length) {
+    try {
+      keepCopy();
+    } catch (err) {
+      logger.warn('[follow-ups] could not copy follow-ups.json, so it is left alone:', err);
+      return null;
+    }
+  }
+  return entries;
 }
 
 /** Every project's follow-ups, oldest first, or null while the file can't be
- *  read (a passing lock), so "none" is never mistaken for the real list. */
+ *  read (a passing lock) or kept safe (readFile), so "none" is never mistaken
+ *  for the real list. */
 export function listFollowUps(): FollowUp[] | null {
   if (cached) return cached;
   const list = readFile();
@@ -89,7 +138,8 @@ function forUpdate(): FollowUp[] {
 }
 
 /** Keep `next`, whose new or changed entries are `upserted`: drop the
- *  oldest done and closed ones past the cap in each project, save, and tell
+ *  oldest done and closed ones past the cap in each project, but none that
+ *  ended lately (an agent can close a whole list at once), save, and tell
  *  the windows what changed. Throws when it can't be saved, leaving the list
  *  as it was, so no one is told a change was made that a restart would lose. */
 function save(next: FollowUp[], upserted: FollowUp[]): void {
@@ -100,10 +150,11 @@ function save(next: FollowUp[], upserted: FollowUp[]): void {
     list.push(f);
     endedByRepo.set(f.repoPath, list);
   }
+  const now = Date.now();
   const dropped = new Set<string>();
   for (const ended of endedByRepo.values()) {
     ended.sort((a, b) => (followUpEndedAt(b) ?? 0) - (followUpEndedAt(a) ?? 0));
-    for (const f of ended.slice(FOLLOW_UP_LIMITS.endedPerProject)) dropped.add(f.id);
+    for (const f of ended.slice(FOLLOW_UP_LIMITS.endedPerProject)) if (!endedLately(f, now)) dropped.add(f.id);
   }
   const kept = dropped.size > 0 ? next.filter((f) => !dropped.has(f.id)) : next;
   try {
@@ -141,13 +192,19 @@ function newId(taken: readonly FollowUp[]): string {
   }
 }
 
-/** One line, cut to `max` characters. */
+/** One line with nothing hidden in it, cut to `max` characters. */
 function oneLine(text: string, max: number): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, max);
+  return withoutHidden(text).replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/** A branch as it is saved and compared: undefined for none. */
+function shownBranch(branch: string | undefined): string | undefined {
+  return (branch && withoutHidden(branch).trim()) || undefined;
 }
 
 /** How recently a follow-up must have been done or closed to stop an agent
- *  adding it again (addFollowUp), and to be listed in the system prompt. */
+ *  adding it again (addFollowUp), to be listed in the system prompt, and to
+ *  be kept however many ended after it (save). */
 const RECENTLY_ENDED_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** Done or closed within RECENTLY_ENDED_MS of `now`. */
@@ -210,7 +267,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
       .sort((a, b) => (followUpEndedAt(b) ?? 0) - (followUpEndedAt(a) ?? 0))[0];
     if (ended) {
       const branch = followUpEndedBranch(ended);
-      return { followUp: ended, existing: true, ...(branch && branch === input.branchHere?.trim() ? { sameBranch: true } : {}) };
+      return { followUp: ended, existing: true, ...(branch && branch === shownBranch(input.branchHere) ? { sameBranch: true } : {}) };
     }
   }
   if (open.length >= FOLLOW_UP_LIMITS.openPerProject) {
@@ -219,16 +276,17 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
         ? 'Mark finished ones done, or close or delete some, first.'
         : 'Ask the user to clear some in the Follow-ups drawer, or mark finished ones done or close ones that aren\'t needed.'));
   }
+  const fromBranch = shownBranch(input.fromBranch);
   const followUp: FollowUp = {
     id: newId(list),
     repoPath: input.repoPath,
     title,
-    details: input.details.trim().slice(0, FOLLOW_UP_LIMITS.details),
+    details: withoutHidden(input.details).trim().slice(0, FOLLOW_UP_LIMITS.details),
     createdAt: now,
     priority: isFollowUpPriority(input.priority) ? input.priority : 'normal',
     ...(input.fromSessionId ? { fromSessionId: input.fromSessionId } : {}),
     ...(input.fromLabel?.trim() ? { fromLabel: oneLine(input.fromLabel, 200) } : {}),
-    ...(input.fromBranch?.trim() ? { fromBranch: input.fromBranch.trim() } : {}),
+    ...(fromBranch ? { fromBranch } : {}),
     ...(input.fromRepoPath && input.fromRepoPath !== input.repoPath ? { fromRepoPath: input.fromRepoPath } : {}),
   };
   save([...list, followUp], [followUp]);
@@ -260,7 +318,7 @@ function opened(f: FollowUp): FollowUp {
 
 /** Text an agent gave, cut to the note limit; empty when it gave none. */
 function noteText(text: string | undefined): string {
-  return text ? text.trim().slice(0, FOLLOW_UP_LIMITS.note) : '';
+  return text ? withoutHidden(text).trim().slice(0, FOLLOW_UP_LIMITS.note) : '';
 }
 
 /** The branch a thread has in a project, if it has one there: its own
@@ -269,7 +327,7 @@ type BranchIn = (repoPath: string) => string | undefined;
 
 /** The branch `branchIn` gives for `f`'s project, trimmed; undefined for none. */
 function branchFor(f: FollowUp, branchIn: BranchIn | undefined): string | undefined {
-  return branchIn?.(f.repoPath)?.trim() || undefined;
+  return shownBranch(branchIn?.(f.repoPath));
 }
 
 /** Mark it done, by a thread's agent (`sessionId`, with what it said it
@@ -364,6 +422,29 @@ function pathKey(p: string): string {
   return p.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
+/** A project's follow-ups, however its path is spelled. */
+export function followUpsOf(repoPath: string): FollowUp[] {
+  const key = pathKey(repoPath);
+  return (listFollowUps() ?? []).filter((f) => pathKey(f.repoPath) === key);
+}
+
+/** Move a project's follow-ups to the path it has now (moved-project.ts),
+ *  and with it where those in other projects say they came from. */
+export function moveFollowUps(from: string, to: string): void {
+  const key = pathKey(from);
+  const moved: FollowUp[] = [];
+  const next = forUpdate().map((f) => {
+    if (pathKey(f.repoPath) !== key && (!f.fromRepoPath || pathKey(f.fromRepoPath) !== key)) return f;
+    const { fromRepoPath, ...rest } = f;
+    const repoPath = pathKey(f.repoPath) === key ? to : f.repoPath;
+    const source = fromRepoPath && pathKey(fromRepoPath) === key ? to : fromRepoPath;
+    const entry = { ...rest, repoPath, ...(source && source !== repoPath ? { fromRepoPath: source } : {}) };
+    moved.push(entry);
+    return entry;
+  });
+  if (moved.length > 0) save(next, moved);
+}
+
 /** The paths in `projects` an agent's words name: the one with that path,
  *  or else every one with that name (the folder's, as the sidebar shows it). */
 function matchProjects(named: string, projects: readonly string[]): string[] {
@@ -397,6 +478,18 @@ function forListing(list: readonly FollowUp[], includeDone: boolean | undefined)
   if (!includeDone) return open;
   const ended = list.filter((f) => !isFollowUpOpen(f)).sort((a, b) => (followUpEndedAt(b) ?? 0) - (followUpEndedAt(a) ?? 0));
   return [...open, ...ended];
+}
+
+/** The one with `id` an agent is about to finish or close, as it is. Throws
+ *  when it is open and its project has as many that ended lately as are kept. */
+function beforeEnding(id: string): FollowUp {
+  const list = forUpdate();
+  const f = find(list, id);
+  if (!isFollowUpOpen(f)) return f;
+  const now = Date.now();
+  if (list.filter((x) => x.repoPath === f.repoPath && endedLately(x, now)).length < FOLLOW_UP_LIMITS.lateEndedPerProject) return f;
+  throw new Error(`${FOLLOW_UP_LIMITS.lateEndedPerProject} follow-ups were done or closed in this project in the last two weeks, the most Grove Bench keeps, `
+    + `so ${f.id} was left open. Tell the user, who can mark it done or close it in the Follow-ups drawer.`);
 }
 
 /** A thread's view of follow-ups, as its agent's tools use them
@@ -442,8 +535,16 @@ export function followUpOperationsFor(
       const repoPath = resolveProject(named, listed, removed);
       return forListing(all.filter((f) => f.repoPath === repoPath), includeDone);
     },
-    done: (id, note) => markFollowUpDone(id, { sessionId: thread.id, note, branchIn }),
-    close: (id, reason) => closeFollowUp(id, { sessionId: thread.id, reason, branchIn }),
+    done: (id, note) => {
+      const before = beforeEnding(id);
+      const after = markFollowUpDone(id, { sessionId: thread.id, note, branchIn });
+      return after === before ? { ...after, already: true } : after;
+    },
+    close: (id, reason) => {
+      const before = beforeEnding(id);
+      const after = closeFollowUp(id, { sessionId: thread.id, reason, branchIn });
+      return after === before ? { ...after, already: true } : after;
+    },
   };
 }
 

@@ -202,6 +202,11 @@ describe('generateGoal', () => {
     expect(generateText).not.toHaveBeenCalled();
   });
 
+  it('throws on a refusal or a question instead of a goal', async () => {
+    await expect(generateGoal({ prompts: ['x'], skipped: 0, reply: null }, makeAdapter(async () => "I'm sorry, but I can't help with that."), '/wt'))
+      .rejects.toThrow("didn't give a goal");
+  });
+
   it('throws on an empty answer', async () => {
     await expect(generateGoal({ prompts: ['x'], skipped: 0, reply: null }, makeAdapter(async () => '   '), '/wt'))
       .rejects.toThrow('empty goal');

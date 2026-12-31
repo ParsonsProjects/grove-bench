@@ -2,7 +2,7 @@ import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import hljs from './hljs.js';
 import { fenceFor } from '../../shared/code-fence.js';
-import { UNDRAWN } from '../../shared/drawn-text.js';
+import { withoutHidden } from '../../shared/drawn-text.js';
 
 /**
  * What a PR comment shows, for the PR tab, which draws it, and for the agent,
@@ -61,7 +61,7 @@ function inWords(html: string): string {
   }
   for (const box of body.querySelectorAll('input[type="checkbox"]')) box.replaceWith(box.hasAttribute('checked') ? '[x]' : '[ ]');
   // Here, as they may have been written as entities.
-  return body.innerHTML.replace(UNDRAWN, '');
+  return withoutHidden(body.innerHTML);
 }
 
 /** The rendered Markdown of a comment, with only what can be seen in it. The

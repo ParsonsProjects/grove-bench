@@ -1,5 +1,6 @@
 <script lang="ts">
   /** A project's memory backups: look inside one, or restore it. */
+  import { onDestroy } from 'svelte';
   import { memoryStore } from '../stores/memory.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Confirm } from '$lib/components/ui/confirm/index.js';
@@ -18,7 +19,6 @@
   void memoryStore.loadBackups(repo);
 
   let askingId = $state<string | null>(null);
-  let restoring = $state(false);
   /** The Restore button the question came from, which gets the keyboard back. */
   let askedFrom: Element | null = null;
   /** Main refuses a restore during a run, whose steps would write over it. */
@@ -29,10 +29,16 @@
     return iso && !Number.isNaN(d.getTime()) ? d.toLocaleString() : 'unknown date';
   }
 
+  /** Closed: a restore that ends now leaves a dialog opened since alone. */
+  let gone = false;
+  onDestroy(() => {
+    gone = true;
+    memoryStore.closeBackups();
+  });
+
   async function restore(id: string) {
-    restoring = true;
     const restored = await memoryStore.restoreBackup(repo, id);
-    restoring = false;
+    if (gone) return;
     if (restored) onclose();
     else closeQuestion();
   }
@@ -44,7 +50,16 @@
 </script>
 
 <Dialog.Root open={true} onOpenChange={(o) => { if (!o) onclose(); }}>
-  <Dialog.Content class="sm:max-w-lg max-h-[90vh] flex flex-col">
+  <Dialog.Content
+    class="sm:max-w-lg max-h-[90vh] flex flex-col"
+    onEscapeKeydown={(e: KeyboardEvent) => {
+      // Goes back from the question. Once it's answered, Escape closes: the
+      // restore carries on.
+      if (!askingId || memoryStore.restoring) return;
+      e.preventDefault();
+      closeQuestion();
+    }}
+  >
     <Dialog.Header>
       <Dialog.Title>Memory backups</Dialog.Title>
       <Dialog.Description>
@@ -87,7 +102,7 @@
                 <Button
                   size="xs"
                   variant="subtle"
-                  busy={restoring}
+                  busy={memoryStore.restoring}
                   disabled={running}
                   title={running ? 'Wait for the compaction to end' : undefined}
                   aria-label="Restore the backup from {date}"
@@ -102,7 +117,7 @@
                 class="border-t border-border px-2 py-1.5"
                 message="Replace the current repo, conventions and architecture notes with this backup? They are backed up first, so you can go back."
                 confirm="Restore"
-                busy={restoring}
+                busy={memoryStore.restoring}
                 disabled={running}
                 onconfirm={() => restore(backup.id)}
                 oncancel={closeQuestion}

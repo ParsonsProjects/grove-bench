@@ -41,6 +41,9 @@ export interface SkillSuggestionCache {
    *  again from much the same requests stays dismissed, though its id moves
    *  as older threads drop out of the ones read. */
   dismissedEvidence?: string[];
+  /** The patterns a model has said its word on, worth a skill or not, so it
+   *  isn't asked (and paid) about the same ones again. */
+  asked?: { kind: 'prompt' | 'command'; label: string }[];
   analyzedAt: number;
 }
 
@@ -68,6 +71,8 @@ export interface AppState {
   collapsedPanels?: CollapsedPanels;
   /** Projects folded in the Follow-ups drawer, by path. Absent = none. */
   collapsedFollowUpProjects?: string[];
+  /** Copies of follow-ups.json the user has closed the message about. */
+  seenFollowUpsCopies?: string[];
   /** Last skill-suggestion analysis per repo path, including dismissals. */
   skillSuggestions?: Record<string, SkillSuggestionCache>;
   /** Last prerequisite check, pass or fail. Lets the renderer show the last
@@ -207,10 +212,12 @@ const appStateSchema = z.object({
   sidebarWidth: z.number().finite().nullable().optional().catch(null),
   collapsedPanels: collapsedPanelsSchema.optional().catch(undefined),
   collapsedFollowUpProjects: z.array(z.string()).optional().catch(undefined),
+  seenFollowUpsCopies: z.array(z.string()).optional().catch(undefined),
   skillSuggestions: z.record(z.string(), z.object({
     suggestions: z.array(z.custom<SkillSuggestion>((v) => typeof v === 'object' && v !== null)),
     dismissedIds: z.array(z.string()),
     dismissedEvidence: z.array(z.string()).optional(),
+    asked: z.array(z.object({ kind: z.enum(['prompt', 'command']), label: z.string() })).optional().catch(undefined),
     analyzedAt: z.number(),
   })).optional().catch(undefined),
   prerequisiteCache: z.object({
@@ -698,6 +705,14 @@ export function loadCollapsedFollowUpProjects(): string[] | null {
 export function saveCollapsedFollowUpProjects(repoPaths: unknown): void {
   const parsed = z.array(z.string()).safeParse(repoPaths);
   if (parsed.success) setSoon('collapsedFollowUpProjects', [...new Set(parsed.data)]);
+}
+
+export function loadSeenFollowUpsCopies(): string[] {
+  return pickSaved((state) => state.seenFollowUpsCopies ?? []) ?? [];
+}
+
+export function saveSeenFollowUpsCopies(copies: string[]): void {
+  setSoon('seenFollowUpsCopies', copies);
 }
 
 export function loadUnreadSessionIds(): string[] | null {

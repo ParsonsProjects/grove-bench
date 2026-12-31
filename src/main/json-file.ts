@@ -74,6 +74,12 @@ async function withLockRetry<T>(op: () => Promise<T>, stop: () => boolean = () =
   }
 }
 
+/** The value in a file's text. Some Windows editors start a file they save
+ *  with a byte order mark, which JSON.parse refuses. */
+function parseJson(text: string): unknown {
+  return JSON.parse(text.replace(/^\uFEFF/, ''));
+}
+
 /** `waitForLock` false: one try, which doesn't hold up the main process. */
 export function readJsonFile(filePath: string, waitForLock = true): JsonFileRead {
   let text: string;
@@ -86,7 +92,7 @@ export function readJsonFile(filePath: string, waitForLock = true): JsonFileRead
     return { kind: 'unreadable', error };
   }
   try {
-    return { kind: 'ok', value: JSON.parse(text) };
+    return { kind: 'ok', value: parseJson(text) };
   } catch {
     // Keep the damaged file before a later save replaces it.
     try { fs.copyFileSync(filePath, `${filePath}.corrupt`); } catch { /* best effort */ }
@@ -107,7 +113,7 @@ export async function readJsonFileAsync(filePath: string): Promise<JsonFileRead>
     return { kind: 'unreadable', error };
   }
   try {
-    return { kind: 'ok', value: JSON.parse(text) };
+    return { kind: 'ok', value: parseJson(text) };
   } catch {
     try { await fs.promises.copyFile(filePath, `${filePath}.corrupt`); } catch { /* best effort */ }
     logger.warn(`[json-file] ${filePath} is not valid JSON; kept a copy at ${filePath}.corrupt`);

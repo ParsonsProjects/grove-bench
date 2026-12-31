@@ -12,6 +12,7 @@ vi.mock('./settings.js', () => ({ getSettings: () => ({ claudeAccounts: [] }) })
 vi.mock('./worktree-manager.js', () => ({ worktreeManager: { list: vi.fn() } }));
 vi.mock('./session-event-store.js', () => ({ getEventsDir: () => '' }));
 
+import { worktreeManager } from './worktree-manager.js';
 import { SessionSkills, missingSkill, missingSkillWarning } from './session-skills.js';
 
 const user = (text: string): AgentEvent => ({ type: 'user_message', text });
@@ -77,5 +78,18 @@ describe('SessionSkills', () => {
 
     await new SessionSkills().keepLinks(session(true));
     expect(isSkillLink(fs.readFileSync(path.join(worktree, '.claude', 'skills', 'team', 'SKILL.md'), 'utf-8'))).toBe(true);
+  });
+
+  it("gives a second Suggest the analysis that is running, and looks again once it's done", async () => {
+    let answer!: (list: never[]) => void;
+    vi.mocked(worktreeManager.list).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; })).mockRejectedValueOnce(new Error('no git'));
+    vi.mocked(worktreeManager.list).mockClear();
+    const skills = new SessionSkills();
+    const both = [skills.analyzeRepo('/repo'), skills.analyzeRepo('/repo')];
+    expect(worktreeManager.list).toHaveBeenCalledTimes(1);
+    answer([]);
+    expect(await Promise.all(both)).toEqual([[], []]);
+    await expect(skills.analyzeRepo('/repo')).rejects.toThrow('no git');
+    expect(worktreeManager.list).toHaveBeenCalledTimes(2);
   });
 });

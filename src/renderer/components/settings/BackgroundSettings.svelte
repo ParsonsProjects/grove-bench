@@ -12,16 +12,16 @@
 </script>
 
 <p class="text-xs text-muted-foreground leading-relaxed">
-  Memory, skill suggestions and thread goals run on each thread's own agent, using its background model, set under
-  <Button variant="link" size="inline" onclick={() => ongoto('agents')}>Grovekeepers (Agents)</Button>,
-  unless you give them to a model API below.
+  Memory notes, compaction, skill suggestions and thread goals run on each thread's own agent, using its background model, set under
+  <Button variant="link" size="inline" onclick={() => ongoto('agents')}>Grovekeepers (Agents)</Button>.
+  Memory notes and thread goals can go to a model API instead (below). Compaction and skill suggestions always stay on the agent.
 </p>
 
 <SettingsGroup title="Project memory">
   <CheckboxSetting
     setting="memory-auto-save"
     label="Auto-save project memory"
-    description="As a thread goes on, save what was learned about the project, and notes on the thread, to memory. Each save is a call to the agent's background model, on your plan or API key, at most every 3 minutes per thread."
+    description="As a thread goes on, save what was learned about the project, and notes on the thread, to memory. Each save is a call to the agent's background model, on your plan or API key, at most every 3 minutes per thread. Only Claude Agent has a cheap model for this by itself: for another agent, pick one under Grovekeepers (Agents) first."
     bind:checked={settingsStore.draft.memoryAutoSave}
   />
   <NumberSetting
@@ -53,7 +53,7 @@
   <CheckboxSetting
     setting="skill-suggestions"
     label="Suggest skills automatically"
-    description="After each finished turn, look for requests and commands you repeat and suggest skills for them. Costs a model call each time. The Suggest button in the Skills drawer does the same on demand."
+    description="After each finished turn, look for requests and commands you repeat and suggest skills for them. Costs a model call each time something new recurs. The Suggest button in the Skills drawer does the same on demand."
     bind:checked={settingsStore.draft.autoSkillSuggestions}
   />
   <CheckboxSetting

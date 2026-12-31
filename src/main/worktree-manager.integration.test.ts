@@ -174,6 +174,22 @@ describe("copying the project's config files into a new worktree, with real git"
     expect(fs.existsSync(path.join(wtPath, '../outside.env'))).toBe(false);
   });
 
+  it('copies nothing through a folder of the worktree that leads outside it', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(wtPath, 'apps'), 'junction');
+    fs.mkdirSync(path.join(wtPath, 'real'));
+    fs.symlinkSync(path.join(wtPath, 'real'), path.join(wtPath, 'certs'), 'junction');
+    for (const name of ['.env', 'apps/web/.env', 'certs/dev.pem']) put(name);
+    setCopyFiles(['.env', 'apps/web/.env', 'certs/dev.pem']);
+
+    expect(await new WorktreeManager().copyConfigFiles(repo, wtPath)).toBe(2);
+
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(inWorktree('.env')).toBe('.env');
+    expect(inWorktree('real/dev.pem')).toBe('certs/dev.pem');
+  });
+
   it('says what a list would copy, and what git has', async () => {
     put('.env');
     put('.env.example');

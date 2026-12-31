@@ -132,4 +132,26 @@ describe('FollowUpDialog', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(followUpsStore.addingIn).toBeNull();
   });
+
+  it.each([
+    ['Cancel', () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
+    ['the X', () => fireEvent.click(screen.getByRole('button', { name: 'Close' }))],
+    ['Escape', () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })],
+  ])('asks before %s drops what was typed', async (_how, close) => {
+    followUpsStore.openAdd('/repo-a');
+    render(FollowUpDialog);
+    await fill('', 'Half a thought');
+    await close();
+    expect(await screen.findByText('Discard what you typed?')).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Details/)).toHaveValue('Half a thought');
+
+    // Cancel here goes back to it.
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Discard what you typed?')).toBeNull();
+    expect(screen.getByLabelText(/^Details/)).toHaveValue('Half a thought');
+
+    await close();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+    expect(followUpsStore.addingIn).toBeNull();
+  });
 });

@@ -28,7 +28,7 @@ import { attachmentPayload, isAttachedFile, type AttachedFile } from '../lib/fil
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 import { trackEvent } from '../lib/analytics.js';
 import { followUpsStore } from './followUps.svelte.js';
-import { followUpPrompt, type FollowUp } from '../../shared/follow-ups.js';
+import { followUpPrompt, isAboutFollowUp, isFollowUpOpen, type FollowUp } from '../../shared/follow-ups.js';
 import { buildReviewPrPrompt } from '../lib/pr-prompt.js';
 import type { OpenPrSummary } from '../../shared/types.js';
 
@@ -200,14 +200,20 @@ class DraftStore {
   /** Whether a fresh list of `skills` is on its way. */
   skillsLoading = $state(false);
   /** Where `skills` came from: nothing yet, the list the agent had last
-   *  time (not checked in this draft yet), or a load for this draft. */
-  private skillsFrom = $state<'none' | 'remembered' | 'loaded'>('none');
+   *  time (not checked in this draft yet), a load for this draft, or
+   *  nothing, as they couldn't be read. */
+  private skillsFrom = $state<'none' | 'remembered' | 'loaded' | 'failed'>('none');
 
   /** Looking for the agent's skills with no list to show yet, not even an
    *  empty one, so the Skills button and the / menu say they're looking.
    *  Looking again, they keep showing the list they have. */
   get lookingForSkills(): boolean {
-    return this.skillsLoading && this.skillsFrom === 'none';
+    return this.skillsLoading && (this.skillsFrom === 'none' || this.skillsFrom === 'failed');
+  }
+
+  /** The agent's skills couldn't be read, which isn't having none. */
+  get skillsFailed(): boolean {
+    return !this.skillsLoading && this.skillsFrom === 'failed';
   }
 
   /** The draft the Discard button dropped, kept until DraftUndoToast lets
@@ -307,6 +313,23 @@ class DraftStore {
 
   /** Follow-ups whose thread is starting: noted as started only once it has. */
   private startingFollowUps = $state<string[]>([]);
+
+  /** A thread is being made from it, so it isn't one to start. */
+  isStarting(followUpId: string): boolean {
+    return this.startingFollowUps.includes(followUpId);
+  }
+
+  /** What became of the follow-up the draft is about while it was being
+   *  written, or null: an agent may have finished it, or you deleted it. */
+  get followUpGone(): 'done' | 'closed' | 'deleted' | null {
+    const { followUpId: id, text = '' } = this.draft ?? {};
+    if (!id || !followUpsStore.ready) return null;
+    const f = followUpsStore.list.find((x) => x.id === id);
+    if (!isAboutFollowUp(text, f ?? { id, title: '', details: '' })) return null;
+    if (!f) return 'deleted';
+    if (isFollowUpOpen(f)) return null;
+    return f.doneAt !== undefined ? 'done' : 'closed';
+  }
 
   /** Follow-ups taken up already, though no thread has started on them yet. */
   get followUpsTaken(): string[] {
@@ -529,10 +552,10 @@ class DraftStore {
       console.warn('[draft] could not list the agent\'s skills:', err);
       // A remembered list this draft couldn't check may name skills that
       // are gone: drop it rather than offer them.
-      if (request === this.skillsRequest && this.skillsFrom === 'remembered') {
+      if (request === this.skillsRequest && this.skillsFrom !== 'loaded') {
         this.skillsSeen.delete(key);
         this.skills = [];
-        this.skillsFrom = 'none';
+        this.skillsFrom = 'failed';
       }
     } finally {
       if (request === this.skillsRequest) this.skillsLoading = false;
@@ -839,6 +862,12 @@ class DraftStore {
       const name = agentsStore.get(d.agentId)?.displayName ?? d.agentId;
       this.error = `${name} is turned off. Turn it on in Settings → Agents, or pick another agent at the bottom of the message box.`;
       return false;
+    }
+    // Emptied and used for other work: that thread isn't working on it.
+    const followUp = d.followUpId && followUpsStore.list.find((f) => f.id === d.followUpId);
+    if (followUp && !isAboutFollowUp(d.text, followUp)) {
+      delete d.followUpId;
+      delete draft.followUpId;
     }
     if (background) this.startAnew(d);
     else this.discard();

@@ -81,10 +81,15 @@
   let width = $derived.by(() => {
     if (!top || covering) return undefined;
     const dragged = dockStore.widths[top];
+    // Never wider than there is: in a small window with the sidebar open,
+    // its close button would be past the window's edge.
     // Pixels once the pane is measured: in WorkspacePane's grid a percentage
     // would be of the dock's own column.
-    if (room) return `${Math.round(Math.min(dragged ?? Math.min(DEFAULT_WIDTH[top], room / 2), Math.max(DOCK_MIN_WIDTH, room - DOCK_THREAD_MIN_WIDTH)))}px`;
-    return dragged ? `${dragged}px` : `min(${DEFAULT_WIDTH[top]}px, 50%)`;
+    if (room) {
+      const wanted = Math.min(dragged ?? Math.min(DEFAULT_WIDTH[top], room / 2), room - DOCK_THREAD_MIN_WIDTH);
+      return `${Math.round(Math.min(Math.max(DOCK_MIN_WIDTH, wanted), room))}px`;
+    }
+    return `max(${DOCK_MIN_WIDTH}px, min(${dragged ? `${dragged}px` : `${DEFAULT_WIDTH[top]}px, 50%`}, 100% - ${DOCK_THREAD_MIN_WIDTH}px))`;
   });
 
   let dockEl = $state<HTMLDivElement | null>(null);
@@ -150,10 +155,8 @@
 {#if top || work}
   <div
     bind:this={dockEl}
-    class="relative shrink-0 {top ? 'flex' : 'hidden'} flex-col min-h-0 min-w-0 bg-card {covering ? '' : 'border-l border-border'} {className}"
+    class="relative {room ? 'shrink-0' : 'shrink'} {top ? 'flex' : 'hidden'} flex-col min-h-0 min-w-0 bg-card {covering ? '' : 'border-l border-border'} {className}"
     style:width
-    style:min-width={covering ? undefined : `${DOCK_MIN_WIDTH}px`}
-    style:max-width={covering || room ? undefined : `calc(100% - ${DOCK_THREAD_MIN_WIDTH}px)`}
     data-dock={top}
     role="region"
     aria-label="Beside the thread"

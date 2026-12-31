@@ -356,6 +356,74 @@ describe('done, close, reopen, started and remove', () => {
   });
 });
 
+describe('text you can\'t see', () => {
+  const hidden = [...'psst'].map((c) => String.fromCodePoint(0xE0000 + c.charCodeAt(0))).join('') + '\u200B\u202E';
+  const HIDDEN = /[\p{DI}]/u;
+
+  it('is left out of all an agent writes, in every place', async () => {
+    const ops = followUpOperationsFor({ ...thread, displayName: `Fix${hidden} login`, branch: `claude/${hidden}login` }, projects);
+    const { followUp } = await ops.add({ title: `Fix${hidden} it`, details: `First${hidden}\n\nSecond 👩‍💻` });
+    expect(followUp).toMatchObject({ title: 'Fix it', details: 'First\n\nSecond 👩‍💻', fromLabel: 'Fix login', fromBranch: 'claude/login' });
+    expect(ops.done(followUp.id, `All${hidden} done`)).toMatchObject({ doneNote: 'All done', doneBranch: 'claude/login' });
+    // Its branch is still its own.
+    expect(await ops.add({ title: 'Fix it', details: '' })).toMatchObject({ existing: true, sameBranch: true });
+    const other = (await ops.add({ title: 'Other', details: '' })).followUp;
+    expect(ops.close(other.id, `Not${hidden} needed`)).toMatchObject({ closeReason: 'Not needed', closedBranch: 'claude/login' });
+    await expect(ops.add({ title: hidden, details: '' })).rejects.toThrow('needs a title');
+  });
+
+  it('is left out of ones saved before it was, for the drawer and an agent', () => {
+    disk = JSON.stringify([
+      { id: 'aaaaaa', repoPath: '/repo', title: `Old${hidden}`, details: `d${hidden}`, createdAt: 1, fromLabel: `L${hidden}` },
+      { id: 'bbbbbb', repoPath: '/repo', title: hidden, details: '', createdAt: 1, doneAt: Date.now(), doneNote: `n${hidden}`, doneBranch: `b${hidden}` },
+    ]);
+    expect(listFollowUps()).toEqual([
+      { id: 'aaaaaa', repoPath: '/repo', title: 'Old', details: 'd', createdAt: 1, fromLabel: 'L' },
+      { id: 'bbbbbb', repoPath: '/repo', title: 'Untitled', details: '', createdAt: 1, doneAt: expect.any(Number), doneNote: 'n', doneBranch: 'b' },
+    ]);
+    expect(followUpsForSystemPrompt('/repo')).not.toMatch(HIDDEN);
+  });
+});
+
+describe('ending one twice', () => {
+  it('tells an agent it had already ended, but not one it finished after it was closed', () => {
+    const ops = followUpOperationsFor(thread, projects);
+    const { id } = addFollowUp({ repoPath: '/repo', title: 'Twice', details: '' }).followUp;
+    expect(ops.close(id)).not.toHaveProperty('already');
+    expect(ops.close(id)).toHaveProperty('already', true);
+    expect(ops.done(id, 'first')).not.toHaveProperty('already');
+    expect(ops.done(id, 'second')).toMatchObject({ already: true, doneNote: 'first' });
+    expect(ops.close(id)).toMatchObject({ already: true, doneNote: 'first' });
+    expect(saved()[0]).not.toHaveProperty('already');
+  });
+});
+
+describe('many that ended lately', () => {
+  /** Open ones an agent can finish, and what it does it with. */
+  const openOnes = (count: number) => Array.from({ length: count }, (_, i) => addFollowUp({ repoPath: '/repo', title: `t${i}`, details: '' }).followUp.id);
+  const ops = followUpOperationsFor(thread, projects);
+
+  it('keeps every one an agent closed, however many it closes', () => {
+    const ids = openOnes(FOLLOW_UP_LIMITS.endedPerProject + 20);
+    for (const id of ids) ops.close(id);
+    expect(saved().map((f) => f.id)).toEqual(ids);
+  });
+
+  it('stops an agent, not you, once a project has as many as are kept', () => {
+    const now = Date.now();
+    disk = JSON.stringify(Array.from({ length: FOLLOW_UP_LIMITS.lateEndedPerProject }, (_, i) => (
+      { id: `e${i}`, repoPath: '/repo', title: `ended ${i}`, details: '', createdAt: 0, closedAt: now })));
+    const [first, second] = openOnes(2);
+    expect(() => ops.close(first)).toThrow(`so ${first} was left open`);
+    expect(() => ops.done(first)).toThrow(`so ${first} was left open`);
+    closeFollowUp(first);
+    markFollowUpDone(second);
+    expect(saved()).toHaveLength(FOLLOW_UP_LIMITS.lateEndedPerProject + 2);
+    const elsewhere = addFollowUp({ repoPath: '/work/other', title: 'other', details: '' }).followUp;
+    expect(ops.close(elsewhere.id).closedAt).toBeDefined();
+  });
+});
+
 describe('followUpOperationsFor', () => {
   it("adds under the thread's name and branch as they are at the time", async () => {
     const live = { ...thread };

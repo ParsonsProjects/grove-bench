@@ -9,6 +9,8 @@
   import { canRewindThread } from '../lib/agent-commands.js';
   import { FILES_REPLACED, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
   import { otherThreadsHere } from '../lib/folder-sharers.js';
+  import ReopenFollowUps from './ReopenFollowUps.svelte';
+  import { endedSince, reopenFollowUps } from '../lib/rewind-follow-ups.js';
   import { errorMessage } from '../../shared/error-message.js';
 
   let { sessionId }: { sessionId: string } = $props();
@@ -37,6 +39,10 @@
   let canForget = $derived(canRewindThread(sessionId));
   let agentName = $derived(agentsStore.get(store.sessions.find((s) => s.id === sessionId)?.agentType)?.displayName ?? 'The agent');
 
+  /** Follow-ups whose work goes when the files go back. */
+  let undone = $derived(noGit || conversationOnly || !selectedId ? [] : endedSince(sessionId, rewindPoints.find((p) => p.uuid === selectedId)?.sentAt));
+  let reopen = $state(true);
+
   /** The other threads in this folder, whose changes go back too. */
   let others = $state<string[]>([]);
   $effect(() => {
@@ -64,6 +70,7 @@
       diffPreview = null;
       previewError = null;
       conversationOnly = false;
+      reopen = true;
       error = '';
     }
   }
@@ -92,6 +99,7 @@
     if (!selectedId) return;
     rewinding = true;
     error = '';
+    const toReopen = reopen ? undone : [];
     try {
       await messageStore.executeRewind(sessionId, selectedId, { conversationOnly: noGit || conversationOnly });
       messageStore.closeRewindDialog(sessionId);
@@ -99,6 +107,8 @@
       diffPreview = null;
       previewError = null;
       conversationOnly = false;
+      reopen = true;
+      void reopenFollowUps(toReopen);
     } catch (e) {
       error = errorMessage(e, 'Rewind failed');
     } finally {
@@ -208,6 +218,8 @@
         </label>
       </div>
     {/if}
+
+    <ReopenFollowUps followUps={undone} bind:checked={reopen} />
 
     <Dialog.Footer>
       <Button variant="subtle" busy={rewinding} onclick={() => handleOpenChange(false)}>

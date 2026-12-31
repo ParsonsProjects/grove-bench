@@ -1,6 +1,6 @@
 import { git, validateBranchName, branchExistsAnywhere } from './git.js';
 import type { TextSource } from './plain-model.js';
-import { assertTextGeneration, generateBackgroundText, unwrapFence } from './background-text.js';
+import { assertTextGeneration, generateBackgroundText, isChatter, notWhatWasAsked, unwrapFence } from './background-text.js';
 import { isTempBranch } from '../shared/temp-branch.js';
 
 export { tempBranchName, isTempBranch } from '../shared/temp-branch.js';
@@ -64,15 +64,29 @@ export function buildBranchNamePrompt(input: BranchNameInput): string {
   return parts.join('\n\n');
 }
 
+/** A "Branch name:" label, or "Here is a branch name for this:". */
+const LABEL = /^(?:here(?:'s|’s| is)[^:\n]*|(?:the )?branch(?:\s+name)?)\s*:\s*/i;
+/** One word that isn't a name. */
+const INTERJECTION = /^(?:sure|certainly|understood|okay|ok|sorry|none|n\/a)[.,!]*$/i;
+/** Names are asked for in 2 to 5 words; a sentence has more. */
+const MAX_NAME_WORDS = 7;
+
+/** Whether a line can be a branch name. With spaces it may still be one
+ *  ("feat/add login page", "fix: login page"), but not a sentence, a question or a refusal. */
+function readsAsName(line: string): boolean {
+  if (!line || INTERJECTION.test(line)) return false;
+  if (!/\s/.test(line)) return true;
+  return !isChatter(line) && line.split(/\s+/).length <= MAX_NAME_WORDS && !/[.,;?]\s|\s\S*:\s|[.:?]$/.test(line);
+}
+
 /** Turn model output into something git will accept, or '' when nothing
  *  usable is left. Validity is still checked with git afterwards. */
 export function cleanBranchName(raw: string): string {
-  let text = unwrapFence(raw.trim());
-  // A "Branch name:" label, on the same line as the name or the line above.
-  text = text.replace(/^branch(\s+name)?\s*:\s*/i, '');
-  // First non-empty line only; a model may add an explanation below.
-  let name = text.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
-  name = name.replace(/^["'`]+|["'`]+$/g, '');
+  // The first line that is a name: a model may say something above it, or
+  // explain it below.
+  let name = unwrapFence(raw.trim()).split('\n')
+    .map((line) => line.trim().replace(LABEL, '').replace(/^["'`]+|["'`]+$/g, ''))
+    .find(readsAsName) ?? '';
   name = name
     .replace(/\s+/g, '-')
     .replace(/[^A-Za-z0-9/._-]/g, '')
@@ -160,7 +174,7 @@ export async function generateBranchName(
   );
 
   const name = cleanBranchName(raw);
-  if (!name) throw new Error('The agent returned an empty branch name');
+  if (!name) throw notWhatWasAsked('branch name', raw);
   if (isTempBranch(name)) throw new Error(`The agent returned a placeholder branch name: "${name}"`);
   if (!(await validateBranchName(name))) throw new Error(`Invalid branch name: "${name}"`);
   const unique = await uniqueBranchName(opts.repoPath, name);

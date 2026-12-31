@@ -29,6 +29,7 @@ import {
   memoryFilesTouched,
   selectExtractionContext,
   appendSection,
+  deleteEmptyNotes,
   triggerTurnAutoSave,
   _resetForTests,
   EXTRACTION_FULL_BYTES,
@@ -75,6 +76,17 @@ describe('memoryFilesTouched', () => {
 });
 
 describe('selectExtractionContext', () => {
+  it.each([
+    ['Russian', 'Оплата заказов', 'Почему оплата падает при возврате?'],
+    ['Japanese', 'メモリ検索の仕組み', '検索が遅い理由を調べて'],
+    ['accents', 'Téléversement des fichiers', 'le televersement est lent'],
+  ])('matches topics in any alphabet: %s', (_, title, conversation) => {
+    write('architecture/match.md', title, 'BODY');
+    write('architecture/other.md', 'Kubernetes', 'BODY');
+    const { full } = selectExtractionContext(REPO, conversation, [], 'sessions/x.md');
+    expect(Object.keys(full)).toEqual(['architecture/match.md']);
+  });
+
   it('shows touched files, the thread note, conventions and topic matches in full; the rest as index lines', () => {
     write('architecture/touched.md', 'Touched', 'TOUCHED');
     write('sessions/feat.md', 'Feat', 'OWN NOTE');
@@ -327,5 +339,19 @@ describe('applying an extraction', () => {
     write('repo/payments.md', 'Payments', 'detail '.repeat(1000));
     await save([{ action: 'update', path: 'repo/payments.md', content: '(unchanged)', reason: '' }]);
     expect(memory.readMemoryFile(REPO, 'repo/payments.md')).toContain('detail detail');
+  });
+});
+
+describe('deleteEmptyNotes', () => {
+  it('deletes the notes failed saves used to leave, and no others', () => {
+    const counts = '- **Turns**: 4\n- **Cost**: $0.1200\n- **Messages**: 3 user messages, 41 total events';
+    write('sessions/aaaa1111-fix-login.md', 'Session: fix/login', counts);
+    write('sessions/bbbb2222.md', 'Session bbbb2222', counts.replace('$0.1200', '$unknown'));
+    write('sessions/cccc3333.md', 'Session cccc3333', `${counts}\n\nThe retry limit is 5.`);
+    write('sessions/dddd4444.md', 'Login fix', 'Tokens expire after an hour.');
+    write('repo/overview.md', 'Session: kept', counts);
+    deleteEmptyNotes(REPO);
+    expect(memory.listMemoryFiles(REPO).map((f) => f.relativePath).sort())
+      .toEqual(['repo/overview.md', 'sessions/cccc3333.md', 'sessions/dddd4444.md']);
   });
 });

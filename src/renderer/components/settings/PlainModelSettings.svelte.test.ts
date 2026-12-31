@@ -63,6 +63,19 @@ describe('PlainModelSettings', () => {
     expect(screen.getByRole('button', { name: 'Remove saved key' })).toBeInTheDocument();
   });
 
+  it('says a pasted key is not saved, and that the ticked jobs fail without one, until it is', async () => {
+    show({ provider: 'openai', model: 'small', jobs: ['goals'] });
+    expect(await screen.findByText(/No API key is saved\. Until one is, the ticked jobs fail/)).toBeInTheDocument();
+    expect(screen.queryByText(/This key isn't saved yet/)).toBeNull();
+    await fireEvent.input(screen.getByLabelText('API key'), { target: { value: 'sk-1' } });
+    expect(await screen.findByText("This key isn't saved yet. Click Save key to use it.")).toBeInTheDocument();
+    expect(mockGroveBench.savePlainModelKey).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save key' }));
+    expect(await screen.findByText(/A ticked job sends the text listed under it to OpenAI/)).toBeInTheDocument();
+    expect(screen.queryByText(/This key isn't saved yet/)).toBeNull();
+  });
+
   it('clears the model and the ticks when the provider changes', async () => {
     show({ provider: 'ollama', model: 'qwen', jobs: ['memoryNotes'] });
     await fireEvent.keyDown(screen.getByLabelText('Model API provider'), { key: 'Enter' });

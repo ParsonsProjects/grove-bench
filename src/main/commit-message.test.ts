@@ -50,6 +50,10 @@ describe('cleanCommitMessage()', () => {
     expect(cleanCommitMessage('Commit message:\nfeat: add thing')).toBe('feat: add thing');
   });
 
+  it('takes the message under a line that introduces it', () => {
+    expect(cleanCommitMessage("Here's the commit message for these changes:\n\n```\nfeat: add thing\n\nBody\n```")).toBe('feat: add thing\n\nBody');
+  });
+
   it('unquotes a fully quoted single line', () => {
     expect(cleanCommitMessage('"feat: add thing"')).toBe('feat: add thing');
   });
@@ -178,6 +182,13 @@ describe('generateCommitMessage()', () => {
     expect(user).not.toContain('Left out');
     expect(opts.cwd).toBe('/wt');
     expect(opts.abortSignal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('throws with what the agent said instead of a message', async () => {
+    mockGit.mockResolvedValueOnce(' x | 1 +').mockResolvedValueOnce('');
+    mockGitPatch.mockResolvedValueOnce('diff --git a/x b/x\n+new line');
+    await expect(generateCommitMessage('/wt', makeAdapter(async () => 'I cannot see the staged changes.')))
+      .rejects.toThrow(`didn't give a commit message. It said: "I cannot see the staged changes."`);
   });
 
   it('reads a diff over the limit again without the files with the most changed lines', async () => {

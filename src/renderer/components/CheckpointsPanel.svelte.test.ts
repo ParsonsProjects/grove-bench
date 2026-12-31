@@ -12,6 +12,7 @@ import { store } from '../stores/sessions.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { panelStore } from '../stores/panels.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
+import { followUpsStore } from '../stores/followUps.svelte.js';
 import type { AgentEvent, GitStatusResult } from '../../shared/types.js';
 
 const SID = 'cp-session';
@@ -81,6 +82,26 @@ describe('CheckpointsPanel on the shared review panel', () => {
     await fireEvent.click(getByText('Newest'));
     expect(await findByText('Changed this turn')).toBeInTheDocument();
     expect(queryByText(/The next message has no snapshot/)).toBeNull();
+  });
+
+  it('offers to reopen a follow-up the turns finished with the files, not with the thread alone', async () => {
+    store.sessions = [{ id: SID, branch: 'b', repoPath: '/repo', status: 'running' }];
+    checkpointStore.checkpointsBySession = { [SID]: [{ uuid: 'u2', turn: 2, ref: 'r2', text: 'Add polling', at: 200 }] };
+    followUpsStore.list = [{ id: 'f1', repoPath: '/repo', title: 'Poll it', details: '', createdAt: 0, doneAt: 250, doneBySessionId: SID }];
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [{ filePath: 'src/a.ts', status: 'modified', staged: false }] });
+    const { getByText, findByLabelText, queryByLabelText, getByRole, findByRole } = render(CheckpointsPanel, { sessionId: SID });
+    await fireEvent.click(getByText('Add polling'));
+    await fireEvent.click(await findByRole('button', { name: 'Thread only' }));
+    expect(getByRole('button', { name: 'Rewind thread' })).toBeInTheDocument();
+    expect(queryByLabelText(/^Reopen/)).toBeNull();
+
+    await fireEvent.click(getByRole('button', { name: 'Rewind all' }));
+    expect(await findByLabelText('Reopen the follow-up this thread marked done since then: Poll it')).toBeChecked();
+    await waitFor(() => expect(getByRole('button', { name: 'Rewind' })).toBeEnabled());
+    await fireEvent.click(getByRole('button', { name: 'Rewind' }));
+    await waitFor(() => expect(mockGroveBench.setFollowUpDone).toHaveBeenCalledWith('f1', false));
+    followUpsStore.list = [];
+    store.sessions = [];
   });
 
   it('names the folders checkpoints leave out', () => {

@@ -1,5 +1,5 @@
 import { CONTROL_IDS } from '../../shared/types.js';
-import { MAX_FAILED_OPEN, skillRunPrompt, type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+import { MAX_FAILED_OPEN, skillMissingReason, skillRunPrompt, type ScheduleRunReport, type SkillMissing, type SkillRun, type SkillRunTarget, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { draftStore, type ThreadStart } from './draft.svelte.js';
 import { agentsStore } from './agents.svelte.js';
@@ -21,9 +21,15 @@ const LOAD_ATTEMPTS = 5;
  */
 class SchedulesStore {
   list = $state<SkillSchedule[]>([]);
+  /** Whether `list` is what main has: not until it has loaded, or when it
+   *  couldn't be read, so an empty one isn't taken for "none". */
+  listState = $state<'loading' | 'loaded' | 'failed'>('loading');
   /** Schedules whose run is starting, and who started it: Run now, or the
    *  schedule. Run now can't start two at once. */
   starting = $state<Record<string, 'hand' | 'schedule'>>({});
+  /** Skills being run once, by hand (skillRunKey), so a second click on Run
+   *  doesn't start, and pay for, another thread. */
+  startingSkills = $state<string[]>([]);
   private started = false;
   /** The window has its threads back, so the open-thread cap can count them
    *  (markRestored). */
@@ -32,17 +38,23 @@ class SchedulesStore {
   init(): void {
     if (this.started) return;
     this.started = true;
-    window.groveBench.onSkillSchedulesChanged((list) => { this.list = list; });
+    window.groveBench.onSkillSchedulesChanged((list) => this.setList(list));
     window.groveBench.onSkillScheduleDue((id) => void this.runDue(id));
     void this.load();
   }
 
+  private setList(list: SkillSchedule[]): void {
+    this.list = list;
+    this.listState = 'loaded';
+  }
+
   async load(retryMs = LOAD_RETRY_MS): Promise<void> {
+    if (this.listState === 'failed') this.listState = 'loading';
     for (let attempt = 1; attempt <= LOAD_ATTEMPTS; attempt++) {
       try {
         const list = await window.groveBench.listSkillSchedules();
         if (list) {
-          this.list = list;
+          this.setList(list);
           return;
         }
       } catch (err) {
@@ -50,7 +62,8 @@ class SchedulesStore {
       }
       if (attempt < LOAD_ATTEMPTS) await new Promise((r) => setTimeout(r, retryMs));
     }
-    console.warn('[schedules] app-state.json stayed unreadable; schedules show once one runs');
+    console.warn('[schedules] app-state.json stayed unreadable');
+    if (this.listState === 'loading') this.listState = 'failed';
   }
 
   forRepo(repoPath: string): SkillSchedule[] {
@@ -72,14 +85,14 @@ class SchedulesStore {
    *  deleted. Threads waiting to reconnect after a restart or a wake count.
    *  `failed`: how many of them show as failed (red): the agent couldn't
    *  start, or the last turn ended with an error or a crash. */
-  private openOnes(schedule: SkillSchedule): { open: number; failed: number } {
+  private openOnes(schedule: SkillSchedule): { open: string[]; failed: number } {
     const ids = new Set(schedule.sessionIds);
     const open = sessionStore.sessions.filter((s) => ids.has(s.id) && sessionStore.isOpenTab(s));
-    return { open: open.length, failed: open.filter((s) => s.status === 'error' || threadFailed(s)).length };
+    return { open: open.map((s) => s.id), failed: open.filter((s) => s.status === 'error' || threadFailed(s)).length };
   }
 
   openThreads(schedule: SkillSchedule): number {
-    return this.openOnes(schedule).open;
+    return this.openOnes(schedule).open.length;
   }
 
   /** Tell a user in another app that a scheduled run started no thread. Once
@@ -90,12 +103,22 @@ class SchedulesStore {
   }
 
   /** Whether the schedule's skill is one Grove turned off for its agent
-   *  (Claude Code), so a thread started for it couldn't use it. A skill
-   *  that's gone is told in the thread it starts: only the agent's own list
-   *  knows its plugin skills. */
+   *  (Claude Code), so a thread started for it couldn't use it. */
   turnedOff(schedule: Pick<SkillSchedule, 'agentId' | 'skill'>): boolean {
     return agentsStore.loaded && agentsStore.supports(schedule.agentId, 'skills')
       && (settingsStore.current.disabledSkills ?? []).includes(schedule.skill);
+  }
+
+  /** Why a new thread wouldn't have a run's skill. Null when it would, or
+   *  when that can't be told: the run then goes ahead, and its thread warns
+   *  if the agent has no such skill. */
+  async missing({ repoPath, agentId, skill, start, fromFile }: SkillRunTarget): Promise<SkillMissing | null> {
+    try {
+      return await window.groveBench.skillMissing({ repoPath, agentId, skill, start, ...(fromFile ? { fromFile } : {}) });
+    } catch (err) {
+      console.warn(`[schedules] couldn't check the skill "${skill}":`, err);
+      return null;
+    }
   }
 
   /** Start a thread that runs the skill, on its own agent only. A refusal
@@ -119,11 +142,25 @@ class SchedulesStore {
     }
   }
 
-  /** Run a skill once, by hand: its thread opens. Returns whether it started. */
+  /** Whether a run of the skill by hand is starting. */
+  startingSkill(run: Pick<SkillRun, 'repoPath' | 'agentId' | 'skill'>): boolean {
+    return this.startingSkills.includes(skillRunKey(run));
+  }
+
+  /** Run a skill once, by hand: its thread opens. Returns whether it
+   *  started; pressed again meanwhile, nothing more does. */
   async runSkill(run: SkillRun & { model?: string }): Promise<boolean> {
-    const result = await this.startRun(run, true);
-    if ('error' in result) sessionStore.setError(`Skill "${run.skill}" didn't start a thread: ${sentence(result.error)}`);
-    return 'id' in result;
+    if (this.startingSkill(run)) return false;
+    const key = skillRunKey(run);
+    this.startingSkills = [...this.startingSkills, key];
+    try {
+      const missing = await this.missing(run);
+      const result = missing ? { error: skillMissingReason(missing) } : await this.startRun(run, true);
+      if ('error' in result) sessionStore.setError(`Skill "${run.skill}" didn't start a thread: ${sentence(result.error)}`);
+      return 'id' in result;
+    } finally {
+      this.startingSkills = this.startingSkills.filter((k) => k !== key);
+    }
   }
 
   /** Called once the window has restored its threads (App.svelte). */
@@ -160,6 +197,18 @@ class SchedulesStore {
       if (scheduled) await this.record(schedule.id, { skipped: already === 'hand' ? 'a run by hand was starting' : 'the last run was still starting' });
       return false;
     }
+    // Before anything is waited for, or a second click gets in meanwhile.
+    this.starting = { ...this.starting, [schedule.id]: scheduled ? 'schedule' : 'hand' };
+    try {
+      return await this.start(schedule, scheduled);
+    } finally {
+      const { [schedule.id]: _, ...rest } = this.starting;
+      this.starting = rest;
+    }
+  }
+
+  /** What run does once no other run of the schedule is starting. */
+  private async start(schedule: SkillSchedule, scheduled: boolean): Promise<boolean> {
     if (scheduled && !sessionStore.repos.includes(schedule.repoPath)) {
       // Kept until deleted in the Scheduled tab, and runs again if the
       // project comes back: noted each time, no toast.
@@ -174,7 +223,7 @@ class SchedulesStore {
     }
     if (scheduled) {
       const { open: all, failed } = this.openOnes(schedule);
-      const open = all - failed;
+      const open = all.length - failed;
       if (open >= schedule.maxOpen) {
         // The cap working as set: noted, no toast.
         await this.record(schedule.id, { skipped: open === 1 ? '1 thread from it is still open' : `${open} threads from it are still open` });
@@ -187,24 +236,30 @@ class SchedulesStore {
         return false;
       }
     }
-    this.starting = { ...this.starting, [schedule.id]: scheduled ? 'schedule' : 'hand' };
-    try {
-      const result = await this.startRun(schedule, !scheduled);
-      if ('error' in result) {
-        sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
-        if (scheduled) this.notifyNoStart(schedule, result.error, { said: true });
-        await this.record(schedule.id, { error: result.error });
-        return false;
+    const missing = await this.missing(schedule);
+    if (missing) {
+      const skipped = skillMissingReason(missing);
+      if (scheduled) {
+        this.notifyNoStart(schedule, skipped);
+        await this.record(schedule.id, { skipped });
+      } else {
+        sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(skipped)}`);
       }
-      await this.record(schedule.id, { sessionId: result.id });
-      return true;
-    } finally {
-      const { [schedule.id]: _, ...rest } = this.starting;
-      this.starting = rest;
+      return false;
     }
+    const result = await this.startRun(schedule, !scheduled);
+    if ('error' in result) {
+      sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
+      if (scheduled) this.notifyNoStart(schedule, result.error, { said: true });
+      await this.record(schedule.id, { error: result.error });
+      return false;
+    }
+    const { open } = this.openOnes(this.list.find((s) => s.id === schedule.id) ?? schedule);
+    await this.record(schedule.id, { sessionId: result.id, ...(open.length > 0 ? { open } : {}) });
+    return true;
   }
 
-  private async record(id: string, outcome: Omit<ScheduleOutcome, 'at'>): Promise<void> {
+  private async record(id: string, outcome: ScheduleRunReport): Promise<void> {
     try {
       const saved = await window.groveBench.recordSkillScheduleRun(id, outcome);
       if (saved) this.put(saved);
@@ -214,10 +269,14 @@ class SchedulesStore {
   }
 
   private put(schedule: SkillSchedule): void {
+    // It can be read again: the rest of the list, too.
+    if (this.listState === 'failed') void this.load();
     const i = this.list.findIndex((s) => s.id === schedule.id);
     this.list = i === -1 ? [...this.list, schedule] : this.list.map((s) => (s.id === schedule.id ? schedule : s));
   }
 }
+
+const skillRunKey = (run: Pick<SkillRun, 'repoPath' | 'agentId' | 'skill'>) => [run.repoPath, run.agentId, run.skill].join('\n');
 
 /** A reason as the end of a sentence: one full stop, whatever main sent. */
 function sentence(reason: string): string {

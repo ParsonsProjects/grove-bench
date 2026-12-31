@@ -270,6 +270,17 @@ describe('ThreadHeader', () => {
     expect(await row(/^MCP servers/)).toHaveTextContent('2 connected');
   });
 
+  it("shows Skills while they are read, and when they couldn't be, rather than as if there were none", async () => {
+    thread('gemini-cli');
+    let fail!: (err: Error) => void;
+    mockGroveBench.listSkills.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    render(ThreadHeader, props());
+    await openMenu();
+    expect(await row(/^Skills/)).toHaveTextContent('Reading…');
+    fail(new Error('EBUSY'));
+    await waitFor(async () => expect(await row(/^Skills/)).toHaveTextContent("Couldn't be read"));
+  });
+
   it('leaves out MCP and Skills when the agent has neither', async () => {
     thread('claude-code');
     mockGroveBench.listSkills.mockResolvedValue([]);

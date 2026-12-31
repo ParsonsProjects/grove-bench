@@ -273,6 +273,8 @@ export interface CheckpointInfo {
   turn: number;
   ref: string;
   text?: string;
+  /** When it was taken (epoch ms, to the second). */
+  at?: number;
   /** Captured before the most recent /clear (see CheckpointListItem). */
   beforeClear?: boolean;
   /** It has no snapshot (see CheckpointListItem). */
@@ -1151,7 +1153,7 @@ export class CheckpointManager {
       turn = i.turn;
       // Internal sentinel checkpoints stay out of the list.
       if (SENTINEL_UUIDS.has(i.uuid)) continue;
-      list.push({ uuid: i.uuid, turn, ref: i.ref, text: i.text, ...(turn < lastClearTurn ? { beforeClear: true } : {}) });
+      list.push({ uuid: i.uuid, turn, ref: i.ref, text: i.text, ...(i.at ? { at: i.at } : {}), ...(turn < lastClearTurn ? { beforeClear: true } : {}) });
     }
     addMissing(null);
     return list.reverse();

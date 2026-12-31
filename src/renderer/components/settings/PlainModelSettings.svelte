@@ -16,6 +16,7 @@
   import SettingsGroup from './SettingsGroup.svelte';
   import { errorMessage } from '../../../shared/error-message.js';
   import { focusWhenDone } from '../../lib/return-focus.js';
+  import { noteUnsavedKey } from '../../lib/unsaved-key.svelte.js';
   import type { PlainModelKeyState } from '../../../shared/types.js';
   import {
     PLAIN_MODEL_JOBS, PLAIN_MODEL_PROVIDERS, PLAIN_MODEL_PROVIDER_INFO, baseUrlProblem, isUnencrypted, plainModelBaseUrl, plainModelName,
@@ -49,6 +50,14 @@
   let testing = $state(false);
   let result = $state<{ ok: boolean; text: string } | null>(null);
   let addressError = $state('');
+
+  const unsaved = noteUnsavedKey({
+    id: () => 'plain-model',
+    typed: () => (key.trim() ? `${name} API key` : null),
+    saving: () => keyBusy,
+  });
+  /** It needs a key and has none, so what is asked of it fails. */
+  const noKey = $derived(info?.key === 'needed' && keyState?.saved === false);
 
   /** Goes up with each server, so an answer about the last one is dropped. */
   let asked = 0;
@@ -125,6 +134,7 @@
     const focus = focusWhenDone();
     try {
       const state = await change();
+      unsaved.ended(state.saved);
       if (mine !== asked) return;
       keyState = state;
       key = '';
@@ -133,6 +143,7 @@
       if (state.saved || info?.key !== 'needed') void list();
       else models = [];
     } catch (e) {
+      unsaved.ended(false);
       if (mine === asked) keyError = errorMessage(e);
     } finally {
       keyBusy = false;
@@ -215,6 +226,11 @@
             />
             <Button onclick={saveKey} busy={keyBusy} disabled={!key.trim()}>Save key</Button>
           </div>
+          {#if key.trim() && !keyBusy}
+            <p class="text-xs text-amber-400" role="status">
+              This key isn't saved yet. Click Save key to use it{keyState?.saved ? ' in place of the saved one' : ''}.
+            </p>
+          {/if}
           <p class="text-xs text-muted-foreground">Stored encrypted on this computer, and only sent to {name}.</p>
           {#if keyState?.saved}
             <Button variant="quiet-destructive" size="inline" class="self-start text-xs" busy={keyBusy} onclick={removeKey}>Remove saved key</Button>
@@ -264,12 +280,18 @@
       <div data-setting="plain-model-jobs" class="flex flex-col gap-3" role="group" aria-labelledby="plain-model-jobs-label">
         <div class="flex flex-col gap-1">
           <p id="plain-model-jobs-label" class="text-sm leading-none font-medium text-foreground">Jobs for {name}</p>
-          <p class="text-xs text-muted-foreground">
-            {picked.model.trim()
-              ? `A ticked job sends the text listed under it to ${name}, whichever agent the thread is on. If it fails, it isn't sent anywhere else.`
-              : picked.jobs.length > 0
-                ? 'Pick a model. Until then the ticked jobs fail, as they are never sent to the agent instead.'
-                : 'Pick a model first.'}
+          <p class="text-xs {noKey && picked.jobs.length > 0 ? 'text-amber-400' : 'text-muted-foreground'}">
+            {#if noKey}
+              {picked.jobs.length > 0
+                ? 'No API key is saved. Until one is, the ticked jobs fail, as they are never sent to the agent instead.'
+                : 'Save an API key first.'}
+            {:else}
+              {picked.model.trim()
+                ? `A ticked job sends the text listed under it to ${name}, whichever agent the thread is on. If it fails, it isn't sent anywhere else.`
+                : picked.jobs.length > 0
+                  ? 'Pick a model. Until then the ticked jobs fail, as they are never sent to the agent instead.'
+                  : 'Pick a model first.'}
+            {/if}
           </p>
         </div>
         {#each PLAIN_MODEL_JOBS as job (job)}

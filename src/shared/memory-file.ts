@@ -29,10 +29,16 @@ export function memoryPathProblem(relativePath: string): string | null {
   return null;
 }
 
+/** A memory file's frontmatter: its opening line, the lines between and its
+ *  closing line. Windows tools may put a byte order mark first. Only when it
+ *  starts with a `key:` line: a file may also open with a rule (---), and
+ *  what is between that and the next one is text. */
+export const FRONTMATTER = /^(\uFEFF?---(\r?\n))(?=\s*[\w-]+:(?:\s|$))([\s\S]*?)(\r?\n---)(?=[ \t]*(?:\r?\n|$))/;
+
 /** The file with `updatedAt` in its frontmatter set to `now`, added when the
  *  frontmatter has none. A file without frontmatter is returned unchanged. */
 export function stampUpdatedAt(content: string, now = new Date()): string {
-  const match = content.match(/^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---)/);
+  const match = content.match(FRONTMATTER);
   if (!match) return content;
   const [whole, open, newline, block, close] = match;
   const line = `updatedAt: "${now.toISOString()}"`;

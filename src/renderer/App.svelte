@@ -67,6 +67,7 @@
   import { commandPaletteStore } from './stores/commandPalette.svelte.js';
   import { previewStore } from './stores/preview.svelte.js';
   import { backgroundAgentStore } from './stores/background-agent.svelte.js';
+  import { movedProjectStore } from './stores/movedProject.svelte.js';
   import { linkedStore } from './stores/linked.svelte.js';
   import { diskSpaceStore } from './stores/diskSpace.svelte.js';
   import { announcer } from './stores/announcer.svelte.js';
@@ -94,6 +95,7 @@
   // The command palette (Ctrl+K).
   const loadCommandPalette = lazyComponent(() => import('./components/CommandPalette.svelte'));
   const loadBackgroundAgentDialog = lazyComponent(() => import('./components/BackgroundAgentDialog.svelte'));
+  const loadMovedProjectDialog = lazyComponent(() => import('./components/MovedProjectDialog.svelte'));
   const loadLinkProjectDialog = lazyComponent(() => import('./components/LinkProjectDialog.svelte'));
   // New follow-up, from the + in the Follow-ups drawer or the board.
   const loadFollowUpDialog = lazyComponent(() => import('./components/FollowUpDialog.svelte'));
@@ -991,6 +993,12 @@
 {#if followUpsStore.addingIn}
   {#await loadFollowUpDialog() then FollowUpDialog}
     <FollowUpDialog />
+  {/await}
+{/if}
+
+{#if movedProjectStore.ask}
+  {#await loadMovedProjectDialog() then MovedProjectDialog}
+    <MovedProjectDialog />
   {/await}
 {/if}
 

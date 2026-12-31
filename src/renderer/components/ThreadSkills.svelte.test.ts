@@ -10,6 +10,7 @@ import { settingsStore } from '../stores/settings.svelte.js';
 import { schedulesStore } from '../stores/schedules.svelte.js';
 import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import { draftStore } from '../stores/draft.svelte.js';
 
 const skills = [{ name: 'triage', description: 'Sort new issues', source: 'project' as const }];
 
@@ -59,7 +60,7 @@ describe('ThreadSkills', () => {
     render(ThreadSkills, { sessionId: 't1' });
     await fireEvent.click(await screen.findByRole('button', { name: 'Run triage in a new thread' }));
     expect(runSkill).toHaveBeenCalledWith(expect.objectContaining({
-      repoPath: '/repo', agentId: 'gemini-cli', skill: 'triage', note: '', start: 'new', permissionMode: '',
+      repoPath: '/repo', agentId: 'gemini-cli', skill: 'triage', note: '', start: 'new', permissionMode: '', fromFile: true,
     }));
     await waitFor(() => expect(skillsPanelStore.open).toBe(false));
     runSkill.mockRestore();
@@ -257,16 +258,71 @@ describe('ThreadSkills', () => {
     expect(screen.getByRole('button', { name: 'Run triage in a new thread' })).toBeEnabled();
   });
 
+  it('says that Suggest asks a model, and what that costs', async () => {
+    thread('claude-code');
+    render(ThreadSkills, { sessionId: 't1' });
+    const suggest = await screen.findByRole('button', { name: 'Suggest' });
+    expect(suggest).toHaveAccessibleDescription(/asks a model.*costs a model call/);
+    expect(suggest.title).toMatch(/model call/);
+  });
+
   it('says when Suggest finds nothing, or why it failed', async () => {
     thread('claude-code');
     render(ThreadSkills, { sessionId: 't1' });
     mockGroveBench.analyzeSkillSuggestions.mockResolvedValueOnce([]);
     await fireEvent.click(await screen.findByRole('button', { name: 'Suggest' }));
-    expect(await screen.findByText(/No suggestions\. One comes from a request or command that recurs in at least 3 threads/)).toBeInTheDocument();
+    expect(await screen.findByText(/No suggestions\. One comes from a request or command that recurs in at least 3 threads and is worth a skill/)).toBeInTheDocument();
 
     mockGroveBench.analyzeSkillSuggestions.mockRejectedValueOnce(new Error("Error invoking remote method 'skills:analyzeSuggestions': Error: disk full"));
     await fireEvent.click(screen.getByRole('button', { name: 'Suggest' }));
     expect(await screen.findByText("Couldn't read this project's threads for suggestions: disk full")).toBeInTheDocument();
+  });
+
+  it('starts one thread for two clicks on Run, or on Ask agent, whose next suggestion moves up under the pointer', async () => {
+    thread('claude-code');
+    const suggestion = (id: string) => ({ id, name: `skill-${id}`, description: 'Run it', rationale: 'r', evidence: ['e'], draftInstructions: 'Steps', sessionCount: 3 });
+    mockGroveBench.getSkillSuggestions.mockResolvedValueOnce([suggestion('a'), suggestion('b')]);
+    let finish!: (result: { error: string }) => void;
+    const run = vi.spyOn(draftStore, 'startThreadFor').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const startThread = vi.spyOn(draftStore, 'startThread').mockReturnValue(new Promise(() => {}));
+    render(ThreadSkills, { sessionId: 't1' });
+    const button = await screen.findByRole('button', { name: 'Run triage in a new thread' });
+    await fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'true'));
+    await fireEvent.click(button);
+    expect(run).toHaveBeenCalledTimes(1);
+    finish({ error: 'no' });
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-busy'));
+    store.setError(null);
+
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Ask agent' })[0]);
+    const next = screen.getByRole('button', { name: 'Ask agent' });
+    expect(next).toBeDisabled();
+    await fireEvent.click(next);
+    expect(startThread).toHaveBeenCalledTimes(1);
+    run.mockRestore();
+    startThread.mockRestore();
+  });
+
+  it('drops a suggestion once its skill is made or handed to the agent, whatever it was renamed to', async () => {
+    thread('claude-code');
+    const suggestion = (id: string, name: string) => ({ id, name, description: 'Run it', rationale: 'r', evidence: ['e'], draftInstructions: 'Steps', sessionCount: 3 });
+    mockGroveBench.getSkillSuggestions.mockResolvedValueOnce([suggestion('a', 'npm-run-dist'), suggestion('b', 'npm-run-lint')]);
+    mockGroveBench.addSkill.mockResolvedValueOnce({ name: 'installer', description: 'Run it', source: 'project' } as never);
+    render(ThreadSkills, { sessionId: 't1' });
+    const create = async () => {
+      await fireEvent.click((await screen.findAllByRole('button', { name: 'Create' }))[0]);
+      await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'installer' } });
+    };
+    await create();
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Create/ }));
+    await waitFor(() => expect(mockGroveBench.dismissSkillSuggestion).toHaveBeenCalledExactlyOnceWith('/repo', 'a'));
+
+    const start = vi.spyOn(draftStore, 'startThread').mockResolvedValue(true);
+    await create();
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /agent/i }));
+    await waitFor(() => expect(mockGroveBench.dismissSkillSuggestion).toHaveBeenLastCalledWith('/repo', 'b'));
+    start.mockRestore();
   });
 
   it('says on each card who can use the skill: which agents, and which projects', async () => {
@@ -303,6 +359,56 @@ describe('ThreadSkills', () => {
     await screen.findByRole('button', { name: 'Run triage in a new thread' });
     expect(screen.queryByText(/only in Claude Agent's folders|link needs updating/)).toBeNull();
     expect(screen.queryByRole('button', { name: /^(Share|Link)/ })).toBeNull();
+  });
+
+  it("says which links couldn't be made and why, once for each reason, until they can", async () => {
+    thread('claude-code');
+    const inTheWay = '/repo/.claude/skills is a file, not a folder. Delete it, and Grove makes the folder.';
+    mockGroveBench.linkSkills.mockResolvedValueOnce({
+      done: [],
+      skipped: [...['a', 'b', 'c', 'd', 'e'].map((name) => ({ name, reason: inTheWay })), { name: 'mine', reason: 'a file in it is open in another program' }],
+    });
+    render(ThreadSkills, { sessionId: 't1' });
+    const notice = (await screen.findByText('Claude Code may not find every shared skill')).closest('[data-slot="notice"]') as HTMLElement;
+    expect(notice).toHaveTextContent(`Couldn't update the link to a, b, c and 2 more: ${inTheWay}`);
+    expect(notice).toHaveTextContent("Couldn't update the link to mine: a file in it is open in another program");
+    expect(within(notice).getAllByText(/Couldn't update/)).toHaveLength(2);
+
+    mockGroveBench.linkSkills.mockRejectedValueOnce(new Error("Error invoking remote method 'skills:link': Error: disk full"));
+    await fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText("Couldn't update the links: disk full")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText(/may not find every shared skill/)).toBeNull());
+  });
+
+  it("says it is reading the skills, or that it couldn't, rather than that there are none", async () => {
+    thread('gemini-cli');
+    let fail!: (err: Error) => void;
+    mockGroveBench.listSkills.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    render(ThreadSkills, { sessionId: 't1' });
+    expect(await screen.findByText("Reading Gemini CLI's skills…")).toBeInTheDocument();
+    expect(screen.queryByText(/has no skills/)).toBeNull();
+
+    fail(new Error("Error invoking remote method 'skills:list': Error: /repo/.gemini/skills can't be read just now (EBUSY)"));
+    expect(await screen.findByText("Couldn't read all of Gemini CLI's skills: /repo/.gemini/skills can't be read just now (EBUSY)")).toBeInTheDocument();
+    expect(screen.queryByText(/has no skills|Reading/)).toBeNull();
+
+    mockGroveBench.listSkills.mockResolvedValue([]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Gemini CLI has no skills in this project yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it("marks a skill whose file can't be read, and doesn't guess who can use the skills when that can't be read", async () => {
+    thread('claude-code');
+    mockGroveBench.listSkills.mockResolvedValue([{ ...many[0], description: '', unreadable: true }, many[1]]);
+    mockGroveBench.getSkillSharing.mockRejectedValue(new Error('EBUSY'));
+    render(ThreadSkills, { sessionId: 't1' });
+    expect(await screen.findByText('These skills may be out of date: EBUSY')).toBeInTheDocument();
+    expect(await card('release-notes')).toHaveTextContent("Its SKILL.md couldn't be read just now");
+    expect(await card('triage')).not.toHaveTextContent('All agents');
+    await openMenu('triage');
+    expect(screen.getByRole('menuitem', { name: 'Who can use it…' })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('lets every agent use a Claude-only skill from "Who can use it", saying first what that does', async () => {

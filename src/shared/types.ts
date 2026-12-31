@@ -2,7 +2,7 @@ import type { ToolView } from './tool-view.js';
 import type { GitConflictCode } from './git-conflicts.js';
 import type { LimitKind } from './limits.js';
 import type { ThreadItems } from './thread-items.js';
-import type { ScheduleOutcome, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
+import type { ScheduleRunReport, SkillMissing, SkillRunTarget, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
 import type { CiLogTail } from './ci-log.js';
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.js';
 import type { PreviewEmulation } from './preview-emulation.js';
@@ -29,6 +29,14 @@ export interface WorktreeConfig {
 export type PickedProject =
   | { kind: 'git'; path: string }
   | { kind: 'folder'; path: string };
+
+/** What a project just added can bring over: the memory files and follow-ups
+ *  of one with the same folder name, whose folder (`from`) is gone. */
+export interface LeftBehind {
+  from: string;
+  notes: number;
+  followUps: number;
+}
 
 /** What a project path is now: a git repository, a plain folder (projects
  *  without git), or gone. */
@@ -223,6 +231,9 @@ export interface AgentSummary {
   isDefault?: boolean;
   /** The adapter's own model for background tasks, if it declares one. */
   backgroundModel?: string;
+  /** It declares none: its background tasks run on the model the agent itself
+   *  starts on, unless the user picks one. */
+  noCheapModel?: boolean;
   /** How the agent handles MCP servers. Absent: no MCP support Grove can drive. */
   mcp?: McpSupport;
   /** Untracked files Grove writes into the agent's worktrees for it. */
@@ -604,8 +615,10 @@ export type AgentEvent =
   // How it ended. `allowance`: the new point to stop at after Continue, kept
   // in the log so a thread's spend allowance survives a restart.
   | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' | 'withdrawn' }
-  // Memory auto-save status
-  | { type: 'memory_autosave'; status: 'started' | 'completed' | 'skipped'; filesWritten?: string[] }
+  // Memory auto-save status. `savedTo`: how many of the history's events have
+  // been read for memory by then, so a thread opened again isn't read afresh,
+  // but for the messages at `unread`, which didn't fit.
+  | { type: 'memory_autosave'; status: 'started' | 'completed' | 'skipped'; filesWritten?: string[]; savedTo?: number; unread?: number[] }
   /** Rewind checkpoint. `message`: the message it went back to, for the
    *  message box, as the window may not have loaded that far. Sent to the
    *  window only: the log just lost that message. */
@@ -934,6 +947,8 @@ export interface CheckpointListItem {
   turn: number;
   ref: string;
   text?: string;
+  /** When it was taken (epoch ms, to the second). */
+  at?: number;
   /** True when this checkpoint was captured before the most recent `/clear`.
    *  Its files can still be restored, but its message is no longer part of
    *  the conversation, so a conversation rewind to it is not offered. */
@@ -1535,6 +1550,9 @@ export interface SkillInfo {
    *  doesn't have yet (skills.ts markWorktreeOnly): a new thread won't find
    *  it until it is committed and merged. */
   worktreeOnly?: boolean;
+  /** Its SKILL.md is there but couldn't be read (a passing lock, say), so
+   *  `name` is its folder's. */
+  unreadable?: boolean;
 }
 
 /** A skill's SKILL.md as the Skills drawer edits it (skills.ts readSkillFile). */
@@ -1587,6 +1605,9 @@ export interface SkillDefinition {
 export interface SkillSuggestion {
   /** Stable id derived from the underlying pattern — dismissals key on it. */
   id: string;
+  /** Mined from similar requests, or from one command. Absent on ones saved
+   *  before Grove kept it. */
+  kind?: 'prompt' | 'command';
   /** Proposed kebab-case skill name. */
   name: string;
   /** Proposed trigger description. */
@@ -2031,6 +2052,10 @@ export interface GroveBenchAPI {
   addRepo(): Promise<PickedProject | null>;
   /** Whether a project path is a git repository, a plain folder, or gone. */
   repoKind(path: string): Promise<ProjectKind>;
+  /** What a project just added can bring over from where it was, or null. */
+  leftBehind(repoPath: string): Promise<LeftBehind | null>;
+  /** Move the memory and follow-ups of the project at `from` to `repoPath`. */
+  bringOver(from: string, repoPath: string): Promise<void>;
   /** Keep a project in the remembered list (one found some other way than
    *  the folder picker, such as the old localStorage list). */
   rememberRepo(path: string): Promise<void>;
@@ -2229,6 +2254,12 @@ export interface GroveBenchAPI {
   // Follow-ups (shared/follow-ups.ts)
   /** Every project's follow-ups, or null while the file can't be read. */
   listFollowUps(): Promise<FollowUp[] | null>;
+  /** Copies kept of a follow-ups file that couldn't be read in full, by path,
+   *  until the user closes the message about them. */
+  getFollowUpsCopies(): Promise<string[]>;
+  dismissFollowUpsCopies(): Promise<void>;
+  /** Show one in File Explorer: they are all in one folder. */
+  openFollowUpsCopy(): Promise<void>;
   /** Add one by hand to a project. `existing` when an open one already has
    *  that title: it is returned and nothing is added. */
   addFollowUp(repoPath: string, title: string, details: string, priority?: FollowUpPriority): Promise<{ followUp: FollowUp; existing: boolean }>;
@@ -2327,6 +2358,9 @@ export interface GroveBenchAPI {
   /** The skills an agent can see in a project, without a thread: for running
    *  or scheduling one. Empty for an agent Grove can't list skills for. */
   listAgentSkills(agentId: string, repoPath: string): Promise<SkillInfo[]>;
+  /** Why a new thread started for a skill wouldn't have it. Null when it
+   *  would, or when that can't be told. May fetch the base branch. */
+  skillMissing(run: SkillRunTarget): Promise<SkillMissing | null>;
   /** Author a new skill in the shared folder, linked for Claude Code when
    *  the session's agent is Claude Code. Project scope writes into the
    *  session's worktree; user scope applies to all repos. */
@@ -2553,6 +2587,9 @@ export interface GroveBenchAPI {
   /** Archived thread notes, most recently archived first. Read one with memoryRead. */
   memoryListArchived(repoPath: string): Promise<ArchivedMemoryNote[]>;
   memoryDeleteArchived(repoPath: string, relativePath: string): Promise<boolean>;
+  /** A project's memory files changed, whoever did it: an agent, auto-save,
+   *  a compaction or this window. Once for changes close together. */
+  onMemoryChanged(callback: (repoPath: string) => void): () => void;
 
   // PTY Terminal (per-session persistent shell)
   /** Waits for a new thread's worktree if it's still being made. */
@@ -2632,7 +2669,7 @@ export interface GroveBenchAPI {
   deleteSkillSchedule(id: string): Promise<void>;
   /** Note what a run did; the schedule as saved, or null if it was deleted
    *  or the file can't be read just now. */
-  recordSkillScheduleRun(id: string, outcome: Omit<ScheduleOutcome, 'at'>): Promise<SkillSchedule | null>;
+  recordSkillScheduleRun(id: string, outcome: ScheduleRunReport): Promise<SkillSchedule | null>;
   /** A schedule's time came: start its thread. */
   onSkillScheduleDue(callback: (id: string) => void): () => void;
   /** The scheduler changed the schedules (a run taken or missed). */
@@ -3265,6 +3302,7 @@ export interface MemoryStatsResult {
   fileCount: number;         // non-session files
   sessionNoteCount: number;
   fullFiles: string[];       // conventions/ files loaded in full
+  unloadedConventions: string[]; // conventions/ files past the 6 KB that loads in full: agents only see their index line
   unlistedFiles: string[];   // files past the budget, left out of the index
   lastCompactedAt: string | null;
   lastFilesChanged?: number;
@@ -3409,6 +3447,8 @@ export const IPC = {
   REPO_REMOVE: 'repo:remove',
   REPO_VALIDATE: 'repo:validate',
   REPO_KIND: 'repo:kind',
+  REPO_LEFT_BEHIND: 'repo:leftBehind',
+  REPO_BRING_OVER: 'repo:bringOver',
   REPO_REMEMBER: 'repo:remember',
   GIT_HAS_IDENTITY: 'git:hasIdentity',
   SESSION_CREATE: 'session:create',
@@ -3538,6 +3578,7 @@ export const IPC = {
   AGENT_MCP_LIST: 'agent:mcpList',
   SKILLS_LIST: 'skills:list',
   SKILLS_LIST_FOR_AGENT: 'skills:listForAgent',
+  SKILLS_MISSING: 'skills:missing',
   SKILLS_ADD: 'skills:add',
   SKILLS_READ: 'skills:read',
   SKILLS_SAVE: 'skills:save',
@@ -3648,6 +3689,9 @@ export const IPC = {
   BOOKMARK_REMOVE: 'bookmarks:remove',
   BOOKMARK_UPDATE: 'bookmarks:update',
   FOLLOW_UPS_LIST: 'followUps:list',
+  FOLLOW_UPS_COPIES: 'followUps:copies',
+  FOLLOW_UPS_COPIES_DISMISS: 'followUps:copiesDismiss',
+  FOLLOW_UPS_COPIES_OPEN: 'followUps:copiesOpen',
   /** Renderer → main: add one by hand (an agent adds one with followup_add). */
   FOLLOW_UP_ADD: 'followUps:add',
   /** Renderer → main: mark one done (true) or open it again (false). */
@@ -3687,6 +3731,7 @@ export const IPC = {
   MEMORY_BACKUP_READ_FILE: 'memory:backupReadFile',
   MEMORY_LIST_ARCHIVED: 'memory:listArchived',
   MEMORY_DELETE_ARCHIVED: 'memory:deleteArchived',
+  MEMORY_CHANGED: 'memory:changed',
   // PTY channels (per-session persistent terminal)
   PTY_SPAWN: 'pty:spawn',
   PTY_WRITE: 'pty:write',

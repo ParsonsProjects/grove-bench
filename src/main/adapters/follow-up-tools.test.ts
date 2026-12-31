@@ -134,6 +134,17 @@ describe('followUpToolHandlers', () => {
     ].join('\n'));
   });
 
+  it("lists only each project's latest done and closed ones, and says how many more there are", async () => {
+    const ended = (repoPath: string, count: number) => Array.from({ length: count }, (_, i) => (
+      followUp({ id: `${repoPath}${i}`, repoPath, title: `${repoPath}-${i}-`, doneAt: NOW - i })));
+    const ops = fakeOps({ list: vi.fn(async () => [followUp(), ...ended('a', 53), ...ended('b', 2)]) });
+    const listed = textOf(await followUpToolHandlers(ops, () => NOW).list({ includeDone: true, project: 'all' }));
+    expect(listed).toContain('a-49-');
+    expect(listed).not.toContain('a-50-');
+    expect(listed).toContain('b-1-');
+    expect(listed).toContain('3 more, done or closed before these, not listed.');
+  });
+
   it('cuts long details when it lists several, and shows one in full by id', async () => {
     const long = 'x'.repeat(300);
     const ops = fakeOps({ list: vi.fn(async () => [followUp({ details: long }), followUp({ id: 'ffffff', title: 'Old', details: 'short' })]) });
@@ -217,6 +228,33 @@ describe('followUpToolHandlers', () => {
   it('says when one it asked to close was done already, and left as it was', async () => {
     const res = await followUpToolHandlers(fakeOps({ close: vi.fn(() => followUp({ doneAt: NOW })) })).close({ id: 'a1b2c3' });
     expect(textOf(res)).toBe('Follow-up a1b2c3 is already done, so it was left as it is: Add tests');
+  });
+
+  it('says when one was already done or closed, so what it says now is not kept', async () => {
+    const already = true as const;
+    const ops = fakeOps({
+      done: vi.fn(() => ({ ...followUp({ doneAt: NOW - HOUR }), already })),
+      close: vi.fn(() => ({ ...followUp({ closedAt: NOW - 2 * HOUR }), already })),
+    });
+    const handlers = followUpToolHandlers(ops, () => NOW);
+    expect(textOf(await handlers.done({ id: 'a1b2c3', note: 'Again' }))).toBe('Follow-up a1b2c3 was already marked done 1 hour ago, so nothing was changed: Add tests');
+    expect(textOf(await handlers.close({ id: 'a1b2c3' }))).toBe('Follow-up a1b2c3 was already closed 2 hours ago, so nothing was changed: Add tests');
+  });
+
+  it('says what was cut, and only then', async () => {
+    const handlers = followUpToolHandlers(fakeOps());
+    const cut = textOf(await handlers.add({ title: 't'.repeat(121), details: 'd'.repeat(4001) }));
+    expect(cut).toContain('The title was cut to 120 characters.');
+    expect(cut).toContain('Only the first 4000 characters of the details were kept');
+    expect(textOf(await handlers.add({ title: 't'.repeat(120), details: 'd'.repeat(4000) }))).not.toMatch(/cut|kept/);
+    expect(textOf(await handlers.done({ id: 'a1b2c3', note: 'n'.repeat(501) }))).toContain('Only the first 500 characters of your note were kept.');
+    expect(textOf(await handlers.close({ id: 'a1b2c3', reason: 'n'.repeat(501) }))).toContain('Only the first 500 characters of your reason were kept.');
+  });
+
+  it('says a title may only start the same as one listed, once it is cut', async () => {
+    const handlers = followUpToolHandlers(fakeOps({ add: vi.fn(async () => ({ followUp: followUp(), existing: true })) }));
+    expect(textOf(await handlers.add({ title: 't'.repeat(121) }))).toContain('if it is other work, add it with a shorter title');
+    expect(textOf(await handlers.add({ title: 'Add tests' }))).not.toContain('shorter title');
   });
 
   it('turns a thrown error into a tool error the agent reads', async () => {
