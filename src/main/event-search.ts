@@ -29,6 +29,7 @@ export function eventKind(event: AgentEvent): string {
     case 'thinking':
       return 'thinking';
     case 'assistant_tool_use':
+    case 'tool_update':
     case 'tool_result':
       return 'tool';
     case 'permission_request':
@@ -59,6 +60,8 @@ export function searchableEventText(event: AgentEvent): string {
       return event.thinking;
     case 'assistant_tool_use':
       return `${event.toolName} ${flattenInput(event.toolInput)}`;
+    case 'tool_update':
+      return `${event.toolName ?? ''} ${flattenInput(event.toolInput)}`.trim();
     case 'tool_result':
       return event.content;
     case 'permission_request':
@@ -90,10 +93,24 @@ function repeatsReply(events: readonly AgentEvent[], i: number): boolean {
   return false;
 }
 
+/** Whether an update to a call says nothing new of its name and input: agents
+ *  send one for its output too. */
+function repeatsCall(events: readonly AgentEvent[], i: number): boolean {
+  const update = events[i];
+  if (update.type !== 'tool_update') return false;
+  for (let k = i - 1; k >= 0; k--) {
+    const e = events[k];
+    if ((e.type === 'assistant_tool_use' || e.type === 'tool_update') && e.toolUseId === update.toolUseId) {
+      return searchableEventText(e).includes(searchableEventText(update));
+    }
+  }
+  return false;
+}
+
 /** What a search looks in for `events[i]`: its text, unless an event before
  *  it already has it, so one message isn't found twice. */
 function searchTextAt(events: readonly AgentEvent[], i: number): string {
-  return repeatsReply(events, i) ? '' : searchableEventText(events[i]);
+  return repeatsReply(events, i) || repeatsCall(events, i) ? '' : searchableEventText(events[i]);
 }
 
 /**
