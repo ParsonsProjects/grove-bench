@@ -31,7 +31,10 @@
 
   /** Closed: a restore that ends now leaves a dialog opened since alone. */
   let gone = false;
-  onDestroy(() => { gone = true; });
+  onDestroy(() => {
+    gone = true;
+    memoryStore.closeBackups();
+  });
 
   async function restore(id: string) {
     const restored = await memoryStore.restoreBackup(repo, id);

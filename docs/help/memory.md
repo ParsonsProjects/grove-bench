@@ -69,12 +69,12 @@ While a run goes, **Model calls** in the panel opens to a list of each one: whet
 
 Before a run changes anything, the files are saved as a timestamped snapshot inside the memory folder (the 5 most recent are kept). If the snapshot can't be saved, nothing is changed. A step is rejected, and the rest of the run carries on, when its result would leave under 15% of the text, only delete files, write a file over 16 KB or use a name Windows doesn't allow. If a merged file can't be written, the files it came from are kept.
 
-After a run, a summary lists every file that was rewritten, removed, given a description or archived, with the reason for each merge, and says how many merges were rejected. If every merge was rejected, the panel says nothing was changed. Why a run failed stays in the panel until you dismiss it or start another. The summary opens by itself only while Project memory is open and you aren't typing in it. Otherwise a notification offers it with **Review**, and so does the panel until you open it.
+After a run, a summary lists every file that was rewritten, removed, given a description or archived, with the reason for each merge, and says how many merges were rejected. **View** beside a file shows what changed in it. If every merge was rejected, the panel says nothing was changed. Why a run failed stays in the panel until you dismiss it or start another. The summary opens by itself only while Project memory is open and you aren't typing in it. Otherwise a notification offers it with **Review**. Closing the summary decides nothing: the panel goes on offering **Review**, until you press **Undo** or **Keep changes** or another run changes something.
 
 - **Undo** puts back the files that run changed. A file someone changed again since then is left alone, and Undo tells you which. Thread notes the run archived stay archived.
 - **Backups** lists all snapshots: use **View** to see a snapshot's files before restoring it. **Restore** replaces everything in repo/, conventions/ and architecture/ with the snapshot, including changes made since. It takes a snapshot of the current state first, so the restore itself can be reversed.
 
-Neither can be used while a compaction is running on the project.
+Neither can be used while a compaction is running on the project. If one fails after you closed its window, the panel says why.
 
 The Memory panel shows a budget meter (**Agent prompt budget**): how much of the 16 KB memory budget the conventions and the index take in the agent's system prompt, and when the last compaction changed something. If the index outgrows the budget, the meter says how many files were left out of it, and opens to list them. The agent can still find those with `memory_search` or `memory_list`, but only if it thinks to look, so compact or clean up when you see it.
 

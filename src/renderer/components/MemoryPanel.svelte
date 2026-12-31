@@ -550,7 +550,8 @@
           </Button>
         </div>
       {:else if memoryStore.compactionIsHere && !memoryStore.compactionReviewOpen}
-        <!-- It finished while something was being typed, or with the panel closed -->
+        <!-- It finished while something was being typed or with the panel
+             closed, or its summary was closed without a decision -->
         <p class="text-xs text-muted-foreground" role="status">
           {memoryStore.compactionSummary}
           <Button variant="link" size="inline" class="text-xs" onclick={() => memoryStore.reviewCompaction()}>Review</Button>
@@ -703,7 +704,8 @@
   <MemorySummaryDialog
     status={memoryStore.lastCompaction}
     repo={memoryStore.lastCompactionRepo}
-    onclose={() => memoryStore.dismissCompaction()}
+    onclose={() => memoryStore.closeReview()}
+    onkeep={() => memoryStore.dismissCompaction()}
     back={() => compactButton}
   />
 {/if}

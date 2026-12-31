@@ -117,6 +117,16 @@ describe('deleteFiles', () => {
     expect(memoryStore.error).toContain('repo/a.md (EBUSY)');
   });
 
+  it('says what it could not delete once the panel is closed, and when it is opened again', async () => {
+    memoryStore.panelOpen = false;
+    mockGroveBench.memoryDelete.mockRejectedValueOnce(new Error('EBUSY: locked'));
+    await memoryStore.deleteFiles('/repo', [{ path: 'sessions/a.md', shownPath: 'sessions/a.md', archived: false }]);
+    expect(memoryStore.toast?.message).toBe("repo: Couldn't delete sessions/a.md (EBUSY: locked).");
+    memoryStore.panelOpen = true;
+    await memoryStore.loadForRepo('/repo');
+    expect(memoryStore.runProblem?.text).toBe("Couldn't delete sessions/a.md (EBUSY: locked).");
+  });
+
   it('deletes in the project it was asked for, not the one shown by now', async () => {
     memoryStore.activeRepo = '/other';
     memoryStore.selectedFile = { path: 'repo/a.md', content: 'x' };
@@ -569,6 +579,13 @@ describe('compact result and undo', () => {
       await memoryStore.undoCompaction();
       expect(memoryStore.undoError).toContain('Unknown backup');
       expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
+    });
+
+    it('is still offered after another run that changed nothing', async () => {
+      mockGroveBench.memoryCompact.mockResolvedValueOnce({ compacted: false, filesChanged: [], skippedReason: 'cancelled' });
+      await confirmAndCompact();
+      expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
+      expect(memoryStore.compactionReviewOpen).toBe(false);
     });
 
     it('is still offered after the panel loads a project again', async () => {

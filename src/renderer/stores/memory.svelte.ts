@@ -72,9 +72,10 @@ class MemoryStore {
   compactingRepo = $state<string | null>(null);
   /** What the last action in the panel came to, when it went well. */
   message = $state<string | null>(null);
-  /** Why the last run failed, or was refused, and its project. Kept until it
-   *  is dismissed or another run starts, so it's there when the panel is
-   *  opened again after the toast has gone. */
+  /** Why the last run failed, or was refused, and its project, or an undo,
+   *  restore or delete that failed out of sight. Kept until it is dismissed
+   *  or another run starts, so it's there when the panel is opened again
+   *  after the toast has gone. */
   runProblem = $state<{ repo: string; text: string } | null>(null);
   backups = $state<MemoryBackupInfo[]>([]);
   backupsLoading = $state(false);
@@ -84,6 +85,8 @@ class MemoryStore {
   /** What went wrong in the Backups dialog, shown there: the panel's own
    *  error is behind it. */
   backupsError = $state<string | null>(null);
+  /** The project whose Backups dialog is open. */
+  private backupsRepo: string | null = null;
   stats = $state<MemoryStatsResult | null>(null);
   /** Result of the last manual compaction, until it is kept or undone: drives
    *  the summary dialog and its Undo. */
@@ -95,7 +98,8 @@ class MemoryStore {
   /** Project lastCompaction belongs to, which its Undo restores. */
   lastCompactionRepo = $state<string | null>(null);
   undoing = $state(false);
-  /** Why Undo failed, shown in the summary dialog it was pressed in. */
+  /** Why Undo failed, shown in the summary dialog it was pressed in. Once
+   *  that is closed, the panel says it instead (runProblem). */
   undoError = $state<string | null>(null);
   /** Preview of one backup snapshot's contents, keyed to backupPreviewId. */
   backupPreviewId = $state<string | null>(null);
@@ -349,7 +353,7 @@ class MemoryStore {
     await this.refresh(repo);
     const deleted = targets.length - failed.length;
     if (deleted > 0) this.message = this.named(repo, `Deleted ${targets.length === 1 ? targets[0].shownPath : count(deleted, 'note')}.`);
-    if (failed.length > 0) this.error = this.named(repo, `Couldn't delete ${failed.join(', ')}.`);
+    if (failed.length > 0) this.sayFailed(repo, `Couldn't delete ${failed.join(', ')}.`);
   }
 
   /** Show what a run would use (agent, model, planning prompt) before it
@@ -393,7 +397,8 @@ class MemoryStore {
     this.error = null;
     this.message = null;
     this.runProblem = null;
-    this.dismissCompaction();
+    // The last run can still be undone, unless this one changes something.
+    this.closeReview();
     this.toast = null;
     this.compactSteps = [];
     this.compactStepsRepo = repo;
@@ -470,6 +475,13 @@ class MemoryStore {
     if (!this.panelOpen) this.showToast(repo, 'error', text);
   }
 
+  /** Something the user asked for failed: in the panel, or, if that has been
+   *  closed since, as a failed run is. */
+  private sayFailed(repo: string, text: string) {
+    if (this.panelOpen) this.error = this.named(repo, text);
+    else this.failRun(repo, text);
+  }
+
   private sayRun(repo: string, text: string) {
     if (this.panelOpen) this.message = this.named(repo, text);
     else this.showToast(repo, 'info', text);
@@ -503,11 +515,16 @@ class MemoryStore {
     this.compactionReviewOpen = true;
   }
 
-  /** Close the summary and keep what the compaction did. */
-  dismissCompaction() {
-    this.lastCompaction = null;
+  /** Close the summary without deciding: the panel goes on offering it. */
+  closeReview() {
     this.compactionReviewOpen = false;
     this.undoError = null;
+  }
+
+  /** Keep what the compaction did, or it has been undone: Undo goes. */
+  dismissCompaction() {
+    this.lastCompaction = null;
+    this.closeReview();
   }
 
   /** Ask the main process to abort the running compaction pass. */
@@ -535,7 +552,7 @@ class MemoryStore {
     try {
       const status = await window.groveBench.memoryUndoCompaction(repo, backupId);
       if (!status.restored) {
-        this.undoError = `Couldn't undo: ${status.error ?? 'no reason given'}`;
+        this.undoFailed(repo, status.error ?? 'no reason given');
         return;
       }
       // Unless another run has ended since, whose own summary is showing
@@ -543,16 +560,22 @@ class MemoryStore {
       const kept = status.keptNewer ?? [];
       this.message = this.named(repo, `Compaction undone: ${count(status.filesChanged.length, 'file')} put back.${
         kept.length > 0 ? ` Kept as ${kept.length === 1 ? 'it is now, because it' : 'they are now, because they'} changed after the run: ${kept.join(', ')}.` : ''}`);
-      if (status.failed?.length) this.error = this.named(repo, `Couldn't put back ${status.failed.join(', ')}.`);
+      if (status.failed?.length) this.sayFailed(repo, `Couldn't put back ${status.failed.join(', ')}.`);
       if (this.activeRepo === repo) {
         this.selectedFile = null;
         await this.refresh(repo);
       }
     } catch (e) {
-      this.undoError = `Couldn't undo: ${ipcErrorText(e)}`;
+      this.undoFailed(repo, ipcErrorText(e));
     } finally {
       this.undoing = false;
     }
+  }
+
+  /** In the summary, or in the panel once that has been closed. */
+  private undoFailed(repo: string, why: string) {
+    if (this.panelOpen && this.compactionReviewOpen) this.undoError = `Couldn't undo: ${why}`;
+    else this.failRun(repo, `Couldn't undo the compaction: ${why}`);
   }
 
   async previewBackup(repo: string, backupId: string) {
@@ -586,6 +609,7 @@ class MemoryStore {
 
   async loadBackups(repo: string) {
     const asked = ++this.backupReads;
+    this.backupsRepo = repo;
     this.backups = [];
     this.backupsLoading = true;
     this.backupsError = null;
@@ -602,7 +626,21 @@ class MemoryStore {
     }
   }
 
-  /** Whether it was restored; if not, `backupsError` says why. */
+  /** The Backups dialog is gone: what ends now is said in the panel. */
+  closeBackups() {
+    this.backupsRepo = null;
+    this.backupReads++;
+    this.backupsLoading = false;
+  }
+
+  /** In the Backups dialog, or in the panel once that has been closed. */
+  private restoreFailed(repo: string, why: string) {
+    const text = `Couldn't restore the backup: ${why}`;
+    if (this.backupsRepo === repo) this.backupsError = text;
+    else this.failRun(repo, text);
+  }
+
+  /** Whether it was restored; if not, it says why. */
   async restoreBackup(repo: string, backupId: string): Promise<boolean> {
     if (this.restoring) return false;
     this.restoring = true;
@@ -612,18 +650,18 @@ class MemoryStore {
     try {
       const status = await window.groveBench.memoryRestoreBackup(repo, backupId);
       if (!status.restored) {
-        this.backupsError = `Couldn't restore the backup: ${status.error ?? 'no reason given'}`;
+        this.restoreFailed(repo, status.error ?? 'no reason given');
         return false;
       }
       this.message = this.named(repo, `Backup restored: ${count(status.filesChanged.length, 'file')} changed.`);
-      if (status.failed?.length) this.error = this.named(repo, `Couldn't restore ${status.failed.join(', ')}.`);
+      if (status.failed?.length) this.sayFailed(repo, `Couldn't restore ${status.failed.join(', ')}.`);
       if (this.activeRepo === repo) {
         this.selectedFile = null;
         await this.refresh(repo);
       }
       return true;
     } catch (e) {
-      this.backupsError = `Couldn't restore the backup: ${ipcErrorText(e)}`;
+      this.restoreFailed(repo, ipcErrorText(e));
       return false;
     } finally {
       this.restoring = false;

@@ -548,12 +548,62 @@ describe('MemoryPanel', () => {
       rects.mockRestore();
 
       expect(within(dialog).getAllByRole('listitem').map((li) => li.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
-        'rewritten repo/a.md took in b', 'removed repo/b.md', 'described repo/c.md', 'archived sessions/old.md',
+        'rewritten repo/a.md View took in b', 'removed repo/b.md View', 'described repo/c.md View', 'archived sessions/old.md',
       ]);
       expect(dialog).toHaveTextContent('repo-a: 4 files changed.');
       expect(dialog).toHaveTextContent("It doesn't bring back archived notes.");
       expect(dialog).toHaveTextContent('1 merge was rejected');
       expect(dialog).toHaveTextContent('Too large to merge, left as they are: architecture/log.md.');
+    });
+  });
+
+  describe("a run's summary", () => {
+    async function openSummary() {
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.activeRepo).toBe('/repo-a'));
+      await (await startRun()).finish({
+        compacted: true, backupId: 'snap-1', filesChanged: ['repo/a.md'], changes: [{ action: 'update', path: 'repo/a.md', reason: '' }],
+      });
+      return screen.findByRole('dialog', { name: 'Memory compacted' });
+    }
+    const gone = () => waitFor(() => expect(screen.queryByRole('dialog', { name: 'Memory compacted' })).toBeNull());
+
+    it.each(['Escape', 'the X'])('still offers Undo after %s, and gives it up on Keep changes', async (how) => {
+      const dialog = await openSummary();
+      if (how === 'Escape') await fireEvent.keyDown(dialog, { key: 'Escape' });
+      else await fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+      await gone();
+
+      await fireEvent.click(await byName('Review'));
+      const again = await screen.findByRole('dialog', { name: 'Memory compacted' });
+      await fireEvent.click(within(again).getByRole('button', { name: 'Keep changes' }));
+      await gone();
+      expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
+    });
+
+    it('says in the panel why an undo failed once the summary is closed, and offers it again', async () => {
+      const dialog = await openSummary();
+      let undone!: (status: { restored: boolean; error: string; filesChanged: string[] }) => void;
+      mockGroveBench.memoryUndoCompaction.mockReturnValueOnce(new Promise((r) => { undone = r; }));
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Undo' }));
+      await fireEvent.keyDown(dialog, { key: 'Escape' });
+      await gone();
+      undone({ restored: false, error: 'EBUSY: locked', filesChanged: [] });
+      expect(await screen.findByText("Couldn't undo the compaction: EBUSY: locked")).toBeInTheDocument();
+      expect(await byName('Review')).toBeInTheDocument();
+    });
+
+    it('shows what changed in a file it rewrote', async () => {
+      const dialog = await openSummary();
+      mockGroveBench.memoryReadBackupFile.mockResolvedValueOnce('kept line\nold line\n');
+      mockGroveBench.memoryRead.mockResolvedValueOnce('kept line\nnew line\n');
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'View what changed in repo/a.md' }));
+      await waitFor(() => expect(dialog).toHaveTextContent('old line'));
+      expect(dialog).toHaveTextContent('new line');
+      expect(mockGroveBench.memoryReadBackupFile).toHaveBeenCalledWith('/repo-a', 'snap-1', 'repo/a.md');
+
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Hide what changed in repo/a.md' }));
+      expect(dialog).not.toHaveTextContent('old line');
     });
   });
 
@@ -614,6 +664,22 @@ describe('MemoryPanel', () => {
       restored({ restored: true, filesChanged: [] });
       await waitFor(() => expect(restore).not.toHaveAttribute('aria-busy'));
       expect(screen.getByRole('dialog', { name: 'Memory backups' })).toBeInTheDocument();
+    });
+
+    it('says in the panel why a restore failed once the dialog is closed', async () => {
+      mockGroveBench.memoryListBackups.mockResolvedValueOnce([BACKUP]);
+      let restored!: (status: { restored: boolean; error: string; filesChanged: string[] }) => void;
+      mockGroveBench.memoryRestoreBackup.mockReturnValueOnce(new Promise((r) => { restored = r; }));
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.activeRepo).toBe('/repo-a'));
+      await fireEvent.click(await byName('Backups'));
+      await fireEvent.click(await byName(`Restore the backup from ${date}`));
+      await fireEvent.click(await byName('Restore'));
+      const dialog = await screen.findByRole('dialog', { name: 'Memory backups' });
+      await fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0]);
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Memory backups' })).toBeNull());
+      restored({ restored: false, error: 'EBUSY: locked', filesChanged: [] });
+      expect(await screen.findByText("Couldn't restore the backup: EBUSY: locked")).toBeInTheDocument();
     });
   });
 });
