@@ -7,6 +7,7 @@
 import { store } from '../stores/sessions.svelte.js';
 import { threadLabel } from './thread-label.js';
 import { uniquifyFileName, type AttachedFile } from './file-attachments.js';
+import { drawnLine } from '../../shared/drawn-text.js';
 import { prReference } from './pr-reference.js';
 import type { OpenPrSummary } from '../../shared/types.js';
 
@@ -76,7 +77,7 @@ export function threadMention(id: string): string {
 /** A name on one line, without the quotes that would end it in the message
  *  the agent gets (buildContentBlock). */
 function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').replaceAll('"', "'").trim();
+  return drawnLine(text).replace(/\s+/g, ' ').replaceAll('"', "'");
 }
 
 /** Read a thread to attach. Throws with a message to show. */

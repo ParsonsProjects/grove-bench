@@ -2,6 +2,7 @@ import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import hljs from './hljs.js';
 import { fenceFor } from '../../shared/code-fence.js';
+import { UNDRAWN } from '../../shared/drawn-text.js';
 
 /**
  * What a PR comment shows, for the PR tab, which draws it, and for the agent,
@@ -22,8 +23,6 @@ const SHOWN_ONLY = {
 };
 /** Those MarkdownBlock's renderers write. */
 const OWN_CLASS = /^(?:code-block-wrapper|hljs|table-wrapper|(?:code|table)-copy-btn|language-\S+)$/;
-/** Unicode's tag characters: text that no font draws. */
-const UNDRAWN = /[\u{E0000}-\u{E0FFF}]/gu;
 
 /** Made on first use, apart from the app's own, whose hooks it would share. */
 let purifier: typeof DOMPurify | undefined;
