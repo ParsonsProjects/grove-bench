@@ -183,9 +183,10 @@ export interface FollowUpOperations {
    *  ones, highest priority first and oldest first inside each; with
    *  `includeDone`, done and closed ones after them. */
   list(opts: { includeDone?: boolean; project?: string }): Promise<FollowUp[]>;
-  done(id: string, note?: string): FollowUp;
+  /** `already`: it had ended before, so nothing was changed. */
+  done(id: string, note?: string): FollowUp & { already?: true };
   /** Closed without being done: it isn't needed, or won't be done. */
-  close(id: string, reason?: string): FollowUp;
+  close(id: string, reason?: string): FollowUp & { already?: true };
 }
 
 // ─── Thread Operations ───

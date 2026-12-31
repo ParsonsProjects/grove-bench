@@ -735,6 +735,15 @@
         {#if draftStore.error}<Notice tone="danger"><p>{draftStore.error}</p></Notice>{/if}
       </div>
     {/if}
+    {#if draftStore.followUpGone}
+      <div class="px-4 pt-2">
+        <Notice tone="warning">
+          <p>{draftStore.followUpGone === 'deleted'
+            ? 'This follow-up was deleted since you opened it here.'
+            : `This follow-up was ${draftStore.followUpGone === 'done' ? 'marked done' : 'closed'} since you opened it here. See why in Follow-ups before you start.`}</p>
+        </Notice>
+      </div>
+    {/if}
     {#if draft.attachments.length > 0}
       <AttachmentChips files={draft.attachments} onremove={removeAttachment} class="px-4 pt-2" />
     {/if}

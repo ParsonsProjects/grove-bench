@@ -28,7 +28,7 @@ import { attachmentPayload, isAttachedFile, type AttachedFile } from '../lib/fil
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 import { trackEvent } from '../lib/analytics.js';
 import { followUpsStore } from './followUps.svelte.js';
-import { followUpPrompt, isAboutFollowUp, type FollowUp } from '../../shared/follow-ups.js';
+import { followUpPrompt, isAboutFollowUp, isFollowUpOpen, type FollowUp } from '../../shared/follow-ups.js';
 import { buildReviewPrPrompt } from '../lib/pr-prompt.js';
 import type { OpenPrSummary } from '../../shared/types.js';
 
@@ -307,6 +307,23 @@ class DraftStore {
 
   /** Follow-ups whose thread is starting: noted as started only once it has. */
   private startingFollowUps = $state<string[]>([]);
+
+  /** A thread is being made from it, so it isn't one to start. */
+  isStarting(followUpId: string): boolean {
+    return this.startingFollowUps.includes(followUpId);
+  }
+
+  /** What became of the follow-up the draft is about while it was being
+   *  written, or null: an agent may have finished it, or you deleted it. */
+  get followUpGone(): 'done' | 'closed' | 'deleted' | null {
+    const { followUpId: id, text = '' } = this.draft ?? {};
+    if (!id || !followUpsStore.ready) return null;
+    const f = followUpsStore.list.find((x) => x.id === id);
+    if (!isAboutFollowUp(text, f ?? { id, title: '', details: '' })) return null;
+    if (!f) return 'deleted';
+    if (isFollowUpOpen(f)) return null;
+    return f.doneAt !== undefined ? 'done' : 'closed';
+  }
 
   /** Follow-ups taken up already, though no thread has started on them yet. */
   get followUpsTaken(): string[] {

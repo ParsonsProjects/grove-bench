@@ -803,6 +803,23 @@ describe('DraftPane follow-ups', () => {
     await waitFor(() => expect(draftStore.followUpsTaken).toEqual([]));
   });
 
+  it('says when the one it is about was done, closed or deleted meanwhile', async () => {
+    followUpsStore.list = [add('a')] as never;
+    followUpsStore.ready = true;
+    render(DraftPane);
+    await fireEvent.click(within(listed()!).getByRole('button', { name: 'Do a' }));
+    expect(screen.queryByText(/since you opened it here/)).toBeNull();
+    followUpsStore.list = [add('a', { doneAt: 3 })] as never;
+    expect(await screen.findByText(/was marked done since you opened it here/)).toBeInTheDocument();
+    followUpsStore.list = [add('a', { closedAt: 3 })] as never;
+    expect(await screen.findByText(/was closed since you opened it here/)).toBeInTheDocument();
+    followUpsStore.list = [];
+    expect(await screen.findByText(/was deleted since you opened it here/)).toBeInTheDocument();
+    // Now about something else.
+    draftStore.setText('Try dark mode');
+    await waitFor(() => expect(screen.queryByText(/since you opened it here/)).toBeNull());
+  });
+
   it('goes once you write something of your own', async () => {
     followUpsStore.list = [add('a')] as never;
     render(DraftPane);

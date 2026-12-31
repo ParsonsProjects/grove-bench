@@ -230,6 +230,33 @@ describe('followUpToolHandlers', () => {
     expect(textOf(res)).toBe('Follow-up a1b2c3 is already done, so it was left as it is: Add tests');
   });
 
+  it('says when one was already done or closed, so what it says now is not kept', async () => {
+    const already = true as const;
+    const ops = fakeOps({
+      done: vi.fn(() => ({ ...followUp({ doneAt: NOW - HOUR }), already })),
+      close: vi.fn(() => ({ ...followUp({ closedAt: NOW - 2 * HOUR }), already })),
+    });
+    const handlers = followUpToolHandlers(ops, () => NOW);
+    expect(textOf(await handlers.done({ id: 'a1b2c3', note: 'Again' }))).toBe('Follow-up a1b2c3 was already marked done 1 hour ago, so nothing was changed: Add tests');
+    expect(textOf(await handlers.close({ id: 'a1b2c3' }))).toBe('Follow-up a1b2c3 was already closed 2 hours ago, so nothing was changed: Add tests');
+  });
+
+  it('says what was cut, and only then', async () => {
+    const handlers = followUpToolHandlers(fakeOps());
+    const cut = textOf(await handlers.add({ title: 't'.repeat(121), details: 'd'.repeat(4001) }));
+    expect(cut).toContain('The title was cut to 120 characters.');
+    expect(cut).toContain('Only the first 4000 characters of the details were kept');
+    expect(textOf(await handlers.add({ title: 't'.repeat(120), details: 'd'.repeat(4000) }))).not.toMatch(/cut|kept/);
+    expect(textOf(await handlers.done({ id: 'a1b2c3', note: 'n'.repeat(501) }))).toContain('Only the first 500 characters of your note were kept.');
+    expect(textOf(await handlers.close({ id: 'a1b2c3', reason: 'n'.repeat(501) }))).toContain('Only the first 500 characters of your reason were kept.');
+  });
+
+  it('says a title may only start the same as one listed, once it is cut', async () => {
+    const handlers = followUpToolHandlers(fakeOps({ add: vi.fn(async () => ({ followUp: followUp(), existing: true })) }));
+    expect(textOf(await handlers.add({ title: 't'.repeat(121) }))).toContain('if it is other work, add it with a shorter title');
+    expect(textOf(await handlers.add({ title: 'Add tests' }))).not.toContain('shorter title');
+  });
+
   it('turns a thrown error into a tool error the agent reads', async () => {
     const ops = fakeOps({ done: vi.fn(() => { throw new Error('There is no follow-up zzz.'); }) });
     const res = await followUpToolHandlers(ops).done({ id: 'zzz' });

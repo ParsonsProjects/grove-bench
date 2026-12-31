@@ -38,9 +38,9 @@ A new thread also lists up to three of its project's follow-ups that nobody has 
 
 Click **Start thread**. The new thread opens in the follow-up's project with the follow-up as its first message: the title, the details and a line naming the follow-up, so the agent knows to mark it done. Pick the agent, model and branch as usual, change the message if you like, then send it.
 
-If you are already writing a new thread, Grove Bench shows that one instead and leaves your message as it is. Send or discard it, then start the follow-up.
+If you are already writing a new thread, Grove Bench shows that one instead and leaves your message as it is. Send or discard it, then start the follow-up. If the follow-up is done, closed or deleted while its message waits there, a line over the message box says so.
 
-Once the thread starts, the follow-up says **Started in** with a link to it, and the button becomes **Start another**. If you replaced its message with something else before sending, the thread isn't linked to it. If that thread is closed before the work is done, the follow-up says **Started before** instead, as it does on the board.
+While the thread is being made, the button says **Starting…** and the follow-up is off the board. Once the thread starts, the follow-up says **Started in** with a link to it, and the button becomes **Start another**. If you replaced its message with something else before sending, the thread isn't linked to it. If that thread is closed before the work is done, the follow-up says **Started before** instead, as it does on the board.
 
 ## Marking one done
 

@@ -68,6 +68,14 @@ describe('FollowUpsDrawer', () => {
     expect(screen.queryByRole('complementary', { name: 'Follow-ups' })).not.toBeInTheDocument();
   });
 
+  it("doesn't offer to start one whose thread is still being made", () => {
+    followUpsStore.list = [fu(), fu({ id: 'bbbbbb', title: 'Other' })];
+    vi.spyOn(draftStore, 'isStarting').mockImplementation((id) => id === 'a1b2c3');
+    render(FollowUpsDrawer);
+    expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Start thread' })).toBeEnabled();
+  });
+
   it('says what follow-ups are when there are none', () => {
     render(FollowUpsDrawer);
     expect(screen.getByText(/No follow-ups yet/)).toBeInTheDocument();

@@ -361,6 +361,14 @@ describe('BoardPane follow-ups', () => {
     expect(boardStore.open).toBe(false);
   });
 
+  it('leaves out one whose thread is still being made', async () => {
+    followUpsStore.list = [fu('f1'), fu('f2')];
+    vi.spyOn(draftStore, 'isStarting').mockImplementation((id) => id === 'f1');
+    render(BoardPane);
+    expect(screen.queryByRole('article', { name: 'Follow-up: Follow-up f1' })).toBeNull();
+    expect(screen.getByRole('article', { name: 'Follow-up: Follow-up f2' })).toBeInTheDocument();
+  });
+
   it('marks one done', async () => {
     followUpsStore.list = [fu('f1')];
     render(BoardPane);

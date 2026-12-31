@@ -159,7 +159,7 @@
 
   const openThreadIds = $derived(new Set(store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id)));
 
-  const allFollowUps = $derived(boardFollowUps(followUpsStore.list, pickedProjectStore.path ? [pickedProjectStore.path] : store.repos, (id) => openThreadIds.has(id)).map(
+  const allFollowUps = $derived(boardFollowUps(followUpsStore.list.filter((f) => !draftStore.isStarting(f.id)), pickedProjectStore.path ? [pickedProjectStore.path] : store.repos, (id) => openThreadIds.has(id)).map(
     ({ followUp, startedBefore }): FollowUpItem => ({
       kind: 'follow-up',
       id: `follow-up:${followUp.id}`,

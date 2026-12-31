@@ -385,6 +385,19 @@ describe('text you can\'t see', () => {
   });
 });
 
+describe('ending one twice', () => {
+  it('tells an agent it had already ended, but not one it finished after it was closed', () => {
+    const ops = followUpOperationsFor(thread, projects);
+    const { id } = addFollowUp({ repoPath: '/repo', title: 'Twice', details: '' }).followUp;
+    expect(ops.close(id)).not.toHaveProperty('already');
+    expect(ops.close(id)).toHaveProperty('already', true);
+    expect(ops.done(id, 'first')).not.toHaveProperty('already');
+    expect(ops.done(id, 'second')).toMatchObject({ already: true, doneNote: 'first' });
+    expect(ops.close(id)).toMatchObject({ already: true, doneNote: 'first' });
+    expect(saved()[0]).not.toHaveProperty('already');
+  });
+});
+
 describe('many that ended lately', () => {
   /** Open ones an agent can finish, and what it does it with. */
   const openOnes = (count: number) => Array.from({ length: count }, (_, i) => addFollowUp({ repoPath: '/repo', title: `t${i}`, details: '' }).followUp.id);

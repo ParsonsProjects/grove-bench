@@ -222,6 +222,7 @@
   {@const long = f.details.length > 220 || f.details.split('\n').length > 4}
   <!-- A thread was started from it and closed before the work was done. -->
   {@const startedBefore = !started && !!f.startedSessionIds?.length}
+  {@const starting = draftStore.isStarting(f.id)}
   <article
     class="mb-2 border bg-card/80 p-2 {CARD_FOCUS} {followUpsStore.revealId === f.id ? 'border-ring' : followUpPriority(f) === 'high' ? 'border-amber-500/50' : 'border-border'}"
     aria-label={f.title}
@@ -271,8 +272,9 @@
         variant="subtle-primary"
         size="2xs"
         onclick={() => startThread(f)}
-        title="Open a new thread with this follow-up as its first message, to look over and send"
-      >{started || startedBefore ? 'Start another' : 'Start thread'}</Button>
+        disabled={starting}
+        title={starting ? 'A thread is being made from it' : 'Open a new thread with this follow-up as its first message, to look over and send'}
+      >{starting ? 'Starting…' : started || startedBefore ? 'Start another' : 'Start thread'}</Button>
       <Button
         variant="subtle"
         size="2xs"

@@ -1563,7 +1563,10 @@ describe('draftStore.openFollowUp', () => {
   it('notes the thread against the follow-up once it starts', async () => {
     draftStore.openFollowUp(followUp);
     await settle();
-    expect(await draftStore.start()).toBe(true);
+    const started = draftStore.start();
+    expect(draftStore.isStarting('a1b2c3')).toBe(true);
+    expect(await started).toBe(true);
+    await vi.waitFor(() => expect(draftStore.isStarting('a1b2c3')).toBe(false));
     expect(mockGroveBench.followUpStarted).toHaveBeenCalledWith('a1b2c3', 'new1');
   });
 

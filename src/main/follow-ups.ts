@@ -457,14 +457,14 @@ function forListing(list: readonly FollowUp[], includeDone: boolean | undefined)
   return [...open, ...ended];
 }
 
-/** Throws, for an agent about to finish or close the open one with `id`,
- *  when its project has as many that ended lately as are kept. */
-function roomToEnd(id: string): void {
+/** The one with `id` an agent is about to finish or close, as it is. Throws
+ *  when it is open and its project has as many that ended lately as are kept. */
+function beforeEnding(id: string): FollowUp {
   const list = forUpdate();
   const f = find(list, id);
-  if (!isFollowUpOpen(f)) return;
+  if (!isFollowUpOpen(f)) return f;
   const now = Date.now();
-  if (list.filter((x) => x.repoPath === f.repoPath && endedLately(x, now)).length < FOLLOW_UP_LIMITS.lateEndedPerProject) return;
+  if (list.filter((x) => x.repoPath === f.repoPath && endedLately(x, now)).length < FOLLOW_UP_LIMITS.lateEndedPerProject) return f;
   throw new Error(`${FOLLOW_UP_LIMITS.lateEndedPerProject} follow-ups were done or closed in this project in the last two weeks, the most Grove Bench keeps, `
     + `so ${f.id} was left open. Tell the user, who can mark it done or close it in the Follow-ups drawer.`);
 }
@@ -513,12 +513,14 @@ export function followUpOperationsFor(
       return forListing(all.filter((f) => f.repoPath === repoPath), includeDone);
     },
     done: (id, note) => {
-      roomToEnd(id);
-      return markFollowUpDone(id, { sessionId: thread.id, note, branchIn });
+      const before = beforeEnding(id);
+      const after = markFollowUpDone(id, { sessionId: thread.id, note, branchIn });
+      return after === before ? { ...after, already: true } : after;
     },
     close: (id, reason) => {
-      roomToEnd(id);
-      return closeFollowUp(id, { sessionId: thread.id, reason, branchIn });
+      const before = beforeEnding(id);
+      const after = closeFollowUp(id, { sessionId: thread.id, reason, branchIn });
+      return after === before ? { ...after, already: true } : after;
     },
   };
 }
