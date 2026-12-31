@@ -109,7 +109,7 @@
     if (req.replace) boxFill++;
     if (req.replaceAttachments) attachedFiles = [...(req.attachments ?? [])];
     else if (req.attachments?.length) attachedFiles = [...attachedFiles, ...req.attachments];
-    if (req.putAside) sayPutAside(req.putAside, 'What you had typed is put aside');
+    if (req.putAside) sayPutAside(req.putAside, req.planAside ? 'Your plan is put aside' : 'What you had typed is put aside');
     void tick().then(() => { textarea?.focus(); autoResize(); });
   });
   // Asked for the keyboard, by something that closed. A thread still waking

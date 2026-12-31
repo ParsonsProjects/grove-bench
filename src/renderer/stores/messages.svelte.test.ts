@@ -4416,6 +4416,102 @@ describe("a usage limit of an agent the thread was switched from", () => {
   });
 });
 
+describe('a rewind or a switch of agent while a plan waits for its /clear', () => {
+  const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+  const synced: AgentEvent = { type: 'mode_sync', mode: 'default', source: 'session' };
+  const switched: AgentEvent = { type: 'agent_changed', from: 'gemini', to: 'codex', fromName: 'Gemini CLI', toName: 'Codex', transcript: false };
+  const rewound: AgentEvent = { type: 'rewind', toMessageId: 'u1' };
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const sent = () => vi.mocked(mockGroveBench.sendMessage).mock.calls.map(([, text]) => text);
+  const aside = () => promptStash.list(SID).map((p) => p.text);
+  const ingest = (events: AgentEvent[]) => { for (const e of events) messageStore.ingestEvent(SID, e); };
+  /** What main sends meanwhile, and whether it then fails. */
+  const main = (events: AgentEvent[], error?: string) => async () => {
+    ingest(events);
+    if (error) throw new Error(error);
+  };
+
+  beforeEach(() => {
+    say('write a plan');
+    ingest([{ type: 'user_message', text: 'write a plan', uuid: 'u1' }]);
+    say('queued');
+    messageStore.clearAndSend(SID, 'PLAN');
+  });
+
+  /** Nothing holds the thread: a new message goes, and so does Resume. */
+  function expectFree() {
+    expect(sent()).not.toContain('PLAN');
+    expect(messageStore.getIsRunning(SID)).toBe(false);
+    expect(say('something else')).toBe('sent');
+    ingest([ended]);
+    messageStore.resumeQueue(SID);
+    expect(sent().slice(-2)).toEqual(['something else', 'queued']);
+  }
+
+  it.each([
+    ['its result', ended],
+    ["the agent's end", { type: 'process_exit' }],
+  ] as [string, AgentEvent][])('puts the plan aside for a rewind that stops the turn, which ends with %s', async (_how, end) => {
+    messageStore.setDraft(SID, 'half-typed');
+    mockGroveBench.rewindSession.mockImplementationOnce(main([end, synced, rewound, synced]));
+    await messageStore.executeRewind(SID, 'u1');
+
+    expect(messageStore.getDraft(SID)).toBe('write a plan');
+    expect(aside()).toEqual(['half-typed', 'PLAN']);
+    expect(messageStore.promptInsertBySession[SID]).toMatchObject({ putAside: 'all', planAside: true });
+    expectFree();
+  });
+
+  it('says so with nothing else to put aside', async () => {
+    mockGroveBench.rewindSession.mockImplementationOnce(main([ended, synced, rewound, synced]));
+    await messageStore.executeRewind(SID, 'u1');
+    expect(aside()).toEqual(['PLAN']);
+    expect(messageStore.promptInsertBySession[SID]).toMatchObject({ text: 'write a plan', putAside: 'all', planAside: true });
+  });
+
+  it.each([
+    ['a rewind that fails', () => {
+      mockGroveBench.rewindSession.mockImplementationOnce(main([ended, synced], 'git failed'));
+      return messageStore.executeRewind(SID, 'u1').catch(() => {});
+    }],
+    ['one of the files alone', () => {
+      mockGroveBench.rewindSession.mockImplementationOnce(main([ended, synced, { type: 'rewind', toMessageId: 'u1', filesOnly: true }]));
+      return messageStore.executeRewind(SID, 'u1', { filesOnly: true });
+    }],
+    ['a switch', () => {
+      mockGroveBench.switchAgent.mockImplementationOnce(main([ended, synced, switched, synced]));
+      return messageStore.switchAgent(SID, 'codex', false);
+    }],
+    ['a switch that fails after it stopped the turn', () => {
+      mockGroveBench.switchAgent.mockImplementationOnce(main([ended, synced], 'could not start'));
+      return messageStore.switchAgent(SID, 'codex', false).catch(() => {});
+    }],
+    ['a switch during the /clear itself', () => {
+      ingest([ended]);
+      mockGroveBench.switchAgent.mockImplementationOnce(main([{ type: 'conversation_cleared' }, ended, synced, switched, synced]));
+      return messageStore.switchAgent(SID, 'codex', false);
+    }],
+  ])('puts it back in the box after %s', async (_what, act) => {
+    messageStore.setDraft(SID, 'half-typed');
+    await act();
+    expect(messageStore.getDraft(SID)).toBe('half-typed\nPLAN');
+    expect(aside()).toEqual([]);
+    expectFree();
+  });
+
+  it.each([
+    ['still to come', [], [ended, { type: 'conversation_cleared' }, ended]],
+    ['done meanwhile', [ended, { type: 'conversation_cleared' }, ended], []],
+  ] as [string, AgentEvent[], AgentEvent[]][])('still sends it when the switch is refused and the turn runs on, its /clear %s', async (_when, during, after) => {
+    mockGroveBench.switchAgent.mockImplementationOnce(main(during, "Codex isn't installed."));
+    await messageStore.switchAgent(SID, 'codex', false).catch(() => {});
+    ingest(after);
+
+    expect(sent()).toEqual(['write a plan', '/clear', 'PLAN']);
+    expect(messageStore.isQueuePaused(SID)).toBe(false);
+  });
+});
+
 describe('switching agents with messages queued', () => {
   const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
   const switched: AgentEvent = { type: 'agent_changed', from: 'claude-code', to: 'codex', fromName: 'Claude Code', toName: 'Codex', transcript: true };
@@ -4452,6 +4548,23 @@ describe('switching agents with messages queued', () => {
     expect(messageStore.isQueuePaused(SID)).toBe(false);
     messageStore.ingestEvent(SID, ended);
     expect(sent()).toEqual(['go', 'queued']);
+  });
+
+  it('holds them when the switch fails after it stopped the turn', async () => {
+    say('go');
+    say('queued');
+    messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' });
+    mockGroveBench.switchAgent.mockImplementationOnce(async () => {
+      messageStore.ingestEvent(SID, ended);
+      messageStore.ingestEvent(SID, { type: 'mode_sync', mode: 'default', source: 'session' });
+      throw new Error('could not start');
+    });
+
+    await expect(messageStore.switchAgent(SID, 'codex', true)).rejects.toThrow('could not start');
+
+    expect(sent()).toEqual(['go']);
+    expect(waiting()).toEqual(['steer', 'queued']);
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
   });
 
   it("isn't taken for an agent that ended by itself", () => {

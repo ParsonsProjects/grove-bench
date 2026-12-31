@@ -297,6 +297,8 @@ export interface PromptInsert {
   /** What the box held was put aside for this (replacePrompt), for the box
    *  to say so. */
   putAside?: Saved;
+  /** So was a plan that waited for its /clear (returnToPrompt). */
+  planAside?: true;
 }
 
 /** How long Undo stays offered after a queue change (DraftUndoToast's span). */
@@ -642,8 +644,10 @@ class MessageStore {
    *  many of those each has under way. Main stops the running turn first, and
    *  its result comes before the rewind or switch does: a prompt sent on that
    *  result would go to an agent about to be restarted, and be cut from the
-   *  thread with the turns rewound, or go to the new agent unasked. */
-  private rewinding = new Map<string, number>();
+   *  thread with the turns rewound, or go to the new agent unasked.
+   *  `turn`: one was running. `stopped`: main has stopped it (its mode_sync
+   *  says so). */
+  private rewinding = new Map<string, { count: number; turn: boolean; stopped: boolean }>();
   /** Live context figures (usage, result) and resets seen, by session: a
    *  count loadContextUsage compares, so main's answer doesn't replace
    *  figures that came while it was asked. */
@@ -1635,10 +1639,10 @@ class MessageStore {
   }
 
   /** Make the box hold exactly `text` and `attachments`, mounted or not. */
-  private putInPrompt(sessionId: string, text: string, attachments: AttachedFile[], putAside?: Saved) {
+  private putInPrompt(sessionId: string, text: string, attachments: AttachedFile[], aside: Pick<PromptInsert, 'putAside' | 'planAside'> = {}) {
     this.setDraft(sessionId, text);
     this.setAttachments(sessionId, attachments);
-    this.requestPromptInsert(sessionId, text, { replace: true, attachments, replaceAttachments: true, ...(putAside ? { putAside } : {}) });
+    this.requestPromptInsert(sessionId, text, { replace: true, attachments, replaceAttachments: true, ...aside });
   }
 
   /** Move a queued message one place earlier (-1) or later (1). */
@@ -2445,20 +2449,21 @@ class MessageStore {
   /** Like appendToPrompt, but `text` and `attachments` take the place of
    *  what the prompt holds. That is put aside, as Alt+S does: the user hasn't
    *  sent it. */
-  replacePrompt(sessionId: string, text: string, attachments: AttachedFile[] = []) {
+  replacePrompt(sessionId: string, text: string, attachments: AttachedFile[] = [], planAside?: Saved) {
     // As appendToPrompt: during an edit, it replaces the draft put aside.
     const edit = this.queuedEditBySession[sessionId];
     const held = edit?.stash ?? { text: this.getDraft(sessionId), attachments: this.getAttachments(sessionId) };
     const putAside = held.text.trim() || held.attachments.length > 0
       ? promptStash.add(sessionId, held.text, $state.snapshot<AttachedFile[]>(held.attachments))
-      : undefined;
+      : planAside;
+    const aside = putAside ? { putAside, ...(planAside ? { planAside: true as const } : {}) } : {};
     if (edit) {
       this.queuedEditBySession = { ...this.queuedEditBySession, [sessionId]: { ...edit, stash: { text, attachments } } };
       this.saveUnsent(sessionId);
-      if (putAside) this.requestPromptInsert(sessionId, '', { putAside });
+      if (putAside) this.requestPromptInsert(sessionId, '', aside);
       return;
     }
-    this.putInPrompt(sessionId, text, attachments, putAside);
+    this.putInPrompt(sessionId, text, attachments, aside);
   }
 
   private flushStreamingText(sessionId: string) {
@@ -2936,7 +2941,8 @@ class MessageStore {
         this.settleReplayedToolCalls(sessionId, true);
         this.flushStreamingText(sessionId);
         this.streamingThinking[sessionId] = '';
-        this.returnMessageAfterClear(sessionId);
+        // A rewind or a switch does that itself (release).
+        if (!this.rewinding.has(sessionId)) this.returnMessageAfterClear(sessionId);
         this.setIsRunning(sessionId, false);
         delete this.awaitingResponse[sessionId];
         // If the agent exited before system_init, unlock the input
@@ -3645,6 +3651,8 @@ class MessageStore {
     // user already cycled to 'plan').  Only apply SDK mode_sync when the user
     // hasn't explicitly set a different mode since the last query start.
     if (event.source === 'session') {
+      const held = this.rewinding.get(sessionId);
+      if (held?.turn) held.stopped = true;
       this.modeBySession[sessionId] = event.mode;
       delete this.userExplicitMode[sessionId];
       delete this.refusedModes[sessionId];
@@ -3723,13 +3731,17 @@ class MessageStore {
   }
 
   /** Put a message the thread was rewound to back in the prompt, with its
-   *  attachments once the saved ones are read back. */
+   *  attachments once the saved ones are read back. A plan that waited for its
+   *  /clear is put aside: the rewind stopped the turn it was to follow. */
   private returnToPrompt(sessionId: string, msg: ChatUserMessage) {
+    const plan = this.messageAfterClear[sessionId];
+    delete this.messageAfterClear[sessionId];
+    const planAside = plan && promptStash.add(sessionId, plan.text, []);
     if (msg.files?.length || msg.images?.length || msg.attachments?.length) {
       void reattach(msg, (file) => window.groveBench.readAttachedFile(sessionId, file))
-        .then((attachments) => this.replacePrompt(sessionId, msg.text, attachments));
+        .then((attachments) => this.replacePrompt(sessionId, msg.text, attachments, planAside));
     } else {
-      this.replacePrompt(sessionId, msg.text);
+      this.replacePrompt(sessionId, msg.text, [], planAside);
     }
   }
 
@@ -3772,6 +3784,8 @@ class MessageStore {
       }
       return;
     }
+    // Not to an agent about to be restarted (release).
+    if (this.rewinding.has(sessionId)) return;
     delete this.messageAfterClear[sessionId];
     this.dispatch(sessionId, { displayText: next.text, outgoing: next.text });
   }
@@ -3965,24 +3979,43 @@ class MessageStore {
   async switchAgent(sessionId: string, adapterId: string, transcript: boolean): Promise<void> {
     if (!this.getIsRunning(sessionId)) return window.groveBench.switchAgent(sessionId, adapterId, transcript);
     this.hold(sessionId);
+    let switched = false;
     try {
       await window.groveBench.switchAgent(sessionId, adapterId, transcript);
-      this.queueHeldSteers(sessionId);
-      this.pauseQueue(sessionId);
+      switched = true;
     } finally {
-      this.release(sessionId);
-      this.flushQueue(sessionId);
+      this.release(sessionId, switched);
     }
   }
 
   private hold(sessionId: string) {
-    this.rewinding.set(sessionId, (this.rewinding.get(sessionId) ?? 0) + 1);
+    const held = this.rewinding.get(sessionId);
+    if (held) held.count++;
+    else this.rewinding.set(sessionId, { count: 1, turn: this.getIsRunning(sessionId), stopped: false });
   }
 
-  private release(sessionId: string) {
-    const left = (this.rewinding.get(sessionId) ?? 1) - 1;
-    if (left > 0) this.rewinding.set(sessionId, left);
-    else this.rewinding.delete(sessionId);
+  /** A rewind or a switch is over, whether or not it worked. If the running
+   *  turn was `stopped` for it, the queue waits for Resume, as after Stop, and
+   *  a plan that waited for its /clear goes back to the prompt. Else what was
+   *  sent meanwhile goes now. */
+  private release(sessionId: string, stopped: boolean) {
+    const held = this.rewinding.get(sessionId);
+    if (!held) return;
+    held.stopped ||= stopped;
+    if (--held.count > 0) return;
+    this.rewinding.delete(sessionId);
+    if (held.stopped) {
+      this.setIsRunning(sessionId, false);
+      delete this.awaitingResponse[sessionId];
+      this.queueHeldSteers(sessionId, { pause: true });
+      this.pauseQueue(sessionId);
+      this.returnMessageAfterClear(sessionId);
+    } else if (!this.getIsRunning(sessionId) && this.messageAfterClear[sessionId]) {
+      // Its /clear ended meanwhile, or the agent did.
+      if (this.messageAfterClear[sessionId].cleared) this.sendMessageAfterClear(sessionId, false);
+      else this.returnMessageAfterClear(sessionId);
+    }
+    this.flushQueue(sessionId);
   }
 
   /** Execute a rewind to a specific user message checkpoint.
@@ -3994,12 +4027,7 @@ class MessageStore {
       await window.groveBench.rewindSession(sessionId, userMessageId, options);
       // The rewind event from main will handle message truncation
     } finally {
-      this.release(sessionId);
-      // It stopped the turn, whether or not it then worked: as after Stop,
-      // the queue waits for Resume. Else what was sent meanwhile goes now,
-      // unless the rewind paused the queue (onRewind).
-      if (wasRunning) this.pauseQueue(sessionId);
-      this.flushQueue(sessionId);
+      this.release(sessionId, wasRunning);
     }
   }
 
