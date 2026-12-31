@@ -24,6 +24,8 @@
   import { formatFileSize } from '$lib/file-attachments.js';
   import ImageDiffView from './ImageDiffView.svelte';
   import LargeDiffNotice from './LargeDiffNotice.svelte';
+  import FindBar from './FindBar.svelte';
+  import { DiffFinder, type Found } from '../lib/diff-find.js';
   import SelectionMenu from './SelectionMenu.svelte';
   import { settingsStore } from '../stores/settings.svelte.js';
   import GroveEmptyState from './GroveEmptyState.svelte';
@@ -37,7 +39,7 @@
   import { PanelHeader } from '$lib/components/ui/panel-header/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { menuPanel, menuItem, menuItemActive } from '$lib/components/ui/menu/index.js';
-  import { matchesKey } from '../lib/keyboard-shortcuts.js';
+  import { findIsFor, matchesKey } from '../lib/keyboard-shortcuts.js';
   import { focusLost, focusMessageBox, keepFocus, moveFocus } from '../lib/return-focus.js';
   import { ipcErrorText } from '$lib/mcp-errors.js';
 
@@ -553,6 +555,50 @@
     void keepFocus(...first, () => diffView?.tabStop(), selectedRow, () => fileListEl);
   }
 
+  // ── Find (Ctrl+F) in the file shown ──
+  let findOpen = $state(false);
+  let findQuery = $state('');
+  let found = $state<Found | null>(null);
+  let findBar = $state<{ focus(): void }>();
+  let finder: DiffFinder | null = null;
+  /** What had the keyboard before. */
+  let findFrom: Element | null = null;
+  $effect(() => {
+    if (!active || !findOpen || !diffContainer) return;
+    const mine = new DiffFinder(diffContainer, (now) => { found = now; });
+    finder = mine;
+    mine.search(untrack(() => findQuery));
+    return () => {
+      mine.destroy();
+      finder = null;
+      found = null;
+    };
+  });
+  $effect(() => {
+    void selectedFileKey;
+    void sideBySide;
+    finder?.restart();
+  });
+
+  async function openFind() {
+    const at = document.activeElement;
+    if (!at?.closest('[role="search"]')) findFrom = at;
+    findOpen = true;
+    await tick();
+    findBar?.focus();
+  }
+  /** Close it, with the keyboard on the match's line, where Enter comments,
+   *  or where it was. The diff stays where it was scrolled to. */
+  function closeFind() {
+    const onLine = finder?.line?.parentElement?.querySelector('.diff-add-comment');
+    for (const el of [onLine, findFrom, panelEl]) {
+      if (!(el instanceof HTMLElement) || el === document.body) continue;
+      el.focus({ preventScroll: true });
+      if (document.activeElement === el) break;
+    }
+    findOpen = false;
+  }
+
   function isTextField(el: Element): boolean {
     return el.matches('input:not([type="checkbox"], [type="radio"]), textarea, select, [contenteditable]:not([contenteditable="false"])');
   }
@@ -562,6 +608,11 @@
   // drawn outside it) must not stage a file. A click on the diff's text puts
   // the keyboard in the panel (its tabindex), so they work after that too.
   function handleShortcuts(e: KeyboardEvent) {
+    if (active && selectedEntry && findIsFor(e, panelEl, messageStore.isThreadShown(sessionId))) {
+      e.preventDefault();
+      void openFind();
+      return;
+    }
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     if (!(e.target instanceof Element) || !panelEl?.contains(e.target) || isTextField(e.target)) return;
     if (!diffContainer || !selectedEntry) return;
@@ -1111,7 +1162,7 @@
 
 <!-- Beside a thread the panel can be 350px wide: the file list then sits over
      the diff instead of taking half its width. -->
-<div bind:this={panelEl} tabindex="-1" class="@container flex-1 flex overflow-hidden outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset">
+<div bind:this={panelEl} tabindex="-1" data-find={active && selectedEntry ? '' : undefined} class="@container flex-1 flex overflow-hidden outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset">
 <div class="flex-1 min-w-0 flex overflow-hidden {collapsed ? '' : 'flex-col @2xl:flex-row'}">
   <!-- Left: File sidebar -->
   <!-- Rows are buttons, each read out as it gets focus. The arrow keys work
@@ -1431,6 +1482,18 @@
         {/snippet}
       </PanelHeader>
 
+      {#if findOpen}
+        <FindBar
+          bind:this={findBar}
+          bind:query={() => findQuery, (q: string) => { findQuery = q; finder?.search(q); }}
+          label="Find in this file"
+          {found}
+          none="No matches in the lines shown"
+          onstep={(by: 1 | -1) => finder?.step(by)}
+          onclose={closeFind}
+        />
+      {/if}
+
       <!-- Diff content -->
       <div class="flex-1 overflow-y-auto px-4 py-2" bind:this={diffContainer}>
         {#each selectedNotes as { tone, text } (text)}
@@ -1479,7 +1542,7 @@
 
         <!-- Edit history sub-section -->
         {#if history && historyExpanded}
-          <div class="mt-2 border-t border-border/50 pt-2">
+          <div data-no-find class="mt-2 border-t border-border/50 pt-2">
             <div class="text-xs text-muted-foreground mb-1.5 font-medium">Edit History</div>
             {#each history.edits as edit, idx (edit.id)}
               {@const info = editInfoFor(edit, selectedEntry.filePath)}

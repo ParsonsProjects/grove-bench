@@ -20,6 +20,7 @@ export interface KeyInput {
 export type PreviewKeyAction =
   | { kind: 'page'; command: 'reload' | 'hardReload' | 'devtools' | 'back' | 'forward' }
   | { kind: 'focusAddress' }
+  | { kind: 'find' }
   /** A Grove shortcut: replay it in the Grove window. */
   | { kind: 'grove' };
 
@@ -35,6 +36,7 @@ export function previewKeyAction(input: KeyInput): PreviewKeyAction | null {
   if (alt && !ctrl && key === 'ArrowLeft') return { kind: 'page', command: 'back' };
   if (alt && !ctrl && key === 'ArrowRight') return { kind: 'page', command: 'forward' };
   if ((ctrl && !alt && !shift && lower === 'l') || (alt && !ctrl && lower === 'd')) return { kind: 'focusAddress' };
+  if (ctrl && !alt && !shift && (lower === 'f' || (key > '\u007f' && input.code === 'KeyF'))) return { kind: 'find' };
 
   if (isGroveWindowShortcut({ key, code: input.code, ctrl, shift, alt })) return { kind: 'grove' };
   return null;

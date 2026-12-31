@@ -39,7 +39,7 @@ These leave you in the message box, so you can look and keep typing. Press the s
 
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl+F` | Search in the thread: `Up` / `Down` choose a match, `Enter` goes to it, `Escape` closes |
+| `Ctrl+F` | Search in the thread: `Up` / `Down` choose a match, `Enter` goes to it, `Escape` closes. In [Changes](changes-tab.md#finding-text) and on your [Preview](preview-tab.md#finding-text) page it finds text there: `Enter` and `Shift+Enter` go to the next and previous match |
 | `Ctrl+K` | Open or close the [command palette](#command-palette): run nearly anything by name |
 | `Ctrl+R` | Find a thread, a message or a page (such as **memory** or **settings git**). Picking one puts you in its message box; `Esc` takes you back to where you were |
 | `Ctrl+1` to `Ctrl+9` | Open one of the first nine threads in the list, as it is now. Hold `Ctrl` to see their numbers |

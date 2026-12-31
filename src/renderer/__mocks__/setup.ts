@@ -23,6 +23,8 @@ afterAll(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
 // while it runs can miss a late call on a busy machine, and the error fails
 // the run with every test passing.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+// jsdom lays nothing out, and leaves this off ranges.
+if (typeof Range !== 'undefined') Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 
 // ─── localStorage mock ───
 const localStorageMock = (() => {
@@ -306,10 +308,12 @@ const mockGroveBench = {
   previewSetViewport: vi.fn(),
   previewSnapshot: vi.fn(() => Promise.resolve(null as string | null)),
   previewFocus: vi.fn(() => Promise.resolve(true)),
+  previewFind: vi.fn(() => Promise.resolve()),
   previewAgentFrame: vi.fn(() => Promise.resolve(null as { version: number; dataUrl: string } | null)),
   previewClearSignIns: vi.fn(() => Promise.resolve()),
   previewGetStates: vi.fn(() => Promise.resolve({} as Record<string, { user: import('../../shared/types.js').PreviewPageState | null; agent: import('../../shared/types.js').PreviewPageState | null }>)),
   onPreviewState: vi.fn((_cb: (sessionId: string, page: import('../../shared/types.js').PreviewPageKind, state: import('../../shared/types.js').PreviewPageState | null) => void) => () => {}),
+  onPreviewFound: vi.fn((_cb: (sessionId: string, found: import('../../shared/types.js').PreviewFound | null) => void) => () => {}),
   onPreviewKey: vi.fn((_cb: (sessionId: string, key: import('../../shared/types.js').PreviewKeyForward) => void) => () => {}),
 
   // The rest of the bridge: harmless defaults, so a component that calls one

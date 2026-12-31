@@ -4707,9 +4707,10 @@ describe('a rewind with something in the message box', () => {
     });
 
     it('puts aside a plan that waited for its /clear, and what was typed, and still adds them', async () => {
+      messageStore.ingestEvent(SID, { type: 'user_message', text: 'the old message', uuid: 'cp-1', ...shot });
       messageStore.clearAndSend(SID, 'PLAN');
       messageStore.setDraft(SID, 'half-typed');
-      rewindTo(shot);
+      messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'cp-1' });
       expect(aside().map((p) => p.text).toSorted()).toEqual(['PLAN', 'half-typed']);
       read[0]('AAAA');
       await done();

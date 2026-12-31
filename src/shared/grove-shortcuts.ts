@@ -8,7 +8,7 @@
  * StatusBar.svelte (Alt+M/T/E), TitleBar.svelte (F1, Help) and App.svelte
  * (Ctrl+B, Ctrl+G, Ctrl+K, Ctrl+N, Ctrl+Shift+T, Ctrl+Shift+A, Ctrl+,, F6).
  * Ctrl+R is left out on purpose: in the page it reloads, like a browser. So
- * is Ctrl+F, which searches the Activity tab.
+ * is Ctrl+F, which finds in the page there.
  */
 
 export interface ShortcutKey {

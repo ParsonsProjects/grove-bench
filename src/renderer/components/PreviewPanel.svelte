@@ -14,12 +14,15 @@
   import { previewStore, type PreviewMode } from '../stores/preview.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import FindBar from './FindBar.svelte';
   import GroveEmptyState from './GroveEmptyState.svelte';
   import { conversationAgent } from '$lib/session-sprite-state.js';
   import { isCovered, sameBounds, toBounds, tooltipCovers } from '$lib/preview-viewport.js';
   import { loadErrorHint } from '$lib/preview-text.js';
   import { ipcErrorText } from '$lib/mcp-errors.js';
-  import { matchesKey, modalOpen } from '$lib/keyboard-shortcuts.js';
+  import { findIsFor, matchesKey, modalOpen } from '$lib/keyboard-shortcuts.js';
+  import { keepFocus } from '$lib/return-focus.js';
+  import { messageStore } from '../stores/messages.svelte.js';
   import { keepPanelFocus } from '$lib/panel-focus.svelte.js';
   import { formatAge } from '../../shared/format-age.js';
   import { emulationBadges } from '../../shared/preview-emulation.js';
@@ -251,6 +254,34 @@
     window.groveBench.previewFocus(sessionId).catch(() => { /* page may be gone */ });
   }
 
+  // ─── Find (Ctrl+F) in your page ───
+
+  let findOpen = $state(false);
+  let findQuery = $state('');
+  let findBar = $state<{ focus(): void }>();
+  /** Where the keyboard goes back to: null for the page itself. */
+  let findFrom: Element | null = null;
+
+  function find(text: string | null, step?: 'next' | 'previous') {
+    window.groveBench.previewFind(sessionId, text, step).catch(() => { /* page may be gone */ });
+  }
+  async function openFind(from: Element | null) {
+    if (!findOpen) {
+      findOpen = true;
+      find(findQuery);
+    }
+    if (!from?.closest('[role="search"]')) findFrom = from;
+    await tick();
+    findBar?.focus();
+  }
+  function closeFind() {
+    findOpen = false;
+    find(null);
+    if (findFrom) void keepFocus(() => findFrom, () => enterEl);
+    else enterPage();
+  }
+  $effect(() => previewStore.onFind(sessionId, () => void openFind(null)));
+
   function setMode(next: PreviewMode) {
     previewStore.setMode(sessionId, next);
   }
@@ -299,6 +330,11 @@
 
   function handleWindowKeydown(e: KeyboardEvent) {
     if (!active || modalOpen()) return;
+    if (showUserView && findIsFor(e, panelEl, messageStore.isThreadShown(sessionId))) {
+      e.preventDefault();
+      void openFind(document.activeElement);
+      return;
+    }
     const ctrl = e.ctrlKey || e.metaKey;
     if ((ctrl && !e.altKey && !e.shiftKey && matchesKey(e, 'l')) || (e.altKey && !ctrl && matchesKey(e, 'd'))) {
       e.preventDefault();
@@ -353,7 +389,7 @@
   {/if}
 {/snippet}
 
-<div class="flex flex-col h-full min-h-0" bind:this={panelEl} data-preview-panel>
+<div class="flex flex-col h-full min-h-0" bind:this={panelEl} data-preview-panel data-find={showUserView ? '' : undefined}>
   <!-- Toolbar. Not a PanelHeader (it holds the address field), so it
        matches one: same edge, fill, padding and height. -->
   <div class="flex items-center gap-1 px-3 py-1 min-h-8 border-b border-border bg-card/50 shrink-0">
@@ -440,6 +476,17 @@
     <Notice tone="success" class="shrink-0 border-b border-b-border">
       <p>Signed out. Cookies and site data are cleared for every thread in this project.</p>
     </Notice>
+  {/if}
+
+  {#if findOpen && mode === 'user' && userShowable}
+    <FindBar
+      bind:this={findBar}
+      bind:query={() => findQuery, (q: string) => { findQuery = q; find(q); }}
+      label="Find in this page"
+      found={previewStore.foundBySession[sessionId] ?? null}
+      onstep={(by) => find(findQuery, by > 0 ? 'next' : 'previous')}
+      onclose={closeFind}
+    />
   {/if}
 
   <!-- Page area -->

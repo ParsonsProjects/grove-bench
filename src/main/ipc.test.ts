@@ -35,7 +35,7 @@ const m = vi.hoisted(() => {
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
-    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage'),
+    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage', 'find'),
     adapterRegistry: fns('get', 'getDefault', 'getBuiltInDefault', 'list'),
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut'),
@@ -1041,6 +1041,17 @@ describe('conversation lifecycle', () => {
     expect(m.previewManager.focusPage).toHaveBeenCalledWith('s1');
     expect(() => invoke(IPC.PREVIEW_FOCUS, { id: 's1' })).toThrow('Invalid preview request');
     expect(m.previewManager.focusPage).toHaveBeenCalledOnce();
+  });
+
+  it('PREVIEW_FIND finds text in the page, or closes the search, and takes nothing else', () => {
+    invoke(IPC.PREVIEW_FIND, 's1', 'text', 'previous');
+    expect(m.previewManager.find).toHaveBeenLastCalledWith('s1', 'text', 'previous');
+    invoke(IPC.PREVIEW_FIND, 's1', null);
+    expect(m.previewManager.find).toHaveBeenLastCalledWith('s1', null, undefined);
+    for (const bad of [[1, 'text'], ['s1', 5], ['s1', undefined], ['s1', 'text', 'first']]) {
+      expect(() => invoke(IPC.PREVIEW_FIND, ...bad)).toThrow('Invalid preview request');
+    }
+    expect(m.previewManager.find).toHaveBeenCalledTimes(2);
   });
 
   it('SESSION_CLOSE stops the preview, terminal and agent', async () => {
