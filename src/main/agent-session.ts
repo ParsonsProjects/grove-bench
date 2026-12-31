@@ -9,7 +9,7 @@ import { errorMessage } from '../shared/error-message.js';
 import { applyRateLimit } from '../shared/usage.js';
 import { listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
 import { agentAfter, sessionToReturnTo, withoutCutSessions, withoutSession } from './agent-conversation.js';
-import { answering, canReadThread, clearedHistory, eventsSinceAgentChange, handoffNote, instructionsDue, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { answering, canReadThread, clearedHistory, eventsSinceAgentChange, gaveUpTranscript, handoffNote, instructionsDue, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { attachmentsFolder, imagePath, pruneAttachments, removeAttachments, saveFiles, saveImages, storeMadeFiles, storeToolImages } from './attachments.js';
 import { TurnFiles } from './turn-files.js';
 import { toolViewOf } from '../shared/tool-view.js';
@@ -184,6 +184,36 @@ function historyShowsBackgroundTasks(history: AgentEvent[]): boolean {
     if (e.type === 'background_tasks_changed') return e.tasks.length > 0;
   }
   return false;
+}
+
+/** What a switch from one agent to another leaves in the thread. `left`: the
+ *  old agent's own session. `returned`: the new one goes back to its own. */
+function switchEvents(
+  from: { id: string; displayName: string }, to: AgentAdapter, transcript: boolean, left: { fromSession?: string; fromModel?: string }, returned: boolean,
+): AgentEvent[] {
+  const names = `from ${from.displayName} to ${to.displayName}`;
+  return [
+    {
+      type: 'agent_changed', from: from.id, to: to.id, fromName: from.displayName, toName: to.displayName, transcript, tracked: true,
+      ...left,
+      ...(returned && { returned: true as const }),
+    },
+    returned
+      ? {
+          type: 'status',
+          message: transcript
+            ? `Switched back ${names}. It carries on from where it left off, and gets what it missed with your next message that isn't a slash command.`
+            : `Switched back ${names}. It carries on from where it left off, without what was said since.`,
+        }
+      : {
+          // A rewind must not fork into the old agent's session.
+          type: 'status',
+          newConversation: true,
+          message: transcript
+            ? `Switched ${names}. It gets a transcript of this thread with your next message that isn't a slash command.`
+            : `Switched ${names}. It starts without the thread so far, which stays above.`,
+        },
+  ];
 }
 
 /** What an agent has before it has said anything. */
@@ -1273,20 +1303,24 @@ class AgentSessionManager {
     this.runHeldRestart(session);
   }
 
-  /** Whether the turn that ends with `event` gave the agent the transcript it
-   *  was due, and the agent kept it. A turn that failed or was stopped shows
-   *  that only once the agent had begun to answer. */
-  private tookTranscript(session: ManagedSession, handle: AgentQueryHandle, event: Extract<AgentEvent, { type: 'result' }>): boolean {
+  /** Mark on `event`, a turn's result, whether the turn gave the agent the
+   *  transcript it was due and the agent kept it, or turned it down. A turn
+   *  that failed or was stopped shows that it was kept only once the agent
+   *  had begun to answer. */
+  private markTranscript(session: ManagedSession, handle: AgentQueryHandle, event: Extract<AgentEvent, { type: 'result' }>): void {
     const sent = session.handoffSent;
-    if (sent?.handle !== handle) return false;
+    if (sent?.handle !== handle) return;
     if (sent.behindTurn) {
       sent.behindTurn = false;
-      return false;
+      return;
     }
     session.handoffSent = undefined;
-    if (event.promptDropped) return false;
-    const cutShort = event.isError || session.interrupting || this.stoppedRuns.has(handle);
-    return !cutShort || answering(session.eventHistory);
+    const stopped = session.interrupting || this.stoppedRuns.has(handle);
+    if (event.promptDropped) {
+      if (event.promptRefused && !stopped) event.refusedTranscript = true;
+    } else if (!(event.isError || stopped) || answering(session.eventHistory)) {
+      event.tookTranscript = true;
+    }
   }
 
   /** A turn's result from `handle`'s run: list the files the turn made, count
@@ -1302,7 +1336,7 @@ class AgentSessionManager {
     const { id } = session;
     // When the turn ended, for the Usage dialog's ranges.
     event.at ??= Date.now();
-    if (this.tookTranscript(session, handle, event)) event.tookTranscript = true;
+    this.markTranscript(session, handle, event);
     let logged!: () => void;
     const logging = new Promise<void>((resolve) => { logged = resolve; });
     session.resultLogging = logging;
@@ -1349,6 +1383,12 @@ class AgentSessionManager {
         emit({ ...event, isError: false, errors: undefined });
       } else {
         emit(event);
+        if (event.refusedTranscript && gaveUpTranscript(session.eventHistory)) {
+          emit({
+            type: 'status',
+            message: `${session.adapter.displayName} turned down the message with the transcript twice, so your next message goes without it. To send the transcript again, switch to another agent and back.`,
+          });
+        }
         // Save what the turn taught to memory, in the background. One that
         // failed or was stopped waits for the next that finishes, which reads
         // it too.
@@ -1606,7 +1646,9 @@ class AgentSessionManager {
    * checkpoint: it is part of the turn already running. Text only.
    *
    * Returns why it didn't go, so the renderer can queue it instead: there
-   * is no turn running to take it, or the agent can't steer. `uuid` is the
+   * is no turn running to take it, or the agent can't steer. Nor does it go
+   * while the agent is due the thread's transcript, which only a message
+   * carries, but for into the turn that has it. `uuid` is the
    * renderer's name for it, a UUID, which the user_message carries.
    */
   steerMessage(id: string, content: string, uuid: string): 'steered' | 'not-running' | 'unsupported' {
@@ -1617,6 +1659,8 @@ class AgentSessionManager {
     // Only into a turn the agent is running. A prompt still waiting for its
     // checkpoint hasn't reached it, and a stop is under way.
     if (session.turnHandle !== handle || session.unsentPrompts?.size || session.interrupting) return 'not-running';
+    const { handoffSent } = session;
+    if (!(handoffSent?.handle === handle && !handoffSent.behindTurn) && pendingHandoff(session.eventHistory)) return 'not-running';
     // The renderer names it, so it can match the read that comes back.
     if (!content.trim() || !STEER_UUID.test(uuid) || session.pendingSteers?.has(uuid)) return 'not-running';
     const steers = session.pendingSteers ??= new Map();
@@ -3403,7 +3447,7 @@ class AgentSessionManager {
 
     const previous = session.adapter;
     const swap = async () => {
-      const back = this.sessionToReturnTo(session, adapter);
+      const back = this.sessionToReturnTo(session.eventHistory, adapter);
       // Not the session of a rewind still to be made: it has the turns the
       // rewind took out.
       const left = session.providerSessionId && !session.pendingResumeAt && previous.capabilities.resume
@@ -3411,8 +3455,7 @@ class AgentSessionManager {
         : {};
       const appSettings = settings.getSettings();
       const defaults = appSettings.adapterDefaults?.[adapter.id];
-      // Its session may not fit in a smaller model's context.
-      const model = adapter.getModels().find((m) => m.id === back?.model)?.id
+      const model = this.modelToReturnTo(adapter, back)
         || appSettings.defaultModels?.[adapter.id] || adapter.getModels()[0]?.id || null;
       session.adapter = adapter;
       session.agentType = adapter.id;
@@ -3452,34 +3495,7 @@ class AgentSessionManager {
       for (const t of tasks) {
         if (!ended.has(t.taskId)) session.emit?.({ type: 'task_notification', taskId: t.taskId, taskStatus: 'stopped', summary: t.description, outputFile: '' });
       }
-      session.emit?.({
-        type: 'agent_changed',
-        from: previous.id,
-        to: adapter.id,
-        fromName: previous.displayName,
-        toName: adapter.displayName,
-        transcript: opts.transcript,
-        tracked: true,
-        ...left,
-        ...(back && { returned: true as const }),
-      });
-      if (back) {
-        session.emit?.({
-          type: 'status',
-          message: opts.transcript
-            ? `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, and gets what was said since with your next message that isn't a slash command.`
-            : `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, without what was said since.`,
-        });
-        return;
-      }
-      // A rewind must not fork into the old agent's session.
-      session.emit?.({
-        type: 'status',
-        newConversation: true,
-        message: opts.transcript
-          ? `Switched from ${previous.displayName} to ${adapter.displayName}. It gets a transcript of this thread with your next message that isn't a slash command.`
-          : `Switched from ${previous.displayName} to ${adapter.displayName}. It starts without the thread so far, which stays above.`,
-      });
+      for (const e of switchEvents(previous, adapter, opts.transcript, left, !!back)) session.emit?.(e);
     };
 
     // The swap happens once the old agent is closed and its event loop has
@@ -3490,44 +3506,46 @@ class AgentSessionManager {
 
   /** Switch a thread whose agent is gone from Settings, so it can't start to
    *  be switched as above. Recorded for its next start, which is on
-   *  `adapter`, in a new session. */
+   *  `adapter`, in the session that one had here before if it can go back. */
   private async switchFromGoneAgent(id: string, adapter: AgentAdapter, transcript: boolean): Promise<void> {
     const from = await worktreeManager.getAdapterType(id);
     const worktree = await worktreeManager.getWorktreeOrManifest(id);
     const [fromSession, fromModel] = [await worktreeManager.getProviderSessionId(id), await worktreeManager.getModel(id)];
     if (!worktree || !from || adapterRegistry.get(from) || this.sessions.has(id)) throw new Error(`Thread ${id} not found`);
+    this.events.ensureDir();
+    const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
+    const back = this.sessionToReturnTo(log.eventHistory, adapter);
     await worktreeManager.saveAdapterType(id, adapter.id);
-    await worktreeManager.saveProviderSessionId(id, '');
-    await worktreeManager.saveModel(id, null);
+    await worktreeManager.saveProviderSessionId(id, back?.sessionId ?? '');
+    await worktreeManager.saveModel(id, this.modelToReturnTo(adapter, back) ?? null);
+    // The context meter's figures were the old agent's.
+    await worktreeManager.saveContextUsage(id, null);
     if (worktree.path !== worktree.repoPath) {
       await worktreeManager.writeAgentSettings(worktree.path, worktree.repoPath, adapter.id)
         .catch((e) => logger.warn(`Could not write ${adapter.displayName}'s worktree settings for ${id}:`, e));
     }
-    const fromName = goneAgentName(from);
-    this.events.ensureDir();
-    const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
-    this.events.append(log, {
-      type: 'agent_changed', from, to: adapter.id, fromName, toName: adapter.displayName, transcript, tracked: true,
-      ...(fromSession && { fromSession, ...(fromModel && { fromModel }) }),
-    });
-    this.events.append(log, {
-      type: 'status', newConversation: true,
-      message: `Switched from ${fromName} to ${adapter.displayName}. ${transcript ? "It gets a transcript of this thread with your next message that isn't a slash command." : 'It starts without the thread so far, which stays above.'}`,
-    });
+    const left = fromSession ? { fromSession, ...(fromModel && { fromModel }) } : {};
+    for (const e of switchEvents({ id: from, displayName: goneAgentName(from) }, adapter, transcript, left, !!back)) this.events.append(log, e);
     this.events.flushSync(log);
   }
 
   /** The session `adapter` can carry on in when the thread is switched to it. */
-  private sessionToReturnTo(session: ManagedSession, adapter: AgentAdapter): ReturnType<typeof sessionToReturnTo> {
-    return adapter.capabilities.resume && adapter.reopensSessions?.() !== false ? sessionToReturnTo(session.eventHistory, adapter.id) : null;
+  private sessionToReturnTo(history: readonly AgentEvent[], adapter: AgentAdapter): ReturnType<typeof sessionToReturnTo> {
+    return adapter.capabilities.resume && adapter.reopensSessions?.() !== false ? sessionToReturnTo(history, adapter.id) : null;
+  }
+
+  /** The model that session ran on, if `adapter` still has it: the session
+   *  may not fit in a smaller model's context. */
+  private modelToReturnTo(adapter: AgentAdapter, back: ReturnType<typeof sessionToReturnTo>): string | undefined {
+    return adapter.getModels().find((m) => m.id === back?.model)?.id;
   }
 
   /** Whether switching the thread to this agent carries on in the session it
-   *  had here before. */
+   *  had here before. One with no session here is read from its log: its agent
+   *  may be gone (switchFromGoneAgent). */
   canReturnToAgent(id: string, adapterId: string): boolean {
-    const session = this.sessions.get(id);
     const adapter = adapterRegistry.get(adapterId);
-    return !!session && !!adapter && this.sessionToReturnTo(session, adapter) !== null;
+    return !!adapter && this.sessionToReturnTo(this.sessions.get(id)?.eventHistory ?? this.events.load(id), adapter) !== null;
   }
 
   /** Rewind files on disk to their state at a specific user message checkpoint.
@@ -3784,7 +3802,7 @@ class AgentSessionManager {
   getSystemInfo(id: string): AgentSystemInfo | null {
     const session = this.sessions.get(id);
     if (session) return session.systemInfo;
-    const init = lastSystemInit(this.events.load(id));
+    const init = lastSystemInit(eventsSinceAgentChange(this.events.load(id)));
     return init ? systemInfoOf(init) : null;
   }
 

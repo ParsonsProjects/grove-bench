@@ -76,6 +76,13 @@ function splitSentPrompt(sent: string): { blocks: SentBlock[]; typed: string } {
   return { blocks, typed };
 }
 
+/** The first `max` characters of `text`, one less rather than half of an
+ *  emoji or another character that takes two. */
+export function cutWhole(text: string, max: number): string {
+  const split = max < text.length && /[\uD800-\uDBFF]/.test(text[max - 1] ?? '') && /[\uDC00-\uDFFF]/.test(text[max]);
+  return text.slice(0, split ? max - 1 : max);
+}
+
 /**
  * A sent message with its content blocks cut so that it fits in about `max`
  * characters, the longest cut first, each saying so with `how` to read it.
@@ -100,7 +107,7 @@ export function cutSentBlocks(sent: string, max: number, how: string): { blocks:
     typed,
     blocks: blocks.map((b) => {
       const share = shares.get(b)!;
-      const content = share < b.content.length ? `${b.content.slice(0, share)}\n[${b.path} is cut here: ${how}]` : b.content;
+      const content = share < b.content.length ? `${cutWhole(b.content, share)}\n[${b.path} is cut here: ${how}]` : b.content;
       return `${buildContentBlock(b.tag, b.path, content)}\n\n`;
     }).join(''),
   };

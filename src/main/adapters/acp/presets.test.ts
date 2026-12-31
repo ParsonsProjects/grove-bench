@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ACP_PRESETS } from './presets.js';
+import { JsonRpcError } from './rpc.js';
 import { TERMINAL_SHELLS } from '../../../shared/types.js';
 import { commandFor } from '../../../shared/shell-command.js';
 import { SHARED_SKILLS_DIR } from '../../skills.js';
@@ -36,6 +37,12 @@ describe('ACP_PRESETS', () => {
       'kiro-cli': {},
       'antigravity-cli': {},
     });
+  });
+
+  it("tells Gemini CLI's failures that pass from a prompt its model won't take", () => {
+    const passes = (code: number) => preset('gemini-cli').passingError!(new JsonRpcError(code, 'x'));
+    expect([429, 500, 503].every(passes)).toBe(true);
+    expect([400, 413, -32603].some(passes)).toBe(false);
   });
 
   it('installs on Windows from every shell', () => {

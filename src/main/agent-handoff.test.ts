@@ -8,6 +8,9 @@ import { goalInputFromEvents } from './session-goal.js';
 const switched = (transcript: boolean, fromName = 'Claude Agent', toName = 'Gemini CLI'): Extract<AgentEvent, { type: 'agent_changed' }> =>
   ({ type: 'agent_changed', from: 'claude-code', to: 'gemini-cli', fromName, toName, transcript });
 
+/** Half of a character that takes two. */
+const HALF = /\p{Surrogate}/u;
+
 describe('pendingHandoff', () => {
   it('is the last switch that asked for a transcript, until the new agent replies', () => {
     const events: AgentEvent[] = [{ type: 'user_message', text: 'hi' }, switched(true), { type: 'status', message: 'Switched' }];
@@ -189,6 +192,12 @@ describe('handoffNote', () => {
     expect(text.length).toBeLessThan(HANDOFF_DEFAULT_CHARS);
   });
 
+  it('cuts between whole characters', () => {
+    for (const lead of ['', 'a']) {
+      expect(handoffTranscript([{ type: 'user_message', text: `${lead}${'😀'.repeat(40_000)}` }], switched(true))).not.toMatch(HALF);
+    }
+  });
+
   it('cuts the files attached to a message before what was typed, the longest first', () => {
     const typed = `Find out why it fails. ${'Mind the retries. '.repeat(100)}Then fix it.`;
     const sent = [buildContentBlock('file', 'app.log', 'log '.repeat(25_000)), buildContentBlock('file', 'notes.md', 'short notes'), typed].join('\n\n');
@@ -252,6 +261,54 @@ describe('handoffNote', () => {
       expect(text).not.toContain('claude did one');
     });
 
+    describe('and never got the transcript it was due the time before', () => {
+      const due = { ...away, tracked: true as const };
+      const backAgain = { ...due, returned: true as const };
+      const ended = (more = {}): AgentEvent => ({ type: 'result', subtype: 'success', isError: false, ...more });
+      const note = (visit: AgentEvent[], went: AgentEvent = due) => {
+        const history = [...own, went, fresh, ...visit, back, { type: 'user_message', text: 'three' } as const, backAgain];
+        return handoffNote(history, history.length - 1)!;
+      };
+
+      it('has all of it, though it answered a command meanwhile', () => {
+        expect(note([{ type: 'user_message', text: '/review' }, meanwhile[1], ended()])).toMatch(/User: one[\s\S]*User: \/review[\s\S]*User: three/);
+      });
+
+      it('has all of it when the turn that carried it may be forgotten', () => {
+        expect(note([...meanwhile, ended({ isError: true, promptDropped: true })])).toContain('claude did one');
+      });
+
+      it('has only what was said since once a turn took it', () => {
+        const text = note([...meanwhile, ended({ tookTranscript: true })]);
+        expect(text).toContain('User: three');
+        expect(text).not.toContain('claude did one');
+        expect(text).not.toContain('gemini did two');
+        expect(text).toContain('what was said since your last turn');
+      });
+
+      it('goes by its replies in a thread from before turns recorded that', () => {
+        expect(note([...meanwhile, ended()], away)).not.toContain('claude did one');
+      });
+
+      it('goes back to where it stood then, and says its own turns are in there', () => {
+        const visit: AgentEvent[] = [...own, due, fresh, ...meanwhile, ended({ tookTranscript: true }), back, { type: 'user_message', text: 'three' }, backAgain];
+        const history: AgentEvent[] = [...visit, { type: 'user_message', text: '/review' }, { type: 'assistant_text', text: 'reviewed', uuid: 'g2' }, ended(), back, backAgain];
+        const text = handoffNote(history, history.length - 1)!;
+        expect(text).toMatch(/User: three[\s\S]*User: \/review/);
+        expect(text).not.toContain('gemini did two');
+        expect(text).toContain('what you may have missed, with your own turns since then');
+      });
+    });
+
+    it('starts at a message it may have forgotten, though it had begun to answer', () => {
+      const dropped: AgentEvent = { type: 'result', subtype: 'success', isError: true, promptDropped: true };
+      const history: AgentEvent[] = [...own, { type: 'result', subtype: 'success', isError: false }, { type: 'user_message', text: 'use Postgres' },
+        { type: 'assistant_text', text: 'Right', uuid: 'a2' }, dropped, away, fresh, ...meanwhile, back];
+      const text = handoffNote(history, history.length - 1)!;
+      expect(text).toContain('User: use Postgres');
+      expect(text).not.toContain('claude did one');
+    });
+
     it('is the whole transcript when its session turned out to be gone', () => {
       const history: AgentEvent[] = [...own, away, fresh, ...meanwhile, back, { type: 'user_message', text: 'go on' }, fresh];
       const text = handoffNote(history, 7)!;
@@ -291,6 +348,16 @@ describe('readThread', () => {
     expect(got).toBe(long);
   });
 
+  it('gives a long read in parts of whole characters', () => {
+    const long = `a${'😀'.repeat(THREAD_READ_CHARS)}`;
+    const history: AgentEvent[] = [{ type: 'user_message', text: long }, switched(true)];
+    const first = readThread(history, {});
+    expect(first).not.toMatch(HALF);
+    const next = Number(/offset: (\d+)\]$/.exec(first)![1]);
+    expect(readThread(history, { offset: next })).not.toMatch(HALF);
+    expect(next).toBe(THREAD_READ_CHARS - 1);
+  });
+
   it('is only for an agent the user agreed to send the transcript to', () => {
     expect(canReadThread(said)).toBe(true);
     expect(canReadThread([...said, switched(false)])).toBe(false);
@@ -312,6 +379,15 @@ describe('what the user kept from an agent', () => {
     expect(handoffNote(history, 6)).not.toContain('private to x');
     expect(readThread(history, {})).toBe('[2] User: asked y\n\n[3] y: y replied\n\n[4] User: asked x');
     expect(readThread(history, { from: 3, to: 3 })).toBe('[3] y: y replied');
+  });
+
+  it('even when it comes back without its session', () => {
+    const afresh = [...history.slice(0, 6), move('x', 'y', true)];
+    const text = handoffNote(afresh, 6)!;
+    expect(text).toContain('asked y');
+    expect(text).toContain('the part of it the user chose to send you');
+    expect(text).not.toContain('private to x');
+    expect(readThread(afresh, {})).not.toContain('private to x');
   });
 
   it('even when its session turned out to be gone', () => {

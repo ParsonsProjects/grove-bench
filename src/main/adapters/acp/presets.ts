@@ -59,6 +59,8 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     // Gemini CLI 0.74.1 gives the HTTP status as the error's code
     // (acpSession.ts); Google answers 400 for a key that isn't valid.
     keyMayBeRefused: (e) => [400, 401, 403].includes(e.code),
+    // The same status, 500 when there is none, as for a connection that failed.
+    passingError: (e) => e.code === 429 || e.code >= 500,
     // Both from packages/cli/src/acp/acpSession.ts in Gemini CLI 0.74.1:
     // #resolvePrompt cuts `file://` off a link and opens the rest, without
     // decoding it, and handleApprovalModeChanged sends the mode as text.
