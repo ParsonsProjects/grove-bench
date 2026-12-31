@@ -3699,7 +3699,13 @@ class MessageStore {
     const next = this.messageAfterClear[sessionId];
     if (!next?.cleared) {
       if (failed || next?.waited) this.returnMessageAfterClear(sessionId);
-      else if (next) next.waited = true;
+      else if (next) {
+        next.waited = true;
+        // The agent is on the /clear now. Nothing goes until it is done, and
+        // Stop is the way out if it never says so.
+        this.setIsRunning(sessionId, true);
+        this.awaitingResponse[sessionId] = true;
+      }
       return;
     }
     delete this.messageAfterClear[sessionId];

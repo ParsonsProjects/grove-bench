@@ -4322,6 +4322,19 @@ describe('queued messages and a message for after /clear', () => {
     expect(sent().at(-1)).toBe('and mind the tests');
   });
 
+  it('shows the thread working while the /clear runs, so Stop gives the plan back', () => {
+    say('write a plan');
+    say('then the changelog');
+    messageStore.clearAndSend(SID, 'PLAN');
+    messageStore.ingestEvent(SID, ended); // the turn the plan was written in
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+    expect(messageStore.getDraft(SID)).toBe('PLAN');
+    expect(waiting()).toEqual(['then the changelog']);
+    expect(messageStore.canSendNow(SID)).toBe(true);
+  });
+
   it('steers nothing into the turn that is about to be cleared', () => {
     say('write a plan');
     say('queued');
