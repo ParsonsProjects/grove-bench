@@ -58,6 +58,34 @@ Code: `src/main/adapters/acp/`.
   updates become Grove events. A plan shows as one tool call per turn.
 - **Grove's instructions** (path rules, project memory, your additions) go
   ahead of the first prompt of each new session, since ACP has no system prompt.
+  Not ahead of a slash command, which must lead. They count as given once a
+  turn ends without `promptDropped`, which the adapter sets on the result of a
+  prompt that failed, was refused, was stopped or hit a limit before any
+  answer: agents such as Gemini CLI take those out of the conversation.
+  `promptRefused` beside it says that the agent turned the prompt down itself
+  (or hit such a limit on it), not that it was stopped or that a connection,
+  sign-in or usage limit failed it (`PASSING_ERROR`, and `passingError` in an
+  agent's definition): the transcript of a switched thread stops being sent
+  after two of those. After a restart, `instructionsDue` reads
+  the same from the history.
+- **`/clear`** is a `session/new` in the same process. The model and the
+  agent's controls are set again before the thread hears of the new session,
+  and the thread says which ones the agent refused. Every adapter says when its
+  agent did a `/clear` (`conversation_cleared`); only that empties the thread
+  and its history.
+- **What only one agent does** is a field of its definition in `presets.ts`:
+  Gemini CLI's plain paths in file links, its mode changes sent as text and
+  its own requests to read a prompt's files (`promptFile`: allowed for files in
+  the thread's attachments folder, unless a rule denies the read),
+  OpenCode's cached tokens kept out of `inputTokens`. `readCall` reads what an
+  agent says about a call outside the protocol's fields.
+- **Where a command runs**: `folderOf` reads it from the call's input, for
+  every agent (`cwd`, `workdir` and the like); Gemini CLI says it in text
+  (`readCall`). A command in a folder other than the thread's
+  (`ToolView.otherFolder`) is never approved by a rule that names the command,
+  or by Read-safe. OpenCode 1 asks with the command alone
+  (`requestOmitsFolder`), so its request waits up to half a second for the
+  call that names the folder, and asks the user if none comes.
 - **Modes**: Grove applies Ask, Edit and Read-safe itself, on the agent's
   permission requests. An agent that edits or runs a command without sending
   one is out of their reach; the thread says so once (`warnIfUnasked`). The agent's own modes and select options (Gemini's
@@ -66,6 +94,10 @@ Code: `src/main/adapters/acp/`.
   When the agent changes a control itself (`current_mode_update`,
   `config_option_update`), the adapter sends `agent_controls` and the session
   manager records it, so the badge follows.
+- **What the user picks** goes after the thread's saved choices and after a
+  `/clear` under way (`pick`). After the latest pick the adapter always reports
+  what the agent is on (`agent_controls`, `agent_model`), and so it does for a
+  saved choice the agent takes late, unless the user has picked since.
 - **Models**: from a config option in the `model` category, or Gemini's older
   `models` field with `session/set_model` (removed from the protocol, still
   used by Gemini CLI).
@@ -78,14 +110,35 @@ Code: `src/main/adapters/acp/`.
   each message to the HTTP server with the conversation's token
   (`adapters/mcp-bridge/`). electron-builder unpacks the script from
   app.asar, and `scripts/smoke-deps.mjs` checks the packaged app runs it.
+  The HTTP server asks the adapter about every call (`groveToolGate`), so
+  the deny rules hold and the Preview tools that act ask, whether the agent
+  sent a permission request or not. When it did, the yes is matched to the
+  call by the tool and all of its arguments, and is good for one call
+  (`grove-approvals.ts`). A call that waits keeps the agent's client going
+  with progress notes. A server counts as connected from the agent's first
+  request to it, not from being offered (`mcpStatus`).
+- **Folder trust** (`projectTrust`, `gemini-settings.ts`): Gemini CLI starts
+  no MCP server and reads no project settings in a folder it doesn't trust,
+  and over ACP it doesn't ask. Grove reads its own answer when it has one,
+  and otherwise asks through `project-trust.ts` before the thread starts it
+  with `GEMINI_CLI_TRUST_WORKSPACE`. It never writes Gemini CLI's files.
+  A `.env` file is read as Gemini CLI's dotenv reads it, and any change to
+  the file asks again, since most values aren't shown.
 - **Sign-in**: done in the agent's own CLI, or with an API key saved in
   Grove. An `auth_required` error keeps the agent's own reason, says which
   command to run, and is remembered (`agentSignIn` in app state) so the next
   draft asks first. An agent with a CLI sign-in can be checked for real
   (`checkSignIn`: a throwaway session in an empty folder); once a check or a
-  session gets in, it counts as signed in, not unchecked. When a key is
-  saved and the agent offers the key's method (Gemini CLI's
-  `gemini-api-key`), Grove calls `authenticate` with it and tries again.
+  session gets in, it counts as signed in, not unchecked. A saved key is
+  used over the agent's other sign-ins. Gemini CLI keeps to the sign-in in
+  its own settings, so when that isn't the key's (`signInMethod`), or it
+  turns the session down, Grove calls `authenticate` with the key's method
+  (`gemini-api-key`), which Gemini CLI remembers. That also deletes the
+  Google sign-in it had, so when it is set to another method the key is
+  checked first (`verifyApiKey`): refused, the start fails and says so;
+  couldn't be checked, it goes on with Gemini CLI's own sign-in, the thread
+  says so, and the next start tries again. OpenCode uses a key it
+  saved itself over the variable, so the inline config names Grove's.
 - **Install**: Grove never installs anything. A missing agent shows its
   install command with a copy button: the ACP Registry's when it lists an
   npm or Python package for it, else the preset's.

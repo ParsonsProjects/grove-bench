@@ -16,6 +16,7 @@ import { searchEvents, togetherFirst, findEventIndexByUuid, extractSessionPrevie
 import { openCutOff } from '../shared/cut-off.js';
 import { isFollowUpPriority } from '../shared/follow-ups.js';
 import { decideAutoName } from './session-auto-name.js';
+import { eventsAgentMaySee } from './agent-handoff.js';
 import { cleanUserGoal, generateGoal, goalInputFromEvents, type GoalInput } from './session-goal.js';
 import { launchEditor } from './editor-launch.js';
 import { ThreadBranchMovedError, worktreeManager } from './worktree-manager.js';
@@ -63,7 +64,7 @@ import { deleteSchedule, listSchedules, recordScheduleRun, saveSchedule } from '
 import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
 import { accountLinkDirs } from './session-skills.js';
-import { listProjects, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot } from './app-state.js';
+import { listProjects, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
 import { logRendererError } from './crash-handling.js';
 import { freezeLog } from './freeze-log.js';
 import { isThreadId } from './session-event-store.js';
@@ -1255,21 +1256,27 @@ export function registerHandlers() {
     if (attempts >= MAX_BRANCH_AUTO_NAME_ATTEMPTS) return null;
     // As the chat showed it: attached files as a name label, not their content,
     // which would otherwise crowd the typed task out of the prompt.
-    const sent = firstUserPrompt(prelaunchPrefixedEvents(sessionId));
+    // Only what whoever writes it may see: after a switch without the
+    // transcript, the first message since. The title may sum up the rest.
+    const events = prelaunchPrefixedEvents(sessionId);
+    const seen = eventsAgentMaySee(events);
+    const sent = firstUserPrompt(seen);
     const task = sent ? displayTextFromSent(sent).trim() : '';
     if (!task) return null; // nothing to name it from yet
+    // Picked now, as the thread can move to another agent during the waits.
+    const source = plainModelFor('branchNames') ?? live.adapter;
 
     branchAutoNameInFlight.add(sessionId);
     branchAutoNameAttempts.set(sessionId, attempts + 1);
     try {
-      const title = (await worktreeManager.getDisplayNameState(sessionId))?.displayName ?? null;
+      const title = seen.length === events.length ? (await worktreeManager.getDisplayNameState(sessionId))?.displayName ?? null : null;
       const name = branchAutoNamePending.get(sessionId) ?? await generateBranchName({
         repoPath: live.repoPath,
         cwd: live.worktreePath,
         task,
         title,
         rule: settings.getSettings().branchNamingRule || null,
-      }, plainModelFor('branchNames') ?? live.adapter);
+      }, source);
       branchAutoNamePending.delete(sessionId);
       // The user may have renamed it while the name was being generated.
       if (sessionManager.getSession(sessionId)?.branch !== tempBranchName(sessionId)) return null;
@@ -1392,13 +1399,23 @@ export function registerHandlers() {
 
   // Saving or removing a key only changes that agent's key state, so patch
   // the last check rather than re-running every CLI probe (which can take
-  // seconds).
+  // seconds). What the agent's last start said about its sign-in may have
+  // been about the old key, so it is unchecked again.
   async function withFreshApiKeyState(adapter: AgentAdapter): Promise<PrerequisiteStatus> {
+    const forgot = forgetAgentSignIn(adapter.id);
     const cached = loadPrerequisiteCache()?.status;
-    const status: PrerequisiteStatus = cached?.agents[adapter.id]
+    const agent = cached?.agents[adapter.id];
+    const status: PrerequisiteStatus = cached && agent
       ? {
           ...cached,
-          agents: { ...cached.agents, [adapter.id]: { ...cached.agents[adapter.id], apiKey: apiKeyState(adapter) } },
+          agents: {
+            ...cached.agents,
+            [adapter.id]: {
+              ...agent,
+              ...(forgot && agent.available ? { authenticated: true, authUnchecked: true, authMessage: undefined, authErrorMessage: undefined } : {}),
+              apiKey: apiKeyState(adapter),
+            },
+          },
         }
       : { ...(await checkCorePrerequisites()), gh: cached?.gh };
     savePrerequisiteCache(status);
@@ -1566,6 +1583,10 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.AGENT_MCP_CONTEXT_COST, (_event, sessionId: string) => {
     return sessionManager.getMcpContextCost(sessionId);
+  });
+
+  ipcMain.handle(IPC.AGENT_ASK_PROJECT_SETTINGS, (_event, sessionId: string) => {
+    return sessionManager.askProjectSettingsAgain(sessionId);
   });
 
   ipcMain.handle(IPC.AGENT_MCP_RECONNECT, (_event, sessionId: string, serverName: string) => {
@@ -1867,10 +1888,6 @@ export function registerHandlers() {
     // renderer's loadOlderUntil / findMessageIdForEventIndex jump path directly.
     const idx = findEventIndexByUuid(prelaunchPrefixedEvents(sessionId), uuid);
     return idx >= 0 ? idx : null;
-  });
-
-  ipcMain.handle(IPC.AGENT_CLEAR_HISTORY, (_event, sessionId: string) => {
-    sessionManager.clearEventHistory(sessionId);
   });
 
   // ─── File operations (for @ file picker) ───
@@ -3045,6 +3062,13 @@ export function registerHandlers() {
     settings.applyImmediateEffects(win, saved);
     applyUpdateSettings(saved);
     closeToTray.apply(saved.closeWindow);
+  });
+
+  ipcMain.handle(IPC.SETTINGS_LEFT_OUT, () => settings.settingsLeftOut());
+  ipcMain.handle(IPC.SETTINGS_LEFT_OUT_DISMISS, () => settings.dismissSettingsLeftOut());
+  ipcMain.handle(IPC.SETTINGS_LEFT_OUT_OPEN, () => {
+    const copy = settings.settingsLeftOut()?.copies.at(-1);
+    if (copy) shell.showItemInFolder(copy);
   });
 
   // ─── App State ───

@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ACP_PRESETS } from './presets.js';
+import { JsonRpcError } from './rpc.js';
+import { geminiPromptFile } from './gemini.js';
 import { TERMINAL_SHELLS } from '../../../shared/types.js';
 import { commandFor } from '../../../shared/shell-command.js';
 import { SHARED_SKILLS_DIR } from '../../skills.js';
@@ -24,6 +26,24 @@ describe('ACP_PRESETS', () => {
       expect(p.skillDirs!.project, p.id).toContain(SHARED_SKILLS_DIR);
       expect(p.skillDirs!.user, p.id).toContain(SHARED_SKILLS_DIR);
     }
+  });
+
+  it('gives an agent the ways of its own its source shows, and no other agent', () => {
+    const own = ACP_PRESETS.map(({ id, plainFileLinks, modeTextPrefix, cacheOutsideInput, keepsUnfinishedPrompts, promptFile }) =>
+      [id, { plainFileLinks, modeTextPrefix, cacheOutsideInput, keepsUnfinishedPrompts, promptFile }]);
+    expect(Object.fromEntries(own)).toEqual({
+      'gemini-cli': { plainFileLinks: true, modeTextPrefix: '[MODE_UPDATE] ', promptFile: geminiPromptFile },
+      'copilot-cli': {},
+      opencode: { cacheOutsideInput: true, keepsUnfinishedPrompts: true },
+      'kiro-cli': {},
+      'antigravity-cli': {},
+    });
+  });
+
+  it("tells Gemini CLI's failures that pass from a prompt its model won't take", () => {
+    const passes = (code: number) => preset('gemini-cli').passingError!(new JsonRpcError(code, 'x'));
+    expect([429, 500, 503].every(passes)).toBe(true);
+    expect([400, 413, -32603].some(passes)).toBe(false);
   });
 
   it('installs on Windows from every shell', () => {

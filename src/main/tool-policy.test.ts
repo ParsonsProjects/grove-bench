@@ -43,6 +43,20 @@ describe('decideToolCall', () => {
     expect(decision).toEqual({ behavior: 'deny', reason: 'rule', message: 'Denied by settings rule: shell(rm *)' });
   });
 
+  it('asks about a command or fetch the agent doesn\'t name while a deny rule names some', () => {
+    const fetch = call('fetch', { kind: 'other' }, { category: 'web_fetch' });
+    const command = call('execute', { kind: 'other' }, { category: 'bash' });
+    const allowed = { alwaysAllowedTools: new Set(['fetch', 'execute']), toolAllowRules: [{ pattern: 'web' }, { pattern: 'shell' }] };
+    const denying = (pattern: string) => ctx({ ...allowed, toolDenyRules: [{ pattern }] });
+    expect(decideToolCall(fetch, denying('web(*pastebin*)'))).toEqual({ behavior: 'ask' });
+    expect(decideToolCall(command, denying('shell(git push*)'))).toEqual({ behavior: 'ask' });
+    // A rule for something else, or none, leaves it as it was.
+    expect(decideToolCall(fetch, denying('shell(git push*)'))).toEqual({ behavior: 'allow' });
+    expect(decideToolCall(command, ctx(allowed))).toEqual({ behavior: 'allow' });
+    // One that says what it is can be checked.
+    expect(decideToolCall({ ...fetch, specifier: 'https://example.com' }, denying('web(*pastebin*)'))).toEqual({ behavior: 'allow' });
+  });
+
   it('reads a command in every shell it may run in: a deny in one denies, an allow needs all', () => {
     const cmd = (command: string) => call('execute', { kind: 'shell', command }, { category: 'bash', shells: ['bash', 'powershell'] });
     // PowerShell's alias for Remove-Item.

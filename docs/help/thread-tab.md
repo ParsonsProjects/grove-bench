@@ -99,12 +99,23 @@ You aren't asked if you already trusted the project's folder in Claude Code itse
 
 Later you're asked only about something new or changed, such as a hook a branch adds. An update of Grove Bench can also find something it didn't look for before. If a change comes while the agent works, it stays off and Grove Bench asks once the turn ends; until then a new effort or speed waits too. If you stop the thread or nobody answers within 30 minutes, it runs without them and the next thread asks. Your own settings, in your user folder, always load, and the allow rules Claude Code keeps for you in `.claude/settings.local.json` aren't asked about unless they were committed.
 
+To change your answer, open the agent settings under the message box, click **Agent**, then **Ask again**. Grove Bench forgets the answer for what this project runs now, and the thread asks again. If the agent is working, it asks once the turn ends.
+
+**Gemini CLI** has a question of its own. It uses a project's settings and `GEMINI.md`, and starts MCP servers, only in a folder it trusts, and each thread's worktree is a new folder to it. So Grove Bench asks once per project, even when the project's files run nothing, and lists the hooks, MCP servers, other settings, policies and `.env` variables they hold:
+
+- **Use them**: Gemini CLI is told to trust the thread's folder
+- **Start without them**: it works without the project's settings and `GEMINI.md`, and without any MCP server, Grove Bench's memory and Preview tools included. The thread says so once
+
+The question names the variables in a `.env` file but hides most values, as they may be secrets. The project's commands, skills, subagents and extensions for Gemini CLI aren't listed, as none of them runs by itself in a thread.
+
+You're asked again when what the files run changes, and after any change to a listed `.env` or policy file. You aren't asked when you have answered in Gemini CLI itself: by trusting the folder (or not) there, by turning its folder trust off, or with its `GEMINI_CLI_TRUST_WORKSPACE` variable. An answer about the project's main folder counts for its worktrees, except for what a branch adds. Grove Bench never changes Gemini CLI's own files.
+
 Some things a project can run aren't covered by this question, so only work in projects you trust:
 
 - **What a script contains.** You're asked about a hook that runs `node build.js`, but not again when `build.js` changes. A plugin in the project's skills folder is the exception: a change to any of its files is asked about, except ones git ignores, such as caches and logs.
 - **Git hooks** the project sets up, such as Husky's. They run when git does, for Grove Bench and the agent as for you.
 - **Install scripts**, when Grove Bench installs a new worktree's dependencies (see **Settings**).
-- **Other agents** (Gemini, Copilot, OpenCode and any you add). They load a project's own settings by their own rules, without this question, and those settings can run programs too.
+- **Other agents** (Copilot, OpenCode and any you add). They load a project's own settings by their own rules, without this question, and those settings can run programs too.
 
 ### Plan Approval
 

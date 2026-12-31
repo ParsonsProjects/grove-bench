@@ -746,6 +746,14 @@ export function saveProjectTrust(key: string, answers: Record<string, ProjectTru
   }, 0);
 }
 
+/** Drop some of a project's answers: the user wants to be asked again. */
+export function forgetProjectTrust(key: string, ids: readonly string[]): void {
+  change((state) => {
+    const kept = Object.entries(state.projectTrust?.[key] ?? {}).filter(([id]) => !ids.includes(id));
+    state.projectTrust = { ...(state.projectTrust ?? {}), [key]: Object.fromEntries(kept) };
+  }, 0);
+}
+
 export function loadPrerequisiteCache(): PrerequisiteCache | null {
   const cache = pick((state) => state.prerequisiteCache ?? null);
   // Caches written before per-agent status had a single `agent` field.
@@ -789,6 +797,17 @@ export function saveAgentSignIn(adapterId: string, record: AgentSignInRecord): v
   change((state) => {
     state.agentSignIn = { ...(state.agentSignIn ?? {}), [adapterId]: record };
   }, 0, `agentSignIn:${adapterId}`);
+}
+
+/** Forget it, once the key it may have been found with is saved over or
+ *  removed. Whether there was something to forget. */
+export function forgetAgentSignIn(adapterId: string): boolean {
+  if (!loadAgentSignIn(adapterId)) return false;
+  change((state) => {
+    const { [adapterId]: _, ...rest } = state.agentSignIn ?? {};
+    state.agentSignIn = rest;
+  }, 0, `agentSignIn:${adapterId}`);
+  return true;
 }
 
 /** Kept apart once read: rate-limit events read it often, and while the

@@ -198,22 +198,29 @@ export interface AgentPrerequisiteStatus {
   /** Conversations run the installed program, so a saved key alone isn't
    *  enough (ACP agents; Claude Code runs on the SDK's own copy). */
   installRequired?: boolean;
+  /** The version Grove is tested with, for an agent whose next major version
+   *  may work differently, and the one installed, when it says. */
+  testedVersion?: string;
+  version?: string;
   /** Present when the provider accepts an API key entered in the app. The
    *  key itself never reaches the renderer. */
   apiKey?: {
     label: string;
     helpUrl: string;
-    /** How using a key is paid for, shown under the field. */
+    /** How using a key is paid for, and what it does to the agent's own
+     *  sign-in, shown under the field. */
     billingNote?: string;
-    /** A key is saved. While saved it is used instead of any CLI sign-in. */
+    /** A key is saved. While saved it is used instead of any CLI sign-in,
+     *  but see unverified. */
     saved: boolean;
     /** The OS can encrypt a key. Without it no key can be saved. */
     canStore: boolean;
     /** The provider refused the saved key the last time it was used. Cleared
      *  when a key is saved or removed. */
     rejected?: boolean;
-    /** The key was saved without being checked: the provider couldn't be
-     *  reached. It is checked for real by the first conversation. */
+    /** The key couldn't be checked: the provider couldn't be reached. The
+     *  next conversation finds out. Until then an agent that would lose its
+     *  own sign-in (Gemini CLI) keeps to that. */
     unverified?: boolean;
   };
   /** Present when the user can sign in with the provider's CLI instead of a
@@ -401,8 +408,14 @@ export type AgentEvent =
   /** `at`: when the turn ended (epoch ms), stamped by main; older history
    *  has none. `models`: the turn's tokens and cost by model, the thread's
    *  main model first. `sessionModels`: each model's running totals, to
-   *  resume from (Claude Code). */
-  | { type: 'result'; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
+   *  resume from (Claude Code). `promptDropped`: the prompt failed, was
+   *  stopped or hit a limit unanswered, and the agent may have forgotten it. `tookTranscript`: the agent
+   *  got the transcript it was due after a switch in this turn, and kept it
+   *  (agent-handoff.ts). `promptRefused`: a dropped prompt the agent itself
+   *  turned down, not one that was stopped or that a connection, sign-in or
+   *  usage limit failed. `refusedTranscript`: that prompt carried the
+   *  transcript. */
+  | { type: 'result'; promptDropped?: true; promptRefused?: true; tookTranscript?: true; refusedTranscript?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
   | { type: 'permission_request'; toolName: string; toolInput: unknown; toolUseId: string; requestId: string; decisionReason?: string; suggestions?: unknown[]; isPlanExecution?: boolean; toolCategory?: ToolCategory; toolView?: ToolView; planText?: string }
   | { type: 'thinking'; thinking: string; uuid: string; parentToolUseId?: string }
   | { type: 'partial_text'; text: string }
@@ -432,6 +445,11 @@ export type AgentEvent =
    *  `undelivered`: the last message never reached the agent (ipc.ts). */
   | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; undelivered?: boolean }
   | { type: 'process_exit'; exitCode?: number }
+  /** The agent did a /clear: it has started afresh and remembers nothing
+   *  above. Only the agent's adapter sends it, so nothing empties a thread for
+   *  a /clear that failed or was never sent. Live only
+   *  (TRANSIENT_EVENT_TYPES): main clears the history as it passes it on. */
+  | { type: 'conversation_cleared' }
   /** The turn under way ended because Grove Bench stopped (cut-off.ts):
    *  written just before that turn's process_exit, by a quit (its `reason`),
    *  or at the next start for one a crash left unfinished ('unknown'). The
@@ -475,19 +493,25 @@ export type AgentEvent =
   // respect user-explicit overrides ('sdk' may be stale, 'session' is authoritative)
   | { type: 'mode_sync'; mode: PermissionMode; source: 'sdk' | 'session' }
   // Adapter-declared session controls (descriptors depend on the model) and
-  // their current values — emitted on query start, model switch, and control change
-  | { type: 'controls_sync'; descriptors: ControlDescriptor[]; values: Record<string, string> }
+  // their current values: emitted on query start, model switch, and control change.
+  // `model`: the agent says it is on this one now (agent_model).
+  | { type: 'controls_sync'; descriptors: ControlDescriptor[]; values: Record<string, string>; model?: string }
   // The user switched the conversation to another agent. Kept in the log:
   // it marks who answered which turns, and `transcript` says whether the new
   // agent gets a short transcript with the next message (agent-handoff.ts).
   // `fromSession` and `fromModel`: the old agent's own session and model, for
   // going back to it. `returned`: the new agent carries on in the session it
-  // had here before (agent-conversation.ts).
-  | { type: 'agent_changed'; from: string; to: string; fromName: string; toName: string; transcript: boolean; fromSession?: string; fromModel?: string; returned?: true }
+  // had here before (agent-conversation.ts). `tracked`: a result says when the
+  // agent has the transcript (`tookTranscript`). Older history has neither,
+  // and there the agent's first reply says so.
+  | { type: 'agent_changed'; from: string; to: string; fromName: string; toName: string; transcript: boolean; tracked?: true; fromSession?: string; fromModel?: string; returned?: true }
   // The agent changed its own controls (an ACP agent leaving plan mode by
   // itself). Main records the values and sends controls_sync instead, so this
   // never reaches the renderer or the event log.
   | { type: 'agent_controls'; values: Record<string, string> }
+  // The same for its model: one it took late, or what it stays on after it
+  // turned the user's choice down.
+  | { type: 'agent_model'; model: string }
   // Permission resolved (authoritative — emitted by main for all resolution paths)
   | {
       type: 'permission_resolved';
@@ -2065,7 +2089,6 @@ export interface GroveBenchAPI {
   searchAllEventHistory(sessionIds: string[], query: string, limitPerSession?: number, maxHits?: number): Promise<CrossSessionSearchHit[]>;
   /** First-prompt / last-message previews for the given sessions (main-process). */
   getSessionPreviews(sessionIds: string[]): Promise<Record<string, SessionPreview>>;
-  clearEventHistory(sessionId: string): Promise<void>;
   /** Resolve a message's stable SDK uuid to its absolute event index (or null). */
   findEventIndexByUuid(sessionId: string, uuid: string): Promise<number | null>;
 
@@ -2166,6 +2189,9 @@ export interface GroveBenchAPI {
   /** Context-window cost of each MCP server's tools. Empty when the
    *  conversation has no live query or the agent can't report it. */
   getMcpContextCost(sessionId: string): Promise<McpServerContextCost[]>;
+  /** Ask again whether the thread's agent may use the project's own settings.
+   *  Resolves to false when there is nothing to ask about. */
+  askProjectSettingsAgain(sessionId: string): Promise<boolean>;
   /** Skills visible to a session (its agent's project and user folders).
    *  Resolves the session's worktree when it is running; `fallbackPath`
    *  (typically the repo path) covers stopped sessions. */
@@ -2413,6 +2439,12 @@ export interface GroveBenchAPI {
   /** Settings main changed itself, such as closeWindow from the first-close
    *  offer. Returns an unsubscribe. */
   onSettingsChanged(callback: (patch: Partial<GroveBenchSettings>) => void): () => void;
+  /** What couldn't be read in settings.json and was left out, or null. Told
+   *  until dismissed. */
+  getSettingsLeftOut(): Promise<SettingsLeftOut | null>;
+  dismissSettingsLeftOut(): Promise<void>;
+  /** Show the copy of the file in File Explorer. */
+  openSettingsCopy(): Promise<void>;
 
   // App state persistence
   getOpenTabs(): Promise<string[]>;
@@ -2599,6 +2631,20 @@ export const TOOL_RULE_KEYWORDS: Record<string, ToolCategory> = {
   question: 'question',
 };
 
+/** What the ACP Registry gives to start an agent with. */
+export interface RegistryLaunch {
+  /** npx or uvx. Empty for a download: the user puts its `program` where
+   *  they like. */
+  command: string;
+  program?: string;
+  args: string[];
+  /** The agent's own variables, such as one that turns its ACP mode on. */
+  env?: Record<string, string>;
+  /** Names of variables Grove doesn't fill in, as they aren't the agent's
+   *  own and could change how other programs run. */
+  envLeftOut?: string[];
+}
+
 /** One agent in the ACP Registry, as Settings lists it. */
 export interface RegistryAgentSummary {
   id: string;
@@ -2608,15 +2654,17 @@ export interface RegistryAgentSummary {
   website?: string;
   /** A command to copy (npm or uv), or a download for this computer. */
   install: { command: string } | { download: string } | null;
-  /** How Grove would start it (npx or uvx), or null for downloads. */
-  launch: { command: string; args: string[] } | null;
+  /** How Grove would start it, or null when there is nothing for this
+   *  computer. */
+  launch: RegistryLaunch | null;
   /** Grove has it built in (ACP_PRESETS). */
   builtIn: boolean;
 }
 
 /** An agent the user added that speaks the Agent Client Protocol over stdio. */
 export interface AcpAgentSetting {
-  /** Stable id (the adapter id is `acp-<id>`); defaults from the name. */
+  /** Stable id (the adapter id is `acp-<id>`), kept when it is renamed: its
+   *  threads record it. Older versions saved it empty (withAgentIds). */
   id: string;
   name: string;
   /** Program to run, on PATH or a full path. */
@@ -2668,6 +2716,18 @@ export interface PlainModelKeyState {
   saved: boolean;
   /** False when this computer has no secure storage to keep one in. */
   canStore: boolean;
+}
+
+/** What in settings.json couldn't be read, which the settings go on without
+ *  (main's settings.ts). */
+export interface SettingsLeftOut {
+  /** What they are, in plain words, never with their values. */
+  items: string[];
+  /** Copies of the file as it was, oldest first: one for each time something
+   *  was left out. */
+  copies: string[];
+  /** The last couldn't be copied: nothing is saved over the file until it is. */
+  notSaving: boolean;
 }
 
 export interface GroveBenchSettings {
@@ -3278,7 +3338,6 @@ export const IPC = {
   AGENT_HISTORY_SEARCH: 'agent:history-search',
   AGENT_HISTORY_SEARCH_ALL: 'agent:history-search-all',
   SESSION_PREVIEWS: 'session:previews',
-  AGENT_CLEAR_HISTORY: 'agent:clear-history',
   SESSION_STATUS: 'session:status',
   APP_CLOSING: 'app:closing',
   POWER_RESUME: 'power:resume',
@@ -3349,6 +3408,7 @@ export const IPC = {
   AGENT_MCP_TOGGLE: 'agent:mcpToggle',
   AGENT_MCP_AUTHENTICATE: 'agent:mcpAuthenticate',
   AGENT_MCP_CONTEXT_COST: 'agent:mcpContextCost',
+  AGENT_ASK_PROJECT_SETTINGS: 'agent:askProjectSettings',
   AGENT_MCP_RECONNECT_DOWN: 'agent:mcpReconnectDown',
   /** main → renderer: a thread's live MCP status after a background reconnect. */
   AGENT_MCP_STATUS: 'agent:mcpStatus',
@@ -3379,6 +3439,9 @@ export const IPC = {
   /** Main changed a setting itself (the first-close offer): the patch. */
   SETTINGS_CHANGED: 'settings:changed',
   SETTINGS_SAVE: 'settings:save',
+  SETTINGS_LEFT_OUT: 'settings:leftOut',
+  SETTINGS_LEFT_OUT_DISMISS: 'settings:leftOutDismiss',
+  SETTINGS_LEFT_OUT_OPEN: 'settings:leftOutOpen',
   APP_STATE_GET_OPEN_TABS: 'appState:getOpenTabs',
   APP_STATE_SET_OPEN_TABS: 'appState:setOpenTabs',
   APP_STATE_GET_SESSION_SORT: 'appState:getSessionSort',

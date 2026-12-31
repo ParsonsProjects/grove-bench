@@ -36,7 +36,8 @@ async function refreshWith(...prs: PrInfo[]) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  // Reset, not cleared: that keeps the answers the last test gave the bridge.
+  vi.resetAllMocks();
   prStore.clear(SID);
   sessionStore.needsAttention = {};
   sessionStore.activeSessionId = null;

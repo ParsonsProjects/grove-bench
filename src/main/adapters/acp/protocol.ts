@@ -101,6 +101,12 @@ export interface AcpToolCall {
   locations?: Array<{ path: string; line?: number | null }> | null;
   rawInput?: unknown;
   rawOutput?: unknown;
+  /** What the agent adds of its own. */
+  _meta?: Record<string, unknown> | null;
+  /** Not in the protocol: where a command runs, as Grove reads it from the
+   *  input (folderOf) or from what the agent says elsewhere (readCall). Its
+   *  ToolView.otherFolder, or false when that is the thread's own folder. */
+  otherFolder?: string | false;
 }
 
 export interface AcpPlanEntry {
@@ -128,7 +134,7 @@ export type AcpStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'r
  *  agent reports them (OpenCode does). */
 export interface AcpPromptResponse {
   stopReason: AcpStopReason;
-  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null;
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number; cachedReadTokens?: number | null; cachedWriteTokens?: number | null } | null;
 }
 
 export type AcpPermissionOptionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';

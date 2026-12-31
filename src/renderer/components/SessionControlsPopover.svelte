@@ -16,12 +16,15 @@
   import { planAlertStore } from '../stores/planAlerts.svelte.js';
   import { agentModelsStore, type ModelOption } from '../stores/agentModels.svelte.js';
   import type { AgentSummary } from '../../shared/types.js';
+  import { goneAgentName } from '../../shared/acp-agents.js';
   import { controlSummary } from '../lib/control-hint.js';
   import AgentSettingsPanel from './AgentSettingsPanel.svelte';
   import AgentSettingsTrigger from './AgentSettingsTrigger.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { keepFocus } from '../lib/return-focus.js';
+  import { backgroundAgentRunning } from '../lib/thread-working.js';
+  import { backgroundShells } from '../lib/background-shells.js';
   import { Button } from '$lib/components/ui/button/index.js';
 
   let { sessionId, modelOptions = [] }: { sessionId: string; modelOptions?: ModelOption[] } = $props();
@@ -31,13 +34,13 @@
   /** The line it opens on: the plan usage when an alert sent you here. */
   let initial = $state('model');
   $effect(() => { if (!open) initial = 'model'; });
-  let adapters = $state<Array<Pick<AgentSummary, 'id' | 'displayName' | 'stage'>>>([]);
+  let adapters = $state<Array<Pick<AgentSummary, 'id' | 'displayName' | 'stage'> & { asksProjectSettings: boolean }>>([]);
 
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   // Sessions always carry an agentType; the first registered adapter is the
   // default for anything that predates it (demo data, old manifests).
   let agentType = $derived(session?.agentType || adapters[0]?.id || '');
-  let agentName = $derived(adapters.find((a) => a.id === agentType)?.displayName || agentType || 'Agent');
+  let agentName = $derived(adapters.find((a) => a.id === agentType)?.displayName || goneAgentName(agentType) || 'Agent');
   /** The agents to pick from: this conversation's agent, and the ones a new
    *  conversation can start with (alpha agents once turned on in Settings). */
   let agentChoices = $derived(adapters.filter((a) => a.id === agentType || offeredForNew(a, settingsStore.current.enabledAlphaAgents)));
@@ -79,6 +82,11 @@
   let switchError = $state('');
   $effect(() => { if (!open) { switchTo = null; switchError = ''; } });
   let running = $derived(messageStore.getIsRunning(sessionId));
+  /** What else a switch stops: 'agents', 'commands' or both, or nothing. */
+  let inBackground = $derived(session ? [
+    ...(backgroundAgentRunning(session) ? ['agents'] : []),
+    ...(backgroundShells(session).length > 0 ? ['commands'] : []),
+  ].join(' and ') : '');
 
   // The settings and the question take each other's place, and the button
   // that was pressed goes with them.
@@ -104,12 +112,26 @@
     switchError = '';
     try {
       await window.groveBench.switchAgent(sessionId, adapterId, transcript);
+      // Said here for a thread that isn't running, which sends no events: one
+      // whose agent was gone starts on the new one (App.svelte).
+      if (session) session.agentType = adapterId;
       open = false;
     } catch (e) {
       switchError = stripIpcErrorPrefix(e instanceof Error ? e.message : String(e));
     } finally {
       switching = false;
     }
+  }
+
+  let asksProjectSettings = $derived(adapters.find((a) => a.id === agentType)?.asksProjectSettings === true);
+  /** Drop the answer about the project's own settings, so the thread asks. */
+  async function askProjectSettings(): Promise<string> {
+    if (!(await window.groveBench.askProjectSettingsAgain(sessionId))) return 'This project has nothing to ask about.';
+    if (running) return 'The thread asks when the agent finishes.';
+    if (session?.status === 'sleeping') return 'The thread asks with your next message.';
+    // The question is in the thread now.
+    open = false;
+    return '';
   }
 
   /** Leave this conversation on its agent and start a new one with
@@ -122,7 +144,7 @@
 
   onMount(() => {
     window.groveBench.listAdapters().then((list) => {
-      adapters = list.map((a) => ({ id: a.id, displayName: a.displayName, stage: a.stage }));
+      adapters = list.map((a) => ({ id: a.id, displayName: a.displayName, stage: a.stage, asksProjectSettings: a.capabilities?.asksProjectSettings === true }));
     }).catch(() => {});
   });
 </script>
@@ -149,14 +171,15 @@
       <p id="{uid}-what" class="text-muted-foreground">
         The thread, its files and checkpoints stay.
         {#if returning}
-          {target.displayName} had this thread before and still remembers its own part. It can get a transcript of what was said since with your next message:
-          your messages, the replies and the files changed.
+          {target.displayName} had this thread before and still remembers its own part. It can get a transcript of what was said since, and of any earlier transcript it never got, with your next message that isn't a slash command:
         {:else}
-          {target.displayName} can get a transcript with your next message, to carry on where {agentName} left off: your messages, the replies and the files changed.
-          It can look up the messages a long one leaves out.
+          {target.displayName} can get a transcript with your next message that isn't a slash command, to carry on where {agentName} left off:
         {/if}
+        your messages with the text files attached to them, the replies, the names of the files changed, and where your other attached files are saved, so it can read them.
+        It can look up what a long one leaves out.
         That transcript goes to {target.displayName}'s provider.
-        {#if running}The turn that is running now stops.{/if}
+        {#if running}The turn that is running now stops{inBackground && `, and so do the background ${inBackground} still running`}.
+        {:else if inBackground}The background {inBackground} still running stop.{/if}
       </p>
       {#if switchError}<p class="text-destructive" role="alert">{switchError}</p>{/if}
       <div class="flex flex-col items-start gap-1.5">
@@ -182,6 +205,7 @@
       {controls}
       valueOf={(id: string) => messageStore.getControlValue(sessionId, id)}
       oncontrol={choose}
+      onaskproject={asksProjectSettings ? askProjectSettings : undefined}
       {initial}
     />
     </div>

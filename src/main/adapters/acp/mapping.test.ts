@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import {
-  agentControls, agentModeTone, mcpToolOf, categoryForKind, commandOf, configIdForControl, mergeToolCall, modelList, pickPermissionOption,
+  agentControls, agentModeTone, mcpToolOf, categoryForKind, commandOf, configIdForControl, folderOf, mergeToolCall, modelList, pickPermissionOption,
   planSummary, specifierFor, toolNameFor, toolViewFor,
 } from './mapping.js';
 import { customAcpAgents } from './presets.js';
@@ -82,7 +82,26 @@ describe('tool calls', () => {
   it('takes a command only from the raw input, never the title', () => {
     expect(toolViewFor({ toolCallId: 't', kind: 'execute', title: 'rm -rf /', rawInput: {} }, CWD)).toMatchObject({ kind: 'other', summary: 'rm -rf /' });
     expect(toolViewFor({ toolCallId: 't', kind: 'execute', rawInput: { command: 'git status' } }, CWD)).toEqual({ kind: 'shell', command: 'git status' });
+    // The folder a call named stays when the request leaves it out.
+    const call = mergeToolCall({ toolCallId: 't', kind: 'execute', otherFolder: 'sub' }, { toolCallId: 't', rawInput: { command: 'git status' } });
+    expect(toolViewFor(call, CWD)).toEqual({ kind: 'shell', command: 'git status', otherFolder: 'sub' });
+    expect(toolViewFor({ ...call, otherFolder: false }, CWD)).not.toHaveProperty('otherFolder');
     expect(commandOf({ command: ['git', 'commit', '-m', 'a b'] })).toBe('git commit -m "a b"');
+  });
+
+  it("reads a command's folder from its input, under any agent's name for it", () => {
+    const folder = (input: Record<string, unknown>) => folderOf({ command: 'git status', ...input }, CWD);
+    for (const key of ['cwd', 'workdir', 'dir_path']) {
+      expect(folder({ [key]: 'sub' })).toBe('sub');
+      expect(folder({ [key]: path.dirname(CWD) })).toBe(path.dirname(CWD));
+      // Codex names the thread's own with every command.
+      const own = process.platform === 'win32' ? [CWD.toUpperCase(), CWD.toLowerCase().replaceAll('\\', '/')] : [];
+      for (const same of [CWD, CWD + path.sep, '.', ...own]) expect(folder({ [key]: same })).toBe(false);
+    }
+    expect(folder({ cwd: CWD, workdir: 'sub' })).toBe('sub');
+    for (const none of [{}, { cwd: '' }, { cwd: null }]) expect(folder(none)).toBeUndefined();
+    // Before the command is known, the thread's own folder says nothing.
+    expect(folderOf({ cwd: CWD }, CWD)).toBeUndefined();
   });
 
   it('reads fetches as URLs or web searches', () => {
@@ -168,13 +187,24 @@ describe('controls and models', () => {
 });
 
 describe('customAcpAgents', () => {
-  it('builds prefixed ids and skips entries without a command or with a repeated id', () => {
+  it('builds prefixed ids, skips entries without a command, and keeps two with one id or name apart', () => {
     const defs = customAcpAgents([
       { id: '', name: 'Codex (ACP)', command: 'codex-acp', args: [] },
       { id: 'codex-acp-', name: 'Again', command: 'x', args: [] },
       { id: 'empty', name: 'No command', command: '  ', args: [] },
+      { id: '', name: 'codex (acp)', command: 'y', args: [] },
     ]);
-    expect(defs).toEqual([{ id: 'acp-codex-acp', displayName: 'Codex (ACP)', command: 'codex-acp', args: [] }]);
+    expect(defs).toEqual([
+      { id: 'acp-codex-acp', displayName: 'Codex (ACP)', command: 'codex-acp', args: [] },
+      { id: 'acp-codex-acp-2', displayName: 'Again', command: 'x', args: [] },
+      { id: 'acp-codex-acp-3', displayName: 'codex (acp) (2)', command: 'y', args: [] },
+    ]);
+  });
+
+  it('takes the quotes off a path saved with them', () => {
+    const commands = ['"C:\\My Files\\agent.exe"', " 'agent' ", '"a" "b"', '"half'];
+    const defs = customAcpAgents(commands.map((command, i) => ({ id: `a${i}`, name: '', command, args: [] })));
+    expect(defs.map((d) => d.command)).toEqual(['C:\\My Files\\agent.exe', 'agent', '"a" "b"', '"half']);
   });
 
   it('passes on the variables an agent has', () => {

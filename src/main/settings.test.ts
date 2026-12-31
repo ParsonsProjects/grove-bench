@@ -81,12 +81,24 @@ describe('loadSettings', () => {
   });
 
   it("reads an ACP agent's variables, and keeps the agent without ones it can't read", () => {
-    const agent = { id: '', name: 'Kiro', command: 'kiro-cli', args: ['acp'] };
-    mockReadFileSync.mockReturnValue(JSON.stringify({ acpAgents: [{ ...agent, env: { KIRO_API_KEY: 'enc:abc' } }, { ...agent, env: 'x' }, agent] }));
-    expect(loadSettings().acpAgents).toEqual([{ ...agent, env: { KIRO_API_KEY: 'enc:abc' } }, agent, agent]);
+    const agent = { id: 'kiro', name: 'Kiro', command: 'kiro-cli', args: ['acp'] };
+    mockReadFileSync.mockReturnValue(JSON.stringify({ acpAgents: [{ ...agent, env: { KIRO_API_KEY: 'enc:abc' } }, { ...agent, id: 'b', env: 'x' }, { ...agent, id: 'c' }] }));
+    expect(loadSettings().acpAgents).toEqual([{ ...agent, env: { KIRO_API_KEY: 'enc:abc' } }, { ...agent, id: 'b' }, { ...agent, id: 'c' }]);
     // One bad value doesn't take the key with it.
     mockReadFileSync.mockReturnValue(JSON.stringify({ acpAgents: [{ ...agent, env: { KIRO_API_KEY: 'enc:abc', DEBUG: 1, BAD: { a: 1 } } }] }));
     expect(loadSettings().acpAgents[0].env).toEqual({ KIRO_API_KEY: 'enc:abc', DEBUG: '1' });
+  });
+
+  it('writes down the id an agent has had from its name, so renaming or removing one moves no thread', () => {
+    const agent = (name: string, id = '') => ({ id, name, command: 'codex-acp', args: [] });
+    mockReadFileSync.mockReturnValue(JSON.stringify({ acpAgents: [agent('Codex (ACP)'), agent('codex-acp'), agent('Kiro', 'mine')] }));
+    const { acpAgents } = loadSettings();
+    // The first has had this id; the second had none, as it was skipped.
+    expect(acpAgents.map((a) => a.id)).toEqual(['codex-acp', 'codex-acp-2', 'mine']);
+    // The first is gone and the second renamed: its id stays.
+    saveSettings({ ...getSettings(), acpAgents: [{ ...acpAgents[1], name: 'Other' }] });
+    const written = JSON.parse(mockWriteFileSync.mock.calls.at(-1)![1] as string) as { acpAgents: unknown };
+    expect(written.acpAgents).toEqual([agent('Other', 'codex-acp-2')]);
   });
 
   it('starts with no other Claude accounts, fills a missing id or folder, and drops a malformed list', () => {

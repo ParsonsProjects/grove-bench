@@ -19,7 +19,7 @@ const m = vi.hoisted(() => {
       'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
       'closeSession', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'listSessions', 'renameSession',
       'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
-      'beginSearch', 'clearEventHistory', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
+      'beginSearch', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
       'getSessionAdapter', 'getWorktreePath', 'analyzeSkillSuggestionsForRepo', 'respondToPermission',
       'respondToElicitation', 'rewindFiles', 'bringBackFiles', 'getCheckpointDiff', 'listCheckpoints', 'getDiffHistory',
@@ -38,12 +38,12 @@ const m = vi.hoisted(() => {
     previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage'),
     adapterRegistry: fns('get', 'getDefault', 'getBuiltInDefault', 'list'),
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
-    settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects'),
+    settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut'),
     appState: fns(
       'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
       'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
       'loadSidebarWidth', 'saveSidebarWidth', 'loadCollapsedPanels', 'saveUnreadSessionIds',
-      'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'loadPinnedSessionIds', 'savePinnedSessionIds', 'loadSnoozedSessions', 'saveSnoozedSessions', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache',
+      'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'loadPinnedSessionIds', 'savePinnedSessionIds', 'loadSnoozedSessions', 'saveSnoozedSessions', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache', 'forgetAgentSignIn',
     ),
     prerequisites: fns('apiKeyState', 'checkCorePrerequisites', 'checkGh'),
     credentials: fns('canStoreApiKey', 'clearApiKey', 'parseApiKey', 'saveApiKey', 'sealSecret'),
@@ -1118,6 +1118,57 @@ describe('BRANCH_AUTO_NAME', () => {
     expect(m.sessionManager.setBranch).toHaveBeenCalledWith('a0000001', 'feat/dark-mode');
   });
 
+  describe('after a switch to another agent', () => {
+    const user = (text: string) => ({ type: 'user_message', text });
+    const moved = (from: string, to: string, transcript: boolean, more = {}) =>
+      ({ type: 'agent_changed', from, to, fromName: from, toName: to, transcript, ...more });
+    const askedFor = () => vi.mocked(generateBranchName).mock.calls.map(([opts]) => ({ task: opts.task, title: opts.title }));
+
+    it('waits for a message the agent may see, without using up an attempt', async () => {
+      liveOnPlaceholder('a0000011');
+      vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+      const kept = [user('Look at the payroll export'), moved('x', 'y', false)];
+      m.sessionManager.getEventHistory.mockReturnValue(kept);
+      for (let i = 0; i < 3; i++) expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000011')).toBeNull();
+      expect(generateBranchName).not.toHaveBeenCalled();
+
+      m.sessionManager.getEventHistory.mockReturnValue([...kept, user('Add a dark mode toggle')]);
+      expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000011')).toBe('feat/dark-mode');
+      // Nor the title, which may be the first message's.
+      expect(askedFor()).toEqual([{ task: 'Add a dark mode toggle', title: null }]);
+    });
+
+    it('takes the first message when the transcript went with it', async () => {
+      liveOnPlaceholder('a0000012');
+      vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+      m.sessionManager.getEventHistory.mockReturnValue([user('Add a dark mode toggle'), moved('x', 'y', true), user('go on')]);
+      await invoke(IPC.BRANCH_AUTO_NAME, 'a0000012');
+      expect(askedFor()).toEqual([{ task: 'Add a dark mode toggle', title: 'Dark mode' }]);
+    });
+
+    it("takes an agent's own first message when the thread is back on it", async () => {
+      liveOnPlaceholder('a0000013');
+      vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+      m.sessionManager.getEventHistory.mockReturnValue([
+        user('Add a dark mode toggle'), moved('x', 'y', false, { fromSession: 's' }), user('asked y'), moved('y', 'x', false, { returned: true }), user('go on'),
+      ]);
+      await invoke(IPC.BRANCH_AUTO_NAME, 'a0000013');
+      expect(askedFor()).toEqual([{ task: 'Add a dark mode toggle', title: null }]);
+    });
+
+    it('is written by the agent that may see the message, if the thread moves on meanwhile', async () => {
+      const live = liveOnPlaceholder('a0000014');
+      const { adapter } = live;
+      vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+      m.worktreeManager.getDisplayNameState.mockImplementation(async () => {
+        live.adapter = { id: 'y' };
+        return { displayName: 'Dark mode', source: 'auto' };
+      });
+      await invoke(IPC.BRANCH_AUTO_NAME, 'a0000014');
+      expect(vi.mocked(generateBranchName).mock.calls[0][1]).toBe(adapter);
+    });
+  });
+
   it('leaves alone a branch that is not the placeholder, and waits out a running turn', async () => {
     liveOnPlaceholder('a0000002');
     m.sessionManager.getSession.mockReturnValue({ id: 'a0000002', branch: 'main' });
@@ -1992,7 +2043,8 @@ describe('git handlers', () => {
       const result = await invoke(IPC.GIT_STATUS, 's1');
 
       // One missing path would fail the whole hash-object call.
-      expect(git.hashWorkingFiles).toHaveBeenCalledWith(wt, ['kept.txt', 'a.ts'], { timeout: undefined });
+      // In any order: they are looked up side by side.
+      expect(vi.mocked(git.hashWorkingFiles).mock.lastCall?.[1].toSorted()).toEqual(['a.ts', 'kept.txt']);
       expect(result.entries.map((e: GitStatusEntry) => [e.filePath, e.contentHash])).toEqual([
         ['gone.txt', 'deleted'], ['kept.txt', 'h1'], ['a.ts', 'h2'],
       ]);
@@ -2525,6 +2577,31 @@ describe('prerequisites and API keys', () => {
     expect(status.agents.claude).toEqual({ installed: true, apiKey: 'set' });
     expect(m.prerequisites.checkCorePrerequisites).not.toHaveBeenCalled();
     expect(m.appState.savePrerequisiteCache).toHaveBeenCalledWith(status);
+  });
+
+  it('saving or removing a key leaves the sign-in the agent last reported unchecked', async () => {
+    m.adapterRegistry.get.mockReturnValue(claude);
+    m.prerequisites.apiKeyState.mockReturnValue('state');
+    m.appState.forgetAgentSignIn.mockReturnValue(true);
+    const signedIn = { available: true, authenticated: true };
+    const turnedDown = { available: true, authenticated: false, authMessage: 'API key not valid', authErrorMessage: 'Sign in' };
+
+    m.appState.loadPrerequisiteCache.mockReturnValue({ status: { git: {}, agents: { claude: signedIn } } });
+    const removed = await invoke(IPC.CREDENTIALS_CLEAR_API_KEY, 'claude');
+    expect(m.appState.forgetAgentSignIn).toHaveBeenCalledWith('claude');
+    expect(removed.agents.claude).toEqual({ available: true, authenticated: true, authUnchecked: true, apiKey: 'state' });
+
+    m.appState.loadPrerequisiteCache.mockReturnValue({ status: { git: {}, agents: { claude: turnedDown } } });
+    const saved = await invoke(IPC.CREDENTIALS_SET_API_KEY, 'claude', 'sk-test');
+    expect(saved.agents.claude).toEqual({ available: true, authenticated: true, authUnchecked: true, apiKey: 'state' });
+
+    // An agent that isn't installed still can't start, and one whose sign-in
+    // Grove doesn't keep (it asks each time) stays as last checked.
+    m.appState.loadPrerequisiteCache.mockReturnValue({ status: { git: {}, agents: { claude: { ...turnedDown, available: false } } } });
+    expect((await invoke(IPC.CREDENTIALS_CLEAR_API_KEY, 'claude')).agents.claude).toMatchObject({ available: false, authenticated: false });
+    m.appState.forgetAgentSignIn.mockReturnValue(false);
+    m.appState.loadPrerequisiteCache.mockReturnValue({ status: { git: {}, agents: { claude: turnedDown } } });
+    expect((await invoke(IPC.CREDENTIALS_CLEAR_API_KEY, 'claude')).agents.claude).toMatchObject({ authenticated: false });
   });
 
   it('checks the key with the provider before saving it', async () => {

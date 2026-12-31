@@ -15,11 +15,14 @@ import type {
 // ─── Tool calls ───
 
 /** Merge an update into the call as known so far. Absent and null fields
- *  leave the earlier value (the ACP rule for tool_call_update). */
+ *  leave the earlier value (the ACP rule for tool_call_update), and so does an
+ *  empty input: OpenCode 1.19.6 asks about an MCP call it has sent the input
+ *  of with `rawInput: {}`. */
 export function mergeToolCall(prev: AcpToolCall | undefined, update: AcpToolCall): AcpToolCall {
   const next: AcpToolCall = { ...(prev ?? { toolCallId: update.toolCallId }) };
-  for (const key of ['title', 'name', 'kind', 'status', 'content', 'locations', 'rawInput', 'rawOutput'] as const) {
+  for (const key of ['title', 'name', 'kind', 'status', 'content', 'locations', 'rawInput', 'rawOutput', 'otherFolder'] as const) {
     const v = update[key];
+    if (key === 'rawInput' && next.rawInput != null && v && typeof v === 'object' && Object.keys(v).length === 0) continue;
     if (v !== undefined && v !== null) (next as unknown as Record<string, unknown>)[key] = v;
   }
   return next;
@@ -79,6 +82,21 @@ export function commandOf(rawInput: unknown): string | undefined {
     return cmd.map((a) => (/[\s"']/.test(a) ? JSON.stringify(a) : a)).join(' ');
   }
   return undefined;
+}
+
+/** The names agents give a command's folder: Codex's `cwd`
+ *  (codex-acp 0.16.0 and 2.18.0), OpenCode's `workdir`, and the like. */
+const FOLDER_FIELDS = ['cwd', 'workdir', 'dir_path', 'directory', 'working_directory', 'workingDirectory'];
+
+/** A call's otherFolder, where its rawInput names the folder. Undefined when
+ *  it doesn't. The thread's own only counts with the command: OpenCode 1
+ *  gives that folder before it knows the input, which may name another. */
+export function folderOf(rawInput: unknown, cwd: string): string | false | undefined {
+  const input = rec(rawInput);
+  const named = FOLDER_FIELDS.map((key) => input[key]).filter((v): v is string => typeof v === 'string' && v !== '');
+  // path.relative takes any case and either slash on Windows.
+  const other = named.find((folder) => path.relative(cwd, path.resolve(cwd, folder)) !== '');
+  return other ?? (named.length > 0 && commandOf(rawInput) ? false : undefined);
 }
 
 /** The paths a call names: its locations, its diffs, and common rawInput fields. */
@@ -199,7 +217,9 @@ export function toolViewFor(call: AcpToolCall, cwd: string): ToolView {
     case 'execute': {
       const command = commandOf(call.rawInput);
       // Without the command there's nothing to show as one, or to check.
-      return command ? { kind: 'shell', command, ...(title ? { summary: title } : {}) } : withPaths({ kind: 'other' });
+      if (!command) return withPaths({ kind: 'other' });
+      const { otherFolder } = call;
+      return { kind: 'shell', command, ...(typeof otherFolder === 'string' ? { otherFolder } : {}), ...(title ? { summary: title } : {}) };
     }
     case 'fetch': {
       const url = firstString(input, 'url', 'uri');

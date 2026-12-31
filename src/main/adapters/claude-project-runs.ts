@@ -61,7 +61,7 @@ const FULL_LENGTH = 20_000;
 /** Something from the project's files, as the question shows it: on one
  *  line, with no character that hides or reorders text, and saying when it
  *  is cut short. */
-function shown(text: string, length = DETAIL_LENGTH): string {
+export function shown(text: string, length = DETAIL_LENGTH): string {
   const line = text.replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
   return line.length <= length ? line : `${line.slice(0, length)}… (${line.length - length} more characters)`;
 }
@@ -82,7 +82,7 @@ const SECRET_VARIABLE = /KEY|TOKEN|SECRET|(?<!ASK)PASS|AUTH|CREDENTIAL/i;
 /** Environment variables by name. Their values may be secrets, which would
  *  stay in the thread's history, so only those the user has to see to judge
  *  are shown, first, and without a sign-in or a query in an address. */
-function variables(env: Record<string, unknown>): string {
+export function variables(env: Record<string, unknown>): string {
   const telling = (name: string) => TELLING_VARIABLE.test(name) && !SECRET_VARIABLE.test(name);
   const names = Object.keys(env);
   const values = names.filter(telling).map((name) => {
@@ -94,7 +94,7 @@ function variables(env: Record<string, unknown>): string {
 
 /** What a server runs or connects to: its command or address, the command
  *  that gives its headers, and its variables. */
-function serverRuns(server: unknown): string[] {
+export function serverRuns(server: unknown): string[] {
   if (!isRecord(server)) return commandsIn(server);
   return [
     ...commandsIn(server),
@@ -104,7 +104,7 @@ function serverRuns(server: unknown): string[] {
 }
 
 /** The commands, addresses and prompts in a setting's value, wherever they are in it. */
-function commandsIn(value: unknown): string[] {
+export function commandsIn(value: unknown): string[] {
   if (typeof value === 'string') return [value];
   if (Array.isArray(value)) return value.flatMap(commandsIn);
   if (!isRecord(value)) return [];
@@ -114,7 +114,7 @@ function commandsIn(value: unknown): string[] {
 }
 
 /** JSON with its keys in order, so moving lines about isn't a change. */
-function stable(value: unknown): string {
+export function stable(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) =>
     (isRecord(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v)) ?? '';
 }
@@ -140,7 +140,7 @@ async function readObject(file: string): Promise<Record<string, unknown> | strin
  *  (`project`): Claude Code reads settings from each. Without a repository
  *  that is the folder alone (`inGit` false). `above` are the rest, up to the
  *  drive. Never the home folder, whose files are the user's own. */
-async function projectFolders(cwd: string): Promise<{ project: string[]; above: string[]; inGit: boolean }> {
+export async function projectFolders(cwd: string): Promise<{ project: string[]; above: string[]; inGit: boolean }> {
   const home = path.resolve(os.homedir());
   const own = (dirs: string[]) => dirs.filter((dir) => dir !== home);
   const dirs: string[] = [];
@@ -155,8 +155,11 @@ async function projectFolders(cwd: string): Promise<{ project: string[]; above: 
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
+/** ProjectRuns.fingerprint. */
+export const fingerprintOf = (entries: readonly ProjectRun[]) => hash(entries.map((e) => e.id).sort().join('\n'));
+
 /** What one project's folder runs, into `entries`. */
-class Findings {
+export class Findings {
   constructor(private readonly entries: ProjectRun[], private readonly folder: string) {}
   /** `where` is named from the project's folder, so its worktrees match. */
   add(text: string | ((show: Show) => string), where: string, content: unknown): void {
@@ -370,7 +373,7 @@ export async function claudeProjectRuns(cwd: string, linked: readonly LinkedFold
     }
     await addOwnRuns(own, folder, relOwn, from);
   }
-  return entries.length === 0 ? null : { entries, fingerprint: hash(entries.map((e) => e.id).sort().join('\n')) };
+  return entries.length === 0 ? null : { entries, fingerprint: fingerprintOf(entries) };
 }
 
 /** Whether the user accepted Claude Code's own trust question for `folder`

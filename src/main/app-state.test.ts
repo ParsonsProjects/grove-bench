@@ -53,7 +53,7 @@ import {
   loadAppState, saveOpenTabs, saveUnreadSessionIds, loadUnreadSessionIds, saveSessionSort,
   loadOpenTabs, loadSessionSort, loadSidebarWidth, loadCollapsedPanels,
   saveCollapsedPanels, flushPendingSaves, validateAppState, upgradeAppState, APP_STATE_SCHEMA_VERSION,
-  loadPrerequisiteCache, loadModelCatalog, saveModelCatalog, loadUsageSnapshot, saveUsageSnapshot,
+  loadPrerequisiteCache, loadAgentSignIn, saveAgentSignIn, forgetAgentSignIn, loadModelCatalog, saveModelCatalog, loadUsageSnapshot, saveUsageSnapshot,
   loadSkillSuggestionCache, saveSkillSuggestionCache,
   mergeProjects, listProjects, lastAddedProject, rememberProject, forgetProject,
   loadConversationGroups, saveConversationGroups,
@@ -61,7 +61,7 @@ import {
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
   loadTrashedThreads, saveTrashedThreads,
-  loadProjectTrust, saveProjectTrust,
+  forgetProjectTrust, loadProjectTrust, saveProjectTrust,
   loadBoardViews, saveBoardViews,
   loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds,
   appStateSaved, resetAppStateForTests,
@@ -337,6 +337,10 @@ describe('saving', () => {
     expect(Object.keys(loadProjectTrust('/a'))).toHaveLength(500);
     expect(loadProjectTrust('/a')).toMatchObject({ e0: 'use', e2: 'without', e500: 'without' });
     expect(loadProjectTrust('/a')).not.toHaveProperty('e1');
+    expect(loadProjectTrust('/b')).toEqual({ e1: 'without' });
+    forgetProjectTrust('/a', ['e0', 'e1']);
+    expect(loadProjectTrust('/a')).not.toHaveProperty('e0');
+    expect(loadProjectTrust('/a')).toMatchObject({ e2: 'without' });
     expect(loadProjectTrust('/b')).toEqual({ e1: 'without' });
   });
 
@@ -705,6 +709,18 @@ describe('model catalogs', () => {
     expect(loadModelCatalog('claude-code')).toEqual([{ id: 'claude-opus-5-5' }]);
     expect(loadModelCatalog('codex')).toEqual([{ id: 'codex-a' }]);
     expect(loadModelCatalog('missing')).toBeNull();
+  });
+});
+
+describe('agent sign-ins', () => {
+  it('forgets what one agent last said about its sign-in', () => {
+    useDisk({ schemaVersion: V });
+    saveAgentSignIn('gemini-cli', { signedIn: true, checkedAt: 1 });
+    saveAgentSignIn('copilot-cli', { signedIn: false, message: 'No', checkedAt: 2 });
+    expect(forgetAgentSignIn('gemini-cli')).toBe(true);
+    expect(loadAgentSignIn('gemini-cli')).toBeNull();
+    expect(loadAgentSignIn('copilot-cli')).toMatchObject({ signedIn: false });
+    expect(forgetAgentSignIn('gemini-cli')).toBe(false);
   });
 });
 

@@ -7,11 +7,12 @@ const store = vi.hoisted((): { trust: Record<string, Record<string, 'use' | 'wit
 vi.mock('./app-state.js', () => ({
   loadProjectTrust: (key: string) => store.trust[key] ?? {},
   saveProjectTrust: (key: string, answers: Record<string, 'use' | 'without'>) => { store.trust[key] = { ...store.trust[key], ...answers }; },
+  forgetProjectTrust: (key: string, ids: string[]) => { for (const id of ids) delete store.trust[key]?.[id]; },
 }));
 vi.mock('./logger.js', () => ({ logger: { warn: vi.fn() } }));
 
 import type { ProjectRun } from './adapters/types.js';
-import { START_WITHOUT, USE_THEM, checkProjectSettings, mayUseProjectSettings, projectKey, projectSettingsQuestion, saveProjectAnswer, trustOwnChange } from './project-trust.js';
+import { START_WITHOUT, USE_THEM, checkProjectSettings, forgetProjectAnswers, mayUseProjectSettings, projectKey, projectSettingsQuestion, saveProjectAnswer, trustOwnChange } from './project-trust.js';
 
 /** An agent whose projects run these, by folder. */
 const agent = (byFolder: Record<string, string[]>, trusted: string[] = []) => ({
@@ -80,6 +81,22 @@ describe('project trust', () => {
     expect(await asked(agent({ [repo]: ['b'] }), repo)).toEqual(['b']);
   });
 
+  it('asks again once the user wants to be asked', async () => {
+    const on = agent({ [repo]: ['a'], [worktree]: ['a'] }, [repo]);
+    await saveProjectAnswer(entriesOf(repo, ['a', 'b']), START_WITHOUT);
+    expect(await forgetProjectAnswers(on, worktree)).toBe(true);
+    // Also when the agent itself trusts it: that was looked at before.
+    expect(await asked(on, worktree)).toEqual(['a']);
+    // Answers about what it doesn't run stay.
+    expect(await asked(agent({ [repo]: ['b'] }), repo)).toBe('without');
+    expect(await forgetProjectAnswers(agent({}), repo)).toBe(false);
+  });
+
+  it("leaves another agent's own trust to be looked at after an answer about one without any", async () => {
+    await saveProjectAnswer(entriesOf(repo, ['gemini']), USE_THEM, false);
+    expect(await asked(agent({ [repo]: ['a'] }, [repo]), repo)).toBe('use');
+  });
+
   it("keeps a linked project's answers with that project", async () => {
     const linked = path.join(root, 'linked');
     fs.mkdirSync(linked);
@@ -117,6 +134,10 @@ describe('project trust', () => {
     expect(toolView?.questions?.[0].question).toContain('• Hook x');
     expect(toolView?.questions?.[0].options.map((o) => o.label)).toEqual([USE_THEM, START_WITHOUT]);
 
+    const words = { intro: 'It trusts nobody yet:', without: 'it runs alone' };
+    const own = projectSettingsQuestion({ ask: entriesOf(repo, ['x']), added: false, runs: { entries: [], fingerprint: '', words } }, 'Gemini CLI').toolView!.questions![0];
+    expect(own.question).toMatch(/^It trusts nobody yet:/);
+    expect(own.options[1].description).toBe('it runs alone');
     const many = projectSettingsQuestion({ ask: entriesOf(repo, Array.from({ length: 15 }, (_, i) => `h${i}`)), added: true }, 'Claude Agent').toolView?.questions?.[0].question;
     expect(many).toContain('It is new or changed, or Grove Bench didn\'t look for it before');
     expect(many).toContain('• Hook h11\n• …and 3 more\n');

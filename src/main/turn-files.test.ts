@@ -399,7 +399,9 @@ describe('TurnFiles in a git repository', () => {
   /** The files listed for a turn that begins now, does `work`, and touches `paths`. */
   async function made(work: () => void, ...paths: string[]) {
     // Git keeps its times to the second, and the setup's commits aren't the turn's.
-    await new Promise((r) => setTimeout(r, 1000 - (Date.now() % 1000)));
+    // A timer can go off a moment early, so ask the clock.
+    const next = (Math.floor(Date.now() / 1000) + 1) * 1000;
+    while (Date.now() < next) await new Promise((r) => setTimeout(r, next - Date.now()));
     const w = fakeWatch();
     const t = new TurnFiles(dir, Date.now(), { watch: w.watch });
     work();

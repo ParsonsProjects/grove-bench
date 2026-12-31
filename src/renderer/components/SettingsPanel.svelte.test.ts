@@ -661,10 +661,61 @@ describe('SettingsPanel other agents (ACP)', () => {
     await type('Variable value', 'ksk-secret');
     await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
 
-    await waitFor(() => expect(lastSaved().acpAgents).toEqual([{ id: '', name: 'Kiro', command: 'kiro-cli', args: ['acp'], env: { kiro_api_key: 'enc:10' } }]));
+    await waitFor(() => expect(lastSaved().acpAgents).toEqual([{ id: 'kiro', name: 'Kiro', command: 'kiro-cli', args: ['acp'], env: { kiro_api_key: 'enc:10' } }]));
     expect(JSON.stringify(mockGroveBench.saveSettings.mock.calls)).not.toContain('ksk-secret');
     expect(screen.getByRole('list', { name: 'Other agents' })).toHaveTextContent('kiro-cli acp with kiro_api_key');
     expect(screen.queryByRole('list', { name: 'Variables to add' })).not.toBeInTheDocument();
+  });
+
+  it("shows the registry's variables with their values, and saves them encrypted with the agent", async () => {
+    mockGroveBench.sealSecret.mockImplementation((v: string) => Promise.resolve(`enc:${v}`));
+    mockGroveBench.listRegistryAgents.mockResolvedValue([{
+      id: 'muse-code', name: 'Muse Code', version: '1', install: { download: 'https://example.com/m.zip' }, builtIn: false,
+      launch: { command: '', program: 'muse.exe', args: ['acp'], env: { MUSE_EXPERIMENTAL_ACP: 'on', MUSE_EXTRA: '1' } },
+    }]);
+    await openForm();
+    await fireEvent.click(await screen.findByRole('button', { name: /Muse Code/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+    expect(screen.getByRole('list', { name: 'Variables to add' })).toHaveTextContent('MUSE_EXPERIMENTAL_ACP=on');
+    await waitFor(() => expect(screen.getByLabelText('Agent command')).toHaveFocus());
+    expect(screen.getByRole('button', { name: 'Add agent' })).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove variable MUSE_EXTRA' }));
+    await type('Agent command', 'C:\\muse.exe');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    await waitFor(() => expect(lastSaved().acpAgents).toEqual([
+      { id: 'muse-code', name: 'Muse Code', command: 'C:\\muse.exe', args: ['acp'], env: { MUSE_EXPERIMENTAL_ACP: 'enc:on' } },
+    ]));
+  });
+
+  it('refuses a name another agent has', async () => {
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), acpAgents: [{ id: 'kiro', name: 'kiro', command: 'a', args: [] }] });
+    await openForm();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('already an agent called Kiro');
+    await type('Agent name', 'Claude Agent');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('already an agent called Claude Agent'));
+    expect(mockGroveBench.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('changes an agent in place, keeping its id and variables, and gives a new one an id of its own', async () => {
+    const saved = { id: 'kiro', name: 'Kiro', command: 'kiro-cli', args: ['acp'], env: { K: 'enc:a' } };
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), acpAgents: [saved] });
+    await openForm();
+    await type('Agent name', 'Unfinished');
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit agent Kiro' }));
+    expect(screen.getByLabelText('Agent command')).toHaveValue('kiro-cli');
+    await type('Agent name', 'Work');
+    await type('Agent command', '"C:\\My Files\\kiro.exe"');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save agent' }));
+    const changed = { ...saved, name: 'Work', command: 'C:\\My Files\\kiro.exe' };
+    await waitFor(() => expect(lastSaved().acpAgents).toEqual([changed]));
+
+    // The name is free again, its id isn't.
+    await type('Agent name', 'Kiro');
+    await type('Agent command', 'kiro-cli');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
+    await waitFor(() => expect(lastSaved().acpAgents).toEqual([changed, { id: 'kiro-2', name: 'Kiro', command: 'kiro-cli', args: [] }]));
   });
 
   it('keeps the agent in the form while a variable is not right, and says why', async () => {
@@ -705,6 +756,26 @@ describe('SettingsPanel alpha agents', () => {
 
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Enable OpenCode' }));
     await waitFor(() => expect(lastSaved().enabledAlphaAgents).toEqual([]));
+  });
+
+  it('says which version an agent is tested with, and when a newer major one is installed', async () => {
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), enabledAlphaAgents: ['opencode'] });
+    agentsStore.list = [claude, opencode];
+    const withVersion = (version?: string) => {
+      store.prerequisites = { git: { available: true }, agents: { opencode: { available: true, authenticated: true, authUnchecked: true, testedVersion: '1.18.33', ...(version ? { version } : {}) } } };
+    };
+    const before = store.prerequisites;
+    try {
+      withVersion('1.19.6');
+      await openAgentSection();
+      expect(await screen.findByText('Tested with OpenCode 1.18.33. You have 1.19.6.')).toBeInTheDocument();
+      withVersion('2.7.0');
+      expect(await screen.findByText(/OpenCode 2\.7\.0 is installed\. Grove Bench is tested with 1\.18\.33, not with version 2/)).toBeInTheDocument();
+      withVersion();
+      expect(await screen.findByText('Tested with OpenCode 1.18.33.')).toBeInTheDocument();
+    } finally {
+      store.prerequisites = before;
+    }
   });
 
   it('is found by searching, but only when an agent is in alpha', async () => {
@@ -886,6 +957,20 @@ describe('SettingsPanel Claude sign-in', () => {
     expect(within(group).getByTestId('sign-in-state')).toHaveTextContent('Using the saved API key.');
     expect(within(group).queryByRole('group', { name: 'Sign-in command' })).not.toBeInTheDocument();
     expect(within(group).getByLabelText('Anthropic API key')).toBeVisible();
+    expect(group).toHaveTextContent('While saved, it is used instead of a CLI sign-in.');
+  });
+
+  it("doesn't say a saved key is used when it couldn't be checked", async () => {
+    store.prerequisites = { git: { available: true }, agents: { 'claude-code': { ...signedOut.agents['claude-code'], apiKey: { ...apiKey, saved: true, unverified: true } } } };
+    await openAgentSection();
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
+    // Settings looks again when it opens: a thread may have found out more.
+    await waitFor(() => expect(mockGroveBench.checkPrerequisites).toHaveBeenCalled());
+
+    const group = claudeGroup();
+    expect(within(group).getByTestId('sign-in-badge')).toHaveTextContent('Key not checked');
+    expect(within(group).getByTestId('sign-in-state')).toHaveTextContent("An API key is saved, but Grove Bench couldn't check it yet.");
+    expect(group).not.toHaveTextContent('it is used instead');
   });
 });
 

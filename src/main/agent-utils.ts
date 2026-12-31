@@ -128,6 +128,19 @@ function ruleTargetsTool(rule: { tool: string }, toolName: string, category?: To
     || toolName.startsWith(rule.tool);
 }
 
+/** Whether a rule is for this tool, whatever its glob. A tool-wide deny has
+ *  matched already where this is asked. */
+export function ruleNamesTool(rule: ToolRule, toolName: string, category: ToolCategory): boolean {
+  const parsed = parseToolRule(rule.pattern);
+  return parsed !== null && parsed.tool.toLowerCase() !== 'mcp' && ruleTargetsTool(parsed, toolName, category);
+}
+
+/** Whether a rule is for every call to its tool, whatever the call says. */
+export function coversEveryCall(rule: ToolRule): boolean {
+  const parsed = parseToolRule(rule.pattern);
+  return parsed !== null && isToolWideRule(parsed);
+}
+
 /** A rule with no glob, or `(*)`, covers every call to its tool. */
 function isToolWideRule(rule: { specifier: string | null }): boolean {
   return rule.specifier === null || rule.specifier === '*';

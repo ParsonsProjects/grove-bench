@@ -5,6 +5,7 @@ import { render, cleanup, fireEvent, screen, within, waitFor } from '@testing-li
 import SessionControlsPopover from './SessionControlsPopover.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { usageStore } from '../stores/usage.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import type { AgentSummary } from '../../shared/types.js';
@@ -72,6 +73,25 @@ async function pickCodex() {
 }
 
 describe('SessionControlsPopover', () => {
+  it("asks again about the project's settings, for an agent Grove asks that about", async () => {
+    mockGroveBench.listAdapters.mockResolvedValue([{ id: 'claude-code', displayName: 'Claude Agent', capabilities: { asksProjectSettings: true } }]);
+    mockGroveBench.askProjectSettingsAgain.mockResolvedValueOnce(false);
+    await openPopover();
+    await unfold('Agent');
+    await fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    expect(mockGroveBench.askProjectSettingsAgain).toHaveBeenCalledWith(SID);
+    expect(await screen.findByText('This project has nothing to ask about.')).toBeInTheDocument();
+    // The question comes in the thread, so the popup goes.
+    await fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Agent settings' })).not.toBeInTheDocument());
+  });
+
+  it("doesn't offer that for an agent it isn't asked about", async () => {
+    await openPopover();
+    await unfold('Agent');
+    expect(screen.queryByRole('button', { name: 'Ask again' })).not.toBeInTheDocument();
+  });
+
   it('opens when the plan usage alert asks to show this thread\'s usage, and only for this thread', async () => {
     render(SessionControlsPopover, { props: { sessionId: SID, modelOptions: MODELS } });
     planAlertStore.usageRequest = 'another-thread';
@@ -144,11 +164,39 @@ describe('SessionControlsPopover', () => {
     await pickCodex();
     const ask = screen.getByRole('group', { name: 'Switch agent' });
     expect(ask).toHaveTextContent('Switch this thread to Codex?');
+    expect(ask).toHaveTextContent("with your next message that isn't a slash command, to carry on");
+    expect(ask).toHaveTextContent('where your other attached files are saved, so it can read them');
     expect(ask).toHaveTextContent("That transcript goes to Codex's provider.");
     expect(mockGroveBench.switchAgent).not.toHaveBeenCalled();
 
     await fireEvent.click(within(ask).getByRole('button', { name: 'Switch and send the transcript' }));
     expect(mockGroveBench.switchAgent).toHaveBeenCalledWith(SID, 'codex', true);
+  });
+
+  it('says that background agents and commands stop too, with a turn running or not', async () => {
+    const live = (tasks: { taskId: string; taskType: string; description: string }[]) =>
+      backgroundTaskStore.reconcile(SID, { type: 'background_tasks_changed', tasks });
+    try {
+      live([{ taskId: 't1', taskType: 'local_agent', description: 'Look for callers' }]);
+      await openPopover();
+      await pickCodex();
+      const ask = screen.getByRole('group', { name: 'Switch agent' });
+      expect(ask).toHaveTextContent('The background agents still running stop.');
+      messageStore.setIsRunning(SID, true);
+      await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops, and so do the background agents still running.'));
+      live([{ taskId: 't2', taskType: 'local_bash', description: 'npm run dev' }]);
+      await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops, and so do the background commands still running.'));
+      messageStore.setIsRunning(SID, false);
+      await waitFor(() => expect(ask).toHaveTextContent('The background commands still running stop.'));
+      live([{ taskId: 't1', taskType: 'local_agent', description: 'Look for callers' }, { taskId: 't2', taskType: 'local_bash', description: 'npm run dev' }]);
+      await waitFor(() => expect(ask).toHaveTextContent('The background agents and commands still running stop.'));
+      messageStore.setIsRunning(SID, true);
+      live([]);
+      await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops.'));
+    } finally {
+      live([]);
+      messageStore.setIsRunning(SID, false);
+    }
   });
 
   it('says that an agent that had the thread before still remembers its part', async () => {
@@ -159,6 +207,7 @@ describe('SessionControlsPopover', () => {
     await vi.waitFor(() => expect(ask).toHaveTextContent('Switch this thread back to Codex?'));
     expect(mockGroveBench.canReturnToAgent).toHaveBeenCalledWith(SID, 'codex');
     expect(ask).toHaveTextContent('It can get a transcript of what was said since');
+    expect(ask).toHaveTextContent('where your other attached files are saved, so it can read them');
     expect(ask).toHaveTextContent("That transcript goes to Codex's provider.");
   });
 
@@ -175,6 +224,7 @@ describe('SessionControlsPopover', () => {
     await pickCodex();
     await fireEvent.click(screen.getByRole('button', { name: 'Switch without it' }));
     expect(mockGroveBench.switchAgent).toHaveBeenCalledWith(SID, 'codex', false);
+    await waitFor(() => expect(store.sessions[0].agentType).toBe('codex'));
   });
 
   it('opens a draft with another agent in the same project instead, leaving this conversation alone', async () => {

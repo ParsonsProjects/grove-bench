@@ -3,7 +3,8 @@
    * Environment variables for an agent the user is adding, such as its API
    * key. Main encrypts each value as it is added (sealSecret), so what this
    * holds, and what the settings save, is never the value itself. Only the
-   * names are shown.
+   * names are shown. Variables the ACP Registry gives (`suggested`) are no
+   * secret, so they show whole until the agent is added.
    */
   import { Input } from '$lib/components/ui/input/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -12,17 +13,33 @@
   import { envNameProblem } from '../../../shared/env-name.js';
   import { errorMessage } from '../../../shared/error-message.js';
 
-  let { env = $bindable({}) }: { env?: Record<string, string> } = $props();
+  let { env = $bindable({}), suggested = $bindable({}) }: { env?: Record<string, string>; suggested?: Record<string, string> } = $props();
 
   let name = $state('');
   let value = $state('');
   let error = $state('');
   let busy = $state(false);
   let nameInput = $state<HTMLElement | null>(null);
+  const shown = $derived([...new Set([...Object.keys(env), ...Object.keys(suggested)])]);
 
-  /** Add the variable being typed, if there is one. False when it can't be
-   *  added, which the row then says. */
+  /** Take the suggested variables, and the one being typed if there is one.
+   *  False when one can't be added, which the row then says. */
   export async function commit(): Promise<boolean> {
+    if (!(await addTyped())) return false;
+    try {
+      for (const [n, plain] of Object.entries(suggested)) {
+        const sealed = await window.groveBench.sealSecret(plain);
+        env = { ...without(env, n), [n]: sealed };
+      }
+      suggested = {};
+      return true;
+    } catch (e) {
+      error = errorMessage(e);
+      return false;
+    }
+  }
+
+  async function addTyped(): Promise<boolean> {
     const typed = name.trim();
     if (!typed && !value) return true;
     error = envNameProblem(typed) ?? (value.trim() ? '' : `Type a value for ${typed}.`);
@@ -31,7 +48,8 @@
     try {
       const sealed = await window.groveBench.sealSecret(value);
       // Windows takes names in any case, so the new one replaces the old
-      env = { ...without(typed), [typed]: sealed };
+      env = { ...without(env, typed), [typed]: sealed };
+      suggested = without(suggested, typed);
       name = '';
       value = '';
       return true;
@@ -45,21 +63,23 @@
 
   export function clear(): void {
     env = {};
+    suggested = {};
     name = '';
     value = '';
     error = '';
   }
 
-  function without(removed: string): Record<string, string> {
-    return Object.fromEntries(Object.entries(env).filter(([n]) => n.toLowerCase() !== removed.toLowerCase()));
+  function without(variables: Record<string, string>, removed: string): Record<string, string> {
+    return Object.fromEntries(Object.entries(variables).filter(([n]) => n.toLowerCase() !== removed.toLowerCase()));
   }
 
   async function add() {
-    if (await commit()) nameInput?.focus();
+    if (await addTyped()) nameInput?.focus();
   }
 
   function remove(n: string) {
-    env = without(n);
+    env = without(env, n);
+    suggested = without(suggested, n);
     nameInput?.focus();
   }
 
@@ -70,12 +90,12 @@
   <p class="text-xs text-muted-foreground">
     Environment variables it starts with, such as an API key (optional). Values are stored encrypted on this computer.
   </p>
-  {#if Object.keys(env).length > 0}
+  {#if shown.length > 0}
     <ul class="flex flex-wrap gap-1" aria-label="Variables to add">
-      {#each Object.keys(env) as n (n)}
+      {#each shown as n (n)}
         <li>
           <Badge tone="muted">
-            <code>{n}</code>
+            <code>{n in suggested ? `${n}=${suggested[n]}` : n}</code>
             <Button size="icon-xs" variant="quiet-destructive" onclick={() => remove(n)} aria-label="Remove variable {n}">
               <XIcon aria-hidden="true" />
             </Button>

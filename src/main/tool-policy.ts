@@ -8,7 +8,8 @@
  *
  * The order: the thread's allowed tools, the user's deny and allow rules,
  * reads of the files the user attached, Grove's own tools, commands a deny
- * rule can't be checked against (asked about), then the agent's own checks
+ * rule can't be checked against (asked about; before the allow rules when the
+ * agent doesn't say what the command or address is), then the agent's own checks
  * (`guard`, Claude's sandbox), "always allow", and edits inside the worktree
  * (but not its git files or the agents' settings) in Edit and Read-safe modes.
  */
@@ -16,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ToolCategory, ToolRule } from '../shared/types.js';
 import type { ToolView } from '../shared/tool-view.js';
-import { checkToolRules, denyMightHide, isPathInside, type ShellSyntax } from './agent-utils.js';
+import { checkToolRules, coversEveryCall, denyMightHide, isPathInside, ruleNamesTool, type ShellSyntax } from './agent-utils.js';
 import { isAutoAllowedGroveTool } from './adapters/grove-tools.js';
 import type { GroveServerName } from '../shared/grove-tools.js';
 import type { AdapterConfig } from './adapters/types.js';
@@ -80,6 +81,7 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
 
   const refused = refusedToolCall(call, ctx);
   if (refused) return refused;
+  if (unseenByDenyRules(call, ctx)) return { behavior: 'ask' };
   const mustAsk = call.category === 'edit' && ctx.editMustAsk;
   if (!mustAsk && ruleVerdict(call, ctx)?.behavior === 'allow') return { behavior: 'allow' };
 
@@ -122,6 +124,12 @@ export function refusedToolCall(
   return rule?.behavior === 'deny' ? { behavior: 'deny', reason: 'rule', message: `Denied by settings rule: ${rule.pattern}` } : null;
 }
 
+/** Whether the agent didn't say what a command or a fetch is for, only that it
+ *  is one, while a deny rule names some: nothing says it isn't one of those. */
+function unseenByDenyRules({ toolName, category, specifier }: PolicyCall, ctx: Pick<PolicyContext, 'toolDenyRules'>): boolean {
+  return (category === 'bash' || category === 'web_fetch') && !specifier && ctx.toolDenyRules.some((rule) => ruleNamesTool(rule, toolName, category));
+}
+
 /** Whether a deny rule for shell commands could apply to a part of this one
  *  that can't be told apart, such as inside `$(...)`: the user is asked,
  *  each time, whatever else would let it through. */
@@ -148,9 +156,11 @@ type RuleVerdict = { behavior: 'deny'; pattern: string } | { behavior: 'allow' }
 
 /** The user's rules. Chained shell commands are split first (checkToolRules),
  *  so an allow has to match every command in the chain, and every file of a
- *  call that names several. */
+ *  call that names several. A command in another folder may do something else
+ *  there: an allow rule that names it says nothing, one for every command does. */
 function ruleVerdict(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'toolAllowRules' | 'toolDenyRules'>): RuleVerdict {
-  const { toolAllowRules, toolDenyRules } = ctx;
+  const { toolDenyRules } = ctx;
+  const toolAllowRules = call.view.otherFolder === undefined ? ctx.toolAllowRules : ctx.toolAllowRules.filter(coversEveryCall);
   const check = (specifier: string, shell?: ShellSyntax) =>
     checkToolRules(toolAllowRules, toolDenyRules, call.toolName, specifier, call.category, shell);
   let verdicts: RuleVerdict[];

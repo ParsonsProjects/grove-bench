@@ -892,6 +892,7 @@ export function transformMessage(
         ctx.cost = new RunningCost();
         ctx.tokens = new RunningTokens();
         ctx.models = new RunningModels();
+        events.push({ type: 'conversation_cleared' });
       }
       break;
     }

@@ -343,7 +343,9 @@
         size="inline"
         onclick={refreshFromButton}
         disabled={mcpRefreshing}
-        title="Reconnect servers that are down, here and in your other threads on this agent, then check each server's status"
+        title={mcpControls.reconnect
+          ? "Reconnect servers that are down, here and in your other threads on this agent, then check each server's status"
+          : "Check each server's status"}
       >
         {mcpRefreshing ? 'Refreshing...' : 'Refresh'}
       </Button>

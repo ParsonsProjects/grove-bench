@@ -21,14 +21,15 @@
  * Agents that need a separate ACP wrapper (Codex through codex-acp, for
  * example) are added as custom agents.
  */
-import crypto from 'node:crypto';
 import type { AcpAgentSetting } from '../../../shared/types.js';
 import { powershellCommand } from '../../../shared/shell-command.js';
-import { slugify } from '../../../shared/slug.js';
 import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
-import { openCodeEnv, verifyOpenRouterKey } from './opencode.js';
-import { verifyGeminiKey } from './gemini.js';
+import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
+import { withAgentIds } from './agent-ids.js';
+import { openCodeEnv, openCodeModeNote, openRouterMayHaveRefused, verifyOpenRouterKey } from './opencode.js';
+import { geminiProjectRuns, geminiSignInMethod, geminiTrustStart, noSubagentsArgs } from './gemini-settings.js';
+import { geminiPromptFile, geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
 
 export const ACP_PRESETS: AcpAgentDefinition[] = [
   {
@@ -50,10 +51,26 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
       envVar: 'GEMINI_API_KEY',
       label: 'Gemini API key',
       helpUrl: 'https://aistudio.google.com/apikey',
-      billingNote: 'Billed by Google through the Gemini API, separately from any Google AI subscription. If Gemini CLI was set to sign in another way, Grove switches it to this key, and Gemini CLI remembers that.',
+      billingNote: 'Billed by Google through the Gemini API, separately from any Google AI subscription. Using a key signs Gemini CLI out of Google on this computer, in your own terminal too. To sign in again after removing the key, run "gemini" in a terminal, press Esc when it asks for a key and pick how to sign in.',
       authMethodId: 'gemini-api-key',
     },
     verifyApiKey: (key) => verifyGeminiKey(key),
+    signInMethod: geminiSignInMethod,
+    // Gemini CLI 0.74.1 gives the HTTP status as the error's code
+    // (acpSession.ts); Google answers 400 for a key that isn't valid.
+    keyMayBeRefused: (e) => [400, 401, 403].includes(e.code),
+    // The same status, 500 when there is none, as for a connection that failed.
+    passingError: (e) => e.code === 429 || e.code >= 500,
+    // Both from packages/cli/src/acp/acpSession.ts in Gemini CLI 0.74.1:
+    // #resolvePrompt cuts `file://` off a link and opens the rest, without
+    // decoding it, and handleApprovalModeChanged sends the mode as text.
+    plainFileLinks: true,
+    modeTextPrefix: '[MODE_UPDATE] ',
+    spawnArgs: noSubagentsArgs,
+    projectTrust: { runs: (cwd) => geminiProjectRuns(cwd), start: geminiTrustStart },
+    readCall: readGeminiCall,
+    promptFile: geminiPromptFile,
+    titleShowsArguments: geminiTitleShows,
     installCommand: 'npm install -g @google/gemini-cli',
     // https://geminicli.com/docs/cli/skills/. Google's docs don't say which
     // of the two wins on a name clash; guides say the .agents alias does
@@ -103,8 +120,23 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
       billingNote: 'Billed by OpenRouter for each request, at the price of the model you pick.',
     },
     verifyApiKey: (key) => verifyOpenRouterKey(key),
+    keyMayBeRefused: openRouterMayHaveRefused,
     spawnEnv: openCodeEnv,
+    modeNote: openCodeModeNote,
+    // OpenCode 1.18.33 and 1.19.6: ShellTool.ask (src/tool/shell.ts) sends the
+    // command alone. The tool call has the folder, but the two come from
+    // different fibers (src/session/tools.ts and processor.ts), in any order.
+    // 2.7.0 asks with the whole input.
+    requestOmitsFolder: true,
+    // OpenCode 1.19.6: buildUsage (packages/opencode/src/acp/usage.ts), and
+    // SessionPrompt.prompt (src/session/prompt.ts), which saves the message
+    // before it asks the model and never takes it back.
+    cacheOutsideInput: true,
+    keepsUnfinishedPrompts: true,
+    // The npm package stays on version 1; version 2 is a package of its own,
+    // @opencode/cli, with the same command (docs/open-model-harnesses-plan.md).
     installCommand: 'npm install -g opencode-ai',
+    testedVersion: '1.18.33',
     // https://opencode.ai/docs/skills/: its own folders win over the
     // Claude- and agent-compatible ones.
     skillDirs: {
@@ -166,27 +198,19 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
   },
 ];
 
-/** Adapter ids of the user's own ACP agents carry this prefix, so they can't
- *  take a built-in id. */
-export const CUSTOM_ACP_PREFIX = 'acp-';
-
-/** Definitions for the user's own agents. Entries without a command, or that
- *  repeat an id, are skipped. The id comes from the first of id, name and
- *  command that gives a usable slug, else a hash of the command, so a name
- *  in any script still works and stays the same across launches. */
+/** Definitions for the user's own agents. Entries without a command are
+ *  skipped. Two with one name are told apart by a number. */
 export function customAcpAgents(settings: readonly AcpAgentSetting[] | undefined): AcpAgentDefinition[] {
   const out: AcpAgentDefinition[] = [];
-  const seen = new Set<string>();
-  for (const s of settings ?? []) {
-    const command = s.command?.trim();
+  const names = new Map<string, number>();
+  for (const s of withAgentIds(settings ?? [])) {
+    const command = unquoted(s.command);
     if (!command) continue;
-    const slug = slugify(s.id) || slugify(s.name) || slugify(command)
-      || `agent-${crypto.createHash('sha1').update(command).digest('hex').slice(0, 8)}`;
-    const id = `${CUSTOM_ACP_PREFIX}${slug}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
+    const name = s.name.trim() || command;
+    const nth = (names.get(name.toLowerCase()) ?? 0) + 1;
+    names.set(name.toLowerCase(), nth);
     out.push({
-      id, displayName: s.name?.trim() || command, command, args: s.args ?? [],
+      id: `${CUSTOM_ACP_PREFIX}${s.id}`, displayName: nth > 1 ? `${name} (${nth})` : name, command, args: s.args ?? [],
       ...(s.env && Object.keys(s.env).length > 0 ? { sealedEnv: s.env } : {}),
     });
   }

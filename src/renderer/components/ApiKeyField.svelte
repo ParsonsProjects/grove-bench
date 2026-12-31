@@ -105,15 +105,15 @@
       </div>
       {#if apiKey.saved && apiKey.rejected}
         <p class="text-xs text-destructive" role="alert">
-          The saved key was refused when a thread used it. Paste a new key, or remove it to use your CLI sign-in instead.
+          The saved key was refused. Paste a new key, or remove it to go back to the CLI's own sign-in.
         </p>
       {:else if apiKey.saved && apiKey.unverified}
         <p class="text-xs text-muted-foreground" role="status">
-          Saved, but it couldn't be checked: Grove Bench couldn't reach the provider. Your first thread will show if it works.
+          Saved, but it couldn't be checked: Grove Bench couldn't reach the provider. The next thread will show if it works.
         </p>
       {/if}
       <p class="text-xs text-muted-foreground">
-        {#if apiKey.billingNote}{apiKey.billingNote}{' '}{/if}Stored encrypted on this computer. While saved, it is used instead of a CLI sign-in.
+        {#if apiKey.billingNote}{apiKey.billingNote}{' '}{/if}Stored encrypted on this computer.{#if !apiKey.unverified}{' '}While saved, it is used instead of a CLI sign-in.{/if}
       </p>
       {#if apiKey.saved}
         <Button
