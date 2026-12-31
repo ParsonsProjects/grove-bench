@@ -114,10 +114,10 @@ export interface ManagedSession {
    *  the prompt can be built again when the linked projects change. */
   userAppendPrompt: string | null;
   /** Which conventions (memory.conventionsDigest) appendSystemPrompt holds,
-   *  and which the agent was last given, there or in a note. Null: not read
-   *  from the manifest yet. */
+   *  and which the agent was last told in its conversation, which it follows
+   *  over those: '' for none. Null: not read from the manifest yet. */
   promptConventions: string;
-  agentConventions: string | null;
+  toldConventions: string | null;
   /** Said ahead of the next message, once: the project's conventions, which
    *  aren't the ones the agent was given any more. */
   conventionsNote?: { text: string; digest: string } | null;

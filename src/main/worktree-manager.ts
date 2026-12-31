@@ -127,8 +127,8 @@ interface ManifestEntry {
   /** How full the context was at the thread's latest reply, for its context
    *  meter when it is opened again (session-context-usage.ts). */
   contextUsage?: ThreadContextUsage;
-  /** Which of the project's conventions its agent was last told
-   *  (memory.conventionsDigest), for one that is told them only once. */
+  /** Which of the project's conventions its agent was last told in its
+   *  conversation (memory.conventionsDigest). */
   toldConventions?: string;
   /** One-line goal pinned at the top of the Thread tab (see session-goal). */
   goal?: string;
@@ -1011,12 +1011,13 @@ export class WorktreeManager {
   }
 
   /** Record which conventions a thread's agent was told
-   *  (ManifestEntry.toldConventions). */
+   *  (ManifestEntry.toldConventions), or '' for none. */
   async saveToldConventions(worktreeId: string, digest: string): Promise<void> {
     await this.withManifest((manifest) => {
       const entry = manifest[worktreeId];
-      if (!entry || entry.toldConventions === digest) return false;
-      entry.toldConventions = digest;
+      if (!entry || (entry.toldConventions ?? '') === digest) return false;
+      if (digest) entry.toldConventions = digest;
+      else delete entry.toldConventions;
       return true;
     }, (written) => written);
   }

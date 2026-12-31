@@ -117,6 +117,9 @@ describe('saveToldConventions / getToldConventions', () => {
     await manager.saveToldConventions('wt-1', 'abc');
     expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000, toldConventions: 'abc' } });
     expect(await manager.getToldConventions('wt-1')).toBe('abc');
+    await manager.saveToldConventions('wt-1', '');
+    expect(await manager.getToldConventions('wt-1')).toBeUndefined();
+    await manager.saveToldConventions('wt-1', 'abc');
     mockFs.writeFile.mockClear();
     await manager.saveToldConventions('wt-1', 'abc');
     await manager.saveToldConventions('gone', 'abc');

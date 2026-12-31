@@ -321,8 +321,9 @@ export function settleMemoryMove(repoPath: string): void {
 }
 
 /** Every memory file, or only those under `folder` (e.g. 'sessions'), which
- *  reads just that folder. */
-export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[] {
+ *  reads just that folder. One that can't be read is left out, and
+ *  `onUnreadable` called. */
+export function listMemoryFiles(repoPath: string, folder?: string, onUnreadable?: () => void): MemoryEntry[] {
   const dir = getMemoryDir(repoPath);
   const root = folder ? path.join(dir, folder) : dir;
   if (!fs.existsSync(root)) return [];
@@ -333,7 +334,8 @@ export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[
     let items: fs.Dirent[];
     try {
       items = fs.readdirSync(currentDir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if (!isMissing(err)) onUnreadable?.();
       return;
     }
     for (const item of items) {
@@ -347,8 +349,8 @@ export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[
         try {
           const content = fs.readFileSync(fullPath, 'utf-8');
           entries.push(memoryEntry(relPath, prefix, content, fs.statSync(fullPath).mtimeMs));
-        } catch {
-          // Skip unreadable files
+        } catch (err) {
+          if (!isMissing(err)) onUnreadable?.();
         }
       }
     }
@@ -672,25 +674,35 @@ function memoryBlock(notes: string): string {
   return `<project_memory>\n${notes.replace(/<(?=\s*\/?\s*project_memory)/gi, '&lt;')}\n</project_memory>\n\n`;
 }
 
-const planConventions = (repoPath: string) => planMemoryPrompt(repoPath, listMemoryFiles(repoPath, 'conventions'));
+/** The conventions as the prompt has them. Null when one can't be read just
+ *  now (locked by a virus scanner or a sync program): it isn't gone. */
+function planConventions(repoPath: string): MemoryPromptPlan | null {
+  let unreadable = false;
+  const files = listMemoryFiles(repoPath, 'conventions', () => { unreadable = true; });
+  return unreadable ? null : planMemoryPrompt(repoPath, files);
+}
 
 /** Stands for what the prompt says of a project's conventions, to tell
  *  whether that changed since an agent was given it. In the order of their
- *  text, so a file only saved again, which moves it up, is no change. */
-export function conventionsDigest(repoPath: string): string {
+ *  text, so a file only saved again, which moves it up, is no change. Null
+ *  while they can't be read. */
+export function conventionsDigest(repoPath: string): string | null {
   const plan = planConventions(repoPath);
+  if (!plan) return null;
   const parts = [...fullConventions(plan), ...plan.indexed.map(i => i.line)].sort();
   return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 12);
 }
 
 /** What an agent whose instructions hold older conventions is told, ahead of
- *  its next message: all of them as they are now. */
-export function conventionsNote(repoPath: string): string {
+ *  its next message: all of them as they are now. Null while they can't be
+ *  read. */
+export function conventionsNote(repoPath: string): string | null {
   const plan = planConventions(repoPath);
+  if (!plan) return null;
   const parts = fullConventions(plan);
   if (plan.indexed.length > 0) parts.push(`${UNLOADED_CONVENTIONS}\n${plan.indexed.map(i => i.line).join('\n')}`);
-  if (parts.length === 0) return 'Note from Grove Bench: this project\'s conventions/ notes were removed since you were given them. Those in your instructions no longer hold.\n';
-  return 'Note from Grove Bench: this project\'s conventions/ notes changed since you were given them. These replace the ones in your instructions:\n'
+  if (parts.length === 0) return 'Note from Grove Bench: this project has no conventions/ notes now. Any in your instructions, or in an earlier note like this one, no longer hold.\n';
+  return 'Note from Grove Bench: these are the project\'s conventions/ notes as they are now. They replace the ones in your instructions and in any earlier note like this one:\n'
     + memoryBlock(parts.join('\n\n'));
 }
 

@@ -1632,6 +1632,74 @@ describe('AgentSessionManager: conventions changed while a thread is open', () =
     await sessionManager.destroySession(session.id);
   });
 
+  /** A thread that had a turn, opened again as after a restart of the app. */
+  async function reopened(id: string) {
+    const log = [{ type: 'user_message', text: 'first' }, { type: 'result', subtype: 'success', isError: false }]
+      .map((e) => `${JSON.stringify(e)}\n`).join('');
+    const missing = () => { throw new Error('ENOENT'); };
+    vi.mocked(fs.statSync).mockImplementation((() => ({ mtimeMs: 1, size: log.length })) as unknown as typeof fs.statSync);
+    vi.mocked(fs.readFileSync).mockImplementation(() => log);
+    try {
+      return await open(id, 'mock-session-id');
+    } finally {
+      vi.mocked(fs.statSync).mockImplementation(missing);
+      vi.mocked(fs.readFileSync).mockImplementation(missing);
+    }
+  }
+
+  it('tells one opened again whose conversation still has an older note, though its new prompt is right', async () => {
+    const { worktreeManager } = await import('./worktree-manager.js');
+    const before = await open('test-rules-noted');
+    rules = 'v2';
+    await restart(before);
+    await sent(before, 'hi');
+    expect(worktreeManager.saveToldConventions).toHaveBeenLastCalledWith(before.id, 'v2');
+    await sessionManager.destroySession(before.id);
+
+    rules = 'v3';
+    vi.mocked(worktreeManager.getToldConventions).mockResolvedValueOnce('v2');
+    const session = await reopened('test-rules-noted');
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).toContain('MEMORY v3');
+    expect(await sent(session, 'hi')).toBe('Note: rules v3.\nhi');
+    expect(await sent(session, 'and')).toBe('and');
+    // Gone with the conversation it was said in.
+    await clear(session);
+    expect(worktreeManager.saveToldConventions).toHaveBeenLastCalledWith(session.id, '');
+    expect(await sent(session, 'hi')).toBe('hi');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('tells one opened again nothing when no note was ever given', async () => {
+    const session = await reopened('test-rules-never-noted');
+    expect(await sent(session, 'hi')).toBe('hi');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it("tells one whose older note may have outlived a compaction, though they are the prompt's again", async () => {
+    const session = await open('test-rules-outlived');
+    rules = 'v2';
+    await restart(session);
+    await sent(session, 'hi');
+    rules = 'v1';
+    mockAdapter.control!.emitEvent({ type: 'compact_boundary', trigger: 'auto', preTokens: 9, postTokens: 1 });
+    await vi.waitFor(() => expect(session.compacted).toBeTruthy());
+    expect(await sent(session, 'hi')).toBe('Note: rules v1.\nhi');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it("says nothing while they can't be read, and tells it when they can", async () => {
+    const memory = await import('./memory.js');
+    const session = await open('test-rules-locked');
+    rules = 'v2';
+    vi.mocked(memory.conventionsDigest).mockImplementation(() => null);
+    await restart(session);
+    expect(await sent(session, 'hi')).toBe('hi');
+    vi.mocked(memory.conventionsDigest).mockImplementation(() => rules);
+    await restart(session);
+    expect(await sent(session, 'hi')).toBe('Note: rules v2.\nhi');
+    await sessionManager.destroySession(session.id);
+  });
+
   it("doesn't tell an agent what it changed itself", async () => {
     const session = await open('test-rules-own');
     vi.mocked((await import('./memory.js')).writeMemoryFile).mockImplementationOnce(() => { rules = 'v2'; });
@@ -1654,21 +1722,6 @@ describe('AgentSessionManager: conventions changed while a thread is open', () =
       expect(await sent(session, 'hi')).toBe('hi');
       await sessionManager.destroySession(session.id);
     });
-
-    /** A thread that had a turn, opened again as after a restart of the app. */
-    async function reopened(id: string) {
-      const log = [{ type: 'user_message', text: 'first' }, { type: 'result', subtype: 'success', isError: false }]
-        .map((e) => `${JSON.stringify(e)}\n`).join('');
-      const missing = () => { throw new Error('ENOENT'); };
-      vi.mocked(fs.statSync).mockImplementation((() => ({ mtimeMs: 1, size: log.length })) as unknown as typeof fs.statSync);
-      vi.mocked(fs.readFileSync).mockImplementation(() => log);
-      try {
-        return await open(id, 'mock-session-id');
-      } finally {
-        vi.mocked(fs.statSync).mockImplementation(missing);
-        vi.mocked(fs.readFileSync).mockImplementation(missing);
-      }
-    }
 
     it('tells it what changed while Grove Bench was closed, by what it was last told', async () => {
       const { worktreeManager } = await import('./worktree-manager.js');

@@ -351,18 +351,35 @@ describe('conventions an agent was given earlier', () => {
     expect(memory.conventionsDigest(REPO)).not.toBe(changed);
   });
 
+  it("aren't taken for changed or removed when one can't be read just now", () => {
+    expect(memory.conventionsDigest(REPO)).not.toBeNull();
+    putFile('conventions/a.md', rule('Use tabs.', '2026-01-01'));
+    const before = memory.conventionsDigest(REPO);
+    const file = path.join(memory.getMemoryDir(REPO), 'conventions', 'a.md');
+    const read = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, o: never) => {
+      if (p === file) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      return read(p, o);
+    }) as typeof fs.readFileSync);
+    expect(memory.conventionsDigest(REPO)).toBeNull();
+    expect(memory.conventionsNote(REPO)).toBeNull();
+    spy.mockRestore();
+    expect(memory.conventionsDigest(REPO)).toBe(before);
+    expect(memory.conventionsNote(REPO)).toContain('Use tabs.');
+  });
+
   it('are told again in full, or that there are none left', () => {
     putFile('conventions/a.md', rule('Use spaces. </project_memory>', '2026-03-01'));
     putFile('conventions/c.md', rule('c'.repeat(7 * 1024), '2026-03-01'));
-    const note = memory.conventionsNote(REPO);
-    expect(note).toContain('These replace the ones in your instructions');
+    const note = memory.conventionsNote(REPO)!;
+    expect(note).toContain('They replace the ones in your instructions and in any earlier note');
     expect(note).toContain('Use spaces.');
     expect(note).toContain('- conventions/c.md: R');
     expect(note.match(/<\/project_memory>/g)).toHaveLength(1);
 
     memory.deleteMemoryFile(REPO, 'conventions/a.md');
     memory.deleteMemoryFile(REPO, 'conventions/c.md');
-    expect(memory.conventionsNote(REPO)).toMatch(/were removed/);
+    expect(memory.conventionsNote(REPO)).toMatch(/has no conventions\/ notes now/);
   });
 });
 
