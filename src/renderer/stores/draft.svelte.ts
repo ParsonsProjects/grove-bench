@@ -415,17 +415,18 @@ class DraftStore {
     if (this.draft) this.draft.text = text;
   }
 
-  /** A draft with a message or files of its own: opening a follow-up would
-   *  only show it (openFollowUp), so the board says so instead. */
+  /** A draft with a message or files of its own, read or still being read:
+   *  opening a follow-up would only show it (openFollowUp), so the board says
+   *  so instead. */
   get hasMessage(): boolean {
-    return !!this.draft && hasMessage(this.draft);
+    return !!this.draft && (hasMessage(this.draft) || this.reading);
   }
 
   /** Open the draft in a follow-up's project with the follow-up as its first
    *  message, to look over and send. A draft with a message or files of its
    *  own is only shown, so nothing typed is lost: false. */
   openFollowUp(f: FollowUp): boolean {
-    if (this.draft && hasMessage(this.draft)) {
+    if (this.hasMessage) {
       this.show();
       return false;
     }
@@ -441,7 +442,7 @@ class DraftStore {
    *  a message or files of its own is only shown, so nothing typed is lost:
    *  false. */
   openReview(repoPath: string, pr: Pick<OpenPrSummary, 'number' | 'title' | 'author' | 'headRefName'>): boolean {
-    if (this.draft && hasMessage(this.draft)) {
+    if (this.hasMessage) {
       this.show();
       return false;
     }
@@ -801,7 +802,7 @@ class DraftStore {
       // refusedDrafts and the error goes in a toast. What else was written in
       // the thread is put aside.
       let message: string;
-      if (!this.draft || !hasMessage(this.draft)) {
+      if (!this.hasMessage) {
         message = keepForNext(refusal, left, 'What else you wrote in it');
         this.draft = draft;
         this.error = message;

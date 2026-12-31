@@ -12,6 +12,7 @@ import { todoStore } from './todo.svelte.js';
 import { NEXT_THREAD, promptStash } from './promptStash.svelte.js';
 import { unsentStore } from './unsent.svelte.js';
 import { boardStore } from './board.svelte.js';
+import type { FollowUp } from '../../shared/follow-ups.js';
 import type { ControlDescriptor } from '../../shared/types.js';
 
 const modeControl: ControlDescriptor = {
@@ -866,6 +867,43 @@ describe('draftStore.start', () => {
     expect(promptStash.list('new2').map((p) => p.text)).toEqual(['and then this']);
     promptStash.clear('new2');
     for (const id of ['sched', 'new2']) arrivalScene.end(id);
+    store.clearError();
+  });
+
+  it('leaves the empty next message alone while a file is read for it, until none is', async () => {
+    const file = { name: 'a.txt', content: 'x', type: 'text' as const };
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('first');
+    const started = draftStore.start({ background: true });
+    let read!: (ok: boolean) => void;
+    const attach = () => draftStore.attachRead(async (to) => {
+      if (await new Promise<boolean>((r) => { read = r; })) draftStore.addAttachments([file], to);
+    });
+    attach();
+    await settle();
+
+    fail(new Error('No'));
+    expect(await started).toBe(false);
+    const [refused] = draftStore.refusedDrafts;
+    expect(refused.draft.text).toBe('first');
+    draftStore.takeBack(refused);
+    expect(draftStore.openFollowUp({ id: 'f1', repoPath: '/repo/one', title: 'Later', details: '', status: 'open' } as unknown as FollowUp)).toBe(false);
+    expect(draftStore.refusedDrafts).toHaveLength(1);
+    read(true);
+    await settle();
+    expect(draftStore.draft).toMatchObject({ text: '', attachments: [file] });
+
+    // One that couldn't be read holds nothing up.
+    draftStore.removeAttachment(0);
+    attach();
+    await settle();
+    read(false);
+    await settle();
+    draftStore.takeBack(refused);
+    expect(draftStore.draft?.text).toBe('first');
     store.clearError();
   });
 
