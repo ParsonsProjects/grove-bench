@@ -511,6 +511,15 @@ describe('CheckpointsPanel: keeping up', () => {
     expect(checkpointStore.getSelected(SID)).toBe('u2');
   });
 
+  it('says how many files are left out as a merge brought them in', async () => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [file('a.ts')], broughtIn: 3 });
+    const { findByText, getByText } = render(CheckpointsPanel, { sessionId: SID });
+    await fireEvent.click(getByText('Add polling'));
+    expect(await findByText('3 files left out: a merge, pull or rebase made all the changes in them. Since here shows them.')).toBeInTheDocument();
+    await fireEvent.click(getByText('All turns'));
+    expect(await findByText(/Since here, on a turn, shows them\.$/)).toBeInTheDocument();
+  });
+
   it('reads nothing again while another tab is open', async () => {
     render(CheckpointsPanel, { sessionId: SID });
     messageStore.setActiveTab(SID, 'activity');

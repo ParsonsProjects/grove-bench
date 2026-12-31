@@ -21,6 +21,8 @@ The two tabs at the top of the file list, each with how many files it has:
 - **Committed**: what the thread's commits changed since the branch left its base branch, like a pull request. It never shows edits that aren't committed yet. The line under the tabs names the base (for example **vs main**). When the branch has an open pull request, the base is the one the PR merges into, as it is on GitHub. Otherwise it's the base branch in Settings, or your project's default branch. If some of the commits aren't on GitHub yet, a line under the files says how many, for example **2 commits not pushed yet**.
 - **Uncommitted**: what isn't committed yet. This is where you stage files and commit.
 
+When the branch has more than one commit, **All commits** under the tabs opens a list of them, newest first. Pick one to see only what it changed, with viewed marks and comments of its own. Comments on it go to the agent and name the commit; to review the pull request on GitHub, go back to **All commits**. Merge commits aren't listed. If the commit you picked is amended or rebased, the tab goes back to all of them. In a branch with more than 300 commits, only the newest 300 are listed.
+
 A file that was committed and then edited again is in both, each with its own part of the changes.
 
 Until you pick a tab, Changes opens on the one that has something in it. When both do, that's **Committed** if the branch has an open pull request, and **Uncommitted** if not. It doesn't switch while you're looking at it: when the tab you're on becomes empty, it says how many files the other one has. Once you pick a tab, the thread keeps it until you close the app.

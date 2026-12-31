@@ -217,6 +217,12 @@ const PREVIEWS: Record<string, { firstPrompt: string; lastText: string }> = {
   },
 };
 
+const DEMO_COMMITS = [
+  { sha: '9c1f3a7e'.repeat(5), shortSha: '9c1f3a7', subject: 'Rotate the refresh token once per request' },
+  { sha: '4be20d61'.repeat(5), shortSha: '4be20d6', subject: 'Store when a token expires' },
+  { sha: 'e07a95c2'.repeat(5), shortSha: 'e07a95c', subject: 'Test two refreshes at the same time' },
+];
+
 const GIT_STATUS: Record<string, { entries: { filePath: string; status: string; staged: boolean; additions?: number; deletions?: number }[] }> = {
   's-sidebar': { entries: [
     { filePath: 'src/renderer/components/Sidebar.svelte', status: 'modified', staged: false, additions: 96, deletions: 14 },
@@ -792,12 +798,13 @@ const api: Record<string, unknown> = {
   // Read by the delete dialogs and Create PR; the Proxy's undefined isn't a result.
   getBranchCommits: async () => ({ commits: [] }),
   // The last file is uncommitted, the ones before it committed.
-  getGitStatus: async (id: string, opts?: { scope?: string }) => {
+  getGitStatus: async (id: string, opts?: { scope?: string; commit?: string }) => {
     const files = GIT_STATUS[id]?.entries ?? [];
     const committed = files.slice(0, -1);
     const uncommitted = files.slice(-1);
     return {
-      entries: opts?.scope === 'branch' ? committed : uncommitted,
+      entries: opts?.scope !== 'branch' ? uncommitted : opts.commit ? committed.slice(0, 1) : committed,
+      ...(opts?.scope === 'branch' ? { commits: DEMO_COMMITS, ...(opts.commit ? { commit: opts.commit } : {}) } : {}),
       changed: [...committed.map((f) => ({ filePath: f.filePath, committed: true })), ...uncommitted.map((f) => ({ filePath: f.filePath, uncommitted: true }))],
       committed: committed.length,
       uncommitted: uncommitted.length,

@@ -127,6 +127,45 @@ describe('Committed', () => {
     expect(await changes('one.ts', false, { base: 'main', asPr: true })).toEqual(['+1']);
   });
 
+  it('lists the commits, and what one of them changed by itself', async () => {
+    const first = commit({ 'a.ts': 'one\n', 'both.txt': 'first\n' }, 'First, with a comma');
+    fs.renameSync(path.join(repo, 'base.txt'), path.join(repo, 'moved.txt'));
+    const second = commit({ 'both.txt': 'second\n', 'logo.png': Buffer.from([1, 2]) }, 'Second');
+    run('checkout', '-q', 'main');
+    commit({ 'theirs.ts': 'theirs\n' }, 'On main');
+    run('checkout', '-q', 'feat');
+    run('merge', '-q', '-m', 'Merge main', 'main');
+    write('both.txt', 'not committed\n');
+
+    const all = await committed();
+    expect(all.commits?.map((c) => [c.sha, c.subject])).toEqual([[second, 'Second'], [first, 'First, with a comma']]);
+    expect(all).not.toHaveProperty('commit');
+
+    const one = await committed({ commit: second });
+    expect(one.commit).toBe(second);
+    expect(one.entries).toMatchObject([
+      { filePath: 'both.txt', status: 'modified', additions: 1, deletions: 1 },
+      { filePath: 'logo.png', status: 'added' },
+      { filePath: 'moved.txt', status: 'renamed', origPath: 'base.txt' },
+    ]);
+    // The tab's count, and the files changed on the branch, are still of all of them.
+    expect(one).toMatchObject({ committed: all.committed, changed: all.changed });
+
+    expect(await changes('both.txt', false, { base: 'main', commit: second })).toEqual(['-first', '+second']);
+    expect(await changes('both.txt', false, { base: 'main', commit: first })).toEqual(['-both', '+first']);
+    expect(await diff('logo.png', false, { base: 'main', commit: second })).toEqual({ kind: 'image', before: null, after: 'data:image/png;base64,AQI=' });
+    expect(await invoke(IPC.FILE_LINES, 'both.txt', false, { base: 'main', commit: first })).toEqual({ lines: ['first'] });
+  });
+
+  it('lists all of them once the one asked for is amended away, and takes only a commit id', async () => {
+    const old = commit({ 'a.ts': 'one\n' });
+    run('commit', '-q', '--amend', '-m', 'Reworded');
+    const status = await committed({ commit: old });
+    expect(status).not.toHaveProperty('commit');
+    expect(status.entries.map((e) => e.filePath)).toEqual(['a.ts']);
+    await expect(diff('a.ts', false, { base: 'main', commit: '--output=x' })).rejects.toThrow('Not a commit id');
+  });
+
   it('lists a submodule moved to another commit, whatever git is set to ignore', async () => {
     const first = run('rev-parse', 'HEAD');
     write('.gitmodules', '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n');

@@ -18,6 +18,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import ProjectSwitch from './ProjectSwitch.svelte';
   import ChangesTabs from './ChangesTabs.svelte';
+  import CommitPicker from './CommitPicker.svelte';
   import UnpushedNote from './UnpushedNote.svelte';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
@@ -82,7 +83,8 @@
     const asked = () => changesFocusStore.requested[sessionId]?.id === id;
     const status = await gitStatusStore.reload(sessionId);
     const scope = status && scopeWith(status, path, focusFirst);
-    if (asked() && scope && scope !== scopeState.scope) await gitStatusStore.showScope(sessionId, scope);
+    // All of the branch's commits: the one shown may not have the file.
+    if (asked() && scope && (scope !== scopeState.scope || scopeState.commit)) await gitStatusStore.showScope(sessionId, scope);
     if (asked()) readFor = id;
   }
   /** Of a file in both tabs, an edit's newest changes are in Uncommitted; a
@@ -106,6 +108,8 @@
   // since it left the base (pull-request view).
   let scopeState = $derived(gitStatusStore.getScope(sessionId));
   let isBranchScope = $derived(scopeState.scope === 'branch');
+  /** The one commit Committed shows, if picked. */
+  let commit = $derived(isBranchScope ? scopeState.commit : undefined);
   /** A merge, rebase, cherry-pick or revert stopped part way (GitOperationNotice). */
   let operation = $derived(gitStatus.operation);
   let conflictCount = $derived(gitStatus.conflicts ?? 0);
@@ -140,15 +144,16 @@
     });
   });
 
-  let sourceKey = $derived(isBranchScope ? `branch:${gitStatus.asPr ? 'pr:' : ''}${gitStatus.base ?? ''}` : 'working');
+  let sourceKey = $derived(commit ? `commit:${commit}` : isBranchScope ? `branch:${gitStatus.asPr ? 'pr:' : ''}${gitStatus.base ?? ''}` : 'working');
 
   /** Where line comments were written, so each shows only on its comparison.
    *  Named by the chosen base, not the resolved ref, which can move between
    *  `main` and `origin/main` and would hide comments already written. */
-  let commentContext = $derived(isBranchScope ? `branch vs ${gitStatus.base ?? 'base'}` : undefined);
+  let commentContext = $derived(commit ? `commit ${commit.slice(0, 10)}` : isBranchScope ? `branch vs ${gitStatus.base ?? 'base'}` : undefined);
 
   // ── PR review (Committed only, for the PR of the branch it shows) ──
-  let reviewablePr = $derived(isBranchScope ? prStore.reviewablePr(sessionId) : null);
+  // Not from one commit, whose lines aren't where the pull request has them.
+  let reviewablePr = $derived(isBranchScope && !commit ? prStore.reviewablePr(sessionId) : null);
   let reviewState = $derived(reviewStore.bySession[sessionId]);
   let branchComments = $derived.by(() => {
     reviewState;
@@ -176,7 +181,9 @@
       ? 'Loading changes…'
       : gitStatus.error !== undefined
         ? "Couldn't read the changes"
-        : isBranchScope
+        : commit
+          ? 'This commit changed no files'
+          : isBranchScope
           ? (gitStatus.scopeError ?? `Nothing committed on this branch vs ${gitStatus.baseRef ?? 'base'}`)
           : 'Working tree clean',
   );
@@ -199,9 +206,10 @@
   function loadFileLines(entry: GitStatusEntry) {
     return window.groveBench.getFileLines(sessionId, entry.filePath, entry.staged, committedVs());
   }
-  /** Committed's diffs: the commits since this base, never the working files. */
+  /** Committed's diffs: the commits since this base, or the one picked, never
+   *  the working files. */
   function committedVs() {
-    return isBranchScope && gitStatus.base ? { base: gitStatus.base, asPr: gitStatus.asPr } : {};
+    return isBranchScope && gitStatus.base ? { base: gitStatus.base, asPr: gitStatus.asPr, ...(commit ? { commit } : {}) } : {};
   }
 
   // ── Staging ──
@@ -328,11 +336,14 @@
 </script>
 
 {#snippet sidebarTop()}
-  <ChangesTabs scope={scopeState.scope} status={gitStatus} onpick={(scope: DiffScope) => void gitStatusStore.setScope(sessionId, scope)} />
+  <div class="flex-1 min-w-0 space-y-1.5">
+    <div class="flex"><ChangesTabs scope={scopeState.scope} status={gitStatus} onpick={(scope: DiffScope) => void gitStatusStore.setScope(sessionId, scope)} /></div>
+    <CommitPicker id={sessionId} />
+  </div>
 {/snippet}
 
 {#snippet sidebarSummaryNote()}
-  {#if isBranchScope && gitStatus.baseRef}
+  {#if isBranchScope && !commit && gitStatus.baseRef}
     <span class="truncate min-w-0" title="Compared against the merge base with {gitStatus.baseRef}">vs {gitStatus.baseRef}</span>
   {/if}
 {/snippet}
@@ -615,7 +626,7 @@
 <ReviewDiffPanel
   {sessionId}
   {sourceKey}
-  viewedIn={scopeState.scope}
+  viewedIn={commit ? `commit:${commit}` : scopeState.scope}
   entries={entries ?? []}
   {operation}
   active={tabActive}

@@ -2,7 +2,7 @@ import { isSkipped, runProcess } from './process-host.js';
 import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type { BranchCommit, CommitEntry, FileDiffResult, GitOperation, GitOpResult, GitSyncStatus, SyncPr } from '../shared/types.js';
+import { MAX_LISTED_COMMITS, type BranchCommit, type CommitEntry, type FileDiffResult, type GitOperation, type GitOpResult, type GitSyncStatus, type SyncPr } from '../shared/types.js';
 import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
 import { copyIndex } from './index-copy.js';
 import { withLockRetry } from './fs-utils.js';
@@ -407,6 +407,14 @@ export async function logCommits(cwd: string, ref: string, base: string): Promis
     } catch { /* base ref missing — try the remote-tracking name */ }
   }
   return [];
+}
+
+/** HEAD's commits since `ref` that one can look at by itself, newest first.
+ *  Not merges: what one shows depends on which side it's compared with. */
+export async function commitsSince(cwd: string, ref: string, opts?: Pick<GitOptions, 'timeout'>): Promise<CommitEntry[]> {
+  return parseLogCommits(await git(
+    ['log', '--min-parents=1', '--max-parents=1', `--max-count=${MAX_LISTED_COMMITS}`, '--format=%H%x1f%h%x1f%s%x1e', `${ref}..HEAD`], cwd, opts,
+  ));
 }
 
 export function parseLogCommits(raw: string): CommitEntry[] {

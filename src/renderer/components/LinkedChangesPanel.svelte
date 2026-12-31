@@ -4,6 +4,7 @@
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import ReviewDiffPanel from './ReviewDiffPanel.svelte';
   import ChangesTabs from './ChangesTabs.svelte';
+  import CommitPicker from './CommitPicker.svelte';
   import UnpushedNote from './UnpushedNote.svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
@@ -58,6 +59,8 @@
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let name = $derived(sessionStore.repoDisplayName(repoPath));
   let isBranchScope = $derived(scope === 'branch');
+  /** The one commit Committed shows, if picked. */
+  let commit = $derived(isBranchScope ? gitStatusStore.getScope(id).commit : undefined);
   let prBase = $derived(prStore.reviewablePr(id)?.baseRefName);
 
   // The branch's PR is known only once its status is read, often after the
@@ -106,24 +109,27 @@
     const read = await gitStatusStore.reload(id);
     if (focus?.id !== request) return;
     const has = read && scopeWith(read, focus.path, focusFirst);
-    if (has && has !== scope) await gitStatusStore.showScope(id, has);
+    // All of the branch's commits: the one shown may not have the file.
+    if (has && (has !== scope || commit)) await gitStatusStore.showScope(id, has);
     if (focus?.id === request) readFor = request;
   }
   let focusFile = $derived(focus && readFor === focus.id ? focus.path : null);
 
-  let sourceKey = $derived(`linked:${repoPath}:${isBranchScope ? `branch:${status.asPr ? 'pr:' : ''}${status.base ?? ''}` : 'working'}`);
+  let sourceKey = $derived(`linked:${repoPath}:${commit ? `commit:${commit}` : isBranchScope ? `branch:${status.asPr ? 'pr:' : ''}${status.base ?? ''}` : 'working'}`);
   /** Said with each line comment the agent gets: the files are another
    *  project's, in the worktree the thread has of it (the prompt says
    *  where). Not the path, which arrives with the status after the first
    *  read: a comment written before it would then stop showing. */
   let where = $derived(`in ${name}, in this thread's worktree of it`);
-  let commentContext = $derived(isBranchScope ? `${where}, branch vs ${status.base ?? 'base'}` : `${where}, uncommitted`);
+  let commentContext = $derived(commit ? `${where}, commit ${commit.slice(0, 10)}` : isBranchScope ? `${where}, branch vs ${status.base ?? 'base'}` : `${where}, uncommitted`);
   let emptyTitle = $derived(
     !entries
       ? 'Loading changes…'
       : status.error !== undefined
         ? "Couldn't read the changes"
-        : isBranchScope
+        : commit
+          ? 'This commit changed no files'
+          : isBranchScope
           ? (status.scopeError ?? `Nothing committed in ${name} vs ${status.baseRef ?? 'base'}`)
           : `No uncommitted changes in ${name}`,
   );
@@ -144,18 +150,22 @@
   function loadFileLines(entry: GitStatusEntry) {
     return window.groveBench.getFileLines(sessionId, entry.filePath, entry.staged, { ...committedVs(), linkedRepo: repoPath });
   }
-  /** Committed's diffs: the commits since this base, never the working files. */
+  /** Committed's diffs: the commits since this base, or the one picked, never
+   *  the working files. */
   function committedVs() {
-    return isBranchScope && status.base ? { base: status.base, asPr: status.asPr } : {};
+    return isBranchScope && status.base ? { base: status.base, asPr: status.asPr, ...(commit ? { commit } : {}) } : {};
   }
 </script>
 
 {#snippet sidebarTop()}
-  <ChangesTabs {scope} {status} where=" in {name}" onpick={(next: DiffScope) => void gitStatusStore.setScope(id, next)} />
+  <div class="flex-1 min-w-0 space-y-1.5">
+    <div class="flex"><ChangesTabs {scope} {status} where=" in {name}" onpick={(next: DiffScope) => void gitStatusStore.setScope(id, next)} /></div>
+    <CommitPicker {id} />
+  </div>
 {/snippet}
 
 {#snippet sidebarSummaryNote()}
-  {#if isBranchScope && status.baseRef}
+  {#if isBranchScope && !commit && status.baseRef}
     <span class="truncate min-w-0" title="Compared against the merge base with {status.baseRef}">vs {status.baseRef}</span>
   {/if}
 {/snippet}
@@ -172,7 +182,7 @@
 <ReviewDiffPanel
   {sessionId}
   {sourceKey}
-  viewedIn={scope}
+  viewedIn={commit ? `commit:${commit}` : scope}
   entries={entries ?? []}
   {active}
   {loading}

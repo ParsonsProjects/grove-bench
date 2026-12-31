@@ -2,6 +2,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, fileDiffArgs, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit, imageAt, imageDiff } from './git.js';
+import { filesBrought, headMoves, withBrought, type BroughtIn, type HeadMove } from './brought-in.js';
 import { copyIndex } from './index-copy.js';
 import { parseDiffRaw, parseNumstat as parseNumstatRows } from './git-status-parser.js';
 import { logger } from './logger.js';
@@ -224,6 +225,10 @@ interface CheckpointRef {
   at: number;
 }
 
+/** How long a tree made for a comparison is used again. It has no ref, so
+ *  git's clean-up may drop it once it is two weeks old. */
+const OWN_TREE_KEPT_MS = 24 * 60 * 60_000;
+
 /** Bound on cached numstat results per session — one entry per (from, to)
  *  pair, so this is only reached after hundreds of turns. */
 const NUMSTAT_CACHE_MAX = 500;
@@ -240,6 +245,11 @@ interface SessionCheckpoints {
    *  an entry never goes stale; history() would otherwise re-run one git
    *  process per checkpoint on every refresh. */
   numstatCache: Map<string, DiffStats>;
+  /** The files git brought in since a snapshot (brought-in.ts), by its id and
+   *  where HEAD had got to. */
+  cameIn: Map<string, Promise<ReadonlyMap<string, string>>>;
+  /** The trees that leave those out, by both snapshots' ids as well. */
+  ownTrees: Map<string, { at: number; found: Promise<BroughtIn | null> }>;
   /** The files its snapshots use, once found. */
   snapshotPaths?: SnapshotPaths;
   /** The worktree's index and exclude rules (fileStamp) when the snapshot
@@ -277,7 +287,7 @@ export class CheckpointManager {
     let s = this.sessions.get(sessionId);
     if (!s) {
       s = {
-        turnCount: 0, scanned: false, uuidToRef: new Map(), captureQueue: Promise.resolve(), numstatCache: new Map(),
+        turnCount: 0, scanned: false, uuidToRef: new Map(), captureQueue: Promise.resolve(), numstatCache: new Map(), cameIn: new Map(), ownTrees: new Map(),
         snapshotSeed: null, leftOut: [], snapshotQueue: Promise.resolve(),
       };
       this.sessions.set(sessionId, s);
@@ -787,13 +797,18 @@ export class CheckpointManager {
    * checkpoint to the working tree; `full` = the session's oldest checkpoint
    * to the working tree. Null when the checkpoint cannot be found; throws when
    * git can't say. `reuseRecent`: see writeWorkingTree.
+   *
+   * What a merge, pull or rebase brought in isn't the thread's work, so `turn`
+   * and `full` compare with the checkpoint as if it had that already;
+   * `broughtIn` is how many files that leaves out. `since` is what a rewind
+   * would undo, which is all of it.
    */
-  async range(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, reuseRecent = true): Promise<{ from: string; to: string } | null> {
+  async range(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, reuseRecent = true): Promise<{ from: string; to: string; broughtIn?: number } | null> {
     if (scope === 'full') {
       await this.waitForPending(sessionId);
       const refs = await this.listRefs(sessionId, cwd);
       if (refs.length === 0) return null;
-      return { from: refs[0].ref, to: await this.writeWorkingTree(sessionId, cwd, reuseRecent) };
+      return this.ownRange(sessionId, cwd, refs[0], await this.writeWorkingTree(sessionId, cwd, reuseRecent), await headMoves(cwd));
     }
     const ref = await this.resolveRef(sessionId, cwd, uuid);
     if (!ref) return null;
@@ -801,7 +816,44 @@ export class CheckpointManager {
     const refs = await this.listRefs(sessionId, cwd);
     const idx = refs.findIndex(r => r.ref === ref);
     const next = idx >= 0 ? refs[idx + 1] : undefined;
-    return { from: ref, to: next ? next.ref : await this.writeWorkingTree(sessionId, cwd, reuseRecent) };
+    const to = next ?? await this.writeWorkingTree(sessionId, cwd, reuseRecent);
+    if (idx < 0) return { from: ref, to: typeof to === 'string' ? to : to.ref };
+    return this.ownRange(sessionId, cwd, refs[idx], to, await headMoves(cwd));
+  }
+
+  /** From a checkpoint to a later one, or to a tree of the files as they are
+   *  now, without what git brought in meanwhile. */
+  private async ownRange(
+    sessionId: string, cwd: string, from: CheckpointRef, to: CheckpointRef | string, moves: readonly HeadMove[],
+  ): Promise<{ from: string; to: string; broughtIn?: number }> {
+    const toRef = typeof to === 'string' ? to : to.ref;
+    const since = from.at / 1000;
+    const until = typeof to === 'string' ? Infinity : to.at / 1000;
+    const meanwhile = moves.filter((m) => m.at > since && m.at <= until);
+    if (meanwhile.length === 0) return { from: from.ref, to: toRef };
+
+    const { cameIn, ownTrees } = this.getOrCreate(sessionId);
+    const sinceKey = `${from.oid ?? from.ref} ${meanwhile.length} ${meanwhile.at(-1)?.to}`;
+    // Not known is as if nothing came in: every change shows.
+    const unknown = <T>(fallback: T) => (err: unknown): T => {
+      logger.debug(`[checkpoints] couldn't tell what git brought in session=${sessionId}:`, err);
+      return fallback;
+    };
+    let came = cameIn.get(sinceKey);
+    if (!came) {
+      came = filesBrought(cwd, from.ref, meanwhile, since).catch(unknown(new Map<string, string>()));
+      if (cameIn.size >= NUMSTAT_CACHE_MAX) cameIn.clear();
+      cameIn.set(sinceKey, came);
+    }
+    const key = `${sinceKey} ${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
+    let hit = ownTrees.get(key);
+    if (!hit || Date.now() - hit.at > OWN_TREE_KEPT_MS) {
+      hit = { at: Date.now(), found: came.then((files) => withBrought(cwd, from.ref, toRef, files)).catch(unknown(null)) };
+      if (ownTrees.size >= NUMSTAT_CACHE_MAX) ownTrees.clear();
+      ownTrees.set(key, hit);
+    }
+    const found = await hit.found;
+    return { from: found?.tree ?? from.ref, to: toRef, ...(found?.files ? { broughtIn: found.files } : {}) };
   }
 
   /** Files changed across a checkpoint comparison, with line counts and the
@@ -810,7 +862,8 @@ export class CheckpointManager {
     const range = await this.range(sessionId, cwd, uuid, scope, false);
     if (!range) return { entries: [], scopeError: scope === 'full' ? 'No checkpoints found for this thread' : 'No checkpoint found for this message' };
     const entries = parseDiffRaw(await git(['diff', '--raw', '-z', '--no-abbrev', range.from, range.to, '--', '.'], cwd));
-    if (entries.length === 0) return { entries };
+    const result = { entries, ...(range.broughtIn ? { broughtIn: range.broughtIn } : {}) };
+    if (entries.length === 0) return result;
     try {
       const stats = new Map(parseNumstatRows(await git(['diff', '--numstat', '-z', range.from, range.to, '--', '.'], cwd)).map(s => [s.path, s]));
       for (const e of entries) {
@@ -818,7 +871,7 @@ export class CheckpointManager {
         if (st && !st.binary) { e.additions = st.additions; e.deletions = st.deletions; }
       }
     } catch { /* best-effort */ }
-    return { entries };
+    return result;
   }
 
   /** Unified diff of one file across a checkpoint comparison; `renamedFrom`
@@ -885,6 +938,7 @@ export class CheckpointManager {
    * and the next checkpoint (or the current working tree for the latest one).
    * Since each checkpoint is captured when a user message is sent — before the
    * agent acts on it — an entry describes what that turn changed on disk.
+   * What git brought in meanwhile isn't counted (see range).
    * Also returns cumulative stats from the session baseline to now. Throws
    * when git fails: no changes would be a guess.
    */
@@ -898,12 +952,13 @@ export class CheckpointManager {
 
     // Cached by content ids: a (checkpoint, checkpoint) pair never changes,
     // and the working tree's tree oid only matches while nothing on disk moved.
-    const numstat = async (from: CheckpointRef, to: CheckpointRef | string): Promise<DiffStats> => {
-      const toRef = typeof to === 'string' ? to : to.ref;
-      const key = `${from.oid ?? from.ref}..${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
+    const moves = await headMoves(cwd);
+    const numstat = async (first: CheckpointRef, to: CheckpointRef | string): Promise<DiffStats> => {
+      const { from, to: toRef } = await this.ownRange(sessionId, cwd, first, to, moves);
+      const key = `${from === first.ref ? (first.oid ?? from) : from}..${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
       const hit = cache.get(key);
       if (hit) return hit;
-      const out = await git(['diff', '--numstat', from.ref, toRef, '--', '.'], cwd);
+      const out = await git(['diff', '--numstat', from, toRef, '--', '.'], cwd);
       const stats = parseNumstat(out);
       if (cache.size >= NUMSTAT_CACHE_MAX) cache.clear();
       cache.set(key, stats);
