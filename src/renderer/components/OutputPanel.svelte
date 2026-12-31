@@ -324,6 +324,11 @@
     }
     return state;
   });
+  /** The groups to draw, each turn with its state. A turn leaving the list
+   *  keeps the state it was drawn with: Svelte (5.58 on) can read it once
+   *  more then, and a running turn that read as done would draw its text
+   *  where it had none, which throws. */
+  let drawnGroups = $derived(groups.map((g) => (g.kind === 'turn' ? { ...g, at: turnState.get(g.turn.id)! } : g)));
   /** On a plan, a turn's cost isn't billed, so turns leave it out. */
   let showCost = $derived(coveredByPlan(sessionId) !== true);
   // Whether it's a plan isn't known until plan usage is asked for, which a
@@ -1323,39 +1328,35 @@
   {/snippet}
 
   {#if turnView}
-    {#each groups as group (group.kind === 'turn' ? group.turn.id : group.id)}
+    {#each drawnGroups as group (group.kind === 'turn' ? group.turn.id : group.id)}
       {#if group.kind === 'rows'}
         <!-- Before the first prompt: rows, as the view always drew them. -->
         {@render threadRows(foldNarration(group.msgs, notes))}
       {:else}
         {@const turn = group.turn}
-        {@const at = turnState.get(turn.id)}
+        {@const at = group.at}
         {@const day = turn.prompt ? dividers.get(turn.prompt.id) : undefined}
-        {#if at}
-          <div data-turn-row use:watchRow>
-            {#if day}{@render dayDivider(day)}{/if}
-            <!-- `at?.`: Svelte (5.58 on) can read these once more after the
-                 turn has left the list, when `at` is undefined. -->
-            <ThreadTurn
-              {sessionId}
-              {turn}
-              status={at?.status ?? 'done'}
-              {notes}
-              folded={at?.folded ?? false}
-              onfold={(folded: boolean) => { foldedByReader[at.key] = folded; }}
-              workOpen={at?.workOpen ?? false}
-              onwork={(open: boolean) => { stepsByReader[at.key] = open; }}
-              allSteps={at?.allSteps ?? false}
-              onallsteps={() => { allStepsByReader[at.key] = true; }}
-              {showCost}
-              visible={paneShown}
-              streaming={!!streamingText}
-              row={turnRow}
-              activity={turn.id === liveTurnId && arrival === null ? liveActivity : undefined}
-              live={turn.id === liveTurnId && arrival === null ? liveText : undefined}
-            />
-          </div>
-        {/if}
+        <div data-turn-row use:watchRow>
+          {#if day}{@render dayDivider(day)}{/if}
+          <ThreadTurn
+            {sessionId}
+            {turn}
+            status={at.status}
+            {notes}
+            folded={at.folded}
+            onfold={(folded: boolean) => { foldedByReader[at.key] = folded; }}
+            workOpen={at.workOpen}
+            onwork={(open: boolean) => { stepsByReader[at.key] = open; }}
+            allSteps={at.allSteps}
+            onallsteps={() => { allStepsByReader[at.key] = true; }}
+            {showCost}
+            visible={paneShown}
+            streaming={!!streamingText}
+            row={turnRow}
+            activity={turn.id === liveTurnId && arrival === null ? liveActivity : undefined}
+            live={turn.id === liveTurnId && arrival === null ? liveText : undefined}
+          />
+        </div>
       {/if}
     {/each}
   {:else}
