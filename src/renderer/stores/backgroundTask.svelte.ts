@@ -46,8 +46,9 @@ class BackgroundTaskStore {
    *  that reads it runs again only then, not on every progress update. */
   shellsBySession = $state<Record<string, readonly LiveBackgroundTask[]>>({});
 
-  /** Pending auto-remove timers per session, so they can be cancelled on destroy. */
-  private timers = new Map<string, Set<ReturnType<typeof setTimeout>>>();
+  /** Pending auto-remove timers per session, by task, so they can be
+   *  cancelled on destroy, and when a finished task is resumed. */
+  private timers = new Map<string, Map<string, ReturnType<typeof setTimeout>>>();
 
   /** The threads with a background agent running, as one string: each
    *  progress update replaces a thread's tasks, and this way what reads
@@ -122,6 +123,8 @@ class BackgroundTaskStore {
   }
 
   start(sessionId: string, event: Extract<AgentEvent, { type: 'task_started' }>): void {
+    // A resumed task keeps its id: the removal its last end set isn't for it.
+    this.cancelRemoval(sessionId, event.taskId);
     const tasks = this.tasksBySession[sessionId] ?? {};
     tasks[event.taskId] = {
       taskId: event.taskId,
@@ -232,15 +235,21 @@ class BackgroundTaskStore {
 
     // Auto-remove finished tasks after a short delay
     const taskId = event.taskId;
+    this.cancelRemoval(sessionId, taskId);
     let timers = this.timers.get(sessionId);
-    if (!timers) { timers = new Set(); this.timers.set(sessionId, timers); }
-    const timer = setTimeout(() => {
-      timers.delete(timer);
+    if (!timers) { timers = new Map(); this.timers.set(sessionId, timers); }
+    timers.set(taskId, setTimeout(() => {
+      timers.delete(taskId);
       this.remove(sessionId, taskId);
-    }, AUTO_REMOVE_MS);
-    timers.add(timer);
+    }, AUTO_REMOVE_MS));
 
     return { label, text };
+  }
+
+  private cancelRemoval(sessionId: string, taskId: string): void {
+    const timers = this.timers.get(sessionId);
+    clearTimeout(timers?.get(taskId));
+    timers?.delete(taskId);
   }
 
   /**
@@ -280,7 +289,7 @@ class BackgroundTaskStore {
   destroy(sessionId: string): void {
     const timers = this.timers.get(sessionId);
     if (timers) {
-      for (const t of timers) clearTimeout(t);
+      for (const t of timers.values()) clearTimeout(t);
       this.timers.delete(sessionId);
     }
     this.clear(sessionId);

@@ -55,6 +55,21 @@ describe('backgroundTaskStore', () => {
     expect(backgroundTaskStore.get(SID)).toHaveLength(0);
   });
 
+  it('keeps a task resumed before its removal, and removes it after it ends again', () => {
+    const start = { type: 'task_started', taskId: 't1', description: 'Research', taskType: 'local_agent' } as const;
+    const end = { type: 'task_notification', taskId: 't1', taskStatus: 'completed', summary: 'done', outputFile: '' } as const;
+    backgroundTaskStore.start(SID, start);
+    backgroundTaskStore.notify(SID, end);
+    vi.advanceTimersByTime(2000);
+    backgroundTaskStore.start(SID, start);
+    vi.advanceTimersByTime(5000);
+    expect(backgroundTaskStore.hasRunningAgent(SID)).toBe(true);
+
+    backgroundTaskStore.notify(SID, end);
+    vi.advanceTimersByTime(3000);
+    expect(backgroundTaskStore.get(SID)).toHaveLength(0);
+  });
+
   it('resolveStale drops running tasks once the agent is gone, keeps finished ones', () => {
     backgroundTaskStore.tasksBySession[SID] = {
       t1: { taskId: 't1', description: 'a', status: 'running', totalTokens: 0, toolUses: 0, durationMs: 0 },
