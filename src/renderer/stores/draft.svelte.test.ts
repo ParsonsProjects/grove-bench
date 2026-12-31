@@ -821,6 +821,8 @@ describe('draftStore.start', () => {
     draftStore.open('/repo/one');
     await settle();
     draftStore.addAttachments([{ name: 'notes.md', content: 'steps', type: 'text' }]);
+    draftStore.setText('/src/app.ts fails');
+    expect(draftStore.attachmentProblem).toBeNull();
     draftStore.setText('/review this');
     expect(draftStore.attachmentProblem).toMatch(/slash command can't take attached files/);
     expect(await draftStore.start()).toBe(false);

@@ -4,6 +4,7 @@ import { deriveSessionName } from '../../shared/session-name.js';
 import { tempBranchName } from '../../shared/temp-branch.js';
 import { withAttachmentLabel } from '../../shared/prompt-text.js';
 import { withSkill } from '../../shared/skill-line.js';
+import { isSlashCommand } from '../../shared/slash-command.js';
 import { errorMessage } from '../../shared/error-message.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { store as sessionStore } from './sessions.svelte.js';
@@ -408,9 +409,8 @@ class DraftStore {
   get attachmentProblem(): string | null {
     const d = this.draft;
     if (!d?.attachments.length) return null;
-    const text = d.text.trim();
     // Files go ahead of the text, so the command would no longer lead it.
-    if (text.startsWith('/')) return "A slash command can't take attached files. Remove them, or send them in the next message.";
+    if (isSlashCommand(d.text)) return "A slash command can't take attached files. Remove them, or send them in the next message.";
     return null;
   }
 

@@ -19,6 +19,7 @@ import type { AgentEvent } from '../shared/types.js';
 import { subagentParent } from '../shared/types.js';
 import { changesFiles, toolViewOf } from '../shared/tool-view.js';
 import { cutSentBlocks, cutWhole, userEventText } from '../shared/prompt-text.js';
+import { isSlashCommand } from '../shared/slash-command.js';
 import { ownEventIndexes, withoutSession } from './agent-conversation.js';
 import { toolCalls } from './tool-calls.js';
 
@@ -82,16 +83,6 @@ export function lastAgentChange(events: readonly AgentEvent[]): AgentChanged | n
     if (e.type === 'agent_changed') return e;
   }
   return null;
-}
-
-/** A message the agent reads as a command, which must lead the text.
- *  `commands`: the ones it has, by name. Without them (an agent reports them
- *  as it starts) anything that looks like one is, but not a path. Grove Bench
- *  sees to /clear itself, whatever the agent has. */
-export function isSlashCommand(text: string, commands: readonly string[] = []): boolean {
-  const name = /^\s*\/([A-Za-z]\S*)/.exec(text)?.[1];
-  if (!name) return false;
-  return name === 'clear' || (commands.length > 0 ? commands.includes(name) : !name.includes('/'));
 }
 
 /** Events that show the new agent got a message and answered it. */

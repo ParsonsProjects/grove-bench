@@ -12,7 +12,7 @@
   import { store as sessionStore } from '../stores/sessions.svelte.js';
   import type FilePickerPopup from './FilePickerPopup.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
-  import { canCompact } from '../lib/agent-commands.js';
+  import { canCompact, isThreadCommand } from '../lib/agent-commands.js';
   import SlashMenu from './SlashMenu.svelte';
   import ReferencePopup from './ReferencePopup.svelte';
   import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
@@ -302,10 +302,11 @@
     }
     if (!canSend) return false;
     const text = value.trim();
+    const slash = isThreadCommand(sessionId, text);
 
     // A command can't take attachments, and left in the box they would go
     // on their own with the next Enter.
-    if (attachedFiles.length > 0 && (text.startsWith('!') || text.startsWith('/'))) {
+    if (attachedFiles.length > 0 && (text.startsWith('!') || slash)) {
       showDropMessage(`A ${text.startsWith('!') ? 'shell' : 'slash'} command can't take attached files. Remove them, or send them in the next message.`, true);
       return false;
     }
@@ -331,7 +332,7 @@
     }
 
     // Check if it's a slash command
-    if (text.startsWith('/')) {
+    if (slash) {
       messageStore.submitCommand(sessionId, text);
       value = '';
       closePicker();
@@ -749,7 +750,7 @@
 
   /** A / command or ! shell command, which goes without attachments. */
   function isCommand(text: string): boolean {
-    return /^\s*[/!]/.test(text);
+    return /^\s*!/.test(text) || isThreadCommand(sessionId, text);
   }
 
   function closeCommandPicker() {
@@ -923,7 +924,7 @@
 
   function handlePaste(e: ClipboardEvent) {
     // A command takes no files, so what is pasted after it stays text too.
-    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || /^\s*[/!]/.test(value) });
+    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || isCommand(value) });
     plainPaste = false;
     if (files.length === 0) return;
     e.preventDefault();

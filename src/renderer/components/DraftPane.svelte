@@ -41,6 +41,7 @@
   import XIcon from '@lucide/svelte/icons/x';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { errorMessage } from '../../shared/error-message.js';
+  import { isSlashCommand } from '../../shared/slash-command.js';
   import { comboboxAria, optionId } from '../lib/combobox.js';
   import { keepFocus } from '../lib/return-focus.js';
 
@@ -237,7 +238,7 @@
 
   function handlePaste(e: ClipboardEvent) {
     // A command takes no files, so what is pasted after it stays text too.
-    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || /^\s*\//.test(draft?.text ?? '') });
+    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste || isSlashCommand(draft?.text ?? '') });
     plainPaste = false;
     if (files.length === 0) return;
     e.preventDefault();
@@ -402,7 +403,7 @@
   /** The @ or # list to show for the text up to the cursor. A command can't
    *  take what they attach. */
   function referenceAt(typed: string): typeof reference {
-    if (/^\s*\//.test(typed)) return null;
+    if (isSlashCommand(typed)) return null;
     const pr = prToken(typed);
     if (pr) return { kind: 'pr', ...pr };
     const at = /(?:^|[\s(])@(\S*)$/.exec(typed);

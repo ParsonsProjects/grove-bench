@@ -67,7 +67,7 @@ Type `/` to see available commands:
 - `/clear` — Clear the thread and start fresh
 - `/rewind` — Rewind to a previous checkpoint
 
-Additional slash commands may be available depending on your agent configuration.
+Additional slash commands may be available depending on your agent configuration. A message that only starts with a slash, such as a path (`/api/users returns 500`), is an ordinary message.
 
 ## File Attachments
 

@@ -48,7 +48,7 @@ import { catalogs, installFor } from '../../catalogs.js';
 import { AUDIO_INLINE_BUDGET_BYTES, inlineAudioType } from '../file-attachments.js';
 import { groveToolOf, type GroveServerName } from '../../../shared/grove-tools.js';
 import { followUpsServer, isAutoAllowedGroveTool, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
-import { isSlashCommand } from '../../agent-handoff.js';
+import { isSlashCommand } from '../../../shared/slash-command.js';
 import { startGroveMcpHttp, type GroveCall, type GroveMcpHttp } from '../grove-mcp-http.js';
 import { stdioBridgeLaunch } from '../mcp-bridge/launch.js';
 import { listSkills as listSkillsIn, writeSkill, SHARED_SKILL_DIRS, type SkillDirs } from '../../skills.js';

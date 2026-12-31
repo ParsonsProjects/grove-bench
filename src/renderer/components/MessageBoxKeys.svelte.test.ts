@@ -1,0 +1,104 @@
+/** The keys and lists of both message boxes: a thread's (PromptEditor) and a
+ *  new thread's (DraftPane). */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
+
+import DraftPane from './DraftPane.svelte';
+import PromptEditor from './PromptEditor.svelte';
+import { messageStore } from '../stores/messages.svelte.js';
+import { agentsStore } from '../stores/agents.svelte.js';
+import { draftStore } from '../stores/draft.svelte.js';
+import { promptStash } from '../stores/promptStash.svelte.js';
+import { store as sessionStore } from '../stores/sessions.svelte.js';
+import { threadCommentStore } from '../stores/threadComments.svelte.js';
+import { mockGroveBench } from '../__mocks__/setup.js';
+
+/** The @ list's files are remembered per thread, so each test has its own. */
+let SID = '';
+let threads = 0;
+
+beforeEach(() => {
+  SID = `keys-${threads++}`;
+  vi.clearAllMocks();
+  messageStore.destroyAllSessions();
+  messageStore.messagesBySession = { [SID]: [] };
+  mockGroveBench.listFiles.mockResolvedValue(['src/app.ts', 'src/apple.ts', 'README.md']);
+  mockGroveBench.readFile.mockResolvedValue('content');
+  sessionStore.sessions = [{ id: SID, branch: 'grove/me', repoPath: '/repo', status: 'running' }];
+});
+
+afterEach(() => {
+  cleanup();
+  threadCommentStore.clear(SID);
+  promptStash.clear(SID);
+  sessionStore.sessions = [];
+});
+
+/** What the thread's agent says it can do. */
+function commands(...names: string[]) {
+  messageStore.setSystemInfo(SID, { tools: [], agents: [], skills: [], slashCommands: names, mcpServers: [] });
+}
+
+const messageBox = () => document.querySelector('textarea')!;
+
+/** Type `text`, as if the box held nothing before. */
+async function type(text: string, box = messageBox()) {
+  box.focus();
+  box.value = text;
+  box.setSelectionRange(text.length, text.length);
+  await fireEvent.input(box);
+  return box;
+}
+
+const press = (key: string, more: KeyboardEventInit = {}) => fireEvent.keyDown(messageBox(), { key, ...more });
+const listed = () => screen.queryAllByRole('option').map((o) => o.textContent!.trim());
+const chosen = () => screen.queryAllByRole('option', { selected: true }).map((o) => o.textContent!.trim());
+const sentTexts = () => mockGroveBench.sendMessage.mock.calls.map((c) => c[1] as string);
+
+describe('a message that starts with a path', () => {
+  const text = '/api/users returns 500, see @src/app.ts';
+
+  it('takes the files it names, attachments and comments, as any other', async () => {
+    commands('compact', 'review');
+    messageStore.setAttachments(SID, [{ type: 'text', name: 'log.txt', content: 'boom' }]);
+    threadCommentStore.add(SID, { msgId: 'm1', messageUuid: 'u1', quote: { exact: 'x', prefix: '', suffix: '' }, at: 0, passage: 'Use Redis?', body: 'No.' });
+    render(PromptEditor, { sessionId: SID });
+    await type(`${text} `);
+    await press('Enter');
+
+    await waitFor(() => expect(sentTexts()).toHaveLength(1));
+    expect(sentTexts()[0]).toContain('<file path="log.txt"');
+    expect(sentTexts()[0]).toContain('<file path="src/app.ts"');
+    expect(sentTexts()[0]).toContain('> Use Redis?\n\nNo.');
+    expect(threadCommentStore.list(SID)).toEqual([]);
+  });
+
+  it('can be steered and merged in the queue', async () => {
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    for (const message of ['/api/users returns 500', '/api/teams too']) {
+      await type(message);
+      await press('Enter');
+    }
+    expect(messageStore.getQueue(SID).map((m) => messageStore.canSteerQueued(m))).toEqual([true, true]);
+    expect(messageStore.queueMergeBlocker(SID)).toBeNull();
+  });
+
+  it("leaves the agent's own commands as they were", async () => {
+    commands('review');
+    const submit = vi.spyOn(messageStore, 'submitCommand').mockReturnValue('sent');
+    messageStore.setAttachments(SID, [{ type: 'text', name: 'log.txt', content: 'boom' }]);
+    render(PromptEditor, { sessionId: SID });
+    for (const command of ['/review this', '/rewind ']) {
+      await type(command);
+      await press('Enter');
+      expect(await screen.findByText(/^A slash command can't take attached files/)).toBeInTheDocument();
+    }
+    await fireEvent.click(screen.getByRole('button', { name: /Remove log\.txt/ }));
+    await press('Enter');
+    expect(submit).toHaveBeenCalledExactlyOnceWith(SID, '/rewind');
+    submit.mockRestore();
+  });
+});
