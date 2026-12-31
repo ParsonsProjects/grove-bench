@@ -400,6 +400,11 @@ describe('ingestEvent — thinking', () => {
     expect(msgs[0].kind).toBe('thinking');
   });
 
+  it('keeps its uuid, which a bookmark on it is found by', () => {
+    messageStore.ingestEvent(SID, { type: 'thinking', thinking: 'Hmm', uuid: 'uuid-t' });
+    expect(messageStore.getMessages(SID)[0]).toMatchObject({ kind: 'thinking', uuid: 'uuid-t' });
+  });
+
   it('skips thinking that arrived without text', () => {
     messageStore.streamingThinking[SID] = 'preview';
     messageStore.ingestEvent(SID, { type: 'thinking', thinking: '', uuid: 'uuid-t' });

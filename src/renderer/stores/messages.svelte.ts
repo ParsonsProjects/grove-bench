@@ -170,6 +170,7 @@ export interface ChatThinkingMessage {
   kind: 'thinking';
   id: string;
   thinking: string;
+  /** Some agents give their thinking and their reply one uuid. */
   uuid?: string;
   /** See ChatTextMessage.parentToolUseId. */
   parentToolUseId?: string;
@@ -283,6 +284,15 @@ export type ChatMessage =
   | ChatLimitMessage
   | ChatFilesMadeMessage
   | ChatFilesKeptMessage;
+
+/** A message to go to in a thread. `searched`: what a search looked for, to
+ *  go to that text in the message. */
+export interface JumpRequest {
+  eventIndex: number | null;
+  uuid: string | null;
+  bookmarkId: string;
+  searched?: string;
+}
 
 // ─── Store ───
 
@@ -2664,9 +2674,9 @@ class MessageStore {
   /** Cross-session bookmark jump requests, consumed by the active OutputPanel's
    *  $effect. Keyed by sessionId; the panel resolves the anchor (cached
    *  eventIndex → uuid re-resolution → text fallback) and then clears the entry. */
-  pendingJumpBySession = $state<Record<string, { eventIndex: number | null; uuid: string | null; bookmarkId: string }>>({});
+  pendingJumpBySession = $state<Record<string, JumpRequest>>({});
 
-  requestJump(sessionId: string, req: { eventIndex: number | null; uuid: string | null; bookmarkId: string }) {
+  requestJump(sessionId: string, req: JumpRequest) {
     this.pendingJumpBySession = { ...this.pendingJumpBySession, [sessionId]: req };
   }
 

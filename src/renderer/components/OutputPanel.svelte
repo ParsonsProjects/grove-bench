@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, tick, untrack, type Snippet } from 'svelte';
-  import { messageStore } from '../stores/messages.svelte.js';
+  import { messageStore, type JumpRequest } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -22,7 +22,7 @@
   import { threadCommentStore, type ThreadComment } from '../stores/threadComments.svelte.js';
   import ThreadCommentBox from './ThreadCommentBox.svelte';
   import { ThreadMarks, type MarkAnchor } from '$lib/thread-marks.js';
-  import { MAX_QUOTE, quoteOf, stripSpace } from '$lib/text-anchor.js';
+  import { findPhrase, findQuote, MAX_QUOTE, quoteOf, sourceHolds, stripSpace } from '$lib/text-anchor.js';
   import { markdownWithLinks, type FoundLink } from '$lib/selection-links.js';
   import { arrivalScene } from '../stores/arrivalScene.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
@@ -38,7 +38,7 @@
   import { focusAfterAnswer, isWaiting, requestLosesKeyboard } from '$lib/waiting-request.js';
   import { sessionRepoColor } from '$lib/session-repo-color.js';
   import { sessionSpriteState } from '$lib/session-sprite-state.js';
-  import type { Bookmark, EventSearchHit } from '../../shared/types.js';
+  import type { Bookmark, EventSearchHit, TextQuote } from '../../shared/types.js';
   import type { ChatMessage } from '../stores/messages.svelte.js';
 
   let { sessionId }: { sessionId: string } = $props();
@@ -588,11 +588,12 @@
     jumpScrolling = true;
     const row = target instanceof Element;
     const { top, height } = target.getBoundingClientRect();
-    // A row goes in the middle, a passage a third of the way down.
-    const above = row ? (el.clientHeight - height) / 2 : el.clientHeight / 3;
+    // A row goes in the middle (one taller than the view, from its top), a
+    // passage a third of the way down.
+    const above = row ? Math.max(0, (el.clientHeight - height) / 2) : el.clientHeight / 3;
     const to = el.scrollTop + top - el.getBoundingClientRect().top - above;
     jumpTop = Math.max(0, Math.min(to, el.scrollHeight - el.clientHeight));
-    if (row) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (row) target.scrollIntoView({ behavior: 'smooth', block: height > el.clientHeight ? 'start' : 'center' });
     else el.scrollTo({ top: jumpTop, behavior: 'smooth' });
     // There already: no scroll comes, nor its end.
     if (Math.abs(jumpTop - el.scrollTop) < 1) jumpOver();
@@ -679,10 +680,10 @@
   let currentMatchId = $state<string | null>(null);
 
   /** Jump to a search result: page in only as deep as the match, reveal it, scroll. */
-  async function handleJump(hit: EventSearchHit) {
+  async function handleJump(hit: EventSearchHit, searched: string) {
     jumpNotice = null;
     try {
-      if (!await jumpToEventIndex(hit.eventIndex) && threadOpen) jumpNotice = { title: NOT_FOUND };
+      if (!await jumpToEventIndex(hit.eventIndex, { find: findSearched(searched) }) && threadOpen) jumpNotice = { title: NOT_FOUND };
     } catch (e) {
       jumpFailed(e);
     }
@@ -691,42 +692,117 @@
   /** Page in to the given event index, reveal the message it produced and scroll
    *  to it. Returns true if the message was located, false otherwise (so callers
    *  can re-resolve a stale index or fall back), as when it isn't the one with
-   *  `uuid`. Throws when the history can't be read. */
-  async function jumpToEventIndex(eventIndex: number, uuid?: string | null): Promise<boolean> {
+   *  `uuid`, or that the bookmark was made on. Throws when the history can't
+   *  be read. */
+  async function jumpToEventIndex(eventIndex: number, { uuid = null, saved, find }: { uuid?: string | null; saved?: Bookmark; find?: Finder } = {}): Promise<boolean> {
     await messageStore.loadOlderUntil(sessionId, eventIndex);
     const found = await messageStore.findMessageForEvent(sessionId, eventIndex);
     // Switched away meanwhile: this chat stands still, so the target may not
     // be in it yet. A bookmark's jump waits until it's open again.
     if (!found || !threadOpen) return false;
-    if (uuid && !messagesOf(uuid).some((m) => m.id === found)) return false;
-    await showMessage(found);
+    const id = saved || uuid ? markedMessage(found, uuid, saved) : found;
+    if (!id) return false;
+    await showMessage(id, find);
     return true;
   }
 
-  /** The thinking only when nothing else has its uuid: some agents give it
-   *  the uuid of their reply. */
-  function messagesOf(uuid: string): ChatMessage[] {
-    const named = thread.filter((m) => 'uuid' in m && m.uuid === uuid);
+  /** The message a bookmark was made on: `found`, at its place in the
+   *  history, or another one with its uuid, if that has its text. None when
+   *  another message has the place now. */
+  function markedMessage(found: string, uuid: string | null, saved?: Bookmark): string | null {
+    const named = uuid ? messagesOf(uuid) : thread.filter((m) => m.id === found);
+    const at = named.find((m) => m.id === found);
+    if (!at) return null;
+    const quote = saved && quoteOfBookmark(saved);
+    const holds = (m: ChatMessage) => !!quote && sourceHolds(m, quote);
+    if (holds(at)) return found;
+    const held = named.find(holds);
+    if (held) return held.id;
+    // With no uuid, only its text says it's the one: as drawn too, as a line
+    // of Grove's own words ("Worked 41s") isn't in the message.
+    if (!uuid) {
+      const row = scrollContainer?.querySelector(`[data-msg-id="${found}"]`);
+      return quote && row && findQuote(row, quote) ? found : null;
+    }
+    // Some agents give their thinking and their reply one uuid, and older
+    // bookmarks on the reply have the thinking's place, the first with it: go
+    // to the reply if it's the only one.
     const replies = named.filter((m) => m.kind !== 'thinking');
-    return replies.length > 0 ? replies : named;
+    if (at.kind !== 'thinking' || replies.length === 0) return found;
+    return replies.length === 1 ? replies[0].id : null;
   }
 
-  /** Reveal a message, ring it and scroll to it. */
-  async function showMessage(target: string) {
+  function messagesOf(uuid: string): ChatMessage[] {
+    return thread.filter((m) => 'uuid' in m && m.uuid === uuid);
+  }
+
+  /** Finds the text a jump is to in the row of its message. */
+  type Finder = (row: Element) => Range | null;
+
+  function findSearched(searched: string): Finder {
+    return (row) => findPhrase(row, searched);
+  }
+
+  function findBookmarked(saved: Bookmark): Finder {
+    return (row) => {
+      marks?.resolve();
+      return marks?.rangeOf(`b:${saved.id}`) ?? findQuote(row, quoteOfBookmark(saved));
+    };
+  }
+
+  /** Find a jump's text in its row, opening what hides it there (a step, its
+   *  output, the lines past the first), each of which may hold another. */
+  async function findInRow(row: Element, find: Finder): Promise<Range | null> {
+    for (let level = 0; level < 3; level++) {
+      const range = find(row);
+      if (range) return range;
+      const closed = row.querySelectorAll<HTMLElement>('button[aria-expanded="false"]:not([aria-haspopup])');
+      if (closed.length === 0) return null;
+      closed.forEach((button) => button.click());
+      await tick();
+    }
+    return find(row);
+  }
+
+  /** Unfold what a passage is in, and scroll any block with a scrollbar of
+   *  its own to it. */
+  async function bringOut(range: Range) {
+    const around: HTMLElement[] = [];
+    for (let node = range.startContainer.parentElement; node && node !== scrollContainer; node = node.parentElement) around.push(node);
+    const folds = around.filter((node) => node instanceof HTMLDetailsElement && !node.open);
+    for (const fold of folds) (fold as HTMLDetailsElement).open = true;
+    if (folds.length > 0) await tick();
+    for (const block of around) {
+      if (block.scrollHeight <= block.clientHeight) continue;
+      const box = block.getBoundingClientRect();
+      const { top } = range.getBoundingClientRect();
+      if (top < box.top || top > box.bottom - 16) block.scrollTop += top - box.top - block.clientHeight / 3;
+    }
+  }
+
+  /** Reveal a message, ring it and scroll to it, or to the text in it that
+   *  `find` finds. */
+  async function showMessage(target: string, find?: Finder) {
     const id = await revealMessage(target);
     currentMatchId = id;
     // Not following new output, nor drawing above, from here to the scroll.
     shouldAutoScroll = false;
     jumpScrolling = true;
     jumpTop = -1;
-    requestAnimationFrame(() => {
+    requestAnimationFrame(() => void (async () => {
       const el = scrollContainer?.querySelector(`[data-msg-id="${id}"]`);
+      if (!el) {
+        endJumpScroll();
+        return;
+      }
       // A folded note: unfold it, or there is nothing to scroll to.
-      const fold = el?.closest<HTMLDetailsElement>('details[data-notes]');
+      const fold = el.closest<HTMLDetailsElement>('details[data-notes]');
       if (fold) fold.open = true;
-      if (el) jumpTo(el);
-      else endJumpScroll();
-    });
+      const range = find ? await findInRow(el, find) : null;
+      if (range) await bringOut(range);
+      // Not if the reader moved, or jumped on, meanwhile.
+      if (jumpScrolling && currentMatchId === id) jumpTo(range ?? el);
+    })());
   }
 
   /** Draw a message of the thread, whatever the view leaves out of it (rows
@@ -810,7 +886,6 @@
     })();
   });
 
-  type JumpRequest = { eventIndex: number | null; uuid: string | null; bookmarkId: string };
   // By fields: search hits all share bookmarkId ''.
   function sameJump(a: JumpRequest, b: JumpRequest): boolean {
     return a.eventIndex === b.eventIndex && a.uuid === b.uuid && a.bookmarkId === b.bookmarkId;
@@ -822,6 +897,8 @@
   }
 
   async function resolveBookmarkJump(req: JumpRequest) {
+    const saved = bookmarkOf(req.bookmarkId).bookmark;
+    const find = saved ? findBookmarked(saved) : req.searched ? findSearched(req.searched) : undefined;
     // Resolve to a concrete event index — cached first, then via the durable uuid.
     let eventIndex = req.eventIndex;
     if (eventIndex == null && req.uuid) {
@@ -834,20 +911,21 @@
       return;
     }
 
-    if (await jumpToEventIndex(eventIndex, req.uuid)) {
+    if (await jumpToEventIndex(eventIndex, { uuid: req.uuid, saved, find })) {
       clearHighlightOnInteraction = true;
       finishJump(req);
       return;
     }
 
     // Cached index was stale (history shifted) — re-resolve via uuid once.
-    let gone = false;
+    // A bookmark with no uuid has nothing else to find it by.
+    let gone = !!saved && !req.uuid;
     if (req.uuid && threadOpen) {
       const ei = await window.groveBench.findEventIndexByUuid(sessionId, req.uuid);
       gone = ei == null;
       if (ei != null && ei !== eventIndex) {
         void bookmarkStore.patchEventIndex(req.bookmarkId, ei);
-        if (await jumpToEventIndex(ei, req.uuid)) {
+        if (await jumpToEventIndex(ei, { uuid: req.uuid, saved, find })) {
           clearHighlightOnInteraction = true;
           finishJump(req);
           return;
@@ -857,9 +935,9 @@
       // bookmarks on the reply have the thinking's place, the first with it.
       // From there on everything is loaded: go to the reply if it's the only
       // message with the uuid.
-      const named = ei != null && threadOpen ? messagesOf(req.uuid) : [];
+      const named = ei != null && threadOpen ? messagesOf(req.uuid).filter((m) => m.kind !== 'thinking') : [];
       if (named.length === 1) {
-        await showMessage(named[0].id);
+        await showMessage(named[0].id, find);
         clearHighlightOnInteraction = true;
         finishJump(req);
         return;
@@ -897,7 +975,12 @@
   // rows change, and paints it (lib/thread-marks.ts). Comments wait in
   // threadCommentStore and go with the next message (PromptEditor).
   let comments = $derived(threadCommentStore.list(sessionId));
-  let threadBookmarks = $derived(bookmarkStore.list.filter((b) => b.sessionId === sessionId && b.messageUuid));
+  let threadBookmarks = $derived(bookmarkStore.list.filter((b) => b.sessionId === sessionId && (b.messageUuid || b.eventIndex != null)));
+
+  /** One saved before quotes were is found by its text alone. */
+  function quoteOfBookmark(b: Bookmark): TextQuote {
+    return b.quote ?? { exact: stripSpace(b.selectedText).slice(0, MAX_QUOTE), prefix: '', suffix: '' };
+  }
 
   /** The comment box open in the thread. Kept in threadCommentStore, so a
    *  message sent meanwhile takes what's typed in it. */
@@ -932,12 +1015,21 @@
     ];
   });
 
+  /** The rows by their place in the history, for bookmarks with no uuid. */
+  let rowsAt = $derived.by(() => {
+    const rows = new Map<number | null, string[]>();
+    if (threadBookmarks.every((b) => b.messageUuid)) return rows;
+    for (const m of thread) rows.set(messageStore.getEventIndexForMessageId(sessionId, m.id), [m.id]);
+    return rows;
+  });
+
   let anchors = $derived.by(() => {
     const list: MarkAnchor[] = [];
     for (const b of threadBookmarks) {
-      // One saved before quotes were is found by its text alone.
-      const quote = b.quote ?? { exact: stripSpace(b.selectedText).slice(0, MAX_QUOTE), prefix: '', suffix: '' };
-      if (quote.exact) list.push({ key: `b:${b.id}`, kind: 'bookmark', rows: rowsOf(null, b.messageUuid), quote });
+      const quote = quoteOfBookmark(b);
+      // One on a message with no uuid (an error) has only its place.
+      const rows = b.messageUuid ? rowsOf(null, b.messageUuid) : rowsAt.get(b.eventIndex) ?? [];
+      if (quote.exact) list.push({ key: `b:${b.id}`, kind: 'bookmark', rows, quote });
     }
     for (const c of comments) {
       const open = composer?.id === c.id;
@@ -1076,12 +1168,7 @@
     }
     missingCommentId = null;
     openComment(id);
-    // A folded note: unfold it, or there is nothing to scroll to.
-    const fold = (range.startContainer.parentElement ?? null)?.closest<HTMLDetailsElement>('details:not([open])');
-    if (fold) {
-      fold.open = true;
-      await tick();
-    }
+    await bringOut(range);
     jumpTo(range);
   }
 

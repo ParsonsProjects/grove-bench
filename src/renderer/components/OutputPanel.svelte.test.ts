@@ -604,6 +604,20 @@ describe('OutputPanel: a jump that goes nowhere', () => {
     await noJumpLeft();
   });
 
+  it('goes to no other message that now has the place of a bookmark with no uuid', async () => {
+    messageStore.messagesBySession = { [SID]: [{ kind: 'error', id: 'e1', text: 'another error' }] };
+    vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('e1');
+    bookmarkStore.list = [bookmark({ eventIndex: 4 })];
+    render(OutputPanel, { sessionId: SID });
+
+    messageStore.requestJump(SID, { eventIndex: 4, uuid: null, bookmarkId: 'b' });
+
+    expect(await screen.findByText(GONE)).toBeInTheDocument();
+    expect(screen.getByText('the saved words')).toBeInTheDocument();
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    await noJumpLeft();
+  });
+
   it('shows its text and its links', async () => {
     store.activeSessionId = SID;
     bookmarkStore.list = [{
@@ -2784,6 +2798,85 @@ describe('OutputPanel: comments and bookmarks on passages', () => {
     // Taken away with the bookmark.
     bookmarkStore.list = bookmarkStore.list.filter((b) => b.id !== 'b1');
     await vi.waitFor(() => expect(paintedText('grove-bookmark')).toEqual(['Use Redis?']));
+  });
+
+  it('highlights a bookmarked passage of a message with no uuid, found by its place', async () => {
+    const session = 'no-uuid';
+    store.activeSessionId = session;
+    messageStore.setHistoryLoaded(session, true);
+    messageStore.setViewMode(session, 'detailed');
+    messageStore.replayEvents(session, [
+      { type: 'user_message', text: 'go', uuid: 'u' },
+      { type: 'error', message: 'The disk is full' },
+    ]);
+    const at = (eventIndex: number, selectedText: string): Bookmark =>
+      ({ id: `b${eventIndex}`, sessionId: session, repoPath: '/r', sessionLabel: 'x', messageUuid: null, eventIndex, selectedText, createdAt: 0 });
+    // The second is on what had the prompt's place before.
+    bookmarkStore.list = [at(1, 'disk is full'), at(0, 'an old error')];
+    render(OutputPanel, { sessionId: session });
+
+    await vi.waitFor(() => expect(paintedText('grove-bookmark')).toEqual(['disk is full']));
+    messageStore.destroySession(session);
+  });
+
+  describe('a jump', () => {
+    const scrolledTo = () => vi.mocked(Element.prototype.scrollTo).mock.calls.at(-1)?.[0] as unknown as ScrollToOptions | undefined;
+    beforeEach(() => {
+      vi.spyOn(messageStore, 'loadOlderUntil').mockResolvedValue();
+      vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('m1');
+      // The row is far taller than the view; a passage is a line 2000px down.
+      Range.prototype.getBoundingClientRect = () => {
+        const top = 2000 - screen.getByLabelText('Messages').scrollTop;
+        return { top, bottom: top + 16, height: 16 } as DOMRect;
+      };
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      messageStore.pendingJumpBySession = {};
+      mockGroveBench.searchEventHistory.mockReset().mockResolvedValue([]);
+    });
+    function open() {
+      const { container } = render(OutputPanel, { sessionId: SID });
+      const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 5000 });
+      Object.defineProperty(el, 'clientHeight', { configurable: true, value: 600 });
+      return container;
+    }
+    const bash = (result: string): ChatMessage =>
+      ({ kind: 'tool_call', id: 'm1', toolName: 'Bash', toolInput: { command: 'npm test' }, toolUseId: 't', uuid: 'u1', pending: false, result });
+    const lines = Array.from({ length: 80 }, (_, i) => `line ${i + 1}.`).join('\n');
+
+    it('to a bookmark goes to its text, not to the middle of its message', async () => {
+      bookmarkStore.list = [{ id: 'b1', sessionId: SID, repoPath: '/r', sessionLabel: 'x', messageUuid: 'u1', eventIndex: 0, selectedText: 'Which port?', createdAt: 0 }];
+      open();
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: 'u1', bookmarkId: 'b1' });
+      await vi.waitFor(() => expect(scrolledTo()?.top).toBe(1800));
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it.each(['detailed', 'summary'] as const)('to a search result shows the output the text is in, in %s', async (mode) => {
+      messageStore.setViewMode(SID, mode);
+      messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'p', text: 'go', uuid: 'up' }, bash(lines)] };
+      mockGroveBench.searchEventHistory.mockResolvedValue([{ eventIndex: 1, kind: 'tool', snippet: 'line 61.' }]);
+      const container = open();
+      expect(container).not.toHaveTextContent('line 61.');
+      await fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+      await fireEvent.input(await screen.findByPlaceholderText('Search full history...'), { target: { value: 'LINE 61.' } });
+
+      await fireEvent.click(await screen.findByRole('option'));
+
+      await vi.waitFor(() => expect(scrolledTo()?.top).toBe(1800));
+      expect(container).toHaveTextContent('line 61.');
+    });
+
+    it("from the thread finder goes to the text it searched for, or to the message when it isn't in it as drawn", async () => {
+      open();
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '', searched: 'which PORT' });
+      await vi.waitFor(() => expect(scrolledTo()?.top).toBe(1800));
+
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '', searched: '**Which**' });
+      await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+    });
   });
 
   it('paints nothing while another thread is open', async () => {

@@ -71,7 +71,7 @@ describe('MessageSearchBar (dropdown)', () => {
 
     const row = resultButtons().find((b) => b.textContent?.includes('investigate'))!;
     await fireEvent.click(row);
-    expect(onjump).toHaveBeenCalledWith(HITS[1]);
+    expect(onjump).toHaveBeenCalledWith(HITS[1], 'parser');
   });
 
   it('ArrowDown + Enter jumps to the selected hit', async () => {
@@ -80,7 +80,7 @@ describe('MessageSearchBar (dropdown)', () => {
 
     await fireEvent.keyDown(input, { key: 'ArrowDown' }); // move from hit 0 → hit 1
     await fireEvent.keyDown(input, { key: 'Enter' });
-    expect(onjump).toHaveBeenCalledWith(HITS[1]);
+    expect(onjump).toHaveBeenCalledWith(HITS[1], 'parser');
   });
 
   it('Enter on the default selection jumps to the first hit', async () => {
@@ -88,7 +88,7 @@ describe('MessageSearchBar (dropdown)', () => {
     await typeQuery(input, 'parser');
 
     await fireEvent.keyDown(input, { key: 'Enter' });
-    expect(onjump).toHaveBeenCalledWith(HITS[0]);
+    expect(onjump).toHaveBeenCalledWith(HITS[0], 'parser');
   });
 
   it("goes to none of the last query's results, by Enter or a click, while they stay in view", async () => {
@@ -105,7 +105,7 @@ describe('MessageSearchBar (dropdown)', () => {
 
     await vi.advanceTimersByTimeAsync(150);
     await fireEvent.keyDown(input, { key: 'Enter' });
-    expect(onjump).toHaveBeenCalledExactlyOnceWith(next);
+    expect(onjump).toHaveBeenCalledExactlyOnceWith(next, 'giraffe');
   });
 
   it('drops results for a query that was cleared while they loaded', async () => {

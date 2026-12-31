@@ -224,7 +224,7 @@ describe('SessionFinder', () => {
     await fireEvent.mouseDown(snippetMark('parser'));
 
     expect(store.activeSessionId).toBe('s2');
-    expect(requestSpy).toHaveBeenCalledWith('s2', { eventIndex: 12, uuid: null, bookmarkId: '' });
+    expect(requestSpy).toHaveBeenCalledWith('s2', { eventIndex: 12, uuid: null, bookmarkId: '', searched: 'parser' });
     expect(onclose).toHaveBeenCalledWith('s2');
   });
 
