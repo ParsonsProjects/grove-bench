@@ -148,17 +148,62 @@ class MemoryStore {
   /** Counts what the Backups dialog asked for, so only the answer to the last
    *  thing asked shows. */
   private backupReads = 0;
+  /** Deletes the user asked for that are still going. */
+  private deleting = 0;
 
   /** Seconds since the manual compaction started — the panel's "still alive" ticker. */
   get compactElapsedSeconds(): number {
     return this.compactStartedAt === null ? 0 : Math.max(0, Math.floor((this.compactNow - this.compactStartedAt) / 1000));
   }
 
-  /** Subscribe to main-process compaction events. Call once at app startup. */
+  /** Subscribe to main-process events: compaction runs and changed memory.
+   *  Call once at app startup. */
   init() {
     if (this.eventsSubscribed) return;
     this.eventsSubscribed = true;
     window.groveBench.onMemoryCompactEvent((e) => this.handleCompactionEvent(e));
+    const { onMemoryChanged } = window.groveBench as { onMemoryChanged?: (cb: (repoPath: string) => void) => () => void };
+    onMemoryChanged?.((repo) => void this.follow(repo));
+  }
+
+  /** The project being read again because its memory changed, and whether it
+   *  has changed once more since: many changes at once are read as one. */
+  private following: { repo: string; again: boolean } | null = null;
+
+  /** An agent changed a project's memory: show it as it is now, if the panel
+   *  is open on it. What is selected, being edited or said stays. */
+  private async follow(repo: string) {
+    // Closed, it reads everything again when it opens. A clean-up does when
+    // it's done, not after each of its notes.
+    if (!this.panelOpen || this.activeRepo !== repo || this.deleting > 0) return;
+    if (this.following?.repo === repo) {
+      this.following.again = true;
+      return;
+    }
+    const turn = { repo, again: false };
+    this.following = turn;
+    do {
+      turn.again = false;
+      await this.refresh(repo);
+      await this.rereadSelected(repo);
+    } while (turn.again && this.activeRepo === repo);
+    if (this.following === turn) this.following = null;
+  }
+
+  /** Show the selected file as it is now. */
+  private async rereadSelected(repo: string) {
+    const file = this.selectedFile;
+    if (!file || this.activeRepo !== repo) return;
+    const read = this.reads;
+    let content: string | null;
+    try {
+      content = await window.groveBench.memoryRead(repo, file.path);
+    } catch {
+      return; // It stays as it was last read; opening it again says why.
+    }
+    if (read !== this.reads || this.selectedFile !== file || content === file.content) return;
+    this.selectedFile = content === null ? null : { ...file, content };
+    if (content === null) this.message = `${file.archived ? 'The archived note' : file.path} is gone: it was deleted or archived just now.`;
   }
 
   private handleCompactionEvent(e: MemoryCompactionEvent) {
@@ -333,6 +378,13 @@ class MemoryStore {
     return 'saved';
   }
 
+  /** What a file the user asked to delete holds now, if that isn't what they
+   *  were shown; null when it is, or it's gone. */
+  async changedSince(repo: string, path: string, shown: string): Promise<string | null> {
+    const content = await window.groveBench.memoryRead(repo, path).catch(() => shown);
+    return content === null || content === shown ? null : content;
+  }
+
   /**
    * Delete files of `repo`: the project shown when the user was asked, which
    * the panel may have left since. An archived note is the only copy, and has
@@ -342,6 +394,7 @@ class MemoryStore {
     this.error = null;
     this.message = null;
     const failed: string[] = [];
+    this.deleting++;
     for (const { path, shownPath, archived } of targets) {
       try {
         await (archived ? window.groveBench.memoryDeleteArchived(repo, path) : window.groveBench.memoryDelete(repo, path));
@@ -350,6 +403,7 @@ class MemoryStore {
         failed.push(`${shownPath} (${ipcErrorText(e)})`);
       }
     }
+    this.deleting--;
     await this.refresh(repo);
     const deleted = targets.length - failed.length;
     if (deleted > 0) this.message = this.named(repo, `Deleted ${targets.length === 1 ? targets[0].shownPath : count(deleted, 'note')}.`);

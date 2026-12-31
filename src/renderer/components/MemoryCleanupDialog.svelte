@@ -38,8 +38,10 @@
   const isPicked = (n: OldNote) => picks[n.path] ?? (n.ts > 0 && atOpen.has(n.path));
   const picked = $derived(notes.filter(isPicked));
 
-  /** The notes the question names: exactly those are deleted. */
-  let asking = $state<OldNote[] | null>(null);
+  /** The notes the question names, by path. One an agent wrote to since is no
+   *  longer old, and leaves the question. */
+  let askedAbout = $state<string[]>([]);
+  const asking = $derived(notes.filter((n) => askedAbout.includes(n.path)));
   let deleteButton = $state<HTMLElement | null>(null);
 
   function setDays(value: string | number | null) {
@@ -52,7 +54,7 @@
   }
 
   function closeQuestion() {
-    asking = null;
+    askedAbout = [];
     void moveFocus(() => deleteButton);
   }
 
@@ -69,7 +71,7 @@
     class="sm:max-w-lg max-h-[90vh] flex flex-col"
     onEscapeKeydown={(e: KeyboardEvent) => {
       // Goes back from the question, and closes only without one.
-      if (!asking) return;
+      if (asking.length === 0) return;
       e.preventDefault();
       closeQuestion();
     }}
@@ -90,13 +92,13 @@
         min="1"
         class="h-8 w-20"
         bind:value={() => days, setDays}
-        disabled={!!asking}
+        disabled={asking.length > 0}
         aria-label="Older than, in days"
         aria-invalid={cutoff === null}
       />
       <span class="text-xs text-muted-foreground">days</span>
       {#if presets.length > 1}
-        <Segmented.Root value={String(cutoff ?? '')} onValueChange={(v: string) => { if (v) setDays(v); }} disabled={!!asking} aria-label="Older than, in days: presets">
+        <Segmented.Root value={String(cutoff ?? '')} onValueChange={(v: string) => { if (v) setDays(v); }} disabled={asking.length > 0} aria-label="Older than, in days: presets">
           {#each presets as d (d)}
             <Segmented.Item value={String(d)}>{d}</Segmented.Item>
           {/each}
@@ -111,15 +113,15 @@
     {:else}
       <div class="flex items-center gap-2 text-xs text-muted-foreground">
         <span class="flex-1">{picked.length} of {countNotes(notes.length)} selected</span>
-        <Button size="2xs" variant="link" disabled={!!asking || picked.length === notes.length} onclick={() => pickAll(true)}>Select all</Button>
-        <Button size="2xs" variant="link" disabled={!!asking || picked.length === 0} onclick={() => pickAll(false)}>Select none</Button>
+        <Button size="2xs" variant="link" disabled={asking.length > 0 || picked.length === notes.length} onclick={() => pickAll(true)}>Select all</Button>
+        <Button size="2xs" variant="link" disabled={asking.length > 0 || picked.length === 0} onclick={() => pickAll(false)}>Select none</Button>
       </div>
       <!-- Keeps room for a note or two in a small window, where the dialog
            scrolls. -->
       <div class="flex min-h-28 flex-1 flex-col gap-1 overflow-auto">
         {#each notes as note (note.path)}
           <label class="flex items-center gap-2 px-2 py-1.5 bg-card border border-border cursor-pointer">
-            <Checkbox checked={isPicked(note)} disabled={!!asking} onCheckedChange={(v) => { picks[note.path] = v === true; }} />
+            <Checkbox checked={isPicked(note)} disabled={asking.length > 0} onCheckedChange={(v) => { picks[note.path] = v === true; }} />
             <span class="min-w-0 flex-1">
               <span class="block text-sm text-foreground break-words">{note.title}</span>
               <span class="block text-xs text-muted-foreground break-words">
@@ -132,13 +134,12 @@
       </div>
     {/if}
 
-    {#if asking}
-      {@const list = asking}
-      <Confirm message={question(list)} confirm="Delete" size="sm" onconfirm={() => ondelete(list)} oncancel={closeQuestion} />
+    {#if asking.length > 0}
+      <Confirm message={question(asking)} confirm="Delete" size="sm" onconfirm={() => ondelete(asking)} oncancel={closeQuestion} />
     {:else}
       <Dialog.Footer>
         <Button size="sm" variant="subtle" onclick={onclose}>Cancel</Button>
-        <Button size="sm" variant="outline-destructive" bind:ref={deleteButton} disabled={picked.length === 0} onclick={() => { asking = [...picked]; }}>
+        <Button size="sm" variant="outline-destructive" bind:ref={deleteButton} disabled={picked.length === 0} onclick={() => { askedAbout = picked.map((n) => n.path); }}>
           Delete {countNotes(picked.length)}
         </Button>
       </Dialog.Footer>

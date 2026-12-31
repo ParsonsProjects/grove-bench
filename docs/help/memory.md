@@ -84,10 +84,10 @@ The Memory panel shows a budget meter (**Agent prompt budget**): how much of the
 
 ## Managing Memory
 
-- **Browse** — Select a project and click through folders and files to read their contents. **Filter files** over the list finds them by name, title or description, archived ones too
+- **Browse** — Select a project and click through folders and files to read their contents. **Filter files** over the list finds them by name, title or description, archived ones too. The list and the open file follow what agents change meanwhile
 - **Edit** — Click **Edit** to change a memory file. `Ctrl+S` saves. Saving sets the `updatedAt` in its frontmatter. Leaving with unsaved changes asks first, and if an agent or a compaction changed the file meanwhile, Save asks before writing over it
 - **Create** — Use the + button to add a new memory file. A name that's already taken is refused, as is one Windows doesn't allow: no `< > : " | ? *`, no dot or space at the end, and no device names such as `con`
-- **Delete** — Remove outdated or incorrect memory files
+- **Delete** — Remove outdated or incorrect memory files. If the file changed while you were looking at it, you see its new text and are asked again
 
 ## Tips
 

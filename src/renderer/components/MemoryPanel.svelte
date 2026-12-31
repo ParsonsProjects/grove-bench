@@ -53,8 +53,9 @@
   /** The New file dialog closed because it made the file. */
   let createdFile = false;
   /** The file a delete is asked about, with its project: the panel must never
-   *  answer for a file of the same name in another one. */
-  let pendingDelete = $state<{ repo: string; path: string; shownPath: string; archived: boolean } | null>(null);
+   *  answer for a file of the same name in another one. `content` is what it
+   *  held when asked, and `changed` that this is the second time of asking. */
+  let pendingDelete = $state.raw<{ repo: string; path: string; shownPath: string; archived: boolean; content: string; changed?: boolean } | null>(null);
   /** The project whose Backups or Clean up notes dialog is open. */
   let backupsRepo = $state<string | null>(null);
   let cleanupRepo = $state<string | null>(null);
@@ -85,6 +86,7 @@
   let newFileButton = $state<HTMLElement | null>(null);
   let newFileInput = $state<HTMLElement | null>(null);
   let compactButton = $state<HTMLElement | null>(null);
+  let keepFileButton = $state<HTMLElement | null>(null);
   let tree = $state<HTMLElement | null>(null);
 
   const compactStageLabels: Record<string, string> = {
@@ -284,16 +286,26 @@
       path: file.path,
       shownPath: selectedArchivedNote?.originalPath ?? file.path,
       archived: !!file.archived,
+      content: file.content,
     };
   }
 
   async function confirmDelete() {
     if (!pendingDelete) return;
-    const { repo, path } = pendingDelete;
+    const { repo, path, content } = pendingDelete;
     const target = pendingDelete;
-    pendingDelete = null;
     const at = Math.max(0, fileRows().findIndex((row) => row.dataset.path === path));
     const focus = focusWhenDone();
+    const now = await memoryStore.changedSince(repo, path, content);
+    // Cancelled, or pressed twice
+    if (pendingDelete !== target) return;
+    if (now !== null) {
+      pendingDelete = { ...target, content: now, changed: true };
+      // Off Delete, so a second press meant for the first question does nothing
+      void moveFocus(() => keepFileButton);
+      return;
+    }
+    pendingDelete = null;
     await memoryStore.deleteFiles(repo, [target]);
     // The row that took its place, or the last one.
     void focus(() => { const rows = fileRows(); return rows[Math.min(at, rows.length - 1)]; }, () => newFileButton);
@@ -784,8 +796,12 @@
           {pendingDelete.archived ? "It's the only copy: backups don't hold thread notes. " : ''}This cannot be undone.
         </Dialog.Description>
       </Dialog.Header>
+      {#if pendingDelete.changed}
+        <Notice tone="warning"><p>It was changed while you were looking at it, so it wasn't deleted. This is what it says now:</p></Notice>
+        <pre class="max-h-40 overflow-auto text-xs text-foreground/80 whitespace-pre-wrap p-1.5 bg-card border border-border">{pendingDelete.content}</pre>
+      {/if}
       <Dialog.Footer>
-        <Button size="sm" variant="subtle" onclick={() => pendingDelete = null}>Cancel</Button>
+        <Button size="sm" variant="subtle" bind:ref={keepFileButton} onclick={() => pendingDelete = null}>Cancel</Button>
         <Button size="sm" variant="destructive" onclick={confirmDelete}>Delete</Button>
       </Dialog.Footer>
     </Dialog.Content>

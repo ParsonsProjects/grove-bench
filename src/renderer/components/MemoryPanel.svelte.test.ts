@@ -12,6 +12,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockGroveBench.memoryList.mockResolvedValue([]);
   mockGroveBench.memoryListArchived.mockResolvedValue([]);
+  mockGroveBench.memoryRead.mockReset().mockResolvedValue(null);
   store.repos = ['/repo-a', '/repo-b'];
   store.sessions = [
     { id: 'a1', branch: 'x', repoPath: '/repo-a', status: 'running' },
@@ -498,6 +499,91 @@ describe('MemoryPanel', () => {
       expect(rows()).toEqual(['architecture/ipc.md', 'repo/overview.md', 'sessions/fix.md']);
       await fireEvent.keyDown(box, { key: 'Escape' });
       expect(onclose).toHaveBeenCalled();
+    });
+  });
+
+  describe('while an agent changes the memory', () => {
+    /** What main sends when a project's memory changed. */
+    let changed: (repoPath: string) => void = () => {};
+    const api = mockGroveBench as unknown as { onMemoryChanged?: unknown };
+    const real = api.onMemoryChanged;
+    beforeEach(() => {
+      api.onMemoryChanged = vi.fn((cb: typeof changed) => { changed = cb; return () => {}; });
+      // Subscribes once in the app's life, whatever ran before this
+      (memoryStore as unknown as { eventsSubscribed: boolean }).eventsSubscribed = false;
+      memoryStore.init();
+    });
+    afterEach(() => { api.onMemoryChanged = real; });
+
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[data-path]')].map((row) => row.dataset.path);
+    async function openOn(content: string) {
+      mockGroveBench.memoryList.mockResolvedValue([file('repo/a.md')]);
+      mockGroveBench.memoryRead.mockResolvedValueOnce(content);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await fireEvent.click(await byName('a'));
+      await screen.findByText(content);
+    }
+
+    it('lists what is new and shows the open file as it is now', async () => {
+      await openOn('old text');
+      mockGroveBench.memoryList.mockResolvedValue([file('repo/a.md'), file('repo/new.md')]);
+      mockGroveBench.memoryRead.mockResolvedValueOnce('text by an agent');
+      changed('/repo-a');
+      expect(await screen.findByText('text by an agent')).toBeInTheDocument();
+      expect(rows()).toEqual(['repo/a.md', 'repo/new.md']);
+      expect(document.querySelector('[data-path="repo/a.md"]')).toHaveAttribute('aria-current', 'true');
+    });
+
+    it('leaves an edit alone, and another project', async () => {
+      await openOn('old text');
+      await fireEvent.click(await byName('Edit'));
+      await fireEvent.input(screen.getByRole('textbox', { name: 'Edit repo/a.md' }), { target: { value: 'mine' } });
+      const lists = mockGroveBench.memoryList.mock.calls.length;
+      changed('/repo-b');
+      await settle();
+      expect(mockGroveBench.memoryList).toHaveBeenCalledTimes(lists);
+      mockGroveBench.memoryList.mockResolvedValue([]);
+      mockGroveBench.memoryRead.mockResolvedValueOnce(null);
+      changed('/repo-a');
+      await waitFor(() => expect(rows()).toEqual([]));
+      await settle();
+      expect(screen.getByRole('textbox', { name: 'Edit repo/a.md' })).toHaveValue('mine');
+    });
+
+    it('reads many changes at once as one', async () => {
+      await openOn('old text');
+      const lists = mockGroveBench.memoryList.mock.calls.length;
+      for (let i = 0; i < 20; i++) changed('/repo-a');
+      await settle();
+      expect(mockGroveBench.memoryList).toHaveBeenCalledTimes(lists + 2);
+    });
+
+    it('asks again before deleting a file that is no longer what was shown', async () => {
+      await openOn('old text');
+      await fireEvent.click(await byName('Delete'));
+      const dialog = await screen.findByRole('dialog', { name: 'Delete memory file?' });
+      mockGroveBench.memoryRead.mockResolvedValueOnce('a rule worth keeping');
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(dialog).toHaveTextContent('a rule worth keeping'));
+      expect(mockGroveBench.memoryDelete).not.toHaveBeenCalled();
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus());
+
+      mockGroveBench.memoryRead.mockResolvedValueOnce('a rule worth keeping');
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(mockGroveBench.memoryDelete.mock.calls).toEqual([['/repo-a', 'repo/a.md']]));
+    });
+
+    it('leaves a note written to since out of a clean-up', async () => {
+      mockGroveBench.memoryList.mockResolvedValue([file('sessions/old.md', 60), file('sessions/older.md', 90)]);
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.files).toHaveLength(2));
+      await fireEvent.click(await byName('Clean up notes'));
+      await fireEvent.click(await byName('Delete 2 notes'));
+      mockGroveBench.memoryList.mockResolvedValue([file('sessions/old.md', 0), file('sessions/older.md', 90)]);
+      changed('/repo-a');
+      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Delete 1 note for good?'));
+      await fireEvent.click(await byName('Delete'));
+      await waitFor(() => expect(mockGroveBench.memoryDelete.mock.calls).toEqual([['/repo-a', 'sessions/older.md']]));
     });
   });
 
