@@ -48,10 +48,13 @@
 
   const draft = $derived(draftStore.draft);
 
+  /** A message to put in the empty box, over it. */
+  const LISTED_ROW = 'w-full truncate border border-b-0 border-border bg-card px-3 py-1.5 text-left text-xs text-foreground/80 transition-colors last:border-b hover:bg-accent hover:text-foreground';
+
   /** The project's follow-ups no thread has started on, most urgent first. */
   const SHOWN_FOLLOW_UPS = 3;
   const leftForLater = $derived(byFollowUpPriority(followUpsStore.list.filter((f) =>
-    f.repoPath === draft?.repoPath && isFollowUpOpen(f) && !f.startedSessionIds?.length)));
+    f.repoPath === draft?.repoPath && isFollowUpOpen(f) && !f.startedSessionIds?.length && !draftStore.followUpsTaken.includes(f.id))));
   const agentId = $derived(draft?.agentId ?? '');
   const agentName = $derived(agentsStore.get(agentId)?.displayName ?? agentId);
   const agentStatus = $derived(agentId ? store.prerequisites?.agents[agentId] : undefined);
@@ -133,6 +136,9 @@
   /** Git isn't installed, or is too old: warned about here. Without git a
    *  project is a plain folder; with an older git, rewinding fails. */
   const gitMissing = $derived(!!store.prerequisites && !gitReady(store.prerequisites));
+
+  /** What Start does, in words, for its tooltip. */
+  const startTitle = $derived(`Start the thread${draftStore.sendsMessage ? ' and send this message' : ''}. Alt+Enter starts it in the background`);
 
   /** Why Start is off, in words, for its tooltip and for Enter. */
   const startBlocker = $derived.by(() => {
@@ -326,19 +332,26 @@
   /** Start from the larger editor. Closed first: starting takes the draft,
    *  and this pane with it, away. When Start is off, why shows in the
    *  editor, which covers the note over the box. */
-  function startExpanded() {
+  function startExpanded(background = false) {
     if (!canStart) {
       if (startBlocker) nudged = true;
       return;
     }
     expanded = false;
-    void draftStore.start();
+    void draftStore.start({ background });
+  }
+  /** Alt+Enter, in either box. */
+  function startsInBackground(e: KeyboardEvent): boolean {
+    return e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing;
   }
   function handleExpandedKeydown(e: KeyboardEvent) {
     plainPaste = isPlainPaste(e);
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing) {
       e.preventDefault();
       startExpanded();
+    } else if (startsInBackground(e)) {
+      e.preventDefault();
+      if (!e.repeat) startExpanded(true);
     }
   }
   /** Why Start is off, said in the editor. What to do about credentials or
@@ -496,7 +509,10 @@
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (canStart) void draftStore.start();
+      const background = startsInBackground(e);
+      // Held down: the box stays, unlike after Enter.
+      if (background && e.repeat) return;
+      if (canStart) void draftStore.start({ background });
       else if (startBlocker) nudged = true;
     }
   }
@@ -642,6 +658,19 @@
         </div>
       {/if}
 
+      <!-- Messages whose thread main refused while the next was being
+           written. One goes back in the empty box, with why. -->
+      {#if draftStore.refusedDrafts.length > 0 && !draftStore.hasMessage}
+        <section class="flex flex-col mb-3" aria-label="Couldn't start">
+          <SectionLabel class="pb-1">Couldn't start</SectionLabel>
+          {#each draftStore.refusedDrafts as r (r)}
+            <button type="button" class={LISTED_ROW} onclick={() => { draftStore.takeBack(r); void focusEnd(); }} title={r.error}>
+              {r.draft.text.trim() || r.draft.attachments.map((a) => a.name).join(', ')}
+            </button>
+          {/each}
+        </section>
+      {/if}
+
       <!-- Down by the message box: what still needs doing first, then the
            project's follow-ups while the message is empty. One becomes the
            first message, to look over and send. -->
@@ -662,7 +691,7 @@
             {#each leftForLater.slice(0, SHOWN_FOLLOW_UPS) as f (f.id)}
               <button
                 type="button"
-                class="w-full truncate border border-b-0 border-border bg-card px-3 py-1.5 text-left text-xs text-foreground/80 transition-colors last:border-b hover:bg-accent hover:text-foreground"
+                class={LISTED_ROW}
                 onclick={() => { draftStore.openFollowUp(f); void focusEnd(); }}
                 title={f.title}
               >{f.title}</button>
@@ -764,7 +793,7 @@
           size="icon-sm"
           onclick={() => draftStore.start()}
           disabled={!canStart}
-          title={startBlocker ?? `Start the thread${draftStore.sendsMessage ? ' and send this message' : ''}`}
+          title={startBlocker ?? startTitle}
           aria-label="Start"
         >
           <ArrowUpIcon />
@@ -814,9 +843,9 @@
         <Button variant="subtle" size="sm" onclick={() => (expanded = false)}>Done</Button>
         <Button
           size="sm"
-          onclick={startExpanded}
+          onclick={() => startExpanded()}
           disabled={!canStart}
-          title={expandedBlocker ?? `Start the thread${draft.text.trim() ? ' and send this message' : ''}`}
+          title={expandedBlocker ?? startTitle}
         >
           Start
         </Button>

@@ -32,6 +32,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 beforeEach(() => {
   vi.clearAllMocks();
   draftStore.discard();
+  draftStore.refusedDrafts = [];
   draftStore.forgetSkills();
   // The store picks the new conversation's id; pin it to 'new1', the id the
   // mocked createSession returns. Starting with a message begins its
@@ -464,6 +465,94 @@ describe('draftStore other projects the thread works in', () => {
     await draftStore.start();
     expect(createSessionMock()).toHaveBeenCalledWith(expect.objectContaining({ linkedRepos: ['/repo/two'] }));
     expect(store.sessions.find((s) => s.id === 'new1')?.linkedRepos).toEqual(['/repo/two']);
+  });
+});
+
+describe('starting in the background', () => {
+  beforeEach(async () => {
+    store.clearError();
+    draftStore.startedOutOfSight = null;
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setModel('haiku');
+    draftStore.setControl('permissionMode', 'plan');
+    draftStore.setText('Fix the login');
+  });
+
+  it('keeps the screen on an empty draft with the same settings', async () => {
+    expect(await draftStore.start({ background: true })).toBe(true);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix the login', undefined, undefined);
+    expect(store.activeSessionId).toBeNull();
+    expect(draftStore.visible).toBe(true);
+    expect(draftStore.draft).toMatchObject({ repoPath: '/repo/one', model: 'haiku', controls: { permissionMode: 'plan' }, text: '' });
+    expect(draftStore.startedOutOfSight).toEqual({ id: 'new1' });
+  });
+
+  it('brings a refused message back into the empty draft', async () => {
+    createSessionMock().mockRejectedValueOnce(new Error('No'));
+    expect(await draftStore.start({ background: true })).toBe(false);
+    expect(draftStore.draft?.text).toBe('Fix the login');
+    expect(draftStore.error).toBe('No');
+    expect(store.error).toBeNull();
+    expect(draftStore.startedOutOfSight).toBeNull();
+  });
+
+  it('starts nothing from an empty draft', async () => {
+    draftStore.setText(' ');
+    expect(await draftStore.start({ background: true })).toBe(false);
+    expect(createSessionMock()).not.toHaveBeenCalled();
+  });
+
+  it('says a refusal in a toast while the board covers the draft', async () => {
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
+    const started = draftStore.start({ background: true });
+    boardStore.show();
+    try {
+      fail(new Error('No'));
+      expect(await started).toBe(false);
+      expect(store.error).toBe("The thread couldn't start: No");
+      expect(draftStore.draft?.text).toBe('Fix the login');
+    } finally {
+      boardStore.close();
+      store.clearError();
+    }
+  });
+
+  it('gets what was put aside in a refused thread, as any the user starts does', async () => {
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
+    const first = draftStore.start();
+    promptStash.add('new1', 'and then this', []);
+    fail(new Error('No'));
+    await first;
+    vi.mocked(crypto.randomUUID).mockReturnValue('new2' as ReturnType<typeof crypto.randomUUID>);
+    expect(await draftStore.start({ background: true })).toBe(true);
+    expect(promptStash.list('new2').map((p) => p.text)).toEqual(['and then this']);
+    promptStash.clear('new2');
+    arrivalScene.end('new2');
+  });
+
+  it('keeps the next message when the one before is refused, says so in a toast, and gives both back', async () => {
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
+    const started = draftStore.start({ background: true });
+    draftStore.setText('Next job');
+    fail(new Error('No'));
+    expect(await started).toBe(false);
+    expect(draftStore.draft?.text).toBe('Next job');
+    expect(store.error).toBe("The thread couldn't start: No. Its message is kept in your next new thread.");
+    store.clearError();
+
+    // Not over what is being written.
+    const [refused] = draftStore.refusedDrafts;
+    draftStore.takeBack(refused);
+    expect(draftStore.draft?.text).toBe('Next job');
+    draftStore.setText('');
+    draftStore.takeBack(refused);
+    expect(draftStore.draft?.text).toBe('Fix the login');
+    expect(draftStore.error).toBe('No');
+    expect(draftStore.refusedDrafts).toEqual([]);
   });
 });
 
