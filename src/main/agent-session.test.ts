@@ -4471,6 +4471,21 @@ describe('AgentSessionManager turn state for a loading history', () => {
     await sessionManager.destroySession('test-sent-again');
   });
 
+  it('gives the window each older event once after a message in them was sent again', async () => {
+    const id = 'test-sent-again-pages';
+    const { session } = await startSession(id);
+    for (const text of ['hello', 'fix it', 'newer']) await sessionManager.sendMessage(id, text);
+    const before = [...session.eventHistory];
+    const first = before.find((e) => e.type === 'user_message' && e.text === 'fix it') as Extract<AgentEvent, { type: 'user_message' }>;
+    const shown = sessionManager.getEventHistoryPage(id, before.length - before.indexOf(first) - 1);
+
+    await sessionManager.sendMessage(id, 'fix it', undefined, undefined, { replaces: [first.uuid!] });
+
+    const older = sessionManager.getEventHistoryPage(id, 200, shown.startIndex);
+    expect([...older.events.filter((e) => e.type !== 'sent_again'), ...shown.events]).toEqual(before.filter((e) => e !== first));
+    await sessionManager.destroySession(id);
+  });
+
   it('ends the turn a prompt began when the agent refuses it', async () => {
     const { session } = await startSession('test-turn-refused');
     vi.mocked(session.queryHandle!.sendMessage).mockImplementationOnce(() => { throw new Error('transport closed'); });

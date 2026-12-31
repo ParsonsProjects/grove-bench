@@ -1865,8 +1865,10 @@ class AgentSessionManager {
     try {
       session.emit?.(userEvent);
       // After it joined, so the log never has neither.
-      const kept = session.eventHistory.filter((e) => !(e.type === 'user_message' && e.uuid && opts.replaces?.includes(e.uuid)));
-      if (kept.length < session.eventHistory.length) void this.events.replace(session, kept);
+      const replaced = (e: AgentEvent) => e.type === 'user_message' && !!e.uuid && opts.replaces?.includes(e.uuid) === true;
+      if (session.eventHistory.some(replaced)) {
+        void this.events.replace(session, session.eventHistory.map((e) => (replaced(e) ? { type: 'sent_again' } : e)));
+      }
 
       // Snapshot the working tree before the agent gets the prompt. The capture
       // is awaited on purpose: fired concurrently, the agent could start editing
