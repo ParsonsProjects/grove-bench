@@ -83,7 +83,7 @@ Drag and drop files into the prompt editor, paste an image or a long piece of te
 
 One message's attachments can add up to 50 MB. Hover a file's chip to see its size. Click × to remove it before sending.
 
-You don't have to type anything: attachments on their own, such as a pasted screenshot, send as a message. Slash commands and `!` shell commands can't take attachments, so remove them first or send them in the next message. Rewinding to a message puts its attachments back in the box along with its text.
+You don't have to type anything: attachments on their own, such as a pasted screenshot, send as a message. Slash commands and `!` shell commands can't take attachments, so remove them first or send them in the next message. Rewinding to a message puts its attachments back in the box along with its text. What the box held is put aside, as `Alt+S` does.
 
 ## While the Agent is Working
 

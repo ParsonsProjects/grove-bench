@@ -8,6 +8,7 @@ import { nextOpening } from './dock.svelte.js';
 import { checkpointStore } from './checkpoints.svelte.js';
 import { backgroundTaskStore } from './backgroundTask.svelte.js';
 import { threadItemsStore } from './threadItems.svelte.js';
+import { promptStash, type Saved } from './promptStash.svelte.js';
 import { rateLimitStore } from './rateLimit.svelte.js';
 import { usageStore } from './usage.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
@@ -288,6 +289,9 @@ export interface PromptInsert {
   /** `attachments` take the place of the box's own instead of joining them
    *  (editing a queued message, and putting the draft back afterwards). */
   replaceAttachments?: boolean;
+  /** What the box held was put aside for this (replacePrompt), for the box
+   *  to say so. */
+  putAside?: Saved;
 }
 
 /** How long Undo stays offered after a queue change (DraftUndoToast's span). */
@@ -1523,10 +1527,10 @@ class MessageStore {
   }
 
   /** Make the box hold exactly `text` and `attachments`, mounted or not. */
-  private putInPrompt(sessionId: string, text: string, attachments: AttachedFile[]) {
+  private putInPrompt(sessionId: string, text: string, attachments: AttachedFile[], putAside?: Saved) {
     this.setDraft(sessionId, text);
     this.setAttachments(sessionId, attachments);
-    this.requestPromptInsert(sessionId, text, { replace: true, attachments, replaceAttachments: true });
+    this.requestPromptInsert(sessionId, text, { replace: true, attachments, replaceAttachments: true, ...(putAside ? { putAside } : {}) });
   }
 
   /** Move a queued message one place earlier (-1) or later (1). */
@@ -2292,22 +2296,22 @@ class MessageStore {
     this.requestPromptInsert(sessionId, text, attachments?.length ? { attachments } : {});
   }
 
-  /** Like appendToPrompt, but `text` takes the place of the prompt.
-   *  `attachments` are added to the ones already in the box, and kept in the
-   *  store too for a box that isn't showing, which reads them when it mounts.
-   *  One request for both: the box only sees the latest. */
+  /** Like appendToPrompt, but `text` and `attachments` take the place of
+   *  what the prompt holds. That is put aside, as Alt+S does: the user hasn't
+   *  sent it. */
   replacePrompt(sessionId: string, text: string, attachments: AttachedFile[] = []) {
     // As appendToPrompt: during an edit, it replaces the draft put aside.
     const edit = this.queuedEditBySession[sessionId];
+    const held = edit?.stash ?? { text: this.getDraft(sessionId), attachments: this.getAttachments(sessionId) };
+    const putAside = held.text.trim() || held.attachments.length > 0
+      ? promptStash.add(sessionId, held.text, $state.snapshot(held.attachments) as AttachedFile[])
+      : undefined;
     if (edit) {
-      this.queuedEditBySession = { ...this.queuedEditBySession, [sessionId]: { ...edit, stash: {
-        text, attachments: [...edit.stash.attachments, ...attachments],
-      } } };
+      this.queuedEditBySession = { ...this.queuedEditBySession, [sessionId]: { ...edit, stash: { text, attachments } } };
+      if (putAside) this.requestPromptInsert(sessionId, '', { putAside });
       return;
     }
-    this.setDraft(sessionId, text);
-    if (attachments.length > 0) this.setAttachments(sessionId, [...this.getAttachments(sessionId), ...attachments]);
-    this.requestPromptInsert(sessionId, text, { replace: true, ...(attachments.length > 0 ? { attachments } : {}) });
+    this.putInPrompt(sessionId, text, attachments, putAside);
   }
 
   private flushStreamingText(sessionId: string) {
@@ -3530,31 +3534,22 @@ class MessageStore {
     const rewindIdx = msgs.findLastIndex(
       (m) => m.kind === 'user' && m.uuid === event.toMessageId,
     );
+    // Live, the prompt box may be showing: it keeps its own copy of the
+    // text, so tell it too. A replayed rewind is old news: only the draft,
+    // when there is none.
+    const live = this._replayBuffer === null && this.sideEffects;
     if (rewindIdx >= 0) {
       // Remove the rewind target message and place its text into the input
       const rewindMsg = msgs[rewindIdx] as ChatUserMessage;
       this.setMessagesForMutation(sessionId, msgs.slice(0, rewindIdx));
-      // Live, the prompt box may be showing: it keeps its own copy of the
-      // text, so tell it too. A replayed rewind is old news: only the draft.
-      if (this._replayBuffer === null && this.sideEffects) {
-        // With its attachments, once the saved ones are read back. A
-        // message without any goes back at once, as before.
-        if (rewindMsg.files?.length || rewindMsg.images?.length || rewindMsg.attachments?.length) {
-          void reattach(rewindMsg, (file) => window.groveBench.readAttachedFile(sessionId, file))
-            .then((attachments) => this.replacePrompt(sessionId, rewindMsg.text, attachments));
-        } else {
-          this.replacePrompt(sessionId, rewindMsg.text);
-        }
-      } else {
-        this.setDraft(sessionId, rewindMsg.text);
-      }
+      if (live) this.returnToPrompt(sessionId, rewindMsg);
+      else if (!this.getDraft(sessionId)) this.setDraft(sessionId, rewindMsg.text);
       this.showThread(sessionId);
-    } else if (this._replayBuffer === null && this.sideEffects) {
+    } else if (live) {
       // A live rewind to a message in a history page not loaded yet: every
       // loaded message comes after it, and main has cut them all. Show the
       // now shorter history from its end instead.
-      const text = checkpointStore.getCheckpoints(sessionId).find((c) => c.uuid === event.toMessageId)?.text;
-      if (text) this.replacePrompt(sessionId, text);
+      if (event.message) this.returnToPrompt(sessionId, userMessage(event.message.text, event.message.images, event.message.files));
       this.showThread(sessionId);
       void this.reloadHistoryTail(sessionId);
     }
@@ -3566,6 +3561,17 @@ class MessageStore {
     if (this._replayBuffer === null) this.keepQueuePaused(sessionId);
     // Refresh git status since files may have changed on disk
     if (this.sideEffects) void gitStatusStore.refresh(sessionId);
+  }
+
+  /** Put a message the thread was rewound to back in the prompt, with its
+   *  attachments once the saved ones are read back. */
+  private returnToPrompt(sessionId: string, msg: ChatUserMessage) {
+    if (msg.files?.length || msg.images?.length || msg.attachments?.length) {
+      void reattach(msg, (file) => window.groveBench.readAttachedFile(sessionId, file))
+        .then((attachments) => this.replacePrompt(sessionId, msg.text, attachments));
+    } else {
+      this.replacePrompt(sessionId, msg.text);
+    }
   }
 
   /** Send a slash command (e.g. /compact, /clear, /rewind) */

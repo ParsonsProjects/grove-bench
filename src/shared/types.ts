@@ -534,8 +534,10 @@ export type AgentEvent =
   | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' | 'withdrawn' }
   // Memory auto-save status
   | { type: 'memory_autosave'; status: 'started' | 'completed' | 'skipped'; filesWritten?: string[] }
-  // Rewind checkpoint
-  | { type: 'rewind'; toMessageId: string; conversationOnly?: boolean; filesOnly?: boolean }
+  /** Rewind checkpoint. `message`: the message it went back to, for the
+   *  message box, as the window may not have loaded that far. Sent to the
+   *  window only: the log just lost that message. */
+  | { type: 'rewind'; toMessageId: string; conversationOnly?: boolean; filesOnly?: boolean; message?: { text: string; images?: StoredImage[]; files?: StoredFile[] } }
   // Git has no user.name/user.email for this conversation's checkout, so the
   // agent's commits will likely fail. Emitted at most once per conversation.
   | { type: 'git_identity_missing' };

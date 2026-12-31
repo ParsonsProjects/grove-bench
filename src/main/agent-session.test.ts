@@ -6084,10 +6084,11 @@ describe('AgentSessionManager.rewindFiles()', () => {
     expect(remainingUserMsgs).toHaveLength(1);
     expect((remainingUserMsgs[0] as any).text).toBe('First message');
 
-    // Images only the rewound turns showed are deleted: pruned against what's left.
+    // Images only the rewound turns showed are deleted: pruned against what's
+    // left, and the message itself, which goes back in the message box.
     const [prunedId, keptEvents] = attachments.pruneAttachments.mock.calls.at(-1) as unknown as [string, AgentEvent[]];
     expect(prunedId).toBe('test-rewind-history');
-    expect(keptEvents.filter((e) => e.type === 'user_message').map((e: any) => e.text)).toEqual(['First message']);
+    expect(keptEvents.filter((e) => e.type === 'user_message').map((e: any) => e.text)).toEqual(['First message', 'Second message']);
 
     await sessionManager.destroySession('test-rewind-history');
   });
@@ -6126,6 +6127,11 @@ describe('AgentSessionManager.rewindFiles()', () => {
     );
     expect(rewindEvent).toBeDefined();
     expect(rewindEvent![1]).toMatchObject({ type: 'rewind', toMessageId: uuid });
+    // The window gets the whole message, for a rewind to one it hasn't loaded.
+    // The log doesn't: the rewind took that message out of it.
+    expect(rewindEvent![1].message).toEqual({ text: 'Hello' });
+    expect(session!.eventHistory.filter((e) => e.type === 'rewind')).toEqual([{ type: 'rewind', toMessageId: uuid }]);
+    expect(JSON.stringify(session!.eventHistory)).not.toContain('Hello');
 
     await sessionManager.destroySession('test-rewind-emit');
   });

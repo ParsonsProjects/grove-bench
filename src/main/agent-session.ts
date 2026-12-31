@@ -3651,7 +3651,14 @@ class AgentSessionManager {
       void this.events.replace(session, keptEvents);
     }
 
-    session.emit?.({ type: 'rewind', toMessageId: userMessageId, conversationOnly: options?.conversationOnly });
+    const rewound: Extract<AgentEvent, { type: 'rewind' }> = { type: 'rewind', toMessageId: userMessageId, ...(options?.conversationOnly && { conversationOnly: true }) };
+    const target = cutEvents[0]?.type === 'user_message' ? cutEvents[0] : null;
+    this.flushStream(session);
+    this.events.append(session, rewound);
+    this.deliver(session, !target ? rewound : {
+      ...rewound,
+      message: { text: target.text, ...(target.images && { images: target.images }), ...(target.files && { files: target.files }) },
+    });
     // Rewinding to before a switch takes its marker out of the log, which is
     // what keeps the earlier agent's turns away from this agent's background
     // tasks (agent-handoff.ts): put it back, after the rewind point. Not when
@@ -3702,8 +3709,10 @@ class AgentSessionManager {
     await this.stopQuery(id);
 
     // After the stop, so a tool result from the old query can't save an image
-    // after the check. The rewound turns' images and files are no longer shown.
-    void pruneAttachments(id, session.eventHistory);
+    // after the check. The rewound turns' images and files are no longer
+    // shown, but for the message that went back in the box, which may still
+    // be reading its own: those stay until the next prune.
+    void pruneAttachments(id, target ? [...session.eventHistory, target] : session.eventHistory);
   }
 
   /** Put back a kept copy of the files (CheckpointManager.restoreKept). The
