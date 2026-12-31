@@ -149,3 +149,23 @@ describe('ContextMenu over what changes while it is open', () => {
     expect(onclose).toHaveBeenCalledOnce();
   });
 });
+
+it('stays in the window however much it lists: it scrolls to the item the arrow keys reach', async () => {
+  const groups = Array.from({ length: 30 }, (_, i) => ({ label: `Add to Group ${i}`, action: vi.fn() }));
+  render(ContextMenu, { x: 0, y: 0, onclose: vi.fn(), items: groups });
+  const menu = screen.getByRole('menu');
+  expect(menu).toHaveClass('max-h-[calc(100vh-8px)]', 'overflow-y-auto', 'max-w-80');
+  const last = screen.getByRole('menuitem', { name: 'Add to Group 29' });
+  last.scrollIntoView = vi.fn();
+  await fireEvent.keyDown(window, { key: 'End' });
+  expect(last.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+
+  // What scrolled under a pointer that lies still doesn't take the highlight.
+  const under = screen.getByRole('menuitem', { name: 'Add to Group 20' });
+  await fireEvent.mouseEnter(under);
+  expect(menu).toHaveAttribute('aria-activedescendant', last.id);
+  const moved = new MouseEvent('mouseenter');
+  Object.defineProperty(moved, 'movementY', { value: 3 });
+  await fireEvent(under, moved);
+  expect(menu).toHaveAttribute('aria-activedescendant', under.id);
+});
